@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Concise per-job Playwright E2E first-attempt failure and retry summary (#4528).
-// Supports:
-//   - --playwright-json <file>: lossless Playwright JSON reporter output using
-//     result.status / result.retry / expectedStatus metadata.
-//   - --junit <file>: Playwright JUnit XML (e.g. PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1),
-//     reporting observed retries/failures and marking unproven passing/skipped
-//     first-attempt outcomes as unknown (never inferring clean first attempts
-//     from missing XML tags).
+// Reads Playwright JUnit XML generated with PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1.
+// In Playwright JUnit output:
+//   - <flakyFailure>/<flakyError> proves an observed earlier failure and retry
+//     ONLY — final outcome (passed vs skipped on retry) is unknown.
+//   - <failure>/<error> proves a failed test; <rerunFailure>/<rerunError> proves
+//     observed retries, whereas absence of rerun tags leaves retries unknown.
+//   - Missing failure/retry tags on passing or skipped testcases never prove a
+//     clean first attempt (legacy retries-disabled runs and unexpected-pass ->
+//     expected-failure retries also omit retry tags).
 // Never emits raw error messages, stack traces, or stdio logs. Enforces hard
 // UTF-8 byte caps per field and per output format with explicit truncation counts.
 
@@ -32,8 +34,6 @@ const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8');
 
 const DIRECT_FLAKY_TAGS = new Set(['flakyFailure', 'flakyError']);
 const DIRECT_RERUN_TAGS = new Set(['rerunFailure', 'rerunError']);
-const VALID_RESULT_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
-const VALID_EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
 
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, 'g');
 
@@ -235,7 +235,9 @@ function parseOptionalNonNegInt(attrs, key) {
  * - Valid <testcase> nesting (inside <testsuite>, never nested, non-empty name).
  * - Consistency between declared tests/failures/errors/skipped counts and actual
  *   parsed <testcase> elements.
- * - Never infers clean first attempts from missing XML tags.
+ * - A <flakyFailure>/<flakyError> child proves an observed failure and retry
+ *   ONLY (final outcome unknown: passed or skipped on retry).
+ * - Missing failure/retry tags never prove a clean first attempt.
  *
  * @param {string} xml
  */
@@ -265,7 +267,7 @@ export function parsePlaywrightJunitXml(xml) {
   let currentCase = null;
 
   const rootActual = { tests: 0, failures: 0, errors: 0, skipped: 0 };
-  /** @type {Array<{ file: string, name: string, outcome: 'passed_unproven' | 'flaky' | 'failed' | 'skipped_unproven', retries: number | null, attempts: number | null }>} */
+  /** @type {Array<{ file: string, name: string, outcome: 'no_failure_tag' | 'retried_after_failure_outcome_unknown' | 'failed' | 'skipped_unproven', observedRetries: number | null, observedFailedAttempts: number | null }>} */
   const cases = [];
   let truncatedFields = 0;
 
@@ -283,8 +285,13 @@ export function parsePlaywrightJunitXml(xml) {
     if (tc.skipped) {
       if (activeSuite) activeSuite.actual.skipped += 1;
       rootActual.skipped += 1;
-      // Playwright JUnit drops prior failed attempts when a retry ends in skipped.
-      cases.push({ file: fileCapped.text, name: nameCapped.text, outcome: 'skipped_unproven', retries: null, attempts: null });
+      cases.push({
+        file: fileCapped.text,
+        name: nameCapped.text,
+        outcome: 'skipped_unproven',
+        observedRetries: null,
+        observedFailedAttempts: null,
+      });
       return;
     }
 
@@ -296,28 +303,43 @@ export function parsePlaywrightJunitXml(xml) {
         if (activeSuite) activeSuite.actual.errors += 1;
         rootActual.errors += 1;
       }
-      // Without a <rerunFailure>/<rerunError>, JUnit cannot prove 0 retries (could be retries disabled or retry->skipped).
-      const retries = tc.rerunAttempts > 0 ? tc.rerunAttempts : null;
-      const attempts = retries !== null ? 1 + retries : null;
-      cases.push({ file: fileCapped.text, name: nameCapped.text, outcome: 'failed', retries, attempts });
-      return;
-    }
-
-    if (tc.flakyAttempts > 0) {
+      // Without <rerunFailure>/<rerunError>, JUnit cannot prove 0 retries.
+      const observedRetries = tc.rerunAttempts > 0 ? tc.rerunAttempts : null;
+      const observedFailedAttempts = observedRetries !== null ? 1 + observedRetries : 1;
       cases.push({
         file: fileCapped.text,
         name: nameCapped.text,
-        outcome: 'flaky',
-        retries: tc.flakyAttempts,
-        attempts: 1 + tc.flakyAttempts,
+        outcome: 'failed',
+        observedRetries,
+        observedFailedAttempts,
       });
       return;
     }
 
-    // Passing testcase with no retry tags: JUnit cannot prove a clean first attempt
-    // (legacy includeRetries=false drops failure->pass; includeRetries=true still drops
-    // unexpected-pass->expected-failure).
-    cases.push({ file: fileCapped.text, name: nameCapped.text, outcome: 'passed_unproven', retries: null, attempts: null });
+    if (tc.flakyAttempts > 0) {
+      // Playwright JUnit emits <flakyFailure>/<flakyError> for both failure->pass
+      // AND failure->skipped (expectedStatus='skipped'). It proves an observed
+      // failure and retry ONLY — the final outcome is unknown.
+      cases.push({
+        file: fileCapped.text,
+        name: nameCapped.text,
+        outcome: 'retried_after_failure_outcome_unknown',
+        observedRetries: tc.flakyAttempts,
+        observedFailedAttempts: tc.flakyAttempts,
+      });
+      return;
+    }
+
+    // No failure/retry/skipped tag: JUnit cannot prove a clean first attempt
+    // (legacy includeRetries=false drops failure->pass; includeRetries=true
+    // still drops unexpected-pass->expected-failure).
+    cases.push({
+      file: fileCapped.text,
+      name: nameCapped.text,
+      outcome: 'no_failure_tag',
+      observedRetries: null,
+      observedFailedAttempts: null,
+    });
   };
 
   const validateDeclared = (declared, actual, label) => {
@@ -426,7 +448,6 @@ export function parsePlaywrightJunitXml(xml) {
           if (mismatch) {
             return { status: 'malformed', reason: mismatch, cases: [], truncatedFields: 0 };
           }
-          // Roll nested suite counts into parent testsuite if nested.
           const parentSuite = suiteStack[suiteStack.length - 1];
           if (parentSuite) {
             parentSuite.actual.tests += closed.actual.tests;
@@ -576,220 +597,21 @@ export function parsePlaywrightJunitXml(xml) {
   return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields };
 }
 
-/**
- * Parse a Playwright native JSON reporter file using exact result.status,
- * result.retry, and expectedStatus metadata (never reading errors or stdio).
- *
- * @param {string} rawJson
- */
-export function parsePlaywrightJsonReport(rawJson) {
-  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
-    return { status: 'malformed', reason: 'Playwright JSON report is empty', cases: [], truncatedFields: 0 };
-  }
-
-  let doc;
-  try {
-    doc = JSON.parse(rawJson);
-  } catch {
-    return { status: 'malformed', reason: 'Playwright JSON report is invalid JSON', cases: [], truncatedFields: 0 };
-  }
-
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.suites)) {
-    return { status: 'malformed', reason: 'Playwright JSON report is missing suites array', cases: [], truncatedFields: 0 };
-  }
-
-  /** @type {Array<{ file: string, name: string, outcome: 'passed' | 'flaky' | 'failed' | 'skipped' | 'skipped_after_failure', retries: number, attempts: number, pwOutcome: 'expected' | 'unexpected' | 'flaky' | 'skipped' }>} */
-  const cases = [];
-  let truncatedFields = 0;
-
-  /**
-   * @param {unknown} suite
-   * @param {string} inheritedFile
-   * @param {string[]} titleParts
-   */
-  const walkSuite = (suite, inheritedFile, titleParts) => {
-    if (!suite || typeof suite !== 'object' || Array.isArray(suite)) {
-      return 'suite entry must be an object';
-    }
-    const s = /** @type {Record<string, unknown>} */ (suite);
-    const suiteFile = typeof s.file === 'string' && s.file ? s.file : inheritedFile;
-    const nextTitles = typeof s.title === 'string' && s.title && s.title !== suiteFile
-      ? [...titleParts, s.title]
-      : titleParts;
-
-    if (s.specs !== undefined) {
-      if (!Array.isArray(s.specs)) return 'suite.specs must be an array';
-      for (const spec of s.specs) {
-        if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'spec entry must be an object';
-        const sp = /** @type {Record<string, unknown>} */ (spec);
-        const specTitle = typeof sp.title === 'string' ? sp.title : '';
-        const specFile = typeof sp.file === 'string' && sp.file ? sp.file : suiteFile;
-        if (!Array.isArray(sp.tests)) return 'spec.tests must be an array';
-
-        for (const test of sp.tests) {
-          if (!test || typeof test !== 'object' || Array.isArray(test)) return 'test entry must be an object';
-          const t = /** @type {Record<string, unknown>} */ (test);
-          const expectedStatus = typeof t.expectedStatus === 'string' ? t.expectedStatus : '';
-          if (!VALID_EXPECTED_STATUSES.has(expectedStatus)) {
-            return 'test.expectedStatus is missing or invalid';
-          }
-          if (!Array.isArray(t.results)) return 'test.results must be an array';
-
-          /** @type {Array<{ retry: number, status: string }>} */
-          const parsedResults = [];
-          for (const res of t.results) {
-            if (!res || typeof res !== 'object' || Array.isArray(res)) return 'test result must be an object';
-            const r = /** @type {Record<string, unknown>} */ (res);
-            if (typeof r.retry !== 'number' || !Number.isInteger(r.retry) || r.retry < 0) {
-              return 'test result.retry must be a non-negative integer';
-            }
-            if (typeof r.status !== 'string' || !VALID_RESULT_STATUSES.has(r.status)) {
-              return 'test result.status is missing or invalid';
-            }
-            parsedResults.push({ retry: r.retry, status: r.status });
-          }
-
-          parsedResults.sort((a, b) => a.retry - b.retry);
-          const fullTitle = [...nextTitles, specTitle].filter(Boolean).join(' › ');
-          if (!sanitizeText(fullTitle)) return 'spec is missing a non-empty title';
-
-          const fileCapped = capField(specFile || '(unknown spec)', MAX_SPEC_PATH_BYTES, { normalizeSlashes: true });
-          const nameCapped = capField(fullTitle, MAX_TEST_NAME_BYTES);
-          if (fileCapped.truncated) truncatedFields += 1;
-          if (nameCapped.truncated) truncatedFields += 1;
-
-          const attempts = parsedResults.length;
-          const retries = attempts > 0 ? Math.max(0, attempts - 1) : 0;
-          const first = parsedResults[0];
-          const last = parsedResults[parsedResults.length - 1];
-          const statusMatchesExpected = (st) => st === expectedStatus;
-
-          // Classify strictly from result.status + result.retry + expectedStatus.
-          if (attempts === 0 || (attempts === 1 && first.status === 'skipped')) {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: 'skipped',
-              retries: 0,
-              attempts: attempts === 0 ? 0 : 1,
-              pwOutcome: 'skipped',
-            });
-            continue;
-          }
-
-          const firstMissedExpectation = first.status !== 'skipped' && !statusMatchesExpected(first.status);
-          const lastMatchedExpected = statusMatchesExpected(last.status);
-
-          if (last.status === 'skipped') {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: firstMissedExpectation ? 'skipped_after_failure' : 'skipped',
-              retries,
-              attempts,
-              pwOutcome: 'skipped',
-            });
-          } else if (attempts === 1 && lastMatchedExpected) {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: 'passed',
-              retries: 0,
-              attempts: 1,
-              pwOutcome: 'expected',
-            });
-          } else if (lastMatchedExpected && firstMissedExpectation) {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: 'flaky',
-              retries,
-              attempts,
-              pwOutcome: 'flaky',
-            });
-          } else if (lastMatchedExpected) {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: 'passed',
-              retries,
-              attempts,
-              pwOutcome: 'expected',
-            });
-          } else {
-            cases.push({
-              file: fileCapped.text,
-              name: nameCapped.text,
-              outcome: 'failed',
-              retries,
-              attempts,
-              pwOutcome: 'unexpected',
-            });
-          }
-        }
-      }
-    }
-
-    if (s.suites !== undefined) {
-      if (!Array.isArray(s.suites)) return 'suite.suites must be an array';
-      for (const child of s.suites) {
-        const err = walkSuite(child, suiteFile, nextTitles);
-        if (err) return err;
-      }
-    }
-    return null;
-  };
-
-  for (const suite of doc.suites) {
-    const err = walkSuite(suite, '', []);
-    if (err) {
-      return { status: 'malformed', reason: err, cases: [], truncatedFields: 0 };
-    }
-  }
-
-  // Validate declared stats if present.
-  if (doc.stats !== undefined) {
-    if (!doc.stats || typeof doc.stats !== 'object' || Array.isArray(doc.stats)) {
-      return { status: 'malformed', reason: 'Playwright JSON stats must be an object', cases: [], truncatedFields: 0 };
-    }
-    const st = /** @type {Record<string, unknown>} */ (doc.stats);
-    const keys = ['expected', 'unexpected', 'flaky', 'skipped'];
-    const hasAll = keys.every((k) => typeof st[k] === 'number' && Number.isInteger(st[k]) && /** @type {number} */ (st[k]) >= 0);
-    if (!hasAll) {
-      return { status: 'malformed', reason: 'Playwright JSON stats counts are invalid', cases: [], truncatedFields: 0 };
-    }
-    const actualStats = { expected: 0, unexpected: 0, flaky: 0, skipped: 0 };
-    for (const c of cases) actualStats[c.pwOutcome] += 1;
-    for (const k of keys) {
-      if (st[k] !== actualStats[k]) {
-        return {
-          status: 'malformed',
-          reason: `Playwright JSON stats.${k}=${st[k]} does not match parsed count ${actualStats[k]}`,
-          cases: [],
-          truncatedFields: 0,
-        };
-      }
-    }
-  }
-
-  return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields };
-}
-
 function compareTestEntries(a, b) {
   return a.file.localeCompare(b.file) || a.name.localeCompare(b.name);
 }
 
 /**
- * Build a structured per-job retry report from a Playwright JSON or JUnit file.
+ * Build a structured per-job retry report from a Playwright JUnit XML file.
  *
- * @param {string} inputPath
- * @param {{ job: string, format?: 'junit' | 'playwright-json' }} options
+ * @param {string} junitPath
+ * @param {{ job: string }} options
  */
-export function buildRetryReport(inputPath, { job, format = 'junit' }) {
+export function buildRetryReport(junitPath, { job }) {
   let truncatedFields = 0;
   const jobCapped = capField(job || 'E2E', MAX_JOB_LABEL_BYTES);
   if (jobCapped.truncated) truncatedFields += 1;
-  const pathCapped = capField(inputPath || '', MAX_SPEC_PATH_BYTES, { normalizeSlashes: true });
+  const pathCapped = capField(junitPath || '', MAX_SPEC_PATH_BYTES, { normalizeSlashes: true });
   if (pathCapped.truncated) truncatedFields += 1;
 
   const makeEmptyReport = (status, reason) => {
@@ -801,97 +623,52 @@ export function buildRetryReport(inputPath, { job, format = 'junit' }) {
     }
     return {
       job: jobCapped.text || 'E2E',
-      inputPath: pathCapped.text,
-      sourceFormat: format,
-      firstAttemptCleanProven: format === 'playwright-json' && (status === 'ok' || status === 'empty'),
+      junitPath: pathCapped.text,
+      sourceFormat: /** @type {const} */ ('junit'),
+      firstAttemptCleanProven: false,
       status: /** @type {'ok' | 'empty' | 'missing' | 'unreadable' | 'malformed'} */ (status),
       reason: reasonText,
       counts: {
         total: 0,
-        passedOnFirstAttempt: /** @type {number | null} */ (format === 'playwright-json' ? 0 : null),
-        passedUnproven: 0,
-        flaky: 0,
+        passedOnFirstAttempt: /** @type {null} */ (null),
+        noFailureTag: 0,
+        retriedAfterFailureOutcomeUnknown: 0,
         failed: 0,
         failedAfterRetry: 0,
-        failedWithoutRetry: 0,
         failedRetryUnknown: 0,
         skipped: 0,
-        skippedAfterFailure: 0,
         firstAttemptUnknown: 0,
+        finalOutcomeUnknown: 0,
         observedFirstAttemptFailures: 0,
         observedRetryAttempts: 0,
       },
-      flakyTests: /** @type {Array<{ file: string, name: string, retries: number | null, attempts: number | null }>} */ ([]),
-      failedTests: /** @type {Array<{ file: string, name: string, retries: number | null, attempts: number | null }>} */ ([]),
-      skippedAfterFailureTests: /** @type {Array<{ file: string, name: string, retries: number, attempts: number }>} */ ([]),
+      retriedAfterFailureTests: /** @type {Array<{ file: string, name: string, observedFailedAttempts: number, observedRetries: number, finalOutcome: 'unknown' }>} */ ([]),
+      failedTests: /** @type {Array<{ file: string, name: string, observedRetries: number | null }>} */ ([]),
       truncation: {
         truncatedFields,
-        omittedFlakyTests: 0,
+        omittedRetriedAfterFailureTests: 0,
         omittedFailedTests: 0,
-        omittedSkippedAfterFailureTests: 0,
         truncatedByByteLimit: false,
       },
     };
   };
 
-  if (!existsSync(inputPath)) {
-    return makeEmptyReport('missing', format === 'playwright-json' ? 'Playwright JSON report not found' : 'JUnit file not found');
+  if (!existsSync(junitPath)) {
+    return makeEmptyReport('missing', 'JUnit file not found');
   }
 
   let content;
   try {
-    const st = statSync(inputPath);
+    const st = statSync(junitPath);
     if (!st.isFile()) {
       return makeEmptyReport('unreadable', 'Report path is not a regular file');
     }
     if (st.size > MAX_INPUT_BYTES) {
       return makeEmptyReport('unreadable', `Report exceeds ${MAX_INPUT_BYTES} byte safety limit`);
     }
-    content = readFileSync(inputPath, 'utf8');
+    content = readFileSync(junitPath, 'utf8');
   } catch {
-    return makeEmptyReport('unreadable', format === 'playwright-json' ? 'Failed to read Playwright JSON report' : 'Failed to read JUnit file');
-  }
-
-  if (format === 'playwright-json') {
-    const parsed = parsePlaywrightJsonReport(content);
-    truncatedFields += parsed.truncatedFields;
-    if (parsed.status === 'malformed') return makeEmptyReport('malformed', parsed.reason);
-    if (parsed.status === 'empty') return makeEmptyReport('empty', null);
-
-    const report = makeEmptyReport('ok', null);
-    report.counts.total = parsed.cases.length;
-    report.counts.passedOnFirstAttempt = 0;
-
-    for (const tc of parsed.cases) {
-      if (tc.outcome === 'passed') {
-        report.counts.passedOnFirstAttempt += 1;
-      } else if (tc.outcome === 'skipped') {
-        report.counts.skipped += 1;
-      } else if (tc.outcome === 'skipped_after_failure') {
-        report.counts.skipped += 1;
-        report.counts.skippedAfterFailure += 1;
-        report.counts.observedFirstAttemptFailures += 1;
-        report.counts.observedRetryAttempts += tc.retries;
-        report.skippedAfterFailureTests.push({ file: tc.file, name: tc.name, retries: tc.retries, attempts: tc.attempts });
-      } else if (tc.outcome === 'flaky') {
-        report.counts.flaky += 1;
-        report.counts.observedFirstAttemptFailures += 1;
-        report.counts.observedRetryAttempts += tc.retries;
-        report.flakyTests.push({ file: tc.file, name: tc.name, retries: tc.retries, attempts: tc.attempts });
-      } else if (tc.outcome === 'failed') {
-        report.counts.failed += 1;
-        report.counts.observedFirstAttemptFailures += 1;
-        report.counts.observedRetryAttempts += tc.retries;
-        if (tc.retries > 0) report.counts.failedAfterRetry += 1;
-        else report.counts.failedWithoutRetry += 1;
-        report.failedTests.push({ file: tc.file, name: tc.name, retries: tc.retries, attempts: tc.attempts });
-      }
-    }
-
-    report.flakyTests.sort(compareTestEntries);
-    report.failedTests.sort(compareTestEntries);
-    report.skippedAfterFailureTests.sort(compareTestEntries);
-    return report;
+    return makeEmptyReport('unreadable', 'Failed to read JUnit file');
   }
 
   const parsed = parsePlaywrightJunitXml(content);
@@ -901,34 +678,45 @@ export function buildRetryReport(inputPath, { job, format = 'junit' }) {
 
   const report = makeEmptyReport('ok', null);
   report.counts.total = parsed.cases.length;
-  report.counts.passedOnFirstAttempt = null;
 
   for (const tc of parsed.cases) {
-    if (tc.outcome === 'passed_unproven') {
-      report.counts.passedUnproven += 1;
+    if (tc.outcome === 'no_failure_tag') {
+      report.counts.noFailureTag += 1;
       report.counts.firstAttemptUnknown += 1;
     } else if (tc.outcome === 'skipped_unproven') {
       report.counts.skipped += 1;
       report.counts.firstAttemptUnknown += 1;
-    } else if (tc.outcome === 'flaky') {
-      report.counts.flaky += 1;
+    } else if (tc.outcome === 'retried_after_failure_outcome_unknown') {
+      const retries = tc.observedRetries ?? 1;
+      report.counts.retriedAfterFailureOutcomeUnknown += 1;
+      report.counts.finalOutcomeUnknown += 1;
       report.counts.observedFirstAttemptFailures += 1;
-      report.counts.observedRetryAttempts += tc.retries ?? 0;
-      report.flakyTests.push({ file: tc.file, name: tc.name, retries: tc.retries, attempts: tc.attempts });
+      report.counts.observedRetryAttempts += retries;
+      report.retriedAfterFailureTests.push({
+        file: tc.file,
+        name: tc.name,
+        observedFailedAttempts: tc.observedFailedAttempts ?? retries,
+        observedRetries: retries,
+        finalOutcome: 'unknown',
+      });
     } else if (tc.outcome === 'failed') {
       report.counts.failed += 1;
       report.counts.observedFirstAttemptFailures += 1;
-      if (tc.retries !== null && tc.retries > 0) {
+      if (tc.observedRetries !== null && tc.observedRetries > 0) {
         report.counts.failedAfterRetry += 1;
-        report.counts.observedRetryAttempts += tc.retries;
+        report.counts.observedRetryAttempts += tc.observedRetries;
       } else {
         report.counts.failedRetryUnknown += 1;
       }
-      report.failedTests.push({ file: tc.file, name: tc.name, retries: tc.retries, attempts: tc.attempts });
+      report.failedTests.push({
+        file: tc.file,
+        name: tc.name,
+        observedRetries: tc.observedRetries,
+      });
     }
   }
 
-  report.flakyTests.sort(compareTestEntries);
+  report.retriedAfterFailureTests.sort(compareTestEntries);
   report.failedTests.sort(compareTestEntries);
   return report;
 }
@@ -938,7 +726,7 @@ function plural(count, singular, pluralForm = `${singular}s`) {
 }
 
 /**
- * Format bounded JSON output strictly <= MAX_JSON_BYTES UTF-8 bytes, updating
+ * Format bounded JSON output strictly <= maxBytes UTF-8 bytes, updating
  * explicit omission counts when test arrays must be trimmed.
  *
  * @param {ReturnType<typeof buildRetryReport>} report
@@ -948,9 +736,8 @@ export function formatJsonReport(report, maxBytes = MAX_JSON_BYTES) {
   const clone = {
     ...report,
     counts: { ...report.counts },
-    flakyTests: [...report.flakyTests],
+    retriedAfterFailureTests: [...report.retriedAfterFailureTests],
     failedTests: [...report.failedTests],
-    skippedAfterFailureTests: [...report.skippedAfterFailureTests],
     truncation: { ...report.truncation },
   };
 
@@ -958,12 +745,10 @@ export function formatJsonReport(report, maxBytes = MAX_JSON_BYTES) {
   if (utf8Bytes(serialized) <= maxBytes) return serialized;
 
   clone.truncation.truncatedByByteLimit = true;
-  // Iteratively trim the longest list until serialized UTF-8 byte length fits.
   while (utf8Bytes(serialized) > maxBytes) {
     const lists = [
-      { arr: clone.flakyTests, key: /** @type {const} */ ('omittedFlakyTests') },
+      { arr: clone.retriedAfterFailureTests, key: /** @type {const} */ ('omittedRetriedAfterFailureTests') },
       { arr: clone.failedTests, key: /** @type {const} */ ('omittedFailedTests') },
-      { arr: clone.skippedAfterFailureTests, key: /** @type {const} */ ('omittedSkippedAfterFailureTests') },
     ].filter((l) => l.arr.length > 0);
     if (lists.length === 0) break;
 
@@ -992,11 +777,10 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
   let truncatedFieldCount = report.truncation.truncatedFields;
   const jobCell = escapeAndCap(report.job, escapeMarkdownChar, MAX_JOB_LABEL_BYTES);
   if (jobCell.truncated) truncatedFieldCount += 1;
-  const pathCell = escapeAndCap(report.inputPath, escapeMarkdownChar, MAX_SPEC_PATH_BYTES);
+  const pathCell = escapeAndCap(report.junitPath, escapeMarkdownChar, MAX_SPEC_PATH_BYTES);
   if (pathCell.truncated) truncatedFieldCount += 1;
 
   const heading = `### E2E retry summary — ${jobCell.text}`;
-  const kindLabel = report.sourceFormat === 'playwright-json' ? 'Playwright JSON report' : 'Playwright JUnit report';
 
   if (report.status !== 'ok') {
     const reasonCell = escapeAndCap(report.reason || 'invalid report', escapeMarkdownChar, MAX_REASON_BYTES);
@@ -1004,13 +788,13 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
 
     let detail;
     if (report.status === 'missing') {
-      detail = `No ${kindLabel} found at \`${pathCell.text}\`; retry visibility unavailable (unknown).`;
+      detail = `No Playwright JUnit report found at \`${pathCell.text}\`; retry visibility unavailable (unknown).`;
     } else if (report.status === 'unreadable') {
-      detail = `Could not read ${kindLabel} at \`${pathCell.text}\` (${reasonCell.text}); retry visibility unavailable (unknown).`;
+      detail = `Could not read Playwright JUnit report at \`${pathCell.text}\` (${reasonCell.text}); retry visibility unavailable (unknown).`;
     } else if (report.status === 'malformed') {
-      detail = `${kindLabel} at \`${pathCell.text}\` could not be parsed (${reasonCell.text}); retry visibility unavailable (unknown).`;
+      detail = `Playwright JUnit report at \`${pathCell.text}\` could not be parsed (${reasonCell.text}); retry visibility unavailable (unknown).`;
     } else {
-      detail = `0 tests recorded in ${kindLabel} (genuine empty suite).`;
+      detail = '0 tests recorded in Playwright JUnit report (genuine empty suite).';
     }
 
     const lines = [heading, '', detail, ''];
@@ -1021,84 +805,62 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
     return utf8Bytes(result) <= maxBytes ? result : `${truncateUtf8(result.trimEnd(), maxBytes - 1).text}\n`;
   }
 
-  const { counts, flakyTests, failedTests, skippedAfterFailureTests } = report;
-  /** @type {string[]} */
-  const headerLines = [heading, ''];
+  const { counts, retriedAfterFailureTests, failedTests } = report;
+  const retriedSeg = counts.retriedAfterFailureOutcomeUnknown > 0
+    ? `**${counts.retriedAfterFailureOutcomeUnknown} retried after failure (final outcome unknown)**`
+    : '0 observed retried after failure';
+  const failedDetail = counts.failed > 0
+    ? ` (${counts.failedAfterRetry} after retry, ${counts.failedRetryUnknown} retry unknown)`
+    : '';
+  const failedSeg = counts.failed > 0 ? `**${counts.failed} failed**${failedDetail}` : '0 failed';
+  const noTagSeg = `${counts.noFailureTag} without failure/retry tag (first-attempt status unknown)`;
+  const skipSeg = `${counts.skipped} skipped (first-attempt status unknown)`;
 
-  if (report.sourceFormat === 'playwright-json') {
-    const flakySeg = counts.flaky > 0 ? `**${counts.flaky} flaky (passed on retry)**` : '0 flaky';
-    const failedSeg = counts.failed > 0
-      ? `**${counts.failed} failed** (${counts.failedAfterRetry} after retry, ${counts.failedWithoutRetry} without retry)`
-      : '0 failed';
-    const skipSeg = counts.skippedAfterFailure > 0
-      ? `${counts.skipped} skipped (**${counts.skippedAfterFailure} after first-attempt failure**)`
-      : `${counts.skipped} skipped`;
-    const firstSeg = counts.observedFirstAttemptFailures > 0
-      ? `**${plural(counts.observedFirstAttemptFailures, 'first-attempt failure')}**`
-      : '0 first-attempt failures';
-    headerLines.push(
-      `**${plural(counts.total, 'test')}** (Playwright JSON): ${counts.passedOnFirstAttempt} passed on first attempt, ${flakySeg}, ${failedSeg}, ${skipSeg} — ${firstSeg}, ${plural(counts.observedRetryAttempts, 'retry attempt')}.`,
-      '',
-    );
-  } else {
-    const flakySeg = counts.flaky > 0 ? `**${counts.flaky} observed flaky (passed on retry)**` : '0 observed flaky';
-    const failedDetail = counts.failed > 0
-      ? ` (${counts.failedAfterRetry} after retry, ${counts.failedRetryUnknown} retry unknown)`
-      : '';
-    const failedSeg = counts.failed > 0 ? `**${counts.failed} failed**${failedDetail}` : '0 failed';
-    const passedSeg = `${counts.passedUnproven} passed (first-attempt status unknown)`;
-    const skipSeg = `${counts.skipped} skipped (first-attempt status unknown)`;
-    headerLines.push(
-      `**${plural(counts.total, 'test')}** (JUnit): ${flakySeg}, ${failedSeg}, ${passedSeg}, ${skipSeg} — ${plural(counts.observedFirstAttemptFailures, 'observed first-attempt failure')}, ${plural(counts.observedRetryAttempts, 'observed retry attempt')}, **${plural(counts.firstAttemptUnknown, 'test')} unknown**.`,
-      '',
-    );
-    if (counts.firstAttemptUnknown > 0) {
-      headerLines.push(
-        '_JUnit cannot prove clean first attempts for passing or skipped tests (missing tags can hide retries-disabled runs, failure→skipped retries, or unexpected-pass→expected-failure retries)._',
-        '',
-      );
-    }
-  }
+  const headerLines = [
+    heading,
+    '',
+    `**${plural(counts.total, 'test')}** (JUnit): ${retriedSeg}, ${failedSeg}, ${noTagSeg}, ${skipSeg} — ${plural(counts.observedFirstAttemptFailures, 'observed first-attempt failure')}, ${plural(counts.observedRetryAttempts, 'observed retry attempt')}, **${plural(counts.firstAttemptUnknown, 'test')} first-attempt unknown**, **${plural(counts.finalOutcomeUnknown, 'test')} final-outcome unknown**.`,
+    '',
+    '_Playwright JUnit retry tags prove an observed earlier failure and retry only (final outcome could be passed or skipped); missing tags cannot prove clean first attempts (e.g. legacy retries-disabled runs or unexpected-pass→expected-failure retries)._',
+    '',
+  ];
 
-  /** @type {Array<{ title: string, col3: string, entries: Array<{ file: string, name: string, col3: string }>, kindLabel: string }>} */
+  /** @type {Array<{ title: string, headerRow: string, alignRow: string, entries: Array<{ file: string, name: string, extraCols: string[] }>, kindLabel: string }>} */
   const sections = [];
-  if (flakyTests.length > 0) {
+  if (retriedAfterFailureTests.length > 0) {
     sections.push({
-      title: report.sourceFormat === 'playwright-json' ? '#### Passed on retry (flaky)' : '#### Observed passed on retry (flaky)',
-      col3: 'Attempts',
-      entries: flakyTests.map((e) => ({ file: e.file, name: e.name, col3: e.attempts === null ? 'unknown' : String(e.attempts) })),
-      kindLabel: 'passed-on-retry',
-    });
-  }
-  if (skippedAfterFailureTests.length > 0) {
-    sections.push({
-      title: '#### Skipped after first-attempt failure',
-      col3: 'Attempts',
-      entries: skippedAfterFailureTests.map((e) => ({ file: e.file, name: e.name, col3: String(e.attempts) })),
-      kindLabel: 'skipped-after-failure',
+      title: '#### Retried after failure (final outcome unknown)',
+      headerRow: '| Spec | Test | Observed retries | Final outcome |',
+      alignRow: '| --- | --- | ---: | --- |',
+      entries: retriedAfterFailureTests.map((e) => ({
+        file: e.file,
+        name: e.name,
+        extraCols: [String(e.observedRetries), e.finalOutcome],
+      })),
+      kindLabel: 'retried-after-failure',
     });
   }
   if (failedTests.length > 0) {
     sections.push({
       title: '#### Failed tests',
-      col3: 'Retries',
-      entries: failedTests.map((e) => ({ file: e.file, name: e.name, col3: e.retries === null ? 'unknown' : String(e.retries) })),
+      headerRow: '| Spec | Test | Observed retries |',
+      alignRow: '| --- | --- | ---: |',
+      entries: failedTests.map((e) => ({
+        file: e.file,
+        name: e.name,
+        extraCols: [e.observedRetries === null ? 'unknown' : String(e.observedRetries)],
+      })),
       kindLabel: 'failed',
     });
   }
 
-  if (sections.length === 0 && report.sourceFormat === 'playwright-json') {
-    headerLines.push('No first-attempt failures or retries.', '');
-  }
-
-  // Reserve room for trailing omission/truncation notes so we never exceed maxBytes.
   const reservedFooterBytes = 256;
   const outputLines = [...headerLines];
   let usedBytes = utf8Bytes(`${outputLines.join('\n')}\n`);
   let totalOmittedByBudget = 0;
 
   for (const section of sections) {
-    const tableHeader = [section.title, '', `| Spec | Test | ${section.col3} |`, '| --- | --- | ---: |'];
+    const tableHeader = [section.title, '', section.headerRow, section.alignRow];
     const headerCost = utf8Bytes(`${tableHeader.join('\n')}\n`);
     if (usedBytes + headerCost + reservedFooterBytes > maxBytes) {
       totalOmittedByBudget += section.entries.length;
@@ -1116,7 +878,7 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
       const n = escapeAndCap(entry.name, escapeMarkdownChar, MAX_TEST_NAME_BYTES);
       if (f.truncated) truncatedFieldCount += 1;
       if (n.truncated) truncatedFieldCount += 1;
-      const rowLine = `| \`${f.text}\` | ${n.text} | ${entry.col3} |`;
+      const rowLine = `| \`${f.text}\` | ${n.text} | ${entry.extraCols.join(' | ')} |`;
       const rowCost = utf8Bytes(`${rowLine}\n`);
       if (usedBytes + rowCost + reservedFooterBytes > maxBytes) {
         break;
@@ -1152,28 +914,29 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
 
 /**
  * Emit a single concise, byte-bounded GitHub Actions warning annotation when
- * one or more tests passed only on retry. Never includes raw error text.
+ * one or more tests had an observed failure and retry (final outcome unknown).
+ * Never claims the retry passed and never includes raw error text.
  *
  * @param {ReturnType<typeof buildRetryReport>} report
  * @param {number} [maxBytes]
  * @returns {string | null}
  */
-export function formatFlakyWarningAnnotation(report, maxBytes = MAX_ANNOTATION_BYTES) {
-  if (report.status !== 'ok' || report.flakyTests.length === 0) {
+export function formatRetryWarningAnnotation(report, maxBytes = MAX_ANNOTATION_BYTES) {
+  if (report.status !== 'ok' || report.retriedAfterFailureTests.length === 0) {
     return null;
   }
 
   let truncatedLabels = report.truncation.truncatedFields;
-  const titleCapped = escapeAndCap(`E2E passed on retry (${report.job})`, escapeCommandPropertyChar, MAX_JOB_LABEL_BYTES);
+  const titleCapped = escapeAndCap(`E2E retried after failure (${report.job})`, escapeCommandPropertyChar, MAX_JOB_LABEL_BYTES);
   if (titleCapped.truncated) truncatedLabels += 1;
 
-  const prefix = `::warning title=${titleCapped.text}::${plural(report.flakyTests.length, 'test')} passed only on retry: `;
+  const prefix = `::warning title=${titleCapped.text}::${plural(report.retriedAfterFailureTests.length, 'test')} retried after failure (final outcome unknown): `;
   const prefixBytes = utf8Bytes(prefix);
   if (prefixBytes >= maxBytes) {
     return truncateUtf8(prefix, maxBytes).text;
   }
 
-  const maxItems = Math.min(report.flakyTests.length, MAX_ANNOTATION_ITEMS);
+  const maxItems = Math.min(report.retriedAfterFailureTests.length, MAX_ANNOTATION_ITEMS);
   /** @type {string[]} */
   const included = [];
   let itemsBytes = 0;
@@ -1186,13 +949,13 @@ export function formatFlakyWarningAnnotation(report, maxBytes = MAX_ANNOTATION_B
   };
 
   for (let i = 0; i < maxItems; i += 1) {
-    const entry = report.flakyTests[i];
+    const entry = report.retriedAfterFailureTests[i];
     const f = escapeAndCap(entry.file, escapeCommandMessageChar, MAX_SPEC_PATH_BYTES);
     const n = escapeAndCap(entry.name, escapeCommandMessageChar, MAX_TEST_NAME_BYTES);
     const nextTrunc = truncatedLabels + (f.truncated ? 1 : 0) + (n.truncated ? 1 : 0);
     const item = `${f.text} :: ${n.text}`;
     const sep = included.length > 0 ? '; ' : '';
-    const candidateOmitted = report.flakyTests.length - (included.length + 1);
+    const candidateOmitted = report.retriedAfterFailureTests.length - (included.length + 1);
     const suffix = makeSuffix(candidateOmitted, nextTrunc);
     const nextTotal = prefixBytes + itemsBytes + utf8Bytes(sep) + utf8Bytes(item) + utf8Bytes(suffix);
     if (nextTotal > maxBytes) {
@@ -1203,16 +966,18 @@ export function formatFlakyWarningAnnotation(report, maxBytes = MAX_ANNOTATION_B
     truncatedLabels = nextTrunc;
   }
 
-  const omitted = report.flakyTests.length - included.length;
+  const omitted = report.retriedAfterFailureTests.length - included.length;
   const suffix = makeSuffix(omitted, truncatedLabels);
-  const body = included.length > 0 ? `${included.join('; ')}${suffix}` : `${plural(omitted, 'test')} omitted due to byte limit${truncatedLabels > 0 ? ` (${truncatedLabels} truncated)` : ''}`;
+  const body = included.length > 0
+    ? `${included.join('; ')}${suffix}`
+    : `${plural(omitted, 'test')} omitted due to byte limit${truncatedLabels > 0 ? ` (${truncatedLabels} truncated)` : ''}`;
   const line = `${prefix}${body}`;
   return utf8Bytes(line) <= maxBytes ? line : truncateUtf8(line, maxBytes).text;
 }
 
 /** @param {string[]} argv */
 export function parseCliArgs(argv) {
-  /** @type {{ junit?: string, playwrightJson?: string, job?: string, summaryPath?: string, useStepSummary: boolean, githubAnnotations: boolean, json: boolean }} */
+  /** @type {{ junit?: string, job?: string, summaryPath?: string, useStepSummary: boolean, githubAnnotations: boolean, json: boolean }} */
   const parsed = {
     useStepSummary: false,
     githubAnnotations: false,
@@ -1232,10 +997,6 @@ export function parseCliArgs(argv) {
     switch (arg) {
       case '--junit':
         parsed.junit = requireValue(arg, i);
-        i += 1;
-        break;
-      case '--playwright-json':
-        parsed.playwrightJson = requireValue(arg, i);
         i += 1;
         break;
       case '--job':
@@ -1260,11 +1021,8 @@ export function parseCliArgs(argv) {
     }
   }
 
-  if (Boolean(parsed.junit) === Boolean(parsed.playwrightJson)) {
-    throw new Error('Usage: provide exactly one of --junit <file> or --playwright-json <file>.');
-  }
-  if (!parsed.job) {
-    throw new Error('Usage: --job <name> is required.');
+  if (!parsed.junit || !parsed.job) {
+    throw new Error('Usage: --junit <file> and --job <name> are required.');
   }
 
   return parsed;
@@ -1291,10 +1049,7 @@ export function runCli(
     return 1;
   }
 
-  const report = options.playwrightJson
-    ? buildRetryReport(options.playwrightJson, { job: options.job, format: 'playwright-json' })
-    : buildRetryReport(options.junit, { job: options.job, format: 'junit' });
-
+  const report = buildRetryReport(options.junit, { job: options.job });
   const markdown = formatMarkdownSummary(report);
   const summaryTarget = options.summaryPath ?? (options.useStepSummary ? env.GITHUB_STEP_SUMMARY : undefined);
   if (summaryTarget) {
@@ -1306,7 +1061,7 @@ export function runCli(
   } else {
     writeStdout(markdown);
     if (options.githubAnnotations) {
-      const warning = formatFlakyWarningAnnotation(report);
+      const warning = formatRetryWarningAnnotation(report);
       if (warning) {
         writeStdout(`${warning}\n`);
       }
