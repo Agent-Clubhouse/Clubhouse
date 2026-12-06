@@ -183,4 +183,75 @@ describe('provider-move-bootstrap (#4765)', () => {
     expect(loaded).toHaveLength(saved);
     expect(loaded[loaded.length - 1].messageId).toBe('m20');
   });
+
+  describe('QA4836 owned private persistence and bounded replay', () => {
+    const message = (id: string, text = 'pending work') => ({
+      messageId: id,
+      source: 'user' as const,
+      queuedAt: 100,
+      text,
+    });
+
+    it('QA4836 refuses a hard-linked predictable temp file without touching its target (H1)', async () => {
+      const dir = path.dirname(transcriptPath('agent-1', 'sess-1'));
+      await fsp.mkdir(dir, { recursive: true });
+      const victim = path.join(state.userData, 'outside-sentinel');
+      await fsp.writeFile(victim, 'ORIGINAL');
+      await fsp.link(victim, path.join(dir, 'preserved-queue.json.tmp'));
+      await savePreservedQueue('agent-1', [message('q1')]);
+      expect(await fsp.readFile(victim, 'utf8')).toBe('ORIGINAL');
+    });
+
+    it.skipIf(process.platform === 'win32')('QA4836 keeps queue private when a regular temp file already exists (H1)', async () => {
+      const dir = path.dirname(transcriptPath('agent-1', 'sess-1'));
+      await fsp.mkdir(dir, { recursive: true });
+      const tmp = path.join(dir, 'preserved-queue.json.tmp');
+      await fsp.writeFile(tmp, 'old');
+      await fsp.chmod(tmp, 0o644);
+      await savePreservedQueue('agent-1', [message('q1')]);
+      expect((await fsp.stat(path.join(dir, 'preserved-queue.json'))).mode & 0o777).toBe(0o600);
+    });
+
+    it('QA4836 refuses reads and clears through a linked agent folder (H1)', async () => {
+      const dir = path.dirname(transcriptPath('agent-1', 'sess-1'));
+      await fsp.mkdir(path.dirname(dir), { recursive: true });
+      const outside = path.join(state.userData, 'outside');
+      await fsp.mkdir(outside);
+      const victim = path.join(outside, 'preserved-queue.json');
+      await fsp.writeFile(victim, JSON.stringify({ version: 1, messages: [message('outside', 'OUTSIDE SENTINEL')] }));
+      await fsp.symlink(outside, dir, 'dir');
+      const read = await readPreservedQueue('agent-1');
+      await clearPreservedQueue('agent-1');
+      expect({ read: read.length, exists: await fsp.stat(victim).then(() => true, () => false) }).toEqual({ read: 0, exists: true });
+    });
+
+    it('QA4836 refuses hard-linked preserved-queue.json on read, save, and clear (H1)', async () => {
+      const dir = path.dirname(transcriptPath('agent-1', 'sess-1'));
+      await fsp.mkdir(dir, { recursive: true });
+      const victim = path.join(state.userData, 'linked-outside.json');
+      await fsp.writeFile(victim, JSON.stringify({ version: 1, messages: [message('outside', 'LINKED')] }));
+      await fsp.link(victim, path.join(dir, 'preserved-queue.json'));
+      expect(await readPreservedQueue('agent-1')).toEqual([]);
+      await clearPreservedQueue('agent-1');
+      expect(await fsp.stat(path.join(dir, 'preserved-queue.json')).then(() => true, () => false)).toBe(true);
+      await expect(savePreservedQueue('agent-1', [message('q1')])).rejects.toThrow();
+      expect(await fsp.readFile(victim, 'utf8')).toContain('LINKED');
+    });
+
+    it('QA4836 never acknowledges queued messages omitted from a bounded replay chunk and delivers all chunks without loss (M2)', async () => {
+      const messages = Array.from({ length: 20 }, (_, i) => message(`q${i}`, `QUEUE-${i}-${'x'.repeat(970)}`));
+      const count = await savePreservedQueue('agent-1', messages);
+      expect(count).toBe(20);
+      const loaded = await readPreservedQueue('agent-1');
+      const replay = await buildProviderMoveBootstrap('agent-1', provenance, loaded);
+      expect(replay.preservedQueuedCount).toBeGreaterThan(0);
+      expect(replay.preservedQueuedCount).toBeLessThan(20);
+      expect(replay.deliveredQueuedIds).toHaveLength(replay.preservedQueuedCount);
+      expect(replay.remainingQueuedCount).toBe(20 - replay.preservedQueuedCount);
+      for (const id of replay.deliveredQueuedIds) {
+        expect(replay.text).toContain(`QUEUE-${id.slice(1)}-`);
+      }
+      expect(replay.text).not.toContain('QUEUE-19-');
+    });
+  });
 });

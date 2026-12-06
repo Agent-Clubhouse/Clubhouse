@@ -657,5 +657,88 @@ describe('agent-lifecycle', () => {
       });
       expect(result.content[0].text).not.toContain('Keep this message');
     });
+
+    it('QA4836 refuses to stop if preservation failed (H2)', async () => {
+      mocks.getAgentRuntime.mockReturnValue({
+        kind: 'chat',
+        getState: () => 'running',
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: [],
+          pendingQuestionIds: [],
+          queuedMessages: [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'keep' }],
+          hasActiveTurn: true,
+        }),
+      });
+      mocks.savePreservedQueue.mockRejectedValueOnce(Object.assign(new Error('disk full'), { code: 'ENOSPC' }));
+      const result = await sleepAgent({ ...request, force: true });
+      expect(result.isError).toBe(true);
+      expect(parsed(result)).toMatchObject({ status: 'refused', reason: 'queue_preservation_failed', queuedMessageCount: 1 });
+      expect(system.killAgent).not.toHaveBeenCalled();
+    });
+
+    it('QA4836 retains messages arriving while the queue save awaits (M1)', async () => {
+      const queued = [{ messageId: 'q1', source: 'user', queuedAt: 1, text: 'first' }];
+      mocks.getAgentRuntime.mockReturnValue({
+        kind: 'chat',
+        getState: () => 'running',
+        getPendingSnapshot: () => ({
+          pendingPermissionIds: [],
+          pendingQuestionIds: [],
+          queuedMessages: [...queued],
+          hasActiveTurn: true,
+        }),
+      });
+      mocks.savePreservedQueue.mockImplementationOnce(async () => {
+        queued.push({ messageId: 'q2', source: 'user', queuedAt: 2, text: 'late' });
+        return 1;
+      });
+      const result = await sleepAgent({ ...request, force: true });
+      expect(result.isError).toBeFalsy();
+      expect(system.killAgent).toHaveBeenCalled();
+      expect(mocks.savePreservedQueue.mock.calls.at(-1)?.[1]).toEqual(queued);
+    });
+
+    it('QA4836 never clears undelivered preserved messages when a later bounded chunk cannot be delivered on wake (M2)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        movedAt: '2026-12-06T02:00:00.000Z',
+        transcriptSessionId: 'sess-prev',
+        bootstrapPending: true,
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'codex-cli', worktreePath: '/proj/wt', freeAgentMode: false, providerMove: move,
+      }]);
+      const preserved = [
+        { messageId: 'q1', source: 'user', queuedAt: 100, text: 'First chunk item' },
+        { messageId: 'q2', source: 'user', queuedAt: 101, text: 'Second chunk item' },
+      ];
+      mocks.readPreservedQueue.mockResolvedValue(preserved);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\n- [user] First chunk item',
+        routedSummary: 'Provider moved from claude-code to codex-cli.',
+        sessionId: 'sess-prev',
+        itemCount: 2,
+        preservedQueuedCount: 1,
+        deliveredQueuedIds: ['q1'],
+        remainingQueuedCount: 1,
+        truncated: false,
+      });
+      mocks.deliverNow.mockResolvedValueOnce('stopping');
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const result = await wakeWiredAgent(request);
+      expect(result.isError).toBeFalsy();
+      expect(mocks.clearPreservedQueue).not.toHaveBeenCalled();
+      expect(parsed(result)).toMatchObject({
+        status: 'running',
+        bootstrapDelivered: true,
+        bootstrap: { preservedQueuedCount: 1, preservedQueuedRemaining: 1 },
+      });
+    });
   });
 });

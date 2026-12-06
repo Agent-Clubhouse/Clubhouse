@@ -3113,4 +3113,53 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
       await runtime.stop();
     }
   });
+
+  it('QA4836 snapshots every accepted queued message within the 32 KiB byte budget (M2)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', data: {} });
+    await flush();
+    try {
+      for (let i = 0; i < 21; i++) {
+        await runtime.sendMessage(`pending-${i}`, { source: 'user', delivery: 'queued' });
+      }
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(21);
+      const snap = runtime.getPendingSnapshot();
+      expect(snap.queuedMessages).toHaveLength(21);
+      expect(snap.queuedMessages[0].text).toBe('pending-0');
+      expect(snap.queuedMessages[20].text).toBe('pending-20');
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('QA4836 freezes queue mutations across stop preservation and restores live queue on release (M1)', async () => {
+    const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: {} });
+    await flush();
+    try {
+      await runtime.sendMessage('queued-before-freeze', { source: 'user', delivery: 'queued' });
+      const freeze = runtime.freezeQueueForStop();
+      expect(freeze.snapshot().queuedMessages.map((m) => m.text)).toEqual(['queued-before-freeze']);
+
+      // Concurrent enqueue is refused while frozen.
+      await expect(runtime.sendMessage('late-while-frozen', { source: 'user', delivery: 'queued' })).rejects.toThrow(/frozen|stopping/i);
+
+      // Turn ending while frozen must not drain the queued item out from under preservation.
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { reason: 'completed' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(0);
+      expect(freeze.snapshot().queuedMessages.map((m) => m.text)).toEqual(['queued-before-freeze']);
+
+      // Releasing without discard restores the live queue and drains it now that the runtime is idle.
+      freeze.release(false);
+      await flush();
+      expect(driver.last.sent).toHaveLength(1);
+    } finally {
+      await runtime.stop();
+    }
+  });
 });
