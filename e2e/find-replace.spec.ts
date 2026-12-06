@@ -44,15 +44,26 @@ test.describe.configure({ mode: 'serial' });
 async function focusEditor() {
   const viewLines = window.locator('.monaco-editor .view-lines').first();
   await viewLines.click();
-  await window.waitForTimeout(300);
+  await expect(window.locator('.monaco-editor .view-overlays.focused').first()).toBeVisible({ timeout: 5_000 });
+}
+
+/** Focus the editor on a known repeated keyword token (`export` appears on lines 2 and 6). */
+async function focusEditorOnExportToken() {
+  const exportToken = window.locator('.monaco-editor .view-lines .view-line > span > span', {
+    hasText: /^\s*export\s*$/,
+  }).first();
+  await expect(exportToken).toBeVisible({ timeout: 5_000 });
+  await exportToken.click();
+  await expect(window.locator('.monaco-editor .view-overlays.focused').first()).toBeVisible({ timeout: 5_000 });
+  await expect(window.locator('.monaco-editor .cursors-layer > .cursor')).toHaveCount(1, { timeout: 3_000 });
 }
 
 /** Open find widget via Cmd+F after focusing editor. */
 async function openFind() {
   await focusEditor();
   await window.keyboard.press('ControlOrMeta+f');
-  await window.waitForTimeout(500);
   await expect(window.locator('.monaco-editor .find-widget.visible')).toBeVisible({ timeout: 5_000 });
+  await expect(window.locator('.find-widget .find-part textarea.input').first()).toBeFocused({ timeout: 5_000 });
 }
 
 /** Open find+replace by opening find and clicking the Toggle Replace button. */
@@ -64,16 +75,16 @@ async function openFindReplace() {
   const isExpanded = await toggleBtn.getAttribute('aria-expanded');
   if (isExpanded !== 'true') {
     await toggleBtn.click();
-    await window.waitForTimeout(300);
   }
-  // Verify replace part is visible
+  // Verify replace part is visible and expanded
+  await expect(toggleBtn).toHaveAttribute('aria-expanded', 'true', { timeout: 3_000 });
   await expect(window.locator('.find-widget.replaceToggled')).toBeVisible({ timeout: 3_000 });
 }
 
-/** Close find widget via Escape. */
+/** Close find widget via Escape and wait until it is hidden. */
 async function closeFindWidget() {
   await window.keyboard.press('Escape');
-  await window.waitForTimeout(300);
+  await expect(window.locator('.monaco-editor .find-widget.visible')).toBeHidden({ timeout: 5_000 });
 }
 
 // ---------------------------------------------------------------------------
@@ -96,10 +107,10 @@ test.beforeAll(async () => {
     );
     win?.setSize(1280, 800);
   });
-  await window.waitForTimeout(500);
+  await expect.poll(() => window.evaluate(() => globalThis.innerWidth), { timeout: 5_000 }).toBeLessThanOrEqual(1280);
+  await expect.poll(() => window.evaluate(() => globalThis.innerHeight), { timeout: 5_000 }).toBeLessThanOrEqual(800);
   await addProject(electronApp, window, FIXTURE_DIR);
   await assertActiveProject(window, path.basename(FIXTURE_DIR));
-  await window.waitForTimeout(1_000);
 });
 
 test.afterAll(async () => {
@@ -127,12 +138,11 @@ test.describe('Find Widget Activation', () => {
     const fileNode = fileTree.locator('[role="treeitem"][data-path$="sample.ts"]');
     await expect(fileNode).toBeVisible({ timeout: 10_000 });
     await fileNode.click();
-    await window.waitForTimeout(500);
 
-    // Wait for Monaco editor to load
-    await window.waitForSelector('.monaco-editor .view-lines', { timeout: 15_000 });
+    // Wait for Monaco editor to load sample.ts content
     const editorContent = window.locator('.monaco-editor .view-lines');
-    await expect(editorContent).toBeVisible({ timeout: 10_000 });
+    await expect(editorContent).toBeVisible({ timeout: 15_000 });
+    await expect(editorContent).toContainText('export function greet', { timeout: 10_000 });
   });
 
   test('Cmd+F opens the find widget', async () => {
@@ -150,13 +160,12 @@ test.describe('Find Widget Activation', () => {
   test('Escape closes the find widget', async () => {
     await closeFindWidget();
     const findWidget = window.locator('.monaco-editor .find-widget.visible');
-    await expect(findWidget).not.toBeVisible({ timeout: 3_000 });
+    await expect(findWidget).toBeHidden({ timeout: 3_000 });
   });
 
   test('Cmd+Option+F opens find and replace widget', async () => {
     await focusEditor();
     await window.keyboard.press('ControlOrMeta+Alt+f');
-    await window.waitForTimeout(500);
 
     // Find widget should appear with replace toggled
     const findWidget = window.locator('.monaco-editor .find-widget.visible.replaceToggled');
@@ -176,7 +185,6 @@ test.describe('Find Widget Activation', () => {
     const toggleBtn = window.locator('.find-widget .button.toggle[aria-label="Toggle Replace"]');
     await expect(toggleBtn).toBeVisible({ timeout: 3_000 });
     await toggleBtn.click();
-    await window.waitForTimeout(300);
 
     // Widget should now have replaceToggled class
     const widget = window.locator('.find-widget.replaceToggled');
@@ -199,43 +207,35 @@ test.describe('Search and Match Highlighting', () => {
 
     // Type "name" — sample.ts has multiple occurrences
     await window.keyboard.type('name', { delay: 50 });
-    await window.waitForTimeout(500);
 
-    // Match highlights should appear (Monaco uses .findMatch and .currentFindMatch)
+    // Wait for Monaco's debounced search to report matches and render highlights
+    await expect(window.locator('.find-widget .matchesCount')).toHaveText(/\d+\s+of\s+\d+/, { timeout: 5_000 });
     const highlights = window.locator('.monaco-editor .cdr.findMatch, .monaco-editor .cdr.currentFindMatch');
     await expect(highlights.first()).toBeVisible({ timeout: 5_000 });
-    const count = await highlights.count();
-    expect(count).toBeGreaterThan(1); // "name" appears multiple times in sample.ts
+    await expect.poll(() => highlights.count(), { timeout: 5_000 }).toBeGreaterThan(1); // "name" appears multiple times in sample.ts
   });
 
   test('match count is displayed in the find widget', async () => {
     // The find widget shows match count like "1 of 7"
     const matchInfo = window.locator('.find-widget .matchesCount');
     await expect(matchInfo).toBeVisible({ timeout: 3_000 });
-    const text = await matchInfo.textContent();
-    expect(text).toMatch(/\d+\s+of\s+\d+/);
+    await expect(matchInfo).toHaveText(/\d+\s+of\s+\d+/);
   });
 
   test('Enter navigates to next match', async () => {
     const matchInfo = window.locator('.find-widget .matchesCount');
-    const initialText = await matchInfo.textContent();
+    const initialText = (await matchInfo.textContent()) ?? '';
 
     await window.keyboard.press('Enter');
-    await window.waitForTimeout(300);
-
-    const nextText = await matchInfo.textContent();
-    expect(nextText).not.toEqual(initialText);
+    await expect(matchInfo).not.toHaveText(initialText, { timeout: 3_000 });
   });
 
   test('Shift+Enter navigates to previous match', async () => {
     const matchInfo = window.locator('.find-widget .matchesCount');
-    const initialText = await matchInfo.textContent();
+    const initialText = (await matchInfo.textContent()) ?? '';
 
     await window.keyboard.press('Shift+Enter');
-    await window.waitForTimeout(300);
-
-    const prevText = await matchInfo.textContent();
-    expect(prevText).not.toEqual(initialText);
+    await expect(matchInfo).not.toHaveText(initialText, { timeout: 3_000 });
   });
 
   test('find widget option toggles are visible (case, word, regex)', async () => {
@@ -266,24 +266,26 @@ test.describe('Replace Functionality', () => {
     await findInput.click();
     await window.keyboard.press('ControlOrMeta+a');
     await window.keyboard.type('_defaultName', { delay: 50 });
-    await window.waitForTimeout(500);
+    await expect(findInput).toHaveValue('_defaultName', { timeout: 3_000 });
 
-    // Verify we found the match
+    // Wait for Monaco to recompute matches for the unique `_defaultName` token
     const matchInfo = window.locator('.find-widget .matchesCount');
-    await expect(matchInfo).toContainText('of', { timeout: 3_000 });
+    await expect(matchInfo).toHaveText('1 of 1', { timeout: 5_000 });
 
     // Type replacement in the replace textarea
     const replaceInput = window.locator('.find-widget .replace-part textarea.input').first();
     await replaceInput.click();
     await window.keyboard.type('_replacedName', { delay: 50 });
-    await window.waitForTimeout(300);
+    await expect(replaceInput).toHaveValue('_replacedName', { timeout: 3_000 });
 
     // Click the Replace button (single replacement)
     const replaceBtn = window.locator('.find-widget .codicon-find-replace[aria-label*="Replace"]').first();
     await replaceBtn.click();
-    await window.waitForTimeout(500);
 
-    // Dirty indicator should appear (the orange dot on the file's tab)
+    // Replacement mutates the editor buffer, clears remaining matches, and marks file dirty
+    const viewLines = window.locator('.monaco-editor .view-lines');
+    await expect(viewLines).toContainText('_replacedName', { timeout: 5_000 });
+    await expect(matchInfo).toHaveText('No results', { timeout: 5_000 });
     const dirtyDot = window.getByTestId('files-tab-strip').getByTitle('Unsaved changes');
     await expect(dirtyDot).toBeVisible({ timeout: 5_000 });
   });
@@ -294,11 +296,13 @@ test.describe('Replace Functionality', () => {
 
     // Undo the replacement
     await window.keyboard.press('ControlOrMeta+z');
-    await window.waitForTimeout(500);
 
-    // Dirty state should clear since we're back to original
+    // Buffer restores `_defaultName` and dirty state clears
+    const viewLines = window.locator('.monaco-editor .view-lines');
+    await expect(viewLines).toContainText('_defaultName', { timeout: 5_000 });
+    await expect(viewLines).not.toContainText('_replacedName', { timeout: 5_000 });
     const dirtyDot = window.getByTestId('files-tab-strip').getByTitle('Unsaved changes');
-    await expect(dirtyDot).not.toBeVisible({ timeout: 5_000 });
+    await expect(dirtyDot).toBeHidden({ timeout: 5_000 });
   });
 });
 
@@ -329,32 +333,36 @@ test.describe('Find Widget Theme Integration', () => {
 
 test.describe('Multi-cursor Find Keybindings', () => {
   test('Cmd+D adds selection to next find match without crashing', async () => {
-    await focusEditor();
+    await focusEditorOnExportToken();
+    const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
+    const selections = window.locator('.monaco-editor .selected-text');
 
-    // Cmd+D should not crash the editor
+    // First Cmd+D selects the word under cursor; second adds the next match (`export` on line 6)
     await window.keyboard.press('ControlOrMeta+d');
-    await window.waitForTimeout(300);
+    await expect(selections).toHaveCount(1, { timeout: 3_000 });
     await window.keyboard.press('ControlOrMeta+d');
-    await window.waitForTimeout(300);
+    await expect(cursors).toHaveCount(2, { timeout: 3_000 });
 
     await assertNotBlankScreen(window);
 
-    // Escape to deselect any multi-cursors
+    // Escape collapses secondary cursors back to one
     await window.keyboard.press('Escape');
-    await window.waitForTimeout(200);
+    await expect(cursors).toHaveCount(1, { timeout: 3_000 });
   });
 
   test('Cmd+Shift+L selects all occurrences without crashing', async () => {
-    await focusEditor();
+    await focusEditorOnExportToken();
+    const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
 
+    // Selects both `export` occurrences in sample.ts (lines 2 and 6)
     await window.keyboard.press('ControlOrMeta+Shift+l');
-    await window.waitForTimeout(500);
+    await expect(cursors).toHaveCount(2, { timeout: 3_000 });
 
     await assertNotBlankScreen(window);
 
-    // Escape to deselect
+    // Escape collapses secondary cursors back to one
     await window.keyboard.press('Escape');
-    await window.waitForTimeout(200);
+    await expect(cursors).toHaveCount(1, { timeout: 3_000 });
   });
 });
 
@@ -375,18 +383,25 @@ test.describe('Find/Replace Console Errors', () => {
 
   test('exercise find/replace to collect any errors', async () => {
     await openFind();
-    await window.keyboard.type('greet', { delay: 30 });
-    await window.waitForTimeout(300);
+    const matchInfo = window.locator('.find-widget .matchesCount');
+    await window.keyboard.press('ControlOrMeta+a');
+    await window.keyboard.type('name', { delay: 30 });
+    await expect(matchInfo).toHaveText(/\d+\s+of\s+[2-9]\d*/, { timeout: 5_000 });
+    const initialMatch = (await matchInfo.textContent()) ?? '';
+
     await window.keyboard.press('Enter');
-    await window.waitForTimeout(200);
+    await expect(matchInfo).not.toHaveText(initialMatch, { timeout: 3_000 });
+
     await window.keyboard.press('Shift+Enter');
-    await window.waitForTimeout(200);
+    await expect(matchInfo).toHaveText(initialMatch, { timeout: 3_000 });
     await closeFindWidget();
 
     // Open find+replace via toggle
     await openFindReplace();
     await closeFindWidget();
 
+    // Residual observation window: checks for the absence of deferred async
+    // console errors after find/replace teardown (no completion event exists).
     await window.waitForTimeout(500);
   });
 
