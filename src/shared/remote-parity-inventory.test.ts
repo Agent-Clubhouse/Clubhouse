@@ -363,3 +363,18 @@ it('backs the #4662 managed-library and template write channels with registered 
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4662 managed agent creation, switching and settings write channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.CREATE_AGENT, 'POST', '/api/v1/projects/project/managed/agents', 'POST /api/v1/projects/:id/managed/agents'],
+    [IPC.MANAGED.CONVERT_AGENT, 'POST', '/api/v1/projects/project/agents/agent/managed/convert', 'POST /api/v1/projects/:id/agents/:id/managed/convert'],
+    [IPC.MANAGED.UNMANAGE, 'POST', '/api/v1/projects/project/agents/agent/managed/unmanage', 'POST /api/v1/projects/:id/agents/:id/managed/unmanage'],
+    [IPC.MANAGED.APPLY_SETTINGS, 'POST', '/api/v1/projects/project/agents/agent/managed/settings', 'POST /api/v1/projects/:id/agents/:id/managed/settings'],
+    [IPC.MANAGED.SET_CLUBHOUSE_FEATURES, 'PATCH', '/api/v1/projects/project/agents/agent/managed/clubhouse-features', 'PATCH /api/v1/projects/:id/agents/:id/managed/clubhouse-features'],
+    [IPC.MANAGED.REMOVE_PERSONA_COPIES, 'POST', '/api/v1/projects/project/agents/agent/managed/persona-copies/remove', 'POST /api/v1/projects/:id/agents/:id/managed/persona-copies/remove'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});

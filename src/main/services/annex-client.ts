@@ -131,24 +131,37 @@ import {
 } from '../../shared/remote-managed-reads';
 import {
   MANAGED_WRITES_LIMITS,
+  type RemoteApplyManagedSettingsInput,
+  type RemoteConvertManagedAgentInput,
+  type RemoteCreateManagedAgentInput,
   type RemoteCreateManagedPartInput,
+  type RemoteCreatedManagedAgent,
   type RemoteDeleteManagedPartInput,
   type RemoteForkManagedPartInput,
+  type RemoteRemovePersonaCopiesInput,
   type RemoteRestorePartRevisionInput,
+  type RemoteSetClubhouseFeaturesInput,
   type RemoteTemplateFromAgentInput,
+  type RemoteUnmanageAgentInput,
   type RemoteUpdateManagedPartInput,
 } from '../../shared/remote-managed-writes';
 import {
+  applyRemoteManagedSettings,
+  convertRemoteAgentToManaged,
+  createRemoteManagedAgent,
   createRemoteManagedPart,
   createRemoteTemplateFromAgent,
   deleteRemoteManagedPart,
   deleteRemoteManagedTemplate,
   forkRemoteManagedPart,
+  removeRemotePersonaCopies,
   restoreRemotePartRevision,
+  setRemoteClubhouseFeatures,
+  unmanageRemoteAgent,
   updateRemoteManagedPart,
   type ManagedWritesTransport,
 } from './annex-managed-writes-client';
-import type { ManagedTemplate } from '../../shared/managed-agents-types';
+import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
@@ -5177,6 +5190,59 @@ export function requestCreateTemplateFromAgent(
   input: RemoteTemplateFromAgentInput,
 ): Promise<ManagedTemplate> {
   return createRemoteTemplateFromAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestCreateManagedAgent(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteCreateManagedAgentInput,
+): Promise<RemoteCreatedManagedAgent> {
+  return createRemoteManagedAgent(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestConvertAgentToManaged(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteConvertManagedAgentInput,
+): Promise<ManagedAgentSetup> {
+  return convertRemoteAgentToManaged(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestUnmanageAgent(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteUnmanageAgentInput,
+): Promise<void> {
+  return unmanageRemoteAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestApplyManagedSettings(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteApplyManagedSettingsInput,
+): Promise<void> {
+  return applyRemoteManagedSettings(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestSetClubhouseFeatures(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteSetClubhouseFeaturesInput,
+): Promise<boolean> {
+  return setRemoteClubhouseFeatures(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestRemovePersonaCopies(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteRemovePersonaCopiesInput,
+): Promise<ManagedPersonaCopiesRemoval> {
+  return removeRemotePersonaCopies(managedWritesTransport, fingerprint, projectId, agentId, input);
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

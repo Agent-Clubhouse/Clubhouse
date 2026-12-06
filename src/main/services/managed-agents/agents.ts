@@ -219,15 +219,28 @@ async function confirmCreationContext(projectPath: string, config: DurableAgentC
   if (!primary.readable || rows.length !== 1 || rows[0].contextWindow !== choice) throw new ManagedError('failed', 'The requested Context choice could not be confirmed in the durable record.');
 }
 
-export async function createManagedAgent(projectPath: string, input: CreateManagedAgentInput, checkAccess?: NewAgentAccessCheck, prepared?: PreparedManagedCreation): Promise<DurableAgentConfig> {
+export interface ManagedAgentCommitHooks {
+  assertBeforeWrite?: () => void;
+  onCommitted?: () => void;
+}
+
+export async function createManagedAgent(
+  projectPath: string,
+  input: CreateManagedAgentInput,
+  checkAccess?: NewAgentAccessCheck,
+  prepared?: PreparedManagedCreation,
+  commitHooks?: ManagedAgentCommitHooks,
+): Promise<DurableAgentConfig> {
   if (input.managed === false) return createPlainAgent(projectPath, input, checkAccess);
   const service = managedAgents();
   const { settings, setup } = prepared ?? await prepareManagedAgentCreation(projectPath, input, checkAccess);
   if (prepared) await validateCreationContext(projectPath, settings);
   if (prepared) checkAccess?.(accessWithResolvedExecutionPolicy(newAgentLevel(projectPath, settings.access ?? settings.freeAgentMode), settings), 'settings');
+  commitHooks?.assertBeforeWrite?.();
   // Managed agents always get their own folder: a worktree in a git project, a plain folder otherwise.
   // Only the setup goes in it, delivered at start: never the project's legacy agent defaults (#3243).
   const config = await createAgentRecord(projectPath, input, settings);
+  commitHooks?.onCommitted?.();
   try {
     await service.saveSetup(projectPath, config.id, setup);
     // What createDurable doesn't take: orchestration, effort, auto-sleep, the helper template and permissions.
@@ -648,7 +661,12 @@ async function createAgentPart(name: string, description: string, content: Manag
  * switch fails. The setup is checked before any part is made, and a switch
  * that fails after that removes the parts it made.
  */
-export async function convertToManaged(projectPath: string, agentId: string, options: { keep: boolean; templateId?: string }): Promise<ManagedAgentSetup> {
+export async function convertToManaged(
+  projectPath: string,
+  agentId: string,
+  options: { keep: boolean; templateId?: string },
+  commitHooks?: ManagedAgentCommitHooks,
+): Promise<ManagedAgentSetup> {
   const service = managedAgents();
   const agent = await agentForConvert(projectPath, agentId);
   if (agent.managed) {
@@ -664,12 +682,15 @@ export async function convertToManaged(projectPath: string, agentId: string, opt
     return switchWith(projectPath, agent, provider, await readInstructionsOf(provider, agent.worktreePath), async () => {
       await stillUnmanaged(projectPath, agentId);
       return service.saveSetup(projectPath, agentId, setup);
-    }, () => {
-      const applied = settingsForConvert(provider.id, settings, agent.model);
-      if (settings.effort && applied.effort === undefined) {
-        appLog('core:managed', 'info', 'Switch to managed: the template\'s effort was left out, since the agent runs another model', { meta: { agentId, templateId: options.templateId } });
-      }
-      return applyManagedSettings(projectPath, agentId, applied);
+    }, {
+      after: () => {
+        const applied = settingsForConvert(provider.id, settings, agent.model);
+        if (settings.effort && applied.effort === undefined) {
+          appLog('core:managed', 'info', 'Switch to managed: the template\'s effort was left out, since the agent runs another model', { meta: { agentId, templateId: options.templateId } });
+        }
+        return applyManagedSettings(projectPath, agentId, applied);
+      },
+      ...(commitHooks && { commitHooks }),
     });
   }
   const plan = await planConvert(projectPath, agent, agent.worktreePath, provider);
@@ -696,7 +717,7 @@ export async function convertToManaged(projectPath: string, agentId: string, opt
     }
     await stillUnmanaged(projectPath, agentId);
     return service.saveSetup(projectPath, agentId, { blocks, skills, mcps });
-  });
+  }, commitHooks ? { commitHooks } : {});
 }
 
 /** Right before the save: another switch of this agent may have finished meanwhile. Its parts stay, these go. */
@@ -753,14 +774,17 @@ async function switchWith(
   provider: OrchestratorProvider,
   onDisk: string,
   build: (make: MakePart) => Promise<ManagedAgentSetup>,
-  after?: () => Promise<void>,
+  opts: { after?: () => Promise<void>; commitHooks?: ManagedAgentCommitHooks } = {},
 ): Promise<ManagedAgentSetup> {
+  const { after, commitHooks } = opts;
+  commitHooks?.assertBeforeWrite?.();
   await removeLeftoverParts(agent);
   const made: string[] = [];
   const pending: PendingSwitch = { startedAt: new Date().toISOString(), parts: made };
   let backup: string | null = null;
   let saved: ManagedAgentSetup;
   try {
+    commitHooks?.assertBeforeWrite?.();
     await writePendingSwitch(agent.id, pending);
     backup = await backupInstructions(agent.id, provider.conventions.legacyInstructionsFile, onDisk);
     await keepMcpFile(projectPath, agent.worktreePath, provider);
@@ -775,6 +799,7 @@ async function switchWith(
     await undoSwitch(agent, made, backup);
     throw err;
   }
+  commitHooks?.onCommitted?.();
   await clearPendingSwitch(agent.id).catch((err) => {
     // telemetry-exempt: the switch stands; the next switch of this agent sees it was saved and keeps the parts.
     appLog('core:managed', 'warn', 'Could not clear the switch-in-progress record', { meta: { agentId: agent.id, error: err instanceof Error ? err.message : String(err) } });

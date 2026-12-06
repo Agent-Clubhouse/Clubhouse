@@ -277,6 +277,7 @@ vi.mock('./agent-config', () => {
   listDurable,
   reorderDurable: vi.fn(async () => []),
   updateDurableConfig: vi.fn(),
+  setClubhouseFeatures: vi.fn(),
   peekDurableConfigsChecked: vi.fn(),
   onAgentConfigChanged: vi.fn(() => () => {}),
   agentConfigGeneration: vi.fn(() => 0),
@@ -15924,6 +15925,113 @@ describe('annex-server', () => {
         }
       } finally {
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        svcSpy.mockRestore();
+      }
+    });
+
+    it('serves all 6 PR 2 managed agent creation, switching, settings and cleanup routes with role checks and mid-request revocation (#4662)', async () => {
+      const proj = { id: 'proj-ma-1', name: 'Repo', path: '/tmp/managed-agents-repo' };
+      const agent = {
+        id: 'agent-ma-1',
+        name: 'Builder',
+        color: 'indigo',
+        createdAt: '2026-12-06T00:00:00.000Z',
+        orchestrator: 'claude-code' as const,
+        worktreePath: '/tmp/managed-agents-repo/.clubhouse/agents/agent-ma-1',
+        managed: { version: 1 as const, blocks: ['b1'], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+      };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
+
+      const agentsMod = await import('./managed-agents/agents');
+      const prepSpy = vi.spyOn(agentsMod, 'prepareManagedAgentCreation').mockResolvedValue({
+        settings: {},
+        setup: { blocks: [], skills: [], mcps: ['builtin-mcp-clubhouse'] },
+      });
+      const createSpy = vi.spyOn(agentsMod, 'createManagedAgent').mockImplementation(async (_pp, _in, _ca, _p, hooks) => {
+        hooks?.assertBeforeWrite?.();
+        hooks?.onCommitted?.();
+        return agent as never;
+      });
+      const convertSpy = vi.spyOn(agentsMod, 'convertToManaged').mockImplementation(async (_pp, _id, _opts, hooks) => {
+        hooks?.assertBeforeWrite?.();
+        hooks?.onCommitted?.();
+        return agent.managed;
+      });
+      const applySpy = vi.spyOn(agentsMod, 'applyManagedSettings').mockImplementation(async (_pp, _id, _s, _pre, agentPre) => {
+        await agentPre?.prepare();
+        agentPre?.check(agent as never);
+        agentPre?.accepted?.(agent as never);
+      });
+      const switchPlainSpy = vi.spyOn(managedAgentService, 'switchPlain').mockImplementation(async (_pp, _id, _c, pre) => {
+        await pre?.prepare();
+        pre?.check(agent as never);
+        pre?.accepted?.(agent as never);
+      });
+      const cfSpy = vi.spyOn(agentConfigModule, 'setClubhouseFeatures').mockImplementation(async (_pp, _id, _on, pre) => {
+        await pre?.prepare();
+        pre?.check(agent as never);
+        pre?.accepted?.(agent as never);
+      });
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        removePersonaCopies: vi.fn(async (input: { id: string; expectedRevision: number; expectedRemoved: number }, pre?: { catalog?: { check: () => void; committed?: (e: unknown) => void } }) => {
+          pre?.catalog?.check();
+          pre?.catalog?.committed?.({ id: input.id });
+          return { blockId: input.id, fromRevision: input.expectedRevision, revision: input.expectedRevision + 1, removed: input.expectedRemoved, bytesSaved: 42 };
+        }),
+      } as never);
+
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['POST' | 'PATCH', string, Record<string, unknown>]> = [
+          ['POST', `/api/v1/projects/${proj.id}/managed/agents`, { name: 'Nova', color: 'cyan' }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/convert`, { keep: true }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/unmanage`, { token: 'tok-123' }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/settings`, { settings: { effort: null } }],
+          ['PATCH', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/clubhouse-features`, { on: false }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies/remove`, { id: 'b1', expectedRevision: 1, expectedRemoved: 2 }],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+          expect(res.body).not.toContain(proj.path);
+          expect(res.body).not.toContain('worktreePath');
+        }
+
+        // Mid-request revocation AFTER commit on convert -> 409 committed
+        convertSpy.mockImplementationOnce(async (_pp, _id, _opts, hooks) => {
+          hooks?.assertBeforeWrite?.();
+          hooks?.onCommitted?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return agent.managed;
+        });
+        const committedRes = await request(port, 'POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/convert`, { keep: true });
+        expect(committedRes.status).toBe(409);
+        expect(JSON.parse(committedRes.body)).toEqual({
+          error: 'managed_parity_committed_connection_changed',
+          committed: true,
+        });
+
+        // Satellite peer refused with 403 on all 6 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of cases) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+
+        // Unpaired caller refused with 401 on all 6 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        prepSpy.mockRestore();
+        createSpy.mockRestore();
+        convertSpy.mockRestore();
+        applySpy.mockRestore();
+        switchPlainSpy.mockRestore();
+        cfSpy.mockRestore();
         svcSpy.mockRestore();
       }
     });

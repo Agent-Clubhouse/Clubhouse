@@ -5554,15 +5554,18 @@ function managedAuditFields(agent: DurableAgentConfig): Record<string, unknown> 
  * Unmanaged agents (#2893): false turns off Clubhouse hooks (status,
  * permission prompts). The Clubhouse MCP always runs, so it stays on.
  */
-async function setClubhouseFeaturesInner(projectPath: string, agentId: string, on: boolean): Promise<void> {
+async function setClubhouseFeaturesInner(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
+  if (precondition) await precondition.prepare();
   const { agents, agentsById } = await readAgentsEntry(projectPath);
   const agent = agentsById.get(agentId);
   if (!agent) throw new Error('Agent not found');
   if (agent.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
+  precondition?.check(agent);
   const before = { clubhouseFeatures: agent.clubhouseFeatures };
   if (on) delete agent.clubhouseFeatures;
   else agent.clubhouseFeatures = false;
   await writeAgents(projectPath, agents);
+  precondition?.accepted?.(cloneAgent(agent));
   await auditChanges('agent', 'agent', agentId, before, { clubhouseFeatures: agent.clubhouseFeatures }, { clubhouseFeatures: 'value' });
 }
 
@@ -6269,8 +6272,8 @@ export async function setManagedMigration(...args: Parameters<typeof setManagedM
   return withAgentActivity(args[1], () => setManagedMigrationInner(...args));
 }
 
-export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean): Promise<void> {
-  return withAgentActivity(agentId, () => setClubhouseFeaturesInner(projectPath, agentId, on));
+export async function setClubhouseFeatures(projectPath: string, agentId: string, on: boolean, precondition?: ManagedSetupCommitPrecondition): Promise<void> {
+  return withAgentActivity(agentId, () => (precondition ? setClubhouseFeaturesInner(projectPath, agentId, on, precondition) : setClubhouseFeaturesInner(projectPath, agentId, on)));
 }
 
 export async function setHelperStartFields(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {

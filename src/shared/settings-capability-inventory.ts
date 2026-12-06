@@ -388,7 +388,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"d893253e7e5859a0fc47c2fee8a16ba43ac0e7a0993ee247011352386f0fcbad"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"528dfbdc2ca9c9a2dd7dfdd133d54d75a86b70d64ecf2d06035e7bbc81d52db1"},
-    {"file":"src/main/services/managed-agents/agents.ts","sha256":"97b9a33519fcef7ef8dc349e32efc97687199d317bd9b0cb84fab18accab7198"},
+    {"file":"src/main/services/managed-agents/agents.ts","sha256":"0be79a0b45cf60570d5d44864bf593caac849f8259ecd824cdbd83a5be92e1a3"},
     {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"fe39e7634f80e57342fdcd60c133d35a428b57cda30bbe40b22a185b6601e3a0"},
     {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"d9942d8c021ce46383a1f12849bc99a4cec1b7e44d3bdfc24d3d308b88a39ece"}
   ],

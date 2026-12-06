@@ -15,12 +15,18 @@ import {
   type AnnexManagedWritesDeps,
 } from './annex-managed-writes';
 import {
+  applyRemoteManagedSettings,
+  convertRemoteAgentToManaged,
+  createRemoteManagedAgent,
   createRemoteManagedPart,
   createRemoteTemplateFromAgent,
   deleteRemoteManagedPart,
   deleteRemoteManagedTemplate,
   forkRemoteManagedPart,
+  removeRemotePersonaCopies,
   restoreRemotePartRevision,
+  setRemoteClubhouseFeatures,
+  unmanageRemoteAgent,
   updateRemoteManagedPart,
   type ManagedWritesTransport,
 } from './annex-managed-writes-client';
@@ -446,5 +452,185 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
     });
     await expect(createRemoteManagedPart(leakyTransport, 'fp-1', { name: 'X', content: { kind: 'block', content: 'y' } }))
       .rejects.toThrow('Invalid create managed part response');
+  });
+
+  it('handles PR 2 agent creation, switching, unmanage, apply-settings (including null resets), clubhouse-features and persona-copies removal with commit-time revocation', async () => {
+    const plainAgent = makeAgent('agent-plain', 'Plain', projectPath);
+    const managedAgent = makeAgent('agent-managed', 'Ada', projectPath, {
+      version: 1,
+      blocks: ['block-dup'],
+      skills: [],
+      mcps: [CLUBHOUSE_MCP_PART_ID],
+    });
+    agents.set(plainAgent.id, plainAgent);
+    agents.set(managedAgent.id, managedAgent);
+
+    let broadcastCount = 0;
+    const appliedCalls: unknown[] = [];
+    const createdConfig = makeAgent('agent-new', 'Nova', projectPath, {
+      version: 1,
+      blocks: [],
+      skills: [],
+      mcps: [CLUBHOUSE_MCP_PART_ID],
+    });
+
+    const pr2Host = createAnnexManagedWritesHost({
+      getService: async () => ({
+        ...service,
+        removePersonaCopies: async (input, pre) => {
+          pre?.catalog?.check();
+          pre?.catalog?.committed?.({ id: input.id } as never);
+          return { blockId: input.id, fromRevision: input.expectedRevision, revision: input.expectedRevision + 1, removed: input.expectedRemoved, bytesSaved: 120 };
+        },
+      }),
+      listProjects: async () => projects,
+      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      prepareManagedAgentCreation: async (_pp, input) => ({
+        settings: input.settings ?? {},
+        setup: input.setup ?? { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] },
+      }),
+      createManagedAgent: async (_pp, _input, _prepared, hooks) => {
+        hooks.assertBeforeWrite?.();
+        hooks.onCommitted?.();
+        return createdConfig;
+      },
+      withHandoffControlAuthority: async (_current, work) => work(),
+      withSwitchLock: async (_id, fn) => fn(),
+      convertToManaged: async (_pp, _id, _opts, hooks) => {
+        hooks.assertBeforeWrite?.();
+        hooks.onCommitted?.();
+        return { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] };
+      },
+      switchPlain: async (_pp, _id, _choice, pre) => {
+        await pre.prepare();
+        pre.check(managedAgent);
+        pre.accepted?.(managedAgent);
+      },
+      applyManagedSettings: async (_pp, _id, settings, pre, agentPre) => {
+        await agentPre.prepare();
+        agentPre.check(managedAgent);
+        appliedCalls.push(settings);
+        agentPre.accepted?.(managedAgent);
+        await pre.prepare();
+        pre.check();
+      },
+      setClubhouseFeatures: async (_pp, id, _on, pre) => {
+        const a = agents.get(id);
+        if (!a) throw new Error('Agent not found');
+        if (a.managed) throw new Error('Clubhouse features are part of a managed agent\'s setup');
+        await pre.prepare();
+        pre.check(a);
+        pre.accepted?.(a);
+      },
+      broadcastManagedChanged: async () => { broadcastCount += 1; },
+    });
+
+    // 1. createAgent strips worktreePath and rejects unknown keys (e.g. creationRequestId, managed)
+    const createRes = await asRemoteHuman(() => pr2Host.createAgent('proj-1', {
+      name: 'Nova',
+      color: 'cyan',
+      settings: { effort: 'high' },
+    }, () => true));
+    expect(createRes.status).toBe(200);
+    expect((createRes.body as { agent: Record<string, unknown> }).agent).toMatchObject({ id: 'agent-new', name: 'Nova' });
+    expect((createRes.body as { agent: Record<string, unknown> }).agent).not.toHaveProperty('worktreePath');
+    expect((await asRemoteHuman(() => pr2Host.createAgent('proj-1', { name: 'X', color: 'cyan', managed: false }, () => true))).status).toBe(400);
+
+    // 2. convertAgent succeeds and enforces revocation before write (mid-await) and after commit
+    expect((await asRemoteHuman(() => pr2Host.convertAgent('proj-1', 'agent-plain', { keep: true }, () => true))).status).toBe(200);
+    let convertAllowed = true;
+    const convertRevokedHost = createAnnexManagedWritesHost({
+      listProjects: async () => projects,
+      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      withSwitchLock: async (_id, fn) => { convertAllowed = false; return fn(); },
+      convertToManaged: async (_pp, _id, _opts, hooks) => { hooks.assertBeforeWrite?.(); return { version: 1, blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }; },
+    });
+    expect(await asRemoteHuman(() => convertRevokedHost.convertAgent('proj-1', 'agent-plain', { keep: true }, () => convertAllowed)))
+      .toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    // 3. unmanageAgent requires token and passes precondition
+    expect((await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', { restoreInstructions: true }, () => true))).status).toBe(400);
+    expect(await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', { token: 'tok-123', restoreInstructions: false }, () => true)))
+      .toEqual({ status: 200, body: { unmanaged: true } });
+
+    // 4. applySettings preserves explicit null resets and rejects unknown keys
+    expect(await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', {
+      settings: { effort: null, idleSleep: null, helperTemplateId: null, contextWindow: null },
+    }, () => true))).toEqual({ status: 200, body: { applied: true } });
+    expect(appliedCalls[0]).toEqual({ effort: null, idleSleep: null, helperTemplateId: null, contextWindow: null });
+    expect((await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', {
+      settings: { unknownField: 1 },
+    }, () => true))).status).toBe(400);
+
+    // 5. setClubhouseFeatures refuses managed agents (400), succeeds on plain agents and finishes broadcast even on post-commit revocation (409 committed)
+    expect((await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-managed', { on: false }, () => true))).status).toBe(400);
+    expect(await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-plain', { on: false }, () => true)))
+      .toEqual({ status: 200, body: { on: false } });
+    expect(broadcastCount).toBe(1);
+
+    let cfAllowed = true;
+    let cfBroadcasts = 0;
+    const cfPostRevokeHost = createAnnexManagedWritesHost({
+      listProjects: async () => projects,
+      getDurableConfig: async (pp, id) => (pp === projectPath ? agents.get(id) ?? null : null),
+      setClubhouseFeatures: async (_pp, _id, _on, pre) => {
+        await pre.prepare();
+        pre.check(plainAgent);
+        pre.accepted?.(plainAgent);
+        cfAllowed = false;
+      },
+      broadcastManagedChanged: async () => { cfBroadcasts += 1; },
+    });
+    expect(await asRemoteHuman(() => cfPostRevokeHost.setClubhouseFeatures('proj-1', 'agent-plain', { on: true }, () => cfAllowed)))
+      .toEqual({ status: 409, body: { error: MANAGED_PARITY_COMMITTED_ERROR, committed: true } });
+    expect(cfBroadcasts).toBe(1);
+
+    // 6. removePersonaCopies
+    const remRes = await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-1', 'agent-managed', {
+      id: 'block-dup', expectedRevision: 2, expectedRemoved: 3,
+    }, () => true));
+    expect(remRes).toEqual({
+      status: 200,
+      body: { removal: { blockId: 'block-dup', fromRevision: 2, revision: 3, removed: 3, bytesSaved: 120 } },
+    });
+
+    // 7. Client round-trip and shape checks for all 6 PR 2 wrappers
+    const dispatchPr2: ManagedWritesTransport = async (_fp, method, urlPath, body) => {
+      let reply;
+      if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/managed/agents') {
+        reply = await asRemoteHuman(() => pr2Host.createAgent('proj-1', body, () => true));
+      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-plain/managed/convert') {
+        reply = await asRemoteHuman(() => pr2Host.convertAgent('proj-1', 'agent-plain', body, () => true));
+      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/unmanage') {
+        reply = await asRemoteHuman(() => pr2Host.unmanageAgent('proj-1', 'agent-managed', body, () => true));
+      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/settings') {
+        reply = await asRemoteHuman(() => pr2Host.applySettings('proj-1', 'agent-managed', body, () => true));
+      } else if (method === 'PATCH' && urlPath === '/api/v1/projects/proj-1/agents/agent-plain/managed/clubhouse-features') {
+        reply = await asRemoteHuman(() => pr2Host.setClubhouseFeatures('proj-1', 'agent-plain', body, () => true));
+      } else if (method === 'POST' && urlPath === '/api/v1/projects/proj-1/agents/agent-managed/managed/persona-copies/remove') {
+        reply = await asRemoteHuman(() => pr2Host.removePersonaCopies('proj-1', 'agent-managed', body, () => true));
+      } else {
+        throw new Error(`Unexpected PR 2 route ${method} ${urlPath}`);
+      }
+      return { status: reply.status, body: Buffer.from(JSON.stringify(reply.body)) };
+    };
+
+    const clientCreated = await createRemoteManagedAgent(dispatchPr2, 'fp-1', 'proj-1', { name: 'Nova', color: 'cyan' });
+    expect(clientCreated.id).toBe('agent-new');
+    const clientSetup = await convertRemoteAgentToManaged(dispatchPr2, 'fp-1', 'proj-1', 'agent-plain', { keep: true });
+    expect(clientSetup.version).toBe(1);
+    await unmanageRemoteAgent(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { token: 'tok-123' });
+    await applyRemoteManagedSettings(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { settings: { effort: null } });
+    expect(await setRemoteClubhouseFeatures(dispatchPr2, 'fp-1', 'proj-1', 'agent-plain', { on: true })).toBe(true);
+    const clientRemoval = await removeRemotePersonaCopies(dispatchPr2, 'fp-1', 'proj-1', 'agent-managed', { id: 'block-dup', expectedRevision: 2, expectedRemoved: 3 });
+    expect(clientRemoval.removed).toBe(3);
+
+    // Client rejects worktreePath leak on createRemoteManagedAgent
+    const leakyAgentTransport: ManagedWritesTransport = async () => ({
+      status: 200,
+      body: Buffer.from(JSON.stringify({ agent: createdConfig })),
+    });
+    await expect(createRemoteManagedAgent(leakyAgentTransport, 'fp-1', 'proj-1', { name: 'Nova', color: 'cyan' }))
+      .rejects.toThrow('Invalid create managed agent response');
   });
 });

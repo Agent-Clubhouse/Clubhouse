@@ -2,8 +2,21 @@
  * Shared route paths, limits, request/response shapes and validators for
  * managed-library and template write remote parity (#4662).
  */
-import type { ManagedPartContent, ManagedTemplate } from './managed-agents-types';
-import { isManagedPartKind, isValidManagedPartId, type RemoteManagedPartSummary } from './remote-managed-reads';
+import type {
+  ManagedAgentSetup,
+  ManagedPartContent,
+  ManagedPersonaCopiesRemoval,
+  ManagedPlainChoice,
+  ManagedTemplate,
+  ManagedTemplateSettings,
+} from './managed-agents-types';
+import {
+  isManagedPartKind,
+  isValidManagedPartId,
+  type RemoteManagedPartSummary,
+  type RemoteManagedSetupInput,
+} from './remote-managed-reads';
+import type { DurableAgentConfig } from './types';
 
 export const MANAGED_WRITES_LIMITS = {
   /** Covers a 1 MiB block at worst-case 6x JSON escaping plus metadata, within the 8 MiB control frame cap. */
@@ -38,6 +51,30 @@ export function managedTemplateDeletePath(templateId: string): string {
 
 export function managedTemplateFromAgentPath(projectId: string, agentId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/template-from-agent`;
+}
+
+export function managedCreateAgentPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/agents`;
+}
+
+export function managedConvertAgentPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/convert`;
+}
+
+export function managedUnmanageAgentPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/unmanage`;
+}
+
+export function managedApplySettingsPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/settings`;
+}
+
+export function managedClubhouseFeaturesPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/clubhouse-features`;
+}
+
+export function managedRemovePersonaCopiesPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/persona-copies/remove`;
 }
 
 export interface RemoteCreateManagedPartInput {
@@ -85,6 +122,61 @@ export interface RemoteManagedDeletedResponse {
 
 export interface RemoteManagedTemplateResponse {
   template: ManagedTemplate;
+}
+
+export interface RemoteCreateManagedAgentInput {
+  name: string;
+  color: string;
+  templateId?: string;
+  setup?: RemoteManagedSetupInput;
+  settings?: ManagedTemplateSettings;
+}
+
+export interface RemoteConvertManagedAgentInput {
+  keep: boolean;
+  templateId?: string;
+}
+
+export type RemoteUnmanageAgentInput = ManagedPlainChoice;
+
+export interface RemoteApplyManagedSettingsInput {
+  settings: ManagedTemplateSettings;
+}
+
+export interface RemoteSetClubhouseFeaturesInput {
+  on: boolean;
+}
+
+export interface RemoteRemovePersonaCopiesInput {
+  id: string;
+  expectedRevision: number;
+  expectedRemoved: number;
+}
+
+export type RemoteCreatedManagedAgent = Omit<DurableAgentConfig, 'worktreePath'>;
+
+export interface RemoteManagedCreatedAgentResponse {
+  agent: RemoteCreatedManagedAgent;
+}
+
+export interface RemoteManagedSetupResponse {
+  setup: ManagedAgentSetup;
+}
+
+export interface RemoteManagedUnmanagedResponse {
+  unmanaged: true;
+}
+
+export interface RemoteManagedSettingsAppliedResponse {
+  applied: true;
+}
+
+export interface RemoteManagedClubhouseFeaturesResponse {
+  on: boolean;
+}
+
+export interface RemoteManagedPersonaCopiesRemovalResponse {
+  removal: ManagedPersonaCopiesRemoval;
 }
 
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -143,4 +235,50 @@ export function isRemoteManagedTemplateShape(value: unknown): value is ManagedTe
 
 export function isRemoteManagedTemplateResponse(value: unknown): value is RemoteManagedTemplateResponse {
   return isPlainRecord(value) && Object.keys(value).length === 1 && isRemoteManagedTemplateShape(value.template);
+}
+
+export function isRemoteManagedSetupShape(value: unknown): value is ManagedAgentSetup {
+  if (!isPlainRecord(value)) return false;
+  if (value.version !== 1) return false;
+  for (const key of ['blocks', 'skills', 'mcps'] as const) {
+    const list = value[key];
+    if (!Array.isArray(list) || list.some((x) => typeof x !== 'string')) return false;
+  }
+  if (value.templateId !== undefined && typeof value.templateId !== 'string') return false;
+  return true;
+}
+
+export function isRemoteManagedCreatedAgentResponse(value: unknown): value is RemoteManagedCreatedAgentResponse {
+  if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !isPlainRecord(value.agent)) return false;
+  const a = value.agent;
+  if ('worktreePath' in a) return false;
+  if (typeof a.id !== 'string' || !a.id || typeof a.name !== 'string' || typeof a.color !== 'string' || typeof a.createdAt !== 'string') return false;
+  if (a.managed !== undefined && !isRemoteManagedSetupShape(a.managed)) return false;
+  return true;
+}
+
+export function isRemoteManagedSetupResponse(value: unknown): value is RemoteManagedSetupResponse {
+  return isPlainRecord(value) && Object.keys(value).length === 1 && isRemoteManagedSetupShape(value.setup);
+}
+
+export function isRemoteManagedUnmanagedResponse(value: unknown): value is RemoteManagedUnmanagedResponse {
+  return isPlainRecord(value) && Object.keys(value).length === 1 && value.unmanaged === true;
+}
+
+export function isRemoteManagedSettingsAppliedResponse(value: unknown): value is RemoteManagedSettingsAppliedResponse {
+  return isPlainRecord(value) && Object.keys(value).length === 1 && value.applied === true;
+}
+
+export function isRemoteManagedClubhouseFeaturesResponse(value: unknown): value is RemoteManagedClubhouseFeaturesResponse {
+  return isPlainRecord(value) && Object.keys(value).length === 1 && typeof value.on === 'boolean';
+}
+
+export function isRemoteManagedPersonaCopiesRemovalResponse(value: unknown): value is RemoteManagedPersonaCopiesRemovalResponse {
+  if (!isPlainRecord(value) || Object.keys(value).length !== 1 || !isPlainRecord(value.removal)) return false;
+  const r = value.removal;
+  return isValidManagedPartId(r.blockId)
+    && Number.isSafeInteger(r.fromRevision) && (r.fromRevision as number) >= 1
+    && Number.isSafeInteger(r.revision) && (r.revision as number) >= 1
+    && Number.isSafeInteger(r.removed) && (r.removed as number) >= 1
+    && Number.isSafeInteger(r.bytesSaved) && (r.bytesSaved as number) >= 0;
 }

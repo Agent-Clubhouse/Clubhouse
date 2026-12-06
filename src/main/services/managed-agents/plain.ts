@@ -304,7 +304,13 @@ async function writeAtomically(file: string, content: string): Promise<void> {
  * (its id, history, branch and wires stay, and its parts and templates are
  * left alone), then the earlier files come back as chosen.
  */
-export async function switchToPlain(deps: PlainDeps, projectPath: string, agentId: string, choice: ManagedPlainChoice): Promise<void> {
+export async function switchToPlain(
+  deps: PlainDeps,
+  projectPath: string,
+  agentId: string,
+  choice: ManagedPlainChoice,
+  precondition?: import('../agent-config').ManagedSetupCommitPrecondition,
+): Promise<void> {
   const state = await readState(deps, projectPath, agentId);
   const { agent, provider, worktree, preview } = state;
   if (!choice.token) throw new ManagedError('invalid', `Switch to plain shows ${agent.name}'s files first. Open it again.`);
@@ -314,7 +320,8 @@ export async function switchToPlain(deps: PlainDeps, projectPath: string, agentI
   if (choice.restoreInstructions && !preview.instructions.before) throw new ManagedError('invalid', `Clubhouse kept no instructions file from before ${agent.name} was managed.`);
   if (choice.restoreMcp && !preview.mcp?.before) throw new ManagedError('invalid', preview.mcp?.note ?? `Clubhouse kept no MCP file from before ${agent.name} was managed.`);
 
-  await deps.service.unmanage(projectPath, agentId);
+  if (precondition) await deps.service.unmanage(projectPath, agentId, precondition);
+  else await deps.service.unmanage(projectPath, agentId);
 
   const failures: string[] = [];
   // The skill folders are the person's now: Clubhouse's list of what it wrote comes out.

@@ -6157,6 +6157,30 @@ const handleManagedTemplateFromAgentRoute = managedWriteRoute(
   async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).templateFromAgent(match[1], match[2], body, authorized),
   'managed_template_from_agent_failed',
 );
+const handleManagedAgentCreateRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized),
+  'managed_agent_create_failed',
+);
+const handleManagedAgentConvertRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).convertAgent(match[1], match[2], body, authorized),
+  'managed_agent_convert_failed',
+);
+const handleManagedAgentUnmanageRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).unmanageAgent(match[1], match[2], body, authorized),
+  'managed_agent_unmanage_failed',
+);
+const handleManagedAgentApplySettingsRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).applySettings(match[1], match[2], body, authorized),
+  'managed_agent_apply_settings_failed',
+);
+const handleManagedAgentClubhouseFeaturesRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).setClubhouseFeatures(match[1], match[2], body, authorized),
+  'managed_agent_clubhouse_features_failed',
+);
+const handleManagedAgentRemovePersonaCopiesRoute = managedWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).removePersonaCopies(match[1], match[2], body, authorized),
+  'managed_agent_remove_persona_copies_failed',
+);
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
@@ -9085,10 +9109,16 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/agents$/, handler: handleManagedAgentCreateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/unmanage$/, handler: handleManagedAgentUnmanageRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/convert$/, handler: handleManagedAgentConvertRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/settings$/, handler: handleManagedAgentApplySettingsRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/clubhouse-features$/, handler: handleManagedAgentClubhouseFeaturesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies\/remove$/, handler: handleManagedAgentRemovePersonaCopiesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/template-from-agent$/, handler: handleManagedTemplateFromAgentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },

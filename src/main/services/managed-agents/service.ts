@@ -1057,10 +1057,11 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * Switch to plain (`plain.ts`, D98) calls this, then brings back the
      * earlier files the person chose.
      */
-    async unmanage(projectPath: string, agentId: string): Promise<void> {
+    async unmanage(projectPath: string, agentId: string, precondition?: import('../agent-config').ManagedSetupCommitPrecondition): Promise<void> {
       const agent = await deps.getAgent(projectPath, agentId);
       const wasManaged = !!agent?.managed;
-      await deps.setManagedSetup(projectPath, agentId, null);
+      if (precondition) await deps.setManagedSetup(projectPath, agentId, null, precondition);
+      else await deps.setManagedSetup(projectPath, agentId, null);
       if (agent && wasManaged) await deps.onUnmanaged?.(projectPath, agent);
       changed();
     },
@@ -1378,7 +1379,7 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
      * removal would now take out a different number of copies than it said
      * (`expectedRemoved`), for example because where the block is used changed.
      */
-    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }): Promise<ManagedPersonaCopiesRemoval> {
+    async removePersonaCopies(input: { projectPath: string; agentId: string; id: string; expectedRevision: number; expectedRemoved: number }, precondition?: ManagedPartWritePrecondition): Promise<ManagedPersonaCopiesRemoval> {
       const agent = await deps.getAgent(input.projectPath, input.agentId);
       if (!agent?.managed?.blocks.includes(input.id)) throw new ManagedError('not_found');
       const entry = await entryOf(input.id);
@@ -1386,7 +1387,8 @@ export function createManagedAgentsService(deps: ManagedAgentsDeps) {
       const plan = await personaCopiesPlan(entry);
       if (!plan) throw new ManagedError('invalid', 'This block has no duplicate persona copies now.');
       if (plan.summary.removed !== input.expectedRemoved) throw new ManagedError('stale', 'What this would remove changed since it was offered. Check the offer again.');
-      const saved = await api.updatePart({ id: entry.id, expectedRevision: entry.headRevision, content: { kind: 'block', content: plan.next } });
+      const next = { id: entry.id, expectedRevision: entry.headRevision, content: { kind: 'block' as const, content: plan.next } };
+      const saved = precondition ? await api.updatePart(next, precondition) : await api.updatePart(next);
       appLog('core:managed', 'info', 'Removed duplicate persona copies from a block', { meta: { partId: entry.id, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved, fromRevision: entry.headRevision, revision: saved.revision } });
       return { blockId: entry.id, fromRevision: entry.headRevision, revision: saved.revision, removed: plan.summary.removed, bytesSaved: plan.summary.bytesSaved };
     },
