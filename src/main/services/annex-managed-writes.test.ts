@@ -50,6 +50,7 @@ vi.mock('./managed-agents/state-store', async (importOriginal) => ({
 }));
 
 import * as agentConfig from './agent-config';
+import { templateLayerGrants } from './agent-grants-service';
 import { createAssetCatalogStore } from './asset-catalog/store';
 import { applyManagedSettings, convertToManaged, createManagedAgent, prepareManagedAgentCreation } from './managed-agents/agents';
 import { withSwitchLock } from './managed-agents/auto-migrate';
@@ -574,6 +575,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       deliveredInstructions: () => undefined,
     };
 
+    let clockMs = 1_700_000_000_000;
     const pr2Host = createAnnexManagedWritesHost({
       getService: async () => realService,
       listProjects: async () => realProjects,
@@ -586,35 +588,93 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       applyManagedSettings: (pp, id, settings, pre, agentPre) => applyManagedSettings(pp, id, settings, pre, agentPre),
       setClubhouseFeatures: (pp, id, on, pre) => agentConfig.setClubhouseFeatures(pp, id, on, pre),
       broadcastManagedChanged: async () => { realBroadcasts += 1; },
+      now: () => clockMs,
     });
 
     try {
-      // 1a. createAgent: creates real durable agent with worktree, strips worktreePath, honors creationRequestId idempotency, rejects unknown keys & >128 char creationRequestId
+      // 1a. createAgent: creates real durable agent with object-target grants & worktree, strips worktreePath, honors peer-scoped creationRequestId with conflict detection & TTL
       const createRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
         name: 'Nova',
         color: 'cyan',
         creationRequestId: 'req-create-1',
-        settings: { model: 'claude-sonnet-4-6', effort: 'high' },
-      }, () => true));
+        settings: {
+          model: 'claude-sonnet-4-6',
+          effort: 'high',
+          grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }],
+        },
+      }, () => true, 'peer-a'));
       expect(createRes.status).toBe(200);
       const nova = (createRes.body as { agent: DurableAgentConfig }).agent;
       expect(nova.name).toBe('Nova');
       expect(nova).not.toHaveProperty('worktreePath');
       expect(nova.managed?.version).toBe(1);
+      expect(templateLayerGrants(nova.id)).toEqual([
+        expect.objectContaining({ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }),
+      ]);
 
-      // Retrying with the same creationRequestId returns the same agent without creating a second one
+      // Retrying from the same peer with identical body returns the same agent without creating a second one
       const retryRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
         name: 'Nova',
         color: 'cyan',
         creationRequestId: 'req-create-1',
-        settings: { model: 'claude-sonnet-4-6', effort: 'high' },
-      }, () => true));
+        settings: {
+          effort: 'high',
+          model: 'claude-sonnet-4-6',
+          grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }],
+        },
+      }, () => true, 'peer-a'));
       expect(retryRes.status).toBe(200);
       expect((retryRes.body as { agent: DurableAgentConfig }).agent.id).toBe(nova.id);
       expect((await agentConfig.listDurable(realRepo)).filter((a) => a.name === 'Nova')).toHaveLength(1);
 
-      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', managed: false }, () => true))).status).toBe(400);
-      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', creationRequestId: 'r'.repeat(129) }, () => true))).status).toBe(400);
+      // Replaying the same creationRequestId from the same peer with differing name, color, or templateId returns 409
+      expect(await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'DifferentName',
+        color: 'cyan',
+        creationRequestId: 'req-create-1',
+        settings: { model: 'claude-sonnet-4-6', effort: 'high', grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] },
+      }, () => true, 'peer-a'))).toEqual({ status: 409, body: { error: 'creation_request_conflict' } });
+      expect(await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'Nova',
+        color: 'rose',
+        creationRequestId: 'req-create-1',
+        settings: { model: 'claude-sonnet-4-6', effort: 'high', grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] },
+      }, () => true, 'peer-a'))).toEqual({ status: 409, body: { error: 'creation_request_conflict' } });
+      expect(await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'Nova',
+        color: 'cyan',
+        templateId: 'builtin-template-helper',
+        creationRequestId: 'req-create-1',
+        settings: { model: 'claude-sonnet-4-6', effort: 'high', grants: [{ action: 'agent.read', target: { kind: 'connected' }, mode: 'allow' }] },
+      }, () => true, 'peer-a'))).toEqual({ status: 409, body: { error: 'creation_request_conflict' } });
+
+      // Different peer fingerprint using the same creationRequestId does NOT collide with peer-a
+      const peerBRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'PeerBAgent',
+        color: 'teal',
+        creationRequestId: 'req-create-1',
+      }, () => true, 'peer-b'));
+      expect(peerBRes.status).toBe(200);
+      expect((peerBRes.body as { agent: DurableAgentConfig }).agent.id).not.toBe(nova.id);
+
+      // After the 10-minute TTL expires, peer-a can reuse the same creationRequestId for a fresh creation
+      clockMs += 10 * 60 * 1000;
+      const afterTtlRes = await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'NovaAfterTtl',
+        color: 'cyan',
+        creationRequestId: 'req-create-1',
+      }, () => true, 'peer-a'));
+      expect(afterTtlRes.status).toBe(200);
+      expect((afterTtlRes.body as { agent: DurableAgentConfig }).agent.id).not.toBe(nova.id);
+
+      // Rejects unknown keys, >128 char creationRequestId, and malformed string grant targets
+      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', managed: false }, () => true, 'peer-a'))).status).toBe(400);
+      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', { name: 'X', color: 'cyan', creationRequestId: 'r'.repeat(129) }, () => true, 'peer-a'))).status).toBe(400);
+      expect((await asRemoteHuman(() => pr2Host.createAgent('proj-real', {
+        name: 'BadGrant',
+        color: 'cyan',
+        settings: { grants: [{ action: 'agent.read', target: 'connected', mode: 'allow' }] },
+      }, () => true, 'peer-a'))).status).toBe(400);
 
       // 1b. createAgent real 403 mid-create (revoked right after git worktree add, before final ready commit): cleans up worktree + record
       let create403Allowed = true;
@@ -757,6 +817,21 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       const novaAfterReset = await agentConfig.getDurableConfig(realRepo, nova.id);
       expect(novaAfterReset?.model).toBeUndefined();
       expect(novaAfterReset?.effort).toBeUndefined();
+      // Object-target grant & null-mode grant reset through applySettings (rejects string targets)
+      expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, {
+        settings: {
+          grants: [
+            { action: 'project.read', target: { kind: 'own_project' }, mode: 'allow' },
+            { action: 'agent.read', target: { kind: 'connected' }, mode: null },
+          ],
+        },
+      }, () => true))).toEqual({ status: 200, body: { applied: true } });
+      expect(templateLayerGrants(nova.id)).toEqual([
+        expect.objectContaining({ action: 'project.read', target: { kind: 'own_project' }, mode: 'allow' }),
+      ]);
+      expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, {
+        settings: { grants: [{ action: 'project.read', target: 'own_project', mode: 'allow' }] },
+      }, () => true))).status).toBe(400);
       expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, { settings: { unknownField: 1 } }, () => true))).status).toBe(400);
 
       let apply403Allowed = true;

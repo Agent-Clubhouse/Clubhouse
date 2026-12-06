@@ -7,6 +7,8 @@
  * post-commit revocation reports 409 committed.
  */
 import * as path from 'path';
+import { isFixedGrant, isHelperControlRow, normalizeTemplateGrants, type TemplateGrant } from '../../shared/agent-grant-changes';
+import type { GrantAction } from '../../shared/agent-grants';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type {
   ManagedAgentSetup,
@@ -175,6 +177,7 @@ export interface AnnexManagedWritesDeps {
     precondition: SettingsCommitPrecondition,
   ) => Promise<void>;
   maxResponseBytes?: number;
+  now?: () => number;
 }
 
 function getDefaultDeps(): AnnexManagedWritesDeps {
@@ -524,6 +527,38 @@ function parseSetupInput(raw: unknown): RemoteManagedSetupInput | null {
 }
 
 const MAX_CREATION_REQUEST_CACHE = 64;
+const CREATION_REQUEST_TTL_MS = 10 * 60 * 1000;
+
+function isDroppedQuietlyGrant(g: unknown, forPush: boolean): boolean {
+  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return false;
+  const e = g as { action?: GrantAction; target?: TemplateGrant['target']; mode?: unknown };
+  if (e.mode !== 'allow' && e.mode !== 'ask' && e.mode !== 'off' && !(forPush && e.mode === null)) return false;
+  return !!e.action && !!e.target && typeof e.target === 'object' && !Array.isArray(e.target)
+    && (isFixedGrant(e as TemplateGrant) || isHelperControlRow(e as TemplateGrant));
+}
+
+function isValidTemplateGrantEntry(g: unknown, forPush: boolean): boolean {
+  if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return false;
+  return normalizeTemplateGrants([g], forPush)?.length === 1 || isDroppedQuietlyGrant(g, forPush);
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).filter((k) => record[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(record[k])}`).join(',')}}`;
+}
+
+function creationRequestBodyFingerprint(parsed: RemoteCreateManagedAgentInput): string {
+  return canonicalJson({
+    name: parsed.name,
+    color: parsed.color,
+    templateId: parsed.templateId ?? null,
+    setup: parsed.setup ?? null,
+    settings: parsed.settings ?? null,
+  });
+}
 
 function parseManagedSettingsShape(raw: unknown, allowNullModel: boolean): ManagedTemplateSettings | null {
   if (!isPlainRecord(raw) || !hasOnlyKeys(raw, SETTINGS_ALLOWED_KEYS)) return null;
@@ -543,12 +578,7 @@ function parseManagedSettingsShape(raw: unknown, allowNullModel: boolean): Manag
   if (raw.helperTemplateId !== undefined && raw.helperTemplateId !== null && (typeof raw.helperTemplateId !== 'string' || raw.helperTemplateId.length > 128)) return null;
   if (raw.grants !== undefined) {
     if (!Array.isArray(raw.grants) || raw.grants.length > 200) return null;
-    for (const g of raw.grants) {
-      if (!isPlainRecord(g) || !hasOnlyKeys(g, ['action', 'target', 'mode'])) return null;
-      if (typeof g.action !== 'string' || g.action.length === 0 || g.action.length > 128) return null;
-      if (typeof g.target !== 'string' || g.target.length === 0 || g.target.length > 128) return null;
-      if (g.mode !== 'allow' && g.mode !== 'ask' && g.mode !== 'off' && g.mode !== null) return null;
-    }
+    if (!raw.grants.every((g) => isValidTemplateGrantEntry(g, allowNullModel))) return null;
   }
   return raw as ManagedTemplateSettings;
 }
@@ -707,9 +737,25 @@ function mapTemplateReviewForRemote(review: ProjectTemplateReview, projects: Pro
 export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWritesDeps> = {}) {
   const deps: AnnexManagedWritesDeps = { ...getDefaultDeps(), ...overrides };
   const maxBytes = deps.maxResponseBytes ?? MANAGED_WRITES_LIMITS.maxResponseBytes;
-  const creationRequests = new Map<string, { promise: Promise<RemoteCreatedManagedAgent>; committed: () => boolean }>();
+  const now = deps.now ?? Date.now;
+  interface CreationRequestEntry {
+    promise: Promise<RemoteCreatedManagedAgent>;
+    committed: () => boolean;
+    bodyFingerprint: string;
+    createdAtMs: number;
+  }
+  const creationRequests = new Map<string, CreationRequestEntry>();
 
-  function rememberCreationRequest(key: string, entry: { promise: Promise<RemoteCreatedManagedAgent>; committed: () => boolean }): void {
+  function pruneExpiredCreationRequests(currentMs: number): void {
+    for (const [key, entry] of creationRequests) {
+      if (currentMs - entry.createdAtMs >= CREATION_REQUEST_TTL_MS) {
+        creationRequests.delete(key);
+      }
+    }
+  }
+
+  function rememberCreationRequest(key: string, entry: CreationRequestEntry): void {
+    pruneExpiredCreationRequests(entry.createdAtMs);
     creationRequests.set(key, entry);
     while (creationRequests.size > MAX_CREATION_REQUEST_CACHE) {
       const oldest = creationRequests.keys().next().value;
@@ -879,17 +925,30 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
     }
   }
 
-  async function createAgent(projectIdRaw: string, body: unknown, authorized: () => boolean): Promise<ManagedWritesReply> {
+  async function createAgent(
+    projectIdRaw: string,
+    body: unknown,
+    authorized: () => boolean,
+    peerFingerprint?: string,
+  ): Promise<ManagedWritesReply> {
     if (!authorized()) return revoked();
     const parsed = parseCreateAgentBody(body);
     if (!parsed) return refuse(400, 'invalid_body');
     const found = await findProject(projectIdRaw);
     if (!authorized()) return revoked();
     if (found.error || !found.project) return found.error!;
-    const requestKey = parsed.creationRequestId ? `${found.project.id}\0${parsed.creationRequestId}` : null;
+    const currentMs = now();
+    const requestKey = parsed.creationRequestId
+      ? `${peerFingerprint ?? ''}\0${found.project.id}\0${parsed.creationRequestId}`
+      : null;
+    const bodyFingerprint = requestKey ? creationRequestBodyFingerprint(parsed) : '';
     if (requestKey) {
+      pruneExpiredCreationRequests(currentMs);
       const existing = creationRequests.get(requestKey);
       if (existing) {
+        if (existing.bodyFingerprint !== bodyFingerprint) {
+          return refuse(409, 'creation_request_conflict');
+        }
         try {
           const remoteAgent = await existing.promise;
           if (!authorized()) return existing.committed() ? committedRevoked() : revoked();
@@ -913,7 +972,14 @@ export function createAnnexManagedWritesHost(overrides: Partial<AnnexManagedWrit
       const { worktreePath: _omitWorktree, ...remoteAgent } = created;
       return remoteAgent;
     })();
-    if (requestKey) rememberCreationRequest(requestKey, { promise: run, committed: tracker.isCommitted });
+    if (requestKey) {
+      rememberCreationRequest(requestKey, {
+        promise: run,
+        committed: tracker.isCommitted,
+        bodyFingerprint,
+        createdAtMs: currentMs,
+      });
+    }
     try {
       const remoteAgent = await run;
       if (!authorized()) return committedRevoked();

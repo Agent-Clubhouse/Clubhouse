@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { previewRemoteChatFile, resolveRemoteChatLink, statRemoteChatPaths, type ChatFilesTransport } from './annex-chat-files';
+import {
+  importRemoteChatImage,
+  previewRemoteChatFile,
+  resolveRemoteChatLink,
+  retryRemoteChatHandshake,
+  statRemoteChatPaths,
+  type ChatFilesTransport,
+} from './annex-chat-files';
 import { MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
 
 const reply = (status: number, body: unknown): ChatFilesTransport => vi.fn(async () => ({ status, body: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)) }));
@@ -74,5 +81,80 @@ describe('a Markdown link in a remote chat, from the host\'s /link (#4668)', () 
     await expect(resolveRemoteChatLink(transport, 'sat', 'a\nb', 'x')).rejects.toThrow('Invalid remote chat');
     await expect(resolveRemoteChatLink(transport, 'sat', 'a', '')).rejects.toThrow('Invalid link');
     expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe('local image import in a remote chat, from the host\'s /import-local-image (#4668)', () => {
+  const validRef = `${'a'.repeat(64)}.png`;
+
+  it('posts { src } and returns the exact local ChatLocalImageResult shape', async () => {
+    const transport = reply(200, { version: 1, ok: true, mediaRef: validRef, mimeType: 'image/png', width: 64, height: 32 });
+    expect(await importRemoteChatImage(transport, 'sat', 'agent_1', './plot.png')).toEqual({
+      ok: true, mediaRef: validRef, mimeType: 'image/png', width: 64, height: 32,
+    });
+    expect(transport).toHaveBeenCalledWith('sat', expect.objectContaining({
+      method: 'POST',
+      path: '/api/v1/mobile/agents/agent_1/import-local-image',
+      body: Buffer.from(JSON.stringify({ src: './plot.png' }), 'utf8'),
+    }));
+    expect(await importRemoteChatImage(reply(200, { version: 1, ok: false, reason: 'too-large' }), 'sat', 'agent_1', './big.png'))
+      .toEqual({ ok: false, reason: 'too-large' });
+  });
+
+  it('rejects malformed response shapes, oversized replies and never echoes error bodies', async () => {
+    await expect(importRemoteChatImage(reply(200, { version: 2, ok: true, mediaRef: validRef, mimeType: 'image/png' }), 'sat', 'a', 'x.png')).rejects.toThrow('Invalid answer');
+    await expect(importRemoteChatImage(reply(200, { version: 1, ok: true, mediaRef: '../../bad.png', mimeType: 'image/png' }), 'sat', 'a', 'x.png')).rejects.toThrow('Invalid answer');
+    await expect(importRemoteChatImage(reply(200, { version: 1, ok: true, mediaRef: validRef, mimeType: 'application/octet-stream' }), 'sat', 'a', 'x.png')).rejects.toThrow('Invalid answer');
+    await expect(importRemoteChatImage(reply(200, { version: 1, ok: true, mediaRef: validRef, mimeType: 'image/png', width: -1, height: 10 }), 'sat', 'a', 'x.png')).rejects.toThrow('Invalid answer');
+    await expect(importRemoteChatImage(reply(200, { version: 1, ok: false, reason: 'unknown' }), 'sat', 'a', 'x.png')).rejects.toThrow('Invalid answer');
+    await expect(importRemoteChatImage(reply(200, 'x'.repeat(20_000)), 'sat', 'a', 'x.png')).rejects.toThrow('too large');
+
+    const err403 = await importRemoteChatImage(reply(403, { error: '/Users/secret/private.png' }), 'sat', 'a', 'x.png').catch((e: Error) => e);
+    expect(String(err403)).toContain('HTTP 403');
+    expect(String(err403)).not.toContain('secret');
+
+    const err409 = await importRemoteChatImage(reply(409, { error: 'authorization_revoked', committed: true }), 'sat', 'a', 'x.png').catch((e: Error) => e);
+    expect(String(err409)).toContain('finished on the other computer');
+  });
+
+  it('refuses invalid path or target before calling transport', async () => {
+    const transport = reply(200, {});
+    await expect(importRemoteChatImage(transport, 'sat', 'a', '')).rejects.toThrow('Invalid path');
+    await expect(importRemoteChatImage(transport, 'sat', 'a', 'x'.repeat(1025))).rejects.toThrow('Invalid path');
+    await expect(importRemoteChatImage(transport, '', 'a', 'x.png')).rejects.toThrow('Invalid remote chat');
+    expect(transport).not.toHaveBeenCalled();
+  });
+});
+
+describe('remote chat handshake retry, from the host\'s /retry-handshake (#4668)', () => {
+  it('posts {} and returns the exact local ChatHandshakeRetryResult shape', async () => {
+    const transport = reply(200, {
+      version: 1, status: 'passed', driver: 'codex_app_server', cliVersion: '0.166.0', contextId: 'deadbeef',
+      message: 'Handshake passed for this check.',
+    });
+    expect(await retryRemoteChatHandshake(transport, 'sat', 'agent_1')).toEqual({
+      status: 'passed', driver: 'codex_app_server', cliVersion: '0.166.0', contextId: 'deadbeef',
+      message: 'Handshake passed for this check.',
+    });
+    expect(transport).toHaveBeenCalledWith('sat', expect.objectContaining({
+      method: 'POST',
+      path: '/api/v1/mobile/agents/agent_1/retry-handshake',
+      body: Buffer.from('{}', 'utf8'),
+    }));
+  });
+
+  it('rejects invalid shapes, handles 409 committed and never echoes error bodies', async () => {
+    await expect(retryRemoteChatHandshake(reply(200, { version: 1, status: 'bogus', message: 'ok' }), 'sat', 'a')).rejects.toThrow('Invalid answer');
+    await expect(retryRemoteChatHandshake(reply(200, { version: 1, status: 'passed', driver: 'unknown_driver', message: 'ok' }), 'sat', 'a')).rejects.toThrow('Invalid answer');
+    await expect(retryRemoteChatHandshake(reply(200, { version: 1, status: 'passed', message: '' }), 'sat', 'a')).rejects.toThrow('Invalid answer');
+    await expect(retryRemoteChatHandshake(reply(200, { version: 1, status: 'passed', message: 'ok', contextId: 'NOT-HEX!' }), 'sat', 'a')).rejects.toThrow('Invalid answer');
+    await expect(retryRemoteChatHandshake(reply(200, 'x'.repeat(20_000)), 'sat', 'a')).rejects.toThrow('too large');
+
+    const err403 = await retryRemoteChatHandshake(reply(403, { error: '/opt/secret/bin' }), 'sat', 'a').catch((e: Error) => e);
+    expect(String(err403)).toContain('HTTP 403');
+    expect(String(err403)).not.toContain('secret');
+
+    const err409 = await retryRemoteChatHandshake(reply(409, { error: 'authorization_revoked', committed: true }), 'sat', 'a').catch((e: Error) => e);
+    expect(String(err409)).toContain('finished on the other computer');
   });
 });

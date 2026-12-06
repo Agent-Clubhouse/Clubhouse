@@ -1,10 +1,23 @@
 import type { GitWorktreeEntry } from '../../../../shared/types';
-import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+import type { RemoteGitListResult, RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
+
+/** The host's worktrees of a remote project with truncation metadata (#4669). Rejects when the host can't list them. */
+export async function listRemoteWorktreesResult(
+  satelliteId: string,
+  projectId: string,
+): Promise<RemoteGitListResult<RemoteWorktreeEntry>> {
+  const res = await window.clubhouse.annexClient.gitOperation(satelliteId, projectId, { operation: 'list-worktrees' });
+  if (Array.isArray(res)) return { entries: res as RemoteWorktreeEntry[], truncated: false };
+  if (res && typeof res === 'object' && Array.isArray((res as { entries?: unknown }).entries)) {
+    const { entries, truncated } = res as { entries: RemoteWorktreeEntry[]; truncated?: unknown };
+    return { entries, truncated: truncated === true };
+  }
+  return { entries: [], truncated: false };
+}
 
 /** The host's worktrees of a remote project (#4669). Rejects when the host can't list them. */
 export async function listRemoteWorktrees(satelliteId: string, projectId: string): Promise<RemoteWorktreeEntry[]> {
-  const entries = await window.clubhouse.annexClient.gitOperation(satelliteId, projectId, { operation: 'list-worktrees' });
-  return Array.isArray(entries) ? entries as RemoteWorktreeEntry[] : [];
+  return (await listRemoteWorktreesResult(satelliteId, projectId)).entries;
 }
 
 /** A worktree this computer can open: the host takes one only as the agent that owns it. */
