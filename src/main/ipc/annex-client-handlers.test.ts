@@ -61,6 +61,9 @@ vi.mock('../services/annex-client', () => ({
   requestSaveAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 6 }, revision: 'b'.repeat(64) })),
   requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
   requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
+  requestAnnexSettings: vi.fn(async () => ({ enableServer: true, enableClient: true, deviceName: 'Mac', alias: 'Mac', icon: 'computer', color: 'indigo', autoReconnect: true })),
+  requestAnnexNetworkMembers: vi.fn(async () => []),
+  requestRenameAnnexDevice: vi.fn(async () => true),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1565,6 +1568,24 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(event, 'host', 'retro');
     expect(annexClient.requestDeleteAppSoundPack).toHaveBeenCalledWith('host', 'retro');
     await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(badEvent, 'host', 'retro')).rejects.toThrow('app_parity_human_window_required');
+  });
+
+  it('registers and forwards the #4676 Annex settings and network-member parity IPC handlers with human-window gate on rename', async () => {
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAnnexSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_LIST_NETWORK_MEMBERS)!(event, 'host');
+    expect(annexClient.requestAnnexNetworkMembers).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE)!(event, 'host', 'aa:bb:cc', 'Studio Pro');
+    expect(annexClient.requestRenameAnnexDevice).toHaveBeenCalledWith('host', 'aa:bb:cc', 'Studio Pro');
+    await expect(
+      handlers.get(IPC.ANNEX_CLIENT.ANNEX_RENAME_DEVICE)!(badEvent, 'host', 'aa:bb:cc', 'Studio Pro'),
+    ).rejects.toThrow('annex_parity_human_window_required');
   });
 
 });
