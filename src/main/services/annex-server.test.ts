@@ -232,6 +232,7 @@ vi.mock('./annex-network-membership', () => ({
   ensureOwnPairing: vi.fn(() => ({ id: '6f1c2a3e-0000-4000-8000-00000000aaaa', joinedAt: '2026-11-01T09:00:00.000Z' })),
   adoptOwnPairing: vi.fn(),
   noteLocalRemoval: vi.fn(),
+  renameMember: vi.fn(() => true),
   currentView: vi.fn(() => ({ members: [], removals: [] })),
   vouchFromPhone: vi.fn(() => ({ added: [], skipped: [] })),
   onMembershipChanged: vi.fn((l: () => void) => { membershipMock.onChange = l; return () => { membershipMock.onChange = null; }; }),
@@ -15443,6 +15444,139 @@ describe('annex-server', () => {
       const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
       expect(reorderRes.status).toBe(403);
       expect(JSON.parse(reorderRes.body).error).toBe('authorization_revoked');
+    });
+  });
+
+  describe('Annex settings and network-member parity routes (#4676)', () => {
+    it('serves GET /api/v1/annex/settings, GET /api/v1/annex/network-members, and POST /api/v1/annex/devices/rename for a paired controller', async () => {
+      const networkChannelMod = await import('./annex-network-channel');
+      const membershipMod = await import('./annex-network-membership');
+      vi.mocked(annexSettings.getSettings).mockReturnValue({
+        enableServer: true,
+        enableClient: true,
+        loopbackOnly: false,
+        deviceName: 'Studio Mac',
+        alias: 'Studio',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+        reachableAs: 'studio.tailnet.ts.net',
+        networkEnabled: true,
+        acceptHandoffs: true,
+        statusDebug: false,
+      });
+      vi.spyOn(networkChannelMod, 'listMembers').mockReturnValueOnce([
+        {
+          fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+          name: 'Laptop',
+          kind: 'desktop',
+          connected: true,
+          memberCount: 2,
+          lastHeard: '2026-12-06T00:00:00.000Z',
+        },
+      ]);
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      const renameSpy = vi.spyOn(membershipMod, 'renameMember').mockReturnValueOnce(true);
+
+      const { port } = await startAndPair();
+
+      const settingsRes = await request(port, 'GET', '/api/v1/annex/settings');
+      expect(settingsRes.status).toBe(200);
+      expect(JSON.parse(settingsRes.body)).toEqual({
+        settings: {
+          enableServer: true,
+          enableClient: true,
+          loopbackOnly: false,
+          deviceName: 'Studio Mac',
+          alias: 'Studio',
+          icon: 'computer',
+          color: 'indigo',
+          autoReconnect: true,
+          reachableAs: 'studio.tailnet.ts.net',
+          networkEnabled: true,
+          acceptHandoffs: true,
+          statusDebug: false,
+        },
+      });
+
+      const membersRes = await request(port, 'GET', '/api/v1/annex/network-members');
+      expect(membersRes.status).toBe(200);
+      expect(JSON.parse(membersRes.body)).toEqual({
+        members: [
+          {
+            fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+            name: 'Laptop',
+            kind: 'desktop',
+            connected: true,
+            memberCount: 2,
+            lastHeard: '2026-12-06T00:00:00.000Z',
+          },
+        ],
+      });
+
+      const renameRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+        name: 'Studio Pro',
+      });
+      expect(renameRes.status).toBe(200);
+      expect(JSON.parse(renameRes.body)).toEqual({ renamed: true });
+      expect(renameSpy).toHaveBeenCalledExactlyOnceWith(
+        'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+        'Studio Pro',
+      );
+    });
+
+    it('refuses unpaired callers, satellite peers, malformed rename bodies, read-only peer store, and post-commit revocation (#4676)', async () => {
+      const membershipMod = await import('./annex-network-membership');
+      const { port } = await startAndPair();
+      const routes: Array<['GET' | 'POST', string, unknown?]> = [
+        ['GET', '/api/v1/annex/settings'],
+        ['GET', '/api/v1/annex/network-members'],
+        ['POST', '/api/v1/annex/devices/rename', { fingerprint: 'aa:bb', name: 'Studio' }],
+      ];
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      const badBodyRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: '',
+      });
+      expect(badBodyRes.status).toBe(400);
+      expect(JSON.parse(badBodyRes.body).error).toBe('invalid_body');
+
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementationOnce(() => {
+        throw new Error('pairing_store_unavailable');
+      });
+      const readOnlyRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: 'Studio',
+      });
+      expect(readOnlyRes.status).toBe(409);
+      expect(JSON.parse(readOnlyRes.body)).toEqual({ error: 'peer_store_unavailable' });
+
+      vi.mocked(annexPeers.assertPairingStoreWritable).mockImplementation(() => {});
+      vi.spyOn(membershipMod, 'renameMember').mockImplementationOnce(() => {
+        asUnpaired();
+        return true;
+      });
+      const committedRes = await request(port, 'POST', '/api/v1/annex/devices/rename', {
+        fingerprint: 'aa:bb',
+        name: 'Studio',
+      });
+      expect(committedRes.status).toBe(409);
+      expect(JSON.parse(committedRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
     });
   });
 

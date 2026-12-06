@@ -21,6 +21,14 @@ import { appLog } from '../../log-service';
 import type { ScribeTarget } from '../../scribe/event-collector';
 import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
 import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
+import {
+  getScribeJudgeEngine,
+  ScribeSynthesisBudgetError,
+  ScribeSynthesisDisabledError,
+  ScribeSynthesisInvalidInputError,
+  ScribeSynthesisNotAllowedError,
+  type ScribeRunBudgetInput,
+} from '../../scribe/scribe-judge';
 import { getScribeCalibrationSummary } from '../../scribe/scribe-synthesis';
 import {
   getScribeStore,
@@ -42,7 +50,7 @@ import {
   type ScribeWakePolicy,
 } from '../../scribe/scribe-types';
 import { callerGrants } from '../grant-check';
-import { isMcpCallerScribe } from '../mcp-call-gate';
+import { isMcpCallerScribe, isMcpCallerScribeJudge } from '../mcp-call-gate';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { deliverToDispatcher } from './dispatcher-delivery';
@@ -120,6 +128,18 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   if (err instanceof ScribeNotAllowedError) {
     return errorResult('not_allowed', err.message);
   }
+  if (err instanceof ScribeSynthesisDisabledError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeSynthesisInvalidInputError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeSynthesisBudgetError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeSynthesisNotAllowedError) {
+    return errorResult(err.code, err.message);
+  }
   const msg = err instanceof Error ? err.message : String(err);
   appLog('core:scribe', 'warn', `${toolName} failed`, {
     meta: { agentId, toolName, errorType: err instanceof Error ? err.name : typeof err },
@@ -162,6 +182,9 @@ async function defaultRouteFindingToDispatcher(event: FindingRouteEvent): Promis
  * writes cannot cross into another scribe's data.
  */
 async function resolveScopedScribeId(agentId: string): Promise<string | null> {
+  if (isMcpCallerScribeJudge(agentId)) {
+    throw new ScribeNotAllowedError('Scribe judge helpers have no access to Scribe tools.');
+  }
   if (!isMcpCallerScribe(agentId)) return null;
   const hasAnyObserve = callerGrants(agentId).some(
     (g) => g.action === 'agent.observe' && g.target.kind === 'any' && g.mode === 'allow',
@@ -863,5 +886,177 @@ export function registerScribeTools(): void {
       }
     },
     { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+  );
+
+  // ── Tier 2 Opt-In Token-Spending Judge & Shadow Tools (#4758 PR B) ────────
+
+  const JUDGE_BUDGET_SCHEMA = {
+    type: 'object',
+    properties: {
+      maxDurationMs: {
+        type: 'number',
+        minimum: 10000,
+        description: 'Wall-clock budget cap in milliseconds.',
+      },
+      maxTokens: {
+        type: 'number',
+        minimum: 1000,
+        description: 'Live cumulative token budget cap enforced on usage events.',
+      },
+    },
+  };
+
+  const SHADOW_CANDIDATE_SCHEMA = {
+    type: 'object',
+    properties: {
+      provider: { type: 'string', description: 'Candidate provider id.' },
+      model: { type: 'string', description: 'Candidate model id.' },
+      effort: { type: 'string', nullable: true, description: 'Optional candidate effort level.' },
+    },
+    required: ['provider', 'model'],
+  };
+
+  const parseBudgetArg = (raw: unknown): ScribeRunBudgetInput | undefined => {
+    if (raw === undefined) return undefined;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new McpArgError('budget must be an object with optional maxDurationMs and maxTokens.');
+    }
+    const obj = raw as Record<string, unknown>;
+    return {
+      maxDurationMs: optionalNumber(obj, 'maxDurationMs'),
+      maxTokens: optionalNumber(obj, 'maxTokens'),
+    };
+  };
+
+  const parseShadowCandidateArg = (raw: unknown, label: string) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new McpArgError(`${label} must be an object with provider and model.`);
+    }
+    const obj = raw as Record<string, unknown>;
+    const provider = requireString(obj, 'provider');
+    const model = requireString(obj, 'model');
+    const effort = obj.effort === null ? null : optionalString(obj, 'effort');
+    return {
+      provider,
+      model,
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  };
+
+  registerGlobalTool(
+    'scribe_run_synthesis',
+    {
+      description:
+        'Run an opt-in, budget-capped, blinded read-only Tier 2 synthesis judge across Scribes to produce playbooks, retrospectives, and proposal-only recommendations. ' +
+        'Off by default (requires synthesisEnabled: true in scribe-settings.json); never auto-applies proposals or mutates memory.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+          preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
+          budget: JUDGE_BUDGET_SCHEMA,
+        },
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        const result = await getScribeJudgeEngine().runSynthesis({
+          // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
+          initiator: 'mcp_agent',
+          callerAgentId: agentId,
+          filters: {
+            ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+            projectId: optionalString(args, 'projectId'),
+            targetAgentId: optionalString(args, 'targetAgentId'),
+            machineId: optionalString(args, 'machineId'),
+            fromTs: optionalNumber(args, 'fromTs'),
+            toTs: optionalNumber(args, 'toTs'),
+          },
+          preferredProvider: optionalString(args, 'preferredProvider'),
+          budget: parseBudgetArg(args.budget),
+        });
+        return jsonResult(result);
+      } catch (err) {
+        // telemetry-exempt: validation, disabled, budget, and permission errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_run_synthesis', err);
+      }
+    },
+    {
+      group: 'dispatcher',
+      grant: [
+        OBSERVE_APP_GRANT,
+        { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true },
+      ],
+    },
+  );
+
+  registerGlobalTool(
+    'scribe_run_shadow',
+    {
+      description:
+        'Run an opt-in, budget-capped, blinded read-only Tier 2 shadow comparison between two candidate model configurations. ' +
+        'Off by default (requires shadowRunsEnabled: true in scribe-settings.json); blinds hypothesis and evidence on the host and never auto-applies proposals.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          hypothesis: { type: 'string', description: 'Comparison hypothesis to test (blinded on host before reaching the judge).' },
+          candidateA: SHADOW_CANDIDATE_SCHEMA,
+          candidateB: SHADOW_CANDIDATE_SCHEMA,
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+          preferredProvider: { type: 'string', description: 'Optional enabled read-only-sandboxed judge provider override.' },
+          budget: JUDGE_BUDGET_SCHEMA,
+        },
+        required: ['hypothesis', 'candidateA', 'candidateB'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        const result = await getScribeJudgeEngine().runShadowComparison({
+          // Host always stamps initiator; never read or trust any model-supplied initiatedBy argument.
+          initiator: 'mcp_agent',
+          callerAgentId: agentId,
+          hypothesis: requireString(args, 'hypothesis'),
+          candidateA: parseShadowCandidateArg(args.candidateA, 'candidateA'),
+          candidateB: parseShadowCandidateArg(args.candidateB, 'candidateB'),
+          filters: {
+            ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+            projectId: optionalString(args, 'projectId'),
+            targetAgentId: optionalString(args, 'targetAgentId'),
+            machineId: optionalString(args, 'machineId'),
+            fromTs: optionalNumber(args, 'fromTs'),
+            toTs: optionalNumber(args, 'toTs'),
+          },
+          preferredProvider: optionalString(args, 'preferredProvider'),
+          budget: parseBudgetArg(args.budget),
+        });
+        return jsonResult(result);
+      } catch (err) {
+        // telemetry-exempt: validation, disabled, budget, and permission errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_run_shadow', err);
+      }
+    },
+    {
+      group: 'dispatcher',
+      grant: [
+        OBSERVE_APP_GRANT,
+        { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true },
+      ],
+    },
   );
 }
