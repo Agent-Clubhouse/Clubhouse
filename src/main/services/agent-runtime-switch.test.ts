@@ -179,14 +179,49 @@ describe('shared host runtime transition', () => {
     expect(system.killAgent).toHaveBeenCalledTimes(1);
     expect(system.spawnAgent).toHaveBeenCalledTimes(1);
   });
-  it('reloads and switches when the settings cache drops right before stop or start (#4781)', async () => {
+  it('reloads and switches when the settings cache drops inside updateDurableConfig beforeCommit or before stop (#4781)', async () => {
+    const defaultUpdate = vi.mocked(config.updateDurableConfig).getMockImplementation()!;
     const defaultKill = vi.mocked(system.killAgent).getMockImplementation()!;
-    const defaultSpawn = vi.mocked(system.spawnAgent).getMockImplementation()!;
+    let droppedUpdate = false;
+    vi.mocked(config.updateDurableConfig).mockImplementation(async (p, a, patch, before) => {
+      if (!droppedUpdate) {
+        droppedUpdate = true;
+        s.cacheLoaded = false;
+      }
+      return defaultUpdate(p, a, patch, before);
+    });
     vi.mocked(system.killAgent).mockImplementationOnce(async (_a, _p, _o, _t, options) => {
       s.cacheLoaded = false;
       options?.beforeStop?.();
       throw new Error('a refused fence must not reach the stop');
     });
+    try {
+      await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+        .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
+      expect(config.updateDurableConfig).toHaveBeenCalledTimes(2);
+      expect(s.phases.filter((phase) => phase === 'kill')).toHaveLength(1);
+      expect(s.phases.filter((phase) => phase === 'spawn')).toHaveLength(1);
+    } finally {
+      vi.mocked(config.updateDurableConfig).mockImplementation(defaultUpdate);
+      vi.mocked(system.killAgent).mockImplementation(defaultKill);
+    }
+  });
+  it('reloads a cache dropped after stop before spawn, and refuses once without retrying if it drops inside spawnAgent (#4781)', async () => {
+    const defaultKill = vi.mocked(system.killAgent).getMockImplementation()!;
+    const defaultSpawn = vi.mocked(system.spawnAgent).getMockImplementation()!;
+    // Case 1: cache drops after killAgent before spawnAgent -> reloaded by sameLoadedConfig before spawnAgent.
+    vi.mocked(system.killAgent).mockImplementationOnce(async (...args) => {
+      await defaultKill(...args);
+      s.cacheLoaded = false;
+    });
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+      .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+
+    // Case 2: cache drops inside spawnAgent's beforeCreate -> refuses once with stale_state, never retries spawnAgent.
+    vi.clearAllMocks();
+    s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.cacheLoaded = true;
+    s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
     vi.mocked(system.spawnAgent).mockImplementationOnce(async (params) => {
       s.cacheLoaded = false;
       params.beforeCreate?.(chat);
@@ -194,9 +229,9 @@ describe('shared host runtime transition', () => {
     });
     try {
       await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
-        .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
-      expect(s.phases.filter((phase) => phase === 'kill')).toHaveLength(1);
-      expect(s.phases.filter((phase) => phase === 'spawn')).toHaveLength(1);
+        .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/Nothing was started/i) });
+      expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+      expect(s.running).toBe(false);
     } finally {
       vi.mocked(system.killAgent).mockImplementation(defaultKill);
       vi.mocked(system.spawnAgent).mockImplementation(defaultSpawn);

@@ -171,6 +171,22 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     }
   });
 
+  it('invalidates the cache when agents.json is replaced by a symlink, even with identical content (#4781)', async () => {
+    expect(await shownName()).toBe('first');
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'symlink-check');
+    await flushAgentConfig(projectPath);
+    await settle();
+
+    const target = path.join(projectPath, '.clubhouse', 'agents-copy.json');
+    fs.copyFileSync(agentsFile, target);
+    fs.unlinkSync(agentsFile);
+    fs.symlinkSync(target, agentsFile);
+
+    watchers[0].fire('change', 'agents.json');
+    expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')).toBeNull();
+  });
+
   it('sees an edit whose watcher event never arrives', async () => {
     expect(await shownName()).toBe('first');
     await settle(); // the first look at the file

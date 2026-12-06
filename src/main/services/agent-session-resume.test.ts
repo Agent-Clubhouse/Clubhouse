@@ -147,14 +147,20 @@ describe('selected session host admission', () => {
     expect(config.initializeDurableProject).toHaveBeenCalled();
     expect(system.spawnAgent).toHaveBeenCalledTimes(1);
   });
-  it('reloads and resumes when the settings cache drops right before history write or spawn (#4781)', async () => {
+  it('reloads and resumes when the settings cache drops right before history write (#4781)', async () => {
     let droppedWrite = false;
-    let droppedSpawn = false;
     s.beforeWrite = () => { if (!droppedWrite) { droppedWrite = true; s.cacheLoaded = false; } };
-    s.beforeSpawn = () => { if (!droppedSpawn) { droppedSpawn = true; s.cacheLoaded = false; } };
     await expect(resumeSelectedAgentSession(project, 'a', 'selected', undefined, authorized))
       .resolves.toEqual({ version: 1, agentId: 'a', sessionId: 'selected', resumed: true, started: true });
+    expect(config.addSessionEntry).toHaveBeenCalledTimes(2);
     expect(s.running).toBe(true);
+  });
+  it('refuses once without retrying spawnAgent when the settings cache drops inside beforeCreate (#4781)', async () => {
+    s.beforeSpawn = () => { s.cacheLoaded = false; };
+    await expect(resumeSelectedAgentSession(project, 'a', 'selected', undefined, authorized))
+      .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/Nothing was started/i) });
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(s.running).toBe(false);
   });
   it('refuses with a specific reason and starts nothing when a dropped cache cannot be reloaded (#4781)', async () => {
     s.cacheLoaded = false;
