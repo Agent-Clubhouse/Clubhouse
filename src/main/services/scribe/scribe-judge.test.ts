@@ -4,7 +4,9 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../../shared/chat';
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
+import { agentRegistry } from '../agent-registry';
 import type { ScribeCollectedEvent } from './event-collector';
+import { isTrackedScribePassHelper } from './scribe-helper-tracker';
 import {
   DEFAULT_SHADOW_BUDGET,
   DEFAULT_SYNTHESIS_BUDGET,
@@ -14,8 +16,14 @@ import {
   ScribeJudgeEngine,
   ScribeSynthesisBudgetError,
   ScribeSynthesisDisabledError,
+  ScribeSynthesisInvalidInputError,
   ScribeSynthesisNotAllowedError,
   VERIFIED_READ_ONLY_SANDBOX_PROVIDERS,
+  buildJudgeSynthesisPrompt,
+  buildShadowRunPrompt,
+  defaultCheckJudgeExecutionPolicy,
+  defaultCleanupJudgeWorkDir,
+  defaultEnsureJudgeWorkDir,
   normalizeRunBudget,
   outputEndMarker,
   outputStartMarker,
@@ -27,6 +35,7 @@ import {
   type ScribeJudgeLaunchRequest,
   type ScribeJudgeLaunchResult,
 } from './scribe-judge';
+import { getScribeRootPath, isPathContainedIn } from './scribe-paths';
 import { ScribeStore } from './scribe-store';
 
 function makeTurnEvent(
@@ -96,7 +105,7 @@ class MemoryActiveHelperStore implements ActiveJudgeHelperStore {
   }
 }
 
-describe('Scribe Tier 2 structured return channel & budget helpers (#4758 PR B)', () => {
+describe('Scribe Tier 2 structured return channel, prompt template rejection & budget helpers (#4758 PR B)', () => {
   it('collects streamed chunks, replaces on agent_message, ignores subagent messages, and parses last nonce block', () => {
     const nonce = 'nonce123456';
     const collector = new JudgeMessageCollector();
@@ -186,6 +195,56 @@ describe('Scribe Tier 2 structured return channel & budget helpers (#4758 PR B)'
     });
   });
 
+  it('rejects echoed synthesis and shadow prompt templates (#4897 review #10)', () => {
+    const emptyDenom = {
+      totalScribes: 0,
+      totalPasses: 0,
+      totalRawEvents: 0,
+      totalTurns: 0,
+      completedTurns: 0,
+      failedTurns: 0,
+      waitingEvents: 0,
+      errorEvents: 0,
+      stallEvents: 0,
+      helperSnapshots: 0,
+      totalFindings: 0,
+      openFindings: 0,
+      confirmedFindings: 0,
+      hypothesisFindings: 0,
+      byProject: {},
+      byAgent: {},
+    };
+    const synthPrompt = buildJudgeSynthesisPrompt({
+      dataNonce: 'data-1',
+      outputNonce: 'out-synth',
+      denominators: emptyDenom,
+      buckets: [],
+      episodes: [],
+      findings: [],
+      budget: DEFAULT_SYNTHESIS_BUDGET,
+    });
+    expect(parseJudgeStructuredOutput(synthPrompt, 'out-synth', 'synthesis')).toEqual({
+      ok: false,
+      reason: 'judge_output_placeholder_template',
+    });
+
+    const shadowPrompt = buildShadowRunPrompt({
+      dataNonce: 'data-2',
+      outputNonce: 'out-shadow',
+      blindedHypothesis: 'Compare Candidate A and Candidate B',
+      candidateAAlias: 'Candidate A',
+      candidateBAlias: 'Candidate B',
+      denominators: emptyDenom,
+      buckets: [],
+      findings: [],
+      budget: DEFAULT_SHADOW_BUDGET,
+    });
+    expect(parseJudgeStructuredOutput(shadowPrompt, 'out-shadow', 'shadow')).toEqual({
+      ok: false,
+      reason: 'judge_shadow_output_invalid_winner',
+    });
+  });
+
   it('normalizes budgets with caps and no no-op maxTurns, and computes live token totals safely', () => {
     const clamped = normalizeRunBudget(
       { maxDurationMs: 999_999_999, maxTokens: 999_999_999 },
@@ -206,6 +265,46 @@ describe('Scribe Tier 2 structured return channel & budget helpers (#4758 PR B)'
     expect(tokenTotalFromUsage({})).toBeNull();
     expect(tokenTotalFromUsage({ input: 500, cachedInput: 200, output: 100, reasoning: 40 })).toBe(600);
     expect(tokenTotalFromUsage({ total: 1234, input: 500, output: 100 })).toBe(1234);
+  });
+
+  it('checks helperExecutionPolicy against approvalPolicy never and fails closed for callers below auto or with on-request (#4897 review #8)', () => {
+    const testIds = ['disp-ask', 'disp-plan', 'disp-onreq', 'disp-auto', 'disp-full'];
+    try {
+      agentRegistry.register('disp-ask', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap('disp-ask', { freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+      const askCheck = defaultCheckJudgeExecutionPolicy('disp-ask');
+      expect(askCheck.ok).toBe(false);
+
+      agentRegistry.register('disp-plan', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap('disp-plan', { freeAgentMode: false, permissionMode: 'auto', access: 'plan' });
+      const planCheck = defaultCheckJudgeExecutionPolicy('disp-plan');
+      expect(planCheck.ok).toBe(false);
+
+      agentRegistry.register('disp-onreq', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap('disp-onreq', {
+        freeAgentMode: true,
+        permissionMode: 'auto',
+        access: 'full_access',
+        approvalPolicy: 'on-request',
+      });
+      const onReqCheck = defaultCheckJudgeExecutionPolicy('disp-onreq');
+      expect(onReqCheck.ok).toBe(false);
+
+      agentRegistry.register('disp-auto', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap('disp-auto', { freeAgentMode: false, permissionMode: 'auto', access: 'auto' });
+      expect(defaultCheckJudgeExecutionPolicy('disp-auto')).toEqual({ ok: true });
+
+      agentRegistry.register('disp-full', { projectPath: '/tmp/disp', orchestrator: 'codex-cli', runtime: 'chat' });
+      agentRegistry.setLaunchCap('disp-full', {
+        freeAgentMode: true,
+        permissionMode: 'auto',
+        access: 'full_access',
+        approvalPolicy: 'never',
+      });
+      expect(defaultCheckJudgeExecutionPolicy('disp-full')).toEqual({ ok: true });
+    } finally {
+      for (const id of testIds) agentRegistry.untrack(id);
+    }
   });
 });
 
@@ -249,7 +348,8 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       supportsReadOnlySandbox: (p) => VERIFIED_READ_ONLY_SANDBOX_PROVIDERS.has(p),
       resolveJudgeModel: async (provider) => ({ ok: true, provider, model: 'gpt-5.4-mini', effort: 'medium' }),
       checkHelperCreationAllowed: async () => ({ ok: true }),
-      verifyScribeHelper: async () => 'scribe',
+      checkExecutionPolicyAllowed: () => ({ ok: true }),
+      verifyScribeHelper: async () => 'scribe_judge',
       launchJudgeHelper: async (req) => {
         req.onHelperSpawned?.(`judge-${req.runId}`);
         return {
@@ -282,7 +382,8 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
         };
       },
       disposeJudgeHelper: vi.fn(async () => {}),
-      ensureWorkDir: async (runId) => path.join(tmpBase, 'scribe', 'work', 'judge', runId),
+      ensureWorkDir: defaultEnsureJudgeWorkDir,
+      cleanupWorkDir: defaultCleanupJudgeWorkDir,
       agentDisplayName: (id) => (id === 'durable_worker_1' ? 'mbp-frontend-pilot' : undefined),
       allAgentDisplayNames: () => [
         { agentId: 'durable_worker_1', displayName: 'mbp-frontend-pilot' },
@@ -293,7 +394,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
   }
 
   beforeEach(async () => {
-    tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scribe-judge-'));
+    tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scribe-judge-test-'));
     clockNow = Date.parse('2026-12-06T09:00:00.000Z');
     chatListeners = new Set();
     pendingTimers = [];
@@ -367,7 +468,7 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     removeTestTempDirSync(tmpBase);
   });
 
-  it('requires Settings toggles to be ON regardless of initiator (off by default, zero tokens spent)', async () => {
+  it('requires config toggles to be ON regardless of initiator (off by default, zero tokens spent)', async () => {
     const launchSpy = vi.fn();
     const engine = new ScribeJudgeEngine(makeDeps({
       isSynthesisEnabled: () => false,
@@ -392,7 +493,6 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
 
     expect(launchSpy).not.toHaveBeenCalled();
 
-    // Master Scribe off also blocks both.
     const masterOffEngine = new ScribeJudgeEngine(makeDeps({
       isScribeEnabled: () => false,
       launchJudgeHelper: launchSpy,
@@ -402,12 +502,104 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(launchSpy).not.toHaveBeenCalled();
   });
 
-  it('fails closed on missing callerAgentId, rejects unsandboxed or disabled providers, and always forces read-only plan access', async () => {
+  it('enforces concurrency cap atomically across 5 parallel calls and passes reserved spawns to controller-helper cap (#4897 review #2)', async () => {
+    const resolvers: Array<() => void> = [];
+    const seenPendingCounts: number[] = [];
+    const launchSpy = vi.fn(async (req: ScribeJudgeLaunchRequest): Promise<ScribeJudgeLaunchResult> => {
+      req.onHelperSpawned?.(`judge-${req.runId}`);
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+      return {
+        helperAgentId: `judge-${req.runId}`,
+        completed: true,
+        output: { headline: 'Parallel done', summary: 'Completed cleanly', proposals: [] },
+      };
+    });
+
+    const engine = new ScribeJudgeEngine(makeDeps({
+      checkHelperCreationAllowed: async (_callerId, pendingReserved = 0) => {
+        seenPendingCounts.push(pendingReserved);
+        return { ok: true };
+      },
+      launchJudgeHelper: launchSpy,
+    }));
+
+    // Fire 5 parallel calls simultaneously before any await settles.
+    const calls = Array.from({ length: 5 }, () =>
+      engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' }),
+    );
+    const settled = await Promise.allSettled(
+      calls.map((p, idx) => (idx >= 2 ? p : Promise.resolve('in_flight'))),
+    );
+
+    // Calls 3, 4, 5 MUST reject immediately with concurrency_cap.
+    for (const idx of [2, 3, 4]) {
+      const s = settled[idx];
+      expect(s.status).toBe('rejected');
+      if (s.status === 'rejected') {
+        expect(s.reason).toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'concurrency_cap' });
+      }
+    }
+
+    // Wait deterministically for the 2 admitted calls to reach launchJudgeHelper.
+    for (let i = 0; i < 50 && launchSpy.mock.calls.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(launchSpy).toHaveBeenCalledTimes(2);
+    // Second parallel call saw pendingReservedSpawns === 1 so controller-helper cap cannot be bypassed!
+    expect(seenPendingCounts).toEqual([0, 1]);
+
+    // Release both in-flight calls and verify slot release allows a subsequent call.
+    for (const resolve of resolvers) resolve();
+    const firstTwo = await Promise.all([calls[0], calls[1]]);
+    expect(firstTwo.every((r) => r.status === 'completed')).toBe(true);
+  });
+
+  it('performs full cleanup on a late spawn arriving after abort (#4897 review #3)', async () => {
+    const disposed: string[] = [];
+    let fireLateSpawn: ((id: string) => void) | null = null;
+    let capturedSignal: AbortSignal | null = null;
+
+    const engine = new ScribeJudgeEngine(makeDeps({
+      disposeJudgeHelper: async (id) => {
+        disposed.push(id);
+      },
+      launchJudgeHelper: async (req) => {
+        capturedSignal = req.signal;
+        fireLateSpawn = req.onHelperSpawned ?? null;
+        return new Promise<ScribeJudgeLaunchResult>(() => {});
+      },
+    }));
+
+    const runPromise = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Abort the run BEFORE onHelperSpawned has fired.
+    engine.stop();
+    const res = await runPromise;
+    expect(res.status).toBe('failed');
+    expect(res.error).toBe('judge_engine_stopped');
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // Now simulate a late durable creation finishing after finally ran.
+    fireLateSpawn?.('late-judge-helper-77');
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(disposed).toEqual(['late-judge-helper-77']);
+    expect(await activeHelperStore.list()).toEqual([]);
+    expect(isTrackedScribePassHelper('late-judge-helper-77')).toBe(false);
+  });
+
+  it('fails closed on missing callerAgentId, execution policy refusal, unsandboxed/disabled providers, and places workDir outside Scribe root and deletes it after run (#4897 review #5, #6, #8)', async () => {
     const capturedRequests: ScribeJudgeLaunchRequest[] = [];
     const engine = new ScribeJudgeEngine(makeDeps({
       enabledProviders: () => ['codex-cli', 'claude-code'],
       launchJudgeHelper: async (req) => {
         capturedRequests.push(req);
+        // Verify ephemeral workDir exists during run and is OUTSIDE <baseDir>/scribe/.
+        expect(fs.existsSync(req.workDir)).toBe(true);
+        expect(isPathContainedIn(getScribeRootPath(tmpBase), req.workDir)).toBe(false);
         req.onHelperSpawned?.(`judge-${req.runId}`);
         return {
           helperAgentId: `judge-${req.runId}`,
@@ -417,28 +609,29 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       },
     }));
 
-    // Missing/empty callerAgentId MUST refuse, never default to full_access.
     await expect(engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: '' }))
       .rejects.toBeInstanceOf(ScribeSynthesisNotAllowedError);
     await expect(engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: '' }))
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'not_allowed' });
 
-    // Disabled/unknown preferredProvider MUST be refused.
     await expect(engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher', preferredProvider: 'unknown-cli' }))
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'invalid_provider' });
 
-    // Enabled provider without verified read-only sandbox (claude-code) MUST be refused.
     await expect(engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher', preferredProvider: 'claude-code' }))
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'sandbox_required' });
 
-    // If NO enabled provider supports verified read-only sandbox, refuse cleanly.
+    const policyRefusedEngine = new ScribeJudgeEngine(makeDeps({
+      checkExecutionPolicyAllowed: () => ({ ok: false, message: 'Caller policy on-request refuses approvalPolicy never.' }),
+    }));
+    await expect(policyRefusedEngine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' }))
+      .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'execution_policy_refused' });
+
     const noSandboxEngine = new ScribeJudgeEngine(makeDeps({
       enabledProviders: () => ['claude-code', 'github-copilot'],
     }));
     await expect(noSandboxEngine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' }))
       .rejects.toMatchObject({ name: 'ScribeSynthesisNotAllowedError', code: 'sandbox_required' });
 
-    // Valid sandboxed run forces access='plan', freeAgentMode=false, sandbox='read-only', approvalPolicy='never'.
     const res = await engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
     expect(res.status).toBe('completed');
     expect(capturedRequests).toHaveLength(1);
@@ -449,8 +642,12 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       sandbox: 'read-only',
       approvalPolicy: 'never',
       scribe: true,
+      scribeJudge: true,
+      scribeTargets: [],
       freshContext: true,
     });
+    // Ephemeral workDir MUST be deleted after the run completes.
+    expect(fs.existsSync(capturedRequests[0].workDir)).toBe(false);
   });
 
   it('blinds display names, bare family words, scribeId, projectId, eventId, and denominators before judge sees prompt, and unblinds strictly on host', async () => {
@@ -485,7 +682,6 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     const result = await engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
     expect(result.status).toBe('completed');
 
-    // Prompt MUST NOT leak provider, model, bare family words, agent IDs/display names, scribeId, projectId, eventId, effort, or contextWindow.
     expect(seenPrompt).not.toMatch(
       /codex-cli|claude-code|claude-sonnet-4-6|gpt-5\.4|durable_worker_1|mbp-frontend-pilot|Codex Reviewer|scribe-codex-1|proj-secret-alpha|evt-secret-1|evt-secret-2|\bsonnet\b|\bopus\b|\bcodex\b|\bgemini\b|\bgpt\b|\bclaude\b|\bxhigh\b|\b272k\b/i,
     );
@@ -494,7 +690,6 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(seenPrompt).toContain('Project 1');
     expect(seenPrompt).toContain('Scribe 1');
 
-    // Host unblinds output cleanly and enforces proposal-only + absent spend as 'unknown'.
     expect(result.headline).toContain('codex-cli/gpt-5.4');
     expect(result.headline).toContain('durable_worker_1');
     expect(result.summary).toContain('scribe-codex-1');
@@ -508,7 +703,8 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(result.applyMode).toBe('proposal_only');
     expect(result.autoApplied).toBe(false);
     expect(result.memoryMutated).toBe(false);
-    // No usage chat events emitted -> absent token counts MUST remain 'unknown', never 0.
+    // No usage chat events emitted -> absent token counts remain 'unknown' and tokenCapEnforced is false.
+    expect(result.tokenCapEnforced).toBe(false);
     expect(result.spend.inputTokens).toBe('unknown');
     expect(result.spend.totalKnownTokens).toBe('unknown');
   });
@@ -533,26 +729,24 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(result.proposals).toEqual([]);
   });
 
-  it('enforces maxTokens LIVE on usage events BEFORE turn_ended and disposes immediately', async () => {
+  it('enforces maxTokens LIVE across multiple threads before turn_ended, reports max(samples, live), and aborts on missing usage timeout (#4897 review #4)', async () => {
     const disposeSpy = vi.fn(async () => {});
-    let launchResolved = false;
 
-    const engine = new ScribeJudgeEngine(makeDeps({
+    // 1. Multi-thread live usage exceeding budget mid-turn before turn_ended.
+    const multiThreadEngine = new ScribeJudgeEngine(makeDeps({
       disposeJudgeHelper: disposeSpy,
       launchJudgeHelper: async (req) => {
         const helperId = `judge-live-${req.runId}`;
         req.onHelperSpawned?.(helperId);
-        // Never emits turn_ended — emits a live usage event exceeding budget.maxTokens (2000)!
         queueMicrotask(() => {
           emitChat({
             v: 2,
             seq: 1,
-            type: 'turn_started',
+            type: 'usage',
             agentId: helperId,
             sessionId: 's-live',
-            turnId: 't-1',
             ts: clockNow + 100,
-            data: { trigger: 'system' },
+            data: { scope: 'session', threadId: 'main', tokens: { input: 700, output: 100 } },
           });
           emitChat({
             v: 2,
@@ -560,38 +754,57 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
             type: 'usage',
             agentId: helperId,
             sessionId: 's-live',
-            turnId: 't-1',
             ts: clockNow + 200,
-            data: {
-              scope: 'session',
-              tokens: { input: 2100, output: 400 },
-            },
+            data: { scope: 'session', threadId: 'child', tokens: { input: 1200, output: 300 } },
           });
         });
-        return new Promise<ScribeJudgeLaunchResult>(() => {
-          // Intentionally never settles on its own — proves live abort does not wait for turn_ended!
-          launchResolved = false;
-        });
+        return new Promise<ScribeJudgeLaunchResult>(() => {});
       },
     }));
 
-    const result = await engine.runSynthesis({
+    const multiRes = await multiThreadEngine.runSynthesis({
       initiator: 'mcp_agent',
       callerAgentId: 'dispatcher',
       budget: { maxTokens: 2000, maxDurationMs: 60_000 },
     });
 
-    expect(launchResolved).toBe(false);
-    expect(result.status).toBe('budget_exceeded');
-    expect(result.error).toMatch(/token_budget_exceeded/i);
-    expect(result.spend.inputTokens).toBe(2100);
-    expect(result.spend.outputTokens).toBe(400);
-    expect(result.spend.totalKnownTokens).toBe(2500);
+    expect(multiRes.status).toBe('budget_exceeded');
+    expect(multiRes.tokenCapEnforced).toBe(true);
+    expect(multiRes.error).toMatch(/token_budget_exceeded/i);
+    // Sum across BOTH threads (700+100 + 1200+300 = 2300), never under-reporting just one thread!
+    expect(multiRes.spend.inputTokens).toBe(1900);
+    expect(multiRes.spend.outputTokens).toBe(400);
+    expect(multiRes.spend.totalKnownTokens).toBe(2300);
     expect(disposeSpy).toHaveBeenCalled();
-    expect(activeHelperStore.entries).toEqual([]);
+
+    // 2. No usage figure ever arrives -> bounded usage timeout aborts with tokenCapEnforced:false and spend:'unknown'.
+    pendingTimers = [];
+    const silentUsageEngine = new ScribeJudgeEngine(makeDeps({
+      usageTimeoutMs: 5_000,
+      launchJudgeHelper: async (req) => {
+        req.onHelperSpawned?.(`judge-silent-${req.runId}`);
+        return new Promise<ScribeJudgeLaunchResult>(() => {});
+      },
+    }));
+
+    const silentPromise = silentUsageEngine.runSynthesis({
+      initiator: 'mcp_agent',
+      callerAgentId: 'dispatcher',
+      budget: { maxTokens: 5_000, maxDurationMs: 60_000 },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const usageTimeoutTimer = pendingTimers.find((t) => !t.cleared && t.ms === 5_000);
+    expect(usageTimeoutTimer).toBeDefined();
+    usageTimeoutTimer!.fn();
+
+    const silentRes = await silentPromise;
+    expect(silentRes.status).toBe('budget_exceeded');
+    expect(silentRes.error).toBe('usage_unreported_timeout');
+    expect(silentRes.tokenCapEnforced).toBe(false);
+    expect(silentRes.spend.totalKnownTokens).toBe('unknown');
   });
 
-  it('blinds shadow run hypothesis text before sending it to the judge and resolves winner strictly on host', async () => {
+  it('validates shadow inputs with ScribeSynthesisInvalidInputError and blinds shadow hypothesis text before reaching judge (#4897 review #12)', async () => {
     let seenPrompt = '';
     const engine = new ScribeJudgeEngine(makeDeps({
       launchJudgeHelper: async (req) => {
@@ -611,6 +824,16 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
       },
     }));
 
+    await expect(
+      engine.runShadowComparison({
+        initiator: 'mcp_agent',
+        callerAgentId: 'dispatcher',
+        hypothesis: '   ',
+        candidateA: { provider: 'codex-cli', model: 'gpt-5.4' },
+        candidateB: { provider: 'claude-code', model: 'claude-sonnet-4-6' },
+      }),
+    ).rejects.toBeInstanceOf(ScribeSynthesisInvalidInputError);
+
     const res = await engine.runShadowComparison({
       initiator: 'mcp_agent',
       callerAgentId: 'dispatcher',
@@ -620,12 +843,10 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     });
 
     expect(res.status).toBe('completed');
-    // Shadow prompt MUST NOT contain raw provider/model/family/display name/projectId from hypothesis!
     expect(seenPrompt).not.toMatch(/codex-cli|gpt-5\.4|claude-code|claude-sonnet-4-6|\bsonnet\b|mbp-frontend-pilot|proj-secret-alpha/i);
     expect(seenPrompt).toContain('Candidate A');
     expect(seenPrompt).toContain('Candidate B');
 
-    // Host resolves winner and unblinds summary cleanly.
     expect(res.winner).toBe('candidate_a');
     expect(res.winnerResolved).toEqual({ provider: 'codex-cli', model: 'gpt-5.4' });
     expect(res.summary).toContain('codex-cli/gpt-5.4');
@@ -636,29 +857,24 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(res.memoryMutated).toBe(false);
   });
 
-  it('persists active judge helpers on disk, reaps orphans with 3-state verification, and disposes in-flight helpers on stop()', async () => {
-    // 1. Verify disk persistence store atomicity & round-trip.
+  it('persists active judge helpers on disk, reaps orphans with 3-state judge verification, and disposes in-flight helpers on stop()', async () => {
     const scribeRoot = path.join(tmpBase, 'scribe');
     const diskStore = new ScribeActiveJudgeHelperStore(scribeRoot);
-    await diskStore.add({ helperAgentId: 'orphan-scribe', kind: 'synthesis', startedAt: clockNow - 10_000 });
-    await diskStore.add({ helperAgentId: 'orphan-non-scribe', kind: 'shadow', startedAt: clockNow - 9_000 });
+    await diskStore.add({ helperAgentId: 'orphan-judge', kind: 'synthesis', startedAt: clockNow - 10_000 });
+    await diskStore.add({ helperAgentId: 'orphan-regular-scribe', kind: 'shadow', startedAt: clockNow - 9_000 });
     await diskStore.add({ helperAgentId: 'orphan-unknown', kind: 'synthesis', startedAt: clockNow - 8_000 });
     expect((await diskStore.list()).map((e) => e.helperAgentId)).toEqual([
-      'orphan-scribe',
-      'orphan-non-scribe',
+      'orphan-judge',
+      'orphan-regular-scribe',
       'orphan-unknown',
     ]);
 
-    // 2. Startup reaping honors 3 states:
-    // - 'scribe': disposed & removed
-    // - 'not_scribe': NOT disposed, removed as stale
-    // - 'unknown' (or thrown error): NOT disposed, PRESERVED on disk for retry!
     const disposed: string[] = [];
     const reapEngine = new ScribeJudgeEngine(makeDeps({
       activeHelperStore: diskStore,
       verifyScribeHelper: async (id) => {
-        if (id === 'orphan-scribe') return 'scribe';
-        if (id === 'orphan-non-scribe') return 'not_scribe';
+        if (id === 'orphan-judge') return 'scribe_judge';
+        if (id === 'orphan-regular-scribe') return 'not_scribe_judge';
         throw new Error('EIO transient read error');
       },
       disposeJudgeHelper: async (id) => {
@@ -667,10 +883,9 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     }));
 
     await reapEngine.reapOrphanedHelpers();
-    expect(disposed).toEqual(['orphan-scribe']);
+    expect(disposed).toEqual(['orphan-judge']);
     expect((await diskStore.list()).map((e) => e.helperAgentId)).toEqual(['orphan-unknown']);
 
-    // 3. stop() aborts and disposes in-flight helpers cleanly.
     const stopDisposed: string[] = [];
     const stopEngine = new ScribeJudgeEngine(makeDeps({
       activeHelperStore: diskStore,
@@ -684,7 +899,6 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     }));
 
     const runPromise = stopEngine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
-    // Yield a microtask so onHelperSpawned runs.
     await new Promise((r) => setTimeout(r, 10));
     stopEngine.stop();
     const res = await runPromise;

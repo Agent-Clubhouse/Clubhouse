@@ -377,6 +377,44 @@ describe('Scribe Tier 2 zero-token synthesis & blinding (#4758 PR A)', () => {
     const unblindedText = session.unblindText('Scribe 1 flagged Agent 1 in Project 1 at Event 1.');
     expect(unblindedText).toBe('scribe-codex-watch flagged durable_abc_1 in proj-clubhouse-secret at evt-secret-codex-99.');
   });
+
+  it('uses a generic placeholder for a provider shared by two candidates and matches bucket keys with shadow registration (#4897 review #6 & #7)', () => {
+    expect(BLINDING_LIMITATION_NOTE).toMatch(/does not hide host files on disk/i);
+
+    const session = new ScribeBlindingSession();
+    const aliasA = session.aliasFor({ provider: 'codex-cli', model: 'gpt-5.4', canonicalModelId: 'gpt-5.4' });
+    const aliasB = session.aliasFor({ provider: 'codex-cli', model: 'gpt-5-mini', canonicalModelId: 'gpt-5-mini' });
+    expect(aliasA).toBe('Candidate A');
+    expect(aliasB).toBe('Candidate B');
+
+    // Bucket with canonicalModelId matches the shadow candidate registration key (no duplicate Candidate C).
+    const bucketA = session.blindCalibrationBucket({
+      key: 'codex-cli|gpt-5.4|medium|200k|auto',
+      provider: 'codex-cli',
+      model: 'gpt-5.4-2026-01',
+      canonicalModelId: 'gpt-5.4',
+      effort: 'medium',
+      contextWindow: '200k',
+      routingMode: 'auto',
+      sampleSize: 2,
+      totalTurns: 2,
+      completedTurns: 2,
+      failedTurns: 0,
+      failureRate: 0,
+      waitingEvents: 0,
+      errorEvents: 0,
+      helperSnapshots: 0,
+      findingsByCategory: {},
+      spend: formatSynthesisSpend({ inputTokens: 1000, outputTokens: 200, turns: 2, durationMs: 2000 }),
+    });
+    expect(bucketA.candidateLabel).toBe('Candidate A');
+
+    // Compound tokens map to exact candidates, while bare shared provider maps to [blinded-provider] (NEVER Candidate A).
+    const blinded = session.blindText(
+      'Compare codex-cli/gpt-5.4 against codex-cli/gpt-5-mini; both run on codex-cli.',
+    );
+    expect(blinded).toBe('Compare Candidate A against Candidate B; both run on [blinded-provider].');
+  });
 });
 
 describe('getScribeCalibrationSummary (#4758 PR A — zero-token cross-scribe aggregation)', () => {

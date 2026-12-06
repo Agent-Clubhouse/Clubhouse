@@ -25,6 +25,7 @@ import {
   getScribeJudgeEngine,
   ScribeSynthesisBudgetError,
   ScribeSynthesisDisabledError,
+  ScribeSynthesisInvalidInputError,
   ScribeSynthesisNotAllowedError,
   type ScribeRunBudgetInput,
 } from '../../scribe/scribe-judge';
@@ -49,7 +50,7 @@ import {
   type ScribeWakePolicy,
 } from '../../scribe/scribe-types';
 import { callerGrants } from '../grant-check';
-import { isMcpCallerScribe } from '../mcp-call-gate';
+import { isMcpCallerScribe, isMcpCallerScribeJudge } from '../mcp-call-gate';
 import { registerGlobalTool } from '../tool-registry';
 import type { McpToolResult } from '../types';
 import { deliverToDispatcher } from './dispatcher-delivery';
@@ -130,6 +131,9 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   if (err instanceof ScribeSynthesisDisabledError) {
     return errorResult(err.code, err.message);
   }
+  if (err instanceof ScribeSynthesisInvalidInputError) {
+    return errorResult(err.code, err.message);
+  }
   if (err instanceof ScribeSynthesisBudgetError) {
     return errorResult(err.code, err.message);
   }
@@ -178,6 +182,9 @@ async function defaultRouteFindingToDispatcher(event: FindingRouteEvent): Promis
  * writes cannot cross into another scribe's data.
  */
 async function resolveScopedScribeId(agentId: string): Promise<string | null> {
+  if (isMcpCallerScribeJudge(agentId)) {
+    throw new ScribeNotAllowedError('Scribe judge helpers have no access to Scribe tools.');
+  }
   if (!isMcpCallerScribe(agentId)) return null;
   const hasAnyObserve = callerGrants(agentId).some(
     (g) => g.action === 'agent.observe' && g.target.kind === 'any' && g.mode === 'allow',
@@ -941,7 +948,7 @@ export function registerScribeTools(): void {
     {
       description:
         'Run an opt-in, budget-capped, blinded read-only Tier 2 synthesis judge across Scribes to produce playbooks, retrospectives, and proposal-only recommendations. ' +
-        'Requires Scribe synthesisEnabled to be turned on in Settings (off by default); never auto-applies proposals or mutates memory.',
+        'Off by default (requires synthesisEnabled: true in scribe-settings.json); never auto-applies proposals or mutates memory.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -996,7 +1003,7 @@ export function registerScribeTools(): void {
     {
       description:
         'Run an opt-in, budget-capped, blinded read-only Tier 2 shadow comparison between two candidate model configurations. ' +
-        'Requires Scribe shadowRunsEnabled to be turned on in Settings (off by default); blinds hypothesis and evidence on the host and never auto-applies proposals.',
+        'Off by default (requires shadowRunsEnabled: true in scribe-settings.json); blinds hypothesis and evidence on the host and never auto-applies proposals.',
       inputSchema: {
         type: 'object',
         properties: {

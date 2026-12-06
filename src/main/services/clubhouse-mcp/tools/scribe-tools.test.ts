@@ -499,4 +499,77 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     expect(refusedShadowAsk.isError).toBe(true);
     expect(JSON.parse(refusedShadowAsk.content[0].text).error.code).toBe('not_allowed');
   });
+
+  it('gives Scribe judge helpers zero scribe_* tool surface and refuses scribe_update_finding, scribe_record_episode, and scribe_read_raw (#4897 review #1)', async () => {
+    // Register a judge helper exactly as defaultLaunchJudgeHelper does: scribe:true, scribeJudge:true, scribeTargets:[].
+    const judgeId = 'scribe-judge-test-1';
+    agentRegistry.register(judgeId, { projectPath: PROJECT, orchestrator: 'codex-cli', runtime: 'chat' });
+    setMcpCaller(judgeId, PROJECT, {
+      parentAgentId: 'dispatcher',
+      scribe: true,
+      scribeJudge: true,
+      scribeTargets: [],
+    });
+
+    const judgeTools = getScopedToolList(judgeId).map((t) => t.name);
+    for (const toolName of [...SCRIBE_TOOL_NAMES, 'scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow']) {
+      expect(judgeTools, `judge must not see ${toolName}`).not.toContain(toolName);
+    }
+
+    const updRefused = await callTool(judgeId, 'scribe_update_finding', {
+      findingId: 'fnd-1',
+      status: 'dismissed',
+    });
+    expect(updRefused.isError).toBe(true);
+
+    const epRefused = await callTool(judgeId, 'scribe_record_episode', {
+      schemaVersion: 1,
+      scribeId: 's1',
+      pass: 1,
+      cursorFrom: 0,
+      cursorTo: 1,
+      summary: 'Attempted write',
+      observedCounts: { events: 1 },
+      openThreads: [],
+      evidenceRefs: [],
+      findingIds: [],
+    });
+    expect(epRefused.isError).toBe(true);
+
+    const rawRefused = await callTool(judgeId, 'scribe_read_raw', {});
+    expect(rawRefused.isError).toBe(true);
+
+    // Defense in depth: even if a judge somehow had scribeTargets:[{kind:'any'}], scribeJudge:true STILL refuses all scribe_* handlers.
+    const judgeBroadId = 'scribe-judge-broad-2';
+    agentRegistry.register(judgeBroadId, { projectPath: PROJECT, orchestrator: 'codex-cli', runtime: 'chat' });
+    setMcpCaller(judgeBroadId, PROJECT, {
+      parentAgentId: 'dispatcher',
+      scribe: true,
+      scribeJudge: true,
+      scribeTargets: [{ kind: 'any' }],
+    });
+
+    const broadUpd = await callTool(judgeBroadId, 'scribe_update_finding', { findingId: 'fnd-1', status: 'dismissed' });
+    expect(broadUpd.isError).toBe(true);
+    expect(JSON.parse(broadUpd.content[0].text).error.code).toBe('not_allowed');
+
+    const broadEp = await callTool(judgeBroadId, 'scribe_record_episode', {
+      schemaVersion: 1,
+      scribeId: 's1',
+      pass: 1,
+      cursorFrom: 0,
+      cursorTo: 1,
+      summary: 'Attempted write',
+      observedCounts: { events: 1 },
+      openThreads: [],
+      evidenceRefs: [],
+      findingIds: [],
+    });
+    expect(broadEp.isError).toBe(true);
+    expect(JSON.parse(broadEp.content[0].text).error.code).toBe('not_allowed');
+
+    const broadRaw = await callTool(judgeBroadId, 'scribe_read_raw', {});
+    expect(broadRaw.isError).toBe(true);
+    expect(JSON.parse(broadRaw.content[0].text).error.code).toBe('not_allowed');
+  });
 });

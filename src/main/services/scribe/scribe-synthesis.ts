@@ -44,7 +44,7 @@ export const MAX_SYNTHESIS_EPISODES = 200;
 export const MAX_SYNTHESIS_FINDINGS = 200;
 
 export const BLINDING_LIMITATION_NOTE =
-  'Host-side alias blinding replaces provider, model, agent identity, effort, and context window metadata with opaque labels (Candidate A/B, Agent 1/2) to reduce self-preference bias; it does not provide cryptographic concealment against provider-specific tool idioms or error strings.';
+  'Host-side alias blinding replaces provider, model, agent identity, effort, and context window metadata with opaque labels (Candidate A/B, Agent 1/2) to reduce self-preference bias; it does not provide cryptographic concealment against provider-specific tool idioms or error strings, and a read-only sandbox does not hide host files on disk outside the judge working directory.';
 
 // ── Public Contract Types ────────────────────────────────────────────────────
 
@@ -389,6 +389,7 @@ export class ScribeBlindingSession {
   private readonly keyToAlias = new Map<string, BlindingAliasMapping>();
   private readonly aliasToMapping = new Map<string, BlindingAliasMapping>();
   private readonly tokenToAlias = new Map<string, string>();
+  private readonly tokenOwners = new Map<string, Set<string>>();
   private readonly agentIdToAlias = new Map<string, string>();
   private readonly aliasToAgentId = new Map<string, string>();
   private readonly agentDisplayNames = new Map<string, string>();
@@ -410,9 +411,31 @@ export class ScribeBlindingSession {
     model?: string | null;
     canonicalModelId?: string | null;
   }): string {
-    const provider = (identity.provider ?? '').trim() || 'unknown';
-    const model = (identity.canonicalModelId ?? identity.model ?? '').trim() || 'unknown';
+    const provider = (identity.provider ?? '').trim().toLowerCase() || 'unknown';
+    const model = (identity.canonicalModelId ?? identity.model ?? '').trim().toLowerCase() || 'unknown';
     return `${provider}::${model}`;
+  }
+
+  private registerCandidateToken(
+    token: string | null | undefined,
+    alias: string,
+    sharedPlaceholder: string,
+  ): void {
+    if (!token) return;
+    const lower = token.trim().toLowerCase();
+    if (lower.length < 3) return;
+    let owners = this.tokenOwners.get(lower);
+    if (!owners) {
+      owners = new Set<string>();
+      this.tokenOwners.set(lower, owners);
+    }
+    owners.add(alias);
+    if (owners.size > 1) {
+      // Shared provider/model token across multiple candidates: never mislabel as Candidate A.
+      this.tokenToAlias.set(lower, sharedPlaceholder);
+    } else if (!this.tokenToAlias.has(lower)) {
+      this.tokenToAlias.set(lower, alias);
+    }
   }
 
   aliasFor(identity: {
@@ -421,24 +444,37 @@ export class ScribeBlindingSession {
     canonicalModelId?: string | null;
   }): string {
     const key = this.normalizedKey(identity);
+    const provider = identity.provider?.trim() || null;
+    const model = identity.model?.trim() || null;
+    const canonicalModelId = identity.canonicalModelId?.trim() || null;
+
     const existing = this.keyToAlias.get(key);
-    if (existing) return existing.alias;
+    if (existing) {
+      if (provider && canonicalModelId) this.registerCandidateToken(`${provider}/${canonicalModelId}`, existing.alias, '[blinded-model]');
+      if (provider && model) this.registerCandidateToken(`${provider}/${model}`, existing.alias, '[blinded-model]');
+      this.registerCandidateToken(canonicalModelId, existing.alias, '[blinded-model]');
+      this.registerCandidateToken(model, existing.alias, '[blinded-model]');
+      this.registerCandidateToken(provider, existing.alias, '[blinded-provider]');
+      return existing.alias;
+    }
 
     const alias = candidateLabelForIndex(this.nextCandidateIndex++);
     const entry: BlindingAliasMapping = {
       alias,
-      provider: identity.provider?.trim() || null,
-      model: identity.model?.trim() || null,
-      canonicalModelId: identity.canonicalModelId?.trim() || null,
+      provider,
+      model,
+      canonicalModelId,
     };
     this.keyToAlias.set(key, entry);
     this.aliasToMapping.set(alias, entry);
 
-    for (const token of [entry.canonicalModelId, entry.model, entry.provider]) {
-      if (token && token.length >= 3 && !this.tokenToAlias.has(token.toLowerCase())) {
-        this.tokenToAlias.set(token.toLowerCase(), alias);
-      }
-    }
+    // Register compound `provider/model` tokens first (longest-match wins in blindText),
+    // then individual model and provider tokens (shared providers degrade to `[blinded-provider]`).
+    if (provider && canonicalModelId) this.registerCandidateToken(`${provider}/${canonicalModelId}`, alias, '[blinded-model]');
+    if (provider && model) this.registerCandidateToken(`${provider}/${model}`, alias, '[blinded-model]');
+    this.registerCandidateToken(canonicalModelId, alias, '[blinded-model]');
+    this.registerCandidateToken(model, alias, '[blinded-model]');
+    this.registerCandidateToken(provider, alias, '[blinded-provider]');
     return alias;
   }
 

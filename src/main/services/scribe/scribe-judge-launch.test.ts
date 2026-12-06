@@ -75,11 +75,12 @@ function emitChat(event: ChatEvent): void {
 }
 
 function makeLaunchReq(overrides: Partial<ScribeJudgeLaunchRequest> = {}): ScribeJudgeLaunchRequest {
+  const controller = new AbortController();
   return {
     runId: 'syn-test-1',
     kind: 'synthesis',
     callerAgentId: 'dispatcher-1',
-    workDir: '/tmp/scribe-work',
+    workDir: '/tmp/clubhouse-scribe-judge-test',
     provider: 'codex-cli',
     model: 'gpt-5.4-mini',
     effort: 'medium',
@@ -88,10 +89,13 @@ function makeLaunchReq(overrides: Partial<ScribeJudgeLaunchRequest> = {}): Scrib
     sandbox: 'read-only',
     approvalPolicy: 'never',
     scribe: true,
+    scribeJudge: true,
+    scribeTargets: [],
     freshContext: true,
     outputNonce: 'nonce-abc',
     budget: { maxDurationMs: 60_000, maxTokens: 50_000 },
     prompt: 'blinded prompt',
+    signal: controller.signal,
     ...overrides,
   };
 }
@@ -107,14 +111,14 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
       { action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'allow' },
     ]);
     decideGrantMock.mockReturnValue({ outcome: 'allow' });
-    checkControllerHelperLimitForMock.mockResolvedValue({ ok: true });
+    checkControllerHelperLimitForMock.mockResolvedValue({ ok: true, helperCount: 0, maxHelpers: 10 });
     beginDurableCreationMock.mockResolvedValue({ done: Promise.resolve({ id: 'judge-helper-99' }) });
     isAgentRunningMock.mockReturnValue(false);
     killAgentMock.mockResolvedValue(undefined);
     disposeHelperMock.mockResolvedValue(undefined);
   });
 
-  it('spawns with read-only sandbox + plan access (never full_access), collects chat output, and parses structured JSON', async () => {
+  it('saves read-only sandbox, approvalPolicy never, scribeJudge:true, and empty scribeTargets on durable config, then collects and parses structured JSON', async () => {
     spawnAgentMock.mockImplementation(async () => {
       const payload = JSON.stringify({
         headline: 'Candidate A leads',
@@ -162,8 +166,13 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     expect(beginDurableCreationMock).toHaveBeenCalledWith(
       '/tmp/fake-dispatcher-helpers',
       expect.objectContaining({
+        name: 'scribe-judge-syn-test-1',
         access: 'plan',
+        sandbox: 'read-only',
+        approvalPolicy: 'never',
         scribe: true,
+        scribeJudge: true,
+        scribeTargets: [],
         controllerHelper: true,
         disposable: true,
       }),
@@ -184,6 +193,29 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
       summary: 'Zero failures across Scribe 1.',
       playbookSteps: ['Run test gate first'],
     });
+  });
+
+  it('checks abort signal before spawnAgent so a late abort skips spawning completely (#4897 review #3)', async () => {
+    const controller = new AbortController();
+    beginDurableCreationMock.mockImplementationOnce(async () => ({
+      done: new Promise((resolve) => {
+        setTimeout(() => {
+          controller.abort('aborted_mid_create');
+          resolve({ id: 'judge-aborted-1' });
+        }, 5);
+      }),
+    }));
+
+    const spawned: string[] = [];
+    const res = await defaultLaunchJudgeHelper(makeLaunchReq({
+      signal: controller.signal,
+      onHelperSpawned: (id) => spawned.push(id),
+    }));
+
+    expect(spawned).toEqual(['judge-aborted-1']);
+    expect(spawnAgentMock).not.toHaveBeenCalled();
+    expect(res.completed).toBe(false);
+    expect(res.error).toBe('judge_aborted');
   });
 
   it('returns completed:false on missing/unparseable structured output instead of silently falling back', async () => {
@@ -223,16 +255,24 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     expect(spawnAgentMock).not.toHaveBeenCalled();
   });
 
-  it('refuses to dispose non-scribe helpers and throws on unreadable store in defaultDisposeJudgeHelper', async () => {
-    getDurableConfigMock.mockResolvedValueOnce({ id: 'regular-agent', scribe: false });
+  it('verifies a judge marker (scribeJudge or scribe-judge- prefix) and refuses to dispose regular scribes or non-scribes (#4897 review #9)', async () => {
+    // Regular non-scribe agent: NOT disposed.
+    getDurableConfigMock.mockResolvedValueOnce({ id: 'regular-agent', name: 'worker-1', scribe: false });
     await defaultDisposeJudgeHelper('regular-agent');
     expect(disposeHelperMock).not.toHaveBeenCalled();
 
+    // Regular Scribe pass helper (scribe:true, NOT a judge): NOT disposed!
+    getDurableConfigMock.mockResolvedValueOnce({ id: 'regular-scribe', name: 'scribe-watch-p1', scribe: true });
+    await defaultDisposeJudgeHelper('regular-scribe');
+    expect(disposeHelperMock).not.toHaveBeenCalled();
+
+    // Unreadable store: throws so caller keeps persisted entry for retry.
     getDurableConfigMock.mockRejectedValueOnce(new Error('disk error'));
     await expect(defaultDisposeJudgeHelper('unknown-agent')).rejects.toThrow(/Cannot verify Scribe judge helper/i);
     expect(disposeHelperMock).not.toHaveBeenCalled();
 
-    getDurableConfigMock.mockResolvedValueOnce({ id: 'judge-helper-99', scribe: true });
+    // Verified judge helper (scribe:true + scribeJudge:true): stopped and disposed.
+    getDurableConfigMock.mockResolvedValueOnce({ id: 'judge-helper-99', name: 'scribe-judge-syn-1', scribe: true, scribeJudge: true });
     isAgentRunningMock.mockReturnValueOnce(true);
     await defaultDisposeJudgeHelper('judge-helper-99');
     expect(killAgentMock).toHaveBeenCalledWith('judge-helper-99', '/tmp/fake-dispatcher-helpers');

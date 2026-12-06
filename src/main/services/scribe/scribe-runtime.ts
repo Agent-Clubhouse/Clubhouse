@@ -1337,6 +1337,8 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
     model: req.model,
     ...(req.effort ? { effort: req.effort } : {}),
     access: req.access,
+    ...(req.sandbox ? { sandbox: req.sandbox } : {}),
+    ...(req.approvalPolicy ? { approvalPolicy: req.approvalPolicy } : {}),
     parentAgentId: dispatcherId,
     parentProjectPath: dispatcherPath,
     disposable: true,
