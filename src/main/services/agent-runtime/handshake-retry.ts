@@ -129,6 +129,8 @@ export async function retryAgentHandshake(projectPath: string, agentId: string, 
   if (!await stillCurrent() || !selected.valid()) return stale();
   fence?.beforeDispatch?.();
   const result = await probeDriver(selected.driver, selected.binary, selected.env, selected.prefix, { fresh: true, cacheSuccess: false });
+  // A failed probe records a driver failure in chat-driver-health; treat that state change as committed.
+  if (!result.handshakeOk) fence?.onCommitted?.();
   if (!await stillCurrent() || !selected.valid()) return stale();
   const base = { driver: selected.driver.id, cliVersion: result.cliVersion && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(result.cliVersion) && result.cliVersion.length <= 80 ? result.cliVersion : undefined, contextId: selected.fingerprint };
   if (!result.handshakeOk) return { ...base, status: 'failed', message: 'Handshake failed. Check the CLI and Command prefix, repair them, then check again. Details remain in the local app log.' };

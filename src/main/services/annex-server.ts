@@ -8440,18 +8440,25 @@ function chatParityWriteRoute(
       return;
     }
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(match[1], rawBody, authorized),
       );
+      committed = reply.committed === true || (reply.status === 409 && reply.body.committed === true);
       if (reply.status === 409 && reply.body.committed === true) {
         sendJson(ctx.res, 409, reply.body);
         return;
       }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'authorization_revoked', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch {
       // telemetry-exempt: never log file paths, image bytes or CLI environment.
+      if (committed) { sendJson(ctx.res, 409, { error: 'authorization_revoked', committed: true }); return; }
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
       appLog('core:annex', 'warn', 'Annex chat parity write failed', { meta: { errorCode } });
       sendJson(ctx.res, 500, { error: errorCode });

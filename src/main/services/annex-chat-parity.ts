@@ -34,6 +34,7 @@ export const ANNEX_CHAT_PARITY_LIMITS = {
 export interface ChatParityReply {
   status: number;
   body: Record<string, unknown>;
+  committed?: boolean;
 }
 
 class ChatParityAbortError extends Error {
@@ -115,11 +116,11 @@ export function parseRetryHandshakeBody(
   return { ok: true };
 }
 
-function boundedReply(status: number, body: Record<string, unknown>): ChatParityReply {
+function boundedReply(status: number, body: Record<string, unknown>, committed = false): ChatParityReply {
   if (Buffer.byteLength(JSON.stringify(body), 'utf8') > ANNEX_CHAT_PARITY_LIMITS.maxResponseBytes) {
-    return { status: 500, body: { error: 'response_too_large' } };
+    return { status: 500, body: { error: 'response_too_large' }, ...(committed ? { committed: true } : {}) };
   }
-  return { status, body };
+  return { status, body, ...(committed ? { committed: true } : {}) };
 }
 
 export interface AnnexChatParityLookupDeps {
@@ -165,32 +166,32 @@ export function createAnnexChatParityHost(deps: AnnexChatParityDeps) {
         const result = await deps.importChatImage(agentId, parsed.src, { beforeCommit, onCommitted });
         if (!authorized()) {
           return committed
-            ? { status: 409, body: { error: 'authorization_revoked', committed: true } }
+            ? { status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true }
             : { status: 403, body: { error: 'authorization_revoked' } };
         }
         if (!deps.isRichContentEnabled()) {
           return committed
-            ? { status: 409, body: { error: 'content_unavailable', committed: true } }
+            ? { status: 409, body: { error: 'content_unavailable', committed: true }, committed: true }
             : { status: 404, body: { error: 'content_unavailable' } };
         }
-        return boundedReply(200, { version: 1, ...result });
+        return boundedReply(200, { version: 1, ...result }, committed);
       } catch (err) {
         // telemetry-exempt: paths and image bytes must never enter logs or telemetry.
         if (err instanceof ChatParityAbortError) {
-          if (committed) return { status: 409, body: { error: err.code, committed: true } };
+          if (committed) return { status: 409, body: { error: err.code, committed: true }, committed: true };
           return { status: err.status, body: { error: err.code } };
         }
         if (!authorized()) {
           return committed
-            ? { status: 409, body: { error: 'authorization_revoked', committed: true } }
+            ? { status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true }
             : { status: 403, body: { error: 'authorization_revoked' } };
         }
         if (!deps.isRichContentEnabled()) {
           return committed
-            ? { status: 409, body: { error: 'content_unavailable', committed: true } }
+            ? { status: 409, body: { error: 'content_unavailable', committed: true }, committed: true }
             : { status: 404, body: { error: 'content_unavailable' } };
         }
-        return { status: 500, body: { error: 'import_local_image_failed' } };
+        return { status: 500, body: { error: 'import_local_image_failed' }, ...(committed ? { committed: true } : {}) };
       }
     },
 
@@ -223,7 +224,7 @@ export function createAnnexChatParityHost(deps: AnnexChatParityDeps) {
         });
         if (!authorized()) {
           return committed
-            ? { status: 409, body: { error: 'authorization_revoked', committed: true } }
+            ? { status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true }
             : { status: 403, body: { error: 'authorization_revoked' } };
         }
         const safeResult: ChatHandshakeRetryResult = {
@@ -233,19 +234,19 @@ export function createAnnexChatParityHost(deps: AnnexChatParityDeps) {
           ...(result.cliVersion !== undefined ? { cliVersion: result.cliVersion } : {}),
           ...(result.contextId !== undefined ? { contextId: result.contextId } : {}),
         };
-        return boundedReply(200, { version: 1, ...safeResult });
+        return boundedReply(200, { version: 1, ...safeResult }, committed);
       } catch (err) {
         // telemetry-exempt: CLI paths, env and prefix details never enter remote errors or telemetry.
         if (err instanceof ChatParityAbortError) {
-          if (committed) return { status: 409, body: { error: err.code, committed: true } };
+          if (committed) return { status: 409, body: { error: err.code, committed: true }, committed: true };
           return { status: err.status, body: { error: err.code } };
         }
         if (!authorized()) {
           return committed
-            ? { status: 409, body: { error: 'authorization_revoked', committed: true } }
+            ? { status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true }
             : { status: 403, body: { error: 'authorization_revoked' } };
         }
-        return { status: 500, body: { error: 'retry_handshake_failed' } };
+        return { status: 500, body: { error: 'retry_handshake_failed' }, ...(committed ? { committed: true } : {}) };
       }
     },
   };

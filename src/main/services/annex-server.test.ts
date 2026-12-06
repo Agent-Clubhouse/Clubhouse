@@ -17475,6 +17475,42 @@ describe('annex-server', () => {
         const postRevoked = await request(port, 'POST', retryPath, {});
         expect(postRevoked.status).toBe(409);
         expect(JSON.parse(postRevoked.body)).toEqual({ error: 'authorization_revoked', committed: true });
+
+        // Revocation between host returning 200 (committed: true) and server sending:
+        // Case A: revokes at server's post-run authorized() check -> 409 committed (not 403)
+        // Case B: revokes inside sendPrivateJson's current() assertion -> 409 committed (not 500/403)
+        for (const revokeOnPostCommitCheck of [2, 3]) {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+          let postCommitChecks = 0;
+          vi.mocked(retryAgentHandshake).mockImplementationOnce(async (_p, _a, fence) => {
+            fence?.beforeDispatch?.();
+            fence?.beforeCommit?.();
+            fence?.onCommitted?.();
+            vi.mocked(annexPeers.getPeer).mockImplementation(() => {
+              postCommitChecks++;
+              if (postCommitChecks >= revokeOnPostCommitCheck) {
+                return { ...TEST_CONTROLLER, role: 'satellite' } as never;
+              }
+              return TEST_CONTROLLER as never;
+            });
+            return { status: 'passed', driver: 'codex_app_server', message: 'Handshake passed.' };
+          });
+          const lateRevoked = await request(port, 'POST', retryPath, {});
+          expect(lateRevoked.status, `revokeOnPostCommitCheck=${revokeOnPostCommitCheck}`).toBe(409);
+          expect(JSON.parse(lateRevoked.body)).toEqual({ error: 'authorization_revoked', committed: true });
+        }
+
+        // Failed probe records driver failure (onCommitted); subsequent revocation -> 409 committed
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        vi.mocked(retryAgentHandshake).mockImplementationOnce(async (_p, _a, fence) => {
+          fence?.beforeDispatch?.();
+          fence?.onCommitted?.();
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+          return { status: 'failed', driver: 'codex_app_server', message: 'Handshake failed.' };
+        });
+        const failedRevoked = await request(port, 'POST', retryPath, {});
+        expect(failedRevoked.status).toBe(409);
+        expect(JSON.parse(failedRevoked.body)).toEqual({ error: 'authorization_revoked', committed: true });
       } finally {
         userDataSpy.mockRestore();
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);

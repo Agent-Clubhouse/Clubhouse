@@ -258,6 +258,12 @@ describe('explicit scoped handshake retry', () => {
     expect(await retryAgentHandshake(dir, 'a', { onCommitted })).toMatchObject({ status: 'passed' });
     expect(onCommitted).toHaveBeenCalledOnce();
     expect(driverPausedReason(key())).toBeUndefined();
+
+    // 4. Failed probe records a driver failure and invokes onCommitted so a later revocation returns 409
+    fs.writeFileSync(script, 'broken');
+    const onFailedCommitted = vi.fn();
+    expect(await retryAgentHandshake(dir, 'a', { onCommitted: onFailedCommitted })).toMatchObject({ status: 'failed' });
+    expect(onFailedCommitted).toHaveBeenCalledOnce();
   });
 });
 const policy = vi.hoisted(() => ({ blocked: false }));

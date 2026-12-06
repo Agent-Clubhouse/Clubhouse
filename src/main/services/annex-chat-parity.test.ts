@@ -133,6 +133,7 @@ describe('annex-chat-parity importLocalImage real-fs commit fence (#4668)', () =
     });
     const reply = await host.importLocalImage(agentId, Buffer.from(JSON.stringify({ src: outsidePng })), () => true);
     expect(reply.status).toBe(200);
+    expect(reply.committed).toBe(true);
     expect(reply.body).toMatchObject({ version: 1, ok: true, mimeType: 'image/png', width: 1, height: 1 });
     expect(typeof reply.body.mediaRef).toBe('string');
     expect(fs.existsSync(path.join(agentMediaDir(agentId), String(reply.body.mediaRef)))).toBe(true);
@@ -179,7 +180,7 @@ describe('annex-chat-parity importLocalImage real-fs commit fence (#4668)', () =
       isTrackedQuickAgent: () => false,
     });
     const reply = await host.importLocalImage(agentId, Buffer.from(JSON.stringify({ src: outsidePng })), () => auth);
-    expect(reply).toEqual({ status: 409, body: { error: 'authorization_revoked', committed: true } });
+    expect(reply).toEqual({ status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true });
     expect(reply.body).not.toHaveProperty('mediaRef');
     // Disk commit persisted and in-memory/background follow-through still completed.
     const files = await fsp.readdir(agentMediaDir(agentId));
@@ -204,7 +205,7 @@ describe('annex-chat-parity importLocalImage real-fs commit fence (#4668)', () =
       vi.mocked(experimentalSettings.isGraduatedFeatureOn).mockReturnValue(false);
     };
     expect(await host.importLocalImage(agentId, Buffer.from(JSON.stringify({ src: outsidePng })), () => true))
-      .toEqual({ status: 409, body: { error: 'content_unavailable', committed: true } });
+      .toEqual({ status: 409, body: { error: 'content_unavailable', committed: true }, committed: true });
   });
 });
 
@@ -232,6 +233,7 @@ describe('annex-chat-parity retryHandshake revocation and redaction (#4668)', ()
     const reply = await host.retryHandshake('a1', Buffer.from('{}'), () => true);
     expect(retry).toHaveBeenCalledWith('/host/registered/project', 'a1', expect.any(Object));
     expect(reply.status).toBe(200);
+    expect(reply.committed).toBe(true);
     expect(reply.body).toEqual({
       version: 1,
       status: 'policy_blocked',
@@ -279,9 +281,26 @@ describe('annex-chat-parity retryHandshake revocation and redaction (#4668)', ()
     auth = true;
     committedCall.mockImplementationOnce(() => { auth = false; });
     const post = await host.retryHandshake('a1', Buffer.from('{}'), () => auth);
-    expect(post).toEqual({ status: 409, body: { error: 'authorization_revoked', committed: true } });
+    expect(post).toEqual({ status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true });
     expect(post.body).not.toHaveProperty('driver');
     expect(committedCall).toHaveBeenCalledOnce();
+
+    // 4. Failed probe invokes onCommitted (driver failure recorded); revocation after returns 409 committed
+    let failAuth = true;
+    const failedHost = createAnnexChatParityHost({
+      findAgent: async () => ({ projectPath: '/host/proj' }),
+      isTrackedQuickAgent: () => false,
+      isRichContentEnabled: () => true,
+      importChatImage: vi.fn(),
+      retryAgentHandshake: async (_p, _a, fence) => {
+        fence.beforeDispatch?.();
+        fence.onCommitted?.();
+        failAuth = false;
+        return { status: 'failed', message: 'Handshake failed.' };
+      },
+    });
+    expect(await failedHost.retryHandshake('a1', Buffer.from('{}'), () => failAuth))
+      .toEqual({ status: 409, body: { error: 'authorization_revoked', committed: true }, committed: true });
   });
 
   it('caps oversized responses cleanly', async () => {
