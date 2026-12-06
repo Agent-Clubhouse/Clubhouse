@@ -669,3 +669,258 @@ describe('integration with provider-quota.ts (end-to-end signal wiring, zero sec
     }
   });
 });
+
+describe('regression tests for #4820 review blockers', () => {
+  const twoWindowView = (fivePercent: number, weekPercent = 40): QuotaView => ({
+    state: fivePercent >= 95 || weekPercent >= 95 ? 'near_limit' : 'known',
+    source: 'cli_query',
+    asOf: new Date(BASE_NOW).toISOString(),
+    limitingWindow: fivePercent >= weekPercent ? 'fiveHour' : 'weekly',
+    resetsAt: fivePercent >= weekPercent ? IN_2H_ISO : IN_7D_ISO,
+    fiveHour: { usedPercent: fivePercent, resetsAt: IN_2H_ISO },
+    weekly: { usedPercent: weekPercent, resetsAt: IN_7D_ISO },
+  });
+
+  it('blocker 1: partial 5h session update preserves per-window synthetic reset provenance on weekly window', async () => {
+    H.providers.set('claude-code', {
+      readPlanQuota: async () => ({
+        kind: 'windows',
+        windows: [
+          { name: 'week', usedPercent: 40, resetsAt: IN_7D_MS, asOf: BASE_NOW },
+          { name: '5h', usedPercent: 10, resetsAt: IN_2H_MS, asOf: BASE_NOW },
+        ],
+      }),
+    });
+    H.registrations.set('qa-a', { projectPath: '/qa', orchestrator: 'claude-code', runtime: 'chat' });
+
+    await readProviderQuota('claude-code');
+    const provider = await import('./provider-quota');
+    await provider.noteProviderFailure('claude-code', 'quota');
+    const synthetic = BASE_NOW + 30 * 60_000;
+    expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+
+    const stopWatch = watchSessionQuota();
+    try {
+      H.chatListener!({
+        v: 2,
+        type: 'usage',
+        agentId: 'qa-a',
+        sessionId: 'qa',
+        seq: 1,
+        ts: BASE_NOW,
+        data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2, resetsAt: IN_2H_MS }] },
+      });
+      expect(peekProviderQuota('claude-code').weekly?.resetsAt).toBe(new Date(synthetic).toISOString());
+      expect(isSyntheticQuotaReset('claude-code', synthetic)).toBe(true);
+      expect(isSyntheticQuotaReset('claude-code', IN_2H_MS)).toBe(false);
+    } finally {
+      stopWatch();
+    }
+  });
+
+  it('blocker 1: remote observation masks synthetic resets and never exports them as provider resets', async () => {
+    const h = createHarness();
+    const syntheticMs = BASE_NOW + 30 * 60_000;
+    const syntheticIso = new Date(syntheticMs).toISOString();
+    h.setSatellite({
+      id: 'fp-remote',
+      alias: 'Laptop',
+      icon: '',
+      color: '',
+      fingerprint: 'FP-REMOTE',
+      state: 'connected',
+      host: '10.0.0.2',
+      mainPort: 7443,
+      pairingPort: 7444,
+      lastError: null,
+      snapshot: {
+        machine: { fingerprint: 'FP-REMOTE', name: 'Laptop' },
+        projects: [{ id: 'p1', name: 'Clubhouse' }],
+        agents: {
+          p1: [{ id: 'r-1', name: 'Remote-Lead', kind: 'durable', status: 'running', orchestrator: 'claude-code', projectId: 'p1' }],
+        },
+        quickAgents: {},
+        theme: null,
+        orchestrators: null,
+        pendingPermissions: [],
+        lastSeq: 1,
+      },
+    });
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.emitRemoteHelperRouting('fp-remote', {
+      'claude-code': {
+        quota: {
+          state: 'exhausted',
+          source: 'session_event',
+          asOf: new Date(BASE_NOW).toISOString(),
+          limitingWindow: 'weekly',
+          resetsAt: syntheticIso,
+          weekly: { usedPercent: 40, resetsAt: syntheticIso, limitReached: true, syntheticReset: true },
+        },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    await flushQuotaStallAlerts();
+
+    expect(h.delivered).toHaveLength(1);
+    expect(parseBatch(h.delivered[0].text).alerts[0]).toMatchObject({
+      scope: 'remote',
+      agent: { id: 'r-1' },
+      state: 'exhausted',
+      limitingWindow: 'weekly',
+      resetsAt: null,
+    });
+  });
+
+  it('blocker 2: agent.asleep and agent.deleted clear pending and active alerts and fence queued deliveries', async () => {
+    const h = createHarness();
+    h.setAgents([{ id: 'qa-a', name: 'QA', provider: 'claude-code' }]);
+    h.setQuota('claude-code', twoWindowView(96));
+
+    startQuotaStallMonitor({ coalesceMs: 500 });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+
+    // Agent stops before coalescing flush -> pending and active alerts cleared; nothing delivered.
+    h.setAgents([]);
+    h.emitAppEvent({ type: 'agent.asleep', agentId: 'qa-a', at: h.now });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(0);
+    expect(getActiveQuotaStallAlerts(h.now)).toHaveLength(0);
+
+    // Also covers agent.deleted and in-flight queued delivery fencing.
+    let releaseFirstDelivery!: () => void;
+    const firstDeliveryGate = new Promise<void>((resolve) => { releaseFirstDelivery = resolve; });
+    const deliveredBatches: DispatcherDeliveryRequest[] = [];
+    let callCount = 0;
+    const agents: LocalDurableAgentInfo[] = [
+      { id: 'keep-1', name: 'Keep', provider: 'claude-code' },
+      { id: 'drop-1', name: 'Drop', provider: 'codex-cli' },
+    ];
+    await _resetQuotaStallMonitorForTesting();
+    let signalFn: ((s: ProviderQuotaSignal) => void) | null = null;
+    let appFn: ((e: AppEvent) => void) | null = null;
+    _setQuotaStallMonitorDepsForTesting({
+      now: () => BASE_NOW,
+      selfMachine: () => ({ id: 'fp-self', name: 'Studio' }),
+      runningLocalDurableAgents: () => agents,
+      peekProviderQuota: () => twoWindowView(96),
+      isSyntheticQuotaReset: () => false,
+      onProviderQuotaSignal: (l) => { signalFn = l; return () => { signalFn = null; }; },
+      onAppEvent: (l) => { appFn = l; return () => { appFn = null; }; },
+      publishAppEvent: () => {},
+      onRemoteHelperRoutingRead: () => () => {},
+      dispatcherEnabled: () => true,
+      dispatcherAgentId: () => 'disp-local',
+      dispatcherInboxId: (id) => id,
+      dispatcherDisplayName: () => 'Dispatcher',
+      deliverToDispatcher: async (req) => {
+        callCount++;
+        if (callCount === 1) await firstDeliveryGate;
+        deliveredBatches.push(req);
+        return { delivered: true, woke: false };
+      },
+      noteBackgroundWork: vi.fn(),
+      clearBackgroundWork: vi.fn(),
+      isFollowingLead: () => false,
+    });
+    startQuotaStallMonitor({ coalesceMs: 500 });
+    signalFn!({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: BASE_NOW });
+    const firstFlush = flushQuotaStallAlerts();
+    signalFn!({ kind: 'quota_updated', providerId: 'codex-cli', source: 'cli_query', now: BASE_NOW });
+    const secondFlush = flushQuotaStallAlerts();
+
+    // Stop/delete drop-1 while secondFlush is queued behind firstFlush.
+    agents.splice(1, 1);
+    appFn!({ type: 'agent.deleted', agentId: 'drop-1', projectPath: '/p', at: BASE_NOW });
+    releaseFirstDelivery();
+    await Promise.all([firstFlush, secondFlush]);
+
+    expect(deliveredBatches).toHaveLength(1);
+    expect(parseBatch(deliveredBatches[0].text).alerts.map((a) => a.agent.id)).toEqual(['keep-1']);
+  });
+
+  it('blocker 2: monitor stop handle clears pending delivery', async () => {
+    const h = createHarness();
+    h.setAgents([{ id: 'qa-a', name: 'QA', provider: 'claude-code' }]);
+    h.setQuota('claude-code', twoWindowView(96));
+
+    const stop = startQuotaStallMonitor({ coalesceMs: 500 });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    stop();
+    await flushQuotaStallAlerts();
+
+    expect(h.delivered).toHaveLength(0);
+  });
+
+  it('blocker 3: burst overflow past 20 alerts drains in bounded batches and failed delivery never marks alerts deduplicated', async () => {
+    const h = createHarness();
+    h.setAgents(Array.from({ length: 21 }, (_, i) => ({ id: `qa-${i}`, name: `QA-${i}`, provider: 'claude-code' })));
+    h.setQuota('claude-code', twoWindowView(96));
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    await flushQuotaStallAlerts();
+    await flushQuotaStallAlerts();
+
+    const payloads = h.delivered.map((d) => parseBatch(d.text) as ReturnType<typeof parseBatch> & { totalCount?: number });
+    expect(Math.max(payloads.reduce((n, p) => n + p.alerts.length, 0), ...payloads.map((p) => p.totalCount ?? 0))).toBe(21);
+    expect(payloads).toHaveLength(2);
+    expect(payloads[0].alerts).toHaveLength(20);
+    expect(payloads[1].alerts).toHaveLength(1);
+  });
+
+  it('blocker 3: undelivered alerts (e.g. Dispatcher off) are not permanently deduplicated', async () => {
+    const h = createHarness();
+    h.setDispatcher({ enabled: false });
+    h.setAgents([{ id: 'qa-off', name: 'QA-Off', provider: 'claude-code' }]);
+    h.setQuota('claude-code', twoWindowView(96));
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(0);
+
+    // Once Dispatcher is turned on, the next quota observation delivers instead of being suppressed.
+    h.setDispatcher({ enabled: true });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 60_000 });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(1);
+  });
+
+  it('blocker 4: recovery of a non-limiting window re-arms its own warning while leaving unknown windows untouched', async () => {
+    const h = createHarness();
+    h.setAgents([{ id: 'qa-a', name: 'QA', provider: 'claude-code' }]);
+    h.setQuota('claude-code', twoWindowView(96, 40));
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(1);
+
+    // fiveHour drops to 88% (< 90% clear threshold) while weekly becomes the limiting window at 94%.
+    h.setQuota('claude-code', twoWindowView(88, 94));
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 60_000 });
+    // fiveHour climbs back to 96% -> must re-alert!
+    h.setQuota('claude-code', twoWindowView(96, 94));
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 120_000 });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(2);
+
+    // Missing/unknown fiveHour window must NOT clear fiveHour's tracked deduplication state.
+    h.setQuota('claude-code', {
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(h.now + 180_000).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: IN_7D_ISO,
+      weekly: { usedPercent: 20, resetsAt: IN_7D_ISO },
+      fiveHour: null,
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 180_000 });
+    h.setQuota('claude-code', twoWindowView(96, 20));
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 240_000 });
+    await flushQuotaStallAlerts();
+    expect(h.delivered).toHaveLength(2);
+  });
+});
