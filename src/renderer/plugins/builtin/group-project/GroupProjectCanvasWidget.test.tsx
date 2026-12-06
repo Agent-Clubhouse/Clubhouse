@@ -222,8 +222,9 @@ afterEach(() => {
 
 describe('GroupProjectCanvasWidget — chrome style', () => {
   function assertCleanChrome(container: HTMLElement) {
-    // No native browser title tooltips — controls use shared Tooltip instead.
-    expect(container.querySelectorAll('[title]')).toHaveLength(0);
+    // No native browser title tooltips on widget/board elements (controls use shared Tooltip;
+    // the decorative shared StatusDot primitive sets title on its own [data-dot] span).
+    expect(container.querySelectorAll('[title]:not([data-dot])')).toHaveLength(0);
 
     for (const el of Array.from(container.querySelectorAll('*'))) {
       const classes = Array.from(el.classList);
@@ -836,7 +837,7 @@ describe('GroupProjectCanvasWidget — Annex remote support', () => {
 
     await waitFor(() => {
       expect(localDigestSpy).toHaveBeenCalledWith(GP_ID, {});
-      expect(localAllSpy).toHaveBeenCalledWith(GP_ID);
+      expect(localAllSpy).toHaveBeenCalledWith(GP_ID, undefined, undefined);
     });
     expect(mock.gpBulletinDigest).not.toHaveBeenCalled();
     expect(mock.gpBulletinAll).not.toHaveBeenCalled();
