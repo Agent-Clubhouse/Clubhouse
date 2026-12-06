@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../test/temp-dir';
 import * as vm from 'vm';
 import {
   assertCandidateReportsGates,
@@ -47,7 +48,7 @@ function tempDir(): string {
   return dir;
 }
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of tempDirs.splice(0)) removeTestTempDirSync(dir);
 });
 
 const CANDIDATE_SHA = 'a'.repeat(40);

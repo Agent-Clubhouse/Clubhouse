@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../test/temp-dir';
 import { checkWindowsPaths, findWindowsPathProblems, windowsNameProblem } from './check-windows-paths.mjs';
 
 describe('windowsNameProblem', () => {
@@ -54,7 +55,7 @@ describe.skipIf(process.platform === 'win32')('checkWindowsPaths on a real repo'
     try {
       expect(checkWindowsPaths(dir, { untracked: true })).toBeUndefined();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 
@@ -70,7 +71,7 @@ describe.skipIf(process.platform === 'win32')('checkWindowsPaths on a real repo'
       execFileSync('git', ['add', 'a:b'], { cwd: dir });
       expect(checkWindowsPaths(dir)).toContain('"a:b": "a:b" contains ":"');
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   });
 });
