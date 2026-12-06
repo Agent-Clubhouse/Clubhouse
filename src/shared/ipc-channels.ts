@@ -677,6 +677,13 @@ export const IPC = {
     AGENT_GET_GRANTS: 'annex-client:agent-get-grants',
     AGENT_GET_GRANT_TOOLS: 'annex-client:agent-get-grant-tools',
     AGENT_BACKUP_INFO: 'annex-client:agent-backup-info',
+    AGENT_REMOVE_DISPOSED: 'annex-client:agent-remove-disposed',
+    AGENT_REMOVE_DISPOSED_MANY: 'annex-client:agent-remove-disposed-many',
+    AGENT_TURN_OFF_ORCHESTRATION: 'annex-client:agent-turn-off-orchestration',
+    AGENT_UPDATE_SESSION_NAME: 'annex-client:agent-update-session-name',
+    AGENT_SET_GRANT: 'annex-client:agent-set-grant',
+    AGENT_RESET_GRANTS: 'annex-client:agent-reset-grants',
+    AGENT_RESTORE_FROM_BACKUP: 'annex-client:agent-restore-from-backup',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
