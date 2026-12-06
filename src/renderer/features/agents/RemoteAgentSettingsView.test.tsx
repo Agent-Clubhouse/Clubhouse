@@ -1,7 +1,9 @@
 vi.mock('./RemoteAgentLaunchCatalog', () => ({ RemoteAgentLaunchCatalog: () => <div data-testid="launch-catalog" /> }));
 import { fireEvent, render, screen, act, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Agent } from '../../../shared/types';
+import type { Agent, HelperInProject } from '../../../shared/types';
+import type { AgentGrantsView } from '../../../shared/agent-grant-changes';
+import { resolveOrchestrationPolicy, type TurnOffOrchestrationResult } from '../../../shared/orchestration-policy';
 import { useAgentStore } from '../../stores/agentStore';
 import { requestLeaveAgentSettings, useAgentSettingsPages } from './agentSettingsPages';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -39,6 +41,12 @@ beforeEach(() => {
   window.clubhouse.annexClient.agentProviderSkillsInventory = vi.fn().mockRejectedValue(new Error('agent_provider_skills_not_supported_or_outcome_unknown'));
   window.clubhouse.annexClient.agentProviderSkillsRead = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsReview = vi.fn();
   window.clubhouse.annexClient.agentProviderSkillsSubmit = vi.fn(); window.clubhouse.annexClient.agentProviderSkillsOutcome = vi.fn();
+  window.clubhouse.annexClient.agentGetGrants = vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false }));
+  window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({}));
+  window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false }));
+  window.clubhouse.annexClient.agentResetGrants = vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false }));
+  window.clubhouse.annexClient.agentListHelpers = vi.fn(async () => []);
+  window.clubhouse.annexClient.agentBackupInfo = vi.fn(async () => null);
   useAgentSettingsPages.getState().reset();
   useAgentStore.setState({ agentSettingsOpenFor: agent.id, closeAgentSettings: close });
   useAnnexClientStore.setState({ satellites: [{ id: 'sat', fingerprint: 'sat', alias: 'Studio', state: 'connected' }] as never });
@@ -448,14 +456,14 @@ describe('PHONE16 execution-policy fields', () => {
 
 describe('remote grants and orchestration turn-off (#4666)', () => {
   it('renders remote Clubhouse permissions wired to the selected host without local IPC', async () => {
-    window.clubhouse.annexClient.agentGetGrants = vi.fn(async () => ({
+    window.clubhouse.annexClient.agentGetGrants = vi.fn(async (): Promise<AgentGrantsView> => ({
       helper: false,
       dispatcher: false,
       orchestrates: true,
       rows: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: 'allow', defaultMode: 'allow', source: 'every_agent', fixed: false }],
     }));
     window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({ 'settings.app.read': ['read_settings'] }));
-    window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => ({
+    window.clubhouse.annexClient.agentSetGrant = vi.fn(async (): Promise<AgentGrantsView> => ({
       helper: false,
       dispatcher: false,
       orchestrates: true,
@@ -464,7 +472,7 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     const localGrants = vi.spyOn(window.clubhouse.agent, 'getGrants');
 
     show();
-    const group = await screen.findByRole('radiogroup', { name: /Read app settings/i });
+    const group = await screen.findByRole('radiogroup', { name: /See app settings/i });
     expect(window.clubhouse.annexClient.agentGetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1');
     expect(localGrants).not.toHaveBeenCalled();
 
@@ -478,14 +486,14 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     const withOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } };
     const withoutOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: false } };
     read.mockResolvedValueOnce(withOrch).mockResolvedValue(withoutOrch);
-    window.clubhouse.annexClient.agentListHelpers = vi.fn(async () => [
-      { projectId: 'p1', projectName: 'HostProj', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: '2026-01-01T00:00:00Z', parentAgentId: 'a1' } },
+    window.clubhouse.annexClient.agentListHelpers = vi.fn(async (): Promise<HelperInProject[]> => [
+      { projectPath: '/host/p1', projectId: 'p1', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: '2026-01-01T00:00:00Z', parentAgentId: 'a1' } },
     ]);
-    window.clubhouse.annexClient.agentTurnOffOrchestration = vi.fn(async () => ({
+    window.clubhouse.annexClient.agentTurnOffOrchestration = vi.fn(async (): Promise<TurnOffOrchestrationResult> => ({
       ok: true,
       message: 'Orchestration turned off',
       helperIds: ['h1'],
-      policy: { orchestrate: false, access: 'same', control: 'hands-off', maxHelpers: 3, crossProjectHelpers: false, connectToDispatcher: true, autoHelpers: null },
+      policy: resolveOrchestrationPolicy({ orchestrate: false }),
     }));
     const localTurnOff = vi.spyOn(window.clubhouse.agent, 'turnOffOrchestration');
 
@@ -494,7 +502,7 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     await clickReadyButton('Save settings');
 
     expect(await screen.findByTestId('turn-off-orchestration')).toBeInTheDocument();
-    expect(screen.getByText('scout')).toBeInTheDocument();
+    expect(await screen.findByText('scout')).toBeInTheDocument();
     expect(command).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('turn-off-keep'));
@@ -502,5 +510,35 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     expect(localTurnOff).not.toHaveBeenCalled();
     expect(await screen.findByText(/Saved on Studio/)).toBeInTheDocument();
     expect(screen.getByLabelText('Let this agent manage helpers')).not.toBeChecked();
+  });
+
+  it('offers force delete when remote turn-off dispose is blocked by unsaved helper work', async () => {
+    const withOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } };
+    const withoutOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: false } };
+    read.mockResolvedValueOnce(withOrch).mockResolvedValue(withoutOrch);
+    window.clubhouse.annexClient.agentListHelpers = vi.fn(async (): Promise<HelperInProject[]> => [
+      { projectPath: '/host/p1', projectId: 'p1', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: '2026-01-01T00:00:00Z', parentAgentId: 'a1' } },
+    ]);
+    window.clubhouse.annexClient.agentTurnOffOrchestration = vi.fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        message: 'blocked',
+        blocked: [{ agentId: 'h1', name: 'scout', checks: { dirty: 1, unpushed: 0, unmerged: 0 } }],
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        message: 'Orchestration turned off',
+        helperIds: ['h1'],
+        policy: resolveOrchestrationPolicy({ orchestrate: false }),
+      });
+
+    show();
+    fireEvent.click(await readyControl('Let this agent manage helpers'));
+    await clickReadyButton('Save settings');
+    fireEvent.click(await screen.findByTestId('turn-off-dispose'));
+    expect(await screen.findByTestId('turn-off-blocked')).toHaveTextContent('scout');
+    fireEvent.click(screen.getByTestId('turn-off-force'));
+    await waitFor(() => expect(window.clubhouse.annexClient.agentTurnOffOrchestration).toHaveBeenLastCalledWith('sat', 'p1', 'a1', 'dispose', true));
+    expect(await screen.findByText(/Saved on Studio/)).toBeInTheDocument();
   });
 });

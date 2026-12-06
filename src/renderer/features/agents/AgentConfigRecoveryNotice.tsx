@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ConfirmDestructiveAction } from '../../components/ConfirmDestructiveAction';
 import { useAgentStore } from '../../stores/agentStore';
-import { isRemoteProjectId } from '../../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId } from '../../stores/remoteProjectStore';
 
 /** Passive reads may show backup records, but only this deliberate action restores them. */
 export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectId: string; projectPath: string }) {
@@ -9,22 +9,37 @@ export function AgentConfigRecoveryNotice({ projectId, projectPath }: { projectI
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const remote = isRemoteProjectId(projectId);
+  const remoteParts = remote ? parseNamespacedId(projectId) : null;
+  const remoteValid = !!(remoteParts?.satelliteId && remoteParts.agentId);
   useEffect(() => {
-    if (isRemoteProjectId(projectId)) return;
     let active = true;
     setInfo(null); setError('');
+    if (remote) {
+      if (!remoteValid || !remoteParts || typeof window.clubhouse.annexClient?.agentBackupInfo !== 'function') return;
+      Promise.resolve(window.clubhouse.annexClient.agentBackupInfo(remoteParts.satelliteId, remoteParts.agentId)).then((value) => {
+        if (active && value) setInfo(value);
+      }).catch(() => { /* Passive remote check: host may be offline or older without this route. */ });
+      return () => { active = false; };
+    }
     Promise.resolve(window.clubhouse.agent.getBackupInfo(projectPath)).then((value) => {
       if (active) setInfo(value);
     }).catch(() => { if (active) setError('Cannot verify saved agent settings. Repair .clubhouse/agents.json before starting an agent.'); });
     return () => { active = false; };
-  }, [projectId, projectPath]);
-  if (isRemoteProjectId(projectId) || (!info?.recoveryRequired && !error)) return null;
+  }, [projectId, projectPath, remote, remoteValid, remoteParts?.satelliteId, remoteParts?.agentId]);
+  if ((remote && !remoteValid) || (!info?.recoveryRequired && !error)) return null;
   const restore = async () => {
     setConfirm(false); setBusy(true); setError('');
     try {
-      await window.clubhouse.agent.restoreFromBackup(projectPath);
-      setInfo(null);
-      await useAgentStore.getState().loadDurableAgents(projectId, projectPath);
+      if (remote) {
+        if (!remoteParts?.satelliteId || !remoteParts.agentId) return;
+        await window.clubhouse.annexClient.agentRestoreFromBackup(remoteParts.satelliteId, remoteParts.agentId);
+        setInfo(null);
+      } else {
+        await window.clubhouse.agent.restoreFromBackup(projectPath);
+        setInfo(null);
+        await useAgentStore.getState().loadDurableAgents(projectId, projectPath);
+      }
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   };

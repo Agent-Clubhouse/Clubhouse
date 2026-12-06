@@ -63,3 +63,11 @@ it('shows an error when remote backup restore fails (#4666)', async () => {
   fireEvent.click(await screen.findByTestId('confirm-destructive-confirm'));
   expect(await screen.findByText('No backup available on host')).toBeInTheDocument();
 });
+
+it('ignores malformed remote project ids without calling local or remote backup APIs (#4666)', () => {
+  window.clubhouse.agent.getBackupInfo = vi.fn();
+  window.clubhouse.annexClient.agentBackupInfo = vi.fn();
+  render(<AgentConfigRecoveryNotice projectId="remote||missing-project-part" projectPath="/remote/proj" />);
+  expect(window.clubhouse.agent.getBackupInfo).not.toHaveBeenCalled();
+  expect(window.clubhouse.annexClient.agentBackupInfo).not.toHaveBeenCalled();
+});

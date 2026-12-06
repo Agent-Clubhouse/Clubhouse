@@ -64,9 +64,16 @@ export function groupGrantRows(rows: readonly GrantRow[]): GrantGroup[] {
   return [...groups.values()].sort((a, b) => rank(a) - rank(b));
 }
 
-export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavigate }: {
+export interface RemoteGrantsTarget {
+  satelliteId: string;
+  projectId: string;
+  agentId: string;
+}
+
+export function AgentGrantsSettings({ agent, projectPath, remoteTarget, refreshKey = 0, onNavigate }: {
   agent: Pick<Agent, 'id' | 'name'>;
   projectPath: string | undefined;
+  remoteTarget?: RemoteGrantsTarget;
   /** Bumped by the page's Reload button. */
   refreshKey?: number;
   onNavigate?: () => void;
@@ -83,19 +90,23 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
   // Replies can land out of order: only a reply to a later request replaces the view.
   const requestSeq = useRef(0);
   const appliedSeq = useRef(0);
+  const hasTarget = !!remoteTarget || !!projectPath;
 
   useEffect(() => {
     setView(null);
     setPending({});
     setError(null);
     setLoadFailed(false);
-    if (!projectPath) return;
+    if (!hasTarget) return;
     let cancelled = false;
     const seq = ++requestSeq.current;
-    Promise.all([
-      window.clubhouse.agent.getGrants(projectPath, agent.id),
-      window.clubhouse.agent.getGrantTools(),
-    ])
+    const grantsReq = remoteTarget
+      ? window.clubhouse.annexClient.agentGetGrants(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId)
+      : window.clubhouse.agent.getGrants(projectPath!, agent.id);
+    const toolsReq = remoteTarget
+      ? window.clubhouse.annexClient.agentGetGrantTools(remoteTarget.satelliteId)
+      : window.clubhouse.agent.getGrantTools();
+    Promise.all([grantsReq, toolsReq])
       .then(([next, names]) => {
         if (cancelled || seq < appliedSeq.current) return;
         appliedSeq.current = seq;
@@ -107,7 +118,7 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
         if (!cancelled) setLoadFailed(true);
       });
     return () => { cancelled = true; };
-  }, [projectPath, agent.id, refreshKey, loadAttempt]);
+  }, [hasTarget, projectPath, agent.id, remoteTarget?.satelliteId, remoteTarget?.projectId, remoteTarget?.agentId, refreshKey, loadAttempt]);
 
   const applyView = (seq: number, next: AgentGrantsView) => {
     if (seq < appliedSeq.current) return;
@@ -116,13 +127,16 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
   };
 
   const change = async (row: GrantRow, mode: GrantChangeMode) => {
-    if (!projectPath) return;
+    if (!hasTarget) return;
     const key = grantKey(row);
     setError(null);
     setPending((p) => ({ ...p, [key]: mode }));
     const seq = ++requestSeq.current;
     try {
-      applyView(seq, await window.clubhouse.agent.setGrant(projectPath, agent.id, { action: row.action, target: row.target, mode }));
+      const next = remoteTarget
+        ? await window.clubhouse.annexClient.agentSetGrant(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, { action: row.action, target: row.target, mode })
+        : await window.clubhouse.agent.setGrant(projectPath!, agent.id, { action: row.action, target: row.target, mode });
+      applyView(seq, next);
     } catch (err) {
       reportChromeActionFailed('agent_settings_save', err);
       // A later change already answered: this one's failure is old news.
@@ -137,12 +151,15 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
   };
 
   const reset = async () => {
-    if (!projectPath) return;
+    if (!hasTarget) return;
     setError(null);
     setResetting(true);
     const seq = ++requestSeq.current;
     try {
-      applyView(seq, await window.clubhouse.agent.resetGrants(projectPath, agent.id));
+      const next = remoteTarget
+        ? await window.clubhouse.annexClient.agentResetGrants(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId)
+        : await window.clubhouse.agent.resetGrants(projectPath!, agent.id);
+      applyView(seq, next);
       setPending({});
     } catch (err) {
       reportChromeActionFailed('agent_settings_save', err);
@@ -151,7 +168,7 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
     setResetting(false);
   };
 
-  if (!projectPath) {
+  if (!hasTarget) {
     return <p className="mt-3 text-[13px] text-ctp-subtext1" data-testid="agent-grants-unavailable">Couldn't read {agent.name}'s Clubhouse permissions.</p>;
   }
 
@@ -190,7 +207,7 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
   return (
     <div data-testid="agent-grants-settings">
       {intro}
-      <WaitingRequests agentId={agent.id} agentName={agent.name} onAnswered={() => setLoadAttempt((n) => n + 1)} />
+      {!remoteTarget && <WaitingRequests agentId={agent.id} agentName={agent.name} onAnswered={() => setLoadAttempt((n) => n + 1)} />}
       <div className="flex items-center justify-end gap-3 min-h-[28px]">
         {changed && (
           <Button onClick={() => void reset()} disabled={resetting} data-testid="agent-grants-reset">Reset to defaults</Button>
@@ -203,7 +220,7 @@ export function AgentGrantsSettings({ agent, projectPath, refreshKey = 0, onNavi
       {groups.map((group) => (
         <section key={group.key} data-testid={`agent-grants-group-${group.key}`} aria-label={group.label}>
           <SectionHeading title={group.label} />
-          {group.rows[0].target.kind === 'connected' && <AgentConnectionSummary agentId={agent.id} onNavigate={onNavigate} />}
+          {!remoteTarget && group.rows[0].target.kind === 'connected' && <AgentConnectionSummary agentId={agent.id} onNavigate={onNavigate} />}
           {group.rows.map((row) => {
             const key = grantKey(row);
             return (

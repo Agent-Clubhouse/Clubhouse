@@ -246,14 +246,31 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
 
   const handleRename = useCallback(async (sessionId: string) => {
     const name = editValue.trim() || null;
-    if (remoteTarget) return;
+    const key = targetKey;
+    const epoch = loadEpoch.current;
     setResumeError(null);
     try {
-      await window.clubhouse.agent.updateSessionName(projectPath, agentId, sessionId, name);
-      setEditingId(null); setEditValue('');
-      void loadSessions();
-    } catch (error) { setResumeError(`Could not rename session: ${error instanceof Error ? error.message : String(error)}`); }
-  }, [editValue, projectPath, agentId, loadSessions, remoteTarget]);
+      if (remoteTarget) {
+        await window.clubhouse.annexClient.agentUpdateSessionName(
+          remoteTarget.satelliteId,
+          remoteTarget.projectId,
+          remoteTarget.agentId,
+          sessionId,
+          name,
+        );
+      } else {
+        await window.clubhouse.agent.updateSessionName(projectPath, agentId, sessionId, name);
+      }
+      if (epoch === loadEpoch.current && key === currentTarget.current) {
+        setEditingId(null); setEditValue('');
+        void loadSessions();
+      }
+    } catch (error) {
+      if (epoch === loadEpoch.current && key === currentTarget.current) {
+        setResumeError(`Could not rename session: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }, [editValue, projectPath, agentId, loadSessions, remoteTarget, targetKey]);
 
   const startEditing = useCallback((session: SessionEntry) => {
     setEditingId(session.sessionId);
@@ -328,7 +345,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
                   setEditingId={setEditingId}
                   startEditing={startEditing}
                   onResume={handleResume}
-                  canRename={!remoteTarget}
+                  canRename={true}
                   busy={resumeBusy}
                   selected={selectedId === session.sessionId}
                 />
@@ -357,7 +374,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
                   setEditingId={setEditingId}
                   startEditing={startEditing}
                   onResume={handleResume}
-                  canRename={!remoteTarget}
+                  canRename={true}
                   busy={resumeBusy}
                   selected={selectedId === session.sessionId}
                 />
@@ -368,7 +385,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
 
         {/* Footer with manual entry */}
         <div className="border-t border-surface-1 px-4 py-3">
-          {remoteTarget ? <p className="text-xs text-ctp-subtext0">Choose a session from this host’s list. Session renaming is not available remotely yet.</p> : showManual || sessions.length > 0 ? (
+          {remoteTarget ? <p className="text-xs text-ctp-subtext0">Choose a session from this host’s list.</p> : showManual || sessions.length > 0 ? (
             <div className="flex items-center gap-2">
               <input
                 type="text"
