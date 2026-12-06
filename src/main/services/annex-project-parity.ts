@@ -117,6 +117,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!authorized()) return revoked();
     if (!project) return refuse(404, 'project_not_found');
     await deps.assertAllowedPath(project.path);
+    if (!authorized()) return revoked();
     const isGitRepo = await deps.isInsideGitRepo(project.path);
     if (!authorized()) return revoked();
     return { status: 200, body: { isGitRepo } };
@@ -133,6 +134,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!authorized()) return revoked();
     if (!project) return refuse(404, 'project_not_found');
     await deps.assertAllowedPath(project.path);
+    if (!authorized()) return revoked();
     const ok = await deps.gitInit(project.path);
     if (!authorized()) return revoked();
     return { status: 200, body: { ok } };
@@ -151,9 +153,10 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
       if (typeof id !== 'string' || !isValidParityId(id)) return refuse(400, 'invalid_id');
       orderedIds.push(id);
     }
-    const projects = await deps.reorderProjects(orderedIds);
-    deps.broadcastSnapshotRefresh();
     if (!authorized()) return revoked();
+    const projects = await deps.reorderProjects(orderedIds);
+    if (!authorized()) return revoked();
+    deps.broadcastSnapshotRefresh();
     return { status: 200, body: { projects } };
   }
 
@@ -165,6 +168,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!authorized()) return revoked();
     if (!project) return refuse(404, 'project_not_found');
     await deps.assertAllowedPath(project.path);
+    if (!authorized()) return revoked();
     const files = await deps.listClubhouseFiles(project.path);
     if (!authorized()) return revoked();
     return { status: 200, body: { files } };
@@ -182,7 +186,9 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
       if (op.projectIds.length > MAX_PROJECT_IDS) return refuse(400, 'invalid_body');
       if (op.projectIds.some((id) => !isValidParityId(id))) return refuse(400, 'invalid_id');
     }
-    let source: { clientId: string; seq: number } | undefined;
+    // Validate optional wire fields if supplied, but never forward a remote source
+    // into the host's local window ack table so a remote cannot collide with or evict
+    // a local window's clientId.
     if (rawBody.clientId !== undefined || rawBody.seq !== undefined) {
       if (
         typeof rawBody.clientId !== 'string'
@@ -194,12 +200,12 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
       ) {
         return refuse(400, 'invalid_body');
       }
-      source = { clientId: rawBody.clientId, seq: rawBody.seq };
     }
     if (!deps.isProjectStateReady()) return refuse(409, 'project_state_not_ready');
-    deps.applyProjectStateChange(op, source);
-    deps.broadcastSnapshotRefresh();
     if (!authorized()) return revoked();
+    deps.applyProjectStateChange(op);
+    if (!authorized()) return revoked();
+    deps.broadcastSnapshotRefresh();
     return { status: 200, body: { state: deps.getProjectState() } };
   }
 

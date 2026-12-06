@@ -15398,6 +15398,13 @@ describe('annex-server', () => {
         expect(res.status, `satellite ${method} ${route}`).toBe(403);
       }
 
+      // Non-controller peer role is also refused on all routes.
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'observer' } as never);
+      for (const [method, route, body] of routes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `non-controller ${method} ${route}`).toBe(403);
+      }
+
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
       for (const [method, route, body] of [
         ['GET', '/api/v1/projects/..%2Fetc/check-git'],
@@ -15409,6 +15416,21 @@ describe('annex-server', () => {
         expect(res.status, `bad id ${route}`).toBe(400);
         expect(JSON.parse(res.body).error).toBe('invalid_id');
       }
+    });
+
+    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on git-init', async () => {
+      const pathSandbox = await import('./path-sandbox');
+      const { port } = await startAndPair();
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/test/alpha' },
+      ] as never);
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockImplementationOnce(async () => {
+        asUnpaired();
+      });
+
+      const res = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
+      expect(res.status).toBe(403);
+      expect(JSON.parse(res.body).error).toBe('authorization_revoked');
     });
   });
 

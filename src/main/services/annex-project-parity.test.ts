@@ -106,12 +106,22 @@ describe('annex-project-parity host handlers (#4675)', () => {
     fs.writeFileSync(path.join(root, '.clubhouse', 'agents.json'), '[]');
     fs.writeFileSync(path.join(root, '.clubhouse', 'agents', 'a1.json'), '{}');
     fs.symlinkSync(outside, path.join(root, '.clubhouse', 'escape'));
+    // Second escape route: symlinked subdirectory and file nested inside .clubhouse.
+    fs.symlinkSync(outside, path.join(root, '.clubhouse', 'agents', 'linked-sub'));
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, '.clubhouse', 'agents', 'linked-file'));
 
     const files = await listClubhouseFilesConfined(root);
     expect(files).toContain('agents.json');
     expect(files).toContain('agents/');
     expect(files).toContain('agents/a1.json');
     expect(files.some((entry) => entry.includes('secret.txt'))).toBe(false);
+    expect(files.some((entry) => entry.includes('escape') || entry.includes('linked-sub') || entry.includes('linked-file'))).toBe(false);
+
+    // Third escape route: .clubhouse itself is a symlink to an outside folder.
+    const symlinkedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-parity-rootlink-'));
+    tempDirs.push(symlinkedRoot);
+    fs.symlinkSync(outside, path.join(symlinkedRoot, '.clubhouse'));
+    expect(await listClubhouseFilesConfined(symlinkedRoot)).toEqual([]);
 
     const host = createAnnexProjectParityHost(makeDeps({
       listProjects: vi.fn(async () => [{ id: 'proj_a', name: 'Alpha', path: root }]),
@@ -122,22 +132,20 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect((res.body as { files: string[] }).files).toContain('agents.json');
   });
 
-  it('applies all project state ops through parseProjectStateOp and respects readiness', async () => {
+  it('applies project state ops without forwarding remote clientId/seq into local window acks', async () => {
     const deps = makeDeps();
     const host = createAnnexProjectParityHost(deps);
 
     const res = await host.applyProjectState(
-      { clientId: 'win-1', seq: 3, op: { type: 'setIdleDays', days: 14 } },
+      { clientId: 'local-window-1', seq: 3, op: { type: 'setIdleDays', days: 14 } },
       () => true,
     );
     expect(res).toEqual({
       status: 200,
       body: { state: { ...DEFAULT_PROJECT_STATE, idleDays: 14 } },
     });
-    expect(deps.applyProjectStateChange).toHaveBeenCalledWith(
-      { type: 'setIdleDays', days: 14 },
-      { clientId: 'win-1', seq: 3 },
-    );
+    expect(deps.applyProjectStateChange).toHaveBeenCalledWith({ type: 'setIdleDays', days: 14 });
+    expect(vi.mocked(deps.applyProjectStateChange).mock.calls[0]).toHaveLength(1);
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
     // Rejects invalid ops and unready state.
@@ -154,5 +162,57 @@ describe('annex-project-parity host handlers (#4675)', () => {
       status: 409,
       body: { error: 'project_state_not_ready' },
     });
+  });
+
+  it('rechecks authorization immediately before side effects when revoked mid-request', async () => {
+    let allowed = true;
+    const deps = makeDeps({
+      assertAllowedPath: vi.fn(async () => { allowed = false; }),
+    });
+    const host = createAnnexProjectParityHost(deps);
+
+    expect(await host.gitInit('proj_a', {}, () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.gitInit).not.toHaveBeenCalled();
+
+    allowed = true;
+    expect(await host.checkGit('proj_a', () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.isInsideGitRepo).not.toHaveBeenCalled();
+
+    allowed = true;
+    expect(await host.listClubhouseFiles('proj_a', () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.listClubhouseFiles).not.toHaveBeenCalled();
+
+    // Reorder: revoked during reorderProjects skips snapshot broadcast and returns 403.
+    let reorderAllowed = true;
+    const reorderDeps = makeDeps({
+      reorderProjects: vi.fn(async () => {
+        reorderAllowed = false;
+        return [PROJECT_B, PROJECT_A];
+      }),
+    });
+    const reorderHost = createAnnexProjectParityHost(reorderDeps);
+    expect(await reorderHost.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, () => reorderAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(reorderDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    // State apply: revoked before write never invokes applyProjectStateChange.
+    const stateDeps = makeDeps();
+    const stateHost = createAnnexProjectParityHost(stateDeps);
+    expect(await stateHost.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, () => false)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(stateDeps.applyProjectStateChange).not.toHaveBeenCalled();
   });
 });
