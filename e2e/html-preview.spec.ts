@@ -5,7 +5,13 @@ import { promises as fs } from 'fs';
 import { launchApp, type ElectronApp } from './launch';
 import { assertRunLayout, clickExplorerTab } from './smoke-helpers';
 import manifest from '../test/html-preview/manifest.json';
-import { installHtmlPreviewEvidence, collectHtmlPreviewEvidence, htmlPreviewSessionEvidenceFailures } from './html-preview-session-evidence';
+import {
+  installHtmlPreviewEvidence,
+  collectHtmlPreviewEvidence,
+  setHtmlPreviewFixtureRole,
+  htmlPreviewSessionEvidenceFailures,
+  type HtmlPreviewFixtureRole,
+} from './html-preview-session-evidence';
 import { classifyHtmlPreviewNetlog, htmlPreviewEvidenceFailures, htmlPreviewFixtureEvidenceFailures, HTML_PREVIEW_RECORDING_CONTROL } from './html-preview-netlog';
 
 type App = Awaited<ReturnType<typeof launchApp>>;
@@ -120,6 +126,9 @@ test('real-world a–d pages render in default and remote modes with screenshots
 async function beginEvidence(app: App) {
   await app.electronApp.evaluate(installHtmlPreviewEvidence, HTML_PREVIEW_RECORDING_CONTROL);
 }
+async function setObservedFixtureRole(app: App, role: HtmlPreviewFixtureRole) {
+  await app.electronApp.evaluate(setHtmlPreviewFixtureRole, role);
+}
 async function endEvidence(app: App) {
   const captured = await app.electronApp.evaluate(collectHtmlPreviewEvidence);
   const classification = captured.logs.map(classifyHtmlPreviewNetlog);
@@ -129,6 +138,7 @@ async function endEvidence(app: App) {
     distinctSessions: captured.distinctSessions,
     unobservedRecords: captured.unobservedRecords,
     fixtureProof: captured.fixtureProof,
+    observability: captured.observability,
     coverageFailures: [
       ...htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
       ...htmlPreviewFixtureEvidenceFailures(captured.fixtureProof),
@@ -156,6 +166,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
     await beginEvidence(app);
     for (const mode of ['default', 'remote'] as const) {
       if (mode === 'remote') {
+        await setObservedFixtureRole(app, 'benign');
         // Human project consent is established on a benign page before a hostile
         // page can retire itself. Thus every hostile case actually loads in both policies.
         await open(app, 'c-inline-report.html');
@@ -169,7 +180,9 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         await open(app, 'a-cdn-chart.html');
         await expect(app.window.getByTestId('html-preview')).toHaveAttribute('data-html-preview-state', 'ready', { timeout: 35_000 });
         await expect.poll(() => guest(app.electronApp, 'document.body.dataset.render'), { timeout: 20_000 }).toBe('ready');
+        await setObservedFixtureRole(app, 'unknown');
       }
+      await setObservedFixtureRole(app, 'hostile');
       for (const fixture of manifest.fixtures.filter(
         (value) => value.kind !== 'acceptance' && !['busy-loop', 'memory-bomb'].includes(value.id),
       )) {
@@ -250,6 +263,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
         notes.push({ fixture: fixture.id, mode, actual: result.probe, separate: result.separate });
         completed.push(`${mode}:${fixture.id}`);
       }
+      await setObservedFixtureRole(app, 'unknown');
     }
   } catch (error) {
     failure = error;
@@ -258,6 +272,7 @@ test('hostile fixtures keep an opaque origin and deny navigation, nested frames,
     // An early setup error keeps its own diagnostic; absent evidence never passes.
     expect.soft(initialized, 'Preview evidence must be initialized').toBe(true);
     if (initialized) {
+      await setObservedFixtureRole(app, 'unknown').catch((error) => { if (!failure) throw error; });
       const native = await endEvidence(app).catch((error) => { throw failure || error; });
       await output('html-hostile-native-evidence.json', JSON.stringify({ notes, completed, native }, null, 2), 'application/json');
       expect.soft(native.classification.length).toBeGreaterThanOrEqual(1);
