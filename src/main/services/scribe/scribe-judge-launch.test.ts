@@ -218,6 +218,57 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     expect(res.error).toBe('judge_aborted');
   });
 
+  it('kills and disposes a stray process when abort lands while spawnAgent is awaiting, and defaultDisposeJudgeHelper awaits in-flight spawn (#4897 delta)', async () => {
+    const controller = new AbortController();
+    let releaseSpawn!: () => void;
+    let processStarted = false;
+
+    beginDurableCreationMock.mockResolvedValueOnce({ done: Promise.resolve({ id: 'judge-inflight-1' }) });
+    getDurableConfigMock.mockResolvedValue({
+      id: 'judge-inflight-1',
+      name: 'scribe-judge-syn-test-1',
+      scribe: true,
+      scribeJudge: true,
+    });
+    isAgentRunningMock.mockImplementation(() => processStarted);
+    spawnAgentMock.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseSpawn = () => {
+            processStarted = true;
+            resolve();
+          };
+        }),
+    );
+
+    const launchPromise = defaultLaunchJudgeHelper(makeLaunchReq({ signal: controller.signal }));
+    for (let i = 0; i < 30 && !releaseSpawn; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(spawnAgentMock).toHaveBeenCalledTimes(1);
+
+    // Abort while spawnAgent is still pending, and start defaultDisposeJudgeHelper immediately (as stop()/abort does).
+    controller.abort('aborted_during_spawn');
+    const launchRes = await launchPromise;
+    expect(launchRes.completed).toBe(false);
+    expect(launchRes.error).toBe('judge_aborted');
+
+    let disposeDone = false;
+    const disposePromise = defaultDisposeJudgeHelper('judge-inflight-1').then(() => {
+      disposeDone = true;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    // defaultDisposeJudgeHelper MUST wait for the in-flight spawn rather than seeing isAgentRunning()===false early!
+    expect(disposeDone).toBe(false);
+
+    // Now spawnAgent resolves and the process starts -> both launcher cleanup and dispose kill + dispose it.
+    releaseSpawn();
+    await disposePromise;
+    expect(disposeDone).toBe(true);
+    expect(killAgentMock).toHaveBeenCalledWith('judge-inflight-1', '/tmp/fake-dispatcher-helpers');
+    expect(disposeHelperMock).toHaveBeenCalledWith('/tmp/fake-dispatcher-helpers', 'judge-inflight-1');
+  });
+
   it('returns completed:false on missing/unparseable structured output instead of silently falling back', async () => {
     spawnAgentMock.mockImplementation(async () => {
       emitChat({

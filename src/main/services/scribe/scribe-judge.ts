@@ -1315,24 +1315,34 @@ export class ScribeJudgeEngine {
 
     const usageWaitMs = this.deps.usageTimeoutMs
       ?? Math.min(DEFAULT_USAGE_MISSING_TIMEOUT_MS, Math.max(5_000, Math.floor(params.budget.maxDurationMs / 2)));
-    let usageTimerCleared = false;
-    const usageTimer = this.deps.clock.setTimeout(() => {
-      usageTimerCleared = true;
-      if (!sawUsageFigure) {
-        abortRun('usage_unreported_timeout', true);
-      }
-    }, usageWaitMs);
+    let usageTimer: unknown = null;
+    let sawFirstTurnStart = false;
 
     const clearUsageTimer = () => {
-      if (usageTimerCleared) return;
-      usageTimerCleared = true;
+      if (usageTimer === null) return;
       this.deps.clock.clearTimeout(usageTimer);
+      usageTimer = null;
+    };
+
+    const armUsageTimer = () => {
+      if (sawUsageFigure || finalized || abortedReason) return;
+      clearUsageTimer();
+      usageTimer = this.deps.clock.setTimeout(() => {
+        usageTimer = null;
+        if (!sawUsageFigure) {
+          abortRun('usage_unreported_timeout', true);
+        }
+      }, usageWaitMs);
     };
 
     const unsubChat = this.deps.onChatEvent((event) => {
       if (!spawnedHelperId || event.agentId !== spawnedHelperId) return;
       if (event.type === 'turn_started') {
         tracker.turnStarted(event.turnId, event.ts);
+        if (!sawFirstTurnStart) {
+          sawFirstTurnStart = true;
+          armUsageTimer();
+        }
       } else if (event.type === 'usage') {
         if (event.data.scope === 'turn' && !tracker.hasOpenTurns) {
           tracker.turnStarted(event.turnId, event.ts);
@@ -1415,6 +1425,7 @@ export class ScribeJudgeEngine {
           spawnedHelperId = helperId;
           this.activeHelpers.add(helperId);
           markScribePassHelper(helperId);
+          armUsageTimer();
           persistPromise = this.deps.activeHelperStore
             .add({ helperAgentId: helperId, kind: params.kind, startedAt })
             .catch((err) => {
@@ -1871,6 +1882,9 @@ export class ScribeJudgeEngine {
 /** Serializes controller-helper cap check + durable creation so parallel launches cannot race past the cap. */
 let judgeCreationMutex: Promise<void> = Promise.resolve();
 
+/** Tracks in-flight `spawnAgent` promises by helperId so abort/stop disposal never races ahead of process launch. */
+const inFlightJudgeSpawns = new Map<string, Promise<void>>();
+
 function withJudgeCreationMutex<T>(fn: () => Promise<T>): Promise<T> {
   const run = judgeCreationMutex.then(fn, fn);
   judgeCreationMutex = run.then((): void => undefined, (): void => undefined);
@@ -1958,6 +1972,7 @@ export function defaultCheckJudgeExecutionPolicy(
     helperExecutionPolicy({ sandbox: 'read-only', approvalPolicy: 'never' }, parentPolicy, ceiling);
     return { ok: true };
   } catch (err) {
+    // telemetry-exempt: execution policy refusal is returned to the caller as a structured refusal result
     const detail = err instanceof Error ? err.message : String(err);
     return {
       ok: false,
@@ -2098,7 +2113,7 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
       finish({ helperAgentId: helperId, completed: false, error: 'judge_timeout' });
     }, req.budget.maxDurationMs);
 
-    void agentSystem.spawnAgent({
+    const spawnTask = agentSystem.spawnAgent({
       agentId: helperId,
       projectPath: helpersStorePath,
       cwd: req.workDir,
@@ -2111,17 +2126,51 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
       sandbox: 'read-only',
       approvalPolicy: 'never',
       mission: req.prompt,
-    }).catch((err) => {
-      finish({
-        helperAgentId: helperId,
-        completed: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    }).then(
+      async () => {
+        // If aborted while spawnAgent was awaiting, kill and dispose right here so no stray process survives.
+        if (req.signal.aborted) {
+          try {
+            await agentSystem.killAgent(helperId, helpersStorePath);
+          } catch {
+            // telemetry-exempt: best-effort kill of stray process after aborted spawn
+          }
+          try {
+            await agentConfig.disposeHelper(helpersStorePath, helperId);
+          } catch {
+            // telemetry-exempt: helper may already be disposed by engine cleanup
+          }
+        }
+      },
+      (err) => {
+        finish({
+          helperAgentId: helperId,
+          completed: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+    );
+
+    const trackedSpawn = spawnTask.finally(() => {
+      if (inFlightJudgeSpawns.get(helperId) === trackedSpawn) {
+        inFlightJudgeSpawns.delete(helperId);
+      }
     });
+    inFlightJudgeSpawns.set(helperId, trackedSpawn);
   });
 }
 
 export async function defaultDisposeJudgeHelper(helperAgentId: string): Promise<void> {
+  // Wait for any in-flight spawnAgent call to settle before checking isAgentRunning
+  // so abort/stop disposal cannot race ahead of a starting process.
+  const pendingSpawn = inFlightJudgeSpawns.get(helperAgentId);
+  if (pendingSpawn) {
+    try {
+      await pendingSpawn;
+    } catch {
+      // telemetry-exempt: spawn rejection is already handled by the launcher
+    }
+  }
   // Defense in depth: refuse to dispose anything not verified as a Scribe judge helper.
   const state = await defaultVerifyScribeJudgeHelperInStore(helperAgentId);
   if (state !== 'scribe_judge') {

@@ -802,6 +802,55 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(silentRes.error).toBe('usage_unreported_timeout');
     expect(silentRes.tokenCapEnforced).toBe(false);
     expect(silentRes.spend.totalKnownTokens).toBe('unknown');
+
+    // 3. Usage timer MUST NOT start before helper spawns, and re-arms on first turn_started after boot.
+    pendingTimers = [];
+    let fireSpawn!: (id: string) => void;
+    const bootDelayEngine = new ScribeJudgeEngine(makeDeps({
+      usageTimeoutMs: 5_000,
+      launchJudgeHelper: async (req) => {
+        fireSpawn = req.onHelperSpawned!;
+        return new Promise<ScribeJudgeLaunchResult>(() => {});
+      },
+    }));
+
+    const bootPromise = bootDelayEngine.runSynthesis({
+      initiator: 'mcp_agent',
+      callerAgentId: 'dispatcher',
+      budget: { maxTokens: 5_000, maxDurationMs: 60_000 },
+    });
+    for (let i = 0; i < 30 && !fireSpawn; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // Before onHelperSpawned: only the 60s duration timer exists — NO 5s usage timer yet!
+    expect(pendingTimers.filter((t) => !t.cleared && t.ms === 5_000)).toHaveLength(0);
+
+    // Helper spawns -> first 5s usage timer arms.
+    fireSpawn('judge-boot-1');
+    const spawnTimer = pendingTimers.find((t) => !t.cleared && t.ms === 5_000);
+    expect(spawnTimer).toBeDefined();
+
+    // First turn_started arrives after boot -> clears spawn timer and arms a fresh 5s usage timer.
+    emitChat({
+      v: 2,
+      seq: 1,
+      type: 'turn_started',
+      agentId: 'judge-boot-1',
+      sessionId: 's-boot',
+      turnId: 't-1',
+      ts: clockNow + 500,
+      data: { trigger: 'system' },
+    });
+    expect(spawnTimer!.cleared).toBe(true);
+    const turnTimer = pendingTimers.find((t) => !t.cleared && t.ms === 5_000);
+    expect(turnTimer).toBeDefined();
+    expect(turnTimer).not.toBe(spawnTimer);
+
+    // Firing the re-armed turn timer aborts cleanly.
+    turnTimer!.fn();
+    const bootRes = await bootPromise;
+    expect(bootRes.status).toBe('budget_exceeded');
+    expect(bootRes.error).toBe('usage_unreported_timeout');
   });
 
   it('validates shadow inputs with ScribeSynthesisInvalidInputError and blinds shadow hypothesis text before reaching judge (#4897 review #12)', async () => {
