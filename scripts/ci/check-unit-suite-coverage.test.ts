@@ -1,9 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import defaultConfig, { createUnitTestConfig } from '../../vitest.config';
+import defaultConfig, { createUnitTestConfig, ioProjectInclude } from '../../vitest.config';
 import windowsUnitConfig from '../../vitest.windows-unit.config';
-import { assertPartition, expectedHeavy } from './check-unit-suite-coverage.mjs';
+import {
+  assertIoFamilyInventory,
+  assertPartition,
+  expectedHeavy,
+  listRepoTestFiles,
+  selectProjectFiles,
+} from './check-unit-suite-coverage.mjs';
+import { classifyVitestProject, PROJECT_ORDER } from './unit-slow-files-report.mjs';
 
 interface ProjectEntry {
   test: {
@@ -46,8 +53,15 @@ function heavyKeysFromConfig(mode: string): string[] {
 }
 
 function matchesProjectDefault(projectName: string, file: string): boolean {
+  if (projectName === 'io') {
+    return file.startsWith('src/main/') && file.endsWith('.git.test.ts');
+  }
   if (projectName === 'main') {
-    return (file.startsWith('src/main/') || file.startsWith('scripts/')) && file.endsWith('.test.ts');
+    return (
+      (file.startsWith('src/main/') || file.startsWith('scripts/'))
+      && file.endsWith('.test.ts')
+      && !(file.startsWith('src/main/') && file.endsWith('.git.test.ts'))
+    );
   }
   if (projectName === 'integration') {
     return file.startsWith('test/') && file.endsWith('.test.ts');
@@ -73,15 +87,38 @@ function workflowJob(id: string): string {
 }
 
 describe('Windows unit shard selection and inventory fixture (#4526)', () => {
-  it('keeps the static default export identical to test mode with all five projects', () => {
+  it('keeps the static default export identical to test mode with all six projects including io', () => {
     const defProjects = projectMap(defaultConfig);
     const testProjects = projectMap(createUnitTestConfig('test'));
-    expect([...defProjects.keys()]).toEqual(['main', 'renderer', 'shared', 'preload', 'integration']);
+    expect([...defProjects.keys()]).toEqual(['main', 'io', 'renderer', 'shared', 'preload', 'integration']);
     expect([...testProjects.keys()]).toEqual([...defProjects.keys()]);
     for (const [name, proj] of defProjects) {
       expect(testProjects.get(name)?.test).toEqual(proj.test);
       expect(testProjects.get(name)?.resolve).toEqual(proj.resolve);
     }
+  });
+
+  it('gives io exact parity with main aliases/setup while preserving integration real ws', () => {
+    const defProjects = projectMap(defaultConfig);
+    const mainProj = defProjects.get('main');
+    const ioProj = defProjects.get('io');
+    const integrationProj = defProjects.get('integration');
+    expect(mainProj).toBeDefined();
+    expect(ioProj).toBeDefined();
+    expect(integrationProj).toBeDefined();
+    if (!mainProj || !ioProj || !integrationProj) return;
+
+    expect(ioProj.test.include).toEqual(ioProjectInclude);
+    expect(ioProj.test.environment).toBe(mainProj.test.environment);
+    expect(ioProj.test.setupFiles).toEqual(mainProj.test.setupFiles);
+    expect(ioProj.test.testTimeout).toBe(mainProj.test.testTimeout);
+    expect(ioProj.test.hookTimeout).toBe(mainProj.test.hookTimeout);
+    expect(ioProj.resolve?.alias).toEqual(mainProj.resolve?.alias);
+    expect(ioProj.resolve?.alias?.ws).toBeDefined();
+    expect(mainProj.resolve?.alias?.ws).toBeDefined();
+    // integration must continue resolving real `ws` and keep its own setup boundary.
+    expect(integrationProj.resolve?.alias?.ws).toBeUndefined();
+    expect(integrationProj.test.setupFiles).toBeUndefined();
   });
 
   it('delegates vitest.windows-unit.config.ts modes directly to createUnitTestConfig', () => {
@@ -160,6 +197,84 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     }
   });
 
+  it('partitions all tracked test files exactly once across default, unit-pool, and heavy modes and validates the covered io real-git family', () => {
+    const repoTestFiles = listRepoTestFiles(ROOT);
+    const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
+    const poolKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-pool')), repoTestFiles);
+    const transferKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-heavy-transfer')), repoTestFiles);
+    const producerKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-heavy-producer')), repoTestFiles);
+
+    expect(defaultKeys.length).toBe(repoTestFiles.length);
+    assertPartition(defaultKeys, [poolKeys, transferKeys, producerKeys], 'Windows pool + heavy partition');
+
+    const ioFiles = assertIoFamilyInventory(defaultKeys, {
+      allTestFiles: repoTestFiles,
+      readSource: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
+    });
+    expect(ioFiles).toContain('src/main/services/git-watcher.git.test.ts');
+    expect(poolKeys).not.toContain('io:src/main/services/git-watcher.git.test.ts');
+    expect(producerKeys).toContain('io:src/main/services/git-watcher.git.test.ts');
+  });
+
+  it('rejects planted omissions, misclassifications, overlaps, and non-git strays in the io inventory guard', () => {
+    const validEntries = [
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/annex-server.test.ts',
+    ];
+    const readRealGit = () => "execFileSync('git', ['status'])";
+
+    expect(
+      assertIoFamilyInventory(validEntries, {
+        allTestFiles: ['src/main/services/git-watcher.git.test.ts', 'src/main/services/annex-server.test.ts'],
+        readSource: readRealGit,
+      }),
+    ).toEqual(['src/main/services/git-watcher.git.test.ts']);
+
+    // Planted omission: covered *.git.test.ts file exists on disk but is omitted from io discovery.
+    expect(() => assertIoFamilyInventory(validEntries, {
+      allTestFiles: [
+        'src/main/services/git-watcher.git.test.ts',
+        'src/main/services/annex-server.test.ts',
+        'scripts/ci/unclassified.git.test.ts',
+      ],
+      readSource: readRealGit,
+    })).toThrow(/omitted from project io/);
+
+    // Planted misclassification: covered *.git.test.ts file landed in main instead of io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/leaked.git.test.ts',
+    ], { readSource: readRealGit })).toThrow(/must belong to project io/);
+
+    // Planted overlap: file discovered by both main and io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/git-watcher.git.test.ts',
+    ], { readSource: readRealGit })).toThrow(/Duplicate project assignment/);
+
+    // Planted stray: non-covered filename placed in io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/pure-unit.test.ts',
+    ], { readSource: readRealGit })).toThrow(/without matching covered family/);
+
+    // Planted fake-I/O file in io: matches filename suffix but does not spawn real git.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/mocked-only.git.test.ts',
+    ], { readSource: () => "vi.mock('child_process');" })).toThrow(/does not show a real git execution/);
+
+    // End-to-end planted config omission: excluding a covered file from io must fail the guard.
+    const plantedFiles = ['src/main/services/git-watcher.git.test.ts', 'src/main/services/planted-omission.git.test.ts'];
+    const brokenIoProjects = projectsOf(defaultConfig).map((proj) => (
+      proj.test.name === 'io'
+        ? { ...proj, test: { ...proj.test, exclude: [...(proj.test.exclude ?? []), 'src/main/services/planted-omission.git.test.ts'] } }
+        : proj
+    ));
+    expect(() => assertIoFamilyInventory(selectProjectFiles(brokenIoProjects, plantedFiles), {
+      allTestFiles: plantedFiles,
+      readSource: readRealGit,
+    })).toThrow(/omitted from project io/);
+  });
+
   it('keeps Validate wired to unit-pool and every heavy Windows suite', () => {
     const unitJob = workflowJob('unit-and-component');
     expect(unitJob).toContain('--config vitest.windows-unit.config.ts --mode unit-pool');
@@ -169,6 +284,23 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     const matrix = /\n\s+suite: \[([^\]]*)\]/.exec(heavyJob)?.[1];
     expect(matrix?.split(',').map((s) => s.trim())).toEqual(Object.keys(expectedHeavy));
     expect(heavyJob).toContain('--config vitest.windows-unit.config.ts --mode unit-heavy-${{ matrix.suite }}');
+  });
+
+  it('keeps npm run test:unit covering main, io, and shared and keeps nightly reporter project attribution in sync', () => {
+    const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
+    const testUnit = pkg.scripts?.['test:unit'] ?? '';
+    const selectedProjects = [...testUnit.matchAll(/--project\s+([a-z0-9_-]+)/g)].map((m) => m[1]);
+    const configuredProjects = new Set(projectMap(defaultConfig).keys());
+    expect(selectedProjects).toEqual(['main', 'io', 'shared']);
+    for (const name of selectedProjects) {
+      expect(configuredProjects.has(name), `test:unit references unknown project ${name}`).toBe(true);
+    }
+
+    expect(PROJECT_ORDER).toEqual([...projectMap(defaultConfig).keys(), 'unknown']);
+    const repoTestFiles = listRepoTestFiles(ROOT);
+    const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
+    const reporterKeys = repoTestFiles.map((file) => `${classifyVitestProject(file)}:${file}`).sort();
+    expect(reporterKeys).toEqual(defaultKeys);
   });
 
   it('assertPartition accepts an exact partition and rejects overlaps or omissions', () => {

@@ -14,7 +14,7 @@
     "test": "vitest run",
     "test:changed": "node scripts/ci/related-tests.mjs",
     "test:watch": "vitest",
-    "test:unit": "vitest run --project main --project shared",
+    "test:unit": "vitest run --project main --project io --project shared",
     "qa:copilot-runtime": "vitest run --config vitest.copilot-runtime.config.ts",
     "bench:git-watcher": "vitest run --config vitest.git-watch-bench.config.ts",
     "test:components": "vitest run --project renderer",

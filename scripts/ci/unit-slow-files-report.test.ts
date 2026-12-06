@@ -43,9 +43,11 @@ afterEach(async () => {
 
 describe('unit-slow-files-report (#4526)', () => {
   describe('classifyVitestProject', () => {
-    it('maps paths to the five vitest.config.ts projects and labels unmatched files unknown', () => {
+    it('maps paths to the six vitest.config.ts projects including io and labels unmatched files unknown', () => {
       expect(classifyVitestProject('src/main/services/annex-server.test.ts')).toBe('main');
       expect(classifyVitestProject('scripts/ci/unit-slow-files-report.test.ts')).toBe('main');
+      expect(classifyVitestProject('src/main/services/git-watcher.git.test.ts')).toBe('io');
+      expect(classifyVitestProject('src\\main\\services\\managed-agents\\git-excludes.git.test.ts')).toBe('io');
       expect(classifyVitestProject('src/renderer/chrome/ChromeSidebar.test.tsx')).toBe('renderer');
       expect(classifyVitestProject('src/renderer/plugins/builtin/canvas/main.test.ts')).toBe('renderer');
       expect(classifyVitestProject('src/shared/icon-limits.test.ts')).toBe('shared');
@@ -273,6 +275,8 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(md).toContain('test-results-windows-latest-2 (missing');
       expect(md).toContain('macos-latest includes partial-subset results (macos-unit)');
       expect(md).toContain('Deferred gate (#4526)');
+      expect(md).toContain('partial classification');
+      expect(md).not.toContain('does not yet classify an `io` project');
       expect(md).not.toContain('e2e/slow.spec.ts');
     });
   });
@@ -358,6 +362,32 @@ describe('unit-slow-files-report (#4526)', () => {
 
       expect(md).toContain('Partial visibility (single job/shard)');
       expect(md).toContain('macos-latest includes partial-subset results (macos-unit)');
+    });
+
+    it('attributes src/main/**/*.git.test.ts suites to io in report aggregation while keeping the timing gate deferred', () => {
+      const xmlPath = path.join(tempDir, 'heavy-producer.xml');
+      writeFileSync(xmlPath, junitXml([
+        '  <testsuite name="src/main/services/annex-server.test.ts" tests="50" failures="0" errors="0" skipped="0" time="42.0"></testsuite>',
+        '  <testsuite name="src/main/services/git-watcher.git.test.ts" tests="12" failures="0" errors="0" skipped="0" time="36.5"></testsuite>',
+        '  <testsuite name="test/annex-v2/handoff-producer-admission.test.ts" tests="20" failures="0" errors="0" skipped="0" time="88.0"></testsuite>',
+      ]), 'utf8');
+
+      const source = collectSingleJunitFile(xmlPath, {
+        os: 'windows-latest',
+        job: 'heavy-producer',
+        artifactName: 'test-results-windows-latest-heavy-producer',
+      });
+      const report = buildReport({ sources: [source], scope: 'partial' });
+      expect(report.ioGateDeferred).toBe(true);
+      expect(report.osReports[0].projects.map((p) => [p.project, p.fileCount])).toEqual([
+        ['main', 1],
+        ['io', 1],
+        ['integration', 1],
+      ]);
+      const md = formatMarkdownReport(report);
+      expect(md).toContain('| `io` | 1 | 12 | 36.50s |');
+      expect(md).toContain('| 36.50s | `io` | heavy-producer | 12 | 0 | 0 | `src/main/services/git-watcher.git.test.ts` |');
+      expect(md).toContain('partial classification');
     });
   });
 
