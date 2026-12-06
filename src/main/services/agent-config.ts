@@ -4,6 +4,7 @@ import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remo
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
+import { validateDurableAgentAutoRouting } from '../../shared/agent-auto-routing';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
 import { watch, type FSWatcher } from 'fs';
@@ -2377,6 +2378,7 @@ const AGENT_AUDIT_KEYS: Record<keyof DurableConfigUpdates, AuditKeyFormat | 'boo
   orchestrator: 'value',
   providerTransition: 'changed',
   providerMove: 'bookkeeping',
+  autoRouting: 'changed',
   model: 'value',
   contextWindow: 'value',
   freeAgentMode: 'value',
@@ -2428,6 +2430,9 @@ async function updateDurableConfigInner(
 ): Promise<void> {
   // Checked before anything changes, so a bad value never half-applies.
   validateExecutionPolicy(updates);
+  if (updates.autoRouting !== undefined && updates.autoRouting !== null) {
+    validateDurableAgentAutoRouting(updates.autoRouting);
+  }
   if (identity !== undefined && (!precondition || !identity || Array.isArray(identity)
     || Object.keys(identity).some(key => !['name', 'color', 'emoji'].includes(key))
     || identity.name !== undefined && typeof identity.name !== 'string'
@@ -2535,6 +2540,11 @@ async function updateDurableConfigInner(
     delete agent.providerMove;
   } else if (updates.providerMove !== undefined) {
     agent.providerMove = structuredClone(updates.providerMove);
+  }
+  if (updates.autoRouting === null) {
+    delete agent.autoRouting;
+  } else if (updates.autoRouting !== undefined) {
+    agent.autoRouting = structuredClone(updates.autoRouting);
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;
