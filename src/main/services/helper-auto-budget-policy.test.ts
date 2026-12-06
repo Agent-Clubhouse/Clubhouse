@@ -138,6 +138,34 @@ describe('opt-in reset-aware Auto admission and selection', () => {
   });
 });
 
+it('reports which window held a provider back for observed and predicted reserves (#4769)', () => {
+  const obs = candidate(A, 40, 120);
+  obs.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 9200, resetsAtMs: NOW + 2 * HOUR };
+  const obsDecision = decide([obs, candidate(B, 50, 144)]);
+  expect(obsDecision).toMatchObject({ ok: true, provider: B });
+  expect(obsDecision.evaluations[0]).toMatchObject({
+    excluded: 'auto_reserve',
+    blockingWindow: 'fiveHour',
+    budget: { block: 'observed_reserve', blockingWindow: 'fiveHour' },
+  });
+
+  // Weekly is below ceiling even with forecast, but fiveHour trips predicted_reserve.
+  const pred = candidate(A, 80, 24);
+  pred.budgetQuota!.windows[1] = { name: 'fiveHour', usedBp: 8600, resetsAtMs: NOW + 2 * HOUR };
+  pred.expectedBurnBp = 100;
+  pred.remainingPressure = [
+    { name: 'weekly', usedBp: 8000, resetsAtMs: NOW + 24 * HOUR, upperBp: 200 },
+    { name: 'fiveHour', usedBp: 8600, resetsAtMs: NOW + 2 * HOUR, upperBp: 500 },
+  ];
+  const predDecision = decide([pred, candidate(B, 50, 144)]);
+  expect(predDecision).toMatchObject({ ok: true, provider: B });
+  expect(predDecision.evaluations[0]).toMatchObject({
+    excluded: 'auto_reserve',
+    blockingWindow: 'fiveHour',
+    budget: { block: 'predicted_reserve', blockingWindow: 'fiveHour' },
+  });
+});
+
 it('provider rules cannot bypass observed or predicted reserves', () => {
   const preference = { id: 'reserve', provider: 'claude-code' as const, startMs: NOW, endMs: NOW + HOUR, createdAtMs: NOW, zone: 'UTC' };
   for (const a of [candidate(A, 95), forecast(candidate(A, 90), 100, 600)]) {

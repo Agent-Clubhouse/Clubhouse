@@ -15,7 +15,7 @@ import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-a
  * about equal absolute capacity.
  */
 
-import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason } from '../../shared/helper-routing';
+import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason, type QuotaWindowName } from '../../shared/helper-routing';
 import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
@@ -77,6 +77,8 @@ export interface AutoCandidate {
   /** From every window that counts for the mapped model: weekly, 5-hour and the model's own. */
   quotaState: QuotaState;
   quotaUnknownReason?: QuotaUnknownReason;
+  /** The tightest counted window from quota classification, e.g. `fiveHour` or `weekly`. */
+  quotaLimitingWindow?: QuotaWindowName;
   /** The provider's weekly window, as read. Absent when there is none. */
   weekly?: { usedPercent: number | null; resetsAtMs: number | null };
   /** False when the model list may be out of date, so the mapping couldn't be checked. Ranks behind one that could. */
@@ -111,6 +113,8 @@ export interface AutoEvaluation {
   key: string;
   provider: string;
   excluded?: 'quota_exhausted' | 'quota_near_limit' | 'auto_reserve' | 'quota_incomplete' | 'auto_budget_invalid';
+  /** Which quota window held this candidate back when excluded for quota or reserve limits. */
+  blockingWindow?: QuotaWindowName;
   budget?: AutoBudgetReceipt;
   tier?: AutoTier;
   verified: boolean;
@@ -197,6 +201,20 @@ export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
   return { ...preferred, evaluations: decision.evaluations, reason: 'scheduled_provider', appliedRule: { ...rule } };
 }
 
+function budgetWindowToQuotaName(
+  name: AutoBudgetQuota['windows'][number]['name'] | undefined,
+  fallback?: QuotaWindowName,
+): QuotaWindowName | undefined {
+  if (!name) return fallback;
+  if (name === 'model') return fallback?.startsWith('model:') ? fallback : 'other';
+  return name;
+}
+
+function tightestWindow<T extends { pressure: number; resetsAtMs?: number }>(items: readonly T[]): T | undefined {
+  if (items.length === 0) return undefined;
+  return [...items].sort((a, b) => b.pressure - a.pressure || (b.resetsAtMs ?? 0) - (a.resetsAtMs ?? 0))[0];
+}
+
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
   const { now, candidates, cursors } = input;
   const useForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
@@ -210,11 +228,18 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
 
   const evaluations: AutoEvaluation[] = candidates.map((c) => {
     const base = { key: c.key, provider: c.provider, verified: c.verified, load: c.load, score: scoreOf(c, now, basis, comparableForecasts) };
-    if (c.quotaState === 'exhausted') return { ...base, excluded: 'quota_exhausted' as const };
-    if (c.quotaState === 'near_limit') return { ...base, excluded: 'quota_near_limit' as const };
-    if (useForecasts && c.remainingPressure?.some((w) => Number.isFinite(w.usedBp) && Number.isFinite(w.upperBp)
-      && w.upperBp >= 0 && w.upperBp <= 10_000 && w.usedBp >= 0 && w.usedBp <= 10_000 && w.usedBp + w.upperBp >= QUOTA_NEAR_LIMIT_PERCENT * 100)) {
-      return { ...base, excluded: 'quota_near_limit' as const };
+    if (c.quotaState === 'exhausted') return { ...base, excluded: 'quota_exhausted' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
+    if (c.quotaState === 'near_limit') return { ...base, excluded: 'quota_near_limit' as const, ...(c.quotaLimitingWindow && { blockingWindow: c.quotaLimitingWindow }) };
+    if (useForecasts && c.remainingPressure) {
+      const tripping = c.remainingPressure
+        .filter((w) => Number.isFinite(w.usedBp) && Number.isFinite(w.upperBp)
+          && w.upperBp >= 0 && w.upperBp <= 10_000 && w.usedBp >= 0 && w.usedBp <= 10_000 && w.usedBp + w.upperBp >= QUOTA_NEAR_LIMIT_PERCENT * 100)
+        .map((w) => ({ name: w.name, pressure: w.usedBp + w.upperBp, resetsAtMs: w.resetsAtMs }));
+      const blocker = tightestWindow(tripping);
+      if (blocker) {
+        const blockingWindow = budgetWindowToQuotaName(blocker.name, c.quotaLimitingWindow);
+        return { ...base, excluded: 'quota_near_limit' as const, ...(blockingWindow && { blockingWindow }) };
+      }
     }
     return { ...base, tier: tierOf(c) };
   });
@@ -272,7 +297,13 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       continue;
     }
     const quota = c.budgetQuota;
-    if (c.quotaState === 'exhausted' || quota?.windows.some((w) => w.limitReached)) { e.excluded = 'quota_exhausted'; continue; }
+    if (c.quotaState === 'exhausted' || quota?.windows.some((w) => w.limitReached)) {
+      e.excluded = 'quota_exhausted';
+      const reached = tightestWindow((quota?.windows ?? []).filter((w) => w.limitReached).map((w) => ({ name: w.name, pressure: w.usedBp ?? 0, resetsAtMs: w.resetsAtMs })));
+      const blockingWindow = budgetWindowToQuotaName(reached?.name, c.quotaLimitingWindow);
+      if (blockingWindow) e.blockingWindow = blockingWindow;
+      continue;
+    }
     // A provider declared quota `unknown` (Copilot) has no reader. Preserve its distinct, unscored last-resort status and saved allowance.
     if (isLastResortProvider(c.provider) && c.quotaState === 'unknown' && c.quotaUnknownReason === 'not_supported') {
       e.tier = 'last_resort'; e.score = { basis: 'unmeasured' }; admitted.push(c); continue;
@@ -288,8 +319,15 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       e.excluded = 'quota_incomplete'; e.budget.block = 'incomplete_quota'; continue;
     }
     const ceiling = e.budget.ceilingBp!;
-    if (quota.windows.some((w) => w.usedBp! >= ceiling)) {
-      e.excluded = 'auto_reserve'; e.budget.block = 'observed_reserve'; continue;
+    const observedBlocker = tightestWindow(quota.windows
+      .filter((w) => w.usedBp! >= ceiling)
+      .map((w) => ({ name: w.name, pressure: w.usedBp!, resetsAtMs: w.resetsAtMs })));
+    if (observedBlocker) {
+      e.excluded = 'auto_reserve';
+      e.budget.block = 'observed_reserve';
+      e.budget.blockingWindow = observedBlocker.name;
+      e.blockingWindow = budgetWindowToQuotaName(observedBlocker.name, c.quotaLimitingWindow);
+      continue;
     }
     // A single aggregate beyond this exact sample must cover EVERY applicable window. Unknown is not zero.
     const bounds = c.remainingPressure;
@@ -297,8 +335,17 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       bounds.some((b) => b.name === w.name && b.usedBp === w.usedBp && w.resetsAtMs !== undefined && b.resetsAtMs === w.resetsAtMs && validBp(b.upperBp)));
     if (qualified) {
       e.budget.forecast = 'qualified';
-      if (quota.windows.some((w) => w.usedBp! + bounds!.find((b) => b.name === w.name && b.usedBp === w.usedBp && b.resetsAtMs === w.resetsAtMs)!.upperBp >= ceiling)) {
-        e.excluded = 'auto_reserve'; e.budget.block = 'predicted_reserve'; continue;
+      const predictedBlocker = tightestWindow(quota.windows.flatMap((w) => {
+        const bound = bounds!.find((b) => b.name === w.name && b.usedBp === w.usedBp && b.resetsAtMs === w.resetsAtMs)!;
+        const pressure = w.usedBp! + bound.upperBp;
+        return pressure >= ceiling ? [{ name: w.name, pressure, resetsAtMs: w.resetsAtMs }] : [];
+      }));
+      if (predictedBlocker) {
+        e.excluded = 'auto_reserve';
+        e.budget.block = 'predicted_reserve';
+        e.budget.blockingWindow = predictedBlocker.name;
+        e.blockingWindow = budgetWindowToQuotaName(predictedBlocker.name, c.quotaLimitingWindow);
+        continue;
       }
     }
     const weekly = quota.windows.find((w) => w.name === 'weekly');

@@ -24,7 +24,7 @@ import { observePressure } from '../services/helper-burn-pressure';
 import { randomUUID } from 'crypto';
 import { ATTR, levelAllows, type EventName, type TelAttr } from '../../shared/telemetry/attributes';
 import type { ChatEvent, ChatEventDataMap } from '../../shared/chat/events';
-import type { QuotaView, QuotaWindowView } from '../../shared/helper-routing';
+import { antigravityAutoQuota, type QuotaView, type QuotaWindowView } from '../../shared/helper-routing';
 import {
   HELPER_TELEMETRY_LIMITS,
   HELPER_TELEMETRY_SCHEMA_VERSION,
@@ -471,14 +471,67 @@ interface QuotaMemory {
   fiveResets?: number;
   atMs: number;
   sampledAtMs: number;
-  /** Times of this provider's samples in the past hour. */
-  recent: number[];
 }
 
 const quotaMemory = new Map<string, QuotaMemory>();
+/** Times of each provider's quota samples in the past hour, shared across model groups. */
+const providerQuotaSampleTimes = new Map<string, number[]>();
 
 function windowOf(view: QuotaWindowView | null | undefined): { bp?: number; resets?: number } {
   return { bp: bp(view?.usedPercent), resets: iso(view?.resetsAt) };
+}
+
+function emitQuotaSample(provider: string, memoryKey: string, quota: QuotaView, t: number): void {
+  const weekly = windowOf(quota.weekly);
+  const five = windowOf(quota.fiveHour);
+  const before = quotaMemory.get(memoryKey);
+  const moved = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) >= HELPER_TELEMETRY_LIMITS.quotaSampleChangeBp;
+  const resetChanged = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) > 60_000;
+  let why: 'first' | 'state_change' | 'window_change' | 'interval' | undefined;
+  if (!before) why = 'first';
+  else if (before.state !== quota.state) why = 'state_change';
+  else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleMinGapMs
+    && (moved(before.weeklyBp, weekly.bp) || moved(before.fiveBp, five.bp) || resetChanged(before.weeklyResets, weekly.resets) || resetChanged(before.fiveResets, five.resets))) why = 'window_change';
+  else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleIntervalMs) why = 'interval';
+  if (!why) return;
+  const recent = (providerQuotaSampleTimes.get(provider) ?? []).filter((x) => t - x < HOUR_MS);
+  if (recent.length >= HELPER_TELEMETRY_LIMITS.maxQuotaSamplesPerProviderPerHour) return;
+  if (!admit()) return;
+  recent.push(t);
+  providerQuotaSampleTimes.set(provider, recent);
+
+  // Observed change since the last sample, only with positive evidence that both readings are in one reset window:
+  // both reset times known and equal. A missing reset time on either side proves nothing, so no delta and no claim either way.
+  const windowState = (a: number | undefined, b: number | undefined): 'same' | 'changed' | 'unknown' =>
+    a === undefined || b === undefined ? 'unknown' : resetChanged(a, b) ? 'changed' : 'same';
+  const weekState = before ? windowState(before.weeklyResets, weekly.resets) : 'unknown';
+  const fiveState = before ? windowState(before.fiveResets, five.resets) : 'unknown';
+  const resetBetween = weekState === 'changed' || fiveState === 'changed' ? true : weekState === 'same' || fiveState === 'same' ? false : undefined;
+  const limiting = quota.limitingWindow;
+  emit('clubhouse.helper_quota.sample', [
+    ATTR.helperSchemaVersion(HELPER_TELEMETRY_SCHEMA_VERSION),
+    ATTR.orchestrator(cli(provider)),
+    ATTR.helperQuotaTrigger(why),
+    ATTR.helperQuotaMeasuredAtMs(t),
+    ATTR.helperQuotaState(quota.state),
+    ATTR.helperQuotaSource(quota.source),
+    ATTR.helperQuotaUnknownReason(quota.unknownReason ?? 'none'),
+    iso(quota.asOf) !== undefined && ATTR.helperQuotaAsOfMs(iso(quota.asOf)!),
+    ATTR.helperQuotaLimitingWindow(!limiting ? 'none' : limiting === 'weekly' ? 'weekly' : limiting === 'fiveHour' ? 'fiveHour' : limiting.startsWith('model:') ? 'model' : 'other'),
+    weekly.bp !== undefined && ATTR.helperQuotaWeeklyUsedBp(weekly.bp),
+    weekly.resets !== undefined && ATTR.helperQuotaWeeklyResetsMs(weekly.resets),
+    five.bp !== undefined && ATTR.helperQuotaFiveHourUsedBp(five.bp),
+    five.resets !== undefined && ATTR.helperQuotaFiveHourResetsMs(five.resets),
+    ATTR.helperQuotaOtherWindows((quota.modelWindows?.length ?? 0) + (quota.unreadableWindows?.length ?? 0)),
+    before && ATTR.helperQuotaDeltaSpanMs(t - before.atMs),
+    resetBetween !== undefined && ATTR.helperQuotaResetBetween(resetBetween),
+    before && weekState === 'same' && before.weeklyBp !== undefined && weekly.bp !== undefined && ATTR.helperQuotaWeeklyDeltaBp(weekly.bp - before.weeklyBp),
+    before && fiveState === 'same' && before.fiveBp !== undefined && five.bp !== undefined && ATTR.helperQuotaFiveHourDeltaBp(five.bp - before.fiveBp),
+  ]);
+  quotaMemory.set(memoryKey, {
+    state: quota.state, weeklyBp: weekly.bp, weeklyResets: weekly.resets, fiveBp: five.bp, fiveResets: five.resets,
+    atMs: t, sampledAtMs: t,
+  });
 }
 
 /**
@@ -492,55 +545,14 @@ export function recordQuotaSample(provider: string, quota: QuotaView): void {
   guarded(() => {
     evaluateForecasts(provider, quota);
     const t = clock();
-    const weekly = windowOf(quota.weekly);
-    const five = windowOf(quota.fiveHour);
-    const before = quotaMemory.get(provider);
-    const moved = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) >= HELPER_TELEMETRY_LIMITS.quotaSampleChangeBp;
-    const resetChanged = (a: number | undefined, b: number | undefined) => a !== undefined && b !== undefined && Math.abs(a - b) > 60_000;
-    let why: 'first' | 'state_change' | 'window_change' | 'interval' | undefined;
-    if (!before) why = 'first';
-    else if (before.state !== quota.state) why = 'state_change';
-    else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleMinGapMs
-      && (moved(before.weeklyBp, weekly.bp) || moved(before.fiveBp, five.bp) || resetChanged(before.weeklyResets, weekly.resets) || resetChanged(before.fiveResets, five.resets))) why = 'window_change';
-    else if (t - before.sampledAtMs >= HELPER_TELEMETRY_LIMITS.quotaSampleIntervalMs) why = 'interval';
-    if (!why) return;
-    const recent = (before?.recent ?? []).filter((x) => t - x < HOUR_MS);
-    if (recent.length >= HELPER_TELEMETRY_LIMITS.maxQuotaSamplesPerProviderPerHour) return;
-    if (!admit()) return;
-    recent.push(t);
-
-    // Observed change since the last sample, only with positive evidence that both readings are in one reset window:
-    // both reset times known and equal. A missing reset time on either side proves nothing, so no delta and no claim either way.
-    const windowState = (a: number | undefined, b: number | undefined): 'same' | 'changed' | 'unknown' =>
-      a === undefined || b === undefined ? 'unknown' : resetChanged(a, b) ? 'changed' : 'same';
-    const weekState = before ? windowState(before.weeklyResets, weekly.resets) : 'unknown';
-    const fiveState = before ? windowState(before.fiveResets, five.resets) : 'unknown';
-    const resetBetween = weekState === 'changed' || fiveState === 'changed' ? true : weekState === 'same' || fiveState === 'same' ? false : undefined;
-    const limiting = quota.limitingWindow;
-    emit('clubhouse.helper_quota.sample', [
-      ATTR.helperSchemaVersion(HELPER_TELEMETRY_SCHEMA_VERSION),
-      ATTR.orchestrator(cli(provider)),
-      ATTR.helperQuotaTrigger(why),
-      ATTR.helperQuotaMeasuredAtMs(t),
-      ATTR.helperQuotaState(quota.state),
-      ATTR.helperQuotaSource(quota.source),
-      ATTR.helperQuotaUnknownReason(quota.unknownReason ?? 'none'),
-      iso(quota.asOf) !== undefined && ATTR.helperQuotaAsOfMs(iso(quota.asOf)!),
-      ATTR.helperQuotaLimitingWindow(!limiting ? 'none' : limiting === 'weekly' ? 'weekly' : limiting === 'fiveHour' ? 'fiveHour' : limiting.startsWith('model:') ? 'model' : 'other'),
-      weekly.bp !== undefined && ATTR.helperQuotaWeeklyUsedBp(weekly.bp),
-      weekly.resets !== undefined && ATTR.helperQuotaWeeklyResetsMs(weekly.resets),
-      five.bp !== undefined && ATTR.helperQuotaFiveHourUsedBp(five.bp),
-      five.resets !== undefined && ATTR.helperQuotaFiveHourResetsMs(five.resets),
-      ATTR.helperQuotaOtherWindows((quota.modelWindows?.length ?? 0) + (quota.unreadableWindows?.length ?? 0)),
-      before && ATTR.helperQuotaDeltaSpanMs(t - before.atMs),
-      resetBetween !== undefined && ATTR.helperQuotaResetBetween(resetBetween),
-      before && weekState === 'same' && before.weeklyBp !== undefined && weekly.bp !== undefined && ATTR.helperQuotaWeeklyDeltaBp(weekly.bp - before.weeklyBp),
-      before && fiveState === 'same' && before.fiveBp !== undefined && five.bp !== undefined && ATTR.helperQuotaFiveHourDeltaBp(five.bp - before.fiveBp),
-    ]);
-    quotaMemory.set(provider, {
-      state: quota.state, weeklyBp: weekly.bp, weeklyResets: weekly.resets, fiveBp: five.bp, fiveResets: five.resets,
-      atMs: t, sampledAtMs: t, recent,
-    });
+    if (provider === 'antigravity-cli' && quota.buckets?.length) {
+      const groups = [...new Set(quota.buckets.map((b) => b.group))];
+      for (const group of groups) {
+        emitQuotaSample(provider, `${provider}\0${group}`, antigravityAutoQuota(provider, quota, t, { group }), t);
+      }
+      return;
+    }
+    emitQuotaSample(provider, provider, quota, t);
   });
 }
 
@@ -796,6 +808,7 @@ export function _resetHelperUsageForTests(options: { now?: () => number } = {}):
   runs.clear();
   pendingDecisions.clear();
   quotaMemory.clear();
+  providerQuotaSampleTimes.clear();
   budgetWindowStart = 0;
   budgetUsed = 0;
   budgetDropped = 0;

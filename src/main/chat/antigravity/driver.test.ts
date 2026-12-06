@@ -507,7 +507,7 @@ describe('plan quota (#4705)', () => {
       },
     }, Date.now());
     expect(agyQuotaToUsageLimits(multi)).toEqual([
-      { window: 'week:Group A', utilization: 1, resetsAt: Date.parse('2026-12-12T19:33:14Z') },
+      { window: 'week:Group A', utilization: 1, status: 'exceeded', resetsAt: Date.parse('2026-12-12T19:33:14Z') },
       { window: 'Group B 5h', utilization: 0.5, resetsAt: Date.parse('2026-12-06T00:33:14Z') },
     ]);
   });

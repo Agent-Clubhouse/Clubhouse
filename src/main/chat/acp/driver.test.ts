@@ -600,6 +600,39 @@ describe('ACP driver: config and unknowns', () => {
     await expect(offered.session.setModel('huge', 'high')).rejects.toThrow(/doesn't offer model "huge"/);
     expect([...effortOnly.agent.sentRequests('session/set_config_option'), ...offered.agent.sentRequests('session/set_config_option')]).toEqual([]);
   });
+  it.each([
+    ['RESOURCE_EXHAUSTED: 5-hour quota exceeded', -32603],
+    ['HTTP 429 Too Many Requests', -32603],
+    ['429 Too Many Requests', -32603],
+    ['Usage limit reached for this window', -32603],
+    ['rate_limit_exceeded', 429],
+  ])('maps ACP quota/rate-limit RPC errors (%s) to rate_limited (#4769)', async (message, code) => {
+    const { agent, session, drafts } = await open();
+    const send = session.send([{ type: 'text', text: 'hi' }], 'prompt');
+    const turn = await agent.nextPrompt();
+    turn.fail(code, message);
+    await send;
+    await drafts.untilType('turn_ended');
+    expect(drafts.of('error')).toMatchObject([{ data: { code: 'rate_limited', message: expect.stringContaining(message) } }]);
+    await session.close();
+  });
+
+  it.each([
+    'Context limit reached',
+    'Max turns limit reached',
+    'Parse error at line 429',
+    'Token limit reached',
+    'Tool call limit reached',
+  ])('does not misclassify non-quota ACP RPC error (%s) as rate_limited', async (message) => {
+    const { agent, session, drafts } = await open();
+    const send = session.send([{ type: 'text', text: 'hi' }], 'prompt');
+    const turn = await agent.nextPrompt();
+    turn.fail(-32603, message);
+    await send;
+    await drafts.untilType('turn_ended');
+    expect(drafts.of('error')).toMatchObject([{ data: { code: 'unknown', message: expect.stringContaining(message) } }]);
+    await session.close();
+  });
 });
 
 describe('ACP replacement creation authority', () => {

@@ -1,4 +1,5 @@
-import { classifyQuota } from '../../shared/helper-routing';
+import { antigravityAutoQuota } from '../../shared/helper-routing';
+export { antigravityAutoQuota };
 import { isHelperAutoRuleChange } from '../../shared/helper-auto-rules';
 import { preparePressure } from './helper-burn-pressure';
 import { AUTO_RESERVE_PROVIDERS, isAutoBudgetPolicy } from '../../shared/helper-auto-budget';
@@ -45,6 +46,7 @@ import {
   type HelperRoutingSkip,
   type QuotaDecisionView,
   type QuotaView,
+  type QuotaWindowName,
   type QuotaWindowView,
   type HelperRoutingFieldSource,
   type HelperRoutingSettings,
@@ -453,15 +455,10 @@ function autoAllowed(provider: string): boolean | undefined {
  * quota read can take a CLI handshake. The choice waits for the lock, so a burst
  * of starts sees each other's.
  */
-/** Auto uses only Antigravity's weekly allowance. A readable usage reply proves the CLI's signed-in session. */
-export function antigravityAutoQuota(provider: string, quota: QuotaView, now = Date.now()): QuotaView {
-  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
-  const weekly = (quota.buckets ?? []).filter((b) => b.window === 'weekly');
-  return { ...classifyQuota(weekly.map((b) => ({ name: 'week',
-    ...(b.usedPercent !== null && { usedPercent: b.usedPercent }),
-    ...(b.resetsAt && { resetsAt: Date.parse(b.resetsAt) }),
-    asOf: quota.asOf ? Date.parse(quota.asOf) : NaN,
-  })).sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0) || (b.resetsAt ?? 0) - (a.resetsAt ?? 0)), now), source: quota.source, ...(quota.buckets && { buckets: quota.buckets }) };
+function antigravityRoutingModel(provider: string, model: string, now: number): string | undefined {
+  if (provider !== 'antigravity-cli') return undefined;
+  if (model !== CLI_DEFAULT_MODEL) return model;
+  return peekHelperCalibrationModel(provider, model, now).model;
 }
 
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
@@ -491,7 +488,14 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
     const { resolved } = await resolveCell(provider, difficulty);
     if (!resolved) { skipped[provider] = 'no_valid_mapping'; return; }
-    const quota = antigravityAutoQuota(provider, await readProviderQuota(provider, { model: resolved.cell.model }));
+    const now = Date.now();
+    const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
+    const quota = antigravityAutoQuota(
+      provider,
+      await readProviderQuota(provider, { model: resolved.cell.model }),
+      now,
+      modelForGroup ? { model: modelForGroup } : {},
+    );
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
   }));
@@ -508,6 +512,14 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   };
 }
 
+function isWindowSkip(code: HelperRoutingSkip | undefined): boolean {
+  return code === 'quota_near_limit' || code === 'quota_exhausted' || code === 'auto_reserve';
+}
+
+function windowLabel(window: QuotaWindowName): string {
+  return window.startsWith('model:') ? window : routingLabel('window', window);
+}
+
 function noCandidate(
   difficulty: HelperDifficulty,
   skipped: Record<string, HelperRoutingSkip>,
@@ -516,13 +528,24 @@ function noCandidate(
   context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision } = {},
 ): Extract<StartPlanResult, { ok: false }> {
   const all = { ...skipped };
-  for (const e of context.decision?.evaluations ?? []) if (e.excluded) all[e.provider] = e.excluded;
-  for (const option of options) {
-    if (all[option.provider]) continue;
-    if (option.quota.state === 'exhausted') all[option.provider] = 'quota_exhausted';
-    else if (option.quota.state === 'near_limit') all[option.provider] = 'quota_near_limit';
+  const blockingWindows: Record<string, QuotaWindowName> = {};
+  for (const e of context.decision?.evaluations ?? []) {
+    if (e.excluded) all[e.provider] = e.excluded;
+    if (e.blockingWindow) blockingWindows[e.provider] = e.blockingWindow;
   }
-  const reasons = Object.entries(all).map(([provider, code]) => `${provider}: ${routingLabel('skipped', code)}`).join('; ');
+  for (const option of options) {
+    if (!all[option.provider]) {
+      if (option.quota.state === 'exhausted') all[option.provider] = 'quota_exhausted';
+      else if (option.quota.state === 'near_limit') all[option.provider] = 'quota_near_limit';
+    }
+    if (!blockingWindows[option.provider] && isWindowSkip(all[option.provider]) && option.quota.limitingWindow) {
+      blockingWindows[option.provider] = option.quota.limitingWindow;
+    }
+  }
+  const reasons = Object.entries(all).map(([provider, code]) => {
+    const window = blockingWindows[provider];
+    return `${provider}: ${routingLabel('skipped', code)}${window ? ` (${windowLabel(window)})` : ''}`;
+  }).join('; ');
   const mappingAdvice = Object.values(all).includes('mapping_changed') ? ' Read the current mappings and make one fresh Auto request.' : '';
   return {
     ok: false,
@@ -609,10 +632,12 @@ function autoDecisionRecord(args: {
     const excluded = evaluation?.excluded ?? skipped[id];
     if (!option) return { provider: id, eligible: false, ...(excluded && { excluded }), load: loadOf(id) };
     const effort = option.cell.cell.effort;
+    const excludedWindow = evaluation?.blockingWindow ?? (isWindowSkip(excluded) ? option.quota.limitingWindow : undefined);
     return {
       provider: id,
       eligible: !excluded,
       ...(excluded && { excluded }),
+      ...(excludedWindow && { excludedWindow }),
       mapped: { model: option.cell.cell.model, effort, source: option.cell.source, verified: option.cell.fallback !== 'model_unverified' },
       load: loadOf(id),
       quota: recordQuota(option.quota, option.cell.cell.model),
@@ -717,18 +742,26 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const skipped = { ...pending.skipped };
   const enabled = getOrchestratorSettings().enabled ?? [];
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
-  const options = pending.options.map((option) => ({
-    ...option,
-    quota: antigravityAutoQuota(option.provider, peekProviderQuota(option.provider, { model: option.cell.cell.model, now }), now),
-  }));
+  const options = pending.options.map((option) => {
+    const modelForGroup = antigravityRoutingModel(option.provider, option.cell.cell.model, now);
+    return {
+      ...option,
+      quota: antigravityAutoQuota(
+        option.provider,
+        peekProviderQuota(option.provider, { model: option.cell.cell.model, now }),
+        now,
+        modelForGroup ? { model: modelForGroup } : {},
+      ),
+    };
+  });
   const eligible = options.filter((option) => {
     const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
     const cliDisabled = enabled.length > 0 && !enabled.includes(option.provider);
     const policySkip = cliDisabled ? undefined : autoPolicySkip(option.provider, autoAllowed(option.provider));
     if (cliDisabled) skipped[option.provider] = 'cli_disabled';
     else if (policySkip) skipped[option.provider] = policySkip;
-    else if (option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly)) skipped[option.provider] = 'quota_incomplete';
     else if (isProviderCoolingDownNow(option.provider, now)) skipped[option.provider] = 'cooling_down';
+    else if (option.provider === 'antigravity-cli' && (option.quota.state === 'unknown' || !option.quota.weekly)) skipped[option.provider] = 'quota_incomplete';
     else if (!sameCell(option.configuredCell, orchestrationSettings.getPresets()[option.provider]?.[difficulty] ?? BUILTIN_PRESETS[option.provider][difficulty])
       || (option.configuredGeneration !== undefined && currentGeneration !== undefined
         && option.configuredGeneration !== currentGeneration)) skipped[option.provider] = 'mapping_changed';
@@ -760,6 +793,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       provider: o.provider,
       quotaState: o.quota.state,
       ...(o.quota.unknownReason && { quotaUnknownReason: o.quota.unknownReason }),
+      ...(o.quota.limitingWindow && { quotaLimitingWindow: o.quota.limitingWindow }),
       ...(weekly && { weekly: { usedPercent: weekly.usedPercent, resetsAtMs: epochOf(weekly.resetsAt) ?? null } }),
       verified: o.cell.fallback !== 'model_unverified',
       load: total(o.provider),
@@ -769,7 +803,13 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision });
   const chosen = options.find((o) => o.key === decision.key)!;
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
-  for (const e of decision.evaluations) if (e.excluded) allSkipped[e.provider] = e.excluded;
+  const skippedWindow: Record<string, QuotaWindowName> = {};
+  for (const e of decision.evaluations) {
+    if (!e.excluded) continue;
+    allSkipped[e.provider] = e.excluded;
+    const window = e.blockingWindow ?? (isWindowSkip(e.excluded) ? options.find((o) => o.provider === e.provider)?.quota.limitingWindow : undefined);
+    if (window) skippedWindow[e.provider] = window;
+  }
   const { cell } = chosen;
   const effort = cell.cell.effort ?? undefined;
   const routing: HelperRouting = {
@@ -792,6 +832,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     quota: Object.fromEntries(options.map((o) => [o.provider, decisionQuota(o.quota)])),
     quotaBasis: decision.tier === 'unmeasured' || decision.tier === 'last_resort' ? 'unknown_fallback' : 'known',
     ...(Object.keys(allSkipped).length > 0 && { skipped: allSkipped }),
+    ...(Object.keys(skippedWindow).length > 0 && { skippedWindow }),
   };
   const { cursorKey, cursorAfter } = decision.tie;
   reserveAutoDecision(decisionId, { provider: decision.provider, key: decision.key, ...(cursorKey && cursorAfter && { rotation: { cursorKey, key: cursorAfter } }) }, now);

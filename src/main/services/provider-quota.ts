@@ -16,6 +16,8 @@ import type { QuotaCalibrationPlan, QuotaCalibrationIdentity } from '../../share
  */
 
 import {
+  antigravityAutoQuota,
+  antigravityBucketWindowName,
   classifyQuota,
   QUOTA_STALE_MS,
   type HelperStartWarning,
@@ -118,8 +120,16 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
         provider?.invalidateModelCache?.();
       }
       const view = viewOf(entry, now);
-      helperQuotaRead(providerId, view.state, true);
-      recordQuotaSample(providerId, view);
+      const projected = antigravityAutoQuota(providerId, view, now);
+      // A fresh authoritative read started strictly after a quota cooldown was set clears it
+      // once the limiting window is back below its limit.
+      const quotaCooldown = entry.cooldowns.quota;
+      if (reading.kind === 'windows' && quotaCooldown && quotaCooldown.at < startedAt
+        && (projected.state === 'known' || projected.state === 'low')) {
+        delete entry.cooldowns.quota;
+      }
+      helperQuotaRead(providerId, projected.state, true);
+      recordQuotaSample(providerId, projected);
       return { startedAt, outcome: reading.kind };
     })
     .catch((err: unknown): SettledRead => {
@@ -211,7 +221,8 @@ export type ForcedQuotaOutcome = 'ok' | 'failed' | 'timed_out' | 'not_supported'
  * Reading limits proves a login, so it ends an auth cooldown older than the read,
  * even if that read outlasts this caller's budget. Only a reading with windows
  * counts: Codex answers `not_applicable` when logged out as well as for an API key.
- * A quota or availability cooldown says nothing about the login, so it stays.
+ * A fresh read started after a quota cooldown clears `cooldowns.quota` once the
+ * limiting window is below its limit; an availability cooldown stays.
  */
 export async function forceProviderQuota(providerId: string, options: { budgetMs?: number } = {}): Promise<{ quota: QuotaView; outcome: ForcedQuotaOutcome }> {
   const provider = getProvider(providerId as OrchestratorId);
@@ -266,12 +277,26 @@ const COOLDOWN_MS: Record<StartFailureClass, number> = {
   availability: AUTO_COOLDOWN_AVAILABILITY_MS,
 };
 
+const QUOTA_LIMIT_MESSAGE = /rate.?limit|usage\s+limit|(?:quota\b.*?(?:exceed|exhaust|limit|reach)|(?:exceed|exhaust|reach)\w*\s+(?:your\s+|the\s+)?quota\b)|resource_exhausted|too\s+many\s+requests|(?:http(?:\/\d(?:\.\d)?)?\s+429\b|status(?:[_\s]?code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests)|(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit\s+reached|(?:hit|reached)\s+(?:your|the)\s+(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit/i;
+const QUOTA_LIMIT_CODES = new Set<unknown>(['rate_limited', 'quota_exceeded', 'resource_exhausted', 'RESOURCE_EXHAUSTED', 429]);
+/** Providers whose chat driver lacks a structured rate-limit error code (ACP returns generic JSON-RPC errors). */
+const PROVIDERS_WITHOUT_STRUCTURED_RATE_LIMIT_CODE = new Set(['antigravity-cli']);
+
+function hasQuotaLimitCode(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown; data?: unknown };
+  if (QUOTA_LIMIT_CODES.has(obj.code) || QUOTA_LIMIT_CODES.has(obj.status) || QUOTA_LIMIT_CODES.has(obj.statusCode) || QUOTA_LIMIT_CODES.has(obj.reason)) {
+    return true;
+  }
+  return obj.data !== undefined && obj.data !== value && hasQuotaLimitCode(obj.data);
+}
+
 /** What a failed start tells Auto about the provider. A task's own failure isn't a start's. */
 export function classifyStartFailure(err: unknown): StartFailureClass {
   const code = (err as { code?: unknown } | null)?.code;
   const message = err instanceof Error ? err.message : String(err);
   if (code === 'auth_required' || code === 'account_issue' || isLoginRequiredError(message)) return 'auth';
-  if (code === 'rate_limited' || /rate.?limit|usage limit/i.test(message)) return 'quota';
+  if (hasQuotaLimitCode(err) || QUOTA_LIMIT_MESSAGE.test(message)) return 'quota';
   return 'availability';
 }
 
@@ -291,7 +316,21 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     if (kind === 'quota') {
-      entry.windows = [...entry.windows.filter((w) => w.name !== 'window'), { name: 'window', limitReached: true, resetsAt: until, asOf: now }];
+      const activeWindows = entry.windows.filter((w) =>
+        (w.resetsAt === undefined || w.resetsAt > now)
+        && (w.name === '5h' || w.name === 'week' || (w.name === 'agy_bucket' && antigravityBucketWindowName(w.window ?? '') !== null)));
+      const target = [...activeWindows].sort((a, b) =>
+        Number(!!b.limitReached) - Number(!!a.limitReached)
+        || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
+        || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
+      if (target) {
+        entry.windows = [
+          ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
+          { ...target, limitReached: true, resetsAt: until, asOf: now },
+        ];
+      } else {
+        entry.windows = [...entry.windows.filter((w) => w.name !== 'window'), { name: 'window', limitReached: true, resetsAt: until, asOf: now }];
+      }
       entry.source = 'session_event';
       entry.notApplicable = false;
     }
@@ -358,9 +397,18 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
 export function watchSessionQuota(): () => void {
   return onChatEvent((event) => {
     if (event.type === 'error') {
-      const kind = SESSION_ERROR_CLASS[(event.data as { code?: string }).code ?? ''];
-      const running = kind && agentRegistry.get(event.agentId);
-      if (running && running.orchestrator) void noteProviderFailure(running.orchestrator, kind);
+      const data = event.data as { code?: string; message?: string };
+      const code = data.code ?? '';
+      const running = agentRegistry.get(event.agentId);
+      const kind = SESSION_ERROR_CLASS[code]
+        ?? (code === 'unknown'
+          && running?.orchestrator
+          && PROVIDERS_WITHOUT_STRUCTURED_RATE_LIMIT_CODE.has(running.orchestrator)
+          && typeof data.message === 'string'
+          && QUOTA_LIMIT_MESSAGE.test(data.message)
+          ? 'quota'
+          : undefined);
+      if (kind && running?.orchestrator) void noteProviderFailure(running.orchestrator, kind);
       return;
     }
     if (event.type !== 'usage') return;

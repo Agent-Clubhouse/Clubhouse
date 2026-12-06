@@ -298,6 +298,8 @@ export interface HelperRouting {
   /** Decision-time reserve/urgency snapshot; running or outside work may still use more. */
   autoBudget?: AutoBudgetReceipt;
   skipped?: Record<string, HelperRoutingSkip>;
+  /** For quota/reserve skips, which window held each skipped provider back (e.g. `fiveHour` or `weekly`). */
+  skippedWindow?: Record<string, QuotaWindowName>;
 }
 
 /**
@@ -581,6 +583,136 @@ export function classifyQuota(windows: readonly QuotaWindow[], now: number, opti
     resetsAt: iso(limiting.resetsAt),
     ...listed,
   };
+}
+
+export function antigravityBucketWindowName(window: string): 'week' | '5h' | null {
+  const normalized = window.trim().toLowerCase();
+  if (normalized === 'weekly' || normalized === 'week') return 'week';
+  if (normalized === '5h' || normalized === '5-hour' || normalized === '5_hour' || normalized === 'five_hour' || normalized === 'fivehour' || normalized === 'five-hour') return '5h';
+  return null;
+}
+
+/** Map a routed model id to a single matching Antigravity bucket group, or undefined to fall back across all groups. */
+export function antigravityGroupForModel(
+  model: string | undefined,
+  buckets: readonly { group: string }[] | undefined,
+): string | undefined {
+  if (!model || !buckets?.length) return undefined;
+  const normalized = model.trim().toLowerCase().replace(/\[1m\]$/i, '');
+  if (!normalized || normalized === 'default') return undefined;
+  const groups = [...new Set(buckets.map((b) => b.group))];
+  const exact = groups.find((g) => g.toLowerCase() === normalized);
+  if (exact) return exact;
+  const tokens: string[] = [];
+  if (normalized.includes('gemini')) tokens.push('gemini');
+  else if (/claude|opus|sonnet|haiku|fable/.test(normalized)) tokens.push('claude');
+  else if (/^(?:gpt|o\d)|openai|codex/.test(normalized)) tokens.push('gpt', 'openai');
+  else {
+    const prefix = normalized.split(/[-_/:.\s]/)[0];
+    if (prefix && prefix.length >= 3) tokens.push(prefix);
+  }
+  if (tokens.length === 0) return undefined;
+  const matches = groups.filter((g) => {
+    const lower = g.toLowerCase();
+    return tokens.some((tok) => lower.includes(tok));
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function parseFiniteMs(iso: string | null | undefined): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+export interface AntigravityAutoQuotaOptions {
+  /** Routed model id used to scope Antigravity buckets to that model's group when a mapping exists. */
+  model?: string;
+  /** Explicit bucket group override (used for per-group telemetry sampling). */
+  group?: string;
+  /** Optional custom group resolver for a routed model. */
+  resolveGroup?: (model: string, buckets: NonNullable<QuotaView['buckets']>) => string | undefined;
+}
+
+/** Auto uses Antigravity's weekly and 5-hour allowances. A readable usage reply proves the CLI's signed-in session. */
+export function antigravityAutoQuota(
+  provider: string,
+  quota: QuotaView,
+  now = Date.now(),
+  options: AntigravityAutoQuotaOptions = {},
+): QuotaView {
+  if (provider !== 'antigravity-cli' || quota.state === 'unknown') return quota;
+  const asOf = parseFiniteMs(quota.asOf) ?? NaN;
+  const allBuckets = quota.buckets ?? [];
+  const targetGroup = options.group
+    ?? (options.model && allBuckets.length > 0
+      ? (options.resolveGroup ? options.resolveGroup(options.model, allBuckets) : antigravityGroupForModel(options.model, allBuckets))
+      : undefined);
+  const scopedBuckets = targetGroup ? allBuckets.filter((b) => b.group === targetGroup) : allBuckets;
+
+  const weeklyWindows: QuotaWindow[] = [];
+  const fiveHourCandidates: Array<{ usedPercent?: number; resetsAt?: number; limitReached?: true }> = [];
+  for (const b of scopedBuckets) {
+    const name = antigravityBucketWindowName(b.window);
+    if (!name) continue;
+    const usedPercent = typeof b.usedPercent === 'number' && Number.isFinite(b.usedPercent) ? b.usedPercent : undefined;
+    const resetsAt = parseFiniteMs(b.resetsAt);
+    if (name === 'week') {
+      weeklyWindows.push({
+        name: 'week',
+        ...(usedPercent !== undefined && { usedPercent }),
+        ...(resetsAt !== undefined && { resetsAt }),
+        ...(b.limitReached && { limitReached: true }),
+        asOf,
+      });
+    } else {
+      fiveHourCandidates.push({
+        ...(usedPercent !== undefined && { usedPercent }),
+        ...(resetsAt !== undefined && { resetsAt }),
+        ...(b.limitReached && { limitReached: true }),
+      });
+    }
+  }
+
+  const hasValidWeekly = weeklyWindows.some((w) =>
+    Number.isFinite(w.asOf) && w.asOf <= now && now - w.asOf <= QUOTA_STALE_MS
+    && (w.limitReached || (w.usedPercent !== undefined && w.usedPercent >= 0 && w.usedPercent <= 100))
+    && (w.resetsAt === undefined || w.resetsAt > now));
+
+  const fiveHourWindows: QuotaWindow[] = [];
+  for (const candidate of fiveHourCandidates) {
+    const validUsage = !!candidate.limitReached
+      || (candidate.usedPercent !== undefined && candidate.usedPercent >= 0 && candidate.usedPercent <= 100);
+    const validReset = candidate.resetsAt !== undefined && candidate.resetsAt > now;
+    // When a valid weekly bucket exists, drop unusable, expired or malformed 5h buckets so weekly-only routing works.
+    if (hasValidWeekly && (!validUsage || !validReset)) continue;
+    fiveHourWindows.push({
+      name: '5h',
+      ...(candidate.usedPercent !== undefined && { usedPercent: candidate.usedPercent }),
+      ...(candidate.resetsAt !== undefined && { resetsAt: candidate.resetsAt }),
+      ...(candidate.limitReached && { limitReached: true }),
+      asOf,
+    });
+  }
+
+  const mapped: QuotaWindow[] = [...weeklyWindows, ...fiveHourWindows];
+  if (quota.state === 'exhausted' && !mapped.some((w) => w.limitReached)) {
+    const resetsAt = parseFiniteMs(quota.resetsAt);
+    mapped.push({
+      name: 'window',
+      limitReached: true,
+      ...(resetsAt !== undefined && { resetsAt }),
+      asOf,
+    });
+  }
+  mapped.sort((a, b) => Number(!!b.limitReached) - Number(!!a.limitReached)
+    || finiteOr(b.usedPercent, -1) - finiteOr(a.usedPercent, -1)
+    || finiteOr(b.resetsAt, 0) - finiteOr(a.resetsAt, 0));
+  return { ...classifyQuota(mapped, now), source: quota.source, ...(quota.buckets && { buckets: quota.buckets }) };
 }
 
 /** The least a client waits before fetching again, whatever a provider says, so a 0 can't make it spin. */
