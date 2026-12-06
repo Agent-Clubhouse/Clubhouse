@@ -8,12 +8,16 @@ import { bindingManager } from './clubhouse-mcp';
 import { addMember, isMembershipManaged } from './group-project-membership';
 import { groupProjectHost } from './group-project-host';
 import { appLog } from './log-service';
+import { isConnectionsAuthRevokedError } from './connection-auth-fence';
+import type { SettingsCommitPrecondition } from './settings-store';
 
 export interface GroupProjectBindHooks {
   /** Bind the wire directly: a group project whose members are still its wires. */
   bindNow: () => void;
   /** After a drawn wire made the agent a member of a managed group project. */
   joined?: () => void;
+  /** Optional authorization fence rechecked right before membership writes (#4664). */
+  precondition?: SettingsCommitPrecondition;
 }
 
 /**
@@ -30,7 +34,12 @@ export async function bindToGroupProject(groupProjectId: string, agentId: string
     appLog('core:mcp', 'info', 'Group project wire not bound: outside its scope', { meta: { agentId, targetId: groupProjectId, restore } });
     // A drawn wire refused for scope is remembered, so the canvas restoring it later is refused too.
     if (!restore) {
-      await groupProjectHost.excludeOutOfScope(groupProjectId, agentId).catch((err) => {
+      if (hooks.precondition) { await hooks.precondition.prepare(); hooks.precondition.check(); }
+      const exclude = hooks.precondition
+        ? groupProjectHost.excludeOutOfScope(groupProjectId, agentId, { precondition: hooks.precondition })
+        : groupProjectHost.excludeOutOfScope(groupProjectId, agentId);
+      await exclude.catch((err) => {
+        if (isConnectionsAuthRevokedError(err)) throw err;
         // telemetry-exempt: logged; the bind is refused either way
         appLog('core:mcp', 'warn', 'Could not record an out-of-scope group project wire', {
           meta: { agentId, targetId: groupProjectId, error: err instanceof Error ? err.message : String(err) },
@@ -40,12 +49,14 @@ export async function bindToGroupProject(groupProjectId: string, agentId: string
     return { notMember: true, reason: 'out_of_scope' };
   }
   if (!managed) {
+    if (hooks.precondition) { await hooks.precondition.prepare(); hooks.precondition.check(); }
     hooks.bindNow();
     return undefined;
   }
   if (!restore) {
     // Drawing the wire adds the member, lifting an exclusion the person made earlier.
-    await addMember(groupProjectId, agentId);
+    if (hooks.precondition) await addMember(groupProjectId, agentId, { precondition: hooks.precondition });
+    else await addMember(groupProjectId, agentId);
     hooks.joined?.();
     return undefined;
   }

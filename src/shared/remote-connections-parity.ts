@@ -7,18 +7,47 @@ import { hasAsciiControl } from './ascii-control';
 import type { NavigableCanvasTargetKind } from './canvas-persistence';
 import type { AddCardConnection } from './connection-picker';
 import type { ConnectionSourceKind } from './connection-sources';
+import { MCP_BIND_RESTORE, MCP_UNBIND_CANVAS_CLEANUP, type McpBindCause, type McpUnbindCause } from './mcp-unbind';
 
 export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
   maxAddressLength: 400,
   maxBodyBytes: 64 * 1024,
-  maxGuidanceBodyBytes: 512 * 1024,
+  maxGuidanceBodyBytes: 20 * 1024 * 1024,
+  maxGuidanceResponseBytes: 22 * 1024 * 1024,
   maxInstructionEntries: 256,
   maxInstructionKeyLength: 200,
   maxInstructionValueLength: 64_000,
   maxRevisionLength: 256,
   maxResponseBytes: 2 * 1024 * 1024,
 } as const;
+
+/** Minimized project metadata returned by remote agent navigation resolution (#4664). */
+export interface RemoteAgentNavigationProject {
+  id: string;
+  name: string;
+  displayName?: string;
+}
+
+/** Minimized durable agent metadata returned by remote agent navigation resolution (#4664). */
+export interface RemoteAgentNavigationConfig {
+  id: string;
+  name: string;
+  color: string;
+  icon?: string;
+  emoji?: string;
+  orchestrator?: string;
+  model?: string;
+  parentAgentId?: string;
+  creation?: {
+    state: 'creating' | 'failed';
+    reason?: string;
+  };
+}
+
+export type RemoteAgentNavigationTarget =
+  | { project: RemoteAgentNavigationProject; config?: RemoteAgentNavigationConfig }
+  | { error: string };
 
 const NAVIGABLE_KINDS: ReadonlySet<string> = new Set<NavigableCanvasTargetKind>([
   'group-project',
@@ -96,6 +125,7 @@ export function isValidInstructionsMap(value: unknown): value is Record<string, 
   return entries.every(([k, v]) => (
     k.length > 0
     && k.length <= CONNECTIONS_PARITY_LIMITS.maxInstructionKeyLength
+    && !hasAsciiControl(k)
     && typeof v === 'string'
     && v.length <= CONNECTIONS_PARITY_LIMITS.maxInstructionValueLength
   ));
@@ -158,3 +188,49 @@ export const remoteMakeTwoWayPath = (): string => '/api/v1/connections/make-two-
 export const remoteSetDisabledToolsPath = (): string => '/api/v1/connections/disabled-tools';
 export const remoteSetLocalWakePath = (): string => '/api/v1/connections/local-wake';
 export const remoteRemoveConnectionSourcePath = (): string => '/api/v1/connections/sources/remove';
+
+export type RemoteSourceRemovalKind = 'user_link' | 'card_link' | 'tool_link';
+const REMOTE_SOURCE_KINDS: ReadonlySet<string> = new Set<RemoteSourceRemovalKind>(['user_link', 'card_link', 'tool_link']);
+const BINDABLE_TARGET_KINDS: ReadonlySet<string> = new Set(['browser', 'agent', 'terminal', 'group-project']);
+
+export interface RemoteBindTarget {
+  targetId: string;
+  targetKind: 'browser' | 'agent' | 'terminal' | 'group-project';
+  label: string;
+  agentName?: string;
+  targetName?: string;
+  projectName?: string;
+}
+
+export function isValidRemoteSourceKind(value: unknown): value is RemoteSourceRemovalKind {
+  return typeof value === 'string' && REMOTE_SOURCE_KINDS.has(value);
+}
+
+export function isValidBindCause(value: unknown): value is McpBindCause {
+  return value === MCP_BIND_RESTORE;
+}
+
+export function isValidUnbindCause(value: unknown): value is McpUnbindCause {
+  return value === MCP_UNBIND_CANVAS_CLEANUP;
+}
+
+function isOptionalLabel(value: unknown): boolean {
+  return value === undefined || (typeof value === 'string' && value.length <= 200 && !hasAsciiControl(value));
+}
+
+export function isValidBindTarget(value: unknown): value is RemoteBindTarget {
+  if (!isPlainObject(value) || !hasOnlyKeys(value, ['targetId', 'targetKind', 'label', 'agentName', 'targetName', 'projectName'])) {
+    return false;
+  }
+  if (!isValidConnectionAddress(value.targetId)) return false;
+  if (typeof value.targetKind !== 'string' || !BINDABLE_TARGET_KINDS.has(value.targetKind)) return false;
+  if (typeof value.label !== 'string' || value.label.length === 0 || value.label.length > 200 || hasAsciiControl(value.label)) {
+    return false;
+  }
+  return isOptionalLabel(value.agentName) && isOptionalLabel(value.targetName) && isOptionalLabel(value.projectName);
+}
+
+export const remoteSetToolsAcrossMachinesPath = (): string => '/api/v1/connections/remote-tools';
+export const remoteRemoveRemoteSourcePath = (): string => '/api/v1/connections/remote-sources/remove';
+export const remoteBindWirePath = (): string => '/api/v1/connections/bind';
+export const remoteUnbindWirePath = (): string => '/api/v1/connections/unbind';

@@ -6061,6 +6061,26 @@ const handleConnectionsSourceRemoveRoute = connectionsParityWriteRoute(
   'connections_source_remove_failed',
 );
 
+const handleConnectionsRemoteToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setToolsAcrossMachinesForRemote(body, authorized),
+  'connections_remote_tools_set_failed',
+);
+
+const handleConnectionsRemoteSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeRemoteSourceForRemote(body, authorized),
+  'connections_remote_source_remove_failed',
+);
+
+const handleConnectionsBindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().bindWireForRemote(body, authorized),
+  'connections_bind_failed',
+);
+
+const handleConnectionsUnbindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().unbindWireForRemote(body, authorized),
+  'connections_unbind_failed',
+);
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -9165,6 +9185,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/connections\/disabled-tools$/, handler: handleConnectionsDisabledToolsSetRoute },
   { method: 'POST', pattern: /^\/api\/v1\/connections\/local-wake$/, handler: handleConnectionsLocalWakeSetRoute },
   { method: 'POST', pattern: /^\/api\/v1\/connections\/sources\/remove$/, handler: handleConnectionsSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-tools$/, handler: handleConnectionsRemoteToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-sources\/remove$/, handler: handleConnectionsRemoteSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/bind$/, handler: handleConnectionsBindRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/unbind$/, handler: handleConnectionsUnbindRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

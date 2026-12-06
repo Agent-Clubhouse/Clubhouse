@@ -185,6 +185,24 @@ describe('removing one source (#2744)', () => {
     expect(await removeConnectionSource('lead', 'rev', 'tool_link')).toMatchObject({ ok: false, error: expect.stringContaining('no longer holds') });
     expect(state.calls).toEqual([]);
   });
+
+  it('rethrows revocation error and writes nothing when authorization is revoked during removeConnectionSource read (#4664)', async () => {
+    const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
+    const persisted = await import('./persisted-bindings');
+    holds('dispatcher-connections', ['lead', 'rev']);
+    state.bound = new Set([key('lead', 'rev')]);
+    let authorized = true;
+    vi.spyOn(persisted, 'collectSourcesByPair').mockImplementationOnce(async () => {
+      authorized = false;
+      return { bySource: new Map([['dispatcher-connections', new Set([key('lead', 'rev')])]]), failed: [] };
+    });
+    const precondition = {
+      prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    };
+    await expect(removeConnectionSource('lead', 'rev', 'dispatcher_link', precondition)).rejects.toThrow(ConnectionsAuthorizationRevokedError);
+    expect(state.calls).toEqual([]);
+  });
 });
 
 describe('source ids', () => {
