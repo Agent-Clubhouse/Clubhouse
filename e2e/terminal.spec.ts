@@ -288,21 +288,32 @@ async function readTerminalLayoutMetrics(shellTerminal: Locator): Promise<Termin
     const containerRect = el.getBoundingClientRect();
     const hostRect = el.firstElementChild?.getBoundingClientRect();
     const screenRect = el.querySelector('.xterm-screen')?.getBoundingClientRect();
-    const measureEl = Array.from(el.querySelectorAll('.xterm-char-measure-element')).find(
-      (node) => {
-        if (!(node instanceof HTMLElement)) return false;
-        if (node.closest('.xterm-width-cache-measure-container')) return false;
-        const text = node.textContent ?? '';
-        // Require xterm CharSizeService's normal measurement span: exactly one
-        // printable non-space ASCII glyph repeated 32 times, normal weight/style.
-        if (text.length !== 32 || !/^([!-~])\1{31}$/.test(text)) return false;
-        const style = globalThis.getComputedStyle(node);
-        const isNormalWeight = style.fontWeight === 'normal' || style.fontWeight === '400';
-        const isNormalStyle = style.fontStyle === 'normal';
-        return isNormalWeight && isNormalStyle && node.getBoundingClientRect().width > 0;
-      },
-    );
-    const cellWidth = measureEl ? measureEl.getBoundingClientRect().width / 32 : 0;
+    const rowsEl = el.querySelector('.xterm-rows');
+    let cellWidth = 0;
+    if (rowsEl instanceof HTMLElement) {
+      const rowsStyle = globalThis.getComputedStyle(rowsEl);
+      const probe = el.ownerDocument.createElement('span');
+      probe.textContent = 'W'.repeat(32);
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.position = 'fixed';
+      probe.style.top = '-9999px';
+      probe.style.left = '-9999px';
+      probe.style.visibility = 'hidden';
+      probe.style.pointerEvents = 'none';
+      probe.style.whiteSpace = 'pre';
+      probe.style.fontFamily = rowsStyle.fontFamily;
+      probe.style.fontSize = rowsStyle.fontSize;
+      probe.style.fontWeight = 'normal';
+      probe.style.fontStyle = 'normal';
+      probe.style.letterSpacing = rowsStyle.letterSpacing;
+      probe.style.fontKerning = 'none';
+      el.ownerDocument.body.appendChild(probe);
+      try {
+        cellWidth = probe.getBoundingClientRect().width / 32;
+      } finally {
+        probe.remove();
+      }
+    }
     const rowCount = el.querySelectorAll('.xterm-rows > div').length;
     return {
       containerWidth: containerRect.width,
