@@ -22,6 +22,16 @@ export interface GrantCallerFacts {
    * and hands every action to the Dispatcher. Its grants replace all others.
    */
   dispatcherChat?: boolean;
+  /**
+   * A Scribe helper (#4750): observe-only, never acts. Its grants replace all
+   * others so it never inherits `every_agent` or fixed helper grants.
+   */
+  scribe?: boolean;
+  /**
+   * Scoped targets for a Scribe helper's `agent.observe` and `agent.read` grants.
+   * When omitted, defaults to connected agents and app-level observation.
+   */
+  scribeTargets?: readonly GrantTarget[];
   /** Has an orchestrator. */
   helper: boolean;
   /** "Let this agent orchestrate" is on. */
@@ -84,7 +94,26 @@ function dispatcherChatGrants(): Grant[] {
   ];
 }
 
+const DEFAULT_SCRIBE_TARGETS: readonly GrantTarget[] = [CONNECTED, APP];
+
+/**
+ * A Scribe helper (#4750): observe-only, never acts. Grants only `agent.observe`
+ * and `agent.read` scoped to its target set, with zero messaging, wake, sleep,
+ * action, settings, connection, handoff, memory or notification grants.
+ */
+function scribeGrants(facts: GrantCallerFacts): Grant[] {
+  const structural = g('structural');
+  const targets = facts.scribeTargets ?? DEFAULT_SCRIBE_TARGETS;
+  const out: Grant[] = [];
+  for (const target of targets) {
+    out.push(structural('agent.observe', target));
+    if (target.kind !== 'app') out.push(structural('agent.read', target));
+  }
+  return out;
+}
+
 export function defaultGrants(facts: GrantCallerFacts): Grant[] {
+  if (facts.scribe) return scribeGrants(facts);
   if (facts.dispatcherChat) return dispatcherChatGrants();
   const every = g('every_agent');
   const structural = g('structural');
@@ -140,7 +169,7 @@ export function defaultGrants(facts: GrantCallerFacts): Grant[] {
     for (const a of ['agent.read', 'agent.message', 'agent.wake', 'agent.sleep', 'agent.reset', 'agent.display', 'agent.configure', 'connection.manage'] as const) {
       out.push(structural(a, CONNECTED));
     }
-    for (const a of ['agent.read', 'agent.display', 'agent.grant', 'agent.restart', 'library.read', 'library.write', 'template.write', 'template.push', 'action.read', 'action.write', 'action.run'] as const) {
+    for (const a of ['agent.read', 'agent.observe', 'agent.display', 'agent.grant', 'agent.restart', 'library.read', 'library.write', 'template.write', 'template.push', 'action.read', 'action.write', 'action.run'] as const) {
       out.push(structural(a, ANY));
     }
     // Creating agents and connections replaces #2576's no-create rule (#3034, #3050). Adding or opening

@@ -211,4 +211,32 @@ describe('Clubhouse permissions page (#2971)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('radiogroup', { name: 'Wake (Its helpers)' })).toBeInTheDocument();
   });
+
+  it('shows agent.observe Off rows for an ordinary agent in plain English without em dashes and lets the user toggle them (#4750)', async () => {
+    const traits = { helper: false, dispatcher: false, orchestrates: false, crossProject: false };
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...traits, rows: grantRows(defaultGrants(traits), undefined),
+    }));
+    render(<AgentGrantsSettings agent={agent} projectPath={PROJECT} />);
+    const appRow = await screen.findByTestId('agent-grant-row-agent.observe@app');
+    expect(appRow).not.toHaveTextContent('—');
+    expect(within(appRow).getByRole('radio', { name: 'Off' })).toBeChecked();
+    expect(within(appRow).getByRole('radio', { name: 'Allow' })).toBeEnabled();
+    fireEvent.click(within(appRow).getByRole('radio', { name: 'Allow' }));
+    await waitFor(() => expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' }));
+  });
+
+  it('shows agent.observe on any as Allow for the Dispatcher and marks narrower observe rows covered (#4750)', async () => {
+    const traits = { helper: false, dispatcher: true, orchestrates: false, crossProject: false };
+    window.clubhouse.agent.getGrants = vi.fn(async () => ({
+      ...traits, rows: grantRows(defaultGrants(traits), undefined),
+    }));
+    render(<AgentGrantsSettings agent={{ id: 'disp', name: 'Dispatcher' }} projectPath={PROJECT} />);
+    const anyRow = await screen.findByTestId('agent-grant-row-agent.observe@any');
+    expect(within(anyRow).getByRole('radio', { name: 'Allow' })).toBeChecked();
+    expect(within(anyRow).getByRole('radio', { name: 'Off' })).toBeEnabled();
+    const appRow = screen.getByTestId('agent-grant-row-agent.observe@app');
+    expect(appRow).toHaveTextContent('Allowed by Every agent, project and library. Change it there.');
+    for (const radio of within(appRow).getAllByRole('radio')) expect(radio).toBeDisabled();
+  });
 });

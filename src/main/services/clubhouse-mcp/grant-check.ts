@@ -26,7 +26,7 @@ import { CROSS_PROJECT_OFF_MESSAGE, fiveLevelOf } from '../../../shared/orchestr
 import { agentRegistry } from '../agent-registry';
 import { bindingManager } from './binding-manager';
 import { isDispatcherCoordinatorId, isDispatcherAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { mcpCallerParent } from './mcp-call-gate';
+import { isMcpCallerScribe, mcpCallerParent, mcpCallerScribeTargets } from './mcp-call-gate';
 import { getAgentGrantChanges } from '../agent-grants-store';
 import { localConnectionWakeOn } from '../connection-grants-store';
 import { applyGrantChanges } from '../../../shared/agent-grant-changes';
@@ -214,17 +214,27 @@ function callerOf(agentId: string): GrantCaller {
 }
 
 /** A running agent's grants: its defaults, from what the gates know about it, with a person's changes (#2971). */
-export function callerGrants(agentId: string, authenticatedDispatcherRead = false): Grant[] {
+export function callerGrants(agentId: string, authenticatedDispatcherRead: boolean | 'agent.read' | 'agent.observe' = false): Grant[] {
   const tracked = isTrackedDispatcher(agentId);
-  return applyGrantChanges(defaultGrants({
+  const scribe = !tracked && isMcpCallerScribe(agentId);
+  const scribeTargets = scribe ? mcpCallerScribeTargets(agentId) : undefined;
+  const facts = {
     dispatcher: isDispatcherAgent(agentId),
     dispatcherChat: isTrackedDispatcherChat(agentId),
-    dispatcherConnected: bindingManager.getBindingsForAgent(agentId).some((b) => b.targetKind === 'agent' && (isDispatcherCoordinatorId(b.targetId) || isTrackedDispatcher(b.targetId) && !isTrackedDispatcherChat(b.targetId))),
+    ...(scribe && { scribe: true }),
+    ...(scribeTargets !== undefined && { scribeTargets }),
+    dispatcherConnected: !scribe && bindingManager.getBindingsForAgent(agentId).some((b) => b.targetKind === 'agent' && (isDispatcherCoordinatorId(b.targetId) || isTrackedDispatcher(b.targetId) && !isTrackedDispatcherChat(b.targetId))),
     helper: mcpCallerParent(agentId) !== undefined,
-    orchestrates: !tracked && isOrchestrationEnabled(agentId),
-    crossProject: !tracked && isCrossProjectEnabled(agentId),
+    orchestrates: !tracked && !scribe && isOrchestrationEnabled(agentId),
+    crossProject: !tracked && !scribe && isCrossProjectEnabled(agentId),
     control: orchestrationControl(agentId),
-  }).concat(authenticatedDispatcherRead ? [{ action: 'agent.read', target: { kind: 'any' }, mode: 'allow', source: 'structural' }] : []), getAgentGrantChanges(agentId));
+  };
+  const extraAction = authenticatedDispatcherRead === true ? 'agent.read' : authenticatedDispatcherRead || undefined;
+  return applyGrantChanges(
+    defaultGrants(facts).concat(extraAction && !scribe ? [{ action: extraAction, target: { kind: 'any' }, mode: 'allow', source: 'structural' }] : []),
+    getAgentGrantChanges(agentId),
+    facts,
+  );
 }
 
 function hasAnyAgentSource(args: Record<string, unknown>): boolean {
@@ -314,7 +324,8 @@ export function holdsGrant(agentId: string, action: GrantAction, target: GrantCa
  * saved grant changes apply over that identity's read ANY default.
  */
 export function decideGrant(agentId: string, action: GrantAction, target: GrantCallTarget, authenticatedDispatcherRead = false): GrantDecision {
-  return evaluateGrant({ caller: callerOf(agentId), action, target }, callerGrants(agentId, action === 'agent.read' && authenticatedDispatcherRead));
+  const extra = authenticatedDispatcherRead && (action === 'agent.read' || action === 'agent.observe') ? action : false;
+  return evaluateGrant({ caller: callerOf(agentId), action, target }, callerGrants(agentId, extra));
 }
 
 /**

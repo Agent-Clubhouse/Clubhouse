@@ -73,6 +73,17 @@ describe('request_grant (#2970)', () => {
     mocks.config = null;
     expect((await requestGrant('a1', { action: 'settings.app.write', target: 'app', reason: 'x' })).isError).toBe(true);
   });
+
+  it('supports requesting agent.observe without changing grants until a human approves (#4750)', async () => {
+    const r = await requestGrant('a1', { action: 'agent.observe', target: 'app', reason: 'To read Scribe episodes for this project.' });
+    expect(r.isError).toBeFalsy();
+    expect(text(r)).toContain('agent.observe');
+    expect(text(r)).toContain('Nothing has changed yet');
+    expect(listGrantRequests()).toEqual([expect.objectContaining({
+      kind: 'grant', agentId: 'a1', actions: ['agent.observe'], target: { kind: 'app' },
+    })]);
+    expect(mocks.setAgentGrant).not.toHaveBeenCalled();
+  });
 });
 
 describe('answering a request (#2970)', () => {
