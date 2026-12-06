@@ -54,10 +54,8 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
         let resolvePortReady: (() => void) | null = null;
         let portReadyDone = false;
 
-        const portReadyPromise = new Promise<void>((res, rej) => {
-          const portTimer = setTimeout(() => rej(new Error('Timed out waiting for one-shot port relay')), 10_000);
+        const portReadyPromise = new Promise<void>((res) => {
           resolvePortReady = () => {
-            clearTimeout(portTimer);
             portReadyDone = true;
             res();
           };
@@ -112,7 +110,16 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
         });
 
         (window as unknown as Record<string, unknown>).__probeHost = {
-          waitForPortReady: () => (portReadyDone ? Promise.resolve() : portReadyPromise),
+          waitForPortReady: () => {
+            if (portReadyDone) return Promise.resolve();
+            return new Promise<void>((res, rej) => {
+              const portTimer = setTimeout(() => rej(new Error('Timed out waiting for one-shot port relay')), 10_000);
+              portReadyPromise.then(() => {
+                clearTimeout(portTimer);
+                res();
+              });
+            });
+          },
         };
 
         host.appendChild(runtimeA);

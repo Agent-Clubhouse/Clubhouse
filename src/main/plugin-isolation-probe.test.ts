@@ -112,6 +112,12 @@ describe('plugin-isolation-probe (dormant test-only seam)', () => {
     expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://other-plugin/runtime.html')).toBe(false);
     expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a/other.html')).toBe(false);
     expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html?x=1')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html?')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html#')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html#frag')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://probe-plugin-a:8080/runtime.html')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://user:pass@probe-plugin-a/runtime.html')).toBe(false);
+    expect(isAllowedProbeFrameUrl('clubhouse-plugin-sandbox://user@probe-plugin-a/runtime.html')).toBe(false);
     expect(isAllowedProbeFrameUrl('https://example.com/')).toBe(false);
     expect(isAllowedProbeFrameUrl('file:///etc/passwd')).toBe(false);
     expect(isAllowedProbeFrameUrl('not a url')).toBe(false);
@@ -131,6 +137,13 @@ describe('plugin-isolation-probe (dormant test-only seam)', () => {
 
     expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://evil/runtime.html').status).toBe(404);
     expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a/unknown').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a:8080/runtime.html').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://user:pass@probe-plugin-a/runtime.html').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://user@probe-plugin-a/runtime.js').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html?').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a/runtime.html#').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a/runtime.js?v=1').status).toBe(404);
+    expect(handleProbeSandboxRequest('clubhouse-plugin-sandbox://probe-plugin-a/runtime.js#top').status).toBe(404);
     expect(handleProbeSandboxRequest('https://probe-plugin-a/runtime.html').status).toBe(404);
   });
 

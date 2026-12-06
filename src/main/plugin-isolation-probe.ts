@@ -23,33 +23,26 @@ import {
 export const PLUGIN_ISOLATION_PROBE_ENV = 'CLUBHOUSE_TEST_PLUGIN_ISOLATION_PROBE';
 export const PLUGIN_ISOLATION_PROBE_GLOBAL = '__clubhouseTestPluginIsolationProbe';
 
-const ALLOWED_PROBE_HOSTS = new Set(['probe-plugin-a', 'probe-plugin-b']);
-const ALLOWED_PROBE_DOCUMENT_PATHS = new Set(['/runtime.html', '/surface.html']);
+const ALLOWED_PROBE_HOSTS = ['probe-plugin-a', 'probe-plugin-b'] as const;
+const ALLOWED_PROBE_DOCUMENT_PATHS = ['/runtime.html', '/surface.html'] as const;
+const ALLOWED_PROBE_FRAME_URLS = new Set<string>(
+  ALLOWED_PROBE_HOSTS.flatMap((host) =>
+    ALLOWED_PROBE_DOCUMENT_PATHS.map((pathname) => `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}://${host}${pathname}`),
+  ),
+);
 
 export function isPluginIsolationProbeEnabled(): boolean {
   return Boolean(app && !app.isPackaged && process.env[PLUGIN_ISOLATION_PROBE_ENV] === '1');
 }
 
 /**
- * True iff the probe is active and `url` is one of the probe's two fixed
- * subframe documents on a fixed probe origin. All other subframe navigations
- * remain blocked by `window-security-guards.ts`.
+ * True iff the probe is active and `url` matches one of the probe's exact
+ * fixed subframe document URLs. All other subframe navigations remain blocked
+ * by `window-security-guards.ts`.
  */
 export function isAllowedProbeFrameUrl(url: string): boolean {
   if (!isPluginIsolationProbeEnabled()) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  return (
-    parsed.protocol === `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:` &&
-    ALLOWED_PROBE_HOSTS.has(parsed.hostname) &&
-    ALLOWED_PROBE_DOCUMENT_PATHS.has(parsed.pathname) &&
-    parsed.search === '' &&
-    parsed.hash === ''
-  );
+  return ALLOWED_PROBE_FRAME_URLS.has(url);
 }
 
 const RUNTIME_HTML = `<!DOCTYPE html>
@@ -240,28 +233,28 @@ const SURFACE_JS = `(() => {
   }, '*');
 })();`;
 
+const PROBE_RESOURCE_SPECS: ReadonlyArray<readonly [string, () => Response]> = [
+  ['/runtime.html', () => new Response(RUNTIME_HTML, { headers: pluginSandboxDocumentResponseHeaders() })],
+  ['/runtime.js', () => new Response(RUNTIME_JS, { headers: pluginSandboxScriptResponseHeaders() })],
+  ['/surface.html', () => new Response(SURFACE_HTML, { headers: pluginSandboxDocumentResponseHeaders() })],
+  ['/surface.js', () => new Response(SURFACE_JS, { headers: pluginSandboxScriptResponseHeaders() })],
+];
+
+const ALLOWED_PROBE_RESOURCE_HANDLERS = new Map<string, () => Response>(
+  ALLOWED_PROBE_HOSTS.flatMap((host) =>
+    PROBE_RESOURCE_SPECS.map(([pathname, buildResponse]) => [
+      `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}://${host}${pathname}`,
+      buildResponse,
+    ] as const),
+  ),
+);
+
 export function handleProbeSandboxRequest(url: string): Response {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
+  const buildResponse = ALLOWED_PROBE_RESOURCE_HANDLERS.get(url);
+  if (!buildResponse) {
     return new Response('Not found', { status: 404 });
   }
-  if (parsed.protocol !== `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:` || !ALLOWED_PROBE_HOSTS.has(parsed.hostname)) {
-    return new Response('Not found', { status: 404 });
-  }
-  switch (parsed.pathname) {
-    case '/runtime.html':
-      return new Response(RUNTIME_HTML, { headers: pluginSandboxDocumentResponseHeaders() });
-    case '/runtime.js':
-      return new Response(RUNTIME_JS, { headers: pluginSandboxScriptResponseHeaders() });
-    case '/surface.html':
-      return new Response(SURFACE_HTML, { headers: pluginSandboxDocumentResponseHeaders() });
-    case '/surface.js':
-      return new Response(SURFACE_JS, { headers: pluginSandboxScriptResponseHeaders() });
-    default:
-      return new Response('Not found', { status: 404 });
-  }
+  return buildResponse();
 }
 
 export function installPluginIsolationProbe(): void {
