@@ -10,7 +10,7 @@ import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
 import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas, type ShownBar, type ShownQuota } from './usage-quota-cache';
-import { asOfText, projectionText, resetText, roleName, usageText, usedFill, usedText } from './usage-format';
+import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText, roleName, usageText } from './usage-format';
 
 /** Providers whose limits can be read, then the ones whose limits can't (GitHub Copilot), last. */
 const PLAN_PROVIDERS = Object.values(PROVIDER_DESCRIPTORS)
@@ -29,47 +29,77 @@ function useNow(): number {
 }
 
 function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now: number }) {
-  const used = usedFill(bar, now);
+  const remaining = remainingFill(bar, now);
+  const label = remainingText(bar, now);
   const projections = (bar.projections ?? []).filter((p) => isProjectionCurrent(p, now));
-  const pace = pacePercent(bar, now);
-  const paceNote = pace === undefined ? undefined : `Even pace would be ${Math.round(pace)}% used by now`;
+  const elapsed = pacePercent(bar, now);
+  const paceRemaining = elapsed === undefined ? undefined : 100 - elapsed;
+  const paceNote = paceRemaining === undefined ? undefined : `Even pace would be ${Math.round(paceRemaining)}% remaining by now`;
   const resets = resetText(bar, now);
   const name = [provider, bar.group, bar.limitName].filter(Boolean).join(' ');
   return (
     <div className="mt-1.5" data-testid="usage-bar">
       <div className="flex justify-between gap-3">
         <span className="text-ctp-text">{bar.label}</span>
-        <span>{usedText(bar, now)}</span>
+        <span>{label}</span>
       </div>
       <div className="relative h-1.5 my-1">
         <div
-          {...(used === null
+          {...(remaining === null
             ? { 'aria-hidden': true }
-            : { role: 'meter', 'aria-label': name, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': used, 'aria-valuetext': usedText(bar, now) })}
+            : { role: 'meter', 'aria-label': name, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': remaining, 'aria-valuetext': label })}
           className="h-full rounded-full overflow-hidden bg-surface-1"
         >
-          {used !== null && <div className="h-full bg-ctp-accent" style={{ width: `${used}%` }} data-testid="usage-bar-fill" />}
+          {remaining !== null && <div className="h-full bg-ctp-accent" style={{ width: `${remaining}%` }} data-testid="usage-bar-fill" />}
         </div>
-        {pace !== undefined && (
-          <div aria-hidden="true" title={paceNote} className="absolute -top-0.5 -bottom-0.5 w-px bg-ctp-text" style={{ left: `${pace}%` }} data-testid="usage-bar-pace" />
+        {paceRemaining !== undefined && (
+          <div aria-hidden="true" title={paceNote} className="absolute -top-0.5 -bottom-0.5 w-px bg-ctp-text" style={{ left: `${paceRemaining}%` }} data-testid="usage-bar-pace" />
         )}
       </div>
       {paceNote && <span className="sr-only">{paceNote}.</span>}
       {resets && <div>{resets}</div>}
-      {used !== null && projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
+      {remaining !== null && projections.map((p) => <div key={p.lookback}>{projectionText(bar, p)}</div>)}
     </div>
   );
 }
 
 function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuota; now: number }) {
+  const [expanded, setExpanded] = useState(false);
+  const { ungrouped, limiting, others } = groupPlanBars(shown.bars, now);
+  const toggleLabel = others.length === 1 ? '1 other model group' : `${others.length} other model groups`;
   return (
     <>
-      {shown.bars.map((bar, i) => (
-        <div key={bar.key}>
-          {bar.group && bar.group !== shown.bars[i - 1]?.group && <div className="mt-2 text-ctp-subtext0">{bar.group}</div>}
-          <PlanBar provider={provider} bar={bar} now={now} />
-        </div>
+      {ungrouped.map((bar) => (
+        <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
       ))}
+      {limiting && (
+        <div>
+          <div className="mt-2 text-ctp-subtext0">{limiting.group}</div>
+          {limiting.bars.map((bar) => (
+            <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
+          ))}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="mt-2">
+          <button
+            type="button"
+            className="text-xs text-ctp-accent hover:underline"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            {expanded ? `Hide ${toggleLabel}` : `Show ${toggleLabel}`}
+          </button>
+          {expanded && others.map((group) => (
+            <div key={group.group}>
+              <div className="mt-2 text-ctp-subtext0">{group.group}</div>
+              {group.bars.map((bar) => (
+                <PlanBar key={bar.key} provider={provider} bar={bar} now={now} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }

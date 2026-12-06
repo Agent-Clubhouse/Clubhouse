@@ -3,13 +3,14 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../test/temp-dir';
 
 /** check-linux-glibc.sh (#3080) with a stub objdump that reports each file's glibc versions. */
 const SCRIPT = path.join(__dirname, 'check-linux-glibc.sh');
 
 let dir = '';
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glibc-check-')); });
-afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(dir); });
 
 /** A file whose stub objdump output names these glibc versions (none: a non-ELF file). */
 function binary(rel: string, versions: string[]): void {

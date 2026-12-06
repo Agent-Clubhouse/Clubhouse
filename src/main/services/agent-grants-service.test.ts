@@ -130,3 +130,24 @@ it('refuses grant authority from an unverifiable primary rather than an older ba
   await expect(effectiveAgentGrants('/p', 'o1')).rejects.toThrow('Cannot verify');
   expect(getDurableConfig).toHaveBeenCalledWith('/p', 'o1', { forLaunch: true });
 });
+
+describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () => {
+  it('exposes agent.observe Off rows for an ordinary agent and lets the user toggle them', async () => {
+    mocks.config = { id: 'plain', name: 'Plain' } as Partial<DurableAgentConfig>;
+    const initial = await readAgentGrants('/p', 'plain');
+    expect(row(initial, 'agent.observe', 'app')).toMatchObject({ mode: 'off', defaultMode: 'off', source: 'none' });
+    const updated = await setAgentGrant('/p', 'plain', { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' });
+    expect(row(updated, 'agent.observe', 'app')).toMatchObject({ mode: 'allow', source: 'user' });
+  });
+
+  it('gives a scribe helper zero acting grants, exempts parent message from fixed grants, and refuses mutating grants', async () => {
+    mocks.config = { id: 'scribe-1', name: 'Scribe', parentAgentId: 'disp', scribe: true } as Partial<DurableAgentConfig>;
+    const effective = await effectiveAgentGrants('/p', 'scribe-1');
+    expect(effective.every((g) => g.action === 'agent.observe' || g.action === 'agent.read')).toBe(true);
+    expect(effective.some((g) => g.action === 'agent.message')).toBe(false);
+    await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.message', target: { kind: 'parent' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
+    await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
+    const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe', target: { kind: 'app' }, mode: 'off' });
+    expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');
+  });
+});

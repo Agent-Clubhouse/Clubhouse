@@ -21,6 +21,7 @@
 
 import { isDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { notifyToolGateChange } from './orchestration-gate';
+import type { GrantTarget } from '../../../shared/agent-grants';
 import type { DurableAgentConfig } from '../../../shared/types';
 
 export type McpCallAccess = 'open' | 'closed';
@@ -30,6 +31,9 @@ export type McpCallerKind = 'quick' | 'durable' | 'helper' | 'unreadable';
 const callers = new Map<string, McpCallerKind>();
 /** A helper's orchestrator, for the grant check's `parent` (#2968). */
 const parents = new Map<string, string>();
+/** Running Scribe helpers (#4750): observe-only, never act. */
+const scribes = new Set<string>();
+const scribeTargets = new Map<string, readonly GrantTarget[]>();
 /** What each caller last resolved to, so a change refreshes its tool list once. */
 const lastAccess = new Map<string, McpCallAccess>();
 
@@ -50,17 +54,30 @@ export function setMcpCallerQuick(agentId: string, projectPath: string): void {
  * Record a durable agent's config, or a missing row as null. Its tool list refreshes
  * if its access moved. For a quick agent this only refreshes: its kind doesn't change.
  */
-export function setMcpCaller(agentId: string, projectPath: string, config: Pick<DurableAgentConfig, 'parentAgentId'> | null | undefined): void {
+export function setMcpCaller(agentId: string, projectPath: string, config: Pick<DurableAgentConfig, 'parentAgentId' | 'scribe' | 'scribeTargets'> | null | undefined): void {
   if (callers.get(agentId) === 'quick') {
     recordCaller(agentId, projectPath, 'quick');
     return;
   }
   const parentBefore = parents.get(agentId);
+  const scribeBefore = scribes.has(agentId);
+  const targetsBefore = scribeTargets.get(agentId);
   if (config?.parentAgentId) parents.set(agentId, config.parentAgentId);
   else parents.delete(agentId);
+  if (config?.scribe === true) {
+    scribes.add(agentId);
+    if (config.scribeTargets !== undefined) scribeTargets.set(agentId, [...config.scribeTargets]);
+    else scribeTargets.delete(agentId);
+  } else {
+    scribes.delete(agentId);
+    scribeTargets.delete(agentId);
+  }
   recordCaller(agentId, projectPath, config?.parentAgentId ? 'helper' : 'durable');
-  // Its grants follow its parent (#2968): message_parent comes or goes.
-  if (parentBefore !== config?.parentAgentId && callers.get(agentId) !== undefined) notifyToolGateChange(agentId);
+  // Its grants follow its parent (#2968) and scribe profile (#4750).
+  const targetsChanged = JSON.stringify(targetsBefore) !== JSON.stringify(scribeTargets.get(agentId));
+  if ((parentBefore !== config?.parentAgentId || scribeBefore !== scribes.has(agentId) || targetsChanged) && callers.get(agentId) !== undefined) {
+    notifyToolGateChange(agentId);
+  }
 }
 
 /** A durable agent whose config couldn't be read at start: closed until setMcpCaller has one. */
@@ -78,6 +95,16 @@ export function mcpCallerKind(agentId: string): McpCallerKind | undefined {
   return callers.get(agentId);
 }
 
+/** Whether a running caller is a Scribe helper (#4750). */
+export function isMcpCallerScribe(agentId: string): boolean {
+  return scribes.has(agentId);
+}
+
+/** Optional target scopes recorded for a running Scribe helper (#4750). */
+export function mcpCallerScribeTargets(agentId: string): readonly GrantTarget[] | undefined {
+  return scribeTargets.get(agentId);
+}
+
 function recordCaller(agentId: string, projectPath: string, kind: McpCallerKind): void {
   callers.set(agentId, kind);
   const access = mcpCallAccess(agentId, projectPath);
@@ -90,6 +117,8 @@ function recordCaller(agentId: string, projectPath: string, kind: McpCallerKind)
 export function forgetMcpCaller(agentId: string): void {
   callers.delete(agentId);
   parents.delete(agentId);
+  scribes.delete(agentId);
+  scribeTargets.delete(agentId);
   lastAccess.delete(agentId);
 }
 
@@ -97,5 +126,7 @@ export function forgetMcpCaller(agentId: string): void {
 export function _resetMcpCallGateForTesting(): void {
   callers.clear();
   parents.clear();
+  scribes.clear();
+  scribeTargets.clear();
   lastAccess.clear();
 }

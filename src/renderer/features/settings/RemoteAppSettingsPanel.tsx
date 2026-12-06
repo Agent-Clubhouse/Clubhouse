@@ -20,7 +20,7 @@ export function RemoteAppSettingsPanel() {
   const target = satellites.find((peer) => peer.fingerprint === selected);
   return <SettingsSection title="Paired computer settings">
     <SettingsField label="Computer">
-      <select aria-label="Computer for app settings" value={selected} disabled={busy} onChange={(event) => select(event.target.value)}>
+      <select aria-label="Computer for app settings" className={settingsInput} value={selected} disabled={busy} onChange={(event) => select(event.target.value)}>
         <option value="">Choose a paired computer</option>
         {satellites.map((peer) => <option key={peer.fingerprint} value={peer.fingerprint}>{peer.alias} ({peer.fingerprint.slice(-8)})</option>)}
       </select>
@@ -97,8 +97,8 @@ function SelectedAppSettings({ fingerprint, name, onBusy }: { fingerprint: strin
                 : definition.group === 'Chat' ? 'Agents on this CLI open in Chat. Choose Terminal to see the CLI’s own screen. Chat needs a supported CLI version; until then agents open in Terminal.' : undefined);
           return <SettingsField key={row.key} label={`${definition.label} on ${name}`} help={help}>
             {definition.kind === 'boolean' ? <Toggle aria-label={`${definition.label} on ${name}`} checked={row.effective === true} disabled={disabled} onChange={(value) => { void write(row, value); }} />
-              : definition.key === 'annex.color' ? <select aria-label={`Color on ${name}`} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{AGENT_COLORS.map((color) => <option key={color.id} value={color.id}>{color.label}</option>)}</select>
-              : definition.kind === 'choice' ? <select aria-label={`${definition.label} on ${name}`} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{definition.choices.map((choice) => <option key={choice} value={choice}>{choice === 'chat' ? 'Chat' : 'Terminal'}</option>)}</select>
+              : definition.key === 'annex.color' ? <select aria-label={`Color on ${name}`} className={settingsInput} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{AGENT_COLORS.map((color) => <option key={color.id} value={color.id}>{color.label}</option>)}</select>
+              : definition.kind === 'choice' ? <select aria-label={`${definition.label} on ${name}`} className={settingsInput} value={String(row.effective)} disabled={disabled} onChange={(event) => { void write(row, event.target.value); }}>{definition.choices.map((choice) => <option key={choice} value={choice}>{choice === 'chat' ? 'Chat' : 'Terminal'}</option>)}</select>
               : definition.kind === 'text' ? <TextSetting row={row} label={`${definition.label} on ${name}`} disabled={disabled} save={(value) => { void write(row, value); }} />
                 : row.key === 'annex.reset' ? reset ? <>
                   <Button disabled={disabled} onClick={() => confirmReset(false)}>Cancel</Button>

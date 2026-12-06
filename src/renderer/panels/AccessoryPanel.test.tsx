@@ -68,6 +68,8 @@ describe('SettingsCategoryNav (via AccessoryPanel)', () => {
       expect(window.clubhouse.app.isPreviewEligible).toHaveBeenCalled();
     });
     expect(screen.getByText('Annex Network')).toBeInTheDocument();
+    expect(screen.getByText('Move to managed')).toBeInTheDocument();
+    expect(screen.queryByText('Switch agents')).not.toBeInTheDocument();
     expect(screen.queryByText('Annex control')).not.toBeInTheDocument();
     unmount();
   });

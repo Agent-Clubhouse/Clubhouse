@@ -23,6 +23,7 @@ export const GRANT_ACTIONS = [
   'handoff.send_file', // one local file offered to a paired computer's person
   // Agents
   'agent.read', // status, output, settings, helper state
+  'agent.observe', // host event streams, snapshots, queue/pickup telemetry, pending interactions, execution metadata, and Scribe reads
   'agent.watch', // coalesced turn activity across readable agents; also needs agent.read on each
   'agent.message', // put text in front of an agent
   'agent.wake',
@@ -75,6 +76,9 @@ export const GRANT_ACTIONS = [
 ] as const;
 
 export type GrantAction = (typeof GRANT_ACTIONS)[number];
+
+/** The only grant actions a Scribe helper may hold (#4750): observe and read only, never act. */
+export const SCRIBE_ALLOWED_ACTIONS: ReadonlySet<GrantAction> = new Set(['agent.observe', 'agent.read']);
 
 /**
  * Who or what a grant covers, from the caller's point of view.

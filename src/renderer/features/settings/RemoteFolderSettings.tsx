@@ -134,7 +134,7 @@ export function RemoteFolderSettings() {
   const selected = satellites.find(s => s.fingerprint === host);
   return <SettingsSection title="Paired computer folders">
     <SettingsField label="Computer">
-      <select aria-label="Computer for folder settings" value={host} onChange={e => setHost(e.target.value)}>
+      <select aria-label="Computer for folder settings" className={settingsInput} value={host} onChange={e => setHost(e.target.value)}>
         <option value="">Choose a paired computer</option>
         {satellites.map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}</option>)}
       </select>

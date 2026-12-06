@@ -358,7 +358,7 @@ The page has no settings. It explains that orchestration is turned on in each
 agent's own Helpers page, and that templates can turn it on. Its two buttons
 open the Helpers and Smart routing pages.
 
-### Switch agents (`app.managed-switch`)
+### Move to managed (`app.managed-switch`)
 
 This review lists every component in `SwitchAgentsSettingsView.tsx`.
 

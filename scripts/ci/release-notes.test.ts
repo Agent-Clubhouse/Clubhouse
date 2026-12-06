@@ -3,6 +3,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../test/temp-dir';
 import {
   checkBetaTitle,
   extract,
@@ -73,7 +74,7 @@ class Repo {
   }
 
   cleanup() {
-    fs.rmSync(this.dir, { recursive: true, force: true });
+    removeTestTempDirSync(this.dir);
   }
 }
 

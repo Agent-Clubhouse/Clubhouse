@@ -45,7 +45,7 @@ Open **Settings** from the agent's row menu or hover card.
 
 A plain agent has **General**, **Clubhouse permissions**, **Helpers**, **Quick agent defaults** and **Actions** here. It keeps its instructions, skills, MCP servers and permissions in its own files, and the classic layout still edits them in the app.
 
-An agent that used Clubhouse Mode or a persona switches to managed on its own at its next start, keeping what it has now, and says so in its settings under **General > Setup**. Any other agent made before Clubhouse-managed agents can switch there, or with others in **Settings > Managed agents > Switch agents**.
+An agent that used Clubhouse Mode or a persona switches to managed on its own at its next start, keeping what it has now, and says so in its settings under **General > Setup**. Any other agent made before Clubhouse-managed agents can switch there, or with others in **Settings > Managed agents > Move to managed**.
 
 ## Access and Clubhouse permissions
 

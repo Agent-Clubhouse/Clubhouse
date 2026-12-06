@@ -50,7 +50,7 @@ function SwitchedStage() {
 function SwitchedExtra() {
   return (
     <div className="wt-x">
-      <Button onClick={() => openAppSettings('managed-switch')}>Open Switch agents</Button>
+      <Button onClick={() => openAppSettings('managed-switch')}>Open Move to managed</Button>
       <span className="wt-muted">For agents that weren&rsquo;t using either</span>
     </div>
   );

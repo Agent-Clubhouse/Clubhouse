@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { removeTestTempDirSync } from '../../test/temp-dir';
 
 /**
  * Runs scripts/ci/release-publish.sh against fake `az` and `gh` binaries. A
@@ -117,7 +118,7 @@ class Sandbox {
   }
 
   cleanup() {
-    fs.rmSync(this.dir, { recursive: true, force: true });
+    removeTestTempDirSync(this.dir);
   }
 }
 
@@ -492,7 +493,7 @@ describe('release.yml tag parsing', () => {
       if (result.status !== 0) return 'rejected';
       return readFileSync(output, 'utf8').trim();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      removeTestTempDirSync(dir);
     }
   }
 

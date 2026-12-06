@@ -13,12 +13,12 @@ The rules, in short:
 | Trigger | Linux (and Windows where noted) | macOS |
 |---|---|---|
 | PR, docs only | nothing (`paths-ignore`) | nothing |
-| PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (Linux: 2 shards; Windows: 2 pooled shards + 2 isolated heavy jobs); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (2 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
+| PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (Linux: 2 shards; Windows: 2 pooled shards + 2 isolated heavy jobs); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (6 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
 | PR touching only unit tests | lint, workflow lint, typecheck, unit | macOS unit |
 | Dependabot PR | as a code PR, plus the Linux package smoke test | as a code PR. Electron and native-module bumps trigger macOS build |
 | `full-ci` label, manual dispatch | everything | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
 | Push to `main` | everything, plus the Linux package smoke test | macOS unit, plus macOS build if the push is macOS-relevant |
-| Daily, 07:00 UTC | everything | macOS unit and macOS build. This catches runner-image and Xcode drift that no change would trigger, for about 12 macOS minutes a day. |
+| Daily, 07:00 UTC | everything, plus non-gating per-job slow unit-file step summaries (`scripts/ci/unit-slow-files-report.mjs`, partial visibility per job; #4810) | macOS unit and macOS build (when not paused). This catches runner-image and Xcode drift that no change would trigger, for about 12 macOS minutes a day. |
 | `stable-candidate.yml`, dispatched by hand | Linux and Windows package and launch | macOS package and launch. Nothing else runs, and nothing in Validate starts it |
 
 **Pushes to main are an accepted tradeoff toward the macOS cut.** They run the same reduced macOS set as a PR: macOS unit, plus macOS build when the merged diff is macOS-relevant. The complete macOS matrix doesn't run on merges. Together with the daily run of both macOS jobs, that's the deliberate trade for the cut in macOS minutes.
@@ -37,7 +37,7 @@ Windows was 2 to 4 times slower than Linux on the same unit and E2E work, and ru
 
 A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`, `package.json`, the lockfile, `forge.config.ts` or a Vitest config, or when a changed line names `win32`, `Windows`, PowerShell, `.cmd`, `cmd.exe`, CRLF, Squirrel, `EBUSY`, `EPERM` or the Windows-retrying temp-dir cleanup helpers (`removeTestTempDir`, `removeTestTempDirSync`). The Plan step prints `windows_reason`. Add `full-ci` to any other PR you suspect behaves differently on Windows.
 
-**Failures:** the `report-main-failure` job runs on pushes to `main` and the daily run. When any job fails, it comments on the open issue labelled `ci-main-failure`, or opens one, with the failed jobs and the run link. Fix the failure, or revert the change that caused it, and close the issue once `main` is green again. A Windows-only failure on `main` is a real failure, not a flake to rerun past.
+**Failures:** the `report-main-failure` job runs on pushes to `main` and the daily run. When any job fails, it comments on the open issue labelled `ci-main-failure`, or opens one, with the failed jobs, the run link, the commit range since the last completed `main` push run, and bounded failing test file paths parsed from current-run JUnit artifacts without re-running tests (#4811). Fix the failure, or revert the change that caused it, and close the issue once `main` is green again. A Windows-only failure on `main` is a real failure, not a flake to rerun past.
 
 **Merging:** the `main` ruleset requires no status checks, so the merge rule is "every reported check passed". Skipped Windows jobs on an ordinary PR don't count against it.
 
@@ -52,20 +52,29 @@ whose Plan leaves Windows off starts neither kind of Windows unit job. When
 Windows runs, `runner.os == 'Windows'` selects the pooled wrapper config;
 Linux and macOS keep the standard config.
 
-The two Windows unit shards use Vitest's `unit-pool` mode. Five real-Git and
-real-filesystem suites run in two separate Windows jobs, each capped at two
-workers. `unit-heavy-transfer` selects `handoff-host-transfer` and
-`handoff-snapshot` from the main project. `unit-heavy-producer` selects
-`handoff-git-receive` and `annex-server` from main, plus
-`test/annex-v2/handoff-producer-admission.test.ts` from its existing integration
-project. The latter keeps its real-WebSocket aliases and original project setup.
-The four main files are under `src/main/services/`.
+The two Windows unit shards use Vitest's `unit-pool` mode. Eighteen heavy
+suites (expanded from the original five in #4795) run in two separate Windows
+jobs, nine per job, each capped at two workers:
+- `unit-heavy-transfer` selects 9 `main` suites under `src/main/services/`:
+  `agent-runtime/checkpoints.test.ts`, `annex-agent-calls.test.ts`,
+  `framebriar/feedback-service.sdk.test.ts`, `group-project-network.sim.test.ts`,
+  `handoff-apply.test.ts`, `handoff-host-transfer.test.ts`,
+  `handoff-preparations.test.ts`, `handoff-snapshot.test.ts` and
+  `read-only-repository-changes.test.ts`.
+- `unit-heavy-producer` selects 8 `main` suites under `src/main/services/`
+  (`annex-server.test.ts`, `clubhouse-mcp/tools/project-import-tools.test.ts`,
+  `git-service.branch.test.ts`, `git-watcher.git.test.ts`,
+  `handoff-git-bundle.test.ts`, `handoff-git-receive.test.ts`,
+  `handoff-transfer-integration.test.ts` and `project-import/service.test.ts`),
+  plus `test/annex-v2/handoff-producer-admission.test.ts` from its existing
+  `integration` project, which keeps its real-WebSocket aliases and original
+  project setup.
 
 These modes use the dedicated `vitest.windows-unit.config.ts` wrapper. The
 standard config retains a static default export so the runtime-QA discovery
 guard can inspect it directly; the wrapper shares its selection builder.
 
-These five files are excluded only from the pooled mode and included once in
+These 18 files are excluded only from the pooled mode and included once in
 the isolated jobs. There are no new test skips, retries or platform conditions
 inside tests. Default Vitest discovery, Linux and macOS remain unchanged.
 
@@ -100,7 +109,7 @@ The macOS unit job needs no classification, because it runs on every code PR. It
 
 The Squirrel code in `src/main/index.ts` is the Windows installer hook (`electron-squirrel-startup`). The macOS update path lives in `auto-update-service`, which the macOS unit job tests on every PR.
 
-Over the 67 PRs measured below, macOS build would have run on **12 (18%)**:
+Over the 67 PRs measured in the 2026-10-16 historical baseline below, macOS build would have run on **12 (18%)**:
 - window and renderer chrome: 5;
 - darwin lines in telemetry install-kind, resource and bootstrap code: 3;
 - the Electron bump in #1941;
@@ -145,7 +154,7 @@ Before it classifies anything, the `changes` job runs `node scripts/ci/check-win
 
 **macOS build + E2E smoke**, only when the change is macOS-relevant (about 9 min).
 1. **`electron-forge package` for macOS:** asar, fuses, the `osxSign` config, and node-pty's darwin prebuild with the `fix-node-pty.js` spawn-helper fix.
-2. **The specs whose behaviour differs on macOS:** `app-launch`, `smoke-blank-screen` and `popout-window` for window chrome and traffic lights; `command-palette` and `find-replace` for Cmd shortcuts; and `terminal` for the node-pty spawn helper.
+2. **The specs whose behaviour differs on macOS:** `default-shell-macos`, `smoke-blank-screen` and `popout-window` for window chrome, default-layout startup and traffic lights; `command-palette` and `find-replace` for Cmd shortcuts; and `terminal` for the node-pty spawn helper.
 
 ## Coverage map
 
@@ -156,34 +165,81 @@ Where a row says Windows runs "every PR", read it as: on every push to `main`, d
 | Previously tested on macOS, on every PR | Now covered by | Why that's equivalent |
 |---|---|---|
 | Typecheck | Linux typecheck, every PR | `tsc` output doesn't depend on the OS, and Linux paths are case-sensitive, so Linux catches more |
-| ~560 unit/component files | Linux and Windows unit, every PR | They mock `process.platform` and use temp dirs, so they run identically on every OS |
+| 2,077 unit/component files as of 2026-12-06 (`1,135` main [`1,104` `src/main/`, `31` `scripts/`], `700` renderer, `164` shared, `23` preload, `55` integration; ~560 in the 2026-10-16 baseline) | Linux (2 shards) and Windows (2 pooled shards + 2 isolated heavy jobs), every PR | They mock `process.platform` and use temp dirs, so they run identically on every OS |
 | Unit tests with darwin-only paths (Squirrel.Mac apply, keychain, login shell, `/opt/homebrew` CLI paths, FSEvents watcher, title bar, Cmd shortcuts, clipboard) | macOS unit, every PR | Same tests, on a real Mac, on every PR |
 | Unit tests affected by the change | macOS unit (`vitest related`), every PR, plus Linux and Windows | The change's tests also run on a Mac |
 | macOS packaging (it ran inside every macOS E2E job) | macOS build, when packaging, dependency or chrome inputs change; also daily | Packaging only changes when its inputs change; daily covers runner-image drift |
-| E2E specs, all ~28 files (core UI, terminal, agents, plugins, canvas, settings, …) | Linux and Windows E2E, 3 shards each (lists in `e2e/e2e-shards.mjs`), every PR | The same specs; their only platform branch is Meta versus Control, which Linux and Windows run with Control |
-| macOS-specific E2E behaviour: traffic lights, title bar, app menu, Cmd shortcuts, node-pty spawn helper | macOS build smoke set, when chrome or keyboard code changes; also daily. Pinned to the classic layout, apart from `app-launch` and `default-shell-macos`, one launch of the default layout's title bar and Cmd shortcuts | Those specs on a real Mac, triggered by the changes that can break them |
-| Annex E2E (dual instance, `bonjour-service` discovery) | Linux and Windows Annex E2E, 2 shards each (lists in `e2e/e2e-shards.mjs`), every PR | `bonjour-service` is pure-JS multicast DNS, and Annex has no darwin code path |
-| (new) Rich chat content and chat UX specs, `e2e/chat-rich` (#2480) | Linux and Windows Chat E2E, every PR; never macOS, not even on `full-ci` | Paths, pdf.js, media playback and IPC have no darwin branch; see docs/testing/chat-e2e-plan.md |
+| Core E2E specs: 35 files in `e2e/e2e-shards.mjs` as of 2026-12-06 (~28 in the 2026-10-16 baseline; 87 E2E specs total across all E2E jobs) | Linux and Windows E2E, 3 shards each (lists in `e2e/e2e-shards.mjs`), every PR | The same specs; their only platform branch is Meta versus Control, which Linux and Windows run with Control |
+| macOS-specific E2E behaviour: traffic lights, title bar, app menu, Cmd shortcuts, node-pty spawn helper | macOS build smoke set, when chrome or keyboard code changes; also daily. Runs `default-shell-macos`, `smoke-blank-screen`, `popout-window`, `command-palette`, `find-replace` and `terminal` (covering both default-layout startup and classic window chrome/shortcuts) | Those specs on a real Mac, triggered by the changes that can break them |
+| Annex E2E (dual instance, `bonjour-service` discovery; 24 files in `e2e/e2e-shards.mjs`) | Linux and Windows Annex E2E, 6 shards each (lists in `e2e/e2e-shards.mjs`; balanced in #4713/#4735 with `agents-across-machines.spec.ts` solo in shard 1), every PR | `bonjour-service` is pure-JS multicast DNS, and Annex has no darwin code path |
+| (new) Rich chat content and chat UX specs, `e2e/chat-rich` and dispatcher/actions specs (22 files in `e2e/chat-shards.mjs`; #2480) | Linux and Windows Chat E2E, 3 shards each, every PR; never macOS, not even on `full-ci` | Paths, pdf.js, media playback and IPC have no darwin branch; see docs/testing/chat-e2e-plan.md |
 | (new) Stable mode, `e2e/stable-mode.spec.ts` | Linux and Windows Stable-mode E2E, every PR; never macOS, not even on `full-ci` | Preview off and on, with no saved flags and with the saved state a beta leaves behind, through `CLUBHOUSE_TEST_STABLE_BUILD`. It runs unpackaged, so it proves the gates and not a packaged build. |
 | (new) Layout default, `e2e/layout-default.spec.ts` | In the same Stable-mode E2E job | Which layout each saved state starts on, the Display toggle across relaunches, and what a stable upgrader keeps. This build writes the state and reads it back, so no released build is upgraded. Specs that use legacy selectors pin `newChrome: false`. Its last group is a smoke of the default layout, on one launch: sidebar, New agent page, settings and command palette. That's thinner than the classic specs it sits beside. |
-| (new) Classic layout, `e2e/classic-specs.mjs` (#2843) | Linux and Windows Classic layout E2E (1 shard per OS, list in `e2e/classic-specs.mjs`), every PR; never macOS | Specs launch on the new layout. This job sets `CLUBHOUSE_E2E_LAYOUT=classic`, runs only the list in `e2e/classic-specs.mjs`, and launches default to classic. It runs the classic-only specs and a few short journeys whose navigation differs on classic (project tabs, terminal, file preview). The specs moved to the new layout ran here too until their new-layout runs were stable. The specs for classic-only UI (agent list, rail, flyout) pin classic and run only here. So they no longer run on macOS, even on `full-ci`; none has a darwin branch. To run one locally: `CLUBHOUSE_E2E_LAYOUT=classic npx playwright test e2e/rail-pin.spec.ts`. `test/e2e-classic-layout.test.ts` keeps the files that still pin `newChrome: false` to a listed set. |
+| (new) Classic layout, `e2e/classic-specs.mjs` (6 files: 3 classic-only and 3 shared journeys; #2843) | Linux and Windows Classic layout E2E (1 shard per OS, list in `e2e/classic-specs.mjs`), every PR; never macOS | Specs launch on the new layout. This job sets `CLUBHOUSE_E2E_LAYOUT=classic`, runs only the list in `e2e/classic-specs.mjs`, and launches default to classic. It runs the classic-only specs and a few short journeys whose navigation differs on classic (project tabs, terminal, file preview). The specs moved to the new layout ran here too until their new-layout runs were stable. The specs for classic-only UI (agent list, rail, flyout) pin classic and run only here. So they no longer run on macOS, even on `full-ci`; none has a darwin branch. To run one locally: `CLUBHOUSE_E2E_LAYOUT=classic npx playwright test e2e/rail-pin.spec.ts`. `test/e2e-classic-layout.test.ts` keeps the files that still pin `newChrome: false` to a listed set. |
 
 The one narrowing: a change that touches none of the triggers can't break the macOS-specific UI and packaging checks by construction. Even so, if a runner image or Xcode update changes behaviour, the daily run surfaces it within a day, and `full-ci` runs the complete macOS matrix on demand.
 
 ## Building once
 
-The E2E specs launch `.webpack/<arch>/main` with Electron from `node_modules` (`e2e/launch.ts`). The `build` job packages once per OS. Node-pty keeps its existing N-API prebuilds. The owned Linux/Windows large-save module is rebuilt for Electron, then staged into `.webpack/` with a source/version/platform/hash manifest. Each shard restores that exact binary after downloading the existing artifact, without invoking a compiler. macOS skips the owned module.
+The E2E specs launch `.webpack/<arch>/main` with Electron from `node_modules` (`e2e/launch.ts`). The `build` job packages once per OS. Validate sets `CLUBHOUSE_STANDALONE_TYPECHECK=1` so the `build` job skips duplicate webpack `fork-ts-checker` work already enforced by the standalone `Typecheck + API surface` job (#4737); release and dispatch-only candidate workflows remain unmarked and keep the webpack typechecker. Node-pty keeps its existing N-API prebuilds. The owned Linux/Windows large-save module is rebuilt for Electron, then staged into `.webpack/` with a source/version/platform/hash manifest. Each shard restores that exact binary after downloading the existing artifact, without invoking a compiler. macOS skips the owned module.
 
 The E2E, Annex E2E, Chat E2E, Stable-mode E2E and Classic layout E2E jobs for that OS each run `npm ci`, download the artifact and run. The sharded E2E job skips `e2e/chat-rich` and the specs with their own jobs (`PLAYWRIGHT_IGNORE_CHAT_RICH`), so the chat specs add a parallel job instead of lengthening a shard. Before, every E2E and Annex E2E job packaged the app itself.
 
 ## Caching and skipped downloads
 
 - **npm:** `actions/setup-node` caches it.
+- **ESLint:** `.eslintcache` (`--cache-strategy content`) is cached via `actions/cache@v6`, keyed on `package-lock.json`, `eslint.config.mjs` and `eslint-rules/**` with per-commit primary keys and config-pinned restore keys (#4739).
+- **Incremental TypeScript:** `typecheck` keeps separate `.cache/tsc/root.tsbuildinfo` (keyed on `package-lock.json` and `tsconfig.json`) and `.cache/tsc/tests.tsbuildinfo` (keyed on `package-lock.json`, `tsconfig.json` and `tsconfig.tests.json`) caches via `actions/cache/restore@v6` on every run, and saves them via `actions/cache/save@v6` only at the end of a successful push to `main` (#4817).
 - **Electron binary:** the build job and the jobs that launch Electron cache the roughly 100 MB binary in its default cache directory, keyed by the lockfile. `electron-forge package` still downloads Electron's `SHASUMS256.txt` on every run, since `@electron/get` never caches it, so the build job retries the package step once when it fails on a GitHub 5xx.
 - **actionlint:** the release tarball is cached by version and checksum, and the download retries.
-- **Skipped downloads:** lint, typecheck, unit and macOS unit set `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, because vitest aliases `electron` to a mock and these jobs never launch it.
+- **Skipped downloads and shallow checkouts:** `lint`, `typecheck`, `unit-and-component`, `unit-heavy-windows`, `copilot-sdk-chunk` (#4739) and `macos-unit` set `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, because vitest aliases `electron` to a mock and these jobs never launch Electron. `Plan the run` emits `plugin_types_changed` while `fetch-depth: 0` is already checked out, so `typecheck` uses a shallow checkout (#4739).
 
-## Measurements
+## Current measurements (2026-12-06)
+
+Collected from single-attempt (`attempt=1`) green hosted Validate runs on **2026-12-06 UTC** via `gh api …/actions/runs/{id}/jobs`, after #4713/#4735 (6 Annex shards), #4737 (standalone typecheck marker), #4739 (ESLint cache and skipped Electron in `copilot-sdk-chunk`) and #4795 (18-file Windows heavy unit split), and spanning #4817 (incremental `tsc` cache, warm starting after `47597888025`). Because `MACOS_PAUSED` is `'true'`, every run below has **0 macOS jobs** and **0 macOS runner-minutes**.
+
+Definitions:
+- **Active wall-clock:** first active job `started_at` to last active job `completed_at` (excludes pre-start concurrency queuing behind an earlier `main` run).
+- **Run elapsed:** workflow `run_started_at` to `updated_at` (includes concurrency queue wait when a push waits behind an in-flight `main` run).
+- **Runner-minutes:** sum of `completed_at − started_at` across all non-skipped jobs in the run.
+
+### PR vs `main` run totals (2026-12-06 UTC, `attempt=1` green runs)
+
+| Run type | Sample (UTC range & run IDs) | Active jobs | Active wall-clock (min / med / max) | Run elapsed (min / med / max) | Linux runner-min (min / med / max) | Windows runner-min (min / med / max) | Total runner-min (min / med / max) | Typical long pole |
+|---|---|---|---|---|---|---|---|---|
+| **Ordinary code PR (Linux only)** | `n=5`, 01:24–03:12 UTC (`47592908337`, `47593323957`, `47596618547`, `47600495422`, `47600778428`) | 23 (23L, 0W, 0M) | 10.9 / 13.1 / 14.8 | 11.0 / 13.6 / 17.4 | 64.0 / 69.4 / 73.6 | 0 | 64.0 / 69.4 / 73.6 | Linux unit shard (1/2 or 2/2) |
+| **Windows-relevant code PR** | `n=6`, 01:47–03:16 UTC (`47594858496`, `47595997201`, `47597654430`, `47599817898`, `47600766671`, `47601025855`) | 43 (23L, 20W, 0M) | 14.7 / 16.4 / 18.4 | 14.9 / 16.5 / 18.9 | 65.8 / 69.8 / 73.3 | 100.9 / 106.8 / 110.0 | 168.7 / 174.2 / 182.5 | Windows unit shard 1/2 |
+| **Push to `main`** | `n=6`, 00:16–02:50 UTC (`47586846960`, `47589443712`, `47589868063`, `47592115834`, `47597888025`, `47599128354`) | 44 (24L, 20W, 0M) | 12.4 / 13.4 / 15.9 | 13.1 / 15.6 / 25.9* | 72.6 / 76.7 / 79.7 | 98.3 / 102.5 / 106.6 | 170.9 / 180.7 / 183.9 | Unit shard (Windows 1/2 or Linux 1–2/2) |
+
+\* The 25.9 min `main` run elapsed max is `47589868063`, which waited ~12.7 min in the `main` concurrency group behind `47589443712` before its 13.2 min active execution.
+
+### Per-job run durations on `main` (2026-12-06 UTC, `n=6` runs above, minutes)
+
+Times are active job execution (`started_at` to `completed_at`). Median per-job runner queue wait in this sample was `0.02–0.73 min` across all jobs (`max 5.0 min` on post-build E2E fan-out shards during busy windows).
+
+| Job | OS | Run min / med / max (min) | Notes |
+|---|---|---|---|
+| `Unit + Component Tests` (shard 1/2, 2/2) | Windows | 9.2 / 12.3 / 15.7 (1/2); 9.4 / 11.7 / 13.3 (2/2) | Pooled shards (`unit-pool`), 18 heavy files isolated |
+| `Unit + Component Tests` (shard 1/2, 2/2) | Linux | 9.1 / 10.2 / 12.9 (1/2); 8.6 / 12.1 / 13.3 (2/2) | Standard config, 2 shards; typical PR long pole |
+| `Heavy Unit Tests` (`producer`, `transfer`) | Windows | 7.8 / 11.6 / 12.1 (`producer`); 6.5 / 9.5 / 11.5 (`transfer`) | 9 files each, `--maxWorkers=2` |
+| `Build app` | Windows / Linux | 4.8 / 6.4 / 7.4 (W); 3.9 / 5.5 / 6.0 (L) | Runs once per OS (`CLUBHOUSE_STANDALONE_TYPECHECK=1`) |
+| `Linux Package Smoke Test` | Linux | 5.6 / 6.4 / 7.6 | `main`, daily, `full-ci`, Dependabot only |
+| `E2E Tests` (3 shards) | Windows / Linux | 3.2–5.8, shard meds 4.4–4.6 (W); 3.0–4.5, shard meds 3.3–4.0 (L) | 35 specs (`e2e/e2e-shards.mjs`) |
+| `Annex E2E Tests` (6 shards) | Windows / Linux | 2.6–4.9, shard 1/6 med 4.1, 2–6/6 meds 3.3–3.5 (W); 1.5–3.2, shard 1/6 med 3.0, 2–6/6 meds 1.7–2.4 (L) | 24 specs; shard 1/6 is solo `agents-across-machines.spec.ts` |
+| `Chat E2E Tests` (3 shards) | Windows / Linux | 2.8–4.4, shard meds 3.3–3.8 (W); 1.7–2.9, shard meds 2.1–2.8 (L) | 22 specs (`e2e/chat-shards.mjs`) |
+| `Stable-mode E2E Tests` | Windows / Linux | 2.2 / 2.7 / 3.2 (W); 1.8 / 1.9 / 2.6 (L) | 2 specs (`stable-mode`, `layout-default`) |
+| `Classic layout E2E Tests` (1 shard) | Windows / Linux | 2.2 / 2.8 / 3.2 (W); 1.9 / 2.1 / 2.3 (L) | 6 specs (`e2e/classic-specs.mjs`) |
+| `Copilot SDK chunk` | Windows / Linux | 2.2 / 2.6 / 3.0 (W); 2.2 / 2.5 / 2.6 (L) | Static bundle + staged native check; skips Electron download |
+| `Typecheck + API surface` | Linux | 1.1 / 2.7 / 3.3 | Pre-warm `47586846960`–`47597888025`: `2.4–3.3 min` (`144–195s`); first warm post-#4817 `main` run `47599128354`: **1.1 min (67s)** (warm PR `47600495422`: **1.2 min, 69s**) |
+| `ESLint (errors only)` | Linux | 0.7 / 0.7 / 2.0 | Warm cache: `0.7–0.9 min` (`39–55s`; PR sample `0.7–0.9 min`); cold rebuild on `47599128354` (#4822 changed ESLint rules): **2.0 min (121s)** |
+| `Codex app-server schema drift` | Linux | 0.25 / 0.28 / 0.30 | Vendored binding check |
+| `Plan the run` / `Workflow lint (actionlint)` | Linux | 0.23 / 0.24 / 0.30 (`Plan`); 0.10 / 0.15 / 0.23 (`actionlint`) | Fast gating setup and workflow lint |
+
+Compared with the 2026-10-16 baseline below (~560 unit files, ~28 E2E specs), the test suite has grown to **2,077 unit files** and **87 E2E specs** across more parallel E2E jobs (including 6 Annex shards, 3 Chat shards, Stable-mode and Classic layout). Total runner-minutes are therefore higher (`~69` Linux runner-min on an ordinary PR; `~181` Linux+Windows runner-min on `main`), and **unit shards (~10–13 min)**—rather than `build` + E2E—are now the typical wall-clock long pole.
+
+## Historical baseline (2026-10-16, pre-#1984 / #1984 transition)
+
+The measurements and before/now/proposed analysis in this section are **historical**: they were collected before the current matrix and suite growth to justify the #1984 macOS reduction and build-once architecture.
 
 These are from the Validate runs between 2026-10-16 07:00 and 2026-10-17 06:40 UTC: 187 runs (193 attempts), 186 of them for PRs, across 67 PR branches. They were collected with `gh api …/actions/runs/{id}/attempts/{n}/jobs`. Most of the runs used the pre-#1984 matrix. Times are minutes: queue is job created to started, and run is started to completed.
 
@@ -210,14 +266,14 @@ These are from the Validate runs between 2026-10-16 07:00 and 2026-10-17 06:40 U
   - Unit failed and then passed on rerun of the same commit 5 times (3 macOS, 2 Windows).
   - E2E failed on 9 macOS commits, against 5 Linux and 2 Windows.
 
-## Compute and long pole: before, now and proposed
+### Historical compute and long pole: before, now and proposed (2026-10-16)
 
-These are per-job medians from the table above. The proposed figures are estimates, built from the same medians:
+These are per-job medians from the 2026-10-16 historical table above. The proposed figures were estimates for the #1984 redesign, built from those same medians:
 - **Unit shards:** half the test step, plus the job overhead.
 - **E2E shards:** a third of the test step, plus overhead and an artifact download.
 - **The build job:** the old "Build app" step, plus overhead and the upload.
 
-### Per PR run (minutes of runner time)
+#### Per PR run (2026-10-16 historical, minutes of runner time)
 
 | | Linux | Windows | macOS | Total | macOS jobs | Long pole |
 |---|---|---|---|---|---|---|
@@ -233,26 +289,26 @@ Proposed against before, with the same coverage:
 
 With demand down from 4 macOS jobs per PR to ~1.1, the macOS queue that drove the p90 should drain too.
 
-Proposed against now: more compute, because E2E returns to every PR. Today, PRs get no E2E at all, and E2E problems only surface after merge.
+Proposed against now (at the 2026-10-16 snapshot): more compute, because E2E returns to every PR. At that point, PRs got no E2E at all, and E2E problems only surfaced after merge.
 
-### Per push to main
+#### Per push to main (2026-10-16 historical)
 
 | | Linux | Windows | macOS | Total |
 |---|---|---|---|---|
 | Before and now (full matrix) | 30.5 | 27.5 | 27.8 | 85.8 |
 | Proposed | ~29.0 (with the package smoke test) | ~27.1 | ~4.2 average | ~60 (−30%) |
 
-### If E2E should stay opt-in on PRs
+#### If E2E should stay opt-in on PRs (2026-10-16 historical)
 
-Gating the `build` job on `complete`, as #1984 did, gives a lean PR:
+Gating the `build` job on `complete`, as #1984 did, gave a lean PR at that baseline:
 - **Compute:** about 7.0 on Linux, 7.3 on Windows and 2.5 on macOS, ~17 minutes in total.
-- **Long pole:** a Windows unit shard, ~3.7 minutes. That's 40% shorter than today's 6.1 minutes.
-- **Pushes to main:** they keep the ~30% saving.
+- **Long pole:** a Windows unit shard, ~3.7 minutes. That was 40% shorter than the 6.1-minute baseline.
+- **Pushes to main:** they kept the ~30% saving.
 
 ## Follow-ups
 
-- **Webpack-only build:** E2E only needs `.webpack/`, but `electron-forge package` also packages the app into `out/`. A webpack-only build, or a webpack filesystem cache, would take a minute or two off each `build` job, which is the critical path.
-- **Shard balancing:** done in #2843. The E2E, Annex E2E, Chat E2E and Classic layout E2E jobs each run explicit lists balanced from the per-shard JUnit times, because Playwright's `--shard` splits by test count. A new spec goes in the list with the most room in `e2e/e2e-shards.mjs`, `e2e/chat-shards.mjs` or `e2e/classic-specs.mjs`; `test/e2e-shards.test.ts` and `test/chat-e2e-shards.test.ts` fail if one is missing. JUnit leaves out each spec's app launch, a few seconds per spec (twice that for Annex), so count it when balancing.
+- **Webpack-only build:** Validate already skips duplicate webpack `fork-ts-checker` work in `build` via `CLUBHOUSE_STANDALONE_TYPECHECK=1` (#4737). E2E still only needs `.webpack/`, while `electron-forge package` also packages the app into `out/`, so a webpack-only build or webpack filesystem cache remains an open follow-up.
+- **Shard balancing and unit timing:** E2E, Annex E2E (rebalanced to 6 shards in #4713/#4735), Chat E2E and Classic layout E2E each run explicit lists balanced from per-shard JUnit times, because Playwright's `--shard` splits by test count (#2843). A new spec goes in the list with the most room in `e2e/e2e-shards.mjs`, `e2e/chat-shards.mjs` or `e2e/classic-specs.mjs`; `test/e2e-shards.test.ts` and `test/chat-e2e-shards.test.ts` fail if one is missing. JUnit leaves out each spec's app launch, a few seconds per spec (twice that for Annex), so count it when balancing. On Windows units, 18 slow suites are balanced across the two isolated heavy jobs (#4795), and daily runs emit non-gating per-job slow unit-file step summaries (`scripts/ci/unit-slow-files-report.mjs`, #4810) to spot future drift.
 
 ## Stable candidate
 

@@ -20,7 +20,7 @@ import { deniedGroupProjectTools } from '../../../shared/group-project-admin';
 import { appLog } from '../log-service';
 import { isCrossProjectEnabled, isOrchestrationEnabled, onOrchestrationGateChange } from './orchestration-gate';
 import { dispatcherGateVersion, isDispatcherAgent, isDispatcherChatAgent, isTrackedDispatcher, isTrackedDispatcherChat } from './dispatcher-gate';
-import { mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
+import { isMcpCallerScribe, mcpCallAccess, mcpCallerKind } from './mcp-call-gate';
 import { CROSS_PROJECT_OFF_MESSAGE, MCP_CALLER_UNKNOWN_MESSAGE, ORCHESTRATION_OFF_MESSAGE } from '../../../shared/orchestration-policy';
 import { callerGrants, checkToolGrant, checkToolGrantWithEvidence, isListable, type GrantCheck, type GrantCheckWire } from './grant-check';
 import { askFirst, type AskFirstRefusal } from './ask-first';
@@ -148,46 +148,46 @@ interface ToolGroupGate {
 
 const toolGroupGates: Record<ToolGroup, ToolGroupGate> = {
   agentDelivery: {
-    isEnabled: agentId => !isTrackedDispatcherChat(agentId),
+    isEnabled: agentId => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId),
     refusal: 'Dispatcher chat reads delivery status only. Hand delivery changes to the controller.',
   },
   orchestration: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && isOrchestrationEnabled(agentId),
+    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && isOrchestrationEnabled(agentId),
     refusal: ORCHESTRATION_OFF_MESSAGE,
   },
   crossProject: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && isCrossProjectEnabled(agentId),
+    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && isCrossProjectEnabled(agentId),
     refusal: CROSS_PROJECT_OFF_MESSAGE,
   },
   dispatcher: { isEnabled: isDispatcherAgent, refusal: DISPATCHER_ONLY_MESSAGE },
   agentConfiguration: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
     refusal: 'Dispatcher chat cannot configure agents. Hand this change to the controller with start_work.',
   },
   annexPeerFetch: {
-    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
+    isEnabled: (agentId) => !isTrackedDispatcherChat(agentId) && !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
     refusal: 'Dispatcher chat reads cached peer reports only. Hand fresh report requests to start_work.',
   },
   dispatcherChat: { isEnabled: isDispatcherChatAgent, refusal: DISPATCHER_ONLY_MESSAGE },
   actions: {
-    isEnabled: (agentId) => (isTrackedDispatcher(agentId) ? isDispatcherAgent(agentId) : mcpCallerKind(agentId) !== 'quick'),
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (isTrackedDispatcher(agentId) ? isDispatcherAgent(agentId) : mcpCallerKind(agentId) !== 'quick'),
     refusal: 'Actions aren’t available to you: quick agents can’t own actions, and the Dispatcher can’t use them while it is turned off.',
   },
   handoffs: {
-    isEnabled: (agentId) => callerGrants(agentId).some((grant) => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId),
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (callerGrants(agentId).some((grant) => grant.action === 'handoff.offer' || grant.action === 'handoff.accept') || handoffParticipantCheck(agentId)),
     refusal: 'Handoffs require handoff.offer or handoff.accept permissions, or a retained handoff you participate in.',
   },
   groupProjects: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) || isDispatcherAgent(agentId),
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId)),
     refusal: 'Group Project management in Dispatcher chat must be handed off to the controller.',
   },
   connections: {
-    isEnabled: (agentId) => (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
+    isEnabled: (agentId) => !isMcpCallerScribe(agentId) && (!isTrackedDispatcher(agentId) || isDispatcherAgent(agentId) || isDispatcherChatAgent(agentId))
       && callerGrants(agentId).some((grant) => grant.action === 'connection.manage'),
     refusal: 'Connection management needs a connection.manage grant.',
   },
   dispatcherConnected: {
-    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
+    isEnabled: (agentId) => !isTrackedDispatcher(agentId) && !isMcpCallerScribe(agentId) && (connectedToDispatcher(agentId) || keepsFirstToolList(agentId)),
     refusal: 'Only agents connected to the Dispatcher can use this tool.',
   },
   fixedToolList: {
@@ -764,7 +764,7 @@ export function dispatcherToolActions(): Set<GrantAction> {
 /** Part of the cache key: which agents are the Dispatcher, since a wire to it lists no reset tools (#2968). */
 function conditionsKey(agentId: string): string {
   const connectionGrants = callerGrants(agentId).filter((grant) => grant.action === 'connection.manage');
-  return `d${dispatcherGateVersion()}c${JSON.stringify(connectionGrants)}`;
+  return `d${dispatcherGateVersion()}s${isMcpCallerScribe(agentId) ? 1 : 0}c${JSON.stringify(connectionGrants)}`;
 }
 
 /** True if `name` is a registered global tool. */
@@ -968,8 +968,15 @@ export function getScopedToolList(agentId: string): McpToolDefinition[] {
   }
 
   // Append global tools (available regardless of bindings, unless gated by a group)
+  const scribeCaller = isMcpCallerScribe(agentId);
+  const scribeHeldActions = scribeCaller ? new Set(callerGrants(agentId).map((g) => g.action)) : undefined;
   for (const [, tool] of globalTools) {
     if (!groupAllows(tool.group, agentId)) continue;
+    // Scribes never act (#4750): omit argument-targeted global tools whose actions the scribe does not hold.
+    if (scribeHeldActions && tool.grant && !isToolGrantPassThrough(tool.grant)) {
+      const unconditional = toolGrantDeclarations(tool.grant).filter((d) => !d.ifArgs && !d.ifTrue && !d.ifAnyAgentSource);
+      if (unconditional.some((d) => d.actions.some((action) => !scribeHeldActions.has(action)))) continue;
+    }
     // Management tools name their group at call time. Offer them only when
     // an effective grant covers some group; callTool resolves and checks the
     // actual id again. Argument-target listing otherwise has no target to check.

@@ -3,7 +3,7 @@ import type { HostAvailability, HostAvailabilityTarget, HostAvailabilityChange }
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Button } from '../../components/Button';
 import { Toggle } from '../../components/Toggle';
-import { SettingsField, SettingsSection } from './SettingsLayout';
+import { SettingsField, SettingsSection, settingsInput } from './SettingsLayout';
 
 export function RemoteHostAvailabilityPanel() {
   const satellites = useAnnexClientStore(s => s.satellites);
@@ -15,7 +15,7 @@ export function RemoteHostAvailabilityPanel() {
   const lifetime = selection === 'local' ? 'local' : JSON.stringify([peer?.id, peer?.state, peer?.connectionGeneration, peer?.needsPairing]);
   return <SettingsSection title="Host availability">
     <SettingsField label="Computer">
-      <select aria-label="Computer for host availability" value={selection} disabled={busy} onChange={event => select(event.target.value)}>
+      <select aria-label="Computer for host availability" className={settingsInput} value={selection} disabled={busy} onChange={event => select(event.target.value)}>
         <option value="">Choose a computer</option><option value="local">This computer</option>
         {satellites.map(s => <option key={s.fingerprint} value={'remote:' + s.fingerprint}>{s.alias} ({s.fingerprint.slice(-8)})</option>)}
       </select>

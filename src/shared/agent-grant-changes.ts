@@ -1,4 +1,4 @@
-import { isGrantAction, widerOrSame, type Grant, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
+import { isGrantAction, SCRIBE_ALLOWED_ACTIONS, widerOrSame, type Grant, type GrantAction, type GrantMode, type GrantTarget } from './agent-grants';
 
 /**
  * Changes to an agent's Clubhouse permissions (#2971, part of #2921), saved
@@ -67,30 +67,34 @@ export function isHelperControlRow(g: { action: GrantAction; target: GrantTarget
 /**
  * Grants nobody can turn off: a helper always reaches its orchestrator to
  * report (#2921, "agent.message on parent (fixed)"). Shown greyed.
+ * Scribes are exempt (#4750): they report findings exclusively through
+ * host-validated Scribe MCP tools and never hold `agent.message` on `parent`.
  */
-export function isFixedGrant(g: { action: GrantAction; target: GrantTarget }): boolean {
+export function isFixedGrant(g: { action: GrantAction; target: GrantTarget }, facts?: { scribe?: boolean }): boolean {
+  if (facts?.scribe) return false;
   return g.action === 'agent.message' && g.target.kind === 'parent';
 }
 
-function overlay(base: readonly Grant[], layer: readonly GrantChange[] | undefined, sourceOf: (c: GrantChange) => Grant['source']): Grant[] {
+function overlay(base: readonly Grant[], layer: readonly GrantChange[] | undefined, sourceOf: (c: GrantChange) => Grant['source'], facts?: { scribe?: boolean }): Grant[] {
   if (!layer?.length) return [...base];
-  const changed = new Map(layer.filter((c) => !isFixedGrant(c)).map((c) => [grantKey(c), c]));
+  const changed = new Map(layer.filter((c) => !isFixedGrant(c, facts)).map((c) => [grantKey(c), c]));
   const out = base.filter((g) => !changed.has(grantKey(g)));
   for (const c of changed.values()) {
     if (c.mode === 'off') continue;
+    if (facts?.scribe && !SCRIBE_ALLOWED_ACTIONS.has(c.action)) continue;
     out.push({ action: c.action, target: c.target, mode: c.mode, source: sourceOf(c) });
   }
   return out;
 }
 
 /** The defaults with the template's layer over them: what "Reset to defaults" goes back to. */
-export function templateBase(defaults: readonly Grant[], saved: AgentGrantChanges | undefined): Grant[] {
-  return overlay(defaults, saved?.template, () => 'template');
+export function templateBase(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): Grant[] {
+  return overlay(defaults, saved?.template, () => 'template', facts);
 }
 
 /** The grants an agent has: its defaults, its template's layer, then its own changes. */
-export function applyGrantChanges(defaults: readonly Grant[], saved: AgentGrantChanges | undefined): Grant[] {
-  return overlay(templateBase(defaults, saved), saved?.changes, (c) => (c.by === 'dispatcher' ? 'dispatcher' : 'user'));
+export function applyGrantChanges(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): Grant[] {
+  return overlay(templateBase(defaults, saved, facts), saved?.changes, (c) => (c.by === 'dispatcher' ? 'dispatcher' : 'user'), facts);
 }
 
 /** What an agent carries over its defaults, the template's and its own together (its own win): for Copy and Save as template. */
@@ -242,7 +246,7 @@ export interface GrantRow {
 }
 
 /** Every row to show: each default, plus each saved change that isn't one. */
-export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined): GrantRow[] {
+export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges | undefined, facts?: { scribe?: boolean }): GrantRow[] {
   const changes = new Map((saved?.changes ?? []).map((c) => [grantKey(c), c]));
   const template = new Map((saved?.template ?? []).map((c) => [grantKey(c), c]));
   const rows: GrantRow[] = [];
@@ -251,6 +255,10 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
   const entries: Array<{ action: GrantAction; target: GrantTarget; base?: Grant }> = [
     ...defaults.map((g) => ({ action: g.action, target: g.target, base: g })),
 
+    // Observation defaults to Off for ordinary agents, with explicit rows so it can be toggled directly (#4750).
+    { action: 'agent.observe', target: { kind: 'connected' } },
+    { action: 'agent.observe', target: { kind: 'app' } },
+    { action: 'agent.observe', target: { kind: 'any' } },
     // Local Annex status is available to grant in both ordinary-agent and template editors.
     { action: 'project.remove', target: { kind: 'project', project: 'any' } },
     { action: 'annex.read', target: { kind: 'app' } },
@@ -265,10 +273,11 @@ export function grantRows(defaults: readonly Grant[], saved: AgentGrantChanges |
     ...[...changes.values()].map((c) => ({ action: c.action, target: c.target })),
   ];
   for (const e of entries) {
+    if (facts?.scribe && !SCRIBE_ALLOWED_ACTIONS.has(e.action)) continue;
     const key = grantKey(e);
     if (seen.has(key)) continue;
     seen.add(key);
-    const fixed = isFixedGrant(e);
+    const fixed = isFixedGrant(e, facts);
     if (fixed && !e.base) continue;
     const t = fixed ? undefined : template.get(key);
     const change = fixed ? undefined : changes.get(key);
@@ -305,6 +314,7 @@ export const GRANT_ACTION_LABELS: Readonly<Record<GrantAction, string>> = {
   'handoff.send_file': 'Send a file to another computer',
   'memory.write': 'Write memory',
   'agent.read': 'See status, output and settings',
+  'agent.observe': 'Observe activity, snapshots and Scribe records',
   'agent.watch': 'Watch activity across readable agents',
   'agent.message': 'Send messages and files',
   'agent.wake': 'Wake',

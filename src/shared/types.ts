@@ -410,6 +410,10 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   parentProjectPath?: string;
   /** Helpers (#2224): the parent may dispose this agent when its work is done. */
   disposable?: boolean;
+  /** Scribe helper (#4750): observe-only helper owned by the Dispatcher controller. */
+  scribe?: boolean;
+  /** Optional target scopes for a Scribe helper's `agent.observe` and `agent.read` grants (#4750). */
+  scribeTargets?: import('./agent-grants').GrantTarget[];
   /**
    * Helpers (#2224): ISO time the agent was disposed. A disposed agent keeps
    * its row and session history but has no worktree and never spawns.

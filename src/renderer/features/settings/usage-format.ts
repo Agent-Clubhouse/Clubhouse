@@ -1,7 +1,7 @@
 /**
  * Plain text for Settings › Usage. A limit the provider can't report, or a
  * figure no turn reported, reads "unknown": never a percentage, never 0.
- * Every CLI's limits read the same way, as percent used.
+ * Every CLI's limits read the same way, as percent remaining.
  */
 import { formatTokenCount } from '../../../shared/dispatcher-settings-page';
 import type { QuotaBar, QuotaProjection } from '../../../shared/quota-pace';
@@ -16,18 +16,69 @@ export function hasReset(bar: Pick<QuotaBar, 'resetsAt'>, now: number): boolean 
   return !!bar.resetsAt && Date.parse(bar.resetsAt) <= now;
 }
 
-/** Percent used to fill a bar with, or null when there is nothing to say. */
-export function usedFill(bar: QuotaBar, now: number): number | null {
+/** Percent remaining to fill a bar with (100 = full budget, 0 = depleted), or null when there is nothing to say. */
+export function remainingFill(bar: QuotaBar, now: number): number | null {
   if (hasReset(bar, now)) return null;
-  if (bar.limitReached) return 100;
-  return bar.usedPercent === null ? null : Math.min(100, Math.max(0, Math.round(bar.usedPercent)));
+  if (bar.limitReached) return 0;
+  return bar.usedPercent === null ? null : Math.min(100, Math.max(0, Math.round(100 - bar.usedPercent)));
 }
 
-/** "62% used", "Limit reached" or "unknown". */
-export function usedText(bar: QuotaBar, now: number): string {
-  const used = usedFill(bar, now);
-  if (used === null) return 'unknown';
-  return bar.limitReached ? 'Limit reached' : `${used}% used`;
+/** "62% remaining", "Limit reached" or "unknown". */
+export function remainingText(bar: QuotaBar, now: number): string {
+  const remaining = remainingFill(bar, now);
+  if (remaining === null) return 'unknown';
+  return bar.limitReached ? 'Limit reached' : `${remaining}% remaining`;
+}
+
+export interface BarGroup<T extends QuotaBar = QuotaBar> {
+  group: string;
+  bars: T[];
+}
+
+export interface GroupedBars<T extends QuotaBar = QuotaBar> {
+  ungrouped: T[];
+  limiting: BarGroup<T> | null;
+  others: BarGroup<T>[];
+}
+
+/**
+ * Partition normalized quota bars into ungrouped windows and model groups.
+ * When multiple model groups are present, the group with the lowest remaining
+ * budget is surfaced as `limiting` and the rest are returned in `others`.
+ */
+export function groupPlanBars<T extends QuotaBar>(bars: readonly T[], now: number): GroupedBars<T> {
+  const ungrouped: T[] = [];
+  const byGroup = new Map<string, T[]>();
+  for (const bar of bars) {
+    if (!bar.group) {
+      ungrouped.push(bar);
+      continue;
+    }
+    const list = byGroup.get(bar.group);
+    if (list) list.push(bar);
+    else byGroup.set(bar.group, [bar]);
+  }
+  const groups: BarGroup<T>[] = [...byGroup.entries()].map(([group, groupBars]) => ({ group, bars: groupBars }));
+  if (groups.length <= 1) return { ungrouped, limiting: groups[0] ?? null, others: [] };
+
+  let bestIndex = 0;
+  let bestRemaining = Infinity;
+  for (let i = 0; i < groups.length; i++) {
+    let min = Infinity;
+    for (const bar of groups[i].bars) {
+      const remaining = remainingFill(bar, now);
+      if (remaining !== null && remaining < min) min = remaining;
+    }
+    if (min < bestRemaining) {
+      bestRemaining = min;
+      bestIndex = i;
+    }
+  }
+  return {
+    ungrouped,
+    limiting: groups[bestIndex],
+    others: groups.filter((_, i) => i !== bestIndex),
+  };
 }
 
 /** "Resets Mon 9:00 AM", with the date when it is more than a week away. */
