@@ -213,3 +213,82 @@ it('backs the #4666 write channels with registered host routes and telemetry tem
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4140/#4674 logging and read-only app settings channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.LOG.GET_LOG_SETTINGS, 'GET', '/api/v1/app/logging/settings', 'GET /api/v1/app/logging/settings'],
+    [IPC.LOG.SAVE_LOG_SETTINGS, 'PATCH', '/api/v1/app/logging/settings', 'PATCH /api/v1/app/logging/settings'],
+    [IPC.LOG.GET_LOG_NAMESPACES, 'GET', '/api/v1/app/logging/namespaces', 'GET /api/v1/app/logging/namespaces'],
+    [IPC.APP.GET_THEME, 'GET', '/api/v1/app/theme', 'GET /api/v1/app/theme'],
+    [IPC.APP.GET_ORCHESTRATOR_SETTINGS, 'GET', '/api/v1/app/orchestrators', 'GET /api/v1/app/orchestrators'],
+    [IPC.APP.GET_HEADLESS_SETTINGS, 'GET', '/api/v1/app/headless-settings', 'GET /api/v1/app/headless-settings'],
+    [IPC.APP.GET_ORCHESTRATION_SETTINGS, 'GET', '/api/v1/app/orchestration-settings', 'GET /api/v1/app/orchestration-settings'],
+    [IPC.APP.GET_SESSION_SETTINGS, 'GET', '/api/v1/app/session-settings', 'GET /api/v1/app/session-settings'],
+    [IPC.APP.GET_EXPERIMENTAL_SETTINGS, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
+    [IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
+    [IPC.APP.GET_HELPER_ROUTING, 'GET', '/api/v1/mobile/helper-routing', 'GET /api/v1/mobile/helper-routing'],
+    [IPC.APP.GET_USAGE_SUMMARY, 'GET', '/api/v1/app/usage-summary', 'GET /api/v1/app/usage-summary'],
+    [IPC.APP.LIST_SOUND_PACKS, 'GET', '/api/v1/app/sound-packs', 'GET /api/v1/app/sound-packs'],
+    [IPC.APP.GET_UPDATE_STATUS, 'GET', '/api/v1/app/update-status', 'GET /api/v1/app/update-status'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  for (const hostOnlyChannel of [IPC.APP.APPLY_UPDATE, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, IPC.APP.RESOLVE_WORKING_AGENT]) {
+    expect(REMOTE_PARITY_INVENTORY[hostOnlyChannel].kind, hostOnlyChannel).toBe('host-only');
+  }
+});
+
+it('backs the #4140/#4674 app settings write channels and leaves zero unclassified app:* or log:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.APP.SAVE_THEME, 'POST', '/api/v1/app/theme', 'POST /api/v1/app/theme'],
+    [IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, 'PATCH', '/api/v1/app/orchestrators', 'PATCH /api/v1/app/orchestrators'],
+    [IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER, 'POST', '/api/v1/app/orchestrators/hook-server', 'POST /api/v1/app/orchestrators/hook-server'],
+    [IPC.APP.SAVE_HEADLESS_SETTINGS, 'PATCH', '/api/v1/app/headless-settings', 'PATCH /api/v1/app/headless-settings'],
+    [IPC.APP.SET_DEFAULT_ACCESS, 'POST', '/api/v1/app/default-access', 'POST /api/v1/app/default-access'],
+    [IPC.APP.SAVE_ORCHESTRATION_SETTINGS, 'PATCH', '/api/v1/app/orchestration-settings', 'PATCH /api/v1/app/orchestration-settings'],
+    [IPC.APP.SAVE_SESSION_SETTINGS, 'PATCH', '/api/v1/app/session-settings', 'PATCH /api/v1/app/session-settings'],
+    [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'PATCH', '/api/v1/app/settings', 'PATCH /api/v1/app/settings'],
+    [IPC.APP.DELETE_SOUND_PACK, 'DELETE', '/api/v1/app/sound-packs/pack', 'DELETE /api/v1/app/sound-packs/:id'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  expect(ATTR.annexRoute('GET /api/v1/app/default-access').value).toBe('GET /api/v1/app/default-access');
+  for (const key of [
+    'experimental.chat',
+    'experimental.richChatContent',
+    'experimental.themeGradients',
+    'experimental.newChrome',
+    'experimental.goobers',
+    'experimental.dispatcherDebug',
+    'experimental.antigravityProvider',
+  ]) {
+    expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
+  }
+  const remainingAppOrLog = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('app:') || id.startsWith('log:')) && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingAppOrLog).toEqual([]);
+});
+
+it('backs all 6 #4667 legacy-defaults channels with registered routes and telemetry templates and leaves zero unclassified legacy-defaults:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.LEGACY_DEFAULTS.DESCRIBE, 'GET', '/api/v1/projects/project/legacy-defaults', 'GET /api/v1/projects/:id/legacy-defaults'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, 'GET', '/api/v1/projects/project/legacy-defaults/import-preview', 'GET /api/v1/projects/:id/legacy-defaults/import-preview'],
+    [IPC.LEGACY_DEFAULTS.IMPORT, 'POST', '/api/v1/projects/project/legacy-defaults/import', 'POST /api/v1/projects/:id/legacy-defaults/import'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY, 'GET', '/api/v1/projects/project/agents/agent/legacy-defaults/copy-preview', 'GET /api/v1/projects/:id/agents/:id/legacy-defaults/copy-preview'],
+    [IPC.LEGACY_DEFAULTS.COPY, 'POST', '/api/v1/projects/project/agents/agent/legacy-defaults/copy', 'POST /api/v1/projects/:id/agents/:id/legacy-defaults/copy'],
+    [IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, 'GET', '/api/v1/projects/project/legacy-defaults/new-agent-copy-preview', 'GET /api/v1/projects/:id/legacy-defaults/new-agent-copy-preview'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingLegacy = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('legacy-defaults:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingLegacy).toEqual([]);
+});

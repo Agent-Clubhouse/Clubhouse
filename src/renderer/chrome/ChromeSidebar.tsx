@@ -51,10 +51,18 @@ import { FeedbackButton } from '../features/feedback/FeedbackButton';
 import { AppNotices } from '../features/app/AppNotices';
 import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import { DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
+import { DispatcherDebugChildRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
 import { useFollowedLead, useFollowerApprovals } from '../features/dispatcher/leadStore';
 import { dispatcherNeedsYouLine } from '../features/dispatcher/RemoteApprovals';
-import { useDispatcherDebug, useDispatcherWorkOpen } from '../features/dispatcher/dispatcherDebug';
+import {
+  useDispatcherDebug,
+  useDispatcherDebugHelpers,
+  useDispatcherDebugHelpersSync,
+  useDispatcherDebugScribes,
+  useDispatcherDebugTarget,
+  useDispatcherWorkOpen,
+  type DispatcherDebugTarget,
+} from '../features/dispatcher/dispatcherDebug';
 import { visibleRequestAgentId, isDispatcherAgent, useDispatcherAgentId, useDispatcherStore } from '../features/dispatcher/dispatcherStore';
 import { closeProjectFromUi } from '../features/projects/close-project';
 import { useDispatcherPresence } from '../features/dispatcher/useDispatcherPresence';
@@ -433,7 +441,11 @@ export function ChromeSidebar() {
   const remoteAgentIcons = useRemoteProjectStore((s) => s.remoteAgentIcons);
   const localDispatcherSelected = useRemoteDispatcherSelection((s) => s.local);
   const dispatcherWorkOpen = useDispatcherWorkOpen();
+  const dispatcherDebugTarget = useDispatcherDebugTarget();
   const dispatcherWorkId = useDispatcherStore((s) => s.state?.agentId ?? null);
+  useDispatcherDebugHelpersSync(!!dispatcherAgentId && dispatcherDebug && !!dispatcherWorkId);
+  const debugHelpers = useDispatcherDebugHelpers();
+  const debugScribes = useDispatcherDebugScribes();
   // The controller's own running state: `running` is true while either of its agents runs.
   const dispatcherWorkRunning = useDispatcherStore((s) => !!s.state?.workRunning);
   const dispatcherRequestsUnderWay = useDispatcherStore((s) => s.state?.requestsUnderWay ?? 0);
@@ -788,6 +800,7 @@ export function ChromeSidebar() {
     reportChromeFeature('dispatcher_open');
   }, []);
   const openDispatcherWorkRow = useCallback(() => openDispatcher({ work: true }), []);
+  const openDispatcherDebugTarget = useCallback((target: DispatcherDebugTarget) => openDispatcher({ debugTarget: target }), []);
 
   const onShow = useCallback((next: string) => {
     useNetworkSidebarStore.getState().setShow(next);
@@ -957,26 +970,34 @@ export function ChromeSidebar() {
           agent={dispatcherAgent}
           detailed={detailed[dispatcherAgentId]}
           requestsUnderWay={dispatcherRequestsUnderWay}
-          active={dispatcherShown && !dispatcherWorkOpen && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
+          active={dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !selectedRemoteMachine && (!followedLead || localDispatcherSelected)}
           projectPath={dispatcherPath}
           loadError={dispatcherLoadError}
           onSelect={openDispatcherRow}
         />
       )}
       {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (
-        <DispatcherWorkRow
-          agentId={dispatcherWorkId}
-          running={dispatcherWorkRunning}
-          active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
-          onSelect={openDispatcherWorkRow}
-        />
+        <>
+          <DispatcherWorkRow
+            agentId={dispatcherWorkId}
+            running={dispatcherWorkRunning}
+            active={dispatcherShown && dispatcherWorkOpen && !selectedRemoteMachine}
+            onSelect={openDispatcherWorkRow}
+          />
+          <DispatcherDebugChildRows
+            helpers={debugHelpers}
+            scribes={debugScribes}
+            activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
+            onSelect={openDispatcherDebugTarget}
+          />
+        </>
       )}
 
 
       {dispatcherAgentId && dispatcherPresence?.remotes.map((remote) => {
         const target = resolveRemoteDispatcherTarget(remote.machineId, satellites, followedLead?.state.lead?.machine);
         const isLead = target.kind === 'lead';
-        const active = dispatcherShown && !dispatcherWorkOpen && !remoteControllerSelected && (selectedRemoteMachine === remote.machineId
+        const active = dispatcherShown && !dispatcherWorkOpen && !dispatcherDebugTarget && !remoteControllerSelected && (selectedRemoteMachine === remote.machineId
           || isLead && !selectedRemoteMachine && !localDispatcherSelected);
         // Its avatar doesn't depend on where a click goes: the followed lead has one too.
         const chat = remoteDispatcherChat(remote.machineId, satellites) ?? undefined;

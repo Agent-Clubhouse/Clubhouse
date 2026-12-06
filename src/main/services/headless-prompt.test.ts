@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { defaultSpawn, headlessAnswer, runHeadlessPrompt } from './headless-prompt';
-import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, WindowsTreeCleanupError } from '../orchestrators/adapters/structured-spawn';
+import { BACKGROUND_TREE_CLEANUP_ERROR, killStructuredChild, structuredTreeCleanupError, WindowsTreeCleanupError } from '../orchestrators/adapters/structured-spawn';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 import { appLog } from './log-service';
@@ -186,7 +186,27 @@ describe('runHeadlessPrompt with a fake CLI', () => {
     const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
     expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
     expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process tree cleanup failed', { meta: { cleanupStep: step, cleanupOutcome: outcome, ...(exitCode !== undefined && { cleanupExitCode: exitCode }) } });
-    expect(vi.mocked(appLog).mock.calls.every((call) => Object.keys(call[3]?.meta ?? {}).every((key) => ['cleanupStep', 'cleanupOutcome', 'cleanupExitCode'].includes(key)))).toBe(true);
+    expect(vi.mocked(appLog).mock.calls.every((call) => Object.keys(call[3]?.meta ?? {}).every((key) => ['cleanupStep', 'cleanupOutcome', 'cleanupExitCode', 'cleanupElapsedMs', 'cleanupAttempt', 'cleanupNodeIndex'].includes(key)))).toBe(true);
+  });
+
+  it('logs a shared tree cleanup failure once even when both proc error and finish observe it', async () => {
+    vi.mocked(appLog).mockClear();
+    const sharedCause = new WindowsTreeCleanupError('discovery', 'timeout', undefined, { elapsedMs: 10_000, attempt: 2, nodeIndex: 0 });
+    vi.mocked(killStructuredChild).mockImplementationOnce((proc) => {
+      proc.emit('error', structuredTreeCleanupError(sharedCause));
+      return Promise.reject(sharedCause);
+    });
+    const result = await runHeadlessPrompt({ provider: 'fake', model: 'm', prompt: 'inert' }, { provider: () => fakeProvider('stream', [], { processGroup: true }), workDir, spawn });
+    expect(result).toEqual({ ok: false, error: 'Process tree cleanup is incomplete.' });
+    const cleanupLogs = vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Process tree cleanup failed');
+    expect(cleanupLogs).toHaveLength(1);
+    expect(cleanupLogs[0]?.[3]?.meta).toEqual({
+      cleanupStep: 'discovery',
+      cleanupOutcome: 'timeout',
+      cleanupElapsedMs: 10_000,
+      cleanupAttempt: 2,
+      cleanupNodeIndex: 0,
+    });
   });
 
   it('stops a run that takes too long, with its whole process tree', async () => {

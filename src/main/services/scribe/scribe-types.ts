@@ -8,7 +8,8 @@
  *   and append-only `corrections[]` (never silently overwriting `title`/`summary`).
  */
 
-import type { ScribeCollectedEvent } from './event-collector';
+import type { ScribeCollectedEvent, ScribeTarget } from './event-collector';
+import type { ScribeInactivityAlert } from './inactivity-alerts';
 import { validateScribeId } from './scribe-paths';
 
 export const SCRIBE_EPISODE_SCHEMA_VERSION = 1 as const;
@@ -113,6 +114,31 @@ export function emptyScribeSpend(): ScribeSpendSummary {
   };
 }
 
+export type ScribeWakeMode = 'coalesce' | 'interval';
+
+export interface ScribeWakePolicy {
+  mode: ScribeWakeMode;
+  /** Coalesce window in seconds (10–600) for `coalesce` mode. */
+  coalesceSeconds?: number;
+  /** Optional periodic check / heartbeat interval in minutes. */
+  maxQuietMinutes?: number;
+  throttle?: { maxRuns: number; perMinutes: number };
+}
+
+export type ScribeSandboxMode = 'read-only' | 'full_access' | 'inherited';
+
+export interface ScribeExampleBrief {
+  id: string;
+  title: string;
+  brief: string;
+  goals?: string[];
+  defaultDurationMinutes: number;
+  wakePolicy: ScribeWakePolicy;
+  inactivityAlerts?: ScribeInactivityAlert[];
+  builtIn: boolean;
+  updatedAt: number;
+}
+
 export interface ScribeRecord {
   id: string;
   title?: string;
@@ -127,6 +153,25 @@ export interface ScribeRecord {
   createdAt: number;
   updatedAt: number;
   expiresAt?: string;
+  /** Free-form observation brief ("watching X, optionally looking for Y") (#4755). */
+  brief?: string;
+  /** Optional focus items / hypotheses to track (#4755). */
+  goals?: string[];
+  /** Watched target set (#4755). */
+  targets?: ScribeTarget[];
+  /** Wake policy governing the host-owned hidden wake Action (#4755). */
+  wakePolicy?: ScribeWakePolicy;
+  /** Deterministic host-owned inactivity alert configs bound to this scribe (#4753, #4755). */
+  inactivityAlerts?: ScribeInactivityAlert[];
+  createdBy?: 'user' | 'dispatcher';
+  /** Host-owned hidden wake Action name (`scribe-wake:<scribeId>`) (#4755). */
+  wakeActionKey?: string;
+  /** Truthful sandbox enforcement status for this scribe's provider/access (#4755). */
+  sandboxMode?: ScribeSandboxMode;
+  provider?: string;
+  model?: string;
+  effort?: string | null;
+  lastPassAt?: number;
 }
 
 export interface ScribeRegistryFile {

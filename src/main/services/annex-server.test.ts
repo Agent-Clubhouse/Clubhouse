@@ -159,6 +159,7 @@ vi.mock('./experimental-settings', () => {
   const savedSettingsUnreadable = vi.fn(() => false);
   return {
     getSettings,
+    getSettingsForRenderer: getSettings,
     savedSettingsUnreadable,
     isGraduatedFeatureOn: (key: string) => !savedSettingsUnreadable() && getSettings()[key] !== false,
     saveSettings: vi.fn(),
@@ -15443,6 +15444,105 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote app settings and logging parity routes (#4140, #4674)', () => {
+    it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      vi.mocked(projectStore.list).mockResolvedValue([] as never);
+      const { port } = await startAndPair();
+
+      const getRoutes = [
+        '/api/v1/app/logging/settings',
+        '/api/v1/app/logging/namespaces',
+        '/api/v1/app/theme',
+        '/api/v1/app/orchestrators',
+        '/api/v1/app/headless-settings',
+        '/api/v1/app/orchestration-settings',
+        '/api/v1/app/session-settings',
+        '/api/v1/app/experimental-settings',
+        '/api/v1/app/usage-summary?days=1',
+        '/api/v1/app/sound-packs',
+        '/api/v1/app/update-status',
+      ];
+      for (const route of getRoutes) {
+        const res = await request(port, 'GET', route);
+        expect(res.status, `paired GET ${route}`).toBe(200);
+        expect(() => JSON.parse(res.body), `json ${route}`).not.toThrow();
+      }
+
+      // Invalid usage summary query is refused at the host boundary
+      const badUsage = await request(port, 'GET', '/api/v1/app/usage-summary?days=3');
+      expect(badUsage.status).toBe(400);
+      expect(JSON.parse(badUsage.body).error).toBe('invalid_query');
+
+      // Invalid helper-routing refresh query is refused
+      const badRefresh = await request(port, 'GET', '/api/v1/mobile/helper-routing?refresh=maybe');
+      expect(badRefresh.status).toBe(400);
+      expect(JSON.parse(badRefresh.body).error).toBe('invalid_query');
+
+      // Unpaired callers are refused on all read and write routes
+      for (const route of getRoutes) {
+        asUnpaired();
+        const res = await request(port, 'GET', route);
+        expect(res.status, `unpaired GET ${route}`).toBe(401);
+      }
+      asUnpaired();
+      const unpairedWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(unpairedWrite.status).toBe(401);
+
+      // Satellite-only peers are refused on the logging write route
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      const satWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(satWrite.status).toBe(403);
+      expect(JSON.parse(satWrite.body).error).toBe('peer_role_not_allowed');
+    });
+
+    it('enforces authorization and validation on PR 2 app settings write routes', async () => {
+      const { port } = await startAndPair();
+
+      const accessRes = await request(port, 'GET', '/api/v1/app/default-access');
+      expect(accessRes.status).toBe(200);
+      expect(JSON.parse(accessRes.body)).toMatchObject({ revision: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+      // Invalid bodies / ids refused with 400
+      expect((await request(port, 'POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'nonexistent-theme-xyz' })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/orchestrators', { expectedRevision: 'bad' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/app/orchestrators/hook-server', { expectedRevision: 'a'.repeat(64), orchestratorId: '../bad', enabled: true })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/headless-settings', { expectedRevision: 'a'.repeat(64), defaultMode: 'nope' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'nope' })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 0 })).status).toBe(400);
+      expect((await request(port, 'PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: 'yes' })).status).toBe(400);
+      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/..%2Fevil')).status).toBe(400);
+      expect((await request(port, 'DELETE', '/api/v1/app/sound-packs/plugin%3Afoo')).status).toBe(400);
+
+      const writeRoutes: Array<['POST' | 'PATCH' | 'DELETE', string, Record<string, unknown> | undefined]> = [
+        ['POST', '/api/v1/app/theme', { expectedRevision: 'a'.repeat(64), themeId: 'dracula' }],
+        ['PATCH', '/api/v1/app/orchestrators', { expectedRevision: 'a'.repeat(64), enabled: ['claude-code'] }],
+        ['POST', '/api/v1/app/orchestrators/hook-server', { expectedRevision: 'a'.repeat(64), orchestratorId: 'claude-code', enabled: true }],
+        ['PATCH', '/api/v1/app/headless-settings', { expectedRevision: 'a'.repeat(64), defaultMode: 'headless' }],
+        ['POST', '/api/v1/app/default-access', { expectedRevision: 'a'.repeat(64), level: 'ask' }],
+        ['PATCH', '/api/v1/app/orchestration-settings', { expectedRevision: 'a'.repeat(64), globalHelperCap: 4 }],
+        ['PATCH', '/api/v1/app/session-settings', { expectedRevision: 'a'.repeat(64), promptForName: false }],
+        ['DELETE', '/api/v1/app/sound-packs/retro', undefined],
+      ];
+
+      // Unpaired callers refused with 401
+      for (const [method, route, body] of writeRoutes) {
+        asUnpaired();
+        const res = await request(port, method, route, body);
+        expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+      }
+
+      // Satellite-only peers refused with 403
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of writeRoutes) {
+        const res = await request(port, method, route, body);
+        expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+      }
+    });
+  });
+
   describe('remote durable config routes (#4667)', () => {
     it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
       const saved = {
@@ -15741,6 +15841,149 @@ describe('annex-server', () => {
         expect(await fs.promises.readFile(path.join(templatesDir, 'plugin-demo-bot', 'README.md'), 'utf8')).toBe('# Bot');
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/source-agent-templates/plugin-demo-bot')).status).toBe(200);
         await expect(fs.promises.stat(path.join(templatesDir, 'plugin-demo-bot'))).rejects.toThrow();
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('remote legacy-defaults parity routes (#4667)', () => {
+    it('serves all 6 legacy-defaults routes with pairing/role checks, secret redaction and non-destructive writes', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-legacy-defaults-'));
+      const wtDir = path.join(root, '.clubhouse', 'agents', 'plain-1');
+      try {
+        await fs.promises.mkdir(wtDir, { recursive: true });
+        await fs.promises.mkdir(path.join(root, '.clubhouse'), { recursive: true });
+        await fs.promises.writeFile(
+          path.join(root, '.clubhouse', 'settings.json'),
+          JSON.stringify({
+            agentDefaults: {
+              instructions: 'Project legacy rule token=sk-secret1234567890123456',
+              permissions: { allow: ['Read(*)'], deny: ['Bash(rm -rf *)'] },
+              mcpJson: JSON.stringify({
+                mcpServers: {
+                  gh: { command: 'npx', args: ['--token', 'ghp_1234567890abcdefghij123456'], env: { API_KEY: 'super-secret-val', MODE: 'fast' } },
+                },
+              }),
+              buildCommand: 'npm run build',
+            },
+          }),
+          'utf8',
+        );
+        const savedPlain = {
+          id: 'durable-plain',
+          name: 'Plain One',
+          color: 'indigo',
+          orchestrator: 'claude-code',
+          worktreePath: wtDir,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project One', path: root }] as never);
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([savedPlain] as never);
+        vi.mocked(agentConfigModule.getDurableConfig).mockImplementation(async (_p, id) => (id === 'durable-plain' ? savedPlain : null) as never);
+        vi.mocked(agentConfigModule.updateDurableConfig).mockResolvedValue(savedPlain as never);
+        vi.mocked(agentSystem.resolveOrchestrator).mockResolvedValue({
+          id: 'claude-code',
+          displayName: 'Claude Code',
+          conventions: {
+            configDir: '.claude',
+            localInstructionsFile: 'CLAUDE.md',
+            legacyInstructionsFile: 'CLAUDE.md',
+            localSettingsFile: 'settings.local.json',
+            mcpConfigFile: '.mcp.json',
+            skillsDir: 'skills',
+            agentTemplatesDir: 'agents',
+          },
+          writeInstructions: async (dir: string, content: string) => {
+            await fs.promises.writeFile(path.join(dir, 'CLAUDE.md'), content, 'utf8');
+          },
+        } as never);
+
+        const { port } = await startAndPair();
+
+        // Unpaired callers refused with 401 on all 6 routes
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults', undefined],
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview', undefined],
+          ['POST', '/api/v1/projects/proj-1/legacy-defaults/import', {}],
+          ['GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview', undefined],
+          ['POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {}],
+          ['GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron', undefined],
+        ];
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on all 6 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Invalid IDs / query / body / oversized body refused with 400 / 413
+        expect((await request(port, 'GET', '/api/v1/projects/..%2Fetc/legacy-defaults')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults?extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { extra: true })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', { pad: 'x'.repeat(5000) })).status).toBe(413);
+        expect((await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=..%2Fbad')).status).toBe(400);
+
+        // 1. Describe returns redacted summary and never leaks secrets
+        const descRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults');
+        expect(descRes.status).toBe(200);
+        expect(descRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(descRes.body).not.toContain('super-secret-val');
+        expect(descRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(descRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          summary: expect.objectContaining({ hasValues: true, mcpJsonValid: true }),
+        });
+
+        // 2. Preview import (read-only)
+        const previewImportRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/import-preview');
+        expect(previewImportRes.status).toBe(200);
+        expect(JSON.parse(previewImportRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          preview: expect.objectContaining({ parts: expect.any(Array), notes: expect.any(Array) }),
+        });
+
+        // 3. Preview copy into existing plain agent (read-only)
+        const previewCopyRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy-preview');
+        expect(previewCopyRes.status).toBe(200);
+        expect(JSON.parse(previewCopyRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          agentId: 'durable-plain',
+          preview: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
+        });
+
+        // 4. Preview copy into new agent (read-only)
+        const previewNewRes = await request(port, 'GET', '/api/v1/projects/proj-1/legacy-defaults/new-agent-copy-preview?name=keen-heron');
+        expect(previewNewRes.status).toBe(200);
+        expect(JSON.parse(previewNewRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          preview: expect.objectContaining({ agentName: 'keen-heron', blocked: null }),
+        });
+
+        // 5. Copy into existing plain agent writes to worktree and keeps saved legacy defaults intact
+        const copyRes = await request(port, 'POST', '/api/v1/projects/proj-1/agents/durable-plain/legacy-defaults/copy', {});
+        expect(copyRes.status).toBe(200);
+        expect(JSON.parse(copyRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          agentId: 'durable-plain',
+          result: expect.objectContaining({ agentName: 'Plain One', blocked: null }),
+        });
+        // 6. Import as parts creates library parts additively and leaves saved legacy defaults untouched
+        const importRes = await request(port, 'POST', '/api/v1/projects/proj-1/legacy-defaults/import', {});
+        expect(importRes.status).toBe(200);
+        expect(JSON.parse(importRes.body)).toMatchObject({
+          projectId: 'proj-1',
+          result: expect.objectContaining({ created: expect.any(Array), existing: expect.any(Array), notes: expect.any(Array) }),
+        });
+        const savedAfter = JSON.parse(await fs.promises.readFile(path.join(root, '.clubhouse', 'settings.json'), 'utf8'));
+        expect(savedAfter.agentDefaults.buildCommand).toBe('npm run build');
+        expect(savedAfter.agentDefaults.instructions).toContain('Project legacy rule');
       } finally {
         await fs.promises.rm(root, { recursive: true, force: true });
       }

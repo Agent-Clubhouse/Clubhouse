@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
-  InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex, InspectorSessions, InspectorSkills,
+  InspectorHelpersAndScribes, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex, InspectorSessions, InspectorSkills,
 } from '../../../../shared/dispatcher-inspector';
 import { useOrchestratorStore } from '../../../stores/orchestratorStore';
 import { formatWhen } from '../../agents/chat/MessageBlocks';
+import { useDispatcherDebugStore } from '../dispatcherDebug';
+import { useDispatcherStore } from '../dispatcherStore';
+import { DISPATCHER_OFF } from '../../../../shared/dispatcher-types';
 import { DispatcherInspector, SHOWN_CHARS } from './DispatcherInspector';
 import { requestErrorText, sessionMarks, sessionSince } from './inspector-text';
 
@@ -50,6 +53,46 @@ const ACCESS: InspectorMemoryAccess = {
   total: 3,
 };
 
+const HELPERS_AND_SCRIBES: InspectorHelpersAndScribes = {
+  helpers: [
+    {
+      agentId: 'ctrl_h1',
+      name: 'ci-triage',
+      status: 'running',
+      provider: 'claude-code',
+      model: 'sonnet',
+      effort: 'medium',
+      targetProjectPath: '/repos/app',
+      createdAt: '2026-11-30T10:05:00.000Z',
+      startedAt: START + 300_000,
+    },
+  ],
+  scribes: [
+    {
+      scribeId: 'watch-1',
+      title: 'Overnight watch',
+      status: 'active',
+      running: true,
+      activeHelperAgentId: 'scribe_p2',
+      latestHelperAgentId: 'scribe_p2',
+      provider: 'codex-cli',
+      model: 'gpt-5-mini',
+      effort: 'low',
+      expiresAt: '2099-12-01T10:00:00.000Z',
+      createdAt: START,
+      updatedAt: START + 60_000,
+      lastPass: 2,
+      lastPassAt: START + 60_000,
+      cursor: 18,
+      brief: 'Watch agents overnight.',
+      goals: [],
+      workingNotes: 'All quiet.',
+      openFindingsCount: 1,
+      spend: { inputTokens: 900, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 250, reasoningTokens: null, turns: 2 },
+    },
+  ],
+};
+
 const api = () => window.clubhouse.dispatcher.inspector;
 
 beforeEach(() => {
@@ -60,8 +103,13 @@ beforeEach(() => {
   vi.spyOn(api(), 'skills').mockResolvedValue(SKILLS);
   vi.spyOn(api(), 'memoryIndex').mockResolvedValue(INDEX);
   vi.spyOn(api(), 'memoryAccess').mockResolvedValue(ACCESS);
+  vi.spyOn(api(), 'helpers').mockResolvedValue(HELPERS_AND_SCRIBES);
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  useDispatcherStore.getState().setState(DISPATCHER_OFF);
+});
 
 describe('DispatcherInspector', () => {
   it('shows each role with its CLI and session start, and marks files active, running, saved or inactive', async () => {
@@ -193,6 +241,52 @@ describe('DispatcherInspector', () => {
     fireEvent.click(screen.getByTestId('inspector-refresh'));
     await waitFor(() => expect(api().instructions).toHaveBeenCalledTimes(2));
     expect(api().memoryAccess).toHaveBeenCalledTimes(2);
+    expect(api().helpers).toHaveBeenCalledTimes(2);
+  });
+
+  it('lists controller helpers and scribes under Helpers & Scribes, loads scribe detail lazily, and opens streams', async () => {
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, flagOn: true, agentId: 'disp-work', path: 'd', chatAgentId: 'disp', chatPath: 'c', config: null });
+    useDispatcherDebugStore.setState({ on: true });
+    const detailSpy = vi.spyOn(api(), 'scribeDetail').mockResolvedValue({
+      scribe: { ...HELPERS_AND_SCRIBES.scribes[0], rawEventCount: 24, episodeCount: 2 },
+      recentEpisodes: [{
+        id: 'ep_2',
+        pass: 2,
+        ts: START + 60_000,
+        cursorFrom: 10,
+        cursorTo: 18,
+        summary: 'All agents healthy.',
+        observedCounts: { turns: 4 },
+        openThreads: [],
+        findingIds: [],
+        spend: { inputTokens: 450, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 120, reasoningTokens: null, turns: 1 },
+      }],
+      passHelpers: [],
+    });
+
+    render(<DispatcherInspector />);
+    const section = await screen.findByTestId('inspector-helpers-scribes');
+    expect(within(section).getByRole('heading', { name: 'Helpers & Scribes' })).toBeInTheDocument();
+    const helperRow = await screen.findByTestId('inspector-helper-ctrl_h1');
+    expect(helperRow.textContent).toContain('ci-triage');
+    expect(helperRow.textContent).toContain('Claude Code · sonnet · medium');
+
+    const scribeRow = screen.getByTestId('inspector-scribe-watch-1');
+    expect(scribeRow.textContent).toContain('Overnight watch');
+    expect(scribeRow.textContent).toContain('Cursor 18, 2 passes, 1 open finding');
+    expect(scribeRow.textContent).toContain('Spend 2 turns, 900 input, 250 output');
+    expect(detailSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(within(scribeRow).getByTestId('inspector-scribe-watch-1-toggle'));
+    expect(detailSpy).toHaveBeenCalledWith('watch-1');
+    const detail = await within(scribeRow).findByTestId('inspector-scribe-watch-1-detail');
+    expect(detail.textContent).toContain('24 raw events, 2 episodes');
+    expect(detail.textContent).toContain('Watch agents overnight.');
+    expect(detail.textContent).toContain('All quiet.');
+    expect(detail.textContent).toContain('All agents healthy.');
+
+    fireEvent.click(within(helperRow).getByTestId('inspector-helper-ctrl_h1-open'));
+    expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'helper', agentId: 'ctrl_h1' });
   });
 });
 

@@ -113,7 +113,7 @@ test('Settings > Dispatcher: identity, behavior, connected agents, and Forget ev
 
   await openDispatcherSettings(w);
   const page = w.locator('[data-testid="dispatcher-settings"]');
-  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Behavior', 'Connected agents', 'Reset']);
+  await expect(page.getByRole('heading', { level: 3 })).toHaveText(['Identity', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
   for (const gone of ['#dispatcher-cli', '#dispatcher-context', '#dispatcher-access', '#dispatcher-runtime']) {
     await expect(page.locator(gone)).toHaveCount(0);
   }

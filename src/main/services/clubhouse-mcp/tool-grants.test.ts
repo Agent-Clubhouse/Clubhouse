@@ -318,7 +318,12 @@ describe('tool grant declarations (#2967)', () => {
       scribe_search: agent.observe on app
       scribe_read_raw: agent.observe on app
       scribe_read_episodes: agent.observe on app
-      scribe_list_findings: agent.observe on app"
+      scribe_list_findings: agent.observe on app
+      start_scribe: agent.observe on app; agent.create on my_helpers
+      update_scribe: agent.observe on app; agent.create on my_helpers
+      extend_scribe: agent.observe on app; agent.create on my_helpers
+      stop_scribe: agent.observe on app
+      list_scribes: agent.observe on app"
     `);
   });
 });

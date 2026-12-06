@@ -3,7 +3,6 @@
   "issue": "#4528",
   "sourceCommit": "fb187fab0e7a21a10b411e0e0948a007aadbb3a4",
   "files": {
-    "e2e/agent-list-ui.spec.ts": 19,
     "e2e/agent-real-cli.spec.ts": 1,
     "e2e/annex-v2/full-demo.spec.ts": 1,
     "e2e/annex-v2/helpers.ts": 4,

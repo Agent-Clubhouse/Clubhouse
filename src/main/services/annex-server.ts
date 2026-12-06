@@ -7,6 +7,8 @@ import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './an
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
 import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
+import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
+import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
   DurableConfigRouteError,
@@ -32,6 +34,7 @@ import {
 } from './annex-plugin-agent-config';
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
+import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
 import * as agentSettingsService from './agent-settings-service';
@@ -5552,6 +5555,378 @@ const handleProjectAgentBackupRestoreRoute = agentParityWriteRoute(
   'restore_backup_failed',
 );
 
+const APP_PARITY_WRITE_MAX_BYTES = 128 * 1024;
+
+function appParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('app_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex app parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function appParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('app_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, APP_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw write payload.
+      if (err instanceof Error && err.message === 'body_too_large') {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex app parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+let annexLegacyDefaultsHost: ReturnType<typeof createDefaultAnnexLegacyDefaultsHost> | null = null;
+function getAnnexLegacyDefaults() {
+  return (annexLegacyDefaultsHost ??= createDefaultAnnexLegacyDefaultsHost());
+}
+
+function legacyDefaultsReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or legacy defaults content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex legacy defaults read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function legacyDefaultsWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<LegacyDefaultsReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('legacy_defaults_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      let rawText: string;
+      try {
+        rawText = (await readCappedBody(ctx.req, LEGACY_DEFAULTS_PARITY_LIMITS.maxBodyBytes)).toString('utf8').trim();
+      } catch (error) {
+        if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+        sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (rawText.length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length > 0) {
+          sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+          return;
+        }
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      const reply = await run(ctx, match, authorized);
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or legacy defaults content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex legacy defaults write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function decodeSafeId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isSafeRemoteConfigId(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+const handleLegacyDefaultsDescribeRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().describeForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_describe_failed');
+
+const handleLegacyDefaultsPreviewImportRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewImportForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_preview_import_failed');
+
+const handleLegacyDefaultsImportRoute = legacyDefaultsWriteRoute(async (_ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().importForRemote({ id: project.id, path: project.path }, authorized);
+}, 'legacy_defaults_import_failed');
+
+const handleLegacyDefaultsPreviewCopyRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  const agentId = decodeSafeId(match[2]);
+  if (!projectId || !agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewCopyForRemote({ id: project.id, path: project.path }, agentId, authorized);
+}, 'legacy_defaults_preview_copy_failed');
+
+const handleLegacyDefaultsCopyRoute = legacyDefaultsWriteRoute(async (_ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  const agentId = decodeSafeId(match[2]);
+  if (!projectId || !agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().copyForRemote({ id: project.id, path: project.path }, agentId, authorized);
+}, 'legacy_defaults_copy_failed');
+
+const handleLegacyDefaultsPreviewCopyNewRoute = legacyDefaultsReadRoute(async (ctx, match, authorized) => {
+  const projectId = decodeSafeId(match[1]);
+  if (!projectId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'name' && key !== 'orchestrator') return { status: 400, body: { error: 'invalid_query' } };
+  }
+  const names = query.getAll('name');
+  const orchestrators = query.getAll('orchestrator');
+  if (names.length !== 1 || orchestrators.length > 1) return { status: 400, body: { error: 'invalid_query' } };
+  const project = await findProjectById(projectId);
+  if (!authorized()) return { status: 403, body: { error: 'authorization_revoked' } };
+  if (!project) return { status: 404, body: { error: 'project_not_found' } };
+  return getAnnexLegacyDefaults().previewCopyNewForRemote(
+    { id: project.id, path: project.path },
+    names[0],
+    orchestrators.length === 1 ? orchestrators[0] : undefined,
+    authorized,
+  );
+}, 'legacy_defaults_preview_copy_new_failed');
+
+let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
+function getAnnexAppParity() {
+  return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
+    broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
+    broadcastThemeChanged: () => broadcastThemeChanged(),
+  }));
+}
+
+const handleAppLoggingSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readLoggingSettings(authorized),
+  'logging_settings_read_failed',
+);
+const handleAppLoggingSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveLoggingSettings(body, authorized),
+  'logging_settings_write_failed',
+);
+const handleAppLoggingNamespacesRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readLoggingNamespaces(authorized),
+  'logging_namespaces_failed',
+);
+const handleAppThemeGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readTheme(authorized),
+  'theme_read_failed',
+);
+const handleAppThemeSaveRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveTheme(body, authorized),
+  'theme_write_failed',
+);
+const handleAppOrchestratorsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readOrchestratorSettings(authorized),
+  'orchestrator_settings_read_failed',
+);
+const handleAppOrchestratorsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveOrchestratorSettings(body, authorized),
+  'orchestrator_settings_write_failed',
+);
+const handleAppOrchestratorHookServerRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().setOrchestratorHookServer(body, authorized),
+  'orchestrator_hook_server_failed',
+);
+const handleAppHeadlessSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readHeadlessSettings(authorized),
+  'headless_settings_read_failed',
+);
+const handleAppHeadlessSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveHeadlessSettings(body, authorized),
+  'headless_settings_write_failed',
+);
+const handleAppDefaultAccessGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readDefaultAccess(authorized),
+  'default_access_read_failed',
+);
+const handleAppDefaultAccessSetRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().setDefaultAccess(body, authorized),
+  'default_access_write_failed',
+);
+const handleAppOrchestrationSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readOrchestrationSettings(authorized),
+  'orchestration_settings_read_failed',
+);
+const handleAppOrchestrationSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveOrchestrationSettings(body, authorized),
+  'orchestration_settings_write_failed',
+);
+const handleAppSessionSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readSessionSettings(authorized),
+  'session_settings_read_failed',
+);
+const handleAppSessionSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveSessionSettings(body, authorized),
+  'session_settings_write_failed',
+);
+const handleAppExperimentalSettingsGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readExperimentalSettings(authorized),
+  'experimental_settings_read_failed',
+);
+const handleAppUsageSummaryGetRoute = appParityReadRoute(
+  (ctx, _match, authorized) => getAnnexAppParity().readUsageSummary(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'usage_summary_failed',
+);
+const handleAppSoundPacksGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readSoundPacks(authorized),
+  'sound_packs_read_failed',
+);
+const handleAppSoundPackDeleteRoute = appParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexAppParity().deleteSoundPack(match[1], body, authorized),
+  'sound_pack_delete_failed',
+);
+const handleAppUpdateStatusGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
+  'update_status_read_failed',
+);
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -7380,6 +7755,12 @@ async function handleMobileDispatcherSettingsRoute(ctx: AnnexRouteContext): Prom
 async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<void> {
   try {
     const query = new URL(ctx.req.url ?? '', 'http://annex').searchParams;
+    const refreshValues = query.getAll('refresh');
+    if (refreshValues.length > 1 || (refreshValues.length === 1 && refreshValues[0] !== 'true' && refreshValues[0] !== 'false')) {
+      sendJson(ctx.res, 400, { error: 'invalid_query' });
+      return;
+    }
+    const refresh = refreshValues.length === 1 ? refreshValues[0] === 'true' : undefined;
     const agentId = query.get('agentId') ?? undefined;
     const projectId = query.get('projectId') ?? undefined;
     const agent = agentId ? await findMobileAgent(agentId) : undefined;
@@ -7388,7 +7769,7 @@ async function handleMobileHelperRoutingRoute(ctx: AnnexRouteContext): Promise<v
     if (projectId && !project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
     // The Dispatcher's folder has no project of its own, and it can't use presets.
     const routingProject = project ?? (agentId && activeDispatcher(agentId) ? undefined : agent?.project);
-    const settings = await mobileHelperRouting({ projectPath: routingProject?.path, agentId, agent });
+    const settings = await mobileHelperRouting({ projectPath: routingProject?.path, agentId, agent, refresh });
     sendJson(ctx.res, 200, { version: 1, epoch: mobileCommands.epoch, ...settings });
   } catch (err) {
     // telemetry-exempt: read errors are bounded in the API response, and logged here.
@@ -8408,6 +8789,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-skills\/([^/?]+)$/, handler: handleDeleteSourceSkillRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleWriteSourceAgentTemplateRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleDeleteSourceAgentTemplateRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults(?:\?.*)?$/, handler: handleLegacyDefaultsDescribeRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewImportRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/import$/, handler: handleLegacyDefaultsImportRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy$/, handler: handleLegacyDefaultsCopyRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/new-agent-copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyNewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },
@@ -8429,6 +8816,27 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/reorder$/, handler: handleProjectReorderRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/clubhouse-files$/, handler: handleProjectClubhouseFilesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/state$/, handler: handleProjectStateApplyRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/theme$/, handler: handleAppThemeGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/theme$/, handler: handleAppThemeSaveRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/orchestrators$/, handler: handleAppOrchestratorsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/orchestrators$/, handler: handleAppOrchestratorsPatchRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/orchestrators\/hook-server$/, handler: handleAppOrchestratorHookServerRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/headless-settings$/, handler: handleAppHeadlessSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/headless-settings$/, handler: handleAppHeadlessSettingsPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/default-access$/, handler: handleAppDefaultAccessGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/default-access$/, handler: handleAppDefaultAccessSetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/orchestration-settings$/, handler: handleAppOrchestrationSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/orchestration-settings$/, handler: handleAppOrchestrationSettingsPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/session-settings$/, handler: handleAppSessionSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/session-settings$/, handler: handleAppSessionSettingsPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/experimental-settings$/, handler: handleAppExperimentalSettingsGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/usage-summary(\?.*)?$/, handler: handleAppUsageSummaryGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

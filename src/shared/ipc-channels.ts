@@ -684,6 +684,27 @@ export const IPC = {
     AGENT_SET_GRANT: 'annex-client:agent-set-grant',
     AGENT_RESET_GRANTS: 'annex-client:agent-reset-grants',
     AGENT_RESTORE_FROM_BACKUP: 'annex-client:agent-restore-from-backup',
+    APP_GET_LOGGING_SETTINGS: 'annex-client:app-get-logging-settings',
+    APP_SAVE_LOGGING_SETTINGS: 'annex-client:app-save-logging-settings',
+    APP_GET_LOGGING_NAMESPACES: 'annex-client:app-get-logging-namespaces',
+    APP_GET_THEME: 'annex-client:app-get-theme',
+    APP_SAVE_THEME: 'annex-client:app-save-theme',
+    APP_GET_ORCHESTRATOR_SETTINGS: 'annex-client:app-get-orchestrator-settings',
+    APP_SAVE_ORCHESTRATOR_SETTINGS: 'annex-client:app-save-orchestrator-settings',
+    APP_SET_ORCHESTRATOR_HOOK_SERVER: 'annex-client:app-set-orchestrator-hook-server',
+    APP_GET_HEADLESS_SETTINGS: 'annex-client:app-get-headless-settings',
+    APP_SAVE_HEADLESS_SETTINGS: 'annex-client:app-save-headless-settings',
+    APP_GET_DEFAULT_ACCESS: 'annex-client:app-get-default-access',
+    APP_SET_DEFAULT_ACCESS: 'annex-client:app-set-default-access',
+    APP_GET_ORCHESTRATION_SETTINGS: 'annex-client:app-get-orchestration-settings',
+    APP_SAVE_ORCHESTRATION_SETTINGS: 'annex-client:app-save-orchestration-settings',
+    APP_GET_SESSION_SETTINGS: 'annex-client:app-get-session-settings',
+    APP_SAVE_SESSION_SETTINGS: 'annex-client:app-save-session-settings',
+    APP_GET_EXPERIMENTAL_SETTINGS: 'annex-client:app-get-experimental-settings',
+    APP_GET_USAGE_SUMMARY: 'annex-client:app-get-usage-summary',
+    APP_LIST_SOUND_PACKS: 'annex-client:app-list-sound-packs',
+    APP_DELETE_SOUND_PACK: 'annex-client:app-delete-sound-pack',
+    APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
   },
   GROUP_PROJECT: {
     CREATE: 'group-project:create',
@@ -897,6 +918,10 @@ export const IPC = {
     INSPECT_MEMORY_PAGE: 'dispatcher:inspect-memory-page',
     /** Inspector: the memory access record, most recent first. */
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
+    /** Inspector (#4757): controller generic helpers and scribes, read-only and debug-gated. */
+    INSPECT_HELPERS: 'dispatcher:inspect-helpers',
+    /** Inspector (#4757): one scribe's read-only debug detail (brief, cursor, working notes, episodes, spend). */
+    INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
   },
   HOOK_SERVER: {
   },
@@ -963,5 +988,24 @@ export const IPC = {
     GET_STATE: 'telemetry:get-state',
     /** Main → renderer broadcast: { enabled, level } changed. */
     STATE_CHANGED: 'telemetry:state-changed',
+  },
+  /** Scribe UI management on the Dispatcher (#4756). */
+  SCRIBE: {
+    GET_OVERVIEW: 'scribe:get-overview',
+    UPDATE_SETTINGS: 'scribe:update-settings',
+    PRUNE_STORAGE: 'scribe:prune-storage',
+    CLEAR_STORAGE: 'scribe:clear-storage',
+    START: 'scribe:start',
+    UPDATE: 'scribe:update',
+    EXTEND: 'scribe:extend',
+    STOP: 'scribe:stop',
+    UPDATE_FINDING: 'scribe:update-finding',
+    CREATE_BRIEF: 'scribe:create-brief',
+    UPDATE_BRIEF: 'scribe:update-brief',
+    DUPLICATE_BRIEF: 'scribe:duplicate-brief',
+    DELETE_BRIEF: 'scribe:delete-brief',
+    RESET_BRIEFS: 'scribe:reset-briefs',
+    /** Main → renderer broadcast whenever Scribe state, settings, findings, or briefs change. */
+    CHANGED: 'scribe:changed',
   },
 } as const;

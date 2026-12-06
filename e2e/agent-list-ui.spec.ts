@@ -74,6 +74,84 @@ async function getDurableAgentOrder(): Promise<string[]> {
   });
 }
 
+/** Read whether the completed footer items container is currently collapsed. */
+async function isCompletedCollapsed(): Promise<boolean> {
+  const maxHeight = await window
+    .locator('[data-testid="completed-items"]')
+    .evaluate((el) => el.style.maxHeight);
+  return maxHeight === '0px' || maxHeight === '0';
+}
+
+/**
+ * Wait until the completed footer toggle and collapsible items container have
+ * finished their CSS transitions and settled into their final rendered geometry.
+ */
+async function waitForCompletedSectionSettled(collapsed: boolean) {
+  const toggle = window.locator('[data-testid="completed-toggle"]');
+  const items = window.locator('[data-testid="completed-items"]');
+  const chevron = toggle.locator('svg');
+
+  await expect(items).toBeAttached({ timeout: 5_000 });
+  if (collapsed) {
+    await expect(chevron).not.toHaveAttribute('class', /rotate-90/, { timeout: 5_000 });
+  } else {
+    await expect(chevron).toHaveAttribute('class', /rotate-90/, { timeout: 5_000 });
+  }
+
+  await expect(async () => {
+    const [itemsState, chevronAnimating] = await Promise.all([
+      items.evaluate((el) => {
+        const view = el.ownerDocument.defaultView!;
+        const computed = view.getComputedStyle(el);
+        const inner = el.firstElementChild;
+        return {
+          inlineMaxHeight: el.style.maxHeight,
+          computedMaxHeight: parseFloat(computed.maxHeight),
+          computedMinHeight: parseFloat(computed.minHeight) || 0,
+          rectHeight: el.getBoundingClientRect().height,
+          innerHeight: inner ? inner.getBoundingClientRect().height : 0,
+          targetExpandedMaxHeight: view.innerHeight * 0.33,
+          animating: el.getAnimations().some((anim) => anim.playState === 'running' || anim.pending),
+        };
+      }),
+      chevron.evaluate((el) =>
+        el.getAnimations().some((anim) => anim.playState === 'running' || anim.pending),
+      ),
+    ]);
+
+    expect(itemsState.animating).toBe(false);
+    expect(chevronAnimating).toBe(false);
+
+    if (collapsed) {
+      expect(itemsState.inlineMaxHeight).toMatch(/^0(px)?$/);
+      expect(itemsState.computedMaxHeight).toBe(0);
+      expect(itemsState.rectHeight).toBeLessThanOrEqual(0.5);
+    } else {
+      const expectedExpandedHeight = Math.max(
+        itemsState.computedMinHeight,
+        Math.min(itemsState.innerHeight, itemsState.targetExpandedMaxHeight),
+      );
+      expect(itemsState.inlineMaxHeight).toBe('33vh');
+      expect(
+        Math.abs(itemsState.computedMaxHeight - itemsState.targetExpandedMaxHeight),
+      ).toBeLessThanOrEqual(2);
+      expect(itemsState.rectHeight).toBeGreaterThan(0);
+      expect(Math.abs(itemsState.rectHeight - expectedExpandedHeight)).toBeLessThanOrEqual(1.5);
+    }
+  }).toPass({ timeout: 5_000 });
+}
+
+/** Ensure the completed footer section is in the requested collapsed state and settled. */
+async function setCompletedCollapsed(collapsed: boolean) {
+  const items = window.locator('[data-testid="completed-items"]');
+  await expect(items).toBeAttached({ timeout: 5_000 });
+  const currentlyCollapsed = await isCompletedCollapsed();
+  if (currentlyCollapsed !== collapsed) {
+    await window.locator('[data-testid="completed-toggle"]').click();
+  }
+  await waitForCompletedSectionSettled(collapsed);
+}
+
 // ---------------------------------------------------------------------------
 // Setup / Teardown
 // ---------------------------------------------------------------------------
@@ -89,7 +167,15 @@ test.beforeAll(async () => {
 
   ({ electronApp, window } = await launchApp({ experimental: { newChrome: false } }));
   await addProject(FIXTURE_A);
-  await window.waitForTimeout(1_000);
+  await expect(window.locator('[data-testid="agent-list"]')).toBeVisible({ timeout: 15_000 });
+  await expect(window.locator('[data-testid="completed-footer"]')).toBeVisible({ timeout: 15_000 });
+  await expect(window.locator('[data-testid="completed-toggle"]')).toContainText('Completed (0)', {
+    timeout: 15_000,
+  });
+  await expect(window.locator('[data-testid^="durable-drag-"]')).toHaveCount(3, {
+    timeout: 15_000,
+  });
+  await expect(window.locator('[data-testid="durable-drag-2"]')).toBeVisible({ timeout: 15_000 });
 });
 
 test.afterAll(async () => {
@@ -126,24 +212,22 @@ test.describe('Completed Footer', () => {
 test.describe('Collapsible Completed Section', () => {
   test('clicking toggle collapses the completed items', async () => {
     // Ensure expanded first
-    const items = window.locator('[data-testid="completed-items"]');
-    let maxHeight = await items.evaluate((el) => el.style.maxHeight);
-    if (maxHeight === '0px' || maxHeight === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
     // Now collapse
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(true);
 
-    maxHeight = await items.evaluate((el) => el.style.maxHeight);
+    const items = window.locator('[data-testid="completed-items"]');
+    const maxHeight = await items.evaluate((el) => el.style.maxHeight);
     expect(maxHeight).toBe('0px');
   });
 
   test('clicking toggle again expands the completed items', async () => {
+    await setCompletedCollapsed(true);
+
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(false);
 
     const items = window.locator('[data-testid="completed-items"]');
     const maxHeight = await items.evaluate((el) => el.style.maxHeight);
@@ -151,36 +235,44 @@ test.describe('Collapsible Completed Section', () => {
   });
 
   test('"Clear all" is hidden when collapsed', async () => {
+    await setCompletedCollapsed(false);
+
     // Collapse
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(true);
 
     const clearBtn = window.locator('[data-testid="completed-clear-all"]');
     await expect(clearBtn).not.toBeVisible();
 
     // Expand back
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(false);
   });
 
   test('collapse state persists in localStorage', async () => {
+    await setCompletedCollapsed(false);
+
     // Collapse
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(true);
 
-    const storedValue = await window.evaluate(() =>
-      localStorage.getItem('clubhouse_completed_collapsed'),
-    );
-    expect(storedValue).toBe('true');
+    await expect
+      .poll(
+        () => window.evaluate(() => localStorage.getItem('clubhouse_completed_collapsed')),
+        { timeout: 5_000 },
+      )
+      .toBe('true');
 
     // Expand back
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(false);
 
-    const storedValue2 = await window.evaluate(() =>
-      localStorage.getItem('clubhouse_completed_collapsed'),
-    );
-    expect(storedValue2).toBe('false');
+    await expect
+      .poll(
+        () => window.evaluate(() => localStorage.getItem('clubhouse_completed_collapsed')),
+        { timeout: 5_000 },
+      )
+      .toBe('false');
   });
 });
 
@@ -279,36 +371,34 @@ test.describe('Drag-to-Reorder', () => {
 test.describe('Completed Footer Min Height & Padding', () => {
   test('completed items container has minHeight 0 when collapsed', async () => {
     // Ensure collapsed
-    const items = window.locator('[data-testid="completed-items"]');
-    const maxHeight = await items.evaluate((el) => el.style.maxHeight);
-    if (maxHeight !== '0px' && maxHeight !== '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(true);
 
-    const minHeight = await items.evaluate((el) => el.style.minHeight);
-    expect(minHeight === '0px' || minHeight === '0' || minHeight === '').toBe(true);
+    const items = window.locator('[data-testid="completed-items"]');
+    await expect(items).toHaveCSS('min-height', '0px');
+    await expect
+      .poll(() => items.evaluate((el) => el.style.minHeight), { timeout: 5_000 })
+      .toMatch(/^0(px)?$/);
 
     // Expand back for subsequent tests
-    await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await setCompletedCollapsed(false);
   });
 
   test('inner scroll container has bottom padding', async () => {
     // Ensure expanded
-    const items = window.locator('[data-testid="completed-items"]');
-    const maxHeight = await items.evaluate((el) => el.style.maxHeight);
-    if (maxHeight === '0px' || maxHeight === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
+    const items = window.locator('[data-testid="completed-items"]');
     const innerContainer = items.locator('> div').first();
-    const paddingBottom = await innerContainer.evaluate((el) =>
-      window.getComputedStyle(el).paddingBottom,
-    );
     // pb-2 = 8px
-    expect(parseFloat(paddingBottom)).toBeGreaterThanOrEqual(8);
+    await expect
+      .poll(
+        () =>
+          innerContainer.evaluate((el) =>
+            parseFloat(el.ownerDocument.defaultView!.getComputedStyle(el).paddingBottom),
+          ),
+        { timeout: 5_000 },
+      )
+      .toBeGreaterThanOrEqual(8);
   });
 });
 
@@ -324,27 +414,25 @@ test.describe('Completed Footer Position', () => {
     await expect(agentList).toBeVisible();
     await expect(footer).toBeVisible();
 
-    const agentListBox = await agentList.boundingBox();
-    const footerBox = await footer.boundingBox();
+    await expect(async () => {
+      const agentListBox = await agentList.boundingBox();
+      const footerBox = await footer.boundingBox();
 
-    expect(agentListBox).not.toBeNull();
-    expect(footerBox).not.toBeNull();
+      expect(agentListBox).not.toBeNull();
+      expect(footerBox).not.toBeNull();
 
-    // Footer bottom should be at or near the agent-list bottom
-    const agentListBottom = agentListBox!.y + agentListBox!.height;
-    const footerBottom = footerBox!.y + footerBox!.height;
-    expect(footerBottom).toBeCloseTo(agentListBottom, -1);
+      // Footer bottom should be at or near the agent-list bottom
+      const agentListBottom = agentListBox!.y + agentListBox!.height;
+      const footerBottom = footerBox!.y + footerBox!.height;
+      expect(footerBottom).toBeCloseTo(agentListBottom, -1);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('completed items max-height CSS is 33vh when expanded', async () => {
     // Ensure expanded
-    const items = window.locator('[data-testid="completed-items"]');
-    const maxHeight = await items.evaluate((el) => el.style.maxHeight);
-    if (maxHeight === '0px' || maxHeight === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
+    const items = window.locator('[data-testid="completed-items"]');
     const mh = await items.evaluate((el) => el.style.maxHeight);
     expect(mh).toBe('33vh');
   });
@@ -386,45 +474,39 @@ test.describe('Window Frame Integrity — Completed Footer', () => {
 
   test('footer stays within agent-list bounds when expanded', async () => {
     // Ensure expanded
-    const items = window.locator('[data-testid="completed-items"]');
-    const mh = await items.evaluate((el) => el.style.maxHeight);
-    if (mh === '0px' || mh === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
     const agentList = window.locator('[data-testid="agent-list"]');
     const footer = window.locator('[data-testid="completed-footer"]');
 
-    const agentListBox = await agentList.boundingBox();
-    const footerBox = await footer.boundingBox();
+    await expect(async () => {
+      const agentListBox = await agentList.boundingBox();
+      const footerBox = await footer.boundingBox();
 
-    expect(agentListBox).not.toBeNull();
-    expect(footerBox).not.toBeNull();
+      expect(agentListBox).not.toBeNull();
+      expect(footerBox).not.toBeNull();
 
-    // Footer top must be within agent-list bounds
-    expect(footerBox!.y).toBeGreaterThanOrEqual(agentListBox!.y);
-    // Footer bottom must not exceed agent-list bottom
-    const agentListBottom = agentListBox!.y + agentListBox!.height;
-    const footerBottom = footerBox!.y + footerBox!.height;
-    expect(footerBottom).toBeLessThanOrEqual(agentListBottom + 1);
+      // Footer top must be within agent-list bounds
+      expect(footerBox!.y).toBeGreaterThanOrEqual(agentListBox!.y);
+      // Footer bottom must not exceed agent-list bottom
+      const agentListBottom = agentListBox!.y + agentListBox!.height;
+      const footerBottom = footerBox!.y + footerBox!.height;
+      expect(footerBottom).toBeLessThanOrEqual(agentListBottom + 1);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('scrollable content area retains positive height when footer is expanded', async () => {
     // Ensure expanded
-    const items = window.locator('[data-testid="completed-items"]');
-    const mh = await items.evaluate((el) => el.style.maxHeight);
-    if (mh === '0px' || mh === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
     const content = window.locator('[data-testid="agent-list-content"]');
     await expect(content).toBeVisible();
-    const contentBox = await content.boundingBox();
-    expect(contentBox).not.toBeNull();
-    // Must still have usable height (at least 30px) so agents remain accessible
-    expect(contentBox!.height).toBeGreaterThanOrEqual(30);
+    await expect(async () => {
+      const contentBox = await content.boundingBox();
+      expect(contentBox).not.toBeNull();
+      // Must still have usable height (at least 30px) so agents remain accessible
+      expect(contentBox!.height).toBeGreaterThanOrEqual(30);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('toggle expand/collapse/expand cycle preserves frame layout', async () => {
@@ -432,76 +514,68 @@ test.describe('Window Frame Integrity — Completed Footer', () => {
     const footer = window.locator('[data-testid="completed-footer"]');
 
     // Capture baseline (expanded)
-    const items = window.locator('[data-testid="completed-items"]');
-    const mh = await items.evaluate((el) => el.style.maxHeight);
-    if (mh === '0px' || mh === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
     const baselineAgentListBox = await agentList.boundingBox();
     expect(baselineAgentListBox).not.toBeNull();
 
     // Collapse
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(true);
 
     // Expand again
     await window.locator('[data-testid="completed-toggle"]').click();
-    await window.waitForTimeout(400);
+    await waitForCompletedSectionSettled(false);
 
-    // Agent-list bounding box should be stable (same height/position within 2px)
-    const afterCycleBox = await agentList.boundingBox();
-    expect(afterCycleBox).not.toBeNull();
-    expect(afterCycleBox!.height).toBeCloseTo(baselineAgentListBox!.height, 0);
-    expect(afterCycleBox!.y).toBeCloseTo(baselineAgentListBox!.y, 0);
+    await expect(async () => {
+      // Agent-list bounding box should be stable (same height/position within 2px)
+      const afterCycleBox = await agentList.boundingBox();
+      expect(afterCycleBox).not.toBeNull();
+      expect(afterCycleBox!.height).toBeCloseTo(baselineAgentListBox!.height, 0);
+      expect(afterCycleBox!.y).toBeCloseTo(baselineAgentListBox!.y, 0);
 
-    // Footer should still be pinned to the bottom
-    const footerBox = await footer.boundingBox();
-    expect(footerBox).not.toBeNull();
-    const agentListBottom = afterCycleBox!.y + afterCycleBox!.height;
-    const footerBottom = footerBox!.y + footerBox!.height;
-    expect(footerBottom).toBeCloseTo(agentListBottom, -1);
+      // Footer should still be pinned to the bottom
+      const footerBox = await footer.boundingBox();
+      expect(footerBox).not.toBeNull();
+      const agentListBottom = afterCycleBox!.y + afterCycleBox!.height;
+      const footerBottom = footerBox!.y + footerBox!.height;
+      expect(footerBottom).toBeCloseTo(agentListBottom, -1);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('completed items section never renders taller than 33vh', async () => {
     // Ensure expanded
+    await setCompletedCollapsed(false);
+
     const items = window.locator('[data-testid="completed-items"]');
-    const mh = await items.evaluate((el) => el.style.maxHeight);
-    if (mh === '0px' || mh === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await expect(async () => {
+      const itemsBox = await items.boundingBox();
+      expect(itemsBox).not.toBeNull();
 
-    const itemsBox = await items.boundingBox();
-    expect(itemsBox).not.toBeNull();
+      const viewportHeight = await window.evaluate(() => window.innerHeight);
+      const maxAllowed = viewportHeight * 0.33 + 1; // 33vh + 1px tolerance
 
-    const viewportHeight = await window.evaluate(() => window.innerHeight);
-    const maxAllowed = viewportHeight * 0.33 + 1; // 33vh + 1px tolerance
-
-    expect(itemsBox!.height).toBeLessThanOrEqual(maxAllowed);
+      expect(itemsBox!.height).toBeLessThanOrEqual(maxAllowed);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('footer does not overlap the scrollable content area', async () => {
     // Ensure expanded
-    const items = window.locator('[data-testid="completed-items"]');
-    const mh = await items.evaluate((el) => el.style.maxHeight);
-    if (mh === '0px' || mh === '0') {
-      await window.locator('[data-testid="completed-toggle"]').click();
-      await window.waitForTimeout(400);
-    }
+    await setCompletedCollapsed(false);
 
     const content = window.locator('[data-testid="agent-list-content"]');
     const footer = window.locator('[data-testid="completed-footer"]');
 
-    const contentBox = await content.boundingBox();
-    const footerBox = await footer.boundingBox();
+    await expect(async () => {
+      const contentBox = await content.boundingBox();
+      const footerBox = await footer.boundingBox();
 
-    expect(contentBox).not.toBeNull();
-    expect(footerBox).not.toBeNull();
+      expect(contentBox).not.toBeNull();
+      expect(footerBox).not.toBeNull();
 
-    // Footer top should be at or below content bottom (no overlap)
-    const contentBottom = contentBox!.y + contentBox!.height;
-    expect(footerBox!.y).toBeGreaterThanOrEqual(contentBottom - 1);
+      // Footer top should be at or below content bottom (no overlap)
+      const contentBottom = contentBox!.y + contentBox!.height;
+      expect(footerBox!.y).toBeGreaterThanOrEqual(contentBottom - 1);
+    }).toPass({ timeout: 5_000 });
   });
 });

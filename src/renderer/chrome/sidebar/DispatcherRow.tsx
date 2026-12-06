@@ -1,11 +1,15 @@
-import { useId, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
+import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
 import { agentDot } from './treeModel';
 import { StatusDot, dispatcherDot, dispatcherWorkingText, type AgentDot } from '../../features/agents/agent-status';
 import { useChatStore } from '../../stores/chatStore';
+import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { useHoldChatItems } from '../../features/agents/chat/useChatSession';
 import { activeRunFailing } from '../../features/dispatcher/work-conversation';
+import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeStatus } from '../../features/dispatcher/debug-format';
+import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcherDebug';
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
@@ -75,9 +79,10 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
   );
 }
 
-/** Where a Dispatcher row sits: peers at one level, a controller one level under its owner. */
+/** Where a Dispatcher row sits: peers at one level, a controller one level under its owner, helpers and scribes nested under the controller. */
 const OWNER_LEVEL = { level: 1, indent: 8 } as const;
 const CONTROLLER_LEVEL = { level: 2, indent: 28 } as const;
+const CONTROLLER_CHILD_LEVEL = { level: 3, indent: 44 } as const;
 
 /**
  * The avatar of a row that has no agent record or icon to draw: the name's
@@ -199,6 +204,189 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
         active={active}
         onSelect={onSelect}
       />
+    </div>
+  );
+}
+
+/** Shared nested row layout for controller generic helpers and scribes in Dispatcher debug mode (#4757). */
+function DebugChildRow({ testId, kind, kindLabel, avatarLetter, name, dot, statusText, modelBadge, expiryText, dimmed, active, onSelect }: {
+  testId: string;
+  kind: 'helper' | 'scribe';
+  kindLabel: 'Helper' | 'Scribe';
+  avatarLetter: string;
+  name: string;
+  dot: AgentDot;
+  statusText: string;
+  modelBadge: string | null;
+  expiryText: string | null;
+  dimmed: boolean;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      data-kind={kind}
+      data-active={active}
+      aria-current={active ? 'true' : undefined}
+      onClick={onSelect}
+      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
+        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
+      }${dimmed ? ' opacity-60' : ''}`}
+    >
+      <div
+        role="treeitem"
+        tabIndex={0}
+        aria-level={CONTROLLER_CHILD_LEVEL.level}
+        aria-selected={active}
+        aria-label={`${name}, ${kindLabel}`}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
+        }}
+        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
+        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
+          <StatusDot dot={dot} />
+          <FallbackAvatar name={avatarLetter} />
+          <span className="truncate font-medium">{name}</span>
+          <span className="ml-auto flex-shrink-0 text-[11px] text-ctp-overlay1" data-testid="debug-row-kind">{kindLabel}</span>
+        </div>
+        <div className="pl-[30px] flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0 text-[11px] text-ctp-overlay1">
+          <span className="flex-shrink-0">{statusText}</span>
+          {modelBadge && (
+            <span className="truncate max-w-full bg-surface-0 px-1.5 rounded text-ctp-subtext0" data-testid="debug-row-model-badge">
+              {modelBadge}
+            </span>
+          )}
+          {expiryText && (
+            <span className="flex-shrink-0" data-testid="debug-row-expiry">{expiryText}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ControllerHelperRow({ helper, active, providerName, onSelect }: {
+  helper: InspectorControllerHelper;
+  active: boolean;
+  providerName: (id: string | null) => string;
+  onSelect: () => void;
+}) {
+  useHoldChatItems(helper.agentId);
+  const inTurn = useChatStore((s) => !!s.agents[helper.agentId]?.turnStartedAt);
+  const failing = useChatStore((s) => activeRunFailing(s.agents[helper.agentId]));
+  const dot: AgentDot = helper.status !== 'running'
+    ? 'sleeping'
+    : inTurn ? 'working' : failing ? 'error' : 'idle';
+  const modelBadge = formatModelBadge(helper.provider, helper.model, helper.effort, providerName);
+  return (
+    <DebugChildRow
+      testId={`dispatcher-debug-helper-${helper.agentId}`}
+      kind="helper"
+      kindLabel="Helper"
+      avatarLetter="H"
+      name={helper.name}
+      dot={dot}
+      statusText={formatHelperStatus(helper.status)}
+      modelBadge={modelBadge}
+      expiryText={null}
+      dimmed={helper.status === 'disposed'}
+      active={active}
+      onSelect={onSelect}
+    />
+  );
+}
+
+function ScribeDebugRow({ scribe, active, nowMs, providerName, onSelect }: {
+  scribe: InspectorScribeSummary;
+  active: boolean;
+  nowMs: number;
+  providerName: (id: string | null) => string;
+  onSelect: () => void;
+}) {
+  const liveAgentId = scribe.activeHelperAgentId;
+  useHoldChatItems(liveAgentId ?? undefined);
+  const inTurn = useChatStore((s) => (liveAgentId ? !!s.agents[liveAgentId]?.turnStartedAt : false));
+  const failing = useChatStore((s) => (liveAgentId ? activeRunFailing(s.agents[liveAgentId]) : false));
+  const dot: AgentDot = scribe.running
+    ? (inTurn ? 'working' : failing ? 'error' : 'working')
+    : scribe.status === 'active'
+      ? 'idle'
+      : 'sleeping';
+  const modelBadge = formatModelBadge(scribe.provider, scribe.model, scribe.effort, providerName);
+  const expiryText = formatExpiryCountdown(scribe.expiresAt, nowMs);
+  return (
+    <DebugChildRow
+      testId={`dispatcher-debug-scribe-${scribe.scribeId}`}
+      kind="scribe"
+      kindLabel="Scribe"
+      avatarLetter="S"
+      name={scribe.title}
+      dot={dot}
+      statusText={formatScribeStatus(scribe.status, scribe.running)}
+      modelBadge={modelBadge}
+      expiryText={expiryText}
+      dimmed={scribe.status === 'stopped' || scribe.status === 'expired'}
+      active={active}
+      onSelect={onSelect}
+    />
+  );
+}
+
+/**
+ * Nested sidebar rows for controller generic helpers and scribes (#4757).
+ * Rendered only under DispatcherWorkRow when Dispatcher debug is on.
+ */
+export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSelect }: {
+  helpers: InspectorControllerHelper[];
+  scribes: InspectorScribeSummary[];
+  activeTarget: DispatcherDebugTarget | null;
+  onSelect: (target: DispatcherDebugTarget) => void;
+}) {
+  const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
+  const providerName = useCallback(
+    (id: string | null) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : ''),
+    [allOrchestrators],
+  );
+  const hasExpiry = scribes.some((s) => !!s.expiresAt);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasExpiry) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [hasExpiry]);
+
+  if (helpers.length === 0 && scribes.length === 0) return null;
+
+  return (
+    <div
+      role="tree"
+      aria-label="Controller helpers and scribes"
+      data-testid="dispatcher-debug-children"
+      className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5"
+    >
+      {helpers.map((helper) => (
+        <ControllerHelperRow
+          key={helper.agentId}
+          helper={helper}
+          active={activeTarget?.kind === 'helper' && activeTarget.agentId === helper.agentId}
+          providerName={providerName}
+          onSelect={() => onSelect({ kind: 'helper', agentId: helper.agentId })}
+        />
+      ))}
+      {scribes.map((scribe) => (
+        <ScribeDebugRow
+          key={scribe.scribeId}
+          scribe={scribe}
+          active={activeTarget?.kind === 'scribe' && activeTarget.scribeId === scribe.scribeId}
+          nowMs={nowMs}
+          providerName={providerName}
+          onSelect={() => onSelect({ kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId })}
+        />
+      ))}
     </div>
   );
 }

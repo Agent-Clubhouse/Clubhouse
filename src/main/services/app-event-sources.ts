@@ -27,6 +27,8 @@ export interface KnownAgent {
   worktreePath?: string;
   /** True for Dispatcher controller helpers stored in `<baseDir>/dispatcher-helpers/` (#4749). */
   controllerHelper?: true;
+  /** True for observe-only Scribe pass helpers (#4750/#4755). */
+  scribe?: true;
   /** Registered target project path for a project-targeted controller helper (#4749). */
   targetProjectPath?: string;
   /** Its saved "Let this agent orchestrate" switch. */
@@ -75,6 +77,7 @@ function snapshot(projectPath: string, configs: DurableAgentConfig[]): Map<strin
       ...(c.parentAgentId && { parentAgentId: c.parentAgentId }),
       ...(c.worktreePath && { worktreePath: c.worktreePath }),
       ...((isControllerStore || c.controllerHelper === true) && { controllerHelper: true as const }),
+      ...(c.scribe === true && { scribe: true as const }),
       ...(c.targetProjectPath && { targetProjectPath: c.targetProjectPath }),
       ...(c.orchestration?.orchestrate === true && { orchestrates: true }),
       // As launch and Preview read it: a record from before #2761 with its project's old mode.
@@ -189,6 +192,12 @@ export function knownHelperParent(agentId: string): { parentAgentId: string; pro
 export function isKnownControllerHelper(agentId: string | undefined | null): boolean {
   if (!agentId) return false;
   return agents.get(agentId)?.controllerHelper === true;
+}
+
+/** True when `agentId` is a known observe-only Scribe pass helper (#4755). */
+export function isKnownScribeAgent(agentId: string | undefined | null): boolean {
+  if (!agentId) return false;
+  return agents.get(agentId)?.scribe === true;
 }
 
 let stop: (() => void) | null = null;

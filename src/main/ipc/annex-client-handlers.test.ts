@@ -40,6 +40,27 @@ vi.mock('../services/annex-client', () => ({
   requestSetAgentGrant: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestResetAgentGrants: vi.fn(async () => ({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false })),
   requestRestoreFromBackup: vi.fn(async () => ({ restoredCount: 1, agents: [] })),
+  requestAppLoggingSettings: vi.fn(async () => ({ settings: { enabled: true, namespaces: {}, retention: 'medium', minLogLevel: 'info' }, revision: 'a'.repeat(64) })),
+  requestSaveAppLoggingSettings: vi.fn(async () => ({ settings: { enabled: false, namespaces: {}, retention: 'medium', minLogLevel: 'info' }, revision: 'b'.repeat(64) })),
+  requestAppLoggingNamespaces: vi.fn(async () => ({ namespaces: ['core:ipc'] })),
+  requestAppTheme: vi.fn(async () => ({ settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64) })),
+  requestAppOrchestratorSettings: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'a'.repeat(64) })),
+  requestAppHeadlessSettings: vi.fn(async () => ({ defaultMode: 'headless', projectOverridesById: {}, revision: 'a'.repeat(64) })),
+  requestAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 4 }, revision: 'a'.repeat(64) })),
+  requestAppSessionSettings: vi.fn(async () => ({ promptForName: false, projectOverridesById: {}, revision: 'a'.repeat(64) })),
+  requestAppExperimentalSettings: vi.fn(async () => ({ settings: {}, unreadable: false, previewEligible: false, revision: 'a'.repeat(64) })),
+  requestAppUsageSummary: vi.fn(async () => ({ days: 1, since: '2026-12-05', providers: [], roles: [], otherProviders: [], noLines: true, linesRecorded: true })),
+  requestAppSoundPacks: vi.fn(async () => ({ packs: [] })),
+  requestAppUpdateStatus: vi.fn(async () => ({ state: 'idle', currentVersion: '1.0.0', availableVersion: null, releaseNotes: null, releaseMessage: null, downloadProgress: 0, error: null, artifactUrl: null, applyAttempted: false, lastCheck: null, unsupportedReason: null })),
+  requestSaveAppTheme: vi.fn(async () => ({ settings: { themeId: 'dracula' }, availableThemes: [], revision: 'b'.repeat(64) })),
+  requestSaveAppOrchestratorSettings: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'b'.repeat(64) })),
+  requestSetAppOrchestratorHookServer: vi.fn(async () => ({ settings: { enabled: ['claude-code'] }, revision: 'b'.repeat(64) })),
+  requestSaveAppHeadlessSettings: vi.fn(async () => ({ defaultMode: 'interactive', projectOverridesById: {}, revision: 'b'.repeat(64) })),
+  requestAppDefaultAccess: vi.fn(async () => ({ level: 'ask', revision: 'a'.repeat(64) })),
+  requestSetAppDefaultAccess: vi.fn(async () => ({ level: 'auto', revision: 'b'.repeat(64) })),
+  requestSaveAppOrchestrationSettings: vi.fn(async () => ({ settings: { globalHelperCap: 6 }, revision: 'b'.repeat(64) })),
+  requestSaveAppSessionSettings: vi.fn(async () => ({ promptForName: true, projectOverridesById: {}, revision: 'b'.repeat(64) })),
+  requestDeleteAppSoundPack: vi.fn(async () => ({ deleted: true, packId: 'retro' })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1460,6 +1481,90 @@ describe('annex-client-handlers', () => {
     await handlers.get(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP)!(event, 'host', 'p1');
     expect(annexClient.requestRestoreFromBackup).toHaveBeenCalledWith('host', 'p1');
     await expect(handlers.get(IPC.ANNEX_CLIENT.AGENT_RESTORE_FROM_BACKUP)!(badEvent, 'host', 'p1')).rejects.toThrow('human_window_required');
+  });
+
+  it('registers and forwards the #4140/#4674 app and logging parity IPC handlers with validation and human-window gate on write', async () => {
+    const frame = {};
+    const event = { sender: { mainFrame: frame }, senderFrame: frame };
+    const badEvent = { sender: { mainFrame: frame }, senderFrame: {} };
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_LOGGING_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppLoggingSettings).toHaveBeenCalledWith('host');
+
+    const patch = { expectedRevision: 'a'.repeat(64), enabled: false };
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS)!(event, 'host', patch);
+    expect(annexClient.requestSaveAppLoggingSettings).toHaveBeenCalledWith('host', patch);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_LOGGING_SETTINGS)!(badEvent, 'host', patch)).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_LOGGING_NAMESPACES)!(event, 'host');
+    expect(annexClient.requestAppLoggingNamespaces).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_THEME)!(event, 'host');
+    expect(annexClient.requestAppTheme).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATOR_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppOrchestratorSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_HEADLESS_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppHeadlessSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_ORCHESTRATION_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppOrchestrationSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_SESSION_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppSessionSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS)!(event, 'host');
+    expect(annexClient.requestAppExperimentalSettings).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 7, { refreshQuota: true });
+    expect(annexClient.requestAppUsageSummary).toHaveBeenCalledWith('host', 7, { refreshQuota: true });
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY)!(event, 'host', 3)).toThrow('days must be 1 or 7');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS)!(event, 'host');
+    expect(annexClient.requestAppSoundPacks).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS)!(event, 'host');
+    expect(annexClient.requestAppUpdateStatus).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.MOBILE_READ)!(event, 'host', 'helper-routing', undefined, { refresh: true });
+    expect(annexClient.requestMobileRead).toHaveBeenCalledWith('host', 'helper-routing', undefined, { refresh: true });
+
+    const rev = 'a'.repeat(64);
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_THEME)!(event, 'host', { expectedRevision: rev, themeId: 'dracula' });
+    expect(annexClient.requestSaveAppTheme).toHaveBeenCalledWith('host', { expectedRevision: rev, themeId: 'dracula' });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_THEME)!(badEvent, 'host', { expectedRevision: rev, themeId: 'dracula' })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS)!(event, 'host', { expectedRevision: rev, enabled: ['claude-code'] });
+    expect(annexClient.requestSaveAppOrchestratorSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, enabled: ['claude-code'] });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, enabled: ['claude-code'] })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER)!(event, 'host', { expectedRevision: rev, orchestratorId: 'claude-code', enabled: false });
+    expect(annexClient.requestSetAppOrchestratorHookServer).toHaveBeenCalledWith('host', { expectedRevision: rev, orchestratorId: 'claude-code', enabled: false });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER)!(badEvent, 'host', { expectedRevision: rev, orchestratorId: 'claude-code', enabled: false })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS)!(event, 'host', { expectedRevision: rev, defaultMode: 'interactive' });
+    expect(annexClient.requestSaveAppHeadlessSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, defaultMode: 'interactive' });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, defaultMode: 'interactive' })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS)!(event, 'host');
+    expect(annexClient.requestAppDefaultAccess).toHaveBeenCalledWith('host');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS)!(event, 'host', { expectedRevision: rev, level: 'auto' });
+    expect(annexClient.requestSetAppDefaultAccess).toHaveBeenCalledWith('host', { expectedRevision: rev, level: 'auto' });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS)!(badEvent, 'host', { expectedRevision: rev, level: 'auto' })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS)!(event, 'host', { expectedRevision: rev, globalHelperCap: 6 });
+    expect(annexClient.requestSaveAppOrchestrationSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, globalHelperCap: 6 });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, globalHelperCap: 6 })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(event, 'host', { expectedRevision: rev, promptForName: true });
+    expect(annexClient.requestSaveAppSessionSettings).toHaveBeenCalledWith('host', { expectedRevision: rev, promptForName: true });
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS)!(badEvent, 'host', { expectedRevision: rev, promptForName: true })).rejects.toThrow('app_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(event, 'host', 'retro');
+    expect(annexClient.requestDeleteAppSoundPack).toHaveBeenCalledWith('host', 'retro');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK)!(badEvent, 'host', 'retro')).rejects.toThrow('app_parity_human_window_required');
   });
 
 });

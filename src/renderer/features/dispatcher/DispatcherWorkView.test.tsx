@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import type { ChatEvent } from '../../../shared/chat';
 import { foldChatEvents, useChatStore } from '../../stores/chatStore';
+import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { DispatcherWorkRow } from '../../chrome/sidebar/DispatcherRow';
-import { DispatcherWorkView } from './DispatcherWorkView';
+import { DispatcherHelperDebugView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
+import { useDispatcherDebugStore } from './dispatcherDebug';
 import { activeRunFailing, activeRunSince } from './work-conversation';
 
 const capabilities = { usage: 'none' };
@@ -128,5 +130,163 @@ describe('Dispatcher controller health (#3242)', () => {
     ]);
     rerender(<DispatcherWorkRow agentId="work" running active={false} onSelect={() => {}} />);
     expect(screen.getByRole('img').getAttribute('data-dot')).toBe('error');
+  });
+});
+
+describe('Dispatcher debug helper and scribe stream views (#4757)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+  });
+
+  it('renders a controller helper stream read-only with tool calls, thoughts, run boundaries and native session ID, and no composer or controls', () => {
+    useOrchestratorStore.setState({ allOrchestrators: [{ id: 'claude-code', displayName: 'Claude Code' }] as never });
+    useDispatcherDebugStore.setState({
+      on: true,
+      helpers: [{
+        agentId: 'ctrl_h1',
+        name: 'ci-triage',
+        status: 'running',
+        provider: 'claude-code',
+        model: 'sonnet',
+        effort: 'high',
+        targetProjectPath: '/repos/app',
+        createdAt: '2026-12-05T10:00:00.000Z',
+        startedAt: 1_000,
+      }],
+    });
+    const events: ChatEvent[] = [
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 1, ts: 1_000, type: 'session_started', data: { driver: 'claude_agent_sdk', provider: 'claude-code', cwd: '/tmp', resumed: false, nativeSessionId: 'helper-native-42', capabilities } } as unknown as ChatEvent,
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 2, ts: 1_050, type: 'turn_started', turnId: 't1', data: { trigger: 'immediate' } } as unknown as ChatEvent,
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 3, ts: 1_100, type: 'thought', turnId: 't1', data: { thoughtId: 'th1', text: 'Checking failing CI logs.' } } as unknown as ChatEvent,
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 4, ts: 1_150, type: 'tool_call', turnId: 't1', data: { toolCallId: 'tc1', name: 'Read', status: 'completed', input: { path: 'ci.log' } } } as unknown as ChatEvent,
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 5, ts: 1_200, type: 'agent_message', turnId: 't1', data: { messageId: 'm1', text: 'Found flaky timeout.' } } as unknown as ChatEvent,
+      { agentId: 'ctrl_h1', sessionId: 'hs1', seq: 6, ts: 1_250, type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } } as unknown as ChatEvent,
+    ];
+    useChatStore.setState({ agents: { ctrl_h1: foldChatEvents(undefined, 'ctrl_h1', events) }, loading: {}, partial: {}, loaded: { ctrl_h1: true } });
+
+    render(<DispatcherHelperDebugView agentId="ctrl_h1" />);
+    const view = screen.getByTestId('dispatcher-helper-debug-view');
+    expect(view.getAttribute('data-agent-id')).toBe('ctrl_h1');
+    expect(screen.getByRole('heading', { name: 'ci-triage' })).toBeInTheDocument();
+    expect(screen.getByTestId('dispatcher-helper-debug-note').textContent).toBe('Debug view of a Dispatcher controller helper. Read only.');
+    expect(screen.getByTestId('dispatcher-helper-debug-meta').textContent).toContain('Claude Code · sonnet · high');
+    expect(screen.getByTestId('dispatcher-work-native-id').textContent).toBe('helper-native-42');
+    expect(screen.getByTestId('chat-run-boundary')).toBeInTheDocument();
+    expect(screen.getByText('Found flaky timeout.')).toBeInTheDocument();
+    // Strictly read-only: no composer, inputs, or approval controls.
+    expect(view.querySelector('textarea')).toBeNull();
+    expect(view.querySelector('input')).toBeNull();
+    expect(screen.queryByLabelText('Message')).toBeNull();
+  });
+
+  it('renders a scribe debug panel with brief, cursor, working notes, raw count, recent episodes, spend and read-only pass stream', async () => {
+    useOrchestratorStore.setState({ allOrchestrators: [{ id: 'codex-cli', displayName: 'Codex' }] as never });
+    vi.spyOn(window.clubhouse.dispatcher.inspector, 'scribeDetail').mockResolvedValue({
+      scribe: {
+        scribeId: 'watch-wave',
+        title: 'Overnight watch',
+        status: 'active',
+        running: true,
+        activeHelperAgentId: 'scribe_p2',
+        latestHelperAgentId: 'scribe_p2',
+        provider: 'codex-cli',
+        model: 'gpt-5-mini',
+        effort: 'low',
+        expiresAt: '2099-12-06T12:00:00.000Z',
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        lastPass: 2,
+        lastPassAt: 1_900,
+        cursor: 42,
+        brief: 'Watch active agents for stalls and repeated retries.',
+        goals: ['Flag unanswered questions'],
+        workingNotes: 'Agent a1 retried tests twice.',
+        rawEventCount: 57,
+        episodeCount: 2,
+        openFindingsCount: 1,
+        spend: { inputTokens: 1200, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 350, reasoningTokens: null, turns: 2 },
+      },
+      recentEpisodes: [{
+        id: 'ep_2',
+        pass: 2,
+        ts: 1_900,
+        cursorFrom: 20,
+        cursorTo: 42,
+        summary: 'Observed two retries on agent a1.',
+        observedCounts: { turns: 3 },
+        openThreads: ['Watch next retry'],
+        findingIds: ['f_1'],
+        spend: { inputTokens: 600, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 180, reasoningTokens: null, turns: 1 },
+      }],
+      passHelpers: [{
+        agentId: 'scribe_p2',
+        name: 'scribe-watch-wave-p2',
+        pass: 2,
+        status: 'running',
+        createdAt: '2026-12-05T10:05:00.000Z',
+        startedAt: 1_800,
+      }],
+    });
+    const events: ChatEvent[] = [
+      { agentId: 'scribe_p2', sessionId: 'ss2', seq: 1, ts: 1_800, type: 'session_started', data: { driver: 'codex_app_server', provider: 'codex-cli', cwd: '/tmp', resumed: false, nativeSessionId: 'scribe-native-9', capabilities } } as unknown as ChatEvent,
+      { agentId: 'scribe_p2', sessionId: 'ss2', seq: 2, ts: 1_850, type: 'agent_message', turnId: 't1', data: { messageId: 'm1', text: 'Recorded episode 2.' } } as unknown as ChatEvent,
+    ];
+    useChatStore.setState({ agents: { scribe_p2: foldChatEvents(undefined, 'scribe_p2', events) }, loading: {}, partial: {}, loaded: { scribe_p2: true } });
+
+    render(<DispatcherScribeDebugView scribeId="watch-wave" fallbackAgentId="scribe_p2" />);
+    const view = screen.getByTestId('dispatcher-scribe-debug-view');
+    await waitFor(() => expect(screen.getByTestId('scribe-debug-episode-ep_2')).toBeInTheDocument());
+
+    expect(screen.getByRole('heading', { name: 'Overnight watch' })).toBeInTheDocument();
+    expect(screen.getByTestId('dispatcher-scribe-debug-note').textContent).toBe('Debug view of a Dispatcher scribe. Read only.');
+    expect(screen.getByTestId('scribe-debug-counts').textContent).toContain('Cursor 42');
+    expect(screen.getByTestId('scribe-debug-counts').textContent).toContain('57 raw events');
+    expect(screen.getByTestId('scribe-debug-counts').textContent).toContain('2 episodes');
+    expect(screen.getByTestId('scribe-debug-spend').textContent).toContain('2 turns, 1,200 input, 350 output');
+    expect(within(screen.getByTestId('scribe-debug-brief')).getByText('Watch active agents for stalls and repeated retries.')).toBeInTheDocument();
+    expect(within(screen.getByTestId('scribe-debug-working-notes')).getByText('Agent a1 retried tests twice.')).toBeInTheDocument();
+    expect(screen.getByTestId('scribe-debug-episode-ep_2').textContent).toContain('Observed two retries on agent a1.');
+    expect(screen.getByTestId('dispatcher-work-native-id').textContent).toBe('scribe-native-9');
+    expect(screen.getByText('Recorded episode 2.')).toBeInTheDocument();
+    // Strictly read-only: no composer, inputs, or approval controls.
+    expect(view.querySelector('textarea')).toBeNull();
+    expect(view.querySelector('input')).toBeNull();
+    expect(screen.queryByLabelText('Message')).toBeNull();
+  });
+
+  it('shows a read-only empty stream state when a scribe has not run any pass yet', async () => {
+    vi.spyOn(window.clubhouse.dispatcher.inspector, 'scribeDetail').mockResolvedValue({
+      scribe: {
+        scribeId: 'fresh-scribe',
+        title: 'Fresh scribe',
+        status: 'active',
+        running: false,
+        activeHelperAgentId: null,
+        latestHelperAgentId: null,
+        provider: 'codex-cli',
+        model: 'gpt-5-mini',
+        effort: null,
+        expiresAt: null,
+        createdAt: 1_000,
+        updatedAt: 1_000,
+        lastPass: 0,
+        lastPassAt: null,
+        cursor: 0,
+        brief: 'Wait for events.',
+        goals: [],
+        workingNotes: null,
+        rawEventCount: 0,
+        episodeCount: 0,
+        openFindingsCount: 0,
+        spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 0 },
+      },
+      recentEpisodes: [],
+      passHelpers: [],
+    });
+
+    render(<DispatcherScribeDebugView scribeId="fresh-scribe" fallbackAgentId={null} />);
+    await waitFor(() => expect(screen.getByTestId('scribe-debug-spend').textContent).toContain('0 turns, tokens unknown'));
+    expect(screen.getByTestId('scribe-debug-empty-stream').textContent).toBe('No scribe pass has run yet.');
   });
 });

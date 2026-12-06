@@ -27,8 +27,11 @@ import {
   onScribeCollectedEvent,
   type ScribeCollectedEvent,
   type ScribeCollectedEventType,
+  type ScribeTarget,
 } from './event-collector';
+import type { ScribeInactivityAlert } from './inactivity-alerts';
 import {
+  assertSafeScribeDeletePath,
   ensureContainedPrivateDir,
   getScribeEpisodesDir,
   getScribeFindingPath,
@@ -49,7 +52,7 @@ import {
   type ScribePruneResult,
 } from './scribe-retention';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
-import { getScribeSettings } from './scribe-settings';
+import { getEffectivePerScribeSoftRawBytes, getScribeSettings } from './scribe-settings';
 import {
   CONFIDENCE_RANK,
   emptyScribeSpend,
@@ -81,9 +84,11 @@ import {
   type ScribeRawRecord,
   type ScribeRecord,
   type ScribeRegistryFile,
+  type ScribeSandboxMode,
   type ScribeSpendSummary,
   type ScribeStatus,
   type ScribeUpdateFindingInput,
+  type ScribeWakePolicy,
 } from './scribe-types';
 
 export const DEFAULT_SEGMENT_MAX_BYTES = 1024 * 1024; // 1 MB per rotated JSONL segment
@@ -128,6 +133,18 @@ export interface RegisterScribeInput {
   helperAgentId?: string;
   cursor?: number;
   expiresAt?: string;
+  brief?: string;
+  goals?: string[];
+  targets?: ScribeTarget[];
+  wakePolicy?: ScribeWakePolicy;
+  inactivityAlerts?: ScribeInactivityAlert[];
+  createdBy?: 'user' | 'dispatcher';
+  wakeActionKey?: string;
+  sandboxMode?: ScribeSandboxMode;
+  provider?: string;
+  model?: string;
+  effort?: string | null;
+  lastPassAt?: number;
 }
 
 export interface AppendRawResult {
@@ -269,7 +286,14 @@ function cloneSpend(spend: ScribeSpendSummary): ScribeSpendSummary {
 }
 
 function cloneRecord(rec: ScribeRecord): ScribeRecord {
-  return { ...rec, spend: cloneSpend(rec.spend) };
+  return {
+    ...rec,
+    spend: cloneSpend(rec.spend),
+    ...(rec.goals ? { goals: [...rec.goals] } : {}),
+    ...(rec.targets ? { targets: rec.targets.map((t) => ({ ...t })) } : {}),
+    ...(rec.wakePolicy ? { wakePolicy: { ...rec.wakePolicy, ...(rec.wakePolicy.throttle ? { throttle: { ...rec.wakePolicy.throttle } } : {}) } } : {}),
+    ...(rec.inactivityAlerts ? { inactivityAlerts: rec.inactivityAlerts.map((a) => ({ ...a, ...(a.targets ? { targets: a.targets.map((t) => ({ ...t })) } : {}) })) } : {}),
+  };
 }
 
 function addNullableMetric(a: number | null, b: number | null | undefined): number | null {
@@ -510,6 +534,8 @@ export class ScribeStore {
   private readonly activeEpisodeSegments = new Map<string, ActiveSegmentState>();
   private readonly knownRawSegmentMaxSeq = new Map<string, { maxEventSeq: number | null; hasUnknownSeq: boolean }>();
   private readonly backpressureState = new Map<string, BackpressureTracker>();
+  /** Per-segment parsed record counts keyed by segment path + (size, mtimeMs), read outside `serialize` (#4757). */
+  private readonly segmentCountCache = new Map<string, { size: number; mtimeMs: number; count: number }>();
   private segmentCounter = 0;
 
   // Serializes all disk mutations and reloads so concurrent writes/rotations/prunes cannot race.
@@ -607,6 +633,20 @@ export class ScribeStore {
                   createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : this.now(),
                   updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : this.now(),
                   ...(typeof rec.expiresAt === 'string' ? { expiresAt: rec.expiresAt } : {}),
+                  ...(typeof rec.brief === 'string' ? { brief: rec.brief } : {}),
+                  ...(Array.isArray(rec.goals) ? { goals: rec.goals.filter((g): g is string => typeof g === 'string').slice(0, 20) } : {}),
+                  ...(Array.isArray(rec.targets) ? { targets: rec.targets } : {}),
+                  ...(rec.wakePolicy && typeof rec.wakePolicy === 'object' ? { wakePolicy: rec.wakePolicy } : {}),
+                  ...(Array.isArray(rec.inactivityAlerts) ? { inactivityAlerts: rec.inactivityAlerts } : {}),
+                  ...(rec.createdBy === 'user' || rec.createdBy === 'dispatcher' ? { createdBy: rec.createdBy } : {}),
+                  ...(typeof rec.wakeActionKey === 'string' && rec.wakeActionKey ? { wakeActionKey: rec.wakeActionKey } : {}),
+                  ...(rec.sandboxMode === 'read-only' || rec.sandboxMode === 'full_access' || rec.sandboxMode === 'inherited'
+                    ? { sandboxMode: rec.sandboxMode }
+                    : {}),
+                  ...(typeof rec.provider === 'string' && rec.provider ? { provider: rec.provider } : {}),
+                  ...(typeof rec.model === 'string' && rec.model ? { model: rec.model } : {}),
+                  ...(rec.effort === null || typeof rec.effort === 'string' ? { effort: rec.effort } : {}),
+                  ...(typeof rec.lastPassAt === 'number' && Number.isFinite(rec.lastPassAt) ? { lastPassAt: rec.lastPassAt } : {}),
                 });
               }
             } catch {
@@ -709,6 +749,26 @@ export class ScribeStore {
       const scrubbedTitle = input.title !== undefined
         ? scrubScribeText(input.title, { maxChars: 200, mode: 'prose' }).text
         : existing?.title;
+      const scrubbedBrief = input.brief !== undefined
+        ? scrubScribeText(input.brief, { maxChars: 4000, mode: 'prose' }).text
+        : existing?.brief;
+      const scrubbedGoals = input.goals !== undefined
+        ? input.goals.slice(0, 20).map((g) => scrubScribeText(g, { maxChars: 400, mode: 'prose' }).text).filter(Boolean)
+        : existing?.goals;
+      const targets = input.targets !== undefined ? input.targets.map((t) => ({ ...t })) : existing?.targets;
+      const wakePolicy = input.wakePolicy !== undefined ? { ...input.wakePolicy } : existing?.wakePolicy;
+      const inactivityAlerts = input.inactivityAlerts !== undefined
+        ? input.inactivityAlerts.map((a) => ({ ...a, ...(a.targets ? { targets: a.targets.map((t) => ({ ...t })) } : {}) }))
+        : existing?.inactivityAlerts;
+      const createdBy = input.createdBy ?? existing?.createdBy;
+      const wakeActionKey = input.wakeActionKey !== undefined
+        ? (input.wakeActionKey || undefined)
+        : existing?.wakeActionKey;
+      const sandboxMode = input.sandboxMode ?? existing?.sandboxMode;
+      const provider = input.provider ?? existing?.provider;
+      const model = input.model ?? existing?.model;
+      const effort = input.effort !== undefined ? input.effort : existing?.effort;
+      const lastPassAt = input.lastPassAt !== undefined ? input.lastPassAt : existing?.lastPassAt;
       const next: ScribeRecord = {
         id,
         ...(scrubbedTitle !== undefined ? { title: scrubbedTitle } : {}),
@@ -727,6 +787,18 @@ export class ScribeStore {
         ...(input.expiresAt !== undefined
           ? { expiresAt: input.expiresAt }
           : (existing?.expiresAt !== undefined ? { expiresAt: existing.expiresAt } : {})),
+        ...(scrubbedBrief !== undefined ? { brief: scrubbedBrief } : {}),
+        ...(scrubbedGoals !== undefined ? { goals: scrubbedGoals } : {}),
+        ...(targets !== undefined ? { targets } : {}),
+        ...(wakePolicy !== undefined ? { wakePolicy } : {}),
+        ...(inactivityAlerts !== undefined ? { inactivityAlerts } : {}),
+        ...(createdBy !== undefined ? { createdBy } : {}),
+        ...(wakeActionKey !== undefined ? { wakeActionKey } : {}),
+        ...(sandboxMode !== undefined ? { sandboxMode } : {}),
+        ...(provider !== undefined ? { provider } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        ...(lastPassAt !== undefined ? { lastPassAt } : {}),
       };
       this.scribes.set(id, next);
       await this.persistRegistry();
@@ -879,9 +951,9 @@ export class ScribeStore {
       return Math.floor(this.perScribeSoftRawBytesOverride);
     }
     const rawMax = this.getRawMaxBytes();
-    const saved = getScribeSettings().perScribeSoftRawBytes;
-    if (typeof saved === 'number' && Number.isFinite(saved) && saved > 0) {
-      return Math.min(rawMax, Math.floor(saved));
+    const saved = getEffectivePerScribeSoftRawBytes(getScribeSettings());
+    if (saved !== undefined) {
+      return Math.min(rawMax, saved);
     }
     if (activeCount <= 1) {
       return Math.max(256, Math.floor(rawMax * 0.8));
@@ -1069,6 +1141,93 @@ export class ScribeStore {
     return this.serialize(async () => {
       await this.ensureLoaded();
       return this.pruneEpisodesUnlocked();
+    });
+  }
+
+  /**
+   * Explicit user-initiated clear of raw and/or episodes tiers (#4756).
+   *
+   * Open findings are NEVER deleted unless `confirmDeleteOpenFindings === true`.
+   * When `confirmDeleteOpenFindings === true`, open findings across **all scribes**
+   * are deleted; main refuses `confirmDeleteOpenFindings` unless `raw` or
+   * `episodes` is also being cleared.
+   */
+  clearStorage(options: {
+    raw?: boolean;
+    episodes?: boolean;
+    confirmDeleteOpenFindings?: boolean;
+  }): Promise<{
+    deletedRawSegments: number;
+    deletedEpisodeSegments: number;
+    deletedOpenFindings: number;
+  }> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      if (options.confirmDeleteOpenFindings === true && options.raw !== true && options.episodes !== true) {
+        throw new Error('Refused to delete open findings without also clearing raw or episodes storage.');
+      }
+      const root = this.getRootPath();
+      let deletedRawSegments = 0;
+      let deletedEpisodeSegments = 0;
+      let deletedOpenFindings = 0;
+
+      if (options.raw === true) {
+        const rawSegments = await listTierSegments(root, 'raw');
+        for (const seg of rawSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'raw');
+            await fsp.unlink(seg.filePath);
+            deletedRawSegments++;
+            this.knownRawSegmentMaxSeq.delete(path.resolve(seg.filePath));
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeRawSegments.clear();
+        this.backpressureState.clear();
+      }
+
+      if (options.episodes === true) {
+        const epSegments = await listTierSegments(root, 'episodes');
+        for (const seg of epSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'episodes');
+            await fsp.unlink(seg.filePath);
+            deletedEpisodeSegments++;
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeEpisodeSegments.clear();
+      }
+
+      if (options.confirmDeleteOpenFindings === true) {
+        const findingsDir = getScribeFindingsDir(root);
+        const verifiedFindings = await verifyExistingContainedDir(root, findingsDir).catch((): null => null);
+        const openIds = [...this.findings.values()]
+          .filter((f) => f.status === 'open')
+          .map((f) => f.id);
+        for (const findingId of openIds) {
+          if (verifiedFindings) {
+            const filePath = getScribeFindingPath(root, findingId);
+            try {
+              const stat = await fsp.lstat(filePath);
+              if (stat.isFile() && !stat.isSymbolicLink()) {
+                await fsp.unlink(filePath);
+              }
+            } catch {
+              // telemetry-exempt: file already absent or unreadable
+            }
+          }
+          this.findings.delete(findingId);
+          deletedOpenFindings++;
+        }
+        if (deletedOpenFindings > 0) {
+          await this.persistFindingsIndex();
+        }
+      }
+
+      return { deletedRawSegments, deletedEpisodeSegments, deletedOpenFindings };
     });
   }
 
@@ -1438,6 +1597,21 @@ export class ScribeStore {
     });
   }
 
+  /** Uncapped count of open findings, optionally scoped to a single scribe. */
+  countOpenFindings(scribeId?: string): Promise<number> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      const safeId = scribeId !== undefined ? validateScribeId(scribeId, 'scribeId') : undefined;
+      let count = 0;
+      for (const f of this.findings.values()) {
+        if (f.status !== 'open') continue;
+        if (safeId !== undefined && f.scribeId !== safeId) continue;
+        count++;
+      }
+      return count;
+    });
+  }
+
   // ── On-Demand Bounded Reads & Search ───────────────────────────────────────
 
   readRaw(options: ReadRawOptions = {}): Promise<ReadRawResult> {
@@ -1733,6 +1907,75 @@ export class ScribeStore {
   }
 
   // ── Storage Stats ──────────────────────────────────────────────────────────
+
+  /** Fast in-memory open-findings count for one scribe; does not read JSONL tiers or contend on writes (#4757). */
+  async getOpenFindingsCount(scribeId: string): Promise<number> {
+    const safeId = validateScribeId(scribeId, 'scribeId');
+    if (!this.loaded) {
+      await this.serialize(() => this.ensureLoaded());
+    }
+    let openFindingsCount = 0;
+    for (const f of this.findings.values()) {
+      if (f.scribeId === safeId && f.status === 'open') openFindingsCount++;
+    }
+    return openFindingsCount;
+  }
+
+  private async countCachedTierRecords<T>(
+    segments: ReadonlyArray<{ filePath: string; size: number; mtimeMs: number }>,
+    matches: (record: T) => boolean,
+  ): Promise<number> {
+    let total = 0;
+    for (const seg of segments) {
+      const cached = this.segmentCountCache.get(seg.filePath);
+      if (cached && cached.size === seg.size && cached.mtimeMs === seg.mtimeMs) {
+        total += cached.count;
+        continue;
+      }
+      try {
+        const content = await fsp.readFile(seg.filePath, 'utf8');
+        let count = 0;
+        for (const rec of parseJsonlTolerant<T>(content)) {
+          if (matches(rec)) count++;
+        }
+        if (this.segmentCountCache.size >= 2000) this.segmentCountCache.clear();
+        this.segmentCountCache.set(seg.filePath, { size: seg.size, mtimeMs: seg.mtimeMs, count });
+        total += count;
+      } catch {
+        // telemetry-exempt: skip segment removed or unreadable during read-only count
+      }
+    }
+    return total;
+  }
+
+  /**
+   * Read-only record counts for one scribe, used on demand by Dispatcher debug detail (#4757).
+   * Runs JSONL segment scans outside `this.serialize` with (size, mtimeMs) caching so debug reads
+   * never block collector appends or episode writes.
+   */
+  async getScribeRecordCounts(scribeId: string): Promise<{ rawEventCount: number; episodeCount: number; openFindingsCount: number }> {
+    const safeId = validateScribeId(scribeId, 'scribeId');
+    const openFindingsCount = await this.getOpenFindingsCount(safeId);
+    const root = this.getRootPath();
+
+    const [rawSegments, epSegments] = await Promise.all([
+      listTierSegments(root, 'raw', { scribeId: safeId }),
+      listTierSegments(root, 'episodes', { scribeId: safeId }),
+    ]);
+
+    const [rawEventCount, episodeCount] = await Promise.all([
+      this.countCachedTierRecords<ScribeRawRecord>(
+        rawSegments,
+        (rec) => !!rec && typeof rec === 'object' && rec.kind === 'event' && rec.scribeId === safeId,
+      ),
+      this.countCachedTierRecords<ScribeEpisode>(
+        epSegments,
+        (ep) => !!ep && typeof ep === 'object' && ep.scribeId === safeId,
+      ),
+    ]);
+
+    return { rawEventCount, episodeCount, openFindingsCount };
+  }
 
   getStorageStats(): Promise<ScribeStorageStats> {
     return this.serialize(async () => {

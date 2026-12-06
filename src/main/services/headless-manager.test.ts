@@ -850,6 +850,45 @@ describe('headless-manager', () => {
       }
     });
 
+    it('logs a shared Windows tree cleanup failure once when observed repeatedly on proc error', async () => {
+      const platform = process.platform;
+      const cleanup = vi.mocked(killStructuredChild);
+      const original = cleanup.getMockImplementation()!;
+      const sharedCause = new WindowsTreeCleanupError('discovery', 'timeout', undefined, { elapsedMs: 10_000, attempt: 2, nodeIndex: 0 });
+      cleanup.mockRejectedValue(sharedCause);
+      vi.mocked(ownStructuredChildTree).mockImplementationOnce(() => {});
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        await spawnHeadless('test-agent', '/project', 'fake-agy', [], undefined, 'stream-json', undefined, undefined, undefined, undefined, undefined, { provider: 'antigravity-cli', processGroup: true });
+        mockProcess.emit('error', structuredTreeCleanupError(sharedCause));
+        mockProcess.emit('error', structuredTreeCleanupError(sharedCause));
+        await Promise.resolve(); await Promise.resolve();
+        const cleanupLogs = vi.mocked(appLog).mock.calls.filter((call) => call[2] === 'Process tree cleanup failed');
+        expect(cleanupLogs).toHaveLength(1);
+        expect(cleanupLogs[0]?.[3]?.meta).toEqual({
+          agentId: 'test-agent',
+          cleanupStep: 'discovery',
+          cleanupOutcome: 'timeout',
+          cleanupElapsedMs: 10_000,
+          cleanupAttempt: 2,
+          cleanupNodeIndex: 0,
+        });
+        expect(appLog).toHaveBeenCalledWith('core:headless', 'error', 'Process error', expect.objectContaining({
+          meta: expect.objectContaining({
+            error: 'Process tree cleanup is incomplete.',
+            cleanupStep: 'discovery',
+            cleanupOutcome: 'timeout',
+            cleanupElapsedMs: 10_000,
+            cleanupAttempt: 2,
+            cleanupNodeIndex: 0,
+          }),
+        }));
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+        cleanup.mockImplementation(original);
+      }
+    });
+
     it('on Windows, a stopped run that the tree kill ends with code 1 is reported as stopped (#3160)', async () => {
       const originalPlatform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'win32' });

@@ -2,8 +2,9 @@ import { useUIStore } from '../../stores/uiStore';
 import { useChromeStore } from '../../chrome/chromeStore';
 import { requestLeaveAgentSettings } from '../agents/agentSettingsPages';
 import { useDispatcherStore, visibleDispatcherAgentId } from './dispatcherStore';
-import { useDispatcherDebugStore } from './dispatcherDebug';
+import { useDispatcherDebugStore, type DispatcherDebugTarget } from './dispatcherDebug';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
+import { requestScribeSettingsFocus } from '../scribe/useScribeOverview';
 
 /**
  * Opening and closing the Dispatcher's view (#2538). The view is a uiStore
@@ -37,7 +38,7 @@ export function openDispatcherNavTarget(target: string): void {
  * Show the Dispatcher's view. Its local view does nothing while it's turned off. `work` shows
  * its controller's chat instead, with the debug view on (#3188).
  */
-export function openDispatcher(opts: { work?: boolean; remoteMachine?: string; remoteController?: boolean; local?: boolean; approvalsOnly?: boolean } = {}): void {
+export function openDispatcher(opts: { work?: boolean; debugTarget?: DispatcherDebugTarget | null; remoteMachine?: string; remoteController?: boolean; local?: boolean; approvalsOnly?: boolean } = {}): void {
   if (!useDispatcherStore.getState().project && !opts.remoteMachine) return;
   requestLeaveAgentSettings(() => {
     useChromeStore.getState().closeNewAgent();
@@ -46,7 +47,13 @@ export function openDispatcher(opts: { work?: boolean; remoteMachine?: string; r
     if (ui.explorerTab === 'settings') ui.toggleSettings();
     else if (ui.explorerTab === 'help') ui.toggleHelp();
     else if (ui.explorerTab.startsWith('plugin:app:')) ui.setExplorerTab('agents');
-    useDispatcherDebugStore.getState().setWorkOpen(!!opts.work);
+    const debugStore = useDispatcherDebugStore.getState();
+    if (opts.debugTarget) {
+      debugStore.setDebugTarget(opts.debugTarget);
+    } else {
+      debugStore.setDebugTarget(null);
+      debugStore.setWorkOpen(!!opts.work);
+    }
     useRemoteDispatcherSelection.getState().select(opts.remoteMachine?.toLowerCase() ?? null, !!opts.local, !!opts.remoteController, !!opts.approvalsOnly);
     useUIStore.getState().setDispatcherOpen(true);
   });
@@ -71,6 +78,12 @@ export function openDispatcherSettings(): void {
   ui.setSettingsContext('app');
   ui.setSettingsSubPage('dispatcher');
   if (ui.explorerTab !== 'settings') ui.toggleSettings();
+}
+
+/** Settings > Dispatcher scrolled to the Scribe section (#4756). */
+export function openDispatcherScribeSettings(): void {
+  requestScribeSettingsFocus();
+  openDispatcherSettings();
 }
 
 /** "Set up Auto" (#3045): Settings > Smart selection (#3186), where the Auto mapping is chosen per provider. */

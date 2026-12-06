@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({
   focused: true,
   idle: 0,
   sleepSeconds: 0,
-  known: new Map<string, { projectPath: string; name: string; parentAgentId?: string }>(),
+  known: new Map<string, { projectPath: string; name: string; parentAgentId?: string; scribe?: true }>(),
   dispatcherName: 'Rosie',
   allowDispatcherSelf: false,
 }));
@@ -92,6 +92,7 @@ vi.mock('./actions-store', () => ({
   }),
 }));
 
+import { markScribePassHelper, unmarkScribePassHelper } from '../scribe/scribe-helper-tracker';
 import {
   actionHistory,
   actionNames,
@@ -208,24 +209,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('excludes both Dispatcher identities and owned helper ancestry from any-agent turn batches', async () => {
+it('excludes both Dispatcher identities, owned helper ancestry, and all scribe pass helpers from any-agent turn batches', async () => {
   try {
     h.known.set('lead', { projectPath: 'project-folder', name: 'Lead' });
     h.known.set('disp-chat', { projectPath: 'dispatcher-folder', name: 'Chat' });
     h.known.set('helper', { projectPath: 'project-folder', name: 'Helper', parentAgentId: 'disp' });
     h.known.set('nested', { projectPath: 'project-folder', name: 'Nested', parentAgentId: 'helper' });
     h.known.set('internal', { projectPath: 'dispatcher-folder', name: 'Internal' });
+    h.known.set('scribe-known', { projectPath: 'project-folder', name: 'Scribe Known', scribe: true });
+    h.known.set('scribe-tracked', { projectPath: 'project-folder', name: 'Scribe Tracked' });
+    markScribePassHelper('scribe-tracked');
     const a = createAction({
       trigger: { kind: 'event', event: 'agent.turn_ended', source: { kind: 'any' }, coalesceSeconds: 10 },
       steps: [{ kind: 'notify', text: 'Turns finished' }],
     }, { kind: 'user' });
-    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'lead']) {
+    for (const agentId of ['disp', 'disp-chat', 'helper', 'nested', 'internal', 'scribe-known', 'scribe-tracked', 'lead']) {
       publishAppEvent({ type: 'turn.ended', agentId, via: 'chat', outcome: 'done' });
     }
     await vi.advanceTimersByTimeAsync(10_000);
     expect(actionHistory(a.id)).toHaveLength(1);
     expect(actionHistory(a.id)[0].trigger).toMatchObject({ agentIds: ['lead'], detail: 'Finished turns: Lead' });
   } finally {
+    unmarkScribePassHelper('scribe-tracked');
     stopActions();
   }
 });
@@ -405,6 +410,16 @@ describe('Clubhouse’s own actions (#3040)', () => {
     const changed = ensureAppAction('Upkeep', { trigger: { ...nightly, cron: '0 4 * * *' }, steps: message('tidy up'), overlap: 'skip', enabled: true });
     expect(changed.id).toBe(first.id);
     expect(changed.trigger).toMatchObject({ cron: '0 4 * * *' });
+
+    // Changing endsAt updates the hidden Action in place (e.g., extendScribe extending wake Action expiry).
+    const baseEndsAt = Date.now() + 30 * 60_000;
+    const withEnd = ensureAppAction('ScribeWake', { trigger: nightly, steps: message('wake'), overlap: 'skip', enabled: true, endsAt: baseEndsAt });
+    expect(withEnd.endsAt).toBe(baseEndsAt);
+    expect(ensureAppAction('ScribeWake', { trigger: nightly, steps: message('wake'), overlap: 'skip', enabled: true, endsAt: baseEndsAt })).toBe(withEnd);
+    const extendedEndsAt = baseEndsAt + 60 * 60_000;
+    const extended = ensureAppAction('ScribeWake', { trigger: nightly, steps: message('wake'), overlap: 'skip', enabled: true, endsAt: extendedEndsAt });
+    expect(extended.id).toBe(withEnd.id);
+    expect(extended.endsAt).toBe(extendedEndsAt);
 
     const sub = ensureAppSubscription('Idle upkeep', { trigger: idle, note: 'tidy up', enabled: true });
     expect(ensureAppSubscription('Idle upkeep', { trigger: idle, note: 'tidy up', enabled: true })).toBe(sub);

@@ -18,6 +18,9 @@
 
 import { getDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
 import { appLog } from '../../log-service';
+import type { ScribeTarget } from '../../scribe/event-collector';
+import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
+import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
 import {
   getScribeStore,
   type FindingRouteEvent,
@@ -29,11 +32,13 @@ import {
   FINDING_SEVERITIES,
   FINDING_STATUSES,
   PROPOSED_CHANGE_TARGETS,
+  SCRIBE_STATUSES,
   ScribeValidationError,
   type ScribeFindingCategory,
   type ScribeFindingConfidence,
   type ScribeFindingSeverity,
   type ScribeFindingStatus,
+  type ScribeWakePolicy,
 } from '../../scribe/scribe-types';
 import { callerGrants } from '../grant-check';
 import { isMcpCallerScribe } from '../mcp-call-gate';
@@ -107,6 +112,12 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   }
   if (err instanceof McpArgError) {
     return errorResult('invalid_input', err.message);
+  }
+  if (err instanceof ScribeDisabledError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeNotAllowedError) {
+    return errorResult('not_allowed', err.message);
   }
   const msg = err instanceof Error ? err.message : String(err);
   appLog('core:scribe', 'warn', `${toolName} failed`, {
@@ -194,8 +205,104 @@ function optionalEnum<T extends string>(
   return val as T;
 }
 
+const SCRIBE_TARGET_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    kind: { type: 'string', enum: ['all_readable', 'agent', 'project', 'machine'], description: 'Target kind.' },
+    agentId: { type: 'string', description: 'Agent id (required when kind is agent).' },
+    projectId: { type: 'string', description: 'Project id (required when kind is project).' },
+    machineId: { type: 'string', description: 'Optional machine fingerprint (required when kind is machine).' },
+  },
+  required: ['kind'],
+};
+
+const SCRIBE_WAKE_POLICY_SCHEMA = {
+  type: 'object',
+  properties: {
+    mode: { type: 'string', enum: ['coalesce', 'interval'], description: 'Batched event wake (coalesce) or periodic check (interval).' },
+    coalesceSeconds: { type: 'number', minimum: 10, maximum: 600, description: 'Coalesce window in seconds (10-600).' },
+    maxQuietMinutes: { type: 'number', minimum: 1, maximum: 1440, description: 'Optional periodic check or heartbeat interval in minutes.' },
+    throttle: {
+      type: 'object',
+      properties: {
+        maxRuns: { type: 'number', minimum: 1, maximum: 60, description: 'Maximum passes per sliding window.' },
+        perMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Sliding window length in minutes.' },
+      },
+      required: ['maxRuns', 'perMinutes'],
+    },
+  },
+  required: ['mode'],
+};
+
+const SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', description: 'Unique alert id within this scribe.' },
+    kind: { type: 'string', enum: ['no_progress', 'waiting_input', 'queue_unpicked'], description: 'Inactivity condition kind.' },
+    thresholdMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Minutes before alerting the Dispatcher.' },
+    notifyOnHostOffline: { type: 'boolean', description: 'Emit a distinct host_offline notice when a remote target host goes offline.' },
+  },
+  required: ['id', 'kind', 'thresholdMinutes'],
+};
+
+function parseTargetsArg(raw: unknown): ScribeTarget[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new McpArgError('targets must be a non-empty array of ScribeTarget objects.');
+  }
+  const out: ScribeTarget[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') throw new McpArgError('Each target must be an object.');
+    const obj = item as Record<string, unknown>;
+    const kind = obj.kind;
+    const machineId = typeof obj.machineId === 'string' && obj.machineId.trim() ? obj.machineId.trim() : undefined;
+    if (kind === 'all_readable') {
+      out.push(machineId ? { kind: 'all_readable', machineId } : { kind: 'all_readable' });
+    } else if (kind === 'machine') {
+      if (!machineId) throw new McpArgError('machine target requires machineId.');
+      out.push({ kind: 'machine', machineId });
+    } else if (kind === 'agent') {
+      if (typeof obj.agentId !== 'string' || !obj.agentId.trim()) throw new McpArgError('agent target requires agentId.');
+      out.push(machineId ? { kind: 'agent', agentId: obj.agentId.trim(), machineId } : { kind: 'agent', agentId: obj.agentId.trim() });
+    } else if (kind === 'project') {
+      if (typeof obj.projectId !== 'string' || !obj.projectId.trim()) throw new McpArgError('project target requires projectId.');
+      out.push(machineId ? { kind: 'project', projectId: obj.projectId.trim(), machineId } : { kind: 'project', projectId: obj.projectId.trim() });
+    } else {
+      throw new McpArgError(`Invalid target kind "${String(kind)}".`);
+    }
+  }
+  return out;
+}
+
+function parseInactivityAlertsArg(raw: unknown): ScribeInactivityAlert[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new McpArgError('inactivityAlerts must be an array.');
+  const out: ScribeInactivityAlert[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') throw new McpArgError('Each inactivity alert must be an object.');
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== 'string' || !obj.id.trim()) throw new McpArgError('inactivityAlerts[].id must be a non-empty string.');
+    if (obj.kind !== 'no_progress' && obj.kind !== 'waiting_input' && obj.kind !== 'queue_unpicked') {
+      throw new McpArgError('inactivityAlerts[].kind must be no_progress, waiting_input, or queue_unpicked.');
+    }
+    if (typeof obj.thresholdMinutes !== 'number' || !Number.isFinite(obj.thresholdMinutes) || obj.thresholdMinutes <= 0) {
+      throw new McpArgError('inactivityAlerts[].thresholdMinutes must be a positive number.');
+    }
+    out.push({
+      id: obj.id.trim(),
+      kind: obj.kind,
+      thresholdMinutes: obj.thresholdMinutes,
+      ...(typeof obj.notifyOnHostOffline === 'boolean' ? { notifyOnHostOffline: obj.notifyOnHostOffline } : {}),
+    });
+  }
+  return out;
+}
+
 export function registerScribeTools(): void {
   const OBSERVE_APP_GRANT = { actions: ['agent.observe'] as const, target: 'app' as const };
+  // Autonomous Scribe passes require `agent.create` on `my_helpers` to be Allow;
+  // handle `Ask first` inside the tool so it refuses cleanly up front instead of
+  // raising a dead-end approval prompt that background passes would still refuse.
+  const CREATE_HELPER_GRANT = { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true as const };
 
   // Ensure the default singleton routes new/escalated findings to the Dispatcher controller first.
   getScribeStore().setFindingRouter(defaultRouteFindingToDispatcher);
@@ -533,5 +640,185 @@ export function registerScribeTools(): void {
       }
     },
     { grant: OBSERVE_APP_GRANT },
+  );
+
+  // ── Dispatcher Controller Lifecycle Tools (#4755) ──────────────────────────
+
+  registerGlobalTool(
+    'start_scribe',
+    {
+      description:
+        'Start a time-bounded, observe-only Scribe watching target agents, projects, or machines. ' +
+        'Runs on a lightweight minimum-level Auto helper woken by a host-owned hidden wake Action with fresh context on every pass.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Optional safe scribe identifier (generated when omitted).' },
+          title: { type: 'string', description: 'Short human-readable label for the Scribe card.' },
+          brief: { type: 'string', description: 'Free-form observation brief ("watching X, optionally looking for Y").' },
+          goals: { type: 'array', items: { type: 'string' }, description: 'Optional focus items or hypotheses to track.' },
+          targets: { type: 'array', items: SCRIBE_TARGET_ITEM_SCHEMA, minItems: 1, description: 'Watched targets.' },
+          expiresAt: { type: 'string', description: 'Required finite ISO 8601 expiry timestamp (at most 7 days ahead).' },
+          wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
+          inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Optional host-owned deterministic inactivity alerts.' },
+          provider: { type: 'string', description: 'Optional provider override (resolved at minimum Auto level).' },
+          createdBy: { type: 'string', enum: ['user', 'dispatcher'], description: 'Whether requested by the user or started proactively.' },
+        },
+        required: ['brief', 'targets', 'expiresAt'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const record = await getScribeRuntime().startScribe({
+          id: optionalString(args, 'id'),
+          title: optionalString(args, 'title'),
+          brief: requireString(args, 'brief'),
+          goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
+          targets: parseTargetsArg(args.targets),
+          expiresAt: requireString(args, 'expiresAt'),
+          wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
+          inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
+          provider: optionalString(args, 'provider'),
+          createdBy: optionalEnum(args, 'createdBy', ['user', 'dispatcher'] as const),
+          callerAgentId: agentId,
+        });
+        return jsonResult(record);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'start_scribe', err);
+      }
+    },
+    {
+      group: 'dispatcher',
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
+    },
+  );
+
+  registerGlobalTool(
+    'update_scribe',
+    {
+      description: 'Update an active or paused Scribe brief, goals, expiry, wake policy, or inactivity alerts.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeId: { type: 'string', description: 'Scribe identifier.' },
+          title: { type: 'string', description: 'Updated short title.' },
+          brief: { type: 'string', description: 'Updated observation brief.' },
+          goals: { type: 'array', items: { type: 'string' }, description: 'Updated goals list.' },
+          expiresAt: { type: 'string', description: 'Updated finite ISO 8601 expiry timestamp.' },
+          wakePolicy: SCRIBE_WAKE_POLICY_SCHEMA,
+          inactivityAlerts: { type: 'array', items: SCRIBE_INACTIVITY_ALERT_ITEM_SCHEMA, description: 'Updated inactivity alerts.' },
+        },
+        required: ['scribeId'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const record = await getScribeRuntime().updateScribe(requireString(args, 'scribeId'), {
+          title: optionalString(args, 'title'),
+          brief: optionalString(args, 'brief'),
+          goals: Array.isArray(args.goals) ? args.goals.filter((g): g is string => typeof g === 'string') : undefined,
+          expiresAt: optionalString(args, 'expiresAt'),
+          wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
+          inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
+          callerAgentId: agentId,
+        });
+        return jsonResult(record);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'update_scribe', err);
+      }
+    },
+    {
+      group: 'dispatcher',
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
+    },
+  );
+
+  registerGlobalTool(
+    'extend_scribe',
+    {
+      description: 'Extend a running Scribe expiry by a new ISO 8601 timestamp or additional minutes (capped at 7 days from now).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeId: { type: 'string', description: 'Scribe identifier.' },
+          expiresAt: { type: 'string', description: 'New finite ISO 8601 expiry timestamp.' },
+          addMinutes: { type: 'number', minimum: 1, maximum: 10080, description: 'Minutes to add to the current expiry.' },
+        },
+        required: ['scribeId'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const record = await getScribeRuntime().extendScribe(requireString(args, 'scribeId'), {
+          expiresAt: optionalString(args, 'expiresAt'),
+          addMinutes: optionalNumber(args, 'addMinutes'),
+          callerAgentId: agentId,
+        });
+        return jsonResult(record);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'extend_scribe', err);
+      }
+    },
+    {
+      group: 'dispatcher',
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
+    },
+  );
+
+  registerGlobalTool(
+    'stop_scribe',
+    {
+      description:
+        'Stop a Scribe early, remove its hidden wake Action, unregister inactivity alerts, and dispose its helper while retaining all open findings.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeId: { type: 'string', description: 'Scribe identifier.' },
+          runWrapUp: { type: 'boolean', description: 'Optionally run one final wrap-up pass if unread events remain.' },
+        },
+        required: ['scribeId'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const record = await getScribeRuntime().stopScribe(requireString(args, 'scribeId'), {
+          runWrapUp: args.runWrapUp === true,
+          reason: 'stopped',
+        });
+        return jsonResult(record);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'stop_scribe', err);
+      }
+    },
+    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+  );
+
+  registerGlobalTool(
+    'list_scribes',
+    {
+      description: 'List active and recent Scribes with their status, brief, targets, expiry, cursor, pass count, and direct spend.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: [...SCRIBE_STATUSES], description: 'Optional status filter.' },
+        },
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const statusFilter = optionalEnum(args, 'status', SCRIBE_STATUSES);
+        const all = await getScribeRuntime().listScribes();
+        const items = statusFilter ? all.filter((s) => s.status === statusFilter) : all;
+        return jsonResult({ items, total: items.length });
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'list_scribes', err);
+      }
+    },
+    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
   );
 }

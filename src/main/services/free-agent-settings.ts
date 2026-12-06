@@ -1,4 +1,4 @@
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 import { readDisplaySettings, ownDisplayValue, displayInput, agentDisplayInput, type DisplayValue } from './display-settings';
 import type { FreeAgentPermissionMode } from '../../shared/types';
 import {
@@ -41,9 +41,9 @@ export function getDefaultAccess(): AccessLevel {
   return isAccessLevel(value) ? value : DEFAULT_ACCESS;
 }
 
-export async function setDefaultAccess(level: AccessLevel): Promise<void> {
+export async function setDefaultAccess(level: AccessLevel, precondition?: SettingsCommitPrecondition): Promise<void> {
   if (!isAccessLevel(level)) throw new Error(`Unknown access level: ${String(level)}`);
-  await saveSettings({ ...getSettings(), defaultAccess: level });
+  await store.update((current) => ({ ...current, defaultAccess: level }), precondition);
 }
 
 /** An agent's saved Access, migrating a record saved before #2761 with its project's old mode. */

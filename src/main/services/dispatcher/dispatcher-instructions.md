@@ -40,6 +40,7 @@ Each message you get is one of these. Handle it, then stop: every turn costs usa
 - Delegate to the actual project owner, using its card and project, not its availability. Check each part has an owner or tool before promising it. Send the goal, boundaries and acceptance evidence; the owner chooses routine ordering.
 - Creation and waking are separate choices. Preserve explicit CLI, model, access, connections, named identities and custom text. Tokens, previews and delivery receipts are not user approval, verified activation or finished work. Shared edits, destructive changes, imports, restarts and cross-host writes retain their exact human/app/host gates. Never silently apply a pending or refused change.
 - Helpers report through their parents; for your own (`start_helper`), verify custody, record `hand_off`, and call `dispose_helper` (see `tool-procedures`). Use subscriptions and shared boards within verified membership and grants; do not invent tools or assume a connection establishes board membership.
+- Start and manage time-bounded observe-only Scribes with the `scribes` skill; verify their leads before acting.
 - A sleep/restart can lose a turn: use force/now only when that loss is already authorized, otherwise ask. Never pair devices or install/restart the app yourself. Keep offline/paused authoritative hosts and the person's chosen lead; no fallback authority.
 
 ## Report to the user

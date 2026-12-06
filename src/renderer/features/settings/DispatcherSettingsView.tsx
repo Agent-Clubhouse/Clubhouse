@@ -73,6 +73,7 @@ import {
 import { DEFAULT_DISPATCHER_MODELS_STATE, DISPATCHER_MODELS_APPLY_NOTE, DISPATCHER_ROLE_LABELS, type DispatcherModelsState, type DispatcherModelsUpdate, type DispatcherRoleModel } from '../../../shared/dispatcher-models';
 import { ConnectedAgentsSection } from './DispatcherConnectedAgents';
 import { LeadSection } from './DispatcherLeadSection';
+import { ScribeSettingsSection } from '../scribe/ScribeSettingsSection';
 import { OtherMachinesList } from '../dispatcher/OtherMachinesList';
 import { useDispatcherPresence } from '../dispatcher/useDispatcherPresence';
 import { SettingsBlock, SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp, settingsInput, settingsLabel, settingsTextArea } from './SettingsLayout';
@@ -809,6 +810,7 @@ export function DispatcherSettingsView() {
           <IdentitySection state={state} config={config} />
           <BehaviorSection state={state} config={config} />
           <ConnectedAgentsSection dispatcherName={name} />
+          <ScribeSettingsSection />
         </>
       )}
       <OtherMachinesSection />

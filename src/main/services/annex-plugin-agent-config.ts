@@ -12,8 +12,6 @@
  * enforcing strict plugin/skill/template name checks, containment and symlink
  * refusal, and secret redaction on read.
  */
-import * as fsp from 'node:fs/promises';
-import * as path from 'node:path';
 import { isValidPluginId } from '../../shared/manifest-validator';
 import { assertPluginAgentDefaultsParts, withPluginParts, type PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
 import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
@@ -30,6 +28,7 @@ import {
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import type { ProjectAgentDefaults } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import { assertSafeExistingEntryTarget, resolveSourceEntryRootSegments } from './agent-settings-service';
 import type { PluginManagedParts, PluginManagedPartsResult, PluginManagedPartsUpdate } from './plugin-parts';
 
 export class PluginAgentConfigError extends Error {
@@ -82,51 +81,25 @@ function assertSafeContent(content: unknown): string {
   return content;
 }
 
-/**
- * Mirrors `agent-settings-service.ts`'s `readSettings` subdir resolution (including `.bak`
- * fallback when `settings.json` fails to parse, and preserving raw non-trimmed values) so the
- * symlink check inspects the exact directory the writer targets. (Reusing an exported helper
- * from `agent-settings-service.ts` is deferred while a parallel PR owns that file.)
- */
-async function resolveProjectSubdir(projectPath: string, settingKey: 'defaultSkillsPath' | 'defaultAgentsPath', fallback: string): Promise<string> {
-  const settingsFile = path.join(projectPath, '.clubhouse', 'settings.json');
-  const readConfigured = async (file: string): Promise<string | undefined> => {
-    const raw = JSON.parse(await fsp.readFile(file, 'utf8')) as Record<string, unknown>;
-    const configured = raw?.[settingKey];
-    return typeof configured === 'string' && configured ? configured : undefined;
-  };
-  try {
-    return (await readConfigured(settingsFile)) || fallback;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback;
-    try {
-      return (await readConfigured(`${settingsFile}.bak`)) || fallback;
-    } catch {
-      // telemetry-exempt: missing or unreadable backup falls back to the default subdir.
-      return fallback;
-    }
-  }
+function isEntryValidationError(err: unknown, kind: 'skill' | 'agent template'): boolean {
+  return err instanceof Error
+    && (err.message === `Invalid ${kind} name.` || err.message === `Invalid ${kind} path.`);
 }
 
-/** Verify entry stays strictly inside parentDir and neither parentDir nor target is a symbolic link. */
-async function assertContainedNonSymlink(parentDir: string, entryName: string, code: string): Promise<void> {
-  const resolvedParent = path.resolve(parentDir);
-  const resolvedTarget = path.resolve(resolvedParent, entryName);
-  const rel = path.relative(resolvedParent, resolvedTarget);
-  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel !== entryName) {
-    throw new PluginAgentConfigError(code, 400);
-  }
-  for (const checkPath of [resolvedParent, resolvedTarget]) {
-    try {
-      const stat = await fsp.lstat(checkPath);
-      if (stat.isSymbolicLink()) {
-        throw new PluginAgentConfigError(code, 400);
-      }
-    } catch (err) {
-      if (err instanceof PluginAgentConfigError) throw err;
-      const errCode = (err as NodeJS.ErrnoException).code;
-      if (errCode !== 'ENOENT' && errCode !== 'ENOTDIR') throw err;
+async function assertSafeSourceEntry(
+  projectPath: string,
+  entryName: string,
+  kind: 'skill' | 'agent template',
+  code: string,
+): Promise<void> {
+  try {
+    const rootSegments = await resolveSourceEntryRootSegments(projectPath, kind);
+    await assertSafeExistingEntryTarget(projectPath, rootSegments, entryName, kind);
+  } catch (err) {
+    if (isEntryValidationError(err, kind)) {
+      throw new PluginAgentConfigError(code, 400);
     }
+    throw err;
   }
 }
 
@@ -208,9 +181,7 @@ export async function writeSourceSkillForRemote(
     throw new PluginAgentConfigError('invalid_skill_name', 400);
   }
   const content = assertSafeContent(rawContent);
-  const subdir = await resolveProjectSubdir(project.path, 'defaultSkillsPath', 'skills');
-  const parentDir = path.join(project.path, '.clubhouse', subdir);
-  await assertContainedNonSymlink(parentDir, skillName, 'invalid_skill_name');
+  await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
   await deps.writeSourceSkillContent(project.path, skillName, content);
   return { version: 1, projectId: project.id, skillName, saved: true };
 }
@@ -223,9 +194,7 @@ export async function deleteSourceSkillForRemote(
   if (!isProviderSkillName(skillName)) {
     throw new PluginAgentConfigError('invalid_skill_name', 400);
   }
-  const subdir = await resolveProjectSubdir(project.path, 'defaultSkillsPath', 'skills');
-  const parentDir = path.join(project.path, '.clubhouse', subdir);
-  await assertContainedNonSymlink(parentDir, skillName, 'invalid_skill_name');
+  await assertSafeSourceEntry(project.path, skillName, 'skill', 'invalid_skill_name');
   await deps.deleteSourceSkill(project.path, skillName);
   return { version: 1, projectId: project.id, skillName, deleted: true };
 }
@@ -240,9 +209,7 @@ export async function writeSourceAgentTemplateForRemote(
     throw new PluginAgentConfigError('invalid_template_name', 400);
   }
   const content = assertSafeContent(rawContent);
-  const subdir = await resolveProjectSubdir(project.path, 'defaultAgentsPath', 'agent-templates');
-  const parentDir = path.join(project.path, '.clubhouse', subdir);
-  await assertContainedNonSymlink(parentDir, agentName, 'invalid_template_name');
+  await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
   await deps.writeSourceAgentTemplateContent(project.path, agentName, content);
   return { version: 1, projectId: project.id, agentName, saved: true };
 }
@@ -255,9 +222,7 @@ export async function deleteSourceAgentTemplateForRemote(
   if (!isProviderSkillName(agentName)) {
     throw new PluginAgentConfigError('invalid_template_name', 400);
   }
-  const subdir = await resolveProjectSubdir(project.path, 'defaultAgentsPath', 'agent-templates');
-  const parentDir = path.join(project.path, '.clubhouse', subdir);
-  await assertContainedNonSymlink(parentDir, agentName, 'invalid_template_name');
+  await assertSafeSourceEntry(project.path, agentName, 'agent template', 'invalid_template_name');
   await deps.deleteSourceAgentTemplate(project.path, agentName);
   return { version: 1, projectId: project.id, agentName, deleted: true };
 }
