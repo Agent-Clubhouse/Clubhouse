@@ -6,8 +6,21 @@ const M = vi.hoisted(() => ({
   durableConfig: null as DurableAgentConfig | null,
   resolveWake: vi.fn<(args: unknown) => Promise<DurableAgentAutoSelectionResult>>(),
   noteSwitch: vi.fn(),
-  chatStarts: [] as Array<{ providerId: string; model?: string; effort?: string; contextWindow?: string; resume?: boolean }>,
+  findParent: vi.fn<(...args: unknown[]) => Promise<{ projectPath: string; config: DurableAgentConfig } | null>>(async () => null),
+  rerouteHelperWake: vi.fn<(...args: unknown[]) => Promise<{
+    rerouted: boolean;
+    provider?: import('../../shared/types').OrchestratorId;
+    model?: string;
+    effort?: string;
+    cliChanged?: boolean;
+    routing?: import('../../shared/helper-routing').HelperRouting;
+    decisionId?: string;
+  }>>(async () => ({ rerouted: false })),
+  settleHelperWake: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
+  chatStarts: [] as Array<{ providerId: string; model?: string; effort?: string; contextWindow?: string; resume?: boolean; sessionId?: string; mission?: string }>,
   chatOutcome: 'chat' as 'chat' | 'failed',
+  ptyRunning: false,
+  helperSpawning: false,
   contextWindowForLaunch: vi.fn<(...args: unknown[]) => Promise<{ value: string }>>(async () => ({ value: '1m' })),
   updateDurableConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 }));
@@ -15,6 +28,16 @@ const M = vi.hoisted(() => ({
 vi.mock('./durable-agent-auto-routing', () => ({
   resolveDurableAgentWakeProvider: (...args: unknown[]) => M.resolveWake(args[0]),
   noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteSwitch(...args),
+}));
+vi.mock('./helper-index', () => ({
+  findParent: (...args: unknown[]) => M.findParent(...args),
+}));
+vi.mock('./helper-activity', () => ({
+  isHelperSpawning: () => M.helperSpawning,
+}));
+vi.mock('./clubhouse-mcp/tools/helper-tools', () => ({
+  rerouteAutoHelperOnWake: (...args: unknown[]) => M.rerouteHelperWake(...args),
+  settleAutoHelperWake: (...args: unknown[]) => M.settleHelperWake(...args),
 }));
 
 vi.mock('./config-pipeline', () => ({
@@ -27,7 +50,7 @@ vi.mock('./config-pipeline', () => ({
 vi.mock('./pty-manager', () => ({
   spawn: vi.fn(),
   gracefulKill: vi.fn(),
-  isRunning: vi.fn(() => false),
+  isRunning: vi.fn(() => M.ptyRunning),
   processIdentity: vi.fn(() => undefined),
 }));
 vi.mock('./headless-manager', () => ({
@@ -73,13 +96,15 @@ vi.mock('./chat-runtime-settings', () => ({
   resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'sdk' })),
 }));
 vi.mock('./agent-runtime/chat-spawn', () => ({
-  tryStartChatAgent: vi.fn(async (params: { model?: string; effort?: string; contextWindow?: string; resume?: boolean }, provider: { id: string }) => {
+  tryStartChatAgent: vi.fn(async (params: { model?: string; effort?: string; contextWindow?: string; resume?: boolean; sessionId?: string; mission?: string }, provider: { id: string }) => {
     M.chatStarts.push({
       providerId: provider.id,
       model: params.model,
       effort: params.effort,
       contextWindow: params.contextWindow,
       resume: params.resume,
+      ...(params.sessionId !== undefined && { sessionId: params.sessionId }),
+      ...(params.mission !== undefined && { mission: params.mission }),
     });
     return M.chatOutcome;
   }),
@@ -155,13 +180,18 @@ vi.mock('./agent-registry', () => {
   };
 });
 
-import { spawnAgent, withDurableAutoWakeSelection } from './agent-system';
+import { spawnAgent, withDurableAutoWakeSelection, withHelperAutoWakeReroute } from './agent-system';
 
 describe('durable agent fresh-session Auto wake integration (#4766)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     M.chatStarts = [];
     M.chatOutcome = 'chat';
+    M.ptyRunning = false;
+    M.helperSpawning = false;
+    M.findParent.mockResolvedValue(null);
+    M.rerouteHelperWake.mockResolvedValue({ rerouted: false });
+    M.settleHelperWake.mockResolvedValue(undefined);
     M.durableConfig = {
       id: 'agent-1',
       name: 'Lead',
@@ -315,5 +345,241 @@ describe('durable agent fresh-session Auto wake integration (#4766)', () => {
       orchestrator: 'codex-cli', resume: false,
     });
     expect(M.resolveWake).not.toHaveBeenCalled();
+  });
+});
+
+describe('Auto-routed helper wake re-routing in spawnAgent', () => {
+  const parentConfig: DurableAgentConfig = {
+    id: 'orch-1',
+    name: 'Orchestrator',
+    color: 'indigo',
+    createdAt: '2026-12-06T00:00:00.000Z',
+    orchestrator: 'claude-code',
+  };
+  const autoHelperConfig = (overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig => ({
+    id: 'helper-1',
+    name: 'Helper',
+    color: 'emerald',
+    createdAt: '2026-12-06T00:00:00.000Z',
+    parentAgentId: 'orch-1',
+    orchestrator: 'codex-cli',
+    model: 'gpt-6.1-sol',
+    effort: 'high',
+    contextWindow: '1m',
+    lastSessionId: 'codex-sess-old',
+    routing: {
+      mode: 'auto',
+      balanced: true,
+      decidedAt: '2026-12-06T00:00:00.000Z',
+      policyVersion: 4,
+      taskProfile: 'implementation',
+      requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+      resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
+      source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+      reason: 'lower_pressure',
+      fallback: 'none',
+      context: { status: 'none' },
+    },
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    M.chatStarts = [];
+    M.chatOutcome = 'chat';
+    M.ptyRunning = false;
+    M.helperSpawning = false;
+    M.findParent.mockResolvedValue({ projectPath: '/proj', config: parentConfig });
+    M.rerouteHelperWake.mockResolvedValue({ rerouted: false });
+    M.settleHelperWake.mockResolvedValue(undefined);
+    M.durableConfig = autoHelperConfig();
+  });
+
+  it('withHelperAutoWakeReroute drops resume and sessionId on CLI change while keeping mission, and preserves resume on same CLI', () => {
+    const base = {
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable' as const,
+      orchestrator: 'codex-cli' as const, model: 'gpt-6.1-sol', effort: 'high',
+      resume: true, sessionId: 'codex-sess-old', mission: 'Finish task',
+    };
+    const switched = withHelperAutoWakeReroute(base, {
+      provider: 'claude-code', model: 'opus', effort: 'high', cliChanged: true,
+    });
+    expect(switched).toMatchObject({
+      orchestrator: 'claude-code', model: 'opus', effort: 'high', resume: false, mission: 'Finish task',
+    });
+    expect(switched.sessionId).toBeUndefined();
+
+    const sameCli = withHelperAutoWakeReroute(base, {
+      provider: 'codex-cli', model: 'gpt-6.1-terra', effort: 'medium', cliChanged: false,
+    });
+    expect(sameCli).toMatchObject({
+      orchestrator: 'codex-cli', model: 'gpt-6.1-terra', effort: 'medium', resume: true, sessionId: 'codex-sess-old',
+    });
+  });
+
+  it('reroutes a sleeping Auto helper on direct wake, drops stale resume id, delivers mission, and settles decision', async () => {
+    M.rerouteHelperWake.mockResolvedValue({
+      rerouted: true,
+      provider: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      cliChanged: true,
+      decisionId: 'dec-wake-1',
+    });
+
+    await spawnAgent({
+      agentId: 'helper-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Deliver new task on wake',
+    });
+
+    expect(M.rerouteHelperWake).toHaveBeenCalledTimes(1);
+    expect(M.chatStarts).toEqual([{
+      providerId: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      contextWindow: undefined,
+      resume: false,
+      mission: 'Deliver new task on wake',
+    }]);
+    expect(M.contextWindowForLaunch).not.toHaveBeenCalled();
+    expect(M.settleHelperWake).toHaveBeenCalledWith({
+      decisionId: 'dec-wake-1',
+      helperId: 'helper-1',
+      provider: 'claude-code',
+      result: 'started',
+    });
+  });
+
+  it('does not reroute non-auto helpers or launches already resolved by wake_helper/start_helper', async () => {
+    M.durableConfig = autoHelperConfig({
+      routing: { ...autoHelperConfig().routing!, mode: 'preset', reason: 'preset_on_cli' },
+    });
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
+    expect(M.chatStarts[0]).toMatchObject({ providerId: 'codex-cli', resume: true, sessionId: 'codex-sess-old' });
+
+    M.durableConfig = autoHelperConfig();
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+      helperRoutingResolved: true,
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
+  });
+
+  it('falls back to saved choice with no wake failure if rerouting throws', async () => {
+    M.rerouteHelperWake.mockRejectedValueOnce(new Error('quota service exploded'));
+
+    await spawnAgent({
+      agentId: 'helper-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Keep going',
+    });
+
+    expect(M.chatStarts).toEqual([{
+      providerId: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      contextWindow: '1m',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Keep going',
+    }]);
+  });
+
+  it('never passes a stale resume id across CLIs even when sessionHistory is absent', async () => {
+    M.durableConfig = autoHelperConfig({
+      routing: undefined,
+      orchestrator: 'codex-cli',
+      sessionHistory: undefined,
+    });
+
+    await spawnAgent({
+      agentId: 'helper-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'claude-code',
+      model: 'opus',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Fresh session on claude',
+    });
+
+    expect(M.chatStarts).toEqual([{
+      providerId: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      contextWindow: '1m',
+      resume: false,
+      mission: 'Fresh session on claude',
+    }]);
+  });
+
+  it('preserves saved contextWindow and resume session on same-CLI reroute during a direct wake', async () => {
+    M.rerouteHelperWake.mockResolvedValue({
+      rerouted: true,
+      provider: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+      cliChanged: false,
+      decisionId: 'dec-same-cli-1',
+    });
+
+    await spawnAgent({
+      agentId: 'helper-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Same-CLI follow-up',
+    });
+
+    expect(M.contextWindowForLaunch).toHaveBeenCalledWith('/proj', 'codex-cli', 'helper-1', 'gpt-6.1-terra', '1m');
+    expect(M.chatStarts).toEqual([{
+      providerId: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+      contextWindow: '1m',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Same-CLI follow-up',
+    }]);
+  });
+
+  it('skips Auto helper wake rerouting when the helper is already running or spawning', async () => {
+    M.helperSpawning = true;
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
+
+    M.helperSpawning = false;
+    M.ptyRunning = true;
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
   });
 });

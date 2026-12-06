@@ -145,6 +145,7 @@ import {
   _settleHelperRoutingForTesting,
   antigravityAutoQuota,
   decideAutoPlan,
+  evaluateAutoHelperWake,
   helperRoutingRevision,
   onHelperRoutingChanged,
   planHelperStart,
@@ -1984,5 +1985,239 @@ describe('provider rule edits through the settings writer', () => {
     }
     await expect(updateHelperPresets({ revision: helperRoutingRevision(), autoRule: change } as never, { surface: 'mobile', projectPath: '/p' })).rejects.toMatchObject({ code: 'invalid_helper_routing' });
     expect(W.rules).toEqual([]);
+  });
+});
+
+describe('evaluateAutoHelperWake', () => {
+  const autoOn = { effective: true, source: 'app' as const, scopes: { app: { value: true, editable: true } } };
+  const autoOff = { effective: false, source: 'project' as const, reason: 'project_off' as const, scopes: { app: { value: true, editable: true } } };
+  const healthyQuota = {
+    state: 'known' as const,
+    source: 'cli_query' as const,
+    asOf: new Date(Date.now() - 1000).toISOString(),
+    limitingWindow: 'weekly' as const,
+    weekly: { usedPercent: 20, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+  };
+  const baseHelper = (overrides: Partial<import('../../shared/types').DurableAgentConfig> = {}): import('../../shared/types').DurableAgentConfig => ({
+    id: 'helper_1',
+    name: 'Helper',
+    color: 'indigo',
+    createdAt: '2026-12-06T00:00:00.000Z',
+    parentAgentId: 'orch',
+    orchestrator: 'codex-cli',
+    model: 'gpt-6.1-sol',
+    effort: 'high',
+    routing: {
+      mode: 'auto',
+      balanced: true,
+      decidedAt: '2026-12-06T00:00:00.000Z',
+      policyVersion: 4,
+      taskProfile: 'implementation',
+      requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+      resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
+      source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+      reason: 'lower_pressure',
+      fallback: 'none',
+      context: { status: 'none' },
+    },
+    ...overrides,
+  });
+
+  beforeEach(() => {
+    W.enabled = ['claude-code', 'codex-cli', 'copilot-cli'];
+    W.quota.set('claude-code', healthyQuota);
+    W.quota.set('codex-cli', healthyQuota);
+    W.quota.set('copilot-cli', { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null });
+  });
+
+  it('reroutes an Auto helper when its current CLI is cooling down and preserves difficulty + taskProfile', async () => {
+    W.cooling.add('codex-cli');
+    const committed: unknown[] = [];
+    const result = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+      orchestratorId: 'orch',
+      orchestratorCli: 'claude-code',
+      beforeCommit: async (next) => {
+        committed.push(next);
+        return { ok: true };
+      },
+    });
+    expect(result).toMatchObject({
+      action: 'rerouted',
+      provider: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      cliChanged: true,
+      routing: {
+        mode: 'auto',
+        reason: 'rerouted_on_wake',
+        taskProfile: 'implementation',
+        requested: { provider: 'auto', difficulty: 'hard' },
+        resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+        skipped: { 'codex-cli': 'cooling_down' },
+      },
+      decision: {
+        reason: 'rerouted_on_wake',
+        taskProfile: 'implementation',
+      },
+    });
+    expect(committed).toHaveLength(1);
+    if (result.action === 'rerouted' && result.decision) {
+      settleAutoDecision(result.decision.decisionId, 'started');
+    }
+  });
+
+  it('reroutes an Auto helper when its current CLI exceeds reset-aware budget reserve', async () => {
+    W.budget = { version: 1, enabled: true, reserves: { 'claude-code': 10, 'codex-cli': 20 } };
+    W.quota.set('codex-cli', {
+      ...healthyQuota,
+      weekly: { usedPercent: 85, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    W.quota.set('claude-code', {
+      ...healthyQuota,
+      weekly: { usedPercent: 25, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+    });
+    const result = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+      orchestratorId: 'orch',
+    });
+    expect(result).toMatchObject({
+      action: 'rerouted',
+      provider: 'claude-code',
+      cliChanged: true,
+      routing: {
+        reason: 'rerouted_on_wake',
+        skipped: { 'codex-cli': 'auto_reserve' },
+      },
+    });
+  });
+
+  it('never reroutes non-auto helpers (explicit, preset, or unrouted) and performs zero probes', async () => {
+    const readAuto = vi.fn(async () => autoOn);
+    const getLoad = vi.fn(async () => ({}));
+    W.cooling.add('codex-cli');
+    for (const helper of [
+      baseHelper({ routing: undefined }),
+      baseHelper({ routing: { ...baseHelper().routing!, mode: 'explicit', reason: 'explicit_request' } }),
+      baseHelper({ routing: { ...baseHelper().routing!, mode: 'preset', reason: 'preset_on_cli' } }),
+    ]) {
+      const result = await evaluateAutoHelperWake({
+        helper,
+        projectPath: '/p',
+        readAuto,
+        getLoad,
+        withLock: (fn) => fn(),
+      });
+      expect(result).toEqual({ action: 'skip' });
+    }
+    expect(readAuto).not.toHaveBeenCalled();
+    expect(getLoad).not.toHaveBeenCalled();
+  });
+
+  it('stays without leaking a reservation when policy keeps the same CLI, model, and effort', async () => {
+    W.quota.set('codex-cli', { ...healthyQuota, weekly: { usedPercent: 10, resetsAt: healthyQuota.weekly.resetsAt } });
+    W.quota.set('claude-code', { ...healthyQuota, weekly: { usedPercent: 60, resetsAt: healthyQuota.weekly.resetsAt } });
+    const beforeCommit = vi.fn(async () => ({ ok: true as const }));
+    const result = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+      beforeCommit,
+    });
+    expect(result).toEqual({ action: 'stay' });
+    expect(beforeCommit).not.toHaveBeenCalled();
+    expect(reservedLoad({ live: new Set(), notRunning: new Set() })).toEqual({});
+  });
+
+  it('falls back cleanly without throwing or leaking reservations on routing refusal, off, or error', async () => {
+    // 1. Auto turned off
+    const offRes = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOff,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(offRes).toMatchObject({ action: 'fallback', reason: 'auto_off' });
+
+    // 2. All providers cooling down -> no_candidate
+    W.cooling.add('claude-code');
+    W.cooling.add('codex-cli');
+    W.cooling.add('copilot-cli');
+    const noneRes = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(noneRes).toMatchObject({ action: 'fallback', reason: 'no_candidate' });
+
+    // 3. beforeCommit refusal releases reservation
+    W.cooling.delete('claude-code');
+    const commitFail = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+      beforeCommit: async () => ({ ok: false, reason: 'execution_policy_incompatible', detail: 'Codex sandbox' }),
+    });
+    expect(commitFail).toMatchObject({ action: 'fallback', reason: 'execution_policy_incompatible' });
+    expect(reservedLoad({ live: new Set(), notRunning: new Set() })).toEqual({});
+
+    // 4. Unexpected error in readAuto
+    const errRes = await evaluateAutoHelperWake({
+      helper: baseHelper(),
+      projectPath: '/p',
+      readAuto: async () => { throw new Error('settings exploded'); },
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(errRes).toMatchObject({ action: 'fallback', reason: 'routing_error', detail: 'settings exploded' });
+  });
+
+  it('handles legacy or partial Auto routing objects without throwing before fallback', async () => {
+    // Missing both requested and resolved -> falls back cleanly with missing_difficulty.
+    const partialNoFields = await evaluateAutoHelperWake({
+      helper: baseHelper({ routing: { mode: 'auto' } as never }),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(partialNoFields).toMatchObject({ action: 'fallback', reason: 'missing_difficulty' });
+
+    // Missing resolved (only requested.difficulty present) and no orchestrator -> still succeeds without throwing.
+    W.cooling.add('codex-cli');
+    const partialNoResolved = await evaluateAutoHelperWake({
+      helper: baseHelper({
+        orchestrator: undefined,
+        routing: { mode: 'auto', requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' } } as never,
+      }),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(partialNoResolved).toMatchObject({
+      action: 'rerouted',
+      provider: 'claude-code',
+      cliChanged: true,
+      routing: { reason: 'rerouted_on_wake' },
+    });
+    if (partialNoResolved.action === 'rerouted' && partialNoResolved.decision) {
+      settleAutoDecision(partialNoResolved.decision.decisionId, 'started');
+    }
   });
 });

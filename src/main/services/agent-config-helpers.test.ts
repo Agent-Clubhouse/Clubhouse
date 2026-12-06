@@ -185,6 +185,7 @@ import {
   disposeHelper,
   flushAllAgentConfigs,
   getDisposeChecks,
+  getDurableConfig,
   getParentAgent,
   getWorktreeStatus,
   helperCreationBlock,
@@ -203,6 +204,8 @@ import {
   updateDurableConfig,
 } from './agent-config';
 import { _resetHelperAutoStateForTesting, commitAutoDecision, reservationSummary, reservedLoad, reserveAutoDecision, settleAutoDecision } from './helper-auto-state';
+import { assertProviderSelection, noteProviderSelection } from './agent-transition';
+import { withHandoffControlAuthority } from './handoff-control-authority';
 import type { DurableAgentConfig } from '../../shared/types';
 import { delivered } from './managed-agents/delivery-records';
 import {
@@ -603,6 +606,159 @@ describe('start_helper fields (#2227)', () => {
     expect(released).not.toHaveProperty('parentAgentId');
     expect(released).not.toHaveProperty('pendingTask');
     expect(released).not.toHaveProperty('requestedAccess');
+  });
+
+  it('applies reroute on wake: switches CLI/model/effort, preserves worktree/branch/identity, clears stale resume id on CLI change', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposable: true,
+        orchestrator: 'codex-cli',
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        branch: 'helper/branch',
+        worktreePath: '/tmp/wt/helper',
+        lastSessionId: 'codex-sess-1',
+        contextWindow: '1m',
+        sessionHistory: [{ sessionId: 'codex-sess-1', startedAt: '2026-12-06T00:00:00.000Z', lastActiveAt: '2026-12-06T00:05:00.000Z' }],
+      }),
+    ]);
+    await setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      reroute: {
+        orchestrator: 'claude-code',
+        model: 'opus',
+        effort: 'high',
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-06T01:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+          resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'rerouted_on_wake',
+          fallback: 'candidate_skipped',
+          context: { status: 'none' },
+        },
+      },
+    });
+    await flushAllAgentConfigs();
+    const updated = onDisk('durable_2_help')!;
+    expect(updated).toMatchObject({
+      id: 'durable_2_help',
+      name: 'durable_2_help',
+      branch: 'helper/branch',
+      worktreePath: '/tmp/wt/helper',
+      parentAgentId: 'durable_1_orch',
+      orchestrator: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      routing: { mode: 'auto', reason: 'rerouted_on_wake', resolved: { provider: 'claude-code', model: 'opus' } },
+    });
+    expect(updated).not.toHaveProperty('lastSessionId');
+    expect(updated).not.toHaveProperty('contextWindow');
+    expect(updated.contextWindowNotice).toContain('another CLI');
+    expect(updated.sessionHistory?.[0]?.orchestrator).toBe('codex-cli');
+  });
+
+  it('keeps lastSessionId when reroute stays on the same CLI and only updates model/effort', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        orchestrator: 'claude-code',
+        model: 'sonnet',
+        effort: 'medium',
+        lastSessionId: 'claude-sess-1',
+      }),
+    ]);
+    await setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      reroute: {
+        orchestrator: 'claude-code',
+        model: 'opus',
+        effort: 'high',
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-06T01:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+          resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'rerouted_on_wake',
+          fallback: 'none',
+          context: { status: 'none' },
+        },
+      },
+    });
+    await flushAllAgentConfigs();
+    const updated = onDisk('durable_2_help')!;
+    expect(updated).toMatchObject({ orchestrator: 'claude-code', model: 'opus', effort: 'high', lastSessionId: 'claude-sess-1' });
+  });
+
+  it('leaves cache and selectedProviders untouched if writeAgents rejects during reroute', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        orchestrator: 'codex-cli',
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        lastSessionId: 'codex-sess-keep',
+        contextWindow: '1m',
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-06T00:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+          resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'lower_pressure',
+          fallback: 'none',
+          context: { status: 'none' },
+        },
+      }),
+    ]);
+    noteProviderSelection('durable_2_help', 'codex-cli');
+
+    await expect(
+      withHandoffControlAuthority(
+        () => { throw new Error('simulated writeAgents rejection'); },
+        () => setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+          reroute: {
+            orchestrator: 'claude-code',
+            model: 'opus',
+            effort: 'high',
+            routing: {
+              mode: 'auto',
+              balanced: true,
+              decidedAt: '2026-12-06T01:00:00.000Z',
+              policyVersion: 4,
+              requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+              resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+              source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+              reason: 'rerouted_on_wake',
+              fallback: 'candidate_skipped',
+              context: { status: 'none' },
+            },
+          },
+        }),
+      ),
+    ).rejects.toThrow('simulated writeAgents rejection');
+
+    // Cache and selectedProviders must stay completely unchanged so fallback launch on codex-cli succeeds.
+    const cached = await getDurableConfig(PROJECT_PATH, 'durable_2_help');
+    expect(cached).toMatchObject({
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      lastSessionId: 'codex-sess-keep',
+      contextWindow: '1m',
+      routing: { reason: 'lower_pressure', resolved: { provider: 'codex-cli' } },
+    });
+    expect(() => assertProviderSelection('durable_2_help', 'codex-cli')).not.toThrow();
   });
 
   it('normalizeHelperFields drops malformed values', () => {

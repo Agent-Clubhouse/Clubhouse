@@ -108,6 +108,8 @@ describe('helper routing', () => {
     expect(describeRouting(routing)).toBe('gpt-6.1-sol, high effort. From the helper settings for this difficulty.');
     expect(describeRouting({ ...routing, resolved: { ...routing.resolved, model: null, effort: null }, reason: 'explicit_request' }))
       .toBe('its default model. You or the orchestrator chose this.');
+    expect(describeRouting({ ...routing, mode: 'auto', reason: 'rerouted_on_wake' }))
+      .toBe('gpt-6.1-sol, high effort. Re-routed on wake using current Smart routing conditions.');
   });
 
   it('a last-resort receipt says plainly that its quota is unknown', () => {

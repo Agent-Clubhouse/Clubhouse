@@ -22,7 +22,7 @@ import { accessForNewAgent, agentAccess, getPermissionMode } from './free-agent-
 import { accessForLegacyToggle, isAccessLevel, legacyFreeAgentMode, type AccessLevel } from '../../shared/agent-access';
 import { tagError } from '../telemetry/types';
 import { resolveOrchestrator, isAgentRunning } from './agent-system';
-import type { HelperContextStatus } from '../../shared/helper-routing';
+import type { HelperContextStatus, HelperRouting } from '../../shared/helper-routing';
 import { auditChanges, type AuditKeyFormat } from './settings-audit';
 import { contextWindowCheck } from './context-window';
 import { pathExists } from './fs-utils';
@@ -5594,6 +5594,17 @@ export interface HelperStartFields {
   requestedAccess?: HelperRequestedAccess | null;
   /** What became of a context choice at the start, recorded on the helper's `routing`. */
   routingContext?: HelperContextStatus;
+  /**
+   * Auto re-routing on wake: switches an Auto helper's CLI/model/effort and
+   * saves the new routing decision while keeping its worktree, branch and identity.
+   * When the CLI changes, clears the previous CLI's resume session id and context choice.
+   */
+  reroute?: {
+    orchestrator: OrchestratorId;
+    model: string | null;
+    effort: string | null;
+    routing: HelperRouting;
+  };
 }
 
 /**
@@ -5604,8 +5615,10 @@ export interface HelperStartFields {
  */
 async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return;
+  const existing = agentsById.get(agentId);
+  if (!existing) return;
+  const agent = fields.reroute ? cloneAgent(existing) : existing;
+  const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
   if (fields.pendingTask !== undefined) {
     if (fields.pendingTask) agent.pendingTask = fields.pendingTask;
@@ -5615,9 +5628,35 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
     if (fields.requestedAccess) agent.requestedAccess = fields.requestedAccess;
     else delete agent.requestedAccess;
   }
+  let reroutedCli: OrchestratorId | undefined;
+  if (fields.reroute) {
+    const { orchestrator, model, effort, routing } = fields.reroute;
+    const previous = agent.orchestrator;
+    const cliChanged = orchestrator !== previous;
+    if (cliChanged) {
+      // The new CLI can't resume the old one's session or use its context choice (#2593).
+      delete agent.lastSessionId;
+      delete agent.providerTransition;
+      if (agent.contextWindow) {
+        agent.contextWindowNotice = 'Cleared the saved context choice, because it was for another CLI.';
+        delete agent.contextWindow;
+      }
+      if (previous) {
+        for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
+      }
+      agent.orchestrator = orchestrator;
+      reroutedCli = orchestrator;
+    }
+    if (model && model !== 'default') agent.model = model;
+    else delete agent.model;
+    if (effort) agent.effort = effort;
+    else delete agent.effort;
+    agent.routing = structuredClone(routing);
+  }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
-  if (`${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return;
-  await writeAgents(projectPath, agents);
+  if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return;
+  await writeAgents(projectPath, nextAgents);
+  if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
 }
 
 /**

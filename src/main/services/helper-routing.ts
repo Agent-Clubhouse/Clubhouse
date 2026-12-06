@@ -74,7 +74,7 @@ import * as orchestrationSettings from './orchestration-settings';
 import { appendSettingsAudit, type SettingsAuditSurface } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
 import { _resetQuotaPacingForTesting, hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
-import { _resetHelperAutoStateForTesting, reserveAutoDecision, rotationCursors } from './helper-auto-state';
+import { _resetHelperAutoStateForTesting, commitAutoDecision, reserveAutoDecision, rotationCursors, settleAutoDecision } from './helper-auto-state';
 import type { DecisionCandidate, DecisionQuota, DecisionQuotaWindow, HelperDecisionRecord, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
 import { providerDescriptor } from '../../shared/providers/descriptors';
@@ -744,9 +744,10 @@ export function startDecisionRecord(routing: HelperRouting | undefined, launched
 
 /**
  * Make Auto's choice, under the start lock, from what prepareAuto read and the
- * load right now, and hold the provider for it. Decided once: nothing moves this
- * helper later. The caller commits the reservation once the helper exists and
- * settles it when the start ends: see helper-auto-state.
+ * load right now, and hold the provider for it. Used at start and re-evaluated
+ * on wake for Auto helpers (see evaluateAutoHelperWake). The caller commits the
+ * reservation once the helper exists or updates and settles it when the launch
+ * ends: see helper-auto-state.
  */
 export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, AutoLoad>>, now = Date.now()): StartPlanResult {
   const pending = plan.pendingAuto;
@@ -847,6 +848,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     decidedAt: new Date(now).toISOString(),
     policyVersion: HELPER_ROUTING_POLICY_VERSION,
     decisionId,
+    ...(taskProfile && { taskProfile }),
     requested: { provider: AUTO_CLI, model: null, effort: null, difficulty },
     resolved: { provider: decision.provider, model: cell.cell.model, effort: effort ?? null, difficulty },
     source: { provider: 'auto', model: cell.source, effort: effort ? cell.source : 'cli_default' },
@@ -879,6 +881,161 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(cell.warning && { warning: cell.warning }),
     },
   };
+}
+
+export interface AutoHelperWakeBeforeCommit {
+  provider: OrchestratorId;
+  model?: string;
+  effort?: string;
+  cliChanged: boolean;
+  routing: HelperRouting;
+}
+
+export type AutoHelperWakeBeforeCommitResult = { ok: true } | { ok: false; reason: string; detail?: string };
+
+export type AutoHelperWakeResult =
+  | { action: 'skip' }
+  | { action: 'stay' }
+  | {
+    action: 'rerouted';
+    provider: OrchestratorId;
+    model?: string;
+    effort?: string;
+    cliChanged: boolean;
+    routing: HelperRouting;
+    decision?: HelperDecisionRecord;
+  }
+  | { action: 'fallback'; reason: string; detail?: string };
+
+export interface AutoHelperWakeRequest {
+  helper: DurableAgentConfig;
+  /** Project path where Auto checks CLIs (target project for cross-project / project-targeted helpers). */
+  projectPath: string;
+  /** Reads whether Auto is currently enabled for this helper's orchestrator and project. */
+  readAuto: () => Promise<HelperAutoView>;
+  /** Reads current helper load (excluding the waking helper itself). */
+  getLoad: () => Promise<Record<string, AutoLoad>>;
+  /** Serializes the decision under the same start lock used by start_helper. */
+  withLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  orchestratorId?: string;
+  orchestratorCli?: string;
+  /** Runs inside the lock before committing the reservation; returning ok:false or throwing falls back cleanly. */
+  beforeCommit?: (next: AutoHelperWakeBeforeCommit) => Promise<AutoHelperWakeBeforeCommitResult>;
+  now?: number;
+}
+
+function normalizeRoutedModel(model: string | null | undefined): string | undefined {
+  return model && model !== CLI_DEFAULT_MODEL ? model : undefined;
+}
+
+/**
+ * Re-run Smart routing ("auto") when waking a sleeping Auto-routed helper,
+ * reusing the exact same planHelperStart + decideAutoPlan policy as start.
+ *
+ * Non-auto helpers (explicit, preset, or unrouted) short-circuit immediately
+ * with `{ action: 'skip' }`. Any routing refusal or failure returns
+ * `{ action: 'fallback' }` so the caller keeps the saved choice and never
+ * fails the wake because re-routing failed. Never throws.
+ */
+export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Promise<AutoHelperWakeResult> {
+  const { helper } = request;
+  if (helper.routing?.mode !== 'auto') return { action: 'skip' };
+
+  try {
+    const difficulty = helper.routing?.requested?.difficulty ?? helper.routing?.resolved?.difficulty;
+    if (!isHelperDifficulty(difficulty)) {
+      return { action: 'fallback', reason: 'missing_difficulty', detail: 'Saved Auto routing has no valid difficulty.' };
+    }
+    const taskProfile = helper.routing?.taskProfile;
+    const auto = await request.readAuto();
+    const planned = await planHelperStart({
+      cli: AUTO_CLI,
+      difficulty,
+      ...(taskProfile && { taskProfile }),
+      projectPath: request.projectPath,
+      orchestratorId: request.orchestratorId,
+      orchestratorCli: request.orchestratorCli,
+      auto,
+    });
+    if (planned.ok === false) {
+      return { action: 'fallback', reason: planned.code, detail: planned.message };
+    }
+    if (!planned.plan?.pendingAuto) {
+      return { action: 'fallback', reason: 'no_pending_auto', detail: 'Auto planning produced no pending candidates.' };
+    }
+    const pendingPlan = planned.plan;
+
+    return await request.withLock(async (): Promise<AutoHelperWakeResult> => {
+      const still = await request.readAuto();
+      if (!still.effective) {
+        const off = autoOffRefusal(still);
+        return { action: 'fallback', reason: off.code, detail: off.message };
+      }
+      const load = await request.getLoad();
+      const decisionNow = request.now ?? Date.now();
+      const decided = decideAutoPlan(pendingPlan, load, decisionNow);
+      if (decided.ok === false) {
+        return { action: 'fallback', reason: decided.code, detail: decided.message };
+      }
+      if (!decided.plan?.provider) {
+        return { action: 'fallback', reason: 'no_candidate', detail: 'Auto chose no provider.' };
+      }
+
+      const decisionId = decided.plan.decision?.decisionId;
+      const nextProvider = decided.plan.provider as OrchestratorId;
+      const nextModel = normalizeRoutedModel(decided.plan.model);
+      const nextEffort = decided.plan.effort || undefined;
+      const currentProvider = helper.orchestrator ?? helper.routing?.resolved?.provider ?? undefined;
+      const cliChanged = nextProvider !== currentProvider;
+      const modelChanged = nextModel !== normalizeRoutedModel(helper.model);
+      const effortChanged = nextEffort !== (helper.effort || undefined);
+
+      if (!cliChanged && !modelChanged && !effortChanged) {
+        if (decisionId) settleAutoDecision(decisionId, 'cancelled');
+        return { action: 'stay' };
+      }
+
+      const reroutedRouting: HelperRouting = { ...decided.plan.routing, reason: 'rerouted_on_wake' };
+      const reroutedDecision: HelperDecisionRecord | undefined = decided.plan.decision
+        ? { ...decided.plan.decision, reason: 'rerouted_on_wake' }
+        : undefined;
+
+      if (request.beforeCommit) {
+        let checked: AutoHelperWakeBeforeCommitResult;
+        try {
+          checked = await request.beforeCommit({
+            provider: nextProvider,
+            ...(nextModel && { model: nextModel }),
+            ...(nextEffort && { effort: nextEffort }),
+            cliChanged,
+            routing: reroutedRouting,
+          });
+        } catch (err) {
+          // telemetry-exempt: returned as fallback reason and logged by caller; wake continues on saved choice
+          if (decisionId) settleAutoDecision(decisionId, 'creation_refused');
+          return { action: 'fallback', reason: 'commit_failed', detail: err instanceof Error ? err.message : String(err) };
+        }
+        if (checked.ok === false) {
+          if (decisionId) settleAutoDecision(decisionId, 'creation_refused');
+          return { action: 'fallback', reason: checked.reason, detail: checked.detail };
+        }
+      }
+
+      if (decisionId) commitAutoDecision(decisionId, helper.id, decisionNow);
+      return {
+        action: 'rerouted',
+        provider: nextProvider,
+        ...(nextModel && { model: nextModel }),
+        ...(nextEffort && { effort: nextEffort }),
+        cliChanged,
+        routing: reroutedRouting,
+        ...(reroutedDecision && { decision: reroutedDecision }),
+      };
+    });
+  } catch (err) {
+    // telemetry-exempt: returned as fallback reason and logged by caller; wake continues on saved choice
+    return { action: 'fallback', reason: 'routing_error', detail: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /**
