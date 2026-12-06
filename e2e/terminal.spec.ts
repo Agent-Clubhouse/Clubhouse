@@ -15,6 +15,7 @@ import {
   assertRunLayout,
   clickExplorerTab,
   getTitleBarText,
+  projectIdFor,
   selectProject,
 } from './smoke-helpers';
 import { isNewLayout } from './layout';
@@ -39,6 +40,7 @@ interface TerminalLayoutMetrics {
   hostHeight: number;
   screenWidth: number;
   screenHeight: number;
+  cellWidth: number;
   rowCount: number;
   inViewport: boolean;
 }
@@ -157,27 +159,85 @@ function buildOutputCheckCommand(tag: string): {
   const command = process.platform === 'win32'
     ? `echo ${prefix}^${typedSuffix}`
     : `printf '%s%s\\n' ${prefix} ${typedSuffix}`;
-  expect(command).not.toContain(expectedOutput);
   return { command, typedSuffix, expectedOutput };
+}
+
+/**
+ * Focus the terminal, type `spec.command`, wait for `spec.typedSuffix` to echo
+ * in xterm rows while joined `spec.expectedOutput` is still absent, press Enter,
+ * and verify actual stdout `spec.expectedOutput` renders in xterm rows.
+ */
+async function executeCommandAndVerifyOutput(
+  shellTerminal: Locator,
+  spec: { command: string; typedSuffix: string; expectedOutput: string },
+): Promise<string> {
+  const xtermRows = shellTerminal.locator('.xterm-rows');
+  expect(spec.command).not.toContain(spec.expectedOutput);
+
+  await focusTerminal(shellTerminal);
+  await expect(xtermRows).not.toContainText(spec.expectedOutput, { timeout: 5_000 });
+
+  await window.keyboard.type(spec.command, { delay: 30 });
+  // Wait for the typed input echo to appear in xterm rows before verifying the
+  // joined stdout marker is still absent prior to pressing Enter.
+  await expect(xtermRows).toContainText(spec.typedSuffix, { timeout: 10_000 });
+  await expect(xtermRows).not.toContainText(spec.expectedOutput);
+  await window.keyboard.press('Enter');
+
+  await expect(xtermRows).toContainText(spec.expectedOutput, { timeout: 10_000 });
+  return spec.expectedOutput;
 }
 
 /** Focus the terminal, execute a real command, and verify its actual output. */
 async function runTerminalCommand(shellTerminal: Locator, tag: string): Promise<string> {
-  const xtermRows = shellTerminal.locator('.xterm-rows');
-  const { command, typedSuffix, expectedOutput } = buildOutputCheckCommand(tag);
+  return executeCommandAndVerifyOutput(shellTerminal, buildOutputCheckCommand(tag));
+}
 
-  await focusTerminal(shellTerminal);
-  await expect(xtermRows).not.toContainText(expectedOutput, { timeout: 5_000 });
+/** Set a shell-local variable in the active shell and verify real stdout output. */
+async function setRestartProbeAndEmitMarker(shellTerminal: Locator, tag: string): Promise<string> {
+  const prefix = 'TERM_OUT_';
+  const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
+  const expectedOutput = `${prefix}${typedSuffix}`;
+  const command = process.platform === 'win32'
+    ? `set "CLUBHOUSE_RESTART_PROBE=1" && echo ${prefix}^${typedSuffix}`
+    : `CLUBHOUSE_RESTART_PROBE=1; printf '%s%s\\n' ${prefix} ${typedSuffix}`;
+  return executeCommandAndVerifyOutput(shellTerminal, { command, typedSuffix, expectedOutput });
+}
 
-  await window.keyboard.type(command, { delay: 30 });
-  // Wait for the typed input echo to appear in xterm rows before verifying the
-  // joined stdout marker is still absent prior to pressing Enter.
-  await expect(xtermRows).toContainText(typedSuffix, { timeout: 10_000 });
-  await expect(xtermRows).not.toContainText(expectedOutput);
-  await window.keyboard.press('Enter');
+/**
+ * Verify the restarted shell is a distinct OS shell process (where the prior
+ * shell-local CLUBHOUSE_RESTART_PROBE variable is unset) while preserving the
+ * typed-echo -> negative-joined-output -> real-stdout check.
+ */
+async function verifyFreshShellProcessAfterRestart(
+  shellTerminal: Locator,
+  tag: string,
+): Promise<string> {
+  const prefix = 'TERM_OUT_';
+  const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
+  const expectedOutput = `${prefix}${typedSuffix}`;
+  const command = process.platform === 'win32'
+    ? `if defined CLUBHOUSE_RESTART_PROBE (echo ${prefix}STALE) else (echo ${prefix}^${typedSuffix})`
+    : `printf '%s%s\\n' ${prefix} "\${CLUBHOUSE_RESTART_PROBE:+STALE}\${CLUBHOUSE_RESTART_PROBE:-${typedSuffix}}"`;
+  return executeCommandAndVerifyOutput(shellTerminal, { command, typedSuffix, expectedOutput });
+}
 
-  await expect(xtermRows).toContainText(expectedOutput, { timeout: 10_000 });
-  return expectedOutput;
+/** Resolve the project terminal's main-process PTY session id. */
+async function getProjectTerminalSessionId(): Promise<string> {
+  const projectId = await projectIdFor(window, FIXTURE_A);
+  return `plugin:terminal:terminal:${projectId}:project`;
+}
+
+/** Read the main-process PTY output buffer for a terminal session. */
+async function getPtyBuffer(sessionId: string): Promise<string> {
+  return window.evaluate(async (id) => {
+    const api = (
+      globalThis as unknown as {
+        clubhouse: { pty: { getBuffer(sid: string): Promise<string> } };
+      }
+    ).clubhouse;
+    return api.pty.getBuffer(id);
+  }, sessionId);
 }
 
 /** Read the current renderer viewport dimensions without falling back to a guessed size. */
@@ -197,6 +257,12 @@ async function readTerminalLayoutMetrics(shellTerminal: Locator): Promise<Termin
     const containerRect = el.getBoundingClientRect();
     const hostRect = el.firstElementChild?.getBoundingClientRect();
     const screenRect = el.querySelector('.xterm-screen')?.getBoundingClientRect();
+    const measureEl = Array.from(el.querySelectorAll('.xterm-char-measure-element')).find(
+      (node) => (node.textContent?.length ?? 0) > 0 && node.getBoundingClientRect().width > 0,
+    );
+    const cellWidth = measureEl && measureEl.textContent
+      ? measureEl.getBoundingClientRect().width / measureEl.textContent.length
+      : 0;
     const rowCount = el.querySelectorAll('.xterm-rows > div').length;
     return {
       containerWidth: containerRect.width,
@@ -205,6 +271,7 @@ async function readTerminalLayoutMetrics(shellTerminal: Locator): Promise<Termin
       hostHeight: hostRect?.height ?? 0,
       screenWidth: screenRect?.width ?? 0,
       screenHeight: screenRect?.height ?? 0,
+      cellWidth,
       rowCount,
       inViewport:
         containerRect.width > 0 &&
@@ -239,11 +306,15 @@ function assertTerminalFitted(metrics: TerminalLayoutMetrics) {
 /**
  * Wait until xterm's rendered screen fits its host container, optionally also
  * waiting until restored dimensions match `restoredFrom` (exact row count and
- * rendered screen width/height within 1px).
+ * rendered screen height within 1px; screen width within 1px by default, or
+ * within 1 measured character cell when `allowSingleColumnWidthQuantization` is
+ * set for CDP viewport restore at a 1-column floor boundary while host width
+ * itself restores within 1px).
  */
 async function waitForTerminalFitted(
   shellTerminal: Locator,
   restoredFrom?: TerminalLayoutMetrics,
+  allowSingleColumnWidthQuantization = false,
 ): Promise<TerminalLayoutMetrics> {
   let latest!: TerminalLayoutMetrics;
   await expect(async () => {
@@ -251,8 +322,17 @@ async function waitForTerminalFitted(
     assertTerminalFitted(latest);
     if (restoredFrom) {
       expect(latest.rowCount).toBe(restoredFrom.rowCount);
-      expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(1);
       expect(Math.abs(latest.screenHeight - restoredFrom.screenHeight)).toBeLessThanOrEqual(1);
+      if (allowSingleColumnWidthQuantization) {
+        expect(Math.abs(latest.hostWidth - restoredFrom.hostWidth)).toBeLessThanOrEqual(1);
+        expect(Math.abs(latest.hostHeight - restoredFrom.hostHeight)).toBeLessThanOrEqual(1);
+        expect(latest.cellWidth).toBeGreaterThan(0);
+        expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(
+          Math.ceil(latest.cellWidth) + 1,
+        );
+      } else {
+        expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(1);
+      }
     }
   }).toPass({ timeout: 10_000 });
   return latest;
@@ -262,12 +342,16 @@ async function waitForTerminalFitted(
  * Wait for the renderer viewport to match `target` and for xterm's rendered
  * screen to fit its host container. Pass `resize: true` to apply the viewport
  * resize first, and `restoredFrom` to verify exact row-count restoration and
- * rendered screen width/height within 1px.
+ * rendered screen dimensions.
  */
 async function waitForViewportAndTerminalFitted(
   shellTerminal: Locator,
   target: ViewportSize,
-  options: { resize?: boolean; restoredFrom?: TerminalLayoutMetrics } = {},
+  options: {
+    resize?: boolean;
+    restoredFrom?: TerminalLayoutMetrics;
+    allowSingleColumnWidthQuantization?: boolean;
+  } = {},
 ): Promise<TerminalLayoutMetrics> {
   if (options.resize) {
     await window.setViewportSize(target);
@@ -278,41 +362,62 @@ async function waitForViewportAndTerminalFitted(
       { timeout: 5_000 },
     )
     .toEqual(target);
-  return waitForTerminalFitted(shellTerminal, options.restoredFrom);
+  return waitForTerminalFitted(
+    shellTerminal,
+    options.restoredFrom,
+    options.allowSingleColumnWidthQuantization ?? false,
+  );
 }
 
 /**
- * Click Restart and observe a distinct session transition:
- * 1. The prior ShellTerminal element disconnects when status enters Starting.
- * 2. Status settles back on Running (not Exited).
- * 3. A fresh xterm renders initial shell output.
- * 4. Any pre-restart output marker is absent from the new session.
+ * Click Restart and observe a distinct new PTY session without assuming
+ * React commits the transient 'starting' unmount on fast Linux spawns:
+ * 1. Verify pre-restart PTY buffer state (live session holds `previousMarker`;
+ *    already-exited session has an empty buffer after cleanupSession).
+ * 2. Click Restart and wait for the main-process PTY buffer to carry fresh
+ *    non-whitespace output from the newly spawned shell without `previousMarker`.
+ * 3. Verify status is Running (not Exited), xterm is visible and fitted, and
+ *    xterm rows contain non-whitespace output.
  */
-async function restartTerminalAndWaitForNewSession(previousMarker?: string) {
+async function restartTerminalAndWaitForNewSession(options: {
+  previousMarker?: string;
+  fromExited?: boolean;
+} = {}) {
+  const { previousMarker, fromExited = false } = options;
   const status = window.locator('[data-testid="terminal-status"]');
-  const shellTerminal = window.locator('[data-testid="shell-terminal"]');
   const restartBtn = window.locator('[data-testid="terminal-restart-btn"]');
+  const sessionId = await getProjectTerminalSessionId();
 
   await expect(restartBtn).toBeVisible({ timeout: 5_000 });
-  const previousShellHandle = await shellTerminal.elementHandle({ timeout: 5_000 });
-  if (!previousShellHandle) {
-    throw new Error('Expected mounted shell-terminal element before restart');
+  if (fromExited) {
+    await expect(status).toContainText('Exited', { timeout: 5_000 });
+    await expect
+      .poll(() => getPtyBuffer(sessionId), { timeout: 5_000 })
+      .toBe('');
+  } else if (previousMarker) {
+    await expect
+      .poll(() => getPtyBuffer(sessionId), { timeout: 5_000 })
+      .toContain(previousMarker);
   }
 
-  try {
-    await restartBtn.click();
-    await expect
-      .poll(() => previousShellHandle.evaluate((el) => el.isConnected), { timeout: 15_000 })
-      .toBe(false);
-  } finally {
-    await previousShellHandle.dispose();
-  }
+  await restartBtn.click();
+
+  await expect
+    .poll(
+      async () => {
+        const buf = await getPtyBuffer(sessionId);
+        return {
+          hasFreshOutput: /\S/.test(buf),
+          hasPreviousMarker: previousMarker ? buf.includes(previousMarker) : false,
+        };
+      },
+      { timeout: 15_000 },
+    )
+    .toEqual({ hasFreshOutput: true, hasPreviousMarker: false });
 
   const ready = await waitForTerminalReady();
   await expect(status).not.toContainText('Exited', { timeout: 5_000 });
-  if (previousMarker) {
-    await expect(ready.xtermRows).not.toContainText(previousMarker, { timeout: 5_000 });
-  }
+  await waitForTerminalFitted(ready.shellTerminal);
   return ready;
 }
 
@@ -577,6 +682,7 @@ test.describe('Terminal Resize', () => {
 
     await waitForViewportAndTerminalFitted(shellTerminal, origViewport, {
       restoredFrom: initialMetrics,
+      allowSingleColumnWidthQuantization: true,
     });
     await expect(shellTerminal).toBeVisible();
     await expect(xterm).toBeVisible();
@@ -622,16 +728,19 @@ test.describe('Terminal Restart and Cleanup', () => {
     await navigateToTerminal();
     const { shellTerminal } = await waitForTerminalReady();
 
-    // Establish observable output in the current session so restart proves a new session
-    const beforeRestartMarker = await runTerminalCommand(shellTerminal, 'PRE_RESTART');
+    // Seed shell-local state and observable output in the active session so
+    // restart proves both PTY buffer replacement and a fresh OS shell process.
+    const beforeRestartMarker = await setRestartProbeAndEmitMarker(shellTerminal, 'PRE_RESTART');
 
-    // Click restart and wait for old ShellTerminal unmount, respawn, and cleared output
-    const { shellTerminal: restartedTerminal } = await restartTerminalAndWaitForNewSession(
-      beforeRestartMarker,
-    );
+    // Click restart and wait for the main-process PTY buffer to replace the
+    // old session and emit fresh shell output.
+    const { shellTerminal: restartedTerminal } = await restartTerminalAndWaitForNewSession({
+      previousMarker: beforeRestartMarker,
+    });
 
-    // Verify the restarted terminal executes commands and produces real output
-    await runTerminalCommand(restartedTerminal, 'RESTART_CHECK');
+    // Verify the restarted terminal executes commands in a fresh shell process
+    // (CLUBHOUSE_RESTART_PROBE unset) and produces real output.
+    await verifyFreshShellProcessAfterRestart(restartedTerminal, 'RESTART_CHECK');
   });
 
   test('switching away from terminal tab and back restores session', async () => {
@@ -741,8 +850,11 @@ test.describe('Terminal Exit Handling', () => {
       lastExitedMarker = await exitRunningShell();
     }
 
-    // Click restart and verify the exited session unmounts and a fresh session spawns
-    const { shellTerminal } = await restartTerminalAndWaitForNewSession(lastExitedMarker);
+    // Click restart and verify the exited session is replaced by a fresh running shell
+    const { shellTerminal } = await restartTerminalAndWaitForNewSession({
+      previousMarker: lastExitedMarker,
+      fromExited: true,
+    });
     lastExitedMarker = undefined;
 
     // Verify terminal executes commands and produces real output after restart
