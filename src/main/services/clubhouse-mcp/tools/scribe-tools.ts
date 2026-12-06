@@ -22,6 +22,18 @@ import type { ScribeTarget } from '../../scribe/event-collector';
 import type { ScribeInactivityAlert } from '../../scribe/inactivity-alerts';
 import { getScribeRuntime, ScribeDisabledError, ScribeNotAllowedError } from '../../scribe/scribe-runtime';
 import {
+  getScribeSynthesisEngine,
+  JUDGE_AUTO_LEVELS,
+  ScribeSynthesisBudgetError,
+  ScribeSynthesisDisabledError,
+  ScribeSynthesisNotAllowedError,
+  SYNTHESIS_MODES,
+  type ScribeJudgeLevel,
+  type ScribeRunBudgetInput,
+  type ScribeSynthesisMode,
+  type ShadowRunCandidateSpec,
+} from '../../scribe/scribe-synthesis';
+import {
   getScribeStore,
   type FindingRouteEvent,
   type ScribeSearchTier,
@@ -118,6 +130,15 @@ function handleToolError(agentId: string, toolName: string, err: unknown): McpTo
   }
   if (err instanceof ScribeNotAllowedError) {
     return errorResult('not_allowed', err.message);
+  }
+  if (err instanceof ScribeSynthesisDisabledError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeSynthesisBudgetError) {
+    return errorResult(err.code, err.message);
+  }
+  if (err instanceof ScribeSynthesisNotAllowedError) {
+    return errorResult(err.code, err.message);
   }
   const msg = err instanceof Error ? err.message : String(err);
   appLog('core:scribe', 'warn', `${toolName} failed`, {
@@ -299,6 +320,11 @@ function parseInactivityAlertsArg(raw: unknown): ScribeInactivityAlert[] | undef
 
 export function registerScribeTools(): void {
   const OBSERVE_APP_GRANT = { actions: ['agent.observe'] as const, target: 'app' as const };
+  const SYNTHESIS_HELPER_GRANT = {
+    actions: ['agent.create'] as const,
+    target: 'my_helpers' as const,
+    askHandledByTool: true as const,
+  };
 
   // Ensure the default singleton routes new/escalated findings to the Dispatcher controller first.
   getScribeStore().setFindingRouter(defaultRouteFindingToDispatcher);
@@ -824,5 +850,199 @@ export function registerScribeTools(): void {
       }
     },
     { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+  );
+
+  // ── Tier 2 Synthesis & Observational Calibration Tools (#4758) ────────────
+
+  const BUDGET_SCHEMA = {
+    type: 'object',
+    properties: {
+      maxTurns: { type: 'number', minimum: 1, maximum: 8, description: 'Maximum judge turns.' },
+      maxDurationMs: { type: 'number', minimum: 5000, maximum: 900000, description: 'Maximum wall-clock duration in milliseconds.' },
+      maxTokens: { type: 'number', minimum: 1000, maximum: 300000, description: 'Maximum total token cap before aborting.' },
+    },
+  };
+
+  registerGlobalTool(
+    'scribe_calibration_summary',
+    {
+      description:
+        'Compute a deterministic, zero-token cross-scribe observational calibration and recurring proposal summary from host-stamped metadata. ' +
+        'Reports complete denominators, absent spend as unknown (never 0), and 2+ recurrence proposal candidates without spawning a model or mutating memory/presets.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to include.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+        },
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        const summary = await getScribeSynthesisEngine().getCalibrationSummary({
+          ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+          projectId: optionalString(args, 'projectId'),
+          targetAgentId: optionalString(args, 'targetAgentId'),
+          machineId: optionalString(args, 'machineId'),
+          fromTs: optionalNumber(args, 'fromTs'),
+          toTs: optionalNumber(args, 'toTs'),
+        });
+        return jsonResult(summary);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_calibration_summary', err);
+      }
+    },
+    { group: 'dispatcher', grant: OBSERVE_APP_GRANT },
+  );
+
+  registerGlobalTool(
+    'scribe_run_synthesis',
+    {
+      description:
+        'Run a budget-capped, observe-only Tier 2 synthesis judge helper (hard or maximum Auto level) across scribes for playbooks, retrospectives, observational Auto calibration, or proposal review. ' +
+        'Off by default for autonomous runs unless enabled in Settings or requested by the user. Rotates model families, supports host-side Candidate A/B blinding, and returns proposal-only recommendations (never auto-applies or writes Dispatcher memory).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: [...SYNTHESIS_MODES], description: 'Synthesis mode: playbook, retrospective, calibration, or proposal_review.' },
+          initiatedBy: { type: 'string', enum: ['user', 'dispatcher'], description: 'Whether explicitly requested by the user or initiated by the Dispatcher.' },
+          prompt: { type: 'string', description: 'Optional focus prompt for the judge.' },
+          level: { type: 'string', enum: [...JUDGE_AUTO_LEVELS], description: 'Auto level for the judge helper: hard (default) or maximum.' },
+          blinded: { type: 'boolean', description: 'Enable host-side Candidate A/B blinding (defaults to true for calibration).' },
+          preferredProvider: { type: 'string', description: 'Optional provider override (otherwise rotates across enabled model families).' },
+          budget: BUDGET_SCHEMA,
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids to synthesize.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+          fromTs: { type: 'number', description: 'Optional minimum timestamp (epoch ms).' },
+          toTs: { type: 'number', description: 'Optional maximum timestamp (epoch ms).' },
+        },
+        required: ['mode', 'initiatedBy'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const mode = optionalEnum<ScribeSynthesisMode>(args, 'mode', SYNTHESIS_MODES);
+        if (!mode) throw new McpArgError(`mode must be one of ${SYNTHESIS_MODES.join(', ')}`);
+        const initiatedBy = optionalEnum(args, 'initiatedBy', ['user', 'dispatcher'] as const);
+        if (!initiatedBy) throw new McpArgError('initiatedBy must be user or dispatcher.');
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+        const result = await getScribeSynthesisEngine().runSynthesis({
+          mode,
+          initiatedBy,
+          prompt: optionalString(args, 'prompt'),
+          level: optionalEnum<ScribeJudgeLevel>(args, 'level', JUDGE_AUTO_LEVELS),
+          blinded: typeof args.blinded === 'boolean' ? args.blinded : undefined,
+          preferredProvider: optionalString(args, 'preferredProvider'),
+          budget: args.budget && typeof args.budget === 'object' ? (args.budget as ScribeRunBudgetInput) : undefined,
+          ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+          projectId: optionalString(args, 'projectId'),
+          targetAgentId: optionalString(args, 'targetAgentId'),
+          machineId: optionalString(args, 'machineId'),
+          fromTs: optionalNumber(args, 'fromTs'),
+          toTs: optionalNumber(args, 'toTs'),
+          callerAgentId: agentId,
+        });
+        return jsonResult(result);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_run_synthesis', err);
+      }
+    },
+    { group: 'dispatcher', grant: [OBSERVE_APP_GRANT, SYNTHESIS_HELPER_GRANT] },
+  );
+
+  registerGlobalTool(
+    'scribe_run_shadow',
+    {
+      description:
+        'Run an opt-in, budget-capped read-only shadow comparison across two candidate providers on a calibration hypothesis. ' +
+        'Off by default unless explicitly requested by the user or enabled in Settings. Uses host-side Candidate A/B blinding, reports absent spend as unknown, and never mutates presets or memory.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          hypothesis: { type: 'string', description: 'Concrete calibration hypothesis to evaluate.' },
+          initiatedBy: { type: 'string', enum: ['user', 'dispatcher'], description: 'Whether explicitly requested by the user or initiated by the Dispatcher.' },
+          candidates: {
+            type: 'array',
+            minItems: 2,
+            maxItems: 2,
+            items: {
+              type: 'object',
+              properties: {
+                provider: { type: 'string', description: 'Candidate provider id.' },
+                model: { type: 'string', description: 'Optional explicit model id.' },
+                effort: { type: 'string', nullable: true, description: 'Optional effort level.' },
+                level: { type: 'string', enum: [...JUDGE_AUTO_LEVELS], description: 'Auto level when model is omitted.' },
+              },
+              required: ['provider'],
+            },
+            description: 'Exactly two candidate provider specifications to compare.',
+          },
+          blinded: { type: 'boolean', description: 'Enable host-side Candidate A/B blinding (default true).' },
+          budget: BUDGET_SCHEMA,
+          scribeIds: { type: 'array', items: { type: 'string' }, description: 'Optional list of scribe ids for context.' },
+          projectId: { type: 'string', description: 'Optional project filter.' },
+          targetAgentId: { type: 'string', description: 'Optional target agent filter.' },
+          machineId: { type: 'string', description: 'Optional machine filter.' },
+        },
+        required: ['hypothesis', 'initiatedBy', 'candidates'],
+      },
+    },
+    async (agentId, args) => {
+      try {
+        const hypothesis = requireString(args, 'hypothesis');
+        const initiatedBy = optionalEnum(args, 'initiatedBy', ['user', 'dispatcher'] as const);
+        if (!initiatedBy) throw new McpArgError('initiatedBy must be user or dispatcher.');
+        if (!Array.isArray(args.candidates) || args.candidates.length !== 2) {
+          throw new McpArgError('candidates must contain exactly 2 candidate objects.');
+        }
+        const parsedCandidates = args.candidates.map((item) => {
+          if (!item || typeof item !== 'object') throw new McpArgError('Each candidate must be an object.');
+          const obj = item as Record<string, unknown>;
+          const provider = typeof obj.provider === 'string' && obj.provider.trim() ? obj.provider.trim() : '';
+          if (!provider) throw new McpArgError('Each candidate requires a non-empty provider.');
+          const spec: ShadowRunCandidateSpec = {
+            provider,
+            ...(typeof obj.model === 'string' && obj.model.trim() ? { model: obj.model.trim() } : {}),
+            ...(typeof obj.effort === 'string' && obj.effort.trim() ? { effort: obj.effort.trim() } : {}),
+            ...(obj.level === 'hard' || obj.level === 'maximum' ? { level: obj.level } : {}),
+          };
+          return spec;
+        }) as [ShadowRunCandidateSpec, ShadowRunCandidateSpec];
+        const scribeIds = Array.isArray(args.scribeIds)
+          ? args.scribeIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          : undefined;
+
+        const result = await getScribeSynthesisEngine().runShadowComparison({
+          hypothesis,
+          initiatedBy,
+          candidates: parsedCandidates,
+          blinded: typeof args.blinded === 'boolean' ? args.blinded : undefined,
+          budget: args.budget && typeof args.budget === 'object' ? (args.budget as ScribeRunBudgetInput) : undefined,
+          ...(scribeIds && scribeIds.length > 0 ? { scribeIds } : {}),
+          projectId: optionalString(args, 'projectId'),
+          targetAgentId: optionalString(args, 'targetAgentId'),
+          machineId: optionalString(args, 'machineId'),
+          callerAgentId: agentId,
+        });
+        return jsonResult(result);
+      } catch (err) {
+        // telemetry-exempt: validation and runtime errors are returned as structured MCP results
+        return handleToolError(agentId, 'scribe_run_shadow', err);
+      }
+    },
+    { group: 'dispatcher', grant: [OBSERVE_APP_GRANT, SYNTHESIS_HELPER_GRANT] },
   );
 }

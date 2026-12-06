@@ -618,6 +618,8 @@ export const ATTR = {
     'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings',
     // Scribe runtime lifecycle tools (#4755)
     'start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes',
+    // Scribe Tier 2 synthesis & calibration tools (#4758)
+    'scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow',
     'other',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),

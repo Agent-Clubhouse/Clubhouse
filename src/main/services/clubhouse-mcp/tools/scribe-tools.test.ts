@@ -44,6 +44,7 @@ import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry'
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
+import { _resetScribeSynthesisEngineForTesting } from '../../scribe/scribe-synthesis';
 import { getScribeSettings, isScribeEnabled } from '../../scribe/scribe-settings';
 import { _resetScribeEventCollectorForTesting } from '../../scribe/event-collector';
 import { _resetScribeInactivityEngineForTesting, createInactivityWaitStorage } from '../../scribe/inactivity-alerts';
@@ -78,6 +79,7 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     env.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-tools-ud-'));
     resetAllSettingsStoresForTests();
     _resetScribeRuntimeForTesting();
+    _resetScribeSynthesisEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     _resetScribeStoreForTesting();
@@ -106,6 +108,7 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
   afterEach(async () => {
     for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
     _resetScribeRuntimeForTesting();
+    _resetScribeSynthesisEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     await getScribeStore().flush().catch((): void => undefined);
@@ -385,5 +388,60 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     expect(Date.parse(JSON.parse(extended.content[0].text).expiresAt)).toBeGreaterThan(
       Date.parse(JSON.parse(started.content[0].text).expiresAt),
     );
+  });
+
+  it('exposes Tier 2 synthesis tools only to Dispatcher controller, keeps token-spending runs off by default, and serves zero-token calibration summaries (#4758)', async () => {
+    const synthTools = ['scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow'] as const;
+
+    const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
+    for (const name of synthTools) {
+      expect(dispNames.has(name), `dispatcher should see ${name}`).toBe(true);
+    }
+
+    for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
+      const names = new Set(getScopedToolList(nonController).map((t) => t.name));
+      for (const name of synthTools) {
+        expect(names.has(name), `${nonController} must not see ${name}`).toBe(false);
+      }
+      const refused = await callTool(nonController, 'scribe_calibration_summary', {});
+      expect(refused.isError).toBe(true);
+    }
+
+    // Zero-token calibration summary succeeds cleanly for Dispatcher.
+    const calRes = await callTool('dispatcher', 'scribe_calibration_summary', {});
+    expect(calRes.isError, calRes.content[0]?.text).toBeFalsy();
+    const calBody = JSON.parse(calRes.content[0].text);
+    expect(calBody).toMatchObject({
+      applyMode: 'proposal_only',
+      autoApplied: false,
+      memoryMutated: false,
+    });
+
+    // Autonomous Dispatcher-initiated synthesis and shadow runs are OFF by default.
+    const synthOff = await callTool('dispatcher', 'scribe_run_synthesis', {
+      mode: 'retrospective',
+      initiatedBy: 'dispatcher',
+    });
+    expect(synthOff.isError).toBe(true);
+    expect(JSON.parse(synthOff.content[0].text).error.code).toBe('synthesis_disabled');
+
+    const shadowOff = await callTool('dispatcher', 'scribe_run_shadow', {
+      hypothesis: 'Test Codex vs Claude',
+      initiatedBy: 'dispatcher',
+      candidates: [{ provider: 'codex-cli' }, { provider: 'claude-code' }],
+    });
+    expect(shadowOff.isError).toBe(true);
+    expect(JSON.parse(shadowOff.content[0].text).error.code).toBe('shadow_runs_disabled');
+
+    // Under Ask first on agent.create@my_helpers, user-initiated synthesis refuses up front with not_allowed.
+    await updateAgentGrantChanges('dispatcher', () => ({
+      changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
+    }));
+    const askRefused = await callTool('dispatcher', 'scribe_run_synthesis', {
+      mode: 'playbook',
+      initiatedBy: 'user',
+    });
+    expect(askRefused.isError).toBe(true);
+    expect(JSON.parse(askRefused.content[0].text).error.code).toBe('not_allowed');
   });
 });

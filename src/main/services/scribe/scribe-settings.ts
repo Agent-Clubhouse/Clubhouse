@@ -20,6 +20,10 @@ export const MAX_SCRIBE_EPISODES_CAP_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 export interface ScribeSettings {
   /** Optional user on/off toggle for Scribe; absent means enabled (#4878). */
   enabled?: boolean;
+  /** Opt-in toggle for autonomous Dispatcher-initiated synthesis judge runs; off by default (#4758). */
+  synthesisEnabled?: boolean;
+  /** Opt-in toggle for Dispatcher-initiated budget-capped shadow runs; off by default (#4758). */
+  shadowRunsEnabled?: boolean;
   /** Total byte budget for `<baseDir>/scribe/raw/`. Default: 50 MB. */
   rawMaxBytes: number;
   /** Total byte budget for `<baseDir>/scribe/episodes/`. Default: 20 MB. */
@@ -58,6 +62,12 @@ function normalizeScribeSettings(raw: Record<string, unknown>): ScribeSettings {
   if (typeof raw.enabled === 'boolean') {
     out.enabled = raw.enabled;
   }
+  if (typeof raw.synthesisEnabled === 'boolean') {
+    out.synthesisEnabled = raw.synthesisEnabled;
+  }
+  if (typeof raw.shadowRunsEnabled === 'boolean') {
+    out.shadowRunsEnabled = raw.shadowRunsEnabled;
+  }
   if (typeof raw.perScribeSoftRawBytes === 'number' && Number.isFinite(raw.perScribeSoftRawBytes) && raw.perScribeSoftRawBytes >= MIN_SCRIBE_CAP_BYTES) {
     out.perScribeSoftRawBytes = Math.min(rawMaxBytes, Math.floor(raw.perScribeSoftRawBytes));
   }
@@ -71,7 +81,7 @@ const store = createSettingsStore<ScribeSettings>(
   {
     audit: {
       key: 'scribe',
-      keys: ['enabled', 'rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes'],
+      keys: ['enabled', 'synthesisEnabled', 'shadowRunsEnabled', 'rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes'],
     },
   },
 );
@@ -85,6 +95,22 @@ export const saveScribeSettings = store.save;
  */
 export function isScribeEnabled(): boolean {
   return store.get().enabled !== false;
+}
+
+/**
+ * Read-only check for autonomous synthesis judge runs (#4758): strictly OFF by
+ * default; requires an explicit `synthesisEnabled: true` setting.
+ */
+export function isScribeSynthesisEnabled(): boolean {
+  return store.get().synthesisEnabled === true;
+}
+
+/**
+ * Read-only check for opt-in shadow runs (#4758): strictly OFF by default;
+ * requires an explicit `shadowRunsEnabled: true` setting.
+ */
+export function isScribeShadowRunsEnabled(): boolean {
+  return store.get().shadowRunsEnabled === true;
 }
 
 export async function updateScribeSettings(
