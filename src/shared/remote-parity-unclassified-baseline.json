@@ -20,13 +20,6 @@
     "plugin:storage-list",
     "plugin:storage-read",
     "plugin:storage-write",
-    "plugin:uninstall",
-    "project:import-retire",
-    "project:import-retire-review",
-    "project:links-apply",
-    "project:reset-project",
-    "project:write-default-mcps",
-    "project:write-launch-wrapper",
-    "project:write-mcp-catalog"
+    "plugin:uninstall"
   ]
 }

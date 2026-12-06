@@ -48,3 +48,7 @@ export interface RemoteProjectDefaults {
 export interface RemoteProjectResetPreview {
   projectId: string; projectName: string; path: string; exists: boolean; files: string[]; totalFiles: number; truncated: boolean; digest: string; effects: string;
 }
+
+export type RemoteLaunchWrapperWriteResult =
+  | { configured: false }
+  | { configured: true; binary: string; separator: string; envNames: string[]; hasEnv: boolean };

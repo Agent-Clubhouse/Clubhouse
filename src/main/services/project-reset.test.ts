@@ -28,4 +28,20 @@ describe('shared local/remote project reset', () => {
     expect((await previewProjectReset(project)).files).toEqual(['link']);
     await resetProjectDirectory(project.path); expect(await fs.readFile(path.join(target, 'precious'), 'utf8')).toBe('keep outside');
   });
+  it('rechecks precondition before calling onDeleteStarted and deletes only when precondition passes', async () => {
+    const project = await fixture();
+    await fs.writeFile(path.join(project.path, '.clubhouse', 'agents.json'), 'keep');
+    const started = vi.fn();
+    let checks = 0;
+    await expect(resetProjectDirectory(project.path, () => {
+      checks += 1;
+      if (checks === 2) throw new Error('revoked');
+    }, started)).rejects.toThrow('revoked');
+    expect(started).not.toHaveBeenCalled();
+    expect(await fs.readFile(path.join(project.path, '.clubhouse', 'agents.json'), 'utf8')).toBe('keep');
+
+    await resetProjectDirectory(project.path, () => {}, started);
+    expect(started).toHaveBeenCalledTimes(1);
+    expect((await previewProjectReset(project)).exists).toBe(false);
+  });
 });

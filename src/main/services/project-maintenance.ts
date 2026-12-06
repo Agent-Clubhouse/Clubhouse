@@ -10,7 +10,14 @@ export async function readRemoteProjectDefaults(projectPath: string): Promise<Re
     settings.readProjectAgentDefaults(projectPath, { strict: true }), settings.readLaunchWrapper(projectPath, { strict: true }),
     settings.readMcpCatalog(projectPath), settings.readDefaultMcps(projectPath, { strict: true }), settings.readWrapperCatalogSnapshot(projectPath),
   ]);
-  return { agentDefaults, wrapper: wrapper ?? null, catalog, defaultMcps, catalogSnapshot: catalogSnapshot ?? null };
+  // Never echo stored launch wrapper env values in remote defaults responses.
+  const sanitizedWrapper = wrapper
+    ? (() => {
+        const { env: _env, ...rest } = wrapper;
+        return rest;
+      })()
+    : null;
+  return { agentDefaults, wrapper: sanitizedWrapper, catalog, defaultMcps, catalogSnapshot: catalogSnapshot ?? null };
 }
 
 export function validateRemoteDefaultsPatch(input: unknown, baseline: RemoteProjectDefaults): asserts input is Record<string, unknown> {

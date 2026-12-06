@@ -1171,6 +1171,70 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote project parity handlers (#4675)
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 })],
+    (_event, satelliteId, projectId) => annexClient.requestProjectClubhouseFiles(satelliteId, projectId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), objectArg<import('../../shared/types').LaunchWrapperConfig>({ optional: true })],
+    async (event, satelliteId, projectId, wrapper) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      return annexClient.requestProjectWriteLaunchWrapper(satelliteId, projectId, wrapper ?? null);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), arrayArg(objectArg<import('../../shared/types').McpCatalogEntry>(), { maxLength: 1000 })],
+    async (event, satelliteId, projectId, catalog) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      return annexClient.requestProjectWriteMcpCatalog(satelliteId, projectId, catalog);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), arrayArg(stringArg({ maxLength: 1024 }), { maxLength: 1000 })],
+    async (event, satelliteId, projectId, mcpIds) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      return annexClient.requestProjectWriteDefaultMcps(satelliteId, projectId, mcpIds);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/project-links').ProjectLinksOp>()],
+    async (event, satelliteId, op) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      return annexClient.requestProjectLinksApply(satelliteId, op);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_RESET, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 256 })],
+    async (event, satelliteId, projectId, confirmName) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      if (!confirmName) throw new Error('project_reset_confirmation_required');
+      return annexClient.requestProjectReset(satelliteId, projectId, confirmName);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 4096 })],
+    async (event, satelliteId, agentId, importId, destination) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      return annexClient.requestProjectImportRetireReview(satelliteId, agentId, importId, destination);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 })],
+    async (event, satelliteId, reviewId) => {
+      assertParityHumanWindow(event, 'project_parity_human_window_required');
+      if (!reviewId) throw new Error('project_import_retire_review_id_required');
+      return annexClient.requestProjectImportRetire(satelliteId, reviewId);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],

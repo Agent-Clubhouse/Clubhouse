@@ -200,6 +200,41 @@ it('reviews the exact independent project and requires a separate explicit retir
   expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
 });
 
+it('reviews and confirms failed pre-clone import retirement remotely inside Settings RepositoryImportsPanel (#4675)', async () => {
+  const stopped = receipt({ phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' });
+  const review = {
+    id: 'remote-review-token', importId: stopped.id, agentId: plan.agentId, destination: plan.destination,
+    directoryIdentity: '1:55', project: { id: 'independent-project', path: plan.destination },
+    outcome: { phase: 'failed' as const, failedAt: 'initializing' as const, reason: 'history_unavailable' },
+  };
+  vi.mocked(window.clubhouse.annexClient.projectManagement).mockResolvedValue({
+    status: 'completed', computer: 'Studio', imports: [stopped],
+  });
+  window.clubhouse.annexClient.projectImportRetireReview = vi.fn(async () => ({ ok: true as const, value: review }));
+  window.clubhouse.annexClient.projectImportRetire = vi.fn(async () => ({
+    ok: true as const,
+    value: { ...stopped, retirement: { ...review, reviewedAt: 1, phase: 'completed' as const } },
+  }));
+  window.clubhouse.project.reviewImportRetirement = vi.fn();
+  window.clubhouse.project.retireImport = vi.fn();
+
+  render(<RepositoryImportsPanel machine="host" computer="Studio" />);
+  await screen.findByText(plan.destination);
+  // Local Dispatcher shortcut remains hidden for remote hosts.
+  expect(screen.queryByRole('button', { name: 'Choose agent with Dispatcher' })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Review retirement' }));
+  await waitFor(() => expect(screen.getByTestId('import-retirement-review')).toBeInTheDocument());
+  expect(window.clubhouse.annexClient.projectImportRetireReview).toHaveBeenCalledWith('host', plan.agentId, stopped.id, plan.destination);
+  expect(window.clubhouse.project.reviewImportRetirement).not.toHaveBeenCalled();
+  expect(window.clubhouse.annexClient.projectImportRetire).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm retirement' }));
+  await waitFor(() => expect(window.clubhouse.annexClient.projectImportRetire).toHaveBeenCalledWith('host', 'remote-review-token'));
+  expect(window.clubhouse.project.retireImport).not.toHaveBeenCalled();
+  expect(await screen.findByText(/Import claim retired/)).toBeInTheDocument();
+});
+
 describe('repository import polling backoff (#4722, #4700)', () => {
   it('backs off local footer polling when idle and refreshes immediately when the modal opens', async () => {
     vi.useFakeTimers();

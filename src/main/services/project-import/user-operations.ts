@@ -16,5 +16,12 @@ export const cancelProjectImportForUser = (importId: string, destination: string
 
 export const reviewProjectImportRetirementForUser = (agentId: string, importId: string, destination: string) => importUserResult(async () =>
   (await import('./service')).projectImportService.reviewRetirementForUser(agentId, importId, destination));
-export const retireProjectImportForUser = (reviewId: string) => importUserResult(async () =>
-  (await import('./service')).projectImportService.retireForUser(reviewId));
+export const retireProjectImportForUser = (
+  reviewId: string,
+  hooks?: { precondition?: () => void; onCommitted?: () => void },
+) => importUserResult(async () => {
+  const { projectImportService } = await import('./service');
+  return hooks
+    ? projectImportService.retireForUser(reviewId, hooks)
+    : projectImportService.retireForUser(reviewId);
+});

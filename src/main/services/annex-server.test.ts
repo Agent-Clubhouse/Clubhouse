@@ -92,7 +92,7 @@ vi.mock('./remote-agent-changes', () => ({ readRemoteAgentChanges: vi.fn() }));
 vi.mock('./remote-agent-details', () => ({ readRemoteAgentDetails: vi.fn() }));
 vi.mock('./remote-agent-settings', () => ({ readRemoteAgentSettings: vi.fn() }));
 const snapshotLinks = vi.hoisted(() => ({ groups: vi.fn(() => []), onChange: () => () => {} }));
-vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => snapshotLinks }));
+vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => snapshotLinks, changeProjectLinksFromController: vi.fn() }));
 import { hydrateProjectLinks } from './project-links-store';
 import { receiveProjectLinks } from './project-links-network';
 vi.mock('./project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
@@ -15916,6 +15916,170 @@ describe('annex-server', () => {
       const app413 = await request(port, 'POST', '/api/v1/annex/devices/rename', oversizedAppBody);
       expect(app413.status).toBe(413);
       expect(JSON.parse(app413.body)).toEqual({ error: 'payload_too_large' });
+    });
+
+    it('serves #4675 project write routes (wrapper, catalog, default-mcps, links, reset, import-retire) with secret non-echo, role checks, and revocation semantics', async () => {
+      const agentSettings = await import('./agent-settings-service');
+      const projectLinks = await import('./project-links-store');
+      const projectReset = await import('./project-reset');
+      const importOps = await import('./project-import/user-operations');
+      const pathSandbox = await import('./path-sandbox');
+
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/test/alpha' } as never,
+      ]);
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockResolvedValue(undefined);
+      const writeWrapperSpy = vi.spyOn(agentSettings, 'writeLaunchWrapper').mockImplementation(async (_p, _w, precondition) => {
+        precondition?.();
+      });
+      const writeCatalogSpy = vi.spyOn(agentSettings, 'writeMcpCatalog').mockImplementation(async (_p, _c, precondition) => {
+        precondition?.();
+      });
+      const writeMcpsSpy = vi.spyOn(agentSettings, 'writeDefaultMcps').mockImplementation(async (_p, _ids, precondition) => {
+        precondition?.();
+      });
+      const linksSpy = vi.spyOn(projectLinks, 'changeProjectLinksFromController').mockImplementation(async (_op, current) => {
+        if (!current()) throw new Error('Project link pairing changed.');
+        return { view: { revision: 3, links: [['proj_a', 'proj_b']], keptSeparate: [] }, committed: true };
+      });
+      const resetSpy = vi.spyOn(projectReset, 'resetProjectDirectory').mockImplementation(async (_p, precondition) => {
+        precondition?.();
+      });
+      const reviewSpy = vi.spyOn(importOps, 'reviewProjectImportRetirementForUser').mockResolvedValue({
+        ok: true,
+        value: {
+          id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
+          outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
+        },
+      });
+      const retireSpy = vi.spyOn(importOps, 'retireProjectImportForUser').mockImplementation(async (reviewId, hooks) => {
+        hooks?.precondition?.();
+        hooks?.onCommitted?.();
+        return {
+          ok: true,
+          value: {
+            id: 'imp-1',
+            plan: {
+              id: 'plan-1', agentId: 'dispatcher', url: 'https://github.com/org/repo.git',
+              destination: '/projects/repo', parent: '/projects', parentIdentity: '1:2',
+              branch: 'main', defaultBranch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40),
+              createdAt: 0, expiresAt: 1000, effects: [],
+            },
+            phase: 'failed', updatedAt: 10, cloneCompleted: false,
+            agentCreated: false, agentStarted: false, recovery: 'Import claim retired.',
+            retirement: {
+              id: reviewId, importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
+              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
+              reviewedAt: 10, phase: 'completed',
+            },
+          },
+        };
+      });
+
+      try {
+        const { port } = await startAndPair();
+
+        // 1. Non-controlling peer is refused on all 7 new project write routes.
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [route, body] of [
+          ['/api/v1/projects/proj_a/launch-wrapper', { wrapper: null }],
+          ['/api/v1/projects/proj_a/mcp-catalog', { catalog: [] }],
+          ['/api/v1/projects/proj_a/default-mcps', { mcpIds: [] }],
+          ['/api/v1/projects/links', { op: { type: 'link', a: 'proj_a', b: 'proj_b' } }],
+          ['/api/v1/projects/proj_a/reset', { confirmName: 'Alpha' }],
+          ['/api/v1/projects/imports/retire-review', { agentId: 'dispatcher', importId: 'imp-1', destination: '/projects/repo' }],
+          ['/api/v1/projects/imports/retire', { reviewId: 'rev-1' }],
+        ] as const) {
+          const denied = await request(port, 'POST', route, body);
+          expect(denied.status, route).toBe(403);
+          expect(JSON.parse(denied.body).error).toBe('peer_role_not_allowed');
+        }
+
+        // 2. Paired controller happy paths; wrapper env value is stored only and never echoed.
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        const wrapperRes = await request(port, 'POST', '/api/v1/projects/proj_a/launch-wrapper', {
+          wrapper: {
+            binary: 'devwrap',
+            separator: '--',
+            orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
+            env: { TOP_SECRET: 'never-echo-this-secret' },
+          },
+        });
+        expect(wrapperRes.status).toBe(200);
+        expect(JSON.parse(wrapperRes.body)).toEqual({
+          ok: true,
+          configured: true,
+          binary: 'devwrap',
+          separator: '--',
+          envNames: ['TOP_SECRET'],
+          hasEnv: true,
+        });
+        expect(wrapperRes.body).not.toContain('never-echo-this-secret');
+
+        const catalogRes = await request(port, 'POST', '/api/v1/projects/proj_a/mcp-catalog', {
+          catalog: [{ id: 'ado', name: 'ADO', description: 'Boards' }],
+        });
+        expect(catalogRes.status).toBe(200);
+        expect(JSON.parse(catalogRes.body)).toEqual({ ok: true, count: 1 });
+
+        const mcpsRes = await request(port, 'POST', '/api/v1/projects/proj_a/default-mcps', {
+          mcpIds: ['ado'],
+        });
+        expect(mcpsRes.status).toBe(200);
+        expect(JSON.parse(mcpsRes.body)).toEqual({ ok: true, mcpIds: ['ado'] });
+
+        const linksRes = await request(port, 'POST', '/api/v1/projects/links', {
+          op: { type: 'link', a: 'proj_a', b: 'proj_b' },
+        });
+        expect(linksRes.status).toBe(200);
+        expect(JSON.parse(linksRes.body)).toEqual({ view: { revision: 3, links: [['proj_a', 'proj_b']], keptSeparate: [] } });
+
+        const wrongReset = await request(port, 'POST', '/api/v1/projects/proj_a/reset', { confirmName: 'Wrong' });
+        expect(wrongReset.status).toBe(400);
+        expect(JSON.parse(wrongReset.body)).toEqual({ error: 'confirmation_required' });
+        expect(resetSpy).not.toHaveBeenCalled();
+
+        const reviewRes = await request(port, 'POST', '/api/v1/projects/imports/retire-review', {
+          agentId: 'dispatcher',
+          importId: 'imp-1',
+          destination: '/projects/repo',
+        });
+        expect(reviewRes.status).toBe(200);
+        expect(JSON.parse(reviewRes.body)).toMatchObject({ ok: true, value: { id: 'rev-1' } });
+
+        const retireRes = await request(port, 'POST', '/api/v1/projects/imports/retire', { reviewId: 'rev-1' });
+        expect(retireRes.status).toBe(200);
+        expect(JSON.parse(retireRes.body)).toMatchObject({ ok: true, value: { id: 'imp-1' } });
+
+        // 3. Pre-commit revocation -> 403; post-commit revocation -> 409 { committed: true }.
+        writeWrapperSpy.mockImplementationOnce(async (_p, _w, precondition) => {
+          asUnpaired();
+          precondition?.();
+        });
+        const preRevoked = await request(port, 'POST', '/api/v1/projects/proj_a/launch-wrapper', { wrapper: null });
+        expect(preRevoked.status).toBe(403);
+        expect(JSON.parse(preRevoked.body)).toEqual({ error: 'authorization_revoked' });
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+        writeCatalogSpy.mockImplementationOnce(async (_p, _c, precondition) => {
+          precondition?.();
+          asUnpaired();
+        });
+        const postRevoked = await request(port, 'POST', '/api/v1/projects/proj_a/mcp-catalog', { catalog: [] });
+        expect(postRevoked.status).toBe(409);
+        expect(JSON.parse(postRevoked.body)).toEqual({
+          error: 'authorization_revoked_after_commit',
+          committed: true,
+        });
+      } finally {
+        writeWrapperSpy.mockRestore();
+        writeCatalogSpy.mockRestore();
+        writeMcpsSpy.mockRestore();
+        linksSpy.mockRestore();
+        resetSpy.mockRestore();
+        reviewSpy.mockRestore();
+        retireSpy.mockRestore();
+      }
     });
   });
 

@@ -552,6 +552,36 @@ describe('preload IPC bridge', () => {
       const keepTpl = { hash: 'h3' };
       await api.annexClient.managedKeepProjectTemplate('sat-1', 'p1', 'tmpl-1', keepTpl);
       expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-keep-project-template', 'sat-1', 'p1', 'tmpl-1', keepTpl);
+
+      await api.annexClient.projectClubhouseFiles('sat-1', 'p1');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-clubhouse-files', 'sat-1', 'p1');
+
+      const wrapper = { binary: 'wrap', separator: '--', orchestratorMap: {} };
+      await api.annexClient.projectWriteLaunchWrapper('sat-1', 'p1', wrapper);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-launch-wrapper', 'sat-1', 'p1', wrapper);
+
+      await api.annexClient.projectWriteLaunchWrapper('sat-1', 'p1', null);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-launch-wrapper', 'sat-1', 'p1');
+
+      const catalog = [{ id: 'ado', name: 'ADO', description: 'Boards' }];
+      await api.annexClient.projectWriteMcpCatalog('sat-1', 'p1', catalog);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-mcp-catalog', 'sat-1', 'p1', catalog);
+
+      await api.annexClient.projectWriteDefaultMcps('sat-1', 'p1', ['ado']);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-write-default-mcps', 'sat-1', 'p1', ['ado']);
+
+      const linkOp = { type: 'link' as const, a: 'p1', b: 'p2' };
+      await api.annexClient.projectLinksApply('sat-1', linkOp);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-links-apply', 'sat-1', linkOp);
+
+      await api.annexClient.projectReset('sat-1', 'p1', 'Alpha');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-reset', 'sat-1', 'p1', 'Alpha');
+
+      await api.annexClient.projectImportRetireReview('sat-1', 'dispatcher', 'imp-1', '/projects/repo');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire-review', 'sat-1', 'dispatcher', 'imp-1', '/projects/repo');
+
+      await api.annexClient.projectImportRetire('sat-1', 'rev-1');
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:project-import-retire', 'sat-1', 'rev-1');
     });
 
     it('invokes the 6 #4677 group-project parity channels with no undefined trailing args', async () => {

@@ -8,7 +8,10 @@ import { parseManagedSkillDraft } from './managed-skill-payload';
 import { canonicalHash } from './asset-catalog/canonical-hash';
 import { MANAGED_PARTS_PREFIX, MANAGED_PARTS_LIMITS, isManagedPartTarget, sameManagedPartTarget, isManagedPartView, isManagedPartChange, isManagedPartAdmission, isManagedPartReceipt, type ManagedPartTarget, type LocalManagedPartView, type LocalManagedPartChange } from '../../shared/remote-managed-parts';
 import { MANAGED_SETUP_PREFIX, MANAGED_SETUP_LIMITS, isManagedSetupTarget, sameManagedSetupTarget, isManagedSetupView, isManagedSetupChange, isManagedSetupAdmission, isManagedSetupReceipt, type ManagedSetupTarget, type LocalManagedSetupView, type LocalManagedSetupChange } from '../../shared/remote-managed-setup';
-import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
+import { isAgentLaunchCatalogTarget, isAgentLaunchCatalogView, isLaunchCatalog, isLaunchCatalogIds, LAUNCH_CATALOG_PREFIX, LAUNCH_CATALOG_LIMITS, type AgentLaunchCatalogTarget } from '../../shared/remote-agent-launch-catalog';
+import { parseProjectLinksOp, type ProjectLinksOp, type ProjectLinksView } from '../../shared/project-links';
+import type { ImportRetirementReview, ImportStatus, ImportUserResult } from '../../shared/project-import';
+import type { RemoteLaunchWrapperWriteResult } from '../../shared/remote-project-management';
 import { DELETE_PATCH_ARTIFACT_RESPONSE_MAX_BYTES } from '../../shared/delete-patch-recovery';
 import { CHECKPOINT_ERROR_PREFIX, CHECKPOINT_LIMITS, isCheckpointView, isCheckpointAdmission, isCheckpointReceipt, sameCheckpointTarget, type CheckpointTarget, type CheckpointChange } from '../../shared/remote-checkpoint-operation';
 import { notePairingRenewed } from './annex-pairing-renewal';
@@ -5540,6 +5543,206 @@ export async function requestProjectStateApply(
     throw new Error('Invalid project state response');
   }
   return res.state as unknown as import('../../shared/project-state').ProjectState;
+}
+
+export type { RemoteLaunchWrapperWriteResult };
+
+export async function requestProjectWriteLaunchWrapper(
+  fingerprint: string,
+  projectId: string,
+  wrapper: import('../../shared/types').LaunchWrapperConfig | null,
+): Promise<RemoteLaunchWrapperWriteResult> {
+  assertParityId(projectId, 'projectId');
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/launch-wrapper`,
+    { wrapper },
+  );
+  if (!isRecordObject(res) || res.ok !== true || typeof res.configured !== 'boolean' || 'env' in res) {
+    throw new Error('Invalid project write-launch-wrapper response');
+  }
+  if (!res.configured) {
+    return { configured: false };
+  }
+  if (
+    typeof res.binary !== 'string'
+    || typeof res.separator !== 'string'
+    || !Array.isArray(res.envNames)
+    || res.envNames.some((n) => typeof n !== 'string')
+    || typeof res.hasEnv !== 'boolean'
+  ) {
+    throw new Error('Invalid project write-launch-wrapper response');
+  }
+  return {
+    configured: true,
+    binary: res.binary,
+    separator: res.separator,
+    envNames: res.envNames as string[],
+    hasEnv: res.hasEnv,
+  };
+}
+
+export async function requestProjectWriteMcpCatalog(
+  fingerprint: string,
+  projectId: string,
+  catalog: import('../../shared/types').McpCatalogEntry[],
+): Promise<{ count: number }> {
+  assertParityId(projectId, 'projectId');
+  if (!isLaunchCatalog(catalog)) throw new Error('Invalid MCP catalog');
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/mcp-catalog`,
+    { catalog },
+  );
+  if (!isRecordObject(res) || res.ok !== true || typeof res.count !== 'number' || !Number.isInteger(res.count) || res.count < 0) {
+    throw new Error('Invalid project write-mcp-catalog response');
+  }
+  return { count: res.count };
+}
+
+export async function requestProjectWriteDefaultMcps(
+  fingerprint: string,
+  projectId: string,
+  mcpIds: string[],
+): Promise<string[]> {
+  assertParityId(projectId, 'projectId');
+  if (!isLaunchCatalogIds(mcpIds)) throw new Error('Invalid default MCP IDs');
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/default-mcps`,
+    { mcpIds },
+  );
+  if (!isRecordObject(res) || res.ok !== true || !Array.isArray(res.mcpIds) || res.mcpIds.some((id) => typeof id !== 'string')) {
+    throw new Error('Invalid project write-default-mcps response');
+  }
+  return res.mcpIds as string[];
+}
+
+function isStringMatrix(value: unknown): value is string[][] {
+  return Array.isArray(value) && value.every((group) => Array.isArray(group) && group.every((entry) => typeof entry === 'string'));
+}
+
+export async function requestProjectLinksApply(
+  fingerprint: string,
+  op: ProjectLinksOp,
+): Promise<ProjectLinksView> {
+  const parsed = parseProjectLinksOp(op);
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/links', { op: parsed });
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.view)
+    || typeof res.view.revision !== 'number'
+    || !Number.isFinite(res.view.revision)
+    || !isStringMatrix(res.view.links)
+    || !Array.isArray(res.view.keptSeparate)
+    || res.view.keptSeparate.some((entry) => typeof entry !== 'string')
+    || (res.view.inactive !== undefined && !isStringMatrix(res.view.inactive))
+  ) {
+    throw new Error('Invalid project links response');
+  }
+  return res.view as unknown as ProjectLinksView;
+}
+
+export async function requestProjectReset(
+  fingerprint: string,
+  projectId: string,
+  confirmName: string,
+): Promise<boolean> {
+  assertParityId(projectId, 'projectId');
+  if (typeof confirmName !== 'string' || confirmName.length === 0 || confirmName.length > 256 || confirmName.includes('\0')) {
+    throw new Error('Invalid project reset confirmation');
+  }
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    `/api/v1/projects/${encodeURIComponent(projectId)}/reset`,
+    { confirmName },
+  );
+  if (!isRecordObject(res) || typeof res.ok !== 'boolean') {
+    throw new Error('Invalid project reset response');
+  }
+  return res.ok;
+}
+
+export async function requestProjectImportRetireReview(
+  fingerprint: string,
+  agentId: string,
+  importId: string,
+  destination: string,
+): Promise<ImportUserResult<ImportRetirementReview>> {
+  if (
+    typeof agentId !== 'string' || agentId.length === 0 || agentId.length > 200
+    || typeof importId !== 'string' || importId.length === 0 || importId.length > 200
+    || typeof destination !== 'string' || destination.length === 0 || destination.length > 4096
+  ) {
+    throw new Error('Invalid import retirement review request');
+  }
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    '/api/v1/projects/imports/retire-review',
+    { agentId, importId, destination },
+  );
+  if (!isRecordObject(res) || typeof res.ok !== 'boolean') {
+    throw new Error('Invalid project import-retire-review response');
+  }
+  if (!res.ok) {
+    if (typeof res.reason !== 'string' || typeof res.message !== 'string') {
+      throw new Error('Invalid project import-retire-review response');
+    }
+    return { ok: false, reason: res.reason, message: res.message };
+  }
+  const value = res.value;
+  if (
+    !isRecordObject(value)
+    || typeof value.id !== 'string'
+    || typeof value.importId !== 'string'
+    || typeof value.agentId !== 'string'
+    || typeof value.destination !== 'string'
+    || !isRecordObject(value.outcome)
+    || typeof value.outcome.phase !== 'string'
+  ) {
+    throw new Error('Invalid project import-retire-review response');
+  }
+  return { ok: true, value: value as unknown as ImportRetirementReview };
+}
+
+export async function requestProjectImportRetire(
+  fingerprint: string,
+  reviewId: string,
+): Promise<ImportUserResult<ImportStatus>> {
+  if (typeof reviewId !== 'string' || reviewId.length === 0 || reviewId.length > 200) {
+    throw new Error('Invalid import retirement confirmation');
+  }
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    '/api/v1/projects/imports/retire',
+    { reviewId },
+  );
+  if (!isRecordObject(res) || typeof res.ok !== 'boolean') {
+    throw new Error('Invalid project import-retire response');
+  }
+  if (!res.ok) {
+    if (typeof res.reason !== 'string' || typeof res.message !== 'string') {
+      throw new Error('Invalid project import-retire response');
+    }
+    return { ok: false, reason: res.reason, message: res.message };
+  }
+  const value = res.value;
+  if (
+    !isRecordObject(value)
+    || typeof value.id !== 'string'
+    || !isRecordObject(value.plan)
+    || typeof value.phase !== 'string'
+    || typeof value.recovery !== 'string'
+  ) {
+    throw new Error('Invalid project import-retire response');
+  }
+  return { ok: true, value: value as unknown as ImportStatus };
 }
 
 // Remote app settings and logging parity (#4140, #4674)

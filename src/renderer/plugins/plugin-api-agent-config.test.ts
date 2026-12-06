@@ -63,6 +63,9 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     window.clubhouse.project.writeMcpCatalog = vi.fn(async () => undefined);
     window.clubhouse.project.writeDefaultMcps = vi.fn(async () => undefined);
     window.clubhouse.project.writeWrapperCatalogSnapshot = vi.fn(async () => undefined);
+    window.clubhouse.annexClient.projectWriteLaunchWrapper = vi.fn(async () => ({ configured: true, binary: 'wrap', separator: '--', envNames: [], hasEnv: false }));
+    window.clubhouse.annexClient.projectWriteMcpCatalog = vi.fn(async () => ({ count: 0 }));
+    window.clubhouse.annexClient.projectWriteDefaultMcps = vi.fn(async () => []);
   });
 
   const manifest: PluginManifest = {
@@ -154,7 +157,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     }
   });
 
-  it('routes remote getPermissionRules and legacy getInstructionAppend through breakdown and refuses wrapper presets on remote targets (#4862 findings 2 & 5)', async () => {
+  it('routes remote getPermissionRules, legacy getInstructionAppend, and wrapper presets through remote parity APIs (#4862, #4675)', async () => {
     const ctx: PluginContext = {
       pluginId: 'demo-plugin',
       pluginPath: '/plugins/demo',
@@ -174,14 +177,43 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     });
     expect(window.clubhouse.agentSettings.readProjectAgentDefaults).not.toHaveBeenCalled();
 
-    await expect(api.removeWrapperPreset()).rejects.toThrow('not supported for remote projects');
-    await expect(api.contributeWrapperPreset({
+    await api.contributeWrapperPreset({
       binary: 'wrap',
       separator: '--',
-      orchestratorMap: {},
-      mcpCatalog: [],
-    })).rejects.toThrow('not supported for remote projects');
+      orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
+      env: { API_TOKEN: 'secret-token' },
+      mcpCatalog: [{ id: 'ado', name: 'ADO', description: 'Boards' }],
+      defaultMcps: ['ado'],
+    });
+    expect(window.clubhouse.annexClient.projectWriteLaunchWrapper).toHaveBeenCalledWith('aa:bb', 'proj-1', {
+      binary: 'wrap',
+      separator: '--',
+      orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
+      env: { API_TOKEN: 'secret-token' },
+      contributingPluginId: 'demo-plugin',
+    });
+    expect(window.clubhouse.annexClient.projectWriteMcpCatalog).toHaveBeenCalledWith('aa:bb', 'proj-1', [
+      { id: 'ado', name: 'ADO', description: 'Boards' },
+    ]);
+    expect(window.clubhouse.annexClient.projectWriteDefaultMcps).toHaveBeenCalledWith('aa:bb', 'proj-1', ['ado']);
+
+    await api.removeWrapperPreset();
+    expect(window.clubhouse.annexClient.projectWriteLaunchWrapper).toHaveBeenLastCalledWith('aa:bb', 'proj-1', null);
+    expect(window.clubhouse.annexClient.projectWriteMcpCatalog).toHaveBeenLastCalledWith('aa:bb', 'proj-1', []);
+    expect(window.clubhouse.annexClient.projectWriteDefaultMcps).toHaveBeenLastCalledWith('aa:bb', 'proj-1', []);
     expect(window.clubhouse.project.writeLaunchWrapper).not.toHaveBeenCalled();
+    expect(window.clubhouse.project.writeWrapperCatalogSnapshot).not.toHaveBeenCalled();
+
+    // Cross-project remote removeWrapperPreset clears wrapper (+ host snapshot atomically via null), catalog, and defaultMcps in order.
+    const order: string[] = [];
+    window.clubhouse.annexClient.projectWriteLaunchWrapper = vi.fn(async () => { order.push('wrapper:null'); return { configured: false as const }; });
+    window.clubhouse.annexClient.projectWriteMcpCatalog = vi.fn(async () => { order.push('catalog:[]'); return { count: 0 }; });
+    window.clubhouse.annexClient.projectWriteDefaultMcps = vi.fn(async () => { order.push('mcps:[]'); return []; });
+    await api.removeWrapperPreset({ projectId: 'remote||aa:bb||proj-2' });
+    expect(order).toEqual(['wrapper:null', 'catalog:[]', 'mcps:[]']);
+    expect(window.clubhouse.annexClient.projectWriteLaunchWrapper).toHaveBeenCalledWith('aa:bb', 'proj-2', null);
+    expect(window.clubhouse.annexClient.projectWriteMcpCatalog).toHaveBeenCalledWith('aa:bb', 'proj-2', []);
+    expect(window.clubhouse.annexClient.projectWriteDefaultMcps).toHaveBeenCalledWith('aa:bb', 'proj-2', []);
   });
 
   it('resolves cross-project remote targets with bilateral consent and keeps local targets unchanged', () => {
