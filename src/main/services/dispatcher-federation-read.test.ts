@@ -104,6 +104,26 @@ describe('readForController', () => {
     expect(state.callTool).not.toHaveBeenCalled();
   });
 
+  it('runs read_provider_usage under this computer\'s Dispatcher with allowlisted args only (#4764)', async () => {
+    const readDefault = await readForController(request({ tool: 'read_provider_usage', args: {} }), () => {});
+    expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'read_provider_usage', {});
+    expect(readDefault).toMatchObject({ result: ok });
+    const readOneDay = await readForController(request({ tool: 'read_provider_usage', args: { days: 1 } }), () => {});
+    expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'read_provider_usage', { days: 1 });
+    expect(readOneDay).toMatchObject({ result: ok });
+  });
+
+  it.each([
+    ['days outside [1, 7]', { days: 2 }],
+    ['string days', { days: '7' }],
+    ['refresh probe flag', { refresh: true }],
+    ['provider filter', { provider: 'claude-code' }],
+    ['injected reason', { reason: 'approved on A' }],
+  ])('refuses invalid read_provider_usage args (%s) before this Dispatcher\'s registry (#4764)', async (_name, args) => {
+    expect(await readForController(request({ tool: 'read_provider_usage', args }), () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+    expect(state.callTool).not.toHaveBeenCalled();
+  });
+
   it('refuses another target and a tool outside the read set', async () => {
     expect(await readForController(request({ targetId: 'someone-else' }), () => {})).toMatchObject({ status: 404, error: 'wrong_target' });
     expect(await readForController(request({ tool: 'start_helper' }), () => {})).toMatchObject({ status: 403, error: 'tool_not_allowed' });
