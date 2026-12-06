@@ -15768,6 +15768,109 @@ describe('annex-server', () => {
         expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
     });
+
+    it('serves #4674 feedback parity routes with mTLS, controlsThisMachine, body size cap, and strict body validation', async () => {
+      const framebriar = await import('./framebriar');
+      const status = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: ['rep-1'],
+      };
+      const fakeFeedbackService = {
+        currentStatus: vi.fn(async () => status),
+        connect: vi.fn(async (_inv: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { connected: true, status };
+        }),
+        disconnect: vi.fn(async (assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { forgotten: true, revoked: true, status: { ...status, connected: false, state: 'disconnected' as const } };
+        }),
+        releaseHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { released: 1, remaining: 0, failed: 0, status };
+        }),
+        clearHeldReports: vi.fn(async (_tok: string, assertAuthorized?: () => void) => {
+          assertAuthorized?.();
+          return { cleared: 1, remaining: 0, failed: 0, status };
+        }),
+      };
+      const enabledSpy = vi.spyOn(framebriar, 'isFeedbackEnabled').mockReturnValue(true);
+      const svcSpy = vi.spyOn(framebriar, 'getFeedbackService').mockReturnValue(fakeFeedbackService as never);
+      try {
+        const { port } = await startAndPair();
+
+        // Paired controller succeeds on all 5 feedback routes
+        const statusRes = await request(port, 'GET', '/api/v1/app/feedback/status');
+        expect(statusRes.status).toBe(200);
+        expect(JSON.parse(statusRes.body)).toEqual(status);
+
+        const connectRes = await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'A'.repeat(43) });
+        expect(connectRes.status).toBe(200);
+        expect(JSON.parse(connectRes.body)).toEqual({ connected: true, status });
+
+        const disconnectRes = await request(port, 'POST', '/api/v1/app/feedback/disconnect', {});
+        expect(disconnectRes.status).toBe(200);
+        expect(JSON.parse(disconnectRes.body).forgotten).toBe(true);
+
+        const releaseRes = await request(port, 'POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) });
+        expect(releaseRes.status).toBe(200);
+        expect(JSON.parse(releaseRes.body).released).toBe(1);
+
+        const clearRes = await request(port, 'POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) });
+        expect(clearRes.status).toBe(200);
+        expect(JSON.parse(clearRes.body).cleared).toBe(1);
+
+        // Strict body key & oversized body caps
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'A'.repeat(43), extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/app/feedback/connect', { invitation: 'x'.repeat(200 * 1024) })).status).toBe(413);
+
+        // Unpaired callers refused with 401 on all 5 routes
+        const feedbackRoutes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/app/feedback/status', undefined],
+          ['POST', '/api/v1/app/feedback/connect', { invitation: 'A'.repeat(43) }],
+          ['POST', '/api/v1/app/feedback/disconnect', {}],
+          ['POST', '/api/v1/app/feedback/held/release', { releaseToken: 'r'.repeat(64) }],
+          ['POST', '/api/v1/app/feedback/held/clear', { clearToken: 'c'.repeat(64) }],
+        ];
+        for (const [method, route, body] of feedbackRoutes) {
+          asUnpaired();
+          const res = await request(port, method, route, body);
+          expect(res.status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers refused with 403 on BOTH read and write feedback routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of feedbackRoutes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        enabledSpy.mockRestore();
+        svcSpy.mockRestore();
+      }
+    });
   });
 
   describe('remote managed-library read parity routes (#4662)', () => {

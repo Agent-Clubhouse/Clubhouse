@@ -659,6 +659,103 @@ describe('annex-client', () => {
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).rejects.toThrow('Invalid Annex rename response');
       });
     });
+
+    it('calls #4674 feedback parity routes, preserves truncated on app list reads, and shape-checks replies', async () => {
+      const sampleStatus = {
+        started: true,
+        state: 'connected' as const,
+        connected: true,
+        enrolled: true,
+        canCapture: true,
+        notice: null,
+        expiresAt: '2027-01-05T00:00:00.000Z',
+        storage: { available: true as const },
+        outbox: {
+          state: 'idle',
+          pending: 1,
+          blocked: 0,
+          heldForEnrollment: 1,
+          heldBytes: 1024,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: 'r'.repeat(64),
+          clearToken: 'c'.repeat(64),
+          bytes: 1024,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: ['rep-1'],
+      };
+      let statusReply: unknown = sampleStatus;
+      let connectReply: unknown = { connected: true, status: sampleStatus };
+      let disconnectReply: unknown = { forgotten: true, revoked: true, status: sampleStatus };
+      let releaseReply: unknown = { released: 1, remaining: 0, failed: 0, status: sampleStatus };
+      let clearReply: unknown = { cleared: 1, remaining: 0, failed: 0, status: sampleStatus };
+      let namespacesReply: unknown = { namespaces: ['core:ipc'], truncated: true };
+      let soundPacksReply: unknown = { packs: [], truncated: true };
+      let themeReply: unknown = { settings: { themeId: 'catppuccin-mocha' }, availableThemes: [], revision: 'a'.repeat(64), truncated: true };
+
+      await host((route) => {
+        if (route === '/api/v1/app/feedback/status') return statusReply;
+        if (route === '/api/v1/app/feedback/connect') return connectReply;
+        if (route === '/api/v1/app/feedback/disconnect') return disconnectReply;
+        if (route === '/api/v1/app/feedback/held/release') return releaseReply;
+        if (route === '/api/v1/app/feedback/held/clear') return clearReply;
+        if (route === '/api/v1/app/logging/namespaces') return namespacesReply;
+        if (route === '/api/v1/app/sound-packs') return soundPacksReply;
+        if (route === '/api/v1/app/theme') return themeReply;
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestAppFeedbackStatus(fingerprint)).resolves.toEqual(sampleStatus);
+        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'A'.repeat(43))).resolves.toEqual({ connected: true, status: sampleStatus });
+        await expect(annexClient.requestDisconnectAppFeedback(fingerprint)).resolves.toEqual({ forgotten: true, revoked: true, status: sampleStatus });
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).resolves.toEqual({ released: 1, remaining: 0, failed: 0, status: sampleStatus });
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).resolves.toEqual({ cleared: 1, remaining: 0, failed: 0, status: sampleStatus });
+        await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).resolves.toEqual({ namespaces: ['core:ipc'], truncated: true });
+        await expect(annexClient.requestAppSoundPacks(fingerprint)).resolves.toEqual({ packs: [], truncated: true });
+        await expect(annexClient.requestAppTheme(fingerprint)).resolves.toEqual({
+          settings: { themeId: 'catppuccin-mocha' },
+          availableThemes: [],
+          revision: 'a'.repeat(64),
+          truncated: true,
+        });
+        expect(asked).toEqual([
+          '/api/v1/app/feedback/status',
+          '/api/v1/app/feedback/connect',
+          '/api/v1/app/feedback/disconnect',
+          '/api/v1/app/feedback/held/release',
+          '/api/v1/app/feedback/held/clear',
+          '/api/v1/app/logging/namespaces',
+          '/api/v1/app/sound-packs',
+          '/api/v1/app/theme',
+        ]);
+
+        // Reject invalid client arguments before dialling
+        await expect(annexClient.requestConnectAppFeedback(fingerprint, '')).rejects.toThrow('Invalid invitation');
+        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'a'.repeat(257))).rejects.toThrow('Invalid invitation');
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, '')).rejects.toThrow('Invalid releaseToken');
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'tok\n')).rejects.toThrow('Invalid clearToken');
+        expect(asked).toHaveLength(8);
+
+        // Reject malformed host replies
+        statusReply = { started: 'yes' };
+        await expect(annexClient.requestAppFeedbackStatus(fingerprint)).rejects.toThrow('Invalid feedback status response');
+        connectReply = { connected: 'yes', status: sampleStatus };
+        await expect(annexClient.requestConnectAppFeedback(fingerprint, 'A'.repeat(43))).rejects.toThrow('Invalid feedback connect response');
+        disconnectReply = { forgotten: true, revoked: 'bad', status: sampleStatus };
+        await expect(annexClient.requestDisconnectAppFeedback(fingerprint)).rejects.toThrow('Invalid feedback disconnect response');
+        releaseReply = { released: 1, remaining: 0, failed: 0, code: 'unknown', status: sampleStatus };
+        await expect(annexClient.requestReleaseHeldAppFeedback(fingerprint, 'r'.repeat(64))).rejects.toThrow('Invalid feedback release-held response');
+        clearReply = { cleared: '1', remaining: 0, failed: 0, status: sampleStatus };
+        await expect(annexClient.requestClearHeldAppFeedback(fingerprint, 'c'.repeat(64))).rejects.toThrow('Invalid feedback clear-held response');
+        namespacesReply = { namespaces: ['ok'], truncated: 'yes' };
+        await expect(annexClient.requestAppLoggingNamespaces(fingerprint)).rejects.toThrow('Invalid logging namespaces response');
+        soundPacksReply = { packs: 'not-array' };
+        await expect(annexClient.requestAppSoundPacks(fingerprint)).rejects.toThrow('Invalid sound packs response');
+        themeReply = { settings: { themeId: 123 }, availableThemes: [], revision: 'a'.repeat(64) };
+        await expect(annexClient.requestAppTheme(fingerprint)).rejects.toThrow('Invalid theme response');
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {

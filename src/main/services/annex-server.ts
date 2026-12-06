@@ -5692,13 +5692,18 @@ function appParityReadRoute(
     if (ctx.requireMtls()) return;
     const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
     const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
       if (!authorized()) throw new Error('app_parity_authorization_revoked');
     });
     ctx.assertRecoveryCurrent = current;
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     try {
       const reply = await run(ctx, match, authorized);
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -6502,6 +6507,26 @@ const handleAppSoundPackDeleteRoute = appParityWriteRoute(
 const handleAppUpdateStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
   'update_status_read_failed',
+);
+const handleAppFeedbackStatusGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexAppParity().readFeedbackStatus(authorized),
+  'feedback_status_read_failed',
+);
+const handleAppFeedbackConnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().connectFeedback(body, authorized),
+  'feedback_connect_failed',
+);
+const handleAppFeedbackDisconnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().disconnectFeedback(body, authorized),
+  'feedback_disconnect_failed',
+);
+const handleAppFeedbackHeldReleaseRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().releaseHeldFeedback(body, authorized),
+  'feedback_release_held_failed',
+);
+const handleAppFeedbackHeldClearRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().clearHeldFeedback(body, authorized),
+  'feedback_clear_held_failed',
 );
 
 let annexSettingsParityHost: ReturnType<typeof createDefaultAnnexSettingsParityHost> | null = null;
@@ -9811,6 +9836,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/feedback\/status$/, handler: handleAppFeedbackStatusGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/connect$/, handler: handleAppFeedbackConnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/disconnect$/, handler: handleAppFeedbackDisconnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/release$/, handler: handleAppFeedbackHeldReleaseRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },

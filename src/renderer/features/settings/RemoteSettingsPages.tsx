@@ -21,9 +21,11 @@ import {
   type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
+import type { FeedbackStatus } from '../../../shared/feedback-types';
 import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SoundPackInfo, type SpawnMode } from '../../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { FEEDBACK_NOTICE_TEXT, savedReportsNeedSend } from '../../stores/feedbackStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { Button } from '../../components/Button';
@@ -39,6 +41,8 @@ import { ManagedTemplatesField } from './RemoteManagedTemplates';
 import { RemoteHelpersSettingsView } from './RemoteHelpersSettingsView';
 import { Recovery } from './RemotePairingRecoveryPanel';
 import { RemotePluginMarketplaceDialog } from './RemotePluginMarketplaceDialog';
+import { FeedbackHeldReports } from './FeedbackHeldReports';
+import { connectFailedMessage } from './FeedbackSettingsView';
 import {
   SettingsBlock,
   SettingsField,
@@ -1310,6 +1314,187 @@ export function RemoteUsageSettingsView({ fingerprint, hostName, connected, gene
           <Button kind="ghost" onClick={() => setSettingsSubPage('smart-selection')}>Open Smart routing</Button>
         </SettingsField>
       </SettingsSection>
+    </SettingsPage>
+  );
+}
+
+export function RemoteFeedbackSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
+  const [status, setStatus] = useState<FeedbackStatus | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const requestIdRef = useRef(0);
+
+  const load = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!connected) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await window.clubhouse.annexClient.appGetFeedbackStatus(fingerprint);
+      if (requestIdRef.current !== reqId) return;
+      setStatus(next);
+    } catch {
+      // telemetry-exempt: shown to the user
+      if (requestIdRef.current !== reqId) return;
+      setError(`Could not read feedback status from ${hostName}.`);
+    } finally {
+      if (requestIdRef.current === reqId) setLoading(false);
+    }
+  }, [connected, fingerprint, hostName]);
+
+  useEffect(() => {
+    setStatus(null);
+    setError(null);
+    setMessage(null);
+    void load();
+  }, [load, generation]);
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const input = inputRef.current;
+    const invitation = input?.value.trim() ?? '';
+    // Clear immediately: single-use invitation is never kept in UI state.
+    if (input) input.value = '';
+    if (!invitation || !connected) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await window.clubhouse.annexClient.appConnectFeedback(fingerprint, invitation);
+      setStatus(result.status);
+      setMessage(result.connected ? `Connected feedback on ${hostName}.` : connectFailedMessage(result.status.notice));
+    } catch (err) {
+      // telemetry-exempt: shown to the user
+      setError(err instanceof Error && err.message ? err.message : `Could not connect feedback on ${hostName}.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!connected) return;
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await window.clubhouse.annexClient.appDisconnectFeedback(fingerprint);
+      setStatus(result.status);
+      if (!result.forgotten) setMessage(`Could not disconnect feedback on ${hostName}.`);
+      else if (result.revoked === false) setMessage(`Disconnected on ${hostName}. The server could not be told; the access will lapse on its own.`);
+      else setMessage(`Disconnected feedback on ${hostName}.`);
+    } catch (err) {
+      // telemetry-exempt: shown to the user
+      setError(err instanceof Error && err.message ? err.message : `Could not disconnect feedback on ${hostName}.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const storageUnavailable = status ? !status.storage.available : false;
+  const noticeText = status?.notice ? FEEDBACK_NOTICE_TEXT[status.notice] : null;
+  const waiting = status ? status.outbox.pending - status.outbox.heldForEnrollment : 0;
+  const needsSend = status ? savedReportsNeedSend(status.notice) : false;
+
+  return (
+    <SettingsPage
+      title="Feedback"
+      description={`Manage feedback connection and held reports on ${hostName}. Screenshot capture stays on the computer where the window is shown.`}
+      testId="remote-feedback-settings"
+      actions={
+        <Button kind="ghost" disabled={!connected || loading || busy} onClick={() => void load()}>
+          Refresh
+        </Button>
+      }
+    >
+      {!connected && <p role="status" className={`${settingsHelp} mt-3`}>Reconnect to {hostName} to manage its feedback connection.</p>}
+      {connected && loading && !status && <p role="status" className={`${settingsHelp} mt-3`}>Reading feedback status from {hostName}…</p>}
+      {error && <p role="alert" className={`${settingsError} mt-3`}>{error}</p>}
+
+      {status && (
+        <>
+          {storageUnavailable && (
+            <p className="text-xs text-ctp-warning mt-3" data-testid="remote-feedback-storage-unavailable">
+              Feedback on {hostName} needs its system keyring to keep credentials safe, and secure storage is not available right now.
+            </p>
+          )}
+          {noticeText && (
+            <p className="text-xs text-ctp-warning mt-3" role="status" data-testid="remote-feedback-notice">{noticeText}</p>
+          )}
+
+          <SettingsSection title="Connection">
+            {status.connected ? (
+              <SettingsField
+                testId="remote-feedback-connected"
+                label={`Connected on ${hostName}`}
+                help={status.expiresAt ? `Access expires ${new Date(status.expiresAt).toLocaleDateString()}.` : undefined}
+              >
+                <Button kind="ghost" disabled={!connected || busy} onClick={() => void handleDisconnect()}>
+                  Disconnect
+                </Button>
+              </SettingsField>
+            ) : (
+              <form onSubmit={(e) => void handleConnect(e)} data-testid="remote-feedback-connect-form">
+                <SettingsField
+                  label="Invitation"
+                  htmlFor="remote-feedback-invitation"
+                  help={`Paste an invitation to connect feedback on ${hostName}. Telemetry sharing stays off unless enabled separately.`}
+                >
+                  <input
+                    id="remote-feedback-invitation"
+                    ref={inputRef}
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    disabled={!connected || busy || storageUnavailable}
+                    placeholder="Paste the invitation you were sent"
+                    className={`${settingsInput} w-[240px]`}
+                  />
+                  <Button type="submit" kind="primary" disabled={!connected || busy || storageUnavailable}>
+                    Connect
+                  </Button>
+                </SettingsField>
+              </form>
+            )}
+
+            {!status.connected && (status.enrolled || status.notice) && (
+              <SettingsField
+                testId="remote-feedback-enrolled"
+                label="Saved access"
+                help={`Feedback access is saved on ${hostName}.`}
+              >
+                <Button kind="ghost" disabled={!connected || busy} onClick={() => void handleDisconnect()}>
+                  Disconnect
+                </Button>
+              </SettingsField>
+            )}
+          </SettingsSection>
+
+          {message && message !== noticeText && (
+            <p className="text-xs text-ctp-subtext1 mt-2" role="status" data-testid="remote-feedback-message">{message}</p>
+          )}
+
+          <FeedbackHeldReports
+            status={status}
+            onStatus={setStatus}
+            releaseHeld={(token) => window.clubhouse.annexClient.appReleaseHeldFeedback(fingerprint, token)}
+            clearHeld={(token) => window.clubhouse.annexClient.appClearHeldFeedback(fingerprint, token)}
+          />
+
+          {(waiting > 0 || status.outbox.blocked > 0) && (
+            <p className={`${settingsHelp} mt-2`} data-testid="remote-feedback-outbox">
+              {waiting > 0 && !needsSend && `${waiting} ${waiting === 1 ? 'report is' : 'reports are'} saved and waiting to send on ${hostName}.`}
+              {waiting > 0 && needsSend && `${waiting} ${waiting === 1 ? 'report is' : 'reports are'} saved on ${hostName} and cannot be sent yet.`}
+              {status.outbox.blocked > 0 && ` ${status.outbox.blocked} could not be delivered and stay on ${hostName}.`}
+            </p>
+          )}
+        </>
+      )}
     </SettingsPage>
   );
 }

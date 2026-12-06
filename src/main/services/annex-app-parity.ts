@@ -17,18 +17,31 @@ import { MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
 import { isValidParityId } from '../../shared/remote-agent-parity';
 import {
   isValidAppParityRevision,
+  isValidFeedbackHeldToken,
+  isValidFeedbackInvitationInput,
   isValidLogLevel,
   isValidLogNamespace,
   isValidLogRetention,
   isValidOrchestratorId,
   isValidSoundPackId,
   isValidThemeIdInput,
+  MAX_AVAILABLE_THEMES_RESPONSE,
+  MAX_AVAILABLE_THEMES_RESPONSE_BYTES,
+  MAX_FEEDBACK_HELD_TOKEN_LENGTH,
+  MAX_FEEDBACK_RECEIVED_ITEMS,
+  MAX_FEEDBACK_STORAGE_REASON_LENGTH,
   MAX_LOG_NAMESPACES_PATCH,
+  MAX_LOG_NAMESPACES_RESPONSE,
+  MAX_LOG_NAMESPACES_RESPONSE_BYTES,
   MAX_ORCHESTRATOR_ENTRIES,
   MAX_PROJECT_OVERRIDES_PATCH,
+  MAX_SOUND_PACKS_RESPONSE,
+  MAX_SOUND_PACKS_RESPONSE_BYTES,
   type RemoteDefaultAccessResponse,
   type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
+  type RemoteFeedbackConnectResponse,
+  type RemoteFeedbackDisconnectResponse,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
   type RemoteLoggingSettingsResponse,
@@ -40,6 +53,11 @@ import {
   type RemoteThemeSummary,
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
+import type {
+  FeedbackHeldClearResult,
+  FeedbackHeldReleaseResult,
+  FeedbackStatus,
+} from '../../shared/feedback-types';
 import { REMOTE_APP_SETTING_DEFINITIONS } from '../../shared/remote-app-settings';
 import {
   COPILOT_ACP_REMOVED_NOTICE_KEY,
@@ -64,6 +82,8 @@ import { syncLocalRecording } from '../telemetry/local-control';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as autoUpdateService from './auto-update-service';
 import * as experimentalSettings from './experimental-settings';
+import * as framebriar from './framebriar';
+import { isWellFormedFeedbackInvitation, stoppedFeedbackStatus } from './framebriar/feedback-service';
 import * as freeAgentSettings from './free-agent-settings';
 import * as headlessSettings from './headless-settings';
 import { onOrchestratorHookServerChanged } from './hook-server-toggle';
@@ -157,6 +177,13 @@ export interface AnnexAppParityDeps {
   getUpdateSettings: () => UpdateSettings;
   getAppVersion: () => string;
   getSelfUpdateUnsupportedReason: () => string | null;
+  isFeedbackEnabled: () => boolean;
+  getStoppedFeedbackStatus: () => FeedbackStatus;
+  getFeedbackStatus: () => Promise<FeedbackStatus>;
+  connectFeedback: (invitation: string, assertAuthorized?: () => void) => Promise<RemoteFeedbackConnectResponse>;
+  disconnectFeedback: (assertAuthorized?: () => void) => Promise<RemoteFeedbackDisconnectResponse>;
+  releaseHeldFeedback: (releaseToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldReleaseResult>;
+  clearHeldFeedback: (clearToken: string, assertAuthorized?: () => void) => Promise<FeedbackHeldClearResult>;
   recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => void;
   broadcastSnapshotRefresh: () => void;
 }
@@ -204,6 +231,25 @@ function getDefaultDeps(): AnnexAppParityDeps {
     getUpdateSettings: () => autoUpdateService.getSettings(),
     getAppVersion: () => app.getVersion(),
     getSelfUpdateUnsupportedReason: () => autoUpdateService.getSelfUpdateUnsupportedReason(),
+    isFeedbackEnabled: () => framebriar.isFeedbackEnabled(),
+    getStoppedFeedbackStatus: () => stoppedFeedbackStatus(),
+    getFeedbackStatus: () => framebriar.getFeedbackService().currentStatus(),
+    connectFeedback: (invitation, assertAuthorized) =>
+      assertAuthorized
+        ? framebriar.getFeedbackService().connect(invitation, assertAuthorized)
+        : framebriar.getFeedbackService().connect(invitation),
+    disconnectFeedback: (assertAuthorized) =>
+      assertAuthorized
+        ? framebriar.getFeedbackService().disconnect(assertAuthorized)
+        : framebriar.getFeedbackService().disconnect(),
+    releaseHeldFeedback: (releaseToken, assertAuthorized) =>
+      assertAuthorized
+        ? framebriar.getFeedbackService().releaseHeldReports(releaseToken, assertAuthorized)
+        : framebriar.getFeedbackService().releaseHeldReports(releaseToken),
+    clearHeldFeedback: (clearToken, assertAuthorized) =>
+      assertAuthorized
+        ? framebriar.getFeedbackService().clearHeldReports(clearToken, assertAuthorized)
+        : framebriar.getFeedbackService().clearHeldReports(clearToken),
     recordSettingsChanged: (section) => settingsChanged(section),
     broadcastSnapshotRefresh: () => {},
   };
@@ -222,12 +268,97 @@ const KNOWN_EXPERIMENTAL_KEYS = new Set<string>([
   'telemetry',
 ]);
 
+const PATH_LIKE_RE = /(?:[A-Za-z]:\\[^\s"'`]+|\/(?:Users|home|var|tmp|private|etc|opt|Library|Applications|mnt|Volumes|root)\/[^\s"'`]+)/g;
+
+function sanitizePublicErrorText(input: string, maxLength = 256): string {
+  return redactSecretValues(input).replace(PATH_LIKE_RE, '<path>').slice(0, maxLength);
+}
+
 const refuse = (status: number, error: string, message?: string): AppParityReply => ({
   status,
-  body: message !== undefined ? { error, message: redactSecretValues(message) } : { error },
+  body: message !== undefined ? { error, message: sanitizePublicErrorText(message) } : { error },
 });
 
 const revoked = (): AppParityReply => refuse(403, 'authorization_revoked');
+const committedRevoked = (error = 'settings_committed_connection_changed'): AppParityReply => ({
+  status: 409,
+  body: { error, committed: true },
+});
+const committedSideEffectFailed = (): AppParityReply => ({
+  status: 409,
+  body: { error: 'settings_committed_side_effect_failed', committed: true },
+});
+const committedReadbackUnavailable = (): AppParityReply => ({
+  status: 409,
+  body: { error: 'settings_committed_readback_unavailable', committed: true },
+});
+
+function capJsonArray<T>(
+  items: readonly T[],
+  maxItems: number,
+  maxBytes: number,
+): { items: T[]; truncated: boolean } {
+  const out: T[] = [];
+  let bytes = 2; // []
+  for (const item of items) {
+    if (out.length >= maxItems) return { items: out, truncated: true };
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (out.length > 0 ? 1 : 0);
+    if (bytes + itemBytes > maxBytes) return { items: out, truncated: true };
+    out.push(item);
+    bytes += itemBytes;
+  }
+  return { items: out, truncated: false };
+}
+
+function sanitizeFeedbackStatus(raw: FeedbackStatus): FeedbackStatus {
+  const storage = raw.storage.available === true
+    ? { available: true as const }
+    : {
+      available: false as const,
+      reason: sanitizePublicErrorText(String(raw.storage.reason ?? 'storage-unavailable'), MAX_FEEDBACK_STORAGE_REASON_LENGTH),
+    };
+  const outbox = raw.outbox;
+  const releaseToken = typeof outbox.releaseToken === 'string'
+    ? outbox.releaseToken.slice(0, MAX_FEEDBACK_HELD_TOKEN_LENGTH)
+    : null;
+  const clearToken = typeof outbox.clearToken === 'string'
+    ? outbox.clearToken.slice(0, MAX_FEEDBACK_HELD_TOKEN_LENGTH)
+    : null;
+  const received = Array.isArray(raw.received)
+    ? raw.received
+      .filter((id): id is string => typeof id === 'string')
+      .slice(0, MAX_FEEDBACK_RECEIVED_ITEMS)
+      .map((id) => id.slice(0, 128))
+    : [];
+  return {
+    started: raw.started === true,
+    state: raw.state,
+    connected: raw.connected === true,
+    enrolled: raw.enrolled === true,
+    canCapture: raw.canCapture === true,
+    notice: raw.notice ?? null,
+    expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt.slice(0, 64) : null,
+    storage,
+    outbox: {
+      state: typeof outbox.state === 'string' ? outbox.state.slice(0, 64) : 'checking',
+      pending: Number.isFinite(outbox.pending) && outbox.pending >= 0 ? outbox.pending : 0,
+      blocked: Number.isFinite(outbox.blocked) && outbox.blocked >= 0 ? outbox.blocked : 0,
+      ...(typeof outbox.correlationWaiting === 'number' && Number.isFinite(outbox.correlationWaiting) && outbox.correlationWaiting > 0
+        ? { correlationWaiting: outbox.correlationWaiting }
+        : {}),
+      heldForEnrollment: Number.isFinite(outbox.heldForEnrollment) && outbox.heldForEnrollment >= 0 ? outbox.heldForEnrollment : 0,
+      heldBytes: Number.isFinite(outbox.heldBytes) && outbox.heldBytes >= 0 ? outbox.heldBytes : 0,
+      heldUnreadable: Number.isFinite(outbox.heldUnreadable) && outbox.heldUnreadable >= 0 ? outbox.heldUnreadable : 0,
+      heldUnreadableBytes: Number.isFinite(outbox.heldUnreadableBytes) && outbox.heldUnreadableBytes >= 0 ? outbox.heldUnreadableBytes : 0,
+      releaseToken,
+      clearToken,
+      bytes: Number.isFinite(outbox.bytes) && outbox.bytes >= 0 ? outbox.bytes : 0,
+      maxItems: Number.isFinite(outbox.maxItems) && outbox.maxItems >= 0 ? outbox.maxItems : 0,
+      maxBytes: Number.isFinite(outbox.maxBytes) && outbox.maxBytes >= 0 ? outbox.maxBytes : 0,
+    },
+    received,
+  };
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -313,9 +444,14 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
 
   async function readLoggingNamespaces(authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
-    const namespaces = deps.getLogNamespaces();
+    const rawNamespaces = deps.getLogNamespaces();
     if (!authorized()) return revoked();
-    const body: RemoteLoggingNamespacesResponse = { namespaces };
+    const { items: namespaces, truncated } = capJsonArray(
+      rawNamespaces,
+      MAX_LOG_NAMESPACES_RESPONSE,
+      MAX_LOG_NAMESPACES_RESPONSE_BYTES,
+    );
+    const body: RemoteLoggingNamespacesResponse = truncated ? { namespaces, truncated: true } : { namespaces };
     return { status: 200, body };
   }
 
@@ -415,8 +551,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       throw err;
     }
 
-    deps.recordSettingsChanged('logging');
     try {
+      deps.recordSettingsChanged('logging');
       await deps.syncLocalRecording();
     } catch {
       // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
@@ -424,15 +560,16 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     }
 
     if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+      return committedRevoked();
     }
     const nextRaw = deps.peekSettings('logging-settings.json');
     const nextRevision = settingsFileRevision(nextRaw);
-    if (nextRevision === null) return refuse(409, 'settings_unreadable');
+    if (nextRevision === null) return committedReadbackUnavailable();
     const body: RemoteLoggingSettingsResponse = {
       settings: deps.getLoggingSettings(),
       revision: nextRevision,
     };
+    if (!authorized()) return committedRevoked();
     return { status: 200, body };
   }
 
@@ -442,12 +579,17 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     const revision = settingsFileRevision(raw);
     if (revision === null) return refuse(409, 'settings_unreadable');
     const settings = deps.getThemeSettings();
-    const availableThemes = buildAvailableThemes();
+    const { items: availableThemes, truncated } = capJsonArray(
+      buildAvailableThemes(),
+      MAX_AVAILABLE_THEMES_RESPONSE,
+      MAX_AVAILABLE_THEMES_RESPONSE_BYTES,
+    );
     if (!authorized()) return revoked();
     const body: RemoteThemeResponse = {
       settings: { themeId: settings.themeId },
       availableThemes,
       revision,
+      ...(truncated && { truncated: true as const }),
     };
     return { status: 200, body };
   }
@@ -581,10 +723,9 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     const refreshQuota = parseOptionalBoolParam(query, 'refreshQuota');
     if (refreshQuota === 'invalid') return refuse(400, 'invalid_query');
 
-    const raw = await deps.readUsageSummary(
-      daysNum as UsageSummaryDays,
-      refreshQuota === true ? { refreshQuota: true } : undefined,
-    );
+    const raw = refreshQuota === true
+      ? await deps.readUsageSummary(daysNum as UsageSummaryDays, { refreshQuota: true })
+      : await deps.readUsageSummary(daysNum as UsageSummaryDays);
     if (!authorized()) return revoked();
     const providers = raw.providers.map((provider) => ({
       ...provider,
@@ -598,9 +739,14 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
 
   async function readSoundPacks(authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
-    const packs = await deps.getAllSoundPacks();
+    const rawPacks = await deps.getAllSoundPacks();
     if (!authorized()) return revoked();
-    const body: RemoteSoundPacksResponse = { packs: packs.map(sanitizeSoundPack) };
+    const { items: packs, truncated } = capJsonArray(
+      rawPacks.map(sanitizeSoundPack),
+      MAX_SOUND_PACKS_RESPONSE,
+      MAX_SOUND_PACKS_RESPONSE_BYTES,
+    );
+    const body: RemoteSoundPacksResponse = truncated ? { packs, truncated: true } : { packs };
     return { status: 200, body };
   }
 
@@ -657,6 +803,23 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     return { prepare: async () => {}, check };
   }
 
+  async function finishCommittedRead(
+    read: () => Promise<AppParityReply>,
+    authorized: () => boolean,
+  ): Promise<AppParityReply> {
+    if (!authorized()) return committedRevoked();
+    let reply: AppParityReply;
+    try {
+      reply = await read();
+    } catch {
+      // telemetry-exempt: write already committed to disk; report committed state rather than 500.
+      return !authorized() ? committedRevoked() : committedReadbackUnavailable();
+    }
+    if (!authorized()) return committedRevoked();
+    if (reply.status !== 200) return committedReadbackUnavailable();
+    return reply;
+  }
+
   async function saveTheme(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
     if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'themeId']))) {
@@ -676,7 +839,11 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       precondition.check();
       await deps.updateThemeSettings((current) => ({ ...current, themeId }), precondition);
     } catch (err) {
-      if (err instanceof AppParityRefusal) return refuse(err.status, err.code, err.message !== err.code ? err.message : undefined);
+      if (err instanceof AppParityRefusal) {
+        return err.message !== err.code
+          ? refuse(err.status, err.code, err.message)
+          : refuse(err.status, err.code);
+      }
       throw err;
     }
 
@@ -686,13 +853,10 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       deps.broadcastThemeChangedToAnnex();
     } catch {
       // telemetry-exempt: theme already committed to disk; report committed state rather than 500.
-      return { status: 409, body: { error: 'settings_committed_side_effect_failed', committed: true } };
+      return committedSideEffectFailed();
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
-    }
-    return readTheme(authorized);
+    return finishCommittedRead(() => readTheme(() => true), authorized);
   }
 
   async function saveOrchestratorSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -723,8 +887,6 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     try {
       precondition.check();
       await deps.updateOrchestratorSettingsChecked({ enabled: enabledList }, deps.isOrchestratorAvailable, precondition);
-      deps.recordSettingsChanged('orchestrators');
-      deps.broadcastSnapshotRefresh();
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       if (err instanceof orchestratorSettings.LastAvailableCliError) {
@@ -733,10 +895,15 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       throw err;
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    try {
+      deps.recordSettingsChanged('orchestrators');
+      deps.broadcastSnapshotRefresh();
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return committedSideEffectFailed();
     }
-    return readOrchestratorSettings(authorized);
+
+    return finishCommittedRead(() => readOrchestratorSettings(() => true), authorized);
   }
 
   async function setOrchestratorHookServer(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -767,13 +934,10 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       await deps.onOrchestratorHookServerChanged(orchestratorId, enabled);
     } catch {
       // telemetry-exempt: preference already committed to disk; report committed state rather than 500.
-      return { status: 409, body: { error: 'settings_committed_side_effect_failed', committed: true } };
+      return committedSideEffectFailed();
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
-    }
-    return readOrchestratorSettings(authorized);
+    return finishCommittedRead(() => readOrchestratorSettings(() => true), authorized);
   }
 
   async function saveHeadlessSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -836,16 +1000,19 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
           ...(resolvedOverrides.size > 0 && { projectOverrides: nextOverrides }),
         };
       }, precondition);
-      deps.recordSettingsChanged('headless');
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       throw err;
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    try {
+      deps.recordSettingsChanged('headless');
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return committedSideEffectFailed();
     }
-    return readHeadlessSettings(authorized);
+
+    return finishCommittedRead(() => readHeadlessSettings(() => true), authorized);
   }
 
   async function readDefaultAccess(authorized: () => boolean): Promise<AppParityReply> {
@@ -872,17 +1039,20 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     try {
       precondition.check();
       await deps.setDefaultAccess(level, precondition);
-      deps.recordSettingsChanged('free_agent');
-      deps.broadcastSnapshotRefresh();
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       throw err;
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    try {
+      deps.recordSettingsChanged('free_agent');
+      deps.broadcastSnapshotRefresh();
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return committedSideEffectFailed();
     }
-    return readDefaultAccess(authorized);
+
+    return finishCommittedRead(() => readDefaultAccess(() => true), authorized);
   }
 
   async function saveOrchestrationSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -913,18 +1083,21 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
         { globalHelperCap: cap, ...(controllerCap !== undefined && { controllerHelperCap: controllerCap }) },
         { precondition },
       );
-      deps.recordSettingsChanged('orchestration');
-      deps.broadcastOrchestrationSettingsChanged(deps.getOrchestrationSettings());
-      deps.broadcastSnapshotRefresh();
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       throw err;
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    try {
+      deps.recordSettingsChanged('orchestration');
+      deps.broadcastOrchestrationSettingsChanged(deps.getOrchestrationSettings());
+      deps.broadcastSnapshotRefresh();
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return committedSideEffectFailed();
     }
-    return readOrchestrationSettings(authorized);
+
+    return finishCommittedRead(() => readOrchestrationSettings(() => true), authorized);
   }
 
   async function saveSessionSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -985,16 +1158,198 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
           ...(resolvedOverrides.size > 0 && { projectOverrides: nextOverrides }),
         };
       }, precondition);
-      deps.recordSettingsChanged('session');
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       throw err;
     }
 
-    if (!authorized()) {
-      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    try {
+      deps.recordSettingsChanged('session');
+    } catch {
+      // telemetry-exempt: settings already committed to disk; report committed state rather than 500.
+      return committedSideEffectFailed();
     }
-    return readSessionSettings(authorized);
+
+    return finishCommittedRead(() => readSessionSettings(() => true), authorized);
+  }
+
+  async function readFeedbackStatus(authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!deps.isFeedbackEnabled()) {
+      const status = sanitizeFeedbackStatus(deps.getStoppedFeedbackStatus());
+      if (!authorized()) return revoked();
+      return { status: 200, body: status };
+    }
+    const status = await deps.getFeedbackStatus();
+    if (!authorized()) return revoked();
+    return { status: 200, body: sanitizeFeedbackStatus(status) };
+  }
+
+  async function connectFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['invitation']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidFeedbackInvitationInput(rawBody.invitation)) {
+      return refuse(400, 'invalid_body');
+    }
+    const invitation = rawBody.invitation;
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let result: RemoteFeedbackConnectResponse;
+    try {
+      result = await deps.connectFeedback(invitation, () => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) {
+        return isWellFormedFeedbackInvitation(invitation)
+          ? committedRevoked('feedback_committed_connection_changed')
+          : revoked();
+      }
+      return err instanceof Error && err.message
+        ? refuse(409, 'feedback_connect_failed', err.message)
+        : refuse(409, 'feedback_connect_failed');
+    }
+
+    if (!authorized()) {
+      return result.connected || isWellFormedFeedbackInvitation(invitation)
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: RemoteFeedbackConnectResponse = {
+      connected: result.connected === true,
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return { status: 200, body };
+  }
+
+  async function disconnectFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let result: RemoteFeedbackDisconnectResponse;
+    try {
+      result = await deps.disconnectFeedback(() => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) return committedRevoked('feedback_committed_connection_changed');
+      return err instanceof Error && err.message
+        ? refuse(409, 'feedback_disconnect_failed', err.message)
+        : refuse(409, 'feedback_disconnect_failed');
+    }
+
+    if (!authorized()) {
+      return result.forgotten
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: RemoteFeedbackDisconnectResponse = {
+      forgotten: result.forgotten === true,
+      revoked: result.revoked === null ? null : result.revoked === true,
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return { status: 200, body };
+  }
+
+  async function releaseHeldFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['releaseToken']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidFeedbackHeldToken(rawBody.releaseToken)) {
+      return refuse(400, 'invalid_body');
+    }
+    const releaseToken = rawBody.releaseToken;
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let result: FeedbackHeldReleaseResult;
+    try {
+      result = await deps.releaseHeldFeedback(releaseToken, () => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) return committedRevoked('feedback_committed_connection_changed');
+      return err instanceof Error && err.message
+        ? refuse(409, 'feedback_release_held_failed', err.message)
+        : refuse(409, 'feedback_release_held_failed');
+    }
+
+    if (!authorized()) {
+      return result.released > 0
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: FeedbackHeldReleaseResult = {
+      released: result.released,
+      remaining: result.remaining,
+      failed: result.failed,
+      ...(result.code !== undefined && { code: result.code }),
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return { status: 200, body };
+  }
+
+  async function clearHeldFeedback(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['clearToken']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidFeedbackHeldToken(rawBody.clearToken)) {
+      return refuse(400, 'invalid_body');
+    }
+    const clearToken = rawBody.clearToken;
+    if (!deps.isFeedbackEnabled()) {
+      return refuse(409, 'feedback_stopped', 'Clubhouse is quitting.');
+    }
+    if (!authorized()) return revoked();
+
+    let result: FeedbackHeldClearResult;
+    try {
+      result = await deps.clearHeldFeedback(clearToken, () => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
+    } catch (err) {
+      // telemetry-exempt: FeedbackService records failures; map to closed 403/409 refusal without leaking secrets or paths.
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (!authorized()) return committedRevoked('feedback_committed_connection_changed');
+      return err instanceof Error && err.message
+        ? refuse(409, 'feedback_clear_held_failed', err.message)
+        : refuse(409, 'feedback_clear_held_failed');
+    }
+
+    if (!authorized()) {
+      return result.cleared > 0
+        ? committedRevoked('feedback_committed_connection_changed')
+        : revoked();
+    }
+    const body: FeedbackHeldClearResult = {
+      cleared: result.cleared,
+      remaining: result.remaining,
+      failed: result.failed,
+      ...(result.code !== undefined && { code: result.code }),
+      status: sanitizeFeedbackStatus(result.status),
+    };
+    return { status: 200, body };
   }
 
   async function deleteSoundPack(packIdRaw: string, rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -1059,6 +1414,11 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
     readSoundPacks,
     deleteSoundPack,
     readUpdateStatus,
+    readFeedbackStatus,
+    connectFeedback,
+    disconnectFeedback,
+    releaseHeldFeedback,
+    clearHeldFeedback,
   };
 }
 

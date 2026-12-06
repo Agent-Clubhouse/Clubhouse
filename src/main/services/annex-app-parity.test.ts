@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AccessLevel } from '../../shared/agent-access';
 import { APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { canonical } from '../../shared/canonical';
+import type { FeedbackStatus } from '../../shared/feedback-types';
 import type { LoggingSettings, Project, SoundPackInfo, UpdateSettings, UpdateStatus } from '../../shared/types';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
@@ -202,6 +203,186 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     })),
     getAppVersion: vi.fn(() => '1.2.2'),
     getSelfUpdateUnsupportedReason: vi.fn(() => null),
+    isFeedbackEnabled: vi.fn(() => true),
+    getStoppedFeedbackStatus: vi.fn((): FeedbackStatus => ({
+      started: false,
+      state: 'disconnected',
+      connected: false,
+      enrolled: false,
+      canCapture: false,
+      notice: null,
+      expiresAt: null,
+      storage: { available: true },
+      outbox: {
+        state: 'checking',
+        pending: 0,
+        blocked: 0,
+        heldForEnrollment: 0,
+        heldBytes: 0,
+        heldUnreadable: 0,
+        heldUnreadableBytes: 0,
+        releaseToken: null,
+        clearToken: null,
+        bytes: 0,
+        maxItems: 10,
+        maxBytes: 32 * 1024 * 1024,
+      },
+      received: [],
+    })),
+    getFeedbackStatus: vi.fn(async (): Promise<FeedbackStatus> => ({
+      started: true,
+      state: 'connected',
+      connected: true,
+      enrolled: true,
+      canCapture: true,
+      notice: null,
+      expiresAt: '2027-01-05T00:00:00.000Z',
+      storage: { available: true },
+      outbox: {
+        state: 'idle',
+        pending: 2,
+        blocked: 0,
+        heldForEnrollment: 1,
+        heldBytes: 2048,
+        heldUnreadable: 0,
+        heldUnreadableBytes: 0,
+        releaseToken: 'r'.repeat(64),
+        clearToken: 'c'.repeat(64),
+        bytes: 4096,
+        maxItems: 10,
+        maxBytes: 32 * 1024 * 1024,
+      },
+      received: ['rep-1'],
+    })),
+    connectFeedback: vi.fn(async (_invitation, assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        connected: true,
+        status: {
+          started: true,
+          state: 'connected' as const,
+          connected: true,
+          enrolled: true,
+          canCapture: true,
+          notice: null,
+          expiresAt: '2027-01-05T00:00:00.000Z',
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 0,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 0,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: [],
+        },
+      };
+    }),
+    disconnectFeedback: vi.fn(async (assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        forgotten: true,
+        revoked: true,
+        status: {
+          started: true,
+          state: 'disconnected' as const,
+          connected: false,
+          enrolled: false,
+          canCapture: false,
+          notice: null,
+          expiresAt: null,
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 0,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 0,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: [],
+        },
+      };
+    }),
+    releaseHeldFeedback: vi.fn(async (_token, assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        released: 1,
+        remaining: 0,
+        failed: 0,
+        status: {
+          started: true,
+          state: 'connected' as const,
+          connected: true,
+          enrolled: true,
+          canCapture: true,
+          notice: null,
+          expiresAt: '2027-01-05T00:00:00.000Z',
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 1,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 2048,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: [],
+        },
+      };
+    }),
+    clearHeldFeedback: vi.fn(async (_token, assertAuthorized) => {
+      assertAuthorized?.();
+      return {
+        cleared: 1,
+        remaining: 0,
+        failed: 0,
+        status: {
+          started: true,
+          state: 'disconnected' as const,
+          connected: false,
+          enrolled: false,
+          canCapture: false,
+          notice: null,
+          expiresAt: null,
+          storage: { available: true as const },
+          outbox: {
+            state: 'idle',
+            pending: 0,
+            blocked: 0,
+            heldForEnrollment: 0,
+            heldBytes: 0,
+            heldUnreadable: 0,
+            heldUnreadableBytes: 0,
+            releaseToken: null,
+            clearToken: null,
+            bytes: 0,
+            maxItems: 10,
+            maxBytes: 32 * 1024 * 1024,
+          },
+          received: [],
+        },
+      };
+    }),
     recordSettingsChanged: vi.fn(),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
@@ -768,5 +949,259 @@ describe('annex-app-parity host handlers', () => {
     );
     expect(sCleared.status).toBe(200);
     expect(sessionState.projectOverrides).toEqual({ '/abs/unregistered': true });
+  });
+
+  it('returns 409 committed (never 403) when authorization drops during post-commit readback in headless/session saves', async () => {
+    let authed = true;
+    let listCalls = 0;
+    const deps = makeDeps({
+      listProjects: vi.fn(async () => {
+        listCalls++;
+        if (listCalls === 2) authed = false;
+        return [{ id: 'proj-1', name: 'Project One', path: '/abs/proj-1' }];
+      }),
+    });
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readHeadlessSettings(() => true);
+    const res = await host.saveHeadlessSettings(
+      { expectedRevision: (read.body as { revision: string }).revision, defaultMode: 'interactive' },
+      () => authed,
+    );
+    expect(res).toEqual({
+      status: 409,
+      body: { error: 'settings_committed_connection_changed', committed: true },
+    });
+    expect(deps.recordSettingsChanged).toHaveBeenCalledWith('headless');
+
+    authed = true;
+    let sessionListCalls = 0;
+    const sessionDeps = makeDeps({
+      listProjects: vi.fn(async () => {
+        sessionListCalls++;
+        if (sessionListCalls === 2) authed = false;
+        return [{ id: 'proj-1', name: 'Project One', path: '/abs/proj-1' }];
+      }),
+    });
+    const sessionHost = createAnnexAppParityHost(sessionDeps);
+    const sRead = await sessionHost.readSessionSettings(() => true);
+    const sRes = await sessionHost.saveSessionSettings(
+      { expectedRevision: (sRead.body as { revision: string }).revision, promptForName: false },
+      () => authed,
+    );
+    expect(sRes).toEqual({
+      status: 409,
+      body: { error: 'settings_committed_connection_changed', committed: true },
+    });
+    expect(sessionDeps.recordSettingsChanged).toHaveBeenCalledWith('session');
+  });
+
+  it('caps large logging namespaces, sound packs, and themes responses with truncated: true', async () => {
+    const manyNamespaces = Array.from({ length: 600 }, (_, i) => `ns:${i}`);
+    const manyPacks: SoundPackInfo[] = Array.from({ length: 140 }, (_, i) => ({
+      id: `pack-${i}`,
+      name: `Pack ${i}`,
+      sounds: {},
+      source: 'user' as const,
+    }));
+    const manyPluginThemes = Array.from({ length: 260 }, (_, i) => ({
+      id: `plugin:theme-${i}`,
+      name: `Theme ${i}`,
+      type: 'dark' as const,
+    }));
+    const deps = makeDeps({
+      getLogNamespaces: () => manyNamespaces,
+      getAllSoundPacks: async () => manyPacks,
+      getPluginThemes: () => manyPluginThemes,
+    });
+    const host = createAnnexAppParityHost(deps);
+
+    const nsRes = await host.readLoggingNamespaces(() => true);
+    expect(nsRes.status).toBe(200);
+    expect((nsRes.body as { namespaces: string[]; truncated?: boolean }).truncated).toBe(true);
+    expect((nsRes.body as { namespaces: string[] }).namespaces.length).toBeLessThanOrEqual(512);
+
+    const spRes = await host.readSoundPacks(() => true);
+    expect(spRes.status).toBe(200);
+    expect((spRes.body as { packs: SoundPackInfo[]; truncated?: boolean }).truncated).toBe(true);
+    expect((spRes.body as { packs: SoundPackInfo[] }).packs.length).toBeLessThanOrEqual(128);
+
+    const thRes = await host.readTheme(() => true);
+    expect(thRes.status).toBe(200);
+    expect((thRes.body as { availableThemes: unknown[]; truncated?: boolean }).truncated).toBe(true);
+    expect((thRes.body as { availableThemes: unknown[] }).availableThemes.length).toBeLessThanOrEqual(256);
+  });
+
+  it('omits undefined trailing options arg when calling readUsageSummary without refreshQuota', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const res = await host.readUsageSummary(new URLSearchParams('days=1'), () => true);
+    expect(res.status).toBe(200);
+    expect(deps.readUsageSummary).toHaveBeenCalledWith(1);
+    expect(vi.mocked(deps.readUsageSummary).mock.calls[0]).toHaveLength(1);
+  });
+
+  it('reads feedback status, handles stopped mode, sanitizes paths/secrets, and enforces auth', async () => {
+    const deps = makeDeps({
+      getFeedbackStatus: vi.fn(async () => ({
+        started: true,
+        state: 'storage-unavailable' as const,
+        connected: false,
+        enrolled: false,
+        canCapture: false,
+        notice: null,
+        expiresAt: null,
+        storage: { available: false as const, reason: 'Cannot open /Users/alice/keychain token=sk-secret1234567890123456' },
+        outbox: {
+          state: 'idle',
+          pending: 0,
+          blocked: 0,
+          heldForEnrollment: 0,
+          heldBytes: 0,
+          heldUnreadable: 0,
+          heldUnreadableBytes: 0,
+          releaseToken: null,
+          clearToken: null,
+          bytes: 0,
+          maxItems: 10,
+          maxBytes: 32 * 1024 * 1024,
+        },
+        received: Array.from({ length: 30 }, (_, i) => `rep-${i}`),
+      })),
+    });
+    const host = createAnnexAppParityHost(deps);
+    const res = await host.readFeedbackStatus(() => true);
+    expect(res.status).toBe(200);
+    const body = res.body as FeedbackStatus;
+    expect(body.storage.available).toBe(false);
+    if (body.storage.available === false) {
+      expect(body.storage.reason).not.toContain('/Users/alice');
+      expect(body.storage.reason).not.toContain('sk-secret1234567890123456');
+    }
+    expect(body.received).toHaveLength(20);
+
+    // Stopped service returns stoppedFeedbackStatus without calling getFeedbackStatus
+    const stoppedDeps = makeDeps({ isFeedbackEnabled: () => false });
+    const stoppedHost = createAnnexAppParityHost(stoppedDeps);
+    const stoppedRes = await stoppedHost.readFeedbackStatus(() => true);
+    expect(stoppedRes.status).toBe(200);
+    expect((stoppedRes.body as FeedbackStatus).started).toBe(false);
+    expect(stoppedDeps.getFeedbackStatus).not.toHaveBeenCalled();
+
+    // Revoked before read
+    expect((await host.readFeedbackStatus(() => false)).status).toBe(403);
+  });
+
+  it('handles feedback connect, disconnect, release-held, and clear-held with strict validation, mid-await revocation, and 409 committed', async () => {
+    const validInvite = 'A'.repeat(43);
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+
+    // Strict body keys and size validation
+    expect((await host.connectFeedback({ invitation: validInvite, extra: true }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: '' }, () => true)).status).toBe(400);
+    expect((await host.connectFeedback({ invitation: 'a'.repeat(257) }, () => true)).status).toBe(400);
+    expect((await host.disconnectFeedback({ unexpected: 1 }, () => true)).status).toBe(400);
+    expect((await host.releaseHeldFeedback({ releaseToken: '' }, () => true)).status).toBe(400);
+    expect((await host.releaseHeldFeedback({ releaseToken: 'x'.repeat(129) }, () => true)).status).toBe(400);
+    expect((await host.releaseHeldFeedback({ releaseToken: 'tok\nnewline' }, () => true)).status).toBe(400);
+    expect((await host.clearHeldFeedback({ clearToken: 'tok', extra: 1 }, () => true)).status).toBe(400);
+
+    // Stopped service refuses all 4 mutations with 409 feedback_stopped
+    const stoppedHost = createAnnexAppParityHost(makeDeps({ isFeedbackEnabled: () => false }));
+    expect((await stoppedHost.connectFeedback({ invitation: validInvite }, () => true))).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+    expect((await stoppedHost.disconnectFeedback({}, () => true))).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+    expect((await stoppedHost.releaseHeldFeedback({ releaseToken: 'r'.repeat(64) }, () => true))).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+    expect((await stoppedHost.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => true))).toMatchObject({ status: 409, body: { error: 'feedback_stopped' } });
+
+    // Happy path preserves local shapes
+    expect((await host.connectFeedback({ invitation: validInvite }, () => true)).status).toBe(200);
+    expect((await host.disconnectFeedback({}, () => true)).status).toBe(200);
+    expect((await host.releaseHeldFeedback({ releaseToken: 'r'.repeat(64) }, () => true)).status).toBe(200);
+    expect((await host.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => true)).status).toBe(200);
+
+    // Revocation before write -> 403
+    expect((await host.connectFeedback({ invitation: validInvite }, () => false)).status).toBe(403);
+    expect((await host.disconnectFeedback({}, () => false)).status).toBe(403);
+    expect((await host.releaseHeldFeedback({ releaseToken: 'r'.repeat(64) }, () => false)).status).toBe(403);
+    expect((await host.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => false)).status).toBe(403);
+
+    // Mid-await revocation right before commit (via assertAuthorized) -> 403, nothing committed
+    let authed = true;
+    const midRevokeDeps = makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+      disconnectFeedback: vi.fn(async (assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+      releaseHeldFeedback: vi.fn(async (_tok, assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+      clearHeldFeedback: vi.fn(async (_tok, assertAuthorized) => {
+        authed = false;
+        assertAuthorized?.();
+        throw new Error('should not reach commit');
+      }),
+    });
+    const midHost = createAnnexAppParityHost(midRevokeDeps);
+    authed = true;
+    expect((await midHost.connectFeedback({ invitation: validInvite }, () => authed))).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    authed = true;
+    expect((await midHost.disconnectFeedback({}, () => authed))).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    authed = true;
+    expect((await midHost.releaseHeldFeedback({ releaseToken: 'r'.repeat(64) }, () => authed))).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    authed = true;
+    expect((await midHost.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => authed))).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    // Post-commit revocation -> 409 committed (never 403)
+    const postRevokeDeps = makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { connected: true, status: await deps.getFeedbackStatus() };
+      }),
+      disconnectFeedback: vi.fn(async (assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { forgotten: true, revoked: true, status: await deps.getFeedbackStatus() };
+      }),
+      releaseHeldFeedback: vi.fn(async (_tok, assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { released: 1, remaining: 0, failed: 0, status: await deps.getFeedbackStatus() };
+      }),
+      clearHeldFeedback: vi.fn(async (_tok, assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { cleared: 1, remaining: 0, failed: 0, status: await deps.getFeedbackStatus() };
+      }),
+    });
+    const postHost = createAnnexAppParityHost(postRevokeDeps);
+    authed = true;
+    expect(await postHost.connectFeedback({ invitation: validInvite }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+    });
+    authed = true;
+    expect(await postHost.disconnectFeedback({}, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+    });
+    authed = true;
+    expect(await postHost.releaseHeldFeedback({ releaseToken: 'r'.repeat(64) }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+    });
+    authed = true;
+    expect(await postHost.clearHeldFeedback({ clearToken: 'c'.repeat(64) }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+    });
   });
 });

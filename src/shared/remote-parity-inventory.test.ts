@@ -269,9 +269,32 @@ it('backs the #4140/#4674 app settings write channels and leaves zero unclassifi
     expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
   }
   const remainingAppOrLog = Object.entries(REMOTE_PARITY_INVENTORY)
-    .filter(([id, row]) => (id.startsWith('app:') || id.startsWith('log:')) && row.kind === 'legacy-unclassified')
+    .filter(([id, row]) => (id.startsWith('app:') || id.startsWith('log:') || id.startsWith('feedback:')) && row.kind === 'legacy-unclassified')
     .map(([id]) => id);
   expect(remainingAppOrLog).toEqual([]);
+});
+
+it('backs the #4674 feedback parity channels with registered routes and telemetry templates and leaves zero unclassified feedback:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.FEEDBACK.GET_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.FEEDBACK.CONNECT, 'POST', '/api/v1/app/feedback/connect', 'POST /api/v1/app/feedback/connect'],
+    [IPC.FEEDBACK.DISCONNECT, 'POST', '/api/v1/app/feedback/disconnect', 'POST /api/v1/app/feedback/disconnect'],
+    [IPC.FEEDBACK.RELEASE_HELD, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
+    [IPC.FEEDBACK.CLEAR_HELD, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
+    [IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, 'GET', '/api/v1/app/feedback/status', 'GET /api/v1/app/feedback/status'],
+    [IPC.ANNEX_CLIENT.APP_CONNECT_FEEDBACK, 'POST', '/api/v1/app/feedback/connect', 'POST /api/v1/app/feedback/connect'],
+    [IPC.ANNEX_CLIENT.APP_DISCONNECT_FEEDBACK, 'POST', '/api/v1/app/feedback/disconnect', 'POST /api/v1/app/feedback/disconnect'],
+    [IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/release', 'POST /api/v1/app/feedback/held/release'],
+    [IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, 'POST', '/api/v1/app/feedback/held/clear', 'POST /api/v1/app/feedback/held/clear'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remaining4674 = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([, row]) => row.kind === 'legacy-unclassified' && row.reason.includes('#4674'))
+    .map(([id]) => id);
+  expect(remaining4674).toEqual([]);
 });
 
 it('backs all 6 #4667 legacy-defaults channels with registered routes and telemetry templates and leaves zero unclassified legacy-defaults:* channels', () => {

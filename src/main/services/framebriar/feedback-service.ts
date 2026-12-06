@@ -95,6 +95,9 @@ export function fitsSource(size: { width: number; height: number }, source: { wi
 const SCENE = /^[a-z][a-z0-9-]{0,39}$/;
 /** The SDK only sends invitations of this shape; anything else fails before any request. */
 const INVITATION = /^[A-Za-z0-9_-]{43}$/;
+export function isWellFormedFeedbackInvitation(invitation: string): boolean {
+  return INVITATION.test(invitation.trim());
+}
 /** A failed connect this slow may have exhausted at least one SDK access-call timeout. */
 export const LIKELY_TIMEOUT_MS = ACCESS_TIMEOUT_MS - 500;
 
@@ -414,9 +417,10 @@ export class FeedbackService {
   }
 
   /** Explicit enrollment; the SDK retries transient failures twice with the same attempt id. */
-  async connect(invitation: string): Promise<{ connected: boolean; status: FeedbackStatus }> {
+  async connect(invitation: string, assertAuthorized?: () => void): Promise<{ connected: boolean; status: FeedbackStatus }> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const access = this.sdk().access;
     const trimmed = invitation.trim();
     const before = access.status().state;
@@ -447,9 +451,10 @@ export class FeedbackService {
   }
 
   /** Forget locally (queued feedback stays and is delivered after a later enrollment) and revoke. */
-  async disconnect(): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> {
+  async disconnect(assertAuthorized?: () => void): Promise<{ forgotten: boolean; revoked: boolean | null; status: FeedbackStatus }> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const result = await this.sdk().access.disconnect();
     this.log(result.forgotten ? 'info' : 'warn', 'Feedback disconnect', { forgotten: result.forgotten, revoked: result.revoked });
     return { ...result, status: this.status() };
@@ -818,9 +823,10 @@ export class FeedbackService {
    * shown when the user confirmed, never one read here: if the enrollment or the held set moved
    * since, the SDK changes nothing and says stale-release.
    */
-  async releaseHeldReports(releaseToken: string): Promise<FeedbackHeldReleaseResult> {
+  async releaseHeldReports(releaseToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldReleaseResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const { released, remaining, failed, code } = await this.sdk().outbox.releaseHeldReports({ releaseToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports release', { released, remaining, failed, code: code ?? null });
     return { released, remaining, failed, ...(code && { code }), status: this.status() };
@@ -830,9 +836,10 @@ export class FeedbackService {
    * Discard the held reports only. The token must be the one shown when the user confirmed, for the
    * same reason as a release. Takes no access token and sends nothing, so it works unenrolled.
    */
-  async clearHeldReports(clearToken: string): Promise<FeedbackHeldClearResult> {
+  async clearHeldReports(clearToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldClearResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const { cleared, remaining, failed, code } = await this.sdk().outbox.clearHeldReports({ clearToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports clear', { cleared, remaining, failed, code: code ?? null });
     return { cleared, remaining, failed, ...(code && { code }), status: this.status() };

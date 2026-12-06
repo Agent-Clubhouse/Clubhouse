@@ -1280,3 +1280,55 @@ describe('connectFailureReason', () => {
     expect(connectFailureReason(INVITE, 'disconnected', 'disconnected', null, 800)).toBe('unknown');
   });
 });
+
+describe('FeedbackService commit-time authorization guard', () => {
+  it('rechecks assertAuthorized after start/recheckStorage and before mutating SDK methods', async () => {
+    const accessConnect = vi.fn(async () => true);
+    const accessDisconnect = vi.fn(async () => ({ forgotten: true, revoked: true }));
+    const releaseHeldReports = vi.fn(async () => ({ released: 1, remaining: 0, failed: 0 }));
+    const clearHeldReports = vi.fn(async () => ({ cleared: 1, remaining: 0, failed: 0 }));
+    const fakeSdk: Framebriar = {
+      start: vi.fn(async () => {}),
+      shutdown: vi.fn(async () => {}),
+      store: { probeAsync: vi.fn(async () => ({ available: true })) },
+      access: {
+        endpoint: 'https://feedback.example',
+        status: () => ACCESS,
+        onEnrollmentChange: () => () => {},
+        connect: accessConnect,
+        disconnect: accessDisconnect,
+      },
+      outbox: {
+        status: () => OUTBOX,
+        releaseHeldReports,
+        clearHeldReports,
+      },
+      feedback: {
+        sessionId: 'sess-1',
+        open: vi.fn(),
+        prepare: vi.fn(),
+        submit: vi.fn(),
+      },
+    } as unknown as Framebriar;
+
+    const service = new FeedbackService({
+      safeStorage,
+      dataDir: '/tmp/unused',
+      appVersion: '1.0.0',
+      isOnline: () => true,
+      create: () => fakeSdk,
+    });
+
+    const deny = () => { throw new Error('revoked_at_commit'); };
+    await expect(service.connect('A'.repeat(43), deny)).rejects.toThrow('revoked_at_commit');
+    await expect(service.disconnect(deny)).rejects.toThrow('revoked_at_commit');
+    await expect(service.releaseHeldReports('r'.repeat(64), deny)).rejects.toThrow('revoked_at_commit');
+    await expect(service.clearHeldReports('c'.repeat(64), deny)).rejects.toThrow('revoked_at_commit');
+
+    expect(accessConnect).not.toHaveBeenCalled();
+    expect(accessDisconnect).not.toHaveBeenCalled();
+    expect(releaseHeldReports).not.toHaveBeenCalled();
+    expect(clearHeldReports).not.toHaveBeenCalled();
+    await service.shutdown();
+  });
+});

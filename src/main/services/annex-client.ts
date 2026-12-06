@@ -63,6 +63,11 @@ import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
+  APP_FEEDBACK_CONNECT_PATH,
+  APP_FEEDBACK_DISCONNECT_PATH,
+  APP_FEEDBACK_HELD_CLEAR_PATH,
+  APP_FEEDBACK_HELD_RELEASE_PATH,
+  APP_FEEDBACK_STATUS_PATH,
   APP_HEADLESS_SETTINGS_PATH,
   APP_LOGGING_NAMESPACES_PATH,
   APP_LOGGING_SETTINGS_PATH,
@@ -76,11 +81,15 @@ import {
   appSoundPackDeletePath,
   appUsageSummaryPath,
   isValidAppParityRevision,
+  isValidFeedbackHeldToken,
+  isValidFeedbackInvitationInput,
   isValidSoundPackId,
   type RemoteDefaultAccessRequest,
   type RemoteDefaultAccessResponse,
   type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
+  type RemoteFeedbackConnectResponse,
+  type RemoteFeedbackDisconnectResponse,
   type RemoteHeadlessSettingsPatch,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
@@ -98,6 +107,11 @@ import {
   type RemoteThemeSaveRequest,
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
+import type {
+  FeedbackHeldClearResult,
+  FeedbackHeldReleaseResult,
+  FeedbackStatus,
+} from '../../shared/feedback-types';
 import {
   isManagedPartKind,
   isValidManagedCliId,
@@ -5321,8 +5335,134 @@ export async function requestProjectStateApply(
 
 // Remote app settings and logging parity (#4140, #4674)
 
+function isPlainRecordValue(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function assertRevisionField(value: unknown, label: string): asserts value is Record<string, unknown> & { revision: string } {
+  if (!isPlainRecordValue(value) || typeof value.revision !== 'string') {
+    throw new Error(`Invalid ${label} response`);
+  }
+}
+
+const VALID_FEEDBACK_ACCESS_STATES = new Set<string>([
+  'disconnected', 'checking', 'connecting', 'connected', 'offline', 'stopped', 'disconnecting',
+  'expired', 'access-required', 'connection-uncertain', 'enrollment-response-rejected', 'storage-unavailable', 'migration-required',
+]);
+const VALID_FEEDBACK_NOTICES = new Set<string>([
+  'expired', 'access-required', 'connection-uncertain', 'enrollment-response-rejected', 'migration-required',
+]);
+const VALID_FEEDBACK_HELD_CODES = new Set<string>(['stale-release', 'not-enrolled', 'storage-unavailable']);
+
+function isValidFeedbackStatusShape(value: unknown): value is FeedbackStatus {
+  if (!isPlainRecordValue(value)) return false;
+  if (
+    typeof value.started !== 'boolean'
+    || typeof value.state !== 'string' || !VALID_FEEDBACK_ACCESS_STATES.has(value.state)
+    || typeof value.connected !== 'boolean'
+    || typeof value.enrolled !== 'boolean'
+    || typeof value.canCapture !== 'boolean'
+    || (value.notice !== null && (typeof value.notice !== 'string' || !VALID_FEEDBACK_NOTICES.has(value.notice)))
+    || (value.expiresAt !== null && typeof value.expiresAt !== 'string')
+  ) {
+    return false;
+  }
+  const storage = value.storage;
+  if (!isPlainRecordValue(storage) || typeof storage.available !== 'boolean') return false;
+  if (!storage.available && typeof storage.reason !== 'string') return false;
+  const outbox = value.outbox;
+  if (
+    !isPlainRecordValue(outbox)
+    || typeof outbox.state !== 'string'
+    || typeof outbox.pending !== 'number'
+    || typeof outbox.blocked !== 'number'
+    || (outbox.correlationWaiting !== undefined && typeof outbox.correlationWaiting !== 'number')
+    || typeof outbox.heldForEnrollment !== 'number'
+    || typeof outbox.heldBytes !== 'number'
+    || typeof outbox.heldUnreadable !== 'number'
+    || typeof outbox.heldUnreadableBytes !== 'number'
+    || (outbox.releaseToken !== null && typeof outbox.releaseToken !== 'string')
+    || (outbox.clearToken !== null && typeof outbox.clearToken !== 'string')
+    || typeof outbox.bytes !== 'number'
+    || typeof outbox.maxItems !== 'number'
+    || typeof outbox.maxBytes !== 'number'
+  ) {
+    return false;
+  }
+  if (!Array.isArray(value.received) || !value.received.every((id) => typeof id === 'string')) return false;
+  return true;
+}
+
+function assertValidLoggingSettingsResponse(res: unknown): RemoteLoggingSettingsResponse {
+  assertRevisionField(res, 'logging settings');
+  if (!isPlainRecordValue(res.settings)) throw new Error('Invalid logging settings response');
+  return res as unknown as RemoteLoggingSettingsResponse;
+}
+
+function assertValidThemeResponse(res: unknown): RemoteThemeResponse {
+  assertRevisionField(res, 'theme');
+  if (
+    !isPlainRecordValue(res.settings)
+    || typeof res.settings.themeId !== 'string'
+    || !Array.isArray(res.availableThemes)
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid theme response');
+  }
+  const out = res as unknown as RemoteThemeResponse;
+  return out.truncated === true
+    ? { settings: out.settings, availableThemes: out.availableThemes, revision: out.revision, truncated: true }
+    : { settings: out.settings, availableThemes: out.availableThemes, revision: out.revision };
+}
+
+function assertValidOrchestratorSettingsResponse(res: unknown): RemoteOrchestratorSettingsResponse {
+  assertRevisionField(res, 'orchestrator settings');
+  if (
+    !isPlainRecordValue(res.settings)
+    || !Array.isArray(res.settings.enabled)
+    || !Array.isArray(res.registeredProviders)
+  ) {
+    throw new Error('Invalid orchestrator settings response');
+  }
+  return res as unknown as RemoteOrchestratorSettingsResponse;
+}
+
+function assertValidHeadlessSettingsResponse(res: unknown): RemoteHeadlessSettingsResponse {
+  assertRevisionField(res, 'headless settings');
+  if (
+    (res.defaultMode !== 'headless' && res.defaultMode !== 'interactive')
+    || !isPlainRecordValue(res.projectOverridesById)
+  ) {
+    throw new Error('Invalid headless settings response');
+  }
+  return res as unknown as RemoteHeadlessSettingsResponse;
+}
+
+function assertValidOrchestrationSettingsResponse(res: unknown): RemoteOrchestrationSettingsResponse {
+  assertRevisionField(res, 'orchestration settings');
+  if (!isPlainRecordValue(res.settings) || typeof res.settings.globalHelperCap !== 'number') {
+    throw new Error('Invalid orchestration settings response');
+  }
+  return res as unknown as RemoteOrchestrationSettingsResponse;
+}
+
+function assertValidSessionSettingsResponse(res: unknown): RemoteSessionSettingsResponse {
+  assertRevisionField(res, 'session settings');
+  if (typeof res.promptForName !== 'boolean' || !isPlainRecordValue(res.projectOverridesById)) {
+    throw new Error('Invalid session settings response');
+  }
+  return res as unknown as RemoteSessionSettingsResponse;
+}
+
+function assertValidDefaultAccessResponse(res: unknown): RemoteDefaultAccessResponse {
+  assertRevisionField(res, 'default access');
+  if (typeof res.level !== 'string') throw new Error('Invalid default access response');
+  return res as unknown as RemoteDefaultAccessResponse;
+}
+
 export async function requestAppLoggingSettings(fingerprint: string): Promise<RemoteLoggingSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_SETTINGS_PATH) as RemoteLoggingSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_SETTINGS_PATH);
+  return assertValidLoggingSettingsResponse(res);
 }
 
 export async function requestSaveAppLoggingSettings(
@@ -5330,40 +5470,66 @@ export async function requestSaveAppLoggingSettings(
   patch: RemoteLoggingSettingsPatch,
 ): Promise<RemoteLoggingSettingsResponse> {
   if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'PATCH',
     APP_LOGGING_SETTINGS_PATH,
     patch as unknown as Record<string, unknown>,
-  ) as RemoteLoggingSettingsResponse;
+  );
+  return assertValidLoggingSettingsResponse(res);
 }
 
 export async function requestAppLoggingNamespaces(fingerprint: string): Promise<RemoteLoggingNamespacesResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_NAMESPACES_PATH) as RemoteLoggingNamespacesResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_LOGGING_NAMESPACES_PATH);
+  if (
+    !isPlainRecordValue(res)
+    || !Array.isArray(res.namespaces)
+    || !res.namespaces.every((n) => typeof n === 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid logging namespaces response');
+  }
+  return res.truncated === true
+    ? { namespaces: res.namespaces as string[], truncated: true }
+    : { namespaces: res.namespaces as string[] };
 }
 
 export async function requestAppTheme(fingerprint: string): Promise<RemoteThemeResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_THEME_PATH) as RemoteThemeResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_THEME_PATH);
+  return assertValidThemeResponse(res);
 }
 
 export async function requestAppOrchestratorSettings(fingerprint: string): Promise<RemoteOrchestratorSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATORS_PATH) as RemoteOrchestratorSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATORS_PATH);
+  return assertValidOrchestratorSettingsResponse(res);
 }
 
 export async function requestAppHeadlessSettings(fingerprint: string): Promise<RemoteHeadlessSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_HEADLESS_SETTINGS_PATH) as RemoteHeadlessSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_HEADLESS_SETTINGS_PATH);
+  return assertValidHeadlessSettingsResponse(res);
 }
 
 export async function requestAppOrchestrationSettings(fingerprint: string): Promise<RemoteOrchestrationSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATION_SETTINGS_PATH) as RemoteOrchestrationSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_ORCHESTRATION_SETTINGS_PATH);
+  return assertValidOrchestrationSettingsResponse(res);
 }
 
 export async function requestAppSessionSettings(fingerprint: string): Promise<RemoteSessionSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_SESSION_SETTINGS_PATH) as RemoteSessionSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_SESSION_SETTINGS_PATH);
+  return assertValidSessionSettingsResponse(res);
 }
 
 export async function requestAppExperimentalSettings(fingerprint: string): Promise<RemoteExperimentalSettingsResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_EXPERIMENTAL_SETTINGS_PATH) as RemoteExperimentalSettingsResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_EXPERIMENTAL_SETTINGS_PATH);
+  assertRevisionField(res, 'experimental settings');
+  if (
+    !isPlainRecordValue(res.settings)
+    || typeof res.unreadable !== 'boolean'
+    || typeof res.previewEligible !== 'boolean'
+  ) {
+    throw new Error('Invalid experimental settings response');
+  }
+  return res as unknown as RemoteExperimentalSettingsResponse;
 }
 
 export async function requestAppUsageSummary(
@@ -5372,15 +5538,33 @@ export async function requestAppUsageSummary(
   options?: UsageSummaryOptions,
 ): Promise<UsageSummary> {
   if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
-  return await satelliteHttpsRequest(fingerprint, 'GET', appUsageSummaryPath(days, options)) as UsageSummary;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', appUsageSummaryPath(days, options));
+  if (!isPlainRecordValue(res) || !Array.isArray(res.providers)) {
+    throw new Error('Invalid usage summary response');
+  }
+  return res as unknown as UsageSummary;
 }
 
 export async function requestAppSoundPacks(fingerprint: string): Promise<RemoteSoundPacksResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_SOUND_PACKS_PATH) as RemoteSoundPacksResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_SOUND_PACKS_PATH);
+  if (
+    !isPlainRecordValue(res)
+    || !Array.isArray(res.packs)
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid sound packs response');
+  }
+  return res.truncated === true
+    ? { packs: res.packs as RemoteSoundPacksResponse['packs'], truncated: true }
+    : { packs: res.packs as RemoteSoundPacksResponse['packs'] };
 }
 
 export async function requestAppUpdateStatus(fingerprint: string): Promise<RemoteUpdateStatusResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH) as RemoteUpdateStatusResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH);
+  if (!isPlainRecordValue(res) || typeof res.state !== 'string' || typeof res.currentVersion !== 'string') {
+    throw new Error('Invalid update status response');
+  }
+  return res as unknown as RemoteUpdateStatusResponse;
 }
 
 export async function requestSaveAppTheme(
@@ -5388,12 +5572,13 @@ export async function requestSaveAppTheme(
   input: RemoteThemeSaveRequest,
 ): Promise<RemoteThemeResponse> {
   if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'POST',
     APP_THEME_PATH,
     input as unknown as Record<string, unknown>,
-  ) as RemoteThemeResponse;
+  );
+  return assertValidThemeResponse(res);
 }
 
 export async function requestSaveAppOrchestratorSettings(
@@ -5401,12 +5586,13 @@ export async function requestSaveAppOrchestratorSettings(
   patch: RemoteOrchestratorSettingsPatch,
 ): Promise<RemoteOrchestratorSettingsResponse> {
   if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'PATCH',
     APP_ORCHESTRATORS_PATH,
     patch as unknown as Record<string, unknown>,
-  ) as RemoteOrchestratorSettingsResponse;
+  );
+  return assertValidOrchestratorSettingsResponse(res);
 }
 
 export async function requestSetAppOrchestratorHookServer(
@@ -5414,12 +5600,13 @@ export async function requestSetAppOrchestratorHookServer(
   input: RemoteOrchestratorHookServerRequest,
 ): Promise<RemoteOrchestratorSettingsResponse> {
   if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'POST',
     APP_ORCHESTRATORS_HOOK_SERVER_PATH,
     input as unknown as Record<string, unknown>,
-  ) as RemoteOrchestratorSettingsResponse;
+  );
+  return assertValidOrchestratorSettingsResponse(res);
 }
 
 export async function requestSaveAppHeadlessSettings(
@@ -5427,16 +5614,18 @@ export async function requestSaveAppHeadlessSettings(
   patch: RemoteHeadlessSettingsPatch,
 ): Promise<RemoteHeadlessSettingsResponse> {
   if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'PATCH',
     APP_HEADLESS_SETTINGS_PATH,
     patch as unknown as Record<string, unknown>,
-  ) as RemoteHeadlessSettingsResponse;
+  );
+  return assertValidHeadlessSettingsResponse(res);
 }
 
 export async function requestAppDefaultAccess(fingerprint: string): Promise<RemoteDefaultAccessResponse> {
-  return await satelliteHttpsRequest(fingerprint, 'GET', APP_DEFAULT_ACCESS_PATH) as RemoteDefaultAccessResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_DEFAULT_ACCESS_PATH);
+  return assertValidDefaultAccessResponse(res);
 }
 
 export async function requestSetAppDefaultAccess(
@@ -5444,12 +5633,13 @@ export async function requestSetAppDefaultAccess(
   input: RemoteDefaultAccessRequest,
 ): Promise<RemoteDefaultAccessResponse> {
   if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'POST',
     APP_DEFAULT_ACCESS_PATH,
     input as unknown as Record<string, unknown>,
-  ) as RemoteDefaultAccessResponse;
+  );
+  return assertValidDefaultAccessResponse(res);
 }
 
 export async function requestSaveAppOrchestrationSettings(
@@ -5457,12 +5647,13 @@ export async function requestSaveAppOrchestrationSettings(
   patch: RemoteOrchestrationSettingsPatch,
 ): Promise<RemoteOrchestrationSettingsResponse> {
   if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'PATCH',
     APP_ORCHESTRATION_SETTINGS_PATH,
     patch as unknown as Record<string, unknown>,
-  ) as RemoteOrchestrationSettingsResponse;
+  );
+  return assertValidOrchestrationSettingsResponse(res);
 }
 
 export async function requestSaveAppSessionSettings(
@@ -5470,12 +5661,13 @@ export async function requestSaveAppSessionSettings(
   patch: RemoteSessionSettingsPatch,
 ): Promise<RemoteSessionSettingsResponse> {
   if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
-  return await satelliteHttpsRequest(
+  const res = await satelliteHttpsRequest(
     fingerprint,
     'PATCH',
     APP_SESSION_SETTINGS_PATH,
     patch as unknown as Record<string, unknown>,
-  ) as RemoteSessionSettingsResponse;
+  );
+  return assertValidSessionSettingsResponse(res);
 }
 
 export async function requestDeleteAppSoundPack(
@@ -5483,7 +5675,101 @@ export async function requestDeleteAppSoundPack(
   packId: string,
 ): Promise<RemoteDeleteSoundPackResponse> {
   if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
-  return await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId)) as RemoteDeleteSoundPackResponse;
+  const res = await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId));
+  if (!isPlainRecordValue(res) || res.deleted !== true || typeof res.packId !== 'string') {
+    throw new Error('Invalid sound pack delete response');
+  }
+  return { deleted: true, packId: res.packId };
+}
+
+export async function requestAppFeedbackStatus(fingerprint: string): Promise<FeedbackStatus> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', APP_FEEDBACK_STATUS_PATH);
+  if (!isValidFeedbackStatusShape(res)) {
+    throw new Error('Invalid feedback status response');
+  }
+  return res;
+}
+
+export async function requestConnectAppFeedback(
+  fingerprint: string,
+  invitation: string,
+): Promise<RemoteFeedbackConnectResponse> {
+  if (!isValidFeedbackInvitationInput(invitation)) throw new Error('Invalid invitation');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_CONNECT_PATH, { invitation });
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.connected !== 'boolean'
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback connect response');
+  }
+  return { connected: res.connected, status: res.status };
+}
+
+export async function requestDisconnectAppFeedback(
+  fingerprint: string,
+): Promise<RemoteFeedbackDisconnectResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_DISCONNECT_PATH, {});
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.forgotten !== 'boolean'
+    || (res.revoked !== null && typeof res.revoked !== 'boolean')
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback disconnect response');
+  }
+  const revoked: boolean | null = res.revoked === null ? null : res.revoked === true;
+  return { forgotten: res.forgotten, revoked, status: res.status };
+}
+
+export async function requestReleaseHeldAppFeedback(
+  fingerprint: string,
+  releaseToken: string,
+): Promise<FeedbackHeldReleaseResult> {
+  if (!isValidFeedbackHeldToken(releaseToken)) throw new Error('Invalid releaseToken');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_HELD_RELEASE_PATH, { releaseToken });
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.released !== 'number'
+    || typeof res.remaining !== 'number'
+    || typeof res.failed !== 'number'
+    || (res.code !== undefined && (typeof res.code !== 'string' || !VALID_FEEDBACK_HELD_CODES.has(res.code)))
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback release-held response');
+  }
+  return {
+    released: res.released,
+    remaining: res.remaining,
+    failed: res.failed,
+    ...(res.code !== undefined && { code: res.code as FeedbackHeldReleaseResult['code'] }),
+    status: res.status,
+  };
+}
+
+export async function requestClearHeldAppFeedback(
+  fingerprint: string,
+  clearToken: string,
+): Promise<FeedbackHeldClearResult> {
+  if (!isValidFeedbackHeldToken(clearToken)) throw new Error('Invalid clearToken');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', APP_FEEDBACK_HELD_CLEAR_PATH, { clearToken });
+  if (
+    !isPlainRecordValue(res)
+    || typeof res.cleared !== 'number'
+    || typeof res.remaining !== 'number'
+    || typeof res.failed !== 'number'
+    || (res.code !== undefined && (typeof res.code !== 'string' || !VALID_FEEDBACK_HELD_CODES.has(res.code)))
+    || !isValidFeedbackStatusShape(res.status)
+  ) {
+    throw new Error('Invalid feedback clear-held response');
+  }
+  return {
+    cleared: res.cleared,
+    remaining: res.remaining,
+    failed: res.failed,
+    ...(res.code !== undefined && { code: res.code as FeedbackHeldClearResult['code'] }),
+    status: res.status,
+  };
 }
 
 // Remote Annex settings and network-member parity (#4676)
