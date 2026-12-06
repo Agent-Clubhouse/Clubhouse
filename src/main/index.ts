@@ -347,6 +347,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
     }
+    // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
+    try {
+      const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');
+      startQuotaStallMonitor();
+    } catch (err) {
+      appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
+    }
     startDevicePresence();
     publishAppStarted();
   }).catch((err) => {

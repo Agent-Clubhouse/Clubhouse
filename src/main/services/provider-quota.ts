@@ -71,6 +71,8 @@ interface QuotaEntry {
   readAt?: number;
   failedAt?: number;
   inFlight?: Promise<SettledRead>;
+  /** Set when noteProviderFailure synthesized a fallback cooldown reset rather than a provider-reported reset. */
+  syntheticResetAt?: number;
   /**
    * Auto leaves this provider alone until the last of these ends.
    * Explicit starts aren't affected. By kind, since one can be cleared and the
@@ -79,7 +81,36 @@ interface QuotaEntry {
   cooldowns: Partial<Record<StartFailureClass, Cooldown>>;
 }
 
+export type ProviderQuotaSignal =
+  | { kind: 'quota_updated'; providerId: string; source: 'cli_query' | 'session_event'; now: number }
+  | { kind: 'runtime_rate_limited'; providerId: string; agentId: string; resetsAt?: number; now: number };
+
+export type ProviderQuotaSignalListener = (signal: ProviderQuotaSignal) => void;
+
 const entries = new Map<string, QuotaEntry>();
+const quotaSignalListeners = new Set<ProviderQuotaSignalListener>();
+
+/** Subscribe to token-free quota updates and observed runtime rate-limit signals. Never probes. */
+export function onProviderQuotaSignal(listener: ProviderQuotaSignalListener): () => void {
+  quotaSignalListeners.add(listener);
+  return () => { quotaSignalListeners.delete(listener); };
+}
+
+function emitQuotaSignal(signal: ProviderQuotaSignal): void {
+  for (const listener of [...quotaSignalListeners]) {
+    try {
+      listener(signal);
+    } catch {
+      // telemetry-exempt: one listener failing must not break quota recording or other listeners
+    }
+  }
+}
+
+/** True when `resetsAtMs` matches a fallback cooldown synthesized by noteProviderFailure rather than a provider-reported reset. */
+export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number): boolean {
+  const synthetic = entries.get(providerId)?.syntheticResetAt;
+  return synthetic !== undefined && Math.abs(synthetic - resetsAtMs) <= 1_000;
+}
 
 function entryFor(providerId: string): QuotaEntry {
   let entry = entries.get(providerId);
@@ -116,6 +147,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       entry.source = 'cli_query';
       entry.notApplicable = reading.kind === 'not_applicable';
       entry.windows = reading.kind === 'windows' ? reading.windows : [];
+      entry.syntheticResetAt = undefined;
       const plan = reading.kind === 'windows' ? reading.calibrationPlan : undefined;
       if (plan !== entry.calibrationPlan || !entry.calibrationGeneration) entry.calibrationGeneration = plan ? randomUUID() : undefined;
       entry.calibrationPlan = plan;
@@ -135,6 +167,9 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
       recordQuotaSample(providerId, projected);
       recordQuotaHistory(providerId, entry.windows, now);
+      if (reading.kind === 'windows') {
+        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
+      }
       return { startedAt, outcome: reading.kind };
     })
     .catch((err: unknown): SettledRead => {
@@ -279,6 +314,7 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];
   }
   entry.notApplicable = false;
+  entry.syntheticResetAt = undefined;
   entry.source = 'session_event';
 }
 
@@ -324,11 +360,15 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     const now = Date.now();
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
-      ? resetsAt ?? entry.windows.filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now).map((w) => w.resetsAt!).sort((a, b) => b - a)[0]
+      ? resetsAt ?? entry.windows
+        .filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now && !isSyntheticQuotaReset(providerId, w.resetsAt))
+        .map((w) => w.resetsAt!)
+        .sort((a, b) => b - a)[0]
       : undefined;
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     if (kind === 'quota') {
+      entry.syntheticResetAt = knownReset && knownReset > now ? undefined : until;
       const activeWindows = entry.windows.filter((w) =>
         (w.resetsAt === undefined || w.resetsAt > now)
         && (w.name === '5h' || w.name === 'week' || (w.name === 'agy_bucket' && antigravityBucketWindowName(w.window ?? '') !== null)));
@@ -410,7 +450,7 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
 export function watchSessionQuota(): () => void {
   return onChatEvent((event) => {
     if (event.type === 'error') {
-      const data = event.data as { code?: string; message?: string };
+      const data = event.data as { code?: string; message?: string; willRetry?: boolean };
       const code = data.code ?? '';
       const running = agentRegistry.get(event.agentId);
       const kind = SESSION_ERROR_CLASS[code]
@@ -421,7 +461,26 @@ export function watchSessionQuota(): () => void {
           && QUOTA_LIMIT_MESSAGE.test(data.message)
           ? 'quota'
           : undefined);
-      if (kind && running?.orchestrator) void noteProviderFailure(running.orchestrator, kind);
+      if (kind && running?.orchestrator) {
+        const now = Date.now();
+        const providerId = running.orchestrator;
+        const knownReset = kind === 'quota'
+          ? entryFor(providerId).windows
+            .filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now && !isSyntheticQuotaReset(providerId, w.resetsAt))
+            .map((w) => w.resetsAt!)
+            .sort((a, b) => b - a)[0]
+          : undefined;
+        void noteProviderFailure(providerId, kind);
+        if (kind === 'quota' && data.willRetry !== true) {
+          emitQuotaSignal({
+            kind: 'runtime_rate_limited',
+            providerId,
+            agentId: event.agentId,
+            ...(knownReset !== undefined && { resetsAt: knownReset }),
+            now,
+          });
+        }
+      }
       return;
     }
     if (event.type !== 'usage') return;
@@ -433,8 +492,10 @@ export function watchSessionQuota(): () => void {
     // merging flattened chat-session windows (`week`/`5h`) would drop group/bucket metadata.
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
-      mergeSessionLimits(entryFor(registration.orchestrator), limits, Date.now());
-      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows);
+      const now = Date.now();
+      mergeSessionLimits(entryFor(registration.orchestrator), limits, now);
+      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
+      emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
     } catch (err) {
       // telemetry-exempt: logged; the next read has it anyway.
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });
