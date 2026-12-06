@@ -37,6 +37,7 @@ import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../../../shared/chat';
 import { McpArgError, optionalString } from './validation';
 import { flushHelperUpdates } from './helper-delivery';
+import { formatQuestionLines } from '../../agent-runtime/pending-interaction-summary';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -77,24 +78,8 @@ export function formatHelperQuestion(helper: { id: string; name: string }, id: s
   return [
     `[QUESTION FROM HELPER:${helper.name} (${helper.id})] ${helper.name} is waiting for your answer. ` +
       `Answer with answer_helper_question, requestId ${quote(id)}. If the user should decide, call it with escalate: true instead.`,
-    ...questionLines(questions),
+    ...formatQuestionLines(questions),
   ].join('\n');
-}
-
-function questionLines(questions: ChatQuestion[]): string[] {
-  const lines: string[] = [];
-  questions.forEach((q, i) => {
-    lines.push(`${i + 1}. ${q.header ? `${q.header}. ` : ''}${q.prompt}`);
-    if (q.options?.length) {
-      const options = q.options.map((o) => `${quote(o.label)}${o.description ? ` (${o.description})` : ''}`);
-      lines.push(`   Options: ${options.join('; ')}`);
-    }
-    if (q.options?.length) {
-      const rule = q.multiSelect ? 'Pick one or more.' : 'Pick one.';
-      lines.push(`   ${rule}${q.allowFreeText ? ' Your own text is fine too.' : ''}`);
-    }
-  });
-  return lines;
 }
 
 /**
@@ -131,7 +116,7 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
     try {
       await runtime.sendMessage(formatHelperQuestion(helper, id, question.questions), {
         source: 'mcp', taskId: `helper_question_${id}`,
-        routed: [{ sender: { agentId: helper.id, name: helper.name }, text: questionLines(question.questions).join('\n') }],
+        routed: [{ sender: { agentId: helper.id, name: helper.name }, text: formatQuestionLines(question.questions).join('\n') }],
       });
     } catch (err) {
       routed.delete(id);

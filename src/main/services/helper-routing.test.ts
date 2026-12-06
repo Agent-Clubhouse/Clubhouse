@@ -1225,6 +1225,107 @@ describe('Auto (#2671)', () => {
     expect(projected).toMatchObject({ state: 'exhausted', limitingWindow: 'fiveHour', resetsAt: fiveHourReset });
   });
 
+  it('prefers a CLI near the end of its weekly window when leftover allowance would be stranded, while honoring reserves and rules (#4770)', async () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const fiveHourReset = new Date(now + 3 * 3600_000).toISOString();
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.copilotAuto = false;
+    W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: now });
+    // Claude has lower weekly usage (20%) with 5 days left; Antigravity has 35% weekly with only 10h left and 5h at 10%.
+    // Even with cautious default ratio 3, Antigravity needs (60*3)/95 = 1.89 windows in 2.29 remaining -> high end-of-week pacing urgency!
+    W.quota.set('claude-code', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      weekly: { usedPercent: 20, resetsAt: new Date(now + 5 * 24 * 3600_000).toISOString() },
+      fiveHour: null,
+    });
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: new Date(now + 10 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 10, resetsAt: fiveHourReset },
+      ],
+    });
+    const paced = await decided();
+    expect(paced.provider).toBe('antigravity-cli');
+    expect(paced.routing).toMatchObject({
+      reason: 'pacing_end_of_week',
+      pacing: {
+        mode: 'five_hour_ratio',
+        windowsPerWeek: 3,
+        ratioSource: 'default',
+        urgency: 'high',
+        promoted: true,
+      },
+    });
+    settleAutoDecision(paced.routing.decisionId!, 'creation_refused');
+
+    // Once Antigravity's 5-hour window is nearly spent (95%), it is held back even near end of week, and Claude takes over.
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: new Date(now + 10 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 95, resetsAt: fiveHourReset },
+      ],
+    });
+    const held = await decided();
+    expect(held.provider).toBe('claude-code');
+    expect(held.routing).toMatchObject({
+      skipped: { 'antigravity-cli': 'quota_near_limit' },
+      skippedWindow: { 'antigravity-cli': 'fiveHour' },
+    });
+    settleAutoDecision(held.routing.decisionId!, 'creation_refused');
+
+    // User's active scheduled provider rule still wins over pacing urgency.
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: new Date(now + 10 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 10, resetsAt: fiveHourReset },
+      ],
+    });
+    W.rules = [{ id: 'prefer-claude', provider: 'claude-code', startMs: now - 1000, endMs: now + 3600_000, createdAtMs: now - 1000, zone: 'UTC' }];
+    const ruled = await decided();
+    expect(ruled.provider).toBe('claude-code');
+    expect(ruled.routing.reason).toBe('scheduled_provider');
+    W.rules = [];
+
+    // A null/expired 5-hour bucket is NOT proof that the 5-hour window is absent: do not promote as weekly-only.
+    W.quota.set('antigravity-cli', {
+      ...known,
+      asOf: new Date(now).toISOString(),
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: new Date(now + 10 * 3600_000).toISOString() },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: null, resetsAt: fiveHourReset },
+      ],
+    });
+    const unreadable5h = await decided();
+    expect(unreadable5h.provider).toBe('claude-code');
+    expect(unreadable5h.routing.reason).not.toBe('pacing_end_of_week');
+  });
+
+  it('QA does not promote an expired Antigravity 5h bucket lost by the real classifier', async () => {
+    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    W.enabled = ['claude-code', 'antigravity-cli'];
+    W.copilotAuto = false;
+    W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: now });
+    W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 20, resetsAt: new Date(now + 5 * 86_400_000).toISOString() }, fiveHour: null });
+    const raw = classifyQuota([
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 35, resetsAt: now + 10 * 3_600_000, asOf: now },
+      { name: 'agy_bucket', group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: 95, resetsAt: now - 1, asOf: now },
+    ], now);
+    expect(raw.buckets).toHaveLength(1);
+    W.quota.set('antigravity-cli', { ...raw, source: 'cli_query' });
+    const result = await decided();
+    expect(result.routing.reason).not.toBe('pacing_end_of_week');
+    expect(result.provider).toBe('claude-code');
+  });
+
   it('uses calendar urgency on the real fresh start path while rechecking quota and saved Copilot opt-out under lock', async () => {
     const now = 1_800_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(now);

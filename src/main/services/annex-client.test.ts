@@ -8781,6 +8781,21 @@ describe('annex-client', () => {
       expect(requests).toHaveLength(0);
     });
 
+    it('notifies onRemoteHelperRoutingRead listeners when helper-routing returns providers (#4764)', async () => {
+      const seen: Array<[string, Record<string, unknown>]> = [];
+      const unsubOk = annexClient.onRemoteHelperRoutingRead((machine, providers) => { seen.push([machine, providers]); });
+      const unsubBad = annexClient.onRemoteHelperRoutingRead(() => { throw new Error('observer boom'); });
+      try {
+        const providers = { 'claude-code': { quota: { state: 'near_limit', source: 'cli_query', asOf: '2026-12-05T18:00:00.000Z' } } };
+        answers.push({ status: 200, body: { epoch: 'host-epoch', providers } });
+        expect(await annexClient.requestMobileRead(FP, 'helper-routing')).toMatchObject({ epoch: 'host-epoch', providers });
+        expect(seen).toEqual([[FP.toLowerCase(), providers]]);
+      } finally {
+        unsubOk();
+        unsubBad();
+      }
+    });
+
     it('answers a refusal as its receipt, and refuses unknown command types', async () => {
       answers.push({ status: 200, body: { epoch: 'ep' } });
       answers.push({ status: 409, body: { status: 'rejected', error: { code: 'session_mismatch' } } });

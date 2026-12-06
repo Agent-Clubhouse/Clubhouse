@@ -239,6 +239,32 @@ describe('chat spawn', () => {
     expect(hasChatStartInFlight(params.agentId)).toBe(false);
   });
 
+  it('restores config pipeline and re-queues next-start notices when beforeCreate refuses (#4781)', async () => {
+    const driver = new FakeChatDriver();
+    registerChatDriver(driver);
+    const actualStart = vi.spyOn(driver, 'start');
+    const configPipeline = await import('../config-pipeline');
+    const { noteNextStartNotice, takeNextStartNotices } = await import('./stale-session');
+    let restoreResolved = false;
+    vi.mocked(configPipeline.restoreForAgent).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      restoreResolved = true;
+    });
+    noteNextStartNotice(params.agentId, { level: 'warn', code: 'resume_blocked', message: 'Not resumed.' });
+    await expect(tryStartChatAgent({
+      ...params,
+      beforeCreate: () => { throw new Error('settings reloaded from disk'); },
+    }, provider, undefined, null)).rejects.toThrow('settings reloaded from disk');
+    expect(actualStart).not.toHaveBeenCalled();
+    expect(configPipeline.restoreForAgent).toHaveBeenCalledWith(params.agentId);
+    expect(restoreResolved).toBe(true);
+    expect(takeNextStartNotices(params.agentId)).toEqual([
+      expect.objectContaining({ code: 'resume_blocked', message: 'Not resumed.' }),
+    ]);
+    expect(getAgentRuntime(params.agentId)).toBeUndefined();
+    expect(hasChatStartInFlight(params.agentId)).toBe(false);
+  });
+
   it('does not create through a replacement of its exact candidate runtime', async () => {
     const driver = new FakeChatDriver();
     registerChatDriver(driver);

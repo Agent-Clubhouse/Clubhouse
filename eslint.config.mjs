@@ -2,6 +2,7 @@ import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
+import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -197,14 +198,9 @@ export default tseslint.config(
       '**/*.spec.tsx',
       'test/**/*.ts',
     ],
+    plugins: { 'clubhouse-tests': { rules: { 'no-production-source-read': noProductionSourceRead } } },
     rules: {
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: 'CallExpression[callee.object.name="fs"][callee.property.name="readFileSync"]',
-          message: 'Use behavioral tests (spies, output assertions) instead of reading source files in tests.',
-        },
-      ],
+      'clubhouse-tests/no-production-source-read': ['error', { baseline: loadSourceReadBaseline(), productionInventoryHash: sourceReadInventoryHash() }],
     },
   },
   {

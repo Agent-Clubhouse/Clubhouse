@@ -39,7 +39,7 @@ vi.mock('../telemetry/helper-usage', () => ({
 }));
 
 import {
-  QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, noteProviderFailure, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, watchSessionQuota,
+  QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, watchSessionQuota, type ProviderQuotaSignal,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { antigravityAutoQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
@@ -712,4 +712,40 @@ it('says when each cached window was read, by window key, without reading (#4788
   await vi.advanceTimersByTimeAsync(60_000);
   W.chat!({ type: 'usage', agentId: 'c-1', data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2 }] } });
   expect(peekQuotaWindowTimes('claude-code')).toEqual({ weekly: NOW, fiveHour: NOW + 60_000 });
+});
+
+it('emits quota signals on reads, session usage, and non-retrying rate_limited errors while flagging synthetic cooldown resets (#4764)', async () => {
+  const signals: ProviderQuotaSignal[] = [];
+  const unsub = onProviderQuotaSignal((signal) => signals.push(signal));
+  try {
+    watchSessionQuota();
+    W.registrations.set('a1', { projectPath: '/p', orchestrator: 'claude-code' });
+    W.read = async () => reading(95);
+    await readProviderQuota('claude-code');
+    expect(signals.at(-1)).toEqual({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: NOW });
+
+    W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: '5h', utilization: 0.97 }] } });
+    expect(signals.at(-1)).toEqual({ kind: 'quota_updated', providerId: 'claude-code', source: 'session_event', now: NOW });
+
+    // Transient retrying rate_limited errors do not emit runtime_rate_limited.
+    const countBefore = signals.length;
+    W.chat!({ type: 'error', agentId: 'a1', data: { code: 'rate_limited', message: 'retry', willRetry: true } });
+    expect(signals).toHaveLength(countBefore);
+
+    // Non-retrying rate_limited emits runtime_rate_limited; synthetic cooldown is flagged.
+    _resetProviderQuotaForTesting();
+    W.chat!({ type: 'error', agentId: 'a1', data: { code: 'rate_limited', message: 'stopped', willRetry: false } });
+    expect(signals.at(-1)).toEqual({ kind: 'runtime_rate_limited', providerId: 'claude-code', agentId: 'a1', now: NOW });
+    expect(isSyntheticQuotaReset('claude-code', NOW + AUTO_COOLDOWN_QUOTA_MS)).toBe(true);
+
+    // Masking for remote export strips only the synthetic window reset while preserving real resets.
+    const realFiveHourReset = NOW + 2 * 60 * 60_000;
+    W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: '5h', utilization: 0.2, resetsAt: realFiveHourReset }] } });
+    const masked = maskSyntheticQuotaView('claude-code', peekProviderQuota('claude-code'));
+    expect(masked.resetsAt).toBeNull();
+    expect(masked.fiveHour?.resetsAt).toBe(new Date(realFiveHourReset).toISOString());
+    expect(masked.otherWindows?.[0]?.resetsAt).toBeNull();
+  } finally {
+    unsub();
+  }
 });

@@ -347,6 +347,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
     }
+    // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
+    try {
+      const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');
+      if (!startupLifetime.signal.aborted) stopQuotaStallMonitor = startQuotaStallMonitor();
+    } catch (err) {
+      appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
+    }
     startDevicePresence();
     publishAppStarted();
   }).catch((err) => {
@@ -564,10 +571,13 @@ app.on('activate', async () => {
 
 // Quit, the update restart and the app restart share one shutdown (#2053);
 // this is what it stops first, before the agents.
+let stopQuotaStallMonitor: (() => void) | null = null;
 setShutdownBegin(() => {
   startupCanCreateWindow = false;
   startupLifetime.abort();
   blockStartup();
+  stopQuotaStallMonitor?.();
+  stopQuotaStallMonitor = null;
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();

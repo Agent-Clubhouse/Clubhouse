@@ -384,7 +384,7 @@ let tlsServer: https.Server | null = null;
 /** Answers 503 to everything when the TLS server couldn't be created. Nothing authenticated is ever served without TLS. */
 let httpServer: http.Server | null = null;
 /** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
-const incomingSockets = new Set<import('net').Socket>();
+const incomingSockets = new Set<import('stream').Duplex>();
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
 onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });

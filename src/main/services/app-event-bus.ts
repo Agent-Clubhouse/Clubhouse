@@ -9,8 +9,15 @@
  */
 
 import type { HookEventKind, QuickAgentOwner, TurnOutcome } from '../../shared/types';
+import type { QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { ChatEvent, TurnStopReason } from '../../shared/chat';
 import { COMPACTION_SETTLED } from '../../shared/chat';
+import {
+  summarizePermissionRequest,
+  summarizeQuestionEvent,
+  type PendingPermissionSummary,
+  type PendingQuestionSummary,
+} from './agent-runtime/pending-interaction-summary';
 import { withoutGroupWriteScope } from './group-project-write-authority';
 
 export type { TurnOutcome } from '../../shared/types';
@@ -41,7 +48,14 @@ export type AppEvent = Stamp & (
   | { type: 'agent.deleted'; agentId: string; projectPath: string; name?: string; parentAgentId?: string }
   | { type: 'turn.started'; agentId: string; via: TurnVia; continuation?: true; prompt?: true }
   | { type: 'turn.ended'; agentId: string; via: TurnVia; outcome: TurnOutcome }
-  | { type: 'agent.waiting'; agentId: string; via: TurnVia; reason: 'permission' | 'question' }
+  | {
+      type: 'agent.waiting';
+      agentId: string;
+      via: TurnVia;
+      reason: 'permission' | 'question';
+      pendingQuestion?: PendingQuestionSummary;
+      pendingPermission?: PendingPermissionSummary;
+    }
   | { type: 'agent.error'; agentId: string; via: TurnVia; message: string }
   | { type: 'agent.compacted'; agentId: string }
   | { type: 'agent.quick_finished'; agentId: string; name: string; owner: QuickAgentOwner; parentAgentId?: string; projectPath: string; durationMs: number; outcome: 'completed' | 'failed' | 'cancelled' }
@@ -59,6 +73,7 @@ export type AppEvent = Stamp & (
   | { type: 'app.returned'; actionIds: string[] }
   | { type: 'project.added'; projectId: string; projectPath: string }
   | { type: 'project.removed'; projectId: string; projectPath: string }
+  | { type: 'agent.quota_alert'; alert: QuotaStallAlert }
 );
 
 export type AppEventType = AppEvent['type'];
@@ -146,12 +161,28 @@ export function publishFromChatEvent(event: ChatEvent): void {
     case 'turn_ended':
       publishAppEvent({ type: 'turn.ended', agentId, via: 'chat', outcome: turnOutcomeFromStopReason(event.data.stopReason) });
       return;
-    case 'permission_request':
-      publishAppEvent({ type: 'agent.waiting', agentId, via: 'chat', reason: 'permission' });
+    case 'permission_request': {
+      const pendingPermission = summarizePermissionRequest(event);
+      publishAppEvent({
+        type: 'agent.waiting',
+        agentId,
+        via: 'chat',
+        reason: 'permission',
+        ...(pendingPermission && { pendingPermission }),
+      });
       return;
-    case 'question':
-      publishAppEvent({ type: 'agent.waiting', agentId, via: 'chat', reason: 'question' });
+    }
+    case 'question': {
+      const pendingQuestion = summarizeQuestionEvent(event);
+      publishAppEvent({
+        type: 'agent.waiting',
+        agentId,
+        via: 'chat',
+        reason: 'question',
+        ...(pendingQuestion && { pendingQuestion }),
+      });
       return;
+    }
     case 'error':
       // A retried error isn't the agent hitting one yet.
       if (!event.data.willRetry) publishAppEvent({ type: 'agent.error', agentId, via: 'chat', message: event.data.message });

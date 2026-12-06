@@ -72,6 +72,7 @@ import { peekHelperCalibrationModel } from './helper-model-catalog';
 import * as orchestrationSettings from './orchestration-settings';
 import { appendSettingsAudit, type SettingsAuditSurface } from './settings-audit';
 import { AUTO_TIERS, decideAutoProvider, type AutoCandidate, type AutoDecision } from './helper-auto-policy';
+import { _resetQuotaPacingForTesting, hasUnusableAntigravityFiveHourBucket, peekQuotaPacingRatio, primaryPacingModelGroup } from './helper-quota-pacing';
 import { _resetHelperAutoStateForTesting, reserveAutoDecision, rotationCursors } from './helper-auto-state';
 import type { DecisionCandidate, DecisionQuota, DecisionQuotaWindow, HelperDecisionRecord, HelperTaskProfile } from '../../shared/telemetry/helper-usage-contract';
 import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
@@ -642,6 +643,7 @@ function autoDecisionRecord(args: {
       load: loadOf(id),
       quota: recordQuota(option.quota, option.cell.cell.model),
       ...(evaluation?.budget && { autoBudget: evaluation.budget }),
+      ...(evaluation?.pacing && { pacing: evaluation.pacing }),
       accountKnown: false,
       ...(evaluation?.tier && { tier: AUTO_TIERS.indexOf(evaluation.tier) }),
       ...(evaluation && {
@@ -774,16 +776,24 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const pressures = new Map<string, PressureDecision>();
   const candidates: AutoCandidate[] = eligible.map((o) => {
     const weekly = o.quota.weekly;
+    const fiveHour = o.quota.fiveHour;
+    const modelForGroup = antigravityRoutingModel(o.provider, o.cell.cell.model, now);
+    const fiveHourUnreadable = o.quota.unreadableWindows?.includes('fiveHour')
+      || o.quota.incompleteWindows?.includes('fiveHour')
+      || hasUnusableAntigravityFiveHourBucket(o.provider, o.quota, modelForGroup);
     const observed = recordQuota(o.quota, o.cell.cell.model);
     const identity = peekHelperCalibrationModel(o.provider, o.cell.cell.model, now);
     const generation = orchestrationSettings.getPresetCellGeneration(o.provider, difficulty);
+    const planIdentity = peekQuotaCalibrationPlan(o.provider, now);
     const pressure = o.cell.fallback === 'none' && generation && generation === o.configuredGeneration && identity.model
       ? preparePressure({ decisionId, decidedAtMs: now, provider: o.provider, model: o.cell.cell.model,
         effort: o.cell.cell.effort ?? null, difficulty, taskProfile, calibration: { model: identity.model, revision: generation } },
-      history, total(o.provider), observed, now, peekQuotaCalibrationPlan(o.provider, now)) : undefined;
+      history, total(o.provider), observed, now, planIdentity) : undefined;
     if (pressure) pressures.set(o.provider, pressure);
     const qualified = pressure && pressure.windows.every((w) => w.band)
       && !o.quota.unreadableWindows?.length && !o.quota.otherWindows?.length && !o.quota.modelWindows?.length;
+    const modelGroup = primaryPacingModelGroup(o.provider, o.quota, modelForGroup);
+    const pacingRatio = fiveHour ? peekQuotaPacingRatio(o.provider, planIdentity?.plan, modelGroup, now) : undefined;
     return {
       ...(qualified && { expectedBurnBp: pressure.windows.find((w) => w.name === 'weekly')?.band?.meanBp,
         remainingPressure: pressure.windows.map((w) => ({ name: w.name, resetsAtMs: w.resetsAtMs, usedBp: w.usedBp, upperBp: w.band!.upperBp })) }),
@@ -795,11 +805,19 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(o.quota.unknownReason && { quotaUnknownReason: o.quota.unknownReason }),
       ...(o.quota.limitingWindow && { quotaLimitingWindow: o.quota.limitingWindow }),
       ...(weekly && { weekly: { usedPercent: weekly.usedPercent, resetsAtMs: epochOf(weekly.resetsAt) ?? null } }),
+      ...((fiveHour || fiveHourUnreadable) && {
+        fiveHour: {
+          usedPercent: fiveHour?.usedPercent ?? null,
+          resetsAtMs: epochOf(fiveHour?.resetsAt) ?? null,
+          ...(fiveHourUnreadable && { unreadable: true }),
+        },
+      }),
+      ...(pacingRatio && { pacingRatio }),
       verified: o.cell.fallback !== 'model_unverified',
       load: total(o.provider),
     };
   });
-  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
+  const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
   if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision });
   const chosen = options.find((o) => o.key === decision.key)!;
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
@@ -826,6 +844,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     ...(decision.evaluations.find((e) => e.key === decision.key)?.budget && {
       autoBudget: decision.evaluations.find((e) => e.key === decision.key)!.budget,
     }),
+    ...(decision.pacing && { pacing: decision.pacing }),
     fallback: cell.fallback !== 'none' ? cell.fallback : Object.values(allSkipped).some((code) => code !== 'auto_not_supported') ? 'candidate_skipped' : 'none',
     context: { status: 'none' },
     load: Object.fromEntries(options.map((o) => [o.provider, total(o.provider)])),
@@ -1310,6 +1329,7 @@ export function _resetHelperRoutingForTesting(): void {
   lastStateSignature = null;
   lastEmitted = null;
   _resetHelperAutoStateForTesting();
+  _resetQuotaPacingForTesting();
   writeChain = Promise.resolve();
   listeners.clear();
 }

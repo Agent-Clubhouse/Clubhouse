@@ -167,6 +167,15 @@ describe('restartManagedAgent', () => {
     expect(killAgent).not.toHaveBeenCalled();
   });
 
+  it('still refuses a real non-managed agent when the settings cache was dropped (#4781)', async () => {
+    add('plain-dropped', false);
+    state.running.add('plain-dropped');
+    state.cacheLoaded = false;
+    await expect(restartManagedAgent('/p', 'plain-dropped')).rejects.toMatchObject({ code: 'not_managed' });
+    expect(killAgent).not.toHaveBeenCalled();
+    expect(spawnAgent).not.toHaveBeenCalled();
+  });
+
   it('never starts a sleeping agent', async () => {
     add('sleepy', true);
     await expect(restartManagedAgent('/p', 'sleepy')).rejects.toThrow(/isn't running/);

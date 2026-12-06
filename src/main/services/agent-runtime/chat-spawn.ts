@@ -865,19 +865,33 @@ async function runChatStart(
       return { ok: true };
     } catch (err) {
       stopIdleWatch();
+      const cleanupGuardFailure = async () => {
+        start.prepared = false;
+        agentRegistry.setRuntime(params.agentId, 'pty');
+        await configPipeline.restoreForAgent(params.agentId);
+        if (!sessionStarted) {
+          for (const notice of prepared.nextStartNotices) noteNextStartNotice(params.agentId, notice);
+        }
+      };
       if (signal.aborted || runtime.wasStopped) {
         // Killed or replaced mid-start. stop() already ended it the usual way;
         // a replaced start is abandoned here, without onEnded.
         await runtime.abandon();
         unregisterChatRuntime(params.agentId, runtime);
-        if (guardFailed) throw err;
+        if (guardFailed) {
+          await cleanupGuardFailure();
+          throw err;
+        }
         throw new ChatStartCancelledError();
       }
       // Close the chat CLI without firing onEnded: a fallback reuses this
       // agent id, and a late untrack/exit broadcast would hit it.
       await runtime.abandon();
       unregisterChatRuntime(params.agentId, runtime);
-      if (guardFailed) throw err;
+      if (guardFailed) {
+        await cleanupGuardFailure();
+        throw err;
+      }
       const message = err instanceof Error ? err.message : String(err);
       appLog('core:chat', 'warn', 'Chat start failed', { meta: { agentId: params.agentId, driver: driver.id, error: new LogRedactor([], [params.mission ?? '', params.systemPrompt ?? '']).text(message), sessionStarted } });
       recordBreadcrumb('error', `chat.start_failed.${codePart(driver.id)}`);
