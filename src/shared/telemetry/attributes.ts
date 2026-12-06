@@ -414,6 +414,8 @@ export const ATTR = {
     'dispatcher_clear_chat', 'dispatcher_restart',
     // Dispatcher settings UI action failures (§12.4, #4729).
     'dispatcher_personality_save', 'dispatcher_behavior_save', 'dispatcher_models_save', 'dispatcher_forget', 'dispatcher_toggle',
+    // Helpers settings UI action failures (§12.4, #4729).
+    'helpers_template_choice_save', 'helpers_default_template_save', 'helpers_global_cap_save', 'helpers_orphan_remove', 'helpers_orphans_clear_all',
   ]),
   // App lifecycle (§4.1, Phase 3b)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [

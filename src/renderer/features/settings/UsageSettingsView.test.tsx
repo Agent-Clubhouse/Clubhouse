@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { UsageSummary } from '../../../shared/usage-summary';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { QuotaView } from '../../../shared/helper-routing';
+import type { UsageSummary, UsageSummaryProvider } from '../../../shared/usage-summary';
+import { USAGE_QUOTA_CACHE_KEY } from './usage-quota-cache';
 import { UsageSettingsView } from './UsageSettingsView';
 
 const base: UsageSummary = {
@@ -13,18 +15,22 @@ const base: UsageSummary = {
   roles: [{ role: 'helper', turns: 3, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 10, missing: {}, sources: {}, input: 100, cachedInput: 90, cacheWrite: null, output: 5, reasoning: null }],
 };
 
-function mount(get: (days: number) => Promise<UsageSummary>) {
+function mount(get: (days: number, options?: { refreshQuota: true }) => Promise<UsageSummary>) {
   (window as unknown as { clubhouse: unknown }).clubhouse = { app: { getUsageSummary: vi.fn(get) } };
   render(<UsageSettingsView />);
   return (window as unknown as { clubhouse: { app: { getUsageSummary: ReturnType<typeof vi.fn> } } }).clubhouse.app.getUsageSummary;
 }
 
-afterEach(() => { delete (window as unknown as { clubhouse?: unknown }).clubhouse; });
+afterEach(() => {
+  delete (window as unknown as { clubhouse?: unknown }).clubhouse;
+  localStorage.clear();
+});
 
 describe('UsageSettingsView', () => {
   it('lists each provider’s limit and tokens, with unknown shown as unknown', async () => {
     mount(async () => base);
-    expect((await screen.findByTestId('usage-quota-codex-cli')).textContent).toContain('40% of the weekly limit used');
+    await screen.findByText('40% used');
+    expect(screen.getByTestId('usage-quota-codex-cli').textContent).toContain('Weekly40% used');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).toContain('unknown');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).not.toMatch(/%/);
     expect(screen.getByTestId('usage-tokens-codex-cli').textContent).toContain('3 turns, 100 input (90 cached), 5 output, unknown reasoning');
@@ -34,9 +40,11 @@ describe('UsageSettingsView', () => {
 
   it('asks again for the last 7 days', async () => {
     const get = mount(async (days) => ({ ...base, days: days as 1 | 7 }));
-    await screen.findByTestId('usage-quota-codex-cli');
+    await screen.findByText('40% used');
     fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
     await waitFor(() => expect(get).toHaveBeenLastCalledWith(7));
+    // Opening asks each CLI again once; changing the period doesn't.
+    expect(get.mock.calls.filter((call) => call[1])).toEqual([[1, { refreshQuota: true }]]);
   });
 
   it('says no usage was recorded, and why, instead of showing zeros', async () => {
@@ -44,5 +52,150 @@ describe('UsageSettingsView', () => {
     expect((await screen.findByTestId('usage-no-lines')).textContent).toContain('Usage is recorded while Logging is on');
     expect(screen.queryByTestId('usage-tokens-codex-cli')).toBeNull();
     expect(screen.queryByTestId('usage-role-helper')).toBeNull();
+  });
+
+  describe('plan limits', () => {
+    const MIN = 60_000;
+    const iso = (fromNow: number) => new Date(Date.now() + fromNow).toISOString();
+    const codex = (used: number, over: Partial<QuotaView> = {}, extra: Partial<UsageSummaryProvider> = {}): UsageSummary => ({
+      ...base,
+      providers: [
+        { id: 'codex-cli', name: 'Codex', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), weekly: { usedPercent: used, resetsAt: iso(2 * 86_400_000) }, ...over }, ...extra },
+        base.providers[1],
+      ],
+    });
+    const failed = (): UsageSummary => codex(0, { state: 'unknown', unknownReason: 'read_failed', asOf: null, weekly: null });
+    const seed = (used: number, ago: number) => localStorage.setItem(USAGE_QUOTA_CACHE_KEY, JSON.stringify({
+      'codex-cli': { asOf: iso(-ago), latest: iso(-ago), bars: [{ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: 7 * 86_400_000, usedPercent: used, resetsAt: iso(2 * 86_400_000), asOf: iso(-ago) }] },
+    }));
+    const row = () => screen.getByTestId('usage-quota-codex-cli');
+
+    it('draws a bar with a pace marker, its reset and text for both', async () => {
+      mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '24h', newestAt: Date.now(), outcome: 'left', leftPercent: 20 }] } }));
+      const meter = await screen.findByRole('meter', { name: 'Codex weekly limit' });
+      expect(meter).toHaveAttribute('aria-valuenow', '40');
+      expect(meter).toHaveAttribute('aria-valuetext', '40% used');
+      expect(screen.getByTestId('usage-bar-fill')).toHaveStyle({ width: '40%' });
+      expect(parseFloat(screen.getByTestId('usage-bar-pace').style.left)).toBeCloseTo((5 / 7) * 100, 0);
+      expect(row().textContent).toContain('Even pace would be 71% used by now');
+      expect(row().textContent).toMatch(/Resets \w{3}/);
+      expect(row().textContent).toContain('At the last 24 hours’ rate, ~20% left at reset');
+    });
+
+    it('has no pace marker for a window of unknown length', async () => {
+      mount(async () => codex(0, { weekly: null, otherWindows: [{ usedPercent: 12, resetsAt: iso(86_400_000) }] }));
+      await screen.findByText('12% used');
+      expect(screen.queryByTestId('usage-bar-pace')).toBeNull();
+      expect(row().textContent).not.toContain('Even pace');
+    });
+
+    it('lists every provider before anything is read, GitHub Copilot last', () => {
+      mount(() => new Promise<UsageSummary>(() => {}));
+      expect(screen.getAllByTestId(/^usage-quota-/).map((el) => el.getAttribute('data-testid'))).toEqual(
+        ['usage-quota-claude-code', 'usage-quota-codex-cli', 'usage-quota-antigravity-cli', 'usage-quota-copilot-cli']);
+      expect(row().textContent).toContain('Reading…');
+      expect(screen.getByTestId('usage-quota-copilot-cli').textContent).toBe('GitHub Copilotunknown');
+    });
+
+    it('opens with the last readings and their age, then replaces them with the refreshed ones', async () => {
+      seed(25, 2 * MIN + 5_000);
+      let answer!: (summary: UsageSummary) => void;
+      mount((_days, options) => options ? new Promise<UsageSummary>((resolve) => { answer = resolve; }) : new Promise<UsageSummary>(() => {}));
+      expect(row().textContent).toContain('25% used');
+      expect(row().textContent).toContain('as of 2m ago');
+      expect(screen.getByRole('status').textContent).toBe('Refreshing…');
+      await act(async () => { answer(codex(31)); });
+      expect(row().textContent).toContain('31% used');
+      expect(row().textContent).toContain('as of just now');
+      expect(screen.queryByRole('status')).toBeNull();
+      expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toContain('"usedPercent":31');
+    });
+
+    it('keeps the last readings, and says so, when they can’t be refreshed', async () => {
+      seed(25, 3 * 60 * MIN);
+      mount(async () => failed());
+      await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
+      expect(row().textContent).toContain('25% used');
+      expect(row().textContent).toContain('as of 3h ago');
+    });
+
+    it('keeps the last readings when the read itself throws', async () => {
+      seed(25, 3 * 60 * MIN);
+      mount(async () => { throw new Error('gone'); });
+      await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
+      expect(row().textContent).toContain('25% used');
+    });
+
+    it('forgets the last readings for a login that has no plan limits', async () => {
+      seed(25, 3 * 60 * MIN);
+      mount(async () => codex(0, { state: 'unknown', unknownReason: 'not_applicable', weekly: undefined }));
+      await waitFor(() => expect(row().textContent).toBe('Codexunknown'));
+      expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toBe('{}');
+    });
+
+    it('saves window numbers and times only', async () => {
+      mount(async () => codex(31, { source: 'session_event' }, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now(), outcome: 'left', leftPercent: 60 }] } }));
+      await screen.findByText('31% used');
+      const saved = JSON.parse(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)!) as Record<string, { bars: object[] }>;
+      expect(Object.keys(saved)).toEqual(['codex-cli']);
+      expect(Object.keys(saved['codex-cli']).sort()).toEqual(['asOf', 'bars', 'latest']);
+      expect(Object.keys(saved['codex-cli'].bars[0]).sort()).toEqual(['asOf', 'key', 'label', 'limitName', 'resetsAt', 'usedPercent', 'windowMs']);
+    });
+
+    it.each<[string, () => UsageSummary]>([
+      ['says there are no plan limits', () => codex(0, { state: 'unknown', unknownReason: 'not_applicable', asOf: iso(-10 * MIN), weekly: undefined })],
+      ['has an older reading', () => codex(12, { asOf: iso(-10 * MIN) })],
+    ])('keeps the refreshed reading when a late older answer %s', async (_name, older) => {
+      const answers: Array<(summary: UsageSummary) => void> = [];
+      mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
+      await act(async () => { answers[0](codex(31)); });
+      await act(async () => { answers[1](older()); });
+      expect(row().textContent).toContain('31% used');
+      expect(row().textContent).toContain('as of just now');
+    });
+
+    it('keeps a newer window when a late answer is newer only than the oldest window of the refreshed one', async () => {
+      const both = (weekly: number, fiveHour: number, read: [weekly: number, fiveHour: number]) => codex(
+        weekly, { asOf: iso(-read[0]), fiveHour: { usedPercent: fiveHour, resetsAt: iso(3_600_000) } },
+        { windowReadAt: { weekly: iso(-read[0]), fiveHour: iso(-read[1]) } },
+      );
+      const answers: Array<(summary: UsageSummary) => void> = [];
+      mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
+      await act(async () => { answers[0](both(31, 20, [10 * MIN, 0])); });
+      await act(async () => { answers[1](both(32, 10, [3.5 * MIN, 3.5 * MIN])); });
+      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '20');
+      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '32');
+      expect(row().textContent).toContain('as of 3m ago');
+    });
+
+    it('stops saying where a rate leads once its newest reading is over 30 minutes old, while the page stays open', async () => {
+      vi.useFakeTimers({ now: Date.parse('2026-12-05T12:00:00.000Z') });
+      try {
+        const get = mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now() - 5 * MIN, outcome: 'left', leftPercent: 20 }] } }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        const asked = get.mock.calls.length;
+        expect(row().textContent).toContain('~20% left at reset');
+        await act(async () => { await vi.advanceTimersByTimeAsync(24 * MIN); });
+        expect(row().textContent).toContain('~20% left at reset');
+        await act(async () => { await vi.advanceTimersByTimeAsync(2 * MIN); });
+        expect(row().textContent).not.toContain('left at reset');
+        expect(row().textContent).toContain('40% used');
+        // The page's own clock does it: nothing is read again.
+        expect(get).toHaveBeenCalledTimes(asked);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('names a model group once over its windows', async () => {
+      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: iso(86_400_000) },
+        { group: 'Gemini Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 2, resetsAt: iso(3_600_000) },
+      ] } }] }));
+      await screen.findByText('4% used');
+      expect(screen.getAllByText('Gemini Models')).toHaveLength(1);
+      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).not.toMatch(/remaining/i);
+      expect(screen.getByRole('meter', { name: 'Antigravity CLI Gemini Models 5-hour limit' })).toHaveAttribute('aria-valuenow', '2');
+    });
   });
 });

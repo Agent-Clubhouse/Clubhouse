@@ -1,0 +1,552 @@
+import { describe, it, expect } from 'vitest';
+import {
+  SESSION_CONFIG_FILES,
+  canonicalJsonText,
+  hasClubhouseSessionConfig,
+  isEmptySessionConfigSkeleton,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from './clubhouse-session-config';
+import {
+  CLUBHOUSE_FALLBACK_AGENT_ID_ENV,
+  CLUBHOUSE_FALLBACK_PORT_ENV,
+  CLUBHOUSE_NONCE_ENV,
+} from './clubhouse-mcp/injection';
+import { buildHookCurlCommand } from '../orchestrators/shared';
+import { buildAntigravityStatusHook } from '../orchestrators/antigravity/hooks';
+import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
+import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
+import { CopilotCliProvider } from '../orchestrators/copilot-cli-provider';
+import { AntigravityCliProvider } from '../orchestrators/antigravity-cli-provider';
+import { getHooksConfigPath } from './config-pipeline';
+import * as path from 'path';
+
+const SYNTHETIC_VALUE = 'fixture-unit-0001-aaaa-bbbb';
+const SYNTHETIC_BRIDGE = '/Applications/Clubhouse.app/Contents/Resources/app.asar.unpacked/.webpack/main/bridge/clubhouse-mcp-bridge.js';
+
+describe('clubhouse-session-config', () => {
+  it('covers every provider MCP and hooks config file', () => {
+    const providers = [
+      new ClaudeCodeProvider(),
+      new CodexCliProvider(),
+      new CopilotCliProvider(),
+      new AntigravityCliProvider(),
+    ];
+    for (const provider of providers) {
+      expect(SESSION_CONFIG_FILES).toContain(provider.conventions.mcpConfigFile);
+      const hooks = getHooksConfigPath(provider, '');
+      if (hooks) {
+        expect(SESSION_CONFIG_FILES).toContain(hooks.split(path.sep).join('/'));
+      }
+    }
+  });
+
+  it('matches root and nested provider session config paths only', () => {
+    expect(isSessionConfigPath('.mcp.json')).toBe(true);
+    expect(isSessionConfigPath('packages/app/.mcp.json')).toBe(true);
+    expect(isSessionConfigPath('.agents/mcp_config.json')).toBe(true);
+    expect(isSessionConfigPath('.agents/hooks.json')).toBe(true);
+    expect(isSessionConfigPath('src/app.ts')).toBe(false);
+    expect(isSessionConfigPath('my.mcp.json')).toBe(false);
+  });
+
+  it('identifies session-bound config via boolean check without touching pure user files', () => {
+    const appGenerated = JSON.stringify({
+      mcpServers: {
+        clubhouse: {
+          command: 'node',
+          args: [SYNTHETIC_BRIDGE],
+          env: {
+            [CLUBHOUSE_FALLBACK_PORT_ENV]: '49152',
+            [CLUBHOUSE_FALLBACK_AGENT_ID_ENV]: 'fixture-agent',
+          },
+        },
+      },
+    });
+    const userOnly = JSON.stringify({
+      mcpServers: {
+        clubhouse: { command: 'npx', args: ['custom-clubhouse'] },
+      },
+    });
+
+    expect(hasClubhouseSessionConfig('.mcp.json', appGenerated)).toBe(true);
+    expect(sanitizeSessionConfig('.mcp.json', appGenerated)).toEqual({ kind: 'omit' });
+    expect(hasClubhouseSessionConfig('.mcp.json', userOnly)).toBe(false);
+    expect(sanitizeSessionConfig('.mcp.json', userOnly)).toEqual({ kind: 'unchanged' });
+  });
+
+  it('strips HTTP bridge entries and literal session env values while keeping env references', () => {
+    const withHttpBridge = JSON.stringify({
+      mcpServers: {
+        clubhouse: {
+          type: 'http',
+          url: 'http://127.0.0.1:49152/mcp/fixture-agent',
+          headers: { 'X-Clubhouse-Nonce': SYNTHETIC_VALUE },
+        },
+        userWithLiteral: {
+          command: 'npx',
+          args: ['user-a'],
+          env: { [CLUBHOUSE_NONCE_ENV]: SYNTHETIC_VALUE, CUSTOM: 'keep' },
+        },
+        userWithRef: {
+          command: 'npx',
+          args: ['user-b'],
+          env: { [CLUBHOUSE_NONCE_ENV]: '${CLUBHOUSE_HOOK_NONCE}' },
+        },
+      },
+    });
+
+    const result = sanitizeSessionConfig('.mcp.json', withHttpBridge);
+    expect(result.kind).toBe('replace');
+    if (result.kind !== 'replace') return;
+    expect(result.content).not.toContain(SYNTHETIC_VALUE);
+    expect(JSON.parse(result.content)).toEqual({
+      mcpServers: {
+        userWithLiteral: {
+          command: 'npx',
+          args: ['user-a'],
+          env: { CUSTOM: 'keep' },
+        },
+        userWithRef: {
+          command: 'npx',
+          args: ['user-b'],
+          env: { [CLUBHOUSE_NONCE_ENV]: '${CLUBHOUSE_HOOK_NONCE}' },
+        },
+      },
+    });
+  });
+
+  it('preserves user TOML [mcp_servers.clubhouse] when it is not the Clubhouse bridge', () => {
+    const userToml = '[mcp_servers.clubhouse]\ncommand = "npx"\nargs = ["my-server"]\n';
+    expect(sanitizeSessionConfig('.codex/config.toml', userToml)).toEqual({ kind: 'unchanged' });
+  });
+
+  it('handles Antigravity hooks and Copilot version-only hooks files', () => {
+    const agyOnly = JSON.stringify({
+      'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+    });
+    expect(sanitizeSessionConfig('.agents/hooks.json', agyOnly)).toEqual({ kind: 'omit' });
+
+    const copilotMixed = JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: [
+          { type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:49152/hook', '/preToolUse'), timeoutSec: 5 },
+          { type: 'command', bash: 'echo ok', timeoutSec: 5 },
+        ],
+      },
+    });
+    const mixed = sanitizeSessionConfig('.github/hooks/hooks.json', copilotMixed);
+    expect(mixed.kind).toBe('replace');
+    if (mixed.kind !== 'replace') return;
+    expect(JSON.parse(mixed.content)).toEqual({
+      version: 1,
+      hooks: { preToolUse: [{ type: 'command', bash: 'echo ok', timeoutSec: 5 }] },
+    });
+  });
+
+  it('recognizes builder-emitted hooks across both darwin and win32 platforms', () => {
+    const originalPlatform = process.platform;
+    const withPlatform = (platform: NodeJS.Platform, fn: () => void) => {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      try {
+        fn();
+      } finally {
+        Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+      }
+    };
+
+    for (const platform of ['darwin', 'win32'] as const) {
+      withPlatform(platform, () => {
+        const agyOnly = JSON.stringify({
+          'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+        });
+        expect(sanitizeSessionConfig('.agents/hooks.json', agyOnly)).toEqual({ kind: 'omit' });
+
+        const agyMixed = JSON.stringify({
+          'clubhouse-status': buildAntigravityStatusHook('http://127.0.0.1:49152/hook'),
+          'user-hook': { Stop: [{ type: 'command', command: 'echo done', timeout: 5 }] },
+        });
+        const agyResult = sanitizeSessionConfig('.agents/hooks.json', agyMixed);
+        expect(agyResult.kind).toBe('replace');
+        if (agyResult.kind === 'replace') {
+          expect(JSON.parse(agyResult.content)).toEqual({
+            'user-hook': { Stop: [{ type: 'command', command: 'echo done', timeout: 5 }] },
+          });
+        }
+
+        const claudeOnly = JSON.stringify({
+          hooks: {
+            PreToolUse: [{ hooks: [{ type: 'command', command: buildHookCurlCommand('http://127.0.0.1:49152/hook'), async: true, timeout: 5 }] }],
+          },
+        });
+        expect(sanitizeSessionConfig('.claude/settings.local.json', claudeOnly)).toEqual({ kind: 'omit' });
+
+        const copilotOnly = JSON.stringify({
+          version: 1,
+          hooks: {
+            preToolUse: [{ type: 'command', bash: buildHookCurlCommand('http://127.0.0.1:49152/hook', '/preToolUse'), timeoutSec: 5 }],
+          },
+        });
+        expect(sanitizeSessionConfig('.github/hooks/hooks.json', copilotOnly)).toEqual({ kind: 'omit' });
+      });
+    }
+
+    // Wrapped unknown callback carrying a literal header still refuses.
+    const badWrapped = JSON.stringify({
+      'clubhouse-status': {
+        Stop: [{
+          type: 'command',
+          command: `{ custom-tool -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}"; } >/dev/null 2>&1; printf '%s\\n' '{}'`,
+          timeout: 5,
+        }],
+      },
+    });
+    expect(sanitizeSessionConfig('.agents/hooks.json', badWrapped)).toEqual({
+      kind: 'refuse',
+      reason: 'unrecognized_hook_callback',
+    });
+  });
+
+  it('matches session config paths case-insensitively across platforms', () => {
+    expect(isSessionConfigPath('.MCP.json')).toBe(true);
+    expect(isSessionConfigPath('.Github/MCP.JSON')).toBe(true);
+    expect(isSessionConfigPath('.Codex/Config.TOML')).toBe(true);
+    expect(isSessionConfigPath('packages/sub/.Agents/Hooks.JSON')).toBe(true);
+    expect(sanitizeSessionConfig('.Codex/Config.TOML', '[mcp_servers.clubhouse]\r\ncommand = "node"\r\nargs = ["' + SYNTHETIC_BRIDGE + '"]\r\n')).toEqual({ kind: 'omit' });
+  });
+
+  it('preserves BOM, comments, and trailing commas when editing Antigravity JSONC files', () => {
+    const jsonc = [
+      '\uFEFF{',
+      '  // User workspace comment',
+      '  "mcpServers": {',
+      '    /* keep me */',
+      '    "userTool": {',
+      '      "command": "npx",',
+      '      "args": ["user-tool",],',
+      '    },',
+      `    "clubhouse": {"command": "node", "args": [${JSON.stringify(SYNTHETIC_BRIDGE)}]},`,
+      '  },',
+      '}',
+      '',
+    ].join('\n');
+
+    const result = sanitizeSessionConfig('.agents/mcp_config.json', jsonc);
+    expect(result.kind).toBe('replace');
+    if (result.kind !== 'replace') return;
+    expect(result.content.startsWith('\uFEFF')).toBe(true);
+    expect(result.content).toContain('// User workspace comment');
+    expect(result.content).toContain('/* keep me */');
+    expect(result.content).toContain('"userTool"');
+    expect(result.content).not.toContain('clubhouse-mcp-bridge.js');
+    expect(result.content).not.toContain('"clubhouse"');
+  });
+
+  it('fails closed with refuse on malformed JSON, JSONC, TOML, or over-bound files', () => {
+    expect(sanitizeSessionConfig('.mcp.json', '{ "mcpServers": { "clubhouse": ')).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.mcp.json', '["not-an-object"]')).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', '{ /* unterminated')).toMatchObject({ kind: 'refuse' });
+    expect(sanitizeSessionConfig('.codex/config.toml', '[mcp_servers.clubhouse\ncommand = "node"\n')).toMatchObject({ kind: 'refuse' });
+    const huge = `{"mcpServers":{"user":{"command":"npx","args":["${'a'.repeat(2 * 1024 * 1024 + 100)}"]}}}`;
+    expect(sanitizeSessionConfig('.mcp.json', huge)).toMatchObject({ kind: 'refuse' });
+  });
+
+  it('handles CRLF TOML, quoted/dotted/inline bridge forms, ignores comments, and keeps trailing sections', () => {
+    const crlfToml = [
+      '# Comment mentioning clubhouse-mcp-bridge.js and CLUBHOUSE_HOOK_NONCE',
+      'model = "o3"',
+      '',
+      '[mcp_servers."clubhouse"]',
+      'command = "node"',
+      `args = ["${SYNTHETIC_BRIDGE}"]`,
+      '',
+      '[mcp_servers."clubhouse".env]',
+      `${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"`,
+      '',
+      '[mcp_servers.after_bridge]',
+      'command = "npx"',
+      'args = ["keep-after"]',
+      '',
+      '[mcp_servers.after_bridge.env]',
+      `${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"`,
+      'KEEP_REF = "${CLUBHOUSE_HOOK_NONCE}"',
+      '',
+    ].join('\r\n');
+
+    const result = sanitizeSessionConfig('.codex/config.toml', crlfToml);
+    expect(result.kind).toBe('replace');
+    if (result.kind !== 'replace') return;
+    expect(result.content).toContain('\r\n');
+    expect(result.content).toContain('# Comment mentioning clubhouse-mcp-bridge.js and CLUBHOUSE_HOOK_NONCE');
+    expect(result.content).toContain('[mcp_servers.after_bridge]');
+    expect(result.content).toContain('KEEP_REF = "${CLUBHOUSE_HOOK_NONCE}"');
+    expect(result.content).not.toContain('[mcp_servers."clubhouse"]');
+    expect(result.content).not.toContain(SYNTHETIC_VALUE);
+
+    const inlineToml = [
+      'mcp_servers = { clubhouse = { command = "node", args = ["' + SYNTHETIC_BRIDGE + '"] }, mine = { command = "npx", args = ["mine"] } }',
+      '',
+    ].join('\n');
+    const inlineResult = sanitizeSessionConfig('.codex/config.toml', inlineToml);
+    expect(inlineResult.kind).toBe('replace');
+    if (inlineResult.kind !== 'replace') return;
+    expect(inlineResult.content).toContain('mine');
+    expect(inlineResult.content).not.toContain('clubhouse-mcp-bridge.js');
+
+    const dottedToml = [
+      'mcp_servers.clubhouse.command = "node"',
+      `mcp_servers.clubhouse.args = ["${SYNTHETIC_BRIDGE}"]`,
+      'mcp_servers.other.command = "npx"',
+      'mcp_servers.other.args = ["other"]',
+      '',
+    ].join('\n');
+    const dottedResult = sanitizeSessionConfig('.codex/config.toml', dottedToml);
+    expect(dottedResult.kind).toBe('replace');
+    if (dottedResult.kind !== 'replace') return;
+    expect(dottedResult.content).toContain('mcp_servers.other.command = "npx"');
+    expect(dottedResult.content).not.toContain('clubhouse-mcp-bridge.js');
+  });
+
+  it('never drops non-array hook keys or empty containers and uses strict hook matching', () => {
+    const emptyHooks = JSON.stringify({ hooks: {} });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', emptyHooks)).toEqual({ kind: 'unchanged' });
+
+    const emptyEvent = JSON.stringify({ hooks: { Stop: [] } });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', emptyEvent)).toEqual({ kind: 'unchanged' });
+
+    const withEnabled = JSON.stringify({ hooks: { enabled: true, Stop: [] } });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', withEnabled)).toEqual({ kind: 'unchanged' });
+
+    const mixedWithEnabled = JSON.stringify({
+      hooks: {
+        enabled: true,
+        Stop: [
+          { hooks: [{ type: 'command', command: buildHookCurlCommand('http://127.0.0.1:49152/hook'), async: true, timeout: 5 }] },
+        ],
+      },
+    });
+    const mixedResult = sanitizeSessionConfig('.claude/settings.local.json', mixedWithEnabled);
+    expect(mixedResult.kind).toBe('replace');
+    if (mixedResult.kind !== 'replace') return;
+    expect(JSON.parse(mixedResult.content)).toEqual({ hooks: { enabled: true } });
+
+    // A user hook that merely mentions the env var name is not stripped by substring matching.
+    const userMention = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'echo "checking CLUBHOUSE_HOOK_NONCE"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', userMention)).toEqual({ kind: 'unchanged' });
+
+    // An unrecognized hook command carrying a literal header value fails closed.
+    const unrecognizedLiteral = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: `my-wrapper -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}"` }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', unrecognizedLiteral)).toMatchObject({ kind: 'refuse' });
+
+    // PowerShell and exec Clubhouse hooks are matched strictly.
+    const copilotPsAndExec = JSON.stringify({
+      version: 1,
+      hooks: {
+        preToolUse: [
+          {
+            type: 'command',
+            powershell: `curl -s -X POST http://127.0.0.1:49152/hook/fixture-agent/preToolUse -H "Content-Type: application/json" -H "X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}" -d @- || (exit /b 0)`,
+            timeoutSec: 5,
+          },
+          {
+            type: 'command',
+            exec: 'curl',
+            args: ['-s', '-X', 'POST', 'http://127.0.0.1:49152/hook/fixture-agent/preToolUse', '-H', `X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}`],
+            timeoutSec: 5,
+          },
+        ],
+      },
+    });
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', copilotPsAndExec)).toEqual({ kind: 'omit' });
+  });
+
+  it('matches case-insensitive quoted bridge paths, IPv6/serverUrl HTTP bridges, and top-level settings env', () => {
+    const variants = JSON.stringify({
+      mcpServers: {
+        quotedStdio: {
+          command: '"node"',
+          args: ['"/opt/Clubhouse/Bridge/Clubhouse-MCP-Bridge.JS"'],
+        },
+        ipv6ServerUrl: {
+          serverUrl: 'http://[::1]:49152/mcp',
+          http_headers: { 'x-clubhouse-nonce': SYNTHETIC_VALUE },
+        },
+        envHttpHeaderBridge: {
+          url: 'http://localhost:49152/mcp/fixture-agent',
+          env_http_headers: { 'X-Clubhouse-Nonce': CLUBHOUSE_NONCE_ENV },
+        },
+        userServer: {
+          command: 'npx',
+          args: ['keep-me'],
+        },
+      },
+    });
+    const mcpResult = sanitizeSessionConfig('.mcp.json', variants);
+    expect(mcpResult.kind).toBe('replace');
+    if (mcpResult.kind !== 'replace') return;
+    expect(JSON.parse(mcpResult.content)).toEqual({
+      mcpServers: { userServer: { command: 'npx', args: ['keep-me'] } },
+    });
+
+    const settingsWithTopEnv = JSON.stringify({
+      permissions: { allow: ['Bash(npm test)'] },
+      env: {
+        [CLUBHOUSE_NONCE_ENV]: SYNTHETIC_VALUE,
+        USER_VAR: 'keep',
+      },
+    });
+    const settingsResult = sanitizeSessionConfig('.claude/settings.local.json', settingsWithTopEnv);
+    expect(settingsResult.kind).toBe('replace');
+    if (settingsResult.kind !== 'replace') return;
+    expect(settingsResult.content).not.toContain(SYNTHETIC_VALUE);
+    expect(JSON.parse(settingsResult.content)).toEqual({
+      permissions: { allow: ['Bash(npm test)'] },
+      env: { USER_VAR: 'keep' },
+    });
+  });
+
+  it('refuses duplicate keys recursively in nested server env/headers and hook arrays across all config types', () => {
+    // Nested duplicate key inside .mcp.json server env (last-key-wins would hide literal first value).
+    const dupServerEnv = `{
+      "mcpServers": {
+        "userTool": {
+          "command": "npx",
+          "args": ["u"],
+          "env": {
+            "${CLUBHOUSE_NONCE_ENV}": "${SYNTHETIC_VALUE}",
+            "${CLUBHOUSE_NONCE_ENV}": "\${CLUBHOUSE_HOOK_NONCE}"
+          }
+        }
+      }
+    }`;
+    expect(sanitizeSessionConfig('.mcp.json', dupServerEnv)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    // Nested duplicate key inside JSONC .agents/mcp_config.json server headers.
+    const dupJsoncHeaders = `{
+      // user comment
+      "mcpServers": {
+        "userTool": {
+          "url": "https://example.com/mcp",
+          "headers": {
+            "X-Clubhouse-Nonce": "${SYNTHETIC_VALUE}",
+            "X-Clubhouse-Nonce": "\${CLUBHOUSE_HOOK_NONCE}"
+          }
+        }
+      }
+    }`;
+    expect(sanitizeSessionConfig('.agents/mcp_config.json', dupJsoncHeaders)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    // Duplicate command key inside hook objects in arrays for every hooks file type.
+    const dupClaudeHook = `{
+      "hooks": {
+        "Stop": [{
+          "hooks": [{
+            "type": "command",
+            "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a",
+            "command": "echo ok"
+          }]
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.claude/settings.local.json', dupClaudeHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+    expect(sanitizeSessionConfig('.codex/hooks.json', dupClaudeHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    const dupCopilotHook = `{
+      "version": 1,
+      "hooks": {
+        "preToolUse": [{
+          "type": "command",
+          "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a/preToolUse",
+          "command": "echo ok"
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.github/hooks/hooks.json', dupCopilotHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+
+    const dupAntigravityHook = `{
+      "user-hook": {
+        "Stop": [{
+          "type": "command",
+          "command": "curl -H \\"X-Clubhouse-Nonce: ${SYNTHETIC_VALUE}\\" http://127.0.0.1:49152/hook/a/Stop",
+          "command": "echo ok"
+        }]
+      }
+    }`;
+    expect(sanitizeSessionConfig('.agents/hooks.json', dupAntigravityHook)).toEqual({ kind: 'refuse', reason: 'duplicate_key' });
+  });
+
+  it('scrubs array-of-tables keys and refuses unsupported inline tables inside arrays in TOML', () => {
+    const arrayOfTables = [
+      '[[profiles]]',
+      'name = "dev"',
+      `${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}"`,
+      '',
+    ].join('\n');
+    const scrubbed = sanitizeSessionConfig('.codex/config.toml', arrayOfTables);
+    expect(scrubbed.kind).toBe('replace');
+    if (scrubbed.kind === 'replace') {
+      expect(scrubbed.content).toContain('[[profiles]]');
+      expect(scrubbed.content).toContain('name = "dev"');
+      expect(scrubbed.content).not.toContain(SYNTHETIC_VALUE);
+    }
+
+    const inlineInArray = `items = [{ ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}", keep = 1 }]\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', inlineInArray)).toEqual({
+      kind: 'refuse',
+      reason: 'toml_unsupported_session_shape',
+    });
+
+    const nestedInlineInArray = `nested = [[{ ${CLUBHOUSE_NONCE_ENV} = "${SYNTHETIC_VALUE}" }]]\n`;
+    expect(sanitizeSessionConfig('.codex/config.toml', nestedInlineInArray)).toEqual({
+      kind: 'refuse',
+      reason: 'toml_unsupported_session_shape',
+    });
+  });
+
+  it('preserves comments in canonicalJsonText and treats comment-bearing TOML/JSONC as non-empty skeletons', () => {
+    expect(canonicalJsonText('{\n  // user comment\n  "mcpServers": {}\n}\n')).toBeNull();
+    expect(canonicalJsonText('{\n  "mcpServers": {}\n}\n')).toBe('{"mcpServers":{}}');
+    expect(canonicalJsonText('{"a":{"x":1,"x":2}}')).toBeNull();
+
+    expect(isEmptySessionConfigSkeleton('.codex/config.toml', '# user note\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.codex/config.toml', '\n')).toBe(true);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '// user note\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '{\n  // user note\n  "mcpServers": {}\n}\n')).toBe(false);
+    expect(isEmptySessionConfigSkeleton('.agents/mcp_config.json', '{\n  "mcpServers": {}\n}\n')).toBe(true);
+  });
+
+  it('accepts unbraced $CLUBHOUSE_HOOK_NONCE and $env:CLUBHOUSE_HOOK_NONCE references in custom hooks', () => {
+    const unbracedShell = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $CLUBHOUSE_HOOK_NONCE"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', unbracedShell)).toEqual({ kind: 'unchanged' });
+
+    const powershellEnv = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $env:CLUBHOUSE_HOOK_NONCE"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', powershellEnv)).toEqual({ kind: 'unchanged' });
+
+    const suffixLiteral = JSON.stringify({
+      hooks: {
+        Stop: [{ hooks: [{ type: 'command', command: 'my-wrapper -H "X-Clubhouse-Nonce: $CLUBHOUSE_HOOK_NONCE_extra"' }] }],
+      },
+    });
+    expect(sanitizeSessionConfig('.claude/settings.local.json', suffixLiteral)).toEqual({
+      kind: 'refuse',
+      reason: 'unrecognized_hook_callback',
+    });
+  });
+});

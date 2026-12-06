@@ -37,6 +37,8 @@ import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUO
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { agentRegistry } from './agent-registry';
 import { appLog } from './log-service';
+import { recordQuotaHistory } from './quota-history';
+import { quotaWindowKey } from '../../shared/quota-pace';
 
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
@@ -130,6 +132,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       }
       helperQuotaRead(providerId, projected.state, true);
       recordQuotaSample(providerId, projected);
+      recordQuotaHistory(providerId, entry.windows, now);
       return { startedAt, outcome: reading.kind };
     })
     .catch((err: unknown): SettledRead => {
@@ -175,6 +178,14 @@ function viewOf(entry: QuotaEntry, now: number, model?: string): QuotaView {
     source: entry.source,
     refreshAfterSeconds,
   };
+}
+
+/** When each cached window of a provider's limits was read (epoch ms), by window key (quota-pace.ts). Never probes. */
+export function peekQuotaWindowTimes(providerId: string): Record<string, number> {
+  return Object.fromEntries((entries.get(providerId)?.windows ?? []).flatMap((w) => {
+    const key = quotaWindowKey(w);
+    return key && Number.isFinite(w.asOf) ? [[key, w.asOf] as const] : [];
+  }));
 }
 
 /** Reclassify cached evidence at decision time without starting or waiting for a provider read. */
@@ -421,6 +432,7 @@ export function watchSessionQuota(): () => void {
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
       mergeSessionLimits(entryFor(registration.orchestrator), limits, Date.now());
+      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows);
     } catch (err) {
       // telemetry-exempt: logged; the next read has it anyway.
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });

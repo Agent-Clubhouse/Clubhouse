@@ -12,6 +12,13 @@ import { readOnlyWorktreeFile } from './read-only-worktree-file';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { redactChangeText } from './read-only-display-text';
 import { replaceAsciiControl } from '../../shared/ascii-control';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  canonicalJsonText,
+  isEmptySessionConfigSkeleton,
+  isSessionConfigPath,
+  sanitizeSessionConfig,
+} from './clubhouse-session-config';
 
 const MAX_PATHS = 2000;
 const MAX_CONTENT = 1024 * 1024;
@@ -237,8 +244,8 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
     const fileKey = keyFor(comparison, p);
     const current = after ? null : privatePath(p) ? { state: 'unsafe' as const } : budget.bytes > 0 ? await checked(readOnlyWorktreeFile(anchor, p, Math.min(MAX_CONTENT, budget.bytes))) : { state: 'budget' as const };
     if (current?.state === 'ok') budget.bytes -= current.bytes.length;
-    const oldBytes = left ? beforeBlobs.get(left.oid) : Buffer.alloc(0);
-    let newBytes = after ? right ? afterBlobs.get(right.oid) : Buffer.alloc(0) : current?.state === 'ok' ? current.bytes : current?.state === 'missing' ? Buffer.alloc(0) : undefined;
+    const oldBytesRaw = left ? beforeBlobs.get(left.oid) : Buffer.alloc(0);
+    let newBytesRaw = after ? right ? afterBlobs.get(right.oid) : Buffer.alloc(0) : current?.state === 'ok' ? current.bytes : current?.state === 'missing' ? Buffer.alloc(0) : undefined;
     const attrs = attributes.get(p);
     const filtered = !!attrs?.filter && !['unspecified', 'unset'].includes(attrs.filter);
     let evidence: RemoteChangedFile['evidence'] = 'text';
@@ -246,28 +253,69 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
     else if (left?.mode === '160000' || right?.mode === '160000') evidence = 'submodule';
     else if ((left?.size ?? 0) > MAX_CONTENT || (right?.size ?? 0) > MAX_CONTENT || current?.state === 'too-large') evidence = 'too-large';
     else if (current && current.state !== 'ok' && current.state !== 'missing') evidence = current.state;
-    else if (!oldBytes || !newBytes) evidence = 'budget';
-    else if (oldBytes.includes(0) || newBytes.includes(0)) evidence = 'binary';
+    else if (!oldBytesRaw || !newBytesRaw) evidence = 'budget';
+    else if (oldBytesRaw.includes(0) || newBytesRaw.includes(0)) evidence = 'binary';
     else {
-      try { new TextDecoder('utf-8', { fatal: true }).decode(oldBytes); new TextDecoder('utf-8', { fatal: true }).decode(newBytes); }
+      try { new TextDecoder('utf-8', { fatal: true }).decode(oldBytesRaw); new TextDecoder('utf-8', { fatal: true }).decode(newBytesRaw); }
       catch { evidence = 'binary'; }
     }
     if (filtered) evidence = 'filtered';
-    if (evidence === 'text' && !after && newBytes && attrs?.text !== 'unset'
-      && (autoCrlf || attrs?.text === 'set' || attrs?.text === 'auto' || ['lf', 'crlf'].includes(attrs?.eol ?? ''))) newBytes = Buffer.from(newBytes.toString('utf8').replace(/\r\n/g, '\n'));
+    if (evidence === 'text' && !after && newBytesRaw && attrs?.text !== 'unset'
+      && (autoCrlf || attrs?.text === 'set' || attrs?.text === 'auto' || ['lf', 'crlf'].includes(attrs?.eol ?? ''))) newBytesRaw = Buffer.from(newBytesRaw.toString('utf8').replace(/\r\n/g, '\n'));
+    let oldBytes = oldBytesRaw;
+    let newBytes = newBytesRaw;
+    let leftPresent = !!left;
+    let rightPresent = after ? !!right : current?.state === 'ok';
+    const oldTarget = oldPath ?? p;
+    const oldIsSessionConfig = isSessionConfigPath(oldTarget);
+    const newIsSessionConfig = isSessionConfigPath(p);
+    if (oldIsSessionConfig || newIsSessionConfig) {
+      if ((oldIsSessionConfig && leftPresent && ((left?.size ?? 0) > MAX_SESSION_CONFIG_BYTES || evidence !== 'text'))
+        || (newIsSessionConfig && rightPresent && (((after ? right?.size : current?.state === 'ok' ? current.bytes.length : 0) ?? 0) > MAX_SESSION_CONFIG_BYTES || evidence !== 'text'))) {
+        evidence = 'unsafe';
+      } else if (evidence === 'text' && oldBytes && newBytes) {
+        if (leftPresent && oldIsSessionConfig) {
+          const cleanOld = sanitizeSessionConfig(oldTarget, oldBytes.toString('utf8'));
+          if (cleanOld.kind === 'refuse') evidence = 'unsafe';
+          else if (cleanOld.kind === 'omit') { leftPresent = false; oldBytes = Buffer.alloc(0); }
+          else if (cleanOld.kind === 'replace') oldBytes = Buffer.from(cleanOld.content, 'utf8');
+        }
+        if (evidence === 'text' && rightPresent && newIsSessionConfig) {
+          const cleanNew = sanitizeSessionConfig(p, newBytes.toString('utf8'));
+          if (cleanNew.kind === 'refuse') evidence = 'unsafe';
+          else if (cleanNew.kind === 'omit') {
+            if (!oldPath && leftPresent && isEmptySessionConfigSkeleton(oldTarget, oldBytes.toString('utf8'))) {
+              newBytes = oldBytes;
+            } else {
+              rightPresent = false;
+              newBytes = Buffer.alloc(0);
+            }
+          } else if (cleanNew.kind === 'replace') {
+            const oldCanon = !oldPath && leftPresent ? canonicalJsonText(oldBytes.toString('utf8')) : null;
+            const newCanon = canonicalJsonText(cleanNew.content);
+            if (!oldPath && leftPresent && oldCanon !== null && oldCanon === newCanon) {
+              newBytes = oldBytes;
+            } else {
+              newBytes = Buffer.from(cleanNew.content, 'utf8');
+            }
+          }
+        }
+        if (evidence === 'text' && !leftPresent && !rightPresent) continue;
+      }
+    }
     const nextMode = after ? right?.mode : current?.state === 'ok' ? current.mode : undefined;
-    const modeChanged = !!left && !!nextMode && (after || fileMode) && left.mode !== nextMode;
-    const presenceChanged = !!left !== (after ? !!right : current?.state === 'ok');
+    const modeChanged = leftPresent && rightPresent && !!left && !!nextMode && (after || fileMode) && left.mode !== nextMode;
+    const presenceChanged = leftPresent !== rightPresent;
     if (!oldPath && !filtered && oldBytes && newBytes && oldBytes.equals(newBytes) && !modeChanged && !presenceChanged) continue;
     const diff = evidence === 'text' && oldBytes && newBytes ? readOnlyTextDiff(oldBytes.toString('utf8'), newBytes.toString('utf8'), p, 2_000_000, 128 * 1024, diffBudget) : null;
     if (evidence === 'text' && !diff) evidence = 'too-large';
     const label = replaceAsciiControl(redactSecretValues(p));
-    files.push({ path: label.length > 2048 ? label.slice(0, 2020) + '… [path truncated]' : label, ...(oldPath && { oldPath: replaceAsciiControl(redactSecretValues(oldPath)).slice(0, 2048) }), fileKey, status: filtered || !oldBytes || !newBytes ? 'unknown' : oldPath ? 'renamed' : !left ? 'added' : (after ? !right : current?.state === 'missing') ? 'deleted' : 'modified', additions: diff?.additions ?? 0, deletions: diff?.deletions ?? 0, binary: evidence === 'binary', countsKnown: !!diff, evidence });
+    files.push({ path: label.length > 2048 ? label.slice(0, 2020) + '… [path truncated]' : label, ...(oldPath && { oldPath: replaceAsciiControl(redactSecretValues(oldPath)).slice(0, 2048) }), fileKey, status: filtered || !oldBytes || !newBytes ? 'unknown' : oldPath ? 'renamed' : !leftPresent ? 'added' : !rightPresent ? 'deleted' : 'modified', additions: diff?.additions ?? 0, deletions: diff?.deletions ?? 0, binary: evidence === 'binary', countsKnown: !!diff, evidence });
     if (!after && evidence === 'text' && diff) {
-      if (!left && current?.state === 'ok' && newBytes) additions.set(p, { path: p, bytes: current.bytes, observedBytes: current.bytes, mode: current.mode });
-      if (left && current?.state === 'missing') deletions.add(p);
+      if (!leftPresent && rightPresent && current?.state === 'ok' && newBytes) additions.set(p, { path: p, bytes: newBytes, observedBytes: current.bytes, mode: current.mode });
+      if (leftPresent && !rightPresent) deletions.add(p);
     }
-    if (!after && !left && !additions.has(p)) unprovenAddition = true;
+    if (!after && !leftPresent && !additions.has(p)) unprovenAddition = true;
     if (query.fileKey) {
       if (p === selectedRename?.destination) {
         const destination = additions.get(p);
