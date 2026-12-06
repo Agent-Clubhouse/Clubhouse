@@ -52,6 +52,7 @@ import { accessCeilingRefusal } from '../clubhouse-mcp/access-ceiling';
 import { isCrossProjectAllowed } from '../orchestration-policy';
 import { getDispatcherPath } from './dispatcher-paths';
 import dispatcherInstructions from './dispatcher-instructions.md';
+import toolProceduresSkill from './skills/work/tool-procedures/SKILL.md';
 
 const HELPER_TOOLS = [
   'start_helper',
@@ -287,12 +288,14 @@ describe('PR 2: Dispatcher controller tool gates, grants, ceiling, and copy (#47
     )).toEqual({ outcome: 'refuse', reason: 'exceeds_caller' });
   });
 
-  it('includes helper lifecycle and disposal guidance in dispatcher-instructions.md coordinated with #4723', () => {
+  it('includes helper lifecycle and disposal guidance in dispatcher-instructions.md and tool-procedures coordinated with #4723', () => {
     expect(dispatcherInstructions).not.toContain('Agents write code and start helpers; you don\'t.');
-    expect(dispatcherInstructions).toContain('start_helper');
-    expect(dispatcherInstructions).toContain('hand_off');
-    expect(dispatcherInstructions).toContain('dispose_helper');
-    expect(dispatcherInstructions).toMatch(/uncommitted or unpushed/i);
-    expect(dispatcherInstructions).toMatch(/do not pile up/i);
+    for (const doc of [dispatcherInstructions, toolProceduresSkill]) {
+      expect(doc).toContain('start_helper');
+      expect(doc).toContain('hand_off');
+      expect(doc).toContain('dispose_helper');
+    }
+    expect(toolProceduresSkill).toMatch(/uncommitted or unpushed/i);
+    expect(toolProceduresSkill).toMatch(/do not pile up/i);
   });
 });
