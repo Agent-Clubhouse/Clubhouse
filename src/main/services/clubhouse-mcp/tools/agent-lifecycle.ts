@@ -27,8 +27,9 @@ import type { RoutedMessagePart, RuntimePendingSnapshot } from '../../../../shar
 import {
   buildProviderMoveBootstrap,
   clearPreservedQueue,
-  formatPreservedQueuePrompt,
+  formatPreservedQueueChunk,
   readPreservedQueue,
+  removePreservedQueueMessages,
   savePreservedQueue,
   type ProviderMoveBootstrapResult,
 } from '../../provider-move-bootstrap';
@@ -210,37 +211,110 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
         });
         return jsonResult({ ...target, status: 'refused', ...refusal, ...helperFields }, true);
       }
-      // Capture undispatched queued messages and in-flight approvals/questions before stopping
-      // so queued work is preserved for the next wake and cancelled human gates are surfaced explicitly.
+      // Freeze client-queue mutations across snapshot -> durable persist -> stop boundary
+      // so queued work is neither lost nor double-replayed, and refuse to stop if persistence fails (#4765).
       const runtime = getAgentRuntime(targetId);
-      const pending = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
-      if (pending) {
-        cancelledApprovals = pending.pendingPermissionIds;
-        cancelledQuestions = pending.pendingQuestionIds;
-        if (pending.queuedMessages.length > 0) {
+      const freeze = runtime?.kind === 'chat' ? runtime.freezeQueueForStop?.() : undefined;
+      let stopCommitted = false;
+      let killThrew = false;
+      let wrotePreservedQueue = false;
+      let savedQueueSig = '[]';
+      const readPending = (): RuntimePendingSnapshot | undefined =>
+        freeze ? freeze.snapshot() : (runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined);
+
+      try {
+        let pending = readPending();
+        const MAX_SAVE_PASSES = 4;
+        for (let pass = 0; pass < MAX_SAVE_PASSES; pass++) {
+          if (!pending) break;
+          cancelledApprovals = pending.pendingPermissionIds;
+          cancelledQuestions = pending.pendingQuestionIds;
+          const sig = JSON.stringify(pending.queuedMessages);
+          if (pending.queuedMessages.length === 0) {
+            if (wrotePreservedQueue) {
+              await clearPreservedQueue(targetId);
+              wrotePreservedQueue = false;
+              preservedQueuedCount = 0;
+            }
+            savedQueueSig = '[]';
+            break;
+          }
           try {
             preservedQueuedCount = await savePreservedQueue(targetId, pending.queuedMessages);
+            wrotePreservedQueue = preservedQueuedCount > 0;
+            if (preservedQueuedCount === 0) {
+              throw new Error('Queued messages could not be durably persisted.');
+            }
           } catch (err) {
-            // telemetry-exempt: log count/error without message text; sleep proceeds safely.
-            appLog('core:mcp', 'warn', 'sleep_agent: could not persist queued messages before stop', {
+            // telemetry-exempt: log count/error without message text; refuse stop to keep live queue intact.
+            appLog('core:mcp', 'error', 'sleep_agent: could not persist queued messages before stop', {
               meta: { callerId, targetId, queuedCount: pending.queuedMessages.length, error: errorText(err) },
             });
+            return jsonResult({
+              ...target,
+              status: 'refused',
+              reason: 'queue_preservation_failed',
+              queuedMessageCount: pending.queuedMessages.length,
+              note: `Could not durably save ${pending.queuedMessages.length} queued message(s) before stopping (${errorText(err)}). Agent remains running with its live queue intact.`,
+              ...helperFields,
+            }, true);
+          }
+          savedQueueSig = sig;
+          const after = readPending();
+          const afterSig = JSON.stringify(after?.queuedMessages ?? []);
+          if (afterSig === sig) break;
+          pending = after;
+          if (pass === MAX_SAVE_PASSES - 1) {
+            if (wrotePreservedQueue) {
+              await clearPreservedQueue(targetId);
+              wrotePreservedQueue = false;
+            }
+            return jsonResult({
+              ...target,
+              status: 'refused',
+              reason: 'queue_changed_during_save',
+              queuedMessageCount: after?.queuedMessages.length ?? 0,
+              note: 'Queued messages continued changing while saving before stop. Agent remains running with its live queue intact; retry sleep_agent.',
+              ...helperFields,
+            }, true);
           }
         }
+        // The caller's name becomes the target's sleep reason ("put to sleep by …").
+        const by = bindingManager.getBindingsForAgent(callerId)[0]?.agentName;
+        assertAuthorized?.();
+        const needsQueueFence = wrotePreservedQueue || !!freeze;
+        const beforeStop = (assertAuthorized || needsQueueFence) ? () => {
+          assertAuthorized?.();
+          const current = force ? null : turnRefusal(targetId, targetName);
+          if (current) throw new Error(current.note);
+          if (needsQueueFence) {
+            const liveSig = JSON.stringify(readPending()?.queuedMessages ?? []);
+            if (liveSig !== savedQueueSig) {
+              throw new Error('Queued messages changed before stop could commit.');
+            }
+          }
+        } : undefined;
+        try {
+          await agentSystem.killAgent(targetId, projectPath, tracked?.orchestrator || durable?.agentConfig.orchestrator, 'agent_tool', {
+            ...(by && { by }),
+            waitForExit: true,
+            ...(beforeStop && { beforeStop }),
+          });
+        } catch (err) {
+          killThrew = true;
+          throw err;
+        }
+        stopCommitted = !agentSystem.isAgentRunning(targetId);
+      } finally {
+        if (!stopCommitted) {
+          freeze?.release(false);
+          if (killThrew && wrotePreservedQueue && agentSystem.isAgentRunning(targetId) && !agentSystem.isAgentStopping(targetId)) {
+            await clearPreservedQueue(targetId);
+          }
+        } else {
+          freeze?.release(true);
+        }
       }
-      // The caller's name becomes the target's sleep reason ("put to sleep by …").
-      const by = bindingManager.getBindingsForAgent(callerId)[0]?.agentName;
-      assertAuthorized?.();
-      const beforeStop = assertAuthorized ? () => {
-        assertAuthorized();
-        const current = force ? null : turnRefusal(targetId, targetName);
-        if (current) throw new Error(current.note);
-      } : undefined;
-      await agentSystem.killAgent(targetId, projectPath, tracked?.orchestrator || durable?.agentConfig.orchestrator, 'agent_tool', {
-        ...(by && { by }),
-        waitForExit: true,
-        ...(beforeStop && { beforeStop }),
-      });
     }
 
     const pendingOutcomeFields = {
@@ -371,15 +445,21 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     const preservedQueued = await readPreservedQueue(targetId);
     let bootstrap: ProviderMoveBootstrapResult | undefined;
     let effectiveMissionRouted = missionRouted;
+    let initialDeliveredIds: string[] = [];
     if (pendingMove) {
       bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
+      initialDeliveredIds = bootstrap.deliveredQueuedIds
+        ?? (bootstrap.preservedQueuedCount > 0
+          ? preservedQueued.slice(0, bootstrap.preservedQueuedCount).map((m) => m.messageId)
+          : []);
       effectiveMission = mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text;
       if (!effectiveMissionRouted) effectiveMissionRouted = [{ fromClubhouse: true, text: bootstrap.routedSummary }];
     } else if (preservedQueued.length > 0) {
-      const preservedText = formatPreservedQueuePrompt(preservedQueued);
-      effectiveMission = mission ? `${preservedText}\n\n---\n\n${mission}` : preservedText;
+      const chunk = formatPreservedQueueChunk(preservedQueued);
+      initialDeliveredIds = chunk.deliveredIds;
+      effectiveMission = mission ? `${chunk.text}\n\n---\n\n${mission}` : chunk.text;
       if (!effectiveMissionRouted) {
-        effectiveMissionRouted = [{ fromClubhouse: true, text: `Delivering ${preservedQueued.length} preserved queued message(s) from before sleep.` }];
+        effectiveMissionRouted = [{ fromClubhouse: true, text: `Delivering ${chunk.deliveredIds.length} preserved queued message(s) from before sleep.` }];
       }
     }
     announced = true;
@@ -433,8 +513,42 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         });
       }
     }
-    if (preservedQueued.length > 0) {
-      await clearPreservedQueue(targetId);
+    let deliveredQueuedCount = 0;
+    let remainingQueuedCount = preservedQueued.length;
+    if (preservedQueued.length > 0 && initialDeliveredIds.length > 0) {
+      await removePreservedQueueMessages(targetId, initialDeliveredIds);
+      const deliveredSet = new Set(initialDeliveredIds);
+      deliveredQueuedCount = initialDeliveredIds.length;
+      let remaining = preservedQueued.filter((m) => !deliveredSet.has(m.messageId));
+      remainingQueuedCount = remaining.length;
+
+      const beforeChunkInput = admission ? () => {
+        if (!admission(durable)) throw new Error('The connection was revoked before input.');
+      } : undefined;
+
+      while (remaining.length > 0) {
+        const nextChunk = formatPreservedQueueChunk(remaining);
+        if (!nextChunk.deliveredIds.length) break;
+        let status: Awaited<ReturnType<typeof deliverNow>> = 'not_running';
+        try {
+          status = await deliverNow(
+            targetId,
+            nextChunk.text,
+            [{ fromClubhouse: true, text: `Delivering ${nextChunk.deliveredIds.length} additional preserved queued message(s).` }],
+            taskId,
+            beforeChunkInput,
+          );
+        } catch {
+          // telemetry-exempt: stop chunk loop cleanly; undelivered messages remain durably on disk.
+          break;
+        }
+        if (status !== 'delivered') break;
+        await removePreservedQueueMessages(targetId, nextChunk.deliveredIds);
+        for (const id of nextChunk.deliveredIds) deliveredSet.add(id);
+        deliveredQueuedCount += nextChunk.deliveredIds.length;
+        remaining = remaining.filter((m) => !deliveredSet.has(m.messageId));
+        remainingQueuedCount = remaining.length;
+      }
     }
     // What actually happened, not what was asked (#4619): a saved session the
     // runtime couldn't resume starts a new one, and a chat agent can land in the terminal.
@@ -445,8 +559,17 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
         runtime: outcome?.runtime ?? null,
         freshReason: outcome?.freshReason ?? null,
         terminalFallback: !!outcome?.terminalFallback,
-        ...(bootstrap && { bootstrapDelivered: true, bootstrapItems: bootstrap.itemCount, bootstrapPreservedQueued: bootstrap.preservedQueuedCount, bootstrapTruncated: bootstrap.truncated }),
-        ...(!bootstrap && preservedQueued.length > 0 && { preservedQueuedDelivered: preservedQueued.length }),
+        ...(bootstrap && {
+          bootstrapDelivered: true,
+          bootstrapItems: bootstrap.itemCount,
+          bootstrapPreservedQueued: deliveredQueuedCount,
+          ...(remainingQueuedCount > 0 && { bootstrapPreservedQueuedRemaining: remainingQueuedCount }),
+          bootstrapTruncated: bootstrap.truncated || remainingQueuedCount > 0,
+        }),
+        ...(!bootstrap && deliveredQueuedCount > 0 && {
+          preservedQueuedDelivered: deliveredQueuedCount,
+          ...(remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
+        }),
       },
     });
     return jsonResult({
@@ -463,11 +586,13 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
           reason: pendingMove!.reason,
           transcriptSessionId: bootstrap.sessionId,
           itemCount: bootstrap.itemCount,
-          preservedQueuedCount: bootstrap.preservedQueuedCount,
-          truncated: bootstrap.truncated,
+          preservedQueuedCount: deliveredQueuedCount,
+          ...(remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
+          truncated: bootstrap.truncated || remainingQueuedCount > 0,
         },
       }),
-      ...(!bootstrap && preservedQueued.length > 0 && { preservedQueuedDelivered: preservedQueued.length }),
+      ...(!bootstrap && deliveredQueuedCount > 0 && { preservedQueuedDelivered: deliveredQueuedCount }),
+      ...(!bootstrap && remainingQueuedCount > 0 && { preservedQueuedRemaining: remainingQueuedCount }),
     });
   } catch (err) {
     // telemetry-exempt: logged, and the error reaches the caller as the tool result

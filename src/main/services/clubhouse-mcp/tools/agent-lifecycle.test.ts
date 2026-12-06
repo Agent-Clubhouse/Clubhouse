@@ -29,9 +29,11 @@ const mocks = vi.hoisted(() => ({
   broadcast: vi.fn(),
   getBindingsForAgent: vi.fn(),
   buildProviderMoveBootstrap: vi.fn(),
+  formatPreservedQueueChunk: vi.fn(),
   formatPreservedQueuePrompt: vi.fn(),
   savePreservedQueue: vi.fn(),
   readPreservedQueue: vi.fn(),
+  removePreservedQueueMessages: vi.fn(),
   clearPreservedQueue: vi.fn(),
 }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet } }));
@@ -49,9 +51,11 @@ vi.mock('../../agent-config', () => ({
 }));
 vi.mock('../../provider-move-bootstrap', () => ({
   buildProviderMoveBootstrap: mocks.buildProviderMoveBootstrap,
+  formatPreservedQueueChunk: mocks.formatPreservedQueueChunk,
   formatPreservedQueuePrompt: mocks.formatPreservedQueuePrompt,
   savePreservedQueue: mocks.savePreservedQueue,
   readPreservedQueue: mocks.readPreservedQueue,
+  removePreservedQueueMessages: mocks.removePreservedQueueMessages,
   clearPreservedQueue: mocks.clearPreservedQueue,
 }));
 vi.mock('../../project-store', () => ({ list: mocks.listProjects }));
@@ -93,6 +97,7 @@ describe('agent-lifecycle', () => {
     mocks.getBindingsForAgent.mockReturnValue([{ agentName: 'Dispatcher', targetId: 'target' }]);
     mocks.readPreservedQueue.mockResolvedValue([]);
     mocks.savePreservedQueue.mockImplementation(async (_id: string, items: unknown[]) => items.length);
+    mocks.removePreservedQueueMessages.mockResolvedValue(0);
     mocks.clearPreservedQueue.mockResolvedValue(undefined);
     mocks.buildProviderMoveBootstrap.mockResolvedValue({
       text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\nNotice: native session continuity was reset.',
@@ -100,8 +105,16 @@ describe('agent-lifecycle', () => {
       sessionId: 'sess-prev',
       itemCount: 3,
       preservedQueuedCount: 0,
+      deliveredQueuedIds: [],
+      remainingQueuedCount: 0,
       truncated: false,
     });
+    mocks.formatPreservedQueueChunk.mockImplementation((items: Array<{ messageId: string; text: string }>) => ({
+      text: `[PRESERVED QUEUE]\n${items.map((i) => i.text).join('\n')}`,
+      deliveredIds: items.map((i) => i.messageId),
+      remainingCount: 0,
+      truncated: false,
+    }));
     mocks.formatPreservedQueuePrompt.mockImplementation((items: Array<{ text: string }>) => `[PRESERVED QUEUE]\n${items.map((i) => i.text).join('\n')}`);
   });
 
@@ -546,7 +559,7 @@ describe('agent-lifecycle', () => {
       expect(mocks.updateDurableConfig).toHaveBeenCalledWith('/proj', 'target', {
         providerMove: { ...move, bootstrapPending: false },
       });
-      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target');
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
       expect(parsed(ok)).toMatchObject({
         status: 'running',
         resumed: false,
@@ -574,7 +587,7 @@ describe('agent-lifecycle', () => {
       const result = await wakeWiredAgent(request);
       expect(result.isError).toBeFalsy();
       expect(system.spawnAgent.mock.calls[0][0].mission).toContain('Queued task from before sleep');
-      expect(mocks.clearPreservedQueue).toHaveBeenCalledWith('target');
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
       expect(parsed(result)).toMatchObject({ status: 'running', preservedQueuedDelivered: 1 });
     });
   });
@@ -734,11 +747,60 @@ describe('agent-lifecycle', () => {
       const result = await wakeWiredAgent(request);
       expect(result.isError).toBeFalsy();
       expect(mocks.clearPreservedQueue).not.toHaveBeenCalled();
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledTimes(1);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenCalledWith('target', ['q1']);
       expect(parsed(result)).toMatchObject({
         status: 'running',
         bootstrapDelivered: true,
         bootstrap: { preservedQueuedCount: 1, preservedQueuedRemaining: 1 },
       });
+    });
+
+    it('QA4836 delivers remaining preserved queue chunks via deliverNow and removes only each delivered chunk (M2)', async () => {
+      running = false;
+      const move = {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_exhausted',
+        movedAt: '2026-12-06T02:00:00.000Z',
+        transcriptSessionId: 'sess-prev',
+        bootstrapPending: true,
+      };
+      mocks.listDurable.mockResolvedValue([{
+        id: 'target', name: 'boss', orchestrator: 'codex-cli', worktreePath: '/proj/wt', freeAgentMode: false, providerMove: move,
+      }]);
+      const preserved = [
+        { messageId: 'q1', source: 'user', queuedAt: 100, text: 'First chunk item' },
+        { messageId: 'q2', source: 'user', queuedAt: 101, text: 'Second chunk item' },
+      ];
+      mocks.readPreservedQueue.mockResolvedValue(preserved);
+      mocks.buildProviderMoveBootstrap.mockResolvedValue({
+        text: '[PROVIDER MOVE CONTINUITY BOOTSTRAP]\n- [user] First chunk item',
+        routedSummary: 'Provider moved from claude-code to codex-cli.',
+        sessionId: 'sess-prev',
+        itemCount: 2,
+        preservedQueuedCount: 1,
+        deliveredQueuedIds: ['q1'],
+        remainingQueuedCount: 1,
+        truncated: true,
+      });
+      mocks.deliverNow.mockResolvedValueOnce('delivered');
+      system.spawnAgent.mockImplementationOnce(async (params: { onOutcome?: (o: unknown) => void }) => {
+        running = true;
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
+      });
+      const result = await wakeWiredAgent(request);
+      expect(result.isError).toBeFalsy();
+      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(1, 'target', ['q1']);
+      expect(mocks.removePreservedQueueMessages).toHaveBeenNthCalledWith(2, 'target', ['q2']);
+      expect(mocks.deliverNow).toHaveBeenCalledTimes(1);
+      expect(mocks.deliverNow.mock.calls[0][1]).toContain('Second chunk item');
+      expect(parsed(result)).toMatchObject({
+        status: 'running',
+        bootstrapDelivered: true,
+        bootstrap: { preservedQueuedCount: 2 },
+      });
+      expect((parsed(result).bootstrap as Record<string, unknown>).preservedQueuedRemaining).toBeUndefined();
     });
   });
 });

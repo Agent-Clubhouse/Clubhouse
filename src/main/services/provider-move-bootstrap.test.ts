@@ -24,8 +24,10 @@ vi.mock('./agent-runtime/chat-transcript', async (original) => ({
 import {
   buildProviderMoveBootstrap,
   clearPreservedQueue,
+  formatPreservedQueueChunk,
   formatPreservedQueuePrompt,
   readPreservedQueue,
+  removePreservedQueueMessages,
   savePreservedQueue,
 } from './provider-move-bootstrap';
 import { transcriptPath } from './agent-runtime/chat-transcript';
@@ -252,6 +254,23 @@ describe('provider-move-bootstrap (#4765)', () => {
         expect(replay.text).toContain(`QUEUE-${id.slice(1)}-`);
       }
       expect(replay.text).not.toContain('QUEUE-19-');
+
+      // Remove only the delivered chunk and iterate remaining chunks until every message is delivered.
+      const seen = new Set<string>(replay.deliveredQueuedIds);
+      let left = await removePreservedQueueMessages('agent-1', replay.deliveredQueuedIds);
+      expect(left).toBe(20 - replay.deliveredQueuedIds.length);
+      while (left > 0) {
+        const pending = await readPreservedQueue('agent-1');
+        const chunk = formatPreservedQueueChunk(pending);
+        expect(chunk.deliveredIds.length).toBeGreaterThan(0);
+        for (const id of chunk.deliveredIds) {
+          expect(chunk.text).toContain(`QUEUE-${id.slice(1)}-`);
+          seen.add(id);
+        }
+        left = await removePreservedQueueMessages('agent-1', chunk.deliveredIds);
+      }
+      expect(seen.size).toBe(20);
+      expect(await readPreservedQueue('agent-1')).toEqual([]);
     });
   });
 });

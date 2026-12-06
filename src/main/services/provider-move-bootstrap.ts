@@ -1,26 +1,32 @@
 /**
- * Deterministic, token-free continuity bootstrap and private queued-message preservation
+ * Deterministic, token-free continuity bootstrap and owned private queued-message preservation
  * for Dispatcher-driven provider moves (#4765).
  *
  * - Never makes an LLM/model call.
- * - Strictly bounds output size, turn count, and per-item length.
+ * - Strictly bounds transcript excerpts, queue chunks, turn count, and per-item length.
  * - Sanitizes control characters and redacts recognized credentials before persistence or delivery.
+ * - Enforces trusted-root parent-chain verification, exclusive 0600 temp files with fsync + atomic
+ *   rename, and descriptor dev/ino/nlink/uid verification on read and unlink.
  * - Never logs prompts, transcripts, or secrets.
  */
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
+import { app } from 'electron';
 import type { ChatEvent, MessageSource, PreservedQueuedMessage } from '../../shared/chat';
 import type { ProviderMoveProvenance } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { chatTranscriptHead, chatTranscriptRoot, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
 
 export const DEFAULT_MAX_BOOTSTRAP_CHARS = 8_000;
+export const DEFAULT_MAX_QUEUE_CHUNK_CHARS = 8_000;
 export const DEFAULT_MAX_BOOTSTRAP_TURNS = 12;
 export const DEFAULT_MAX_EVENT_CHARS = 800;
 const TAIL_EVENTS_TO_READ = 250;
-const MAX_PRESERVED_MESSAGES = 20;
 const MAX_PRESERVED_MESSAGE_CHARS = 1_000;
-const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
+export const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
+const PRESERVED_QUEUE_FILENAME = 'preserved-queue.json';
 const VALID_SOURCES: ReadonlySet<string> = new Set(['user', 'mission', 'mcp', 'shoulder_tap', 'group_project', 'annex', 'system', 'action']);
 
 // eslint-disable-next-line no-control-regex
@@ -28,8 +34,16 @@ const ANSI_AND_CONTROL = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[
 
 export interface ProviderMoveBootstrapOptions {
   maxChars?: number;
+  maxQueueChars?: number;
   maxTurns?: number;
   maxEventChars?: number;
+}
+
+export interface PreservedQueueChunkResult {
+  text: string;
+  deliveredIds: string[];
+  remainingCount: number;
+  truncated: boolean;
 }
 
 export interface ProviderMoveBootstrapResult {
@@ -38,6 +52,8 @@ export interface ProviderMoveBootstrapResult {
   sessionId: string | null;
   itemCount: number;
   preservedQueuedCount: number;
+  deliveredQueuedIds: string[];
+  remainingQueuedCount: number;
   truncated: boolean;
 }
 
@@ -56,29 +72,134 @@ function segment(id: string): string {
   return encodeURIComponent(id).replace(/\./g, '%2E');
 }
 
-function preservedQueuePath(agentId: string): string | null {
-  if (!isSafeAgentId(agentId)) return null;
-  const root = path.resolve(chatTranscriptRoot());
-  const dir = path.resolve(root, segment(agentId));
-  if (path.dirname(dir) !== root) return null;
-  return path.join(dir, 'preserved-queue.json');
+function isOwnedByCurrentUser(st: fs.BigIntStats): boolean {
+  if (typeof process.getuid !== 'function') return true;
+  return st.uid === BigInt(process.getuid());
 }
 
-async function assertNotSymlink(target: string): Promise<void> {
+function sameInode(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function assertOwnedRegularFile(lst: fs.BigIntStats, fst: fs.BigIntStats): void {
+  if (!lst.isFile() || lst.isSymbolicLink() || !fst.isFile()) {
+    throw new Error('Refusing non-regular preserved queue file');
+  }
+  if (!sameInode(lst, fst)) {
+    throw new Error('Preserved queue file identity changed during check');
+  }
+  if (lst.nlink !== 1n || fst.nlink !== 1n) {
+    throw new Error('Refusing hard-linked preserved queue file');
+  }
+  if (!isOwnedByCurrentUser(lst) || !isOwnedByCurrentUser(fst)) {
+    throw new Error('Refusing preserved queue file not owned by current user');
+  }
+}
+
+interface VerifiedDirChain {
+  dir: string;
+  entries: Array<{ path: string; stat: fs.BigIntStats }>;
+}
+
+function chainSegmentsForAgent(agentId: string): { userData: string; segments: string[] } | null {
+  if (!isSafeAgentId(agentId)) return null;
+  const userData = path.resolve(app.getPath('userData'));
+  const transcriptRoot = path.resolve(chatTranscriptRoot());
+  const rel = path.relative(userData, transcriptRoot);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  const rootParts = rel ? rel.split(path.sep).filter(Boolean) : [];
+  return { userData, segments: [...rootParts, segment(agentId)] };
+}
+
+async function verifyOwnedDirChain(agentId: string, createMissing: boolean): Promise<VerifiedDirChain | null> {
+  const spec = chainSegmentsForAgent(agentId);
+  if (!spec) {
+    if (createMissing) throw new Error('Unsafe agent ID or transcript root');
+    return null;
+  }
+
+  let trustedRoot: string;
   try {
-    const st = await fsp.lstat(target);
-    if (st.isSymbolicLink()) throw new Error('Refusing symlink in transcript directory');
+    trustedRoot = await fsp.realpath(spec.userData);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-    throw err;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' && createMissing) {
+      await fsp.mkdir(spec.userData, { recursive: true, mode: 0o700 });
+      trustedRoot = await fsp.realpath(spec.userData);
+    } else if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    } else {
+      throw err;
+    }
+  }
+
+  const rootStat = await fsp.lstat(trustedRoot, { bigint: true });
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !isOwnedByCurrentUser(rootStat)) {
+    if (createMissing) throw new Error('Refusing unsafe userData directory');
+    return null;
+  }
+
+  const entries: Array<{ path: string; stat: fs.BigIntStats }> = [{ path: trustedRoot, stat: rootStat }];
+  let current = trustedRoot;
+  for (const part of spec.segments) {
+    current = path.join(current, part);
+    let st: fs.BigIntStats;
+    try {
+      st = await fsp.lstat(current, { bigint: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (!createMissing) return null;
+        try {
+          await fsp.mkdir(current, { mode: 0o700 });
+        } catch (mkdirErr) {
+          if ((mkdirErr as NodeJS.ErrnoException).code !== 'EEXIST') throw mkdirErr;
+        }
+        st = await fsp.lstat(current, { bigint: true });
+      } else {
+        throw err;
+      }
+    }
+    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st)) {
+      if (createMissing) throw new Error('Refusing symlinked or unsafe parent directory');
+      return null;
+    }
+    entries.push({ path: current, stat: st });
+  }
+
+  if (await fsp.realpath(current) !== current) {
+    if (createMissing) throw new Error('Refusing redirected agent transcript directory');
+    return null;
+  }
+
+  return { dir: current, entries };
+}
+
+async function assertDirChainUnchanged(chain: VerifiedDirChain): Promise<void> {
+  for (const entry of chain.entries) {
+    const st = await fsp.lstat(entry.path, { bigint: true });
+    if (!st.isDirectory() || st.isSymbolicLink() || !isOwnedByCurrentUser(st) || !sameInode(st, entry.stat)) {
+      throw new Error('Parent directory chain changed during preserved queue operation');
+    }
+  }
+}
+
+async function syncDirectoryBestEffort(dir: string, expectedStat: fs.BigIntStats): Promise<void> {
+  if (process.platform === 'win32') return;
+  let dirHandle: fsp.FileHandle | undefined;
+  try {
+    dirHandle = await fsp.open(dir, fs.constants.O_RDONLY | (fs.constants.O_DIRECTORY ?? 0) | (fs.constants.O_NOFOLLOW ?? 0));
+    const st = await dirHandle.stat({ bigint: true });
+    if (sameInode(st, expectedStat)) await dirHandle.sync();
+  } catch {
+    // telemetry-exempt: directory fsync is best-effort on filesystems that disallow it.
+  } finally {
+    await dirHandle?.close().catch((): void => undefined);
   }
 }
 
 export async function savePreservedQueue(agentId: string, messages: readonly PreservedQueuedMessage[]): Promise<number> {
-  const file = preservedQueuePath(agentId);
-  if (!file || !messages.length) return 0;
+  if (!messages.length) return 0;
   const bounded: PreservedQueuedMessage[] = [];
-  for (const item of messages.slice(-MAX_PRESERVED_MESSAGES)) {
+  for (const item of messages) {
     const clean = sanitizeText(item.text, MAX_PRESERVED_MESSAGE_CHARS).text;
     if (!clean) continue;
     bounded.push({
@@ -94,27 +215,79 @@ export async function savePreservedQueue(agentId: string, messages: readonly Pre
     payload = JSON.stringify({ version: 1, messages: bounded });
   }
   if (!bounded.length) return 0;
-  const dir = path.dirname(file);
-  await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
-  await assertNotSymlink(dir);
-  await assertNotSymlink(file);
-  const tmp = `${file}.tmp`;
-  await assertNotSymlink(tmp);
-  await fsp.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
-  await fsp.rename(tmp, file);
-  return bounded.length;
+
+  const chain = await verifyOwnedDirChain(agentId, true);
+  if (!chain) throw new Error('Could not verify owned directory for preserved queue');
+
+  const file = path.join(chain.dir, PRESERVED_QUEUE_FILENAME);
+  // Refuse overwriting an existing symlink, hard link, non-regular file, or foreign-owned file.
+  try {
+    const existing = await fsp.lstat(file, { bigint: true });
+    if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1n || !isOwnedByCurrentUser(existing)) {
+      throw new Error('Refusing unsafe existing preserved queue destination');
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+
+  const tmp = path.join(chain.dir, `${PRESERVED_QUEUE_FILENAME}.${process.pid}.${crypto.randomBytes(12).toString('hex')}.tmp`);
+  let handle: fsp.FileHandle | undefined;
+  let tmpStat: fs.BigIntStats | undefined;
+  let renamed = false;
+  try {
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0);
+    handle = await fsp.open(tmp, flags, 0o600);
+    tmpStat = await handle.stat({ bigint: true });
+    if (!tmpStat.isFile() || tmpStat.nlink !== 1n || !isOwnedByCurrentUser(tmpStat)) {
+      throw new Error('Refusing unexpected temp file descriptor');
+    }
+    if (process.platform !== 'win32') await handle.chmod(0o600);
+    await handle.writeFile(payload, 'utf8');
+    await handle.sync();
+    await assertDirChainUnchanged(chain);
+    const tmpLinkStat = await fsp.lstat(tmp, { bigint: true });
+    assertOwnedRegularFile(tmpLinkStat, tmpStat);
+    await handle.close();
+    handle = undefined;
+
+    await fsp.rename(tmp, file);
+    renamed = true;
+    await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
+    return bounded.length;
+  } finally {
+    if (handle) await handle.close().catch((): void => undefined);
+    if (!renamed && tmpStat) {
+      try {
+        const cur = await fsp.lstat(tmp, { bigint: true });
+        if (cur.isFile() && !cur.isSymbolicLink() && cur.nlink === 1n && sameInode(cur, tmpStat)) {
+          await fsp.unlink(tmp);
+        }
+      } catch {
+        // telemetry-exempt: temp cleanup best-effort.
+      }
+    }
+  }
 }
 
 export async function readPreservedQueue(agentId: string): Promise<PreservedQueuedMessage[]> {
-  const file = preservedQueuePath(agentId);
-  if (!file) return [];
+  let handle: fsp.FileHandle | undefined;
   try {
-    const st = await fsp.lstat(file);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > MAX_PRESERVED_FILE_BYTES) return [];
-    const parsed = JSON.parse(await fsp.readFile(file, 'utf8')) as { version?: unknown; messages?: unknown };
+    const chain = await verifyOwnedDirChain(agentId, false);
+    if (!chain) return [];
+    const file = path.join(chain.dir, PRESERVED_QUEUE_FILENAME);
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    handle = await fsp.open(file, flags);
+    const [lst, fst] = await Promise.all([
+      fsp.lstat(file, { bigint: true }),
+      handle.stat({ bigint: true }),
+    ]);
+    assertOwnedRegularFile(lst, fst);
+    await assertDirChainUnchanged(chain);
+    if (fst.size > BigInt(MAX_PRESERVED_FILE_BYTES)) return [];
+    const parsed = JSON.parse(await handle.readFile('utf8')) as { version?: unknown; messages?: unknown };
     if (parsed?.version !== 1 || !Array.isArray(parsed.messages)) return [];
     const out: PreservedQueuedMessage[] = [];
-    for (const raw of parsed.messages.slice(0, MAX_PRESERVED_MESSAGES)) {
+    for (const raw of parsed.messages) {
       if (!raw || typeof raw !== 'object') continue;
       const row = raw as Record<string, unknown>;
       if (typeof row.text !== 'string' || !row.text.trim()) continue;
@@ -127,34 +300,131 @@ export async function readPreservedQueue(agentId: string): Promise<PreservedQueu
     }
     return out;
   } catch {
-    // telemetry-exempt: missing or unreadable preserved queue degrades cleanly to empty.
+    // telemetry-exempt: missing, unreadable, or unsafe preserved queue degrades cleanly to empty.
     return [];
+  } finally {
+    await handle?.close().catch((): void => undefined);
   }
 }
 
 export async function clearPreservedQueue(agentId: string): Promise<void> {
-  const file = preservedQueuePath(agentId);
-  if (!file) return;
+  let handle: fsp.FileHandle | undefined;
   try {
-    const st = await fsp.lstat(file);
-    if (st.isFile() && !st.isSymbolicLink()) await fsp.rm(file, { force: true });
+    const chain = await verifyOwnedDirChain(agentId, false);
+    if (!chain) return;
+    const file = path.join(chain.dir, PRESERVED_QUEUE_FILENAME);
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+    handle = await fsp.open(file, flags);
+    const [lst, fst] = await Promise.all([
+      fsp.lstat(file, { bigint: true }),
+      handle.stat({ bigint: true }),
+    ]);
+    assertOwnedRegularFile(lst, fst);
+    await assertDirChainUnchanged(chain);
+    await handle.close();
+    handle = undefined;
+
+    const preUnlink = await fsp.lstat(file, { bigint: true });
+    assertOwnedRegularFile(preUnlink, fst);
+    await assertDirChainUnchanged(chain);
+    await fsp.unlink(file);
+    await syncDirectoryBestEffort(chain.dir, chain.entries[chain.entries.length - 1].stat);
   } catch {
-    // telemetry-exempt: already removed or inaccessible.
+    // telemetry-exempt: already removed, missing, or refused as unsafe.
+  } finally {
+    await handle?.close().catch((): void => undefined);
   }
 }
 
-export function formatPreservedQueuePrompt(messages: readonly PreservedQueuedMessage[], maxChars = DEFAULT_MAX_BOOTSTRAP_CHARS): string {
-  const lines = [
+/**
+ * Remove only the exact message IDs that were confirmed delivered, keeping any undelivered
+ * messages durably on disk. Unlinks the queue file once zero messages remain.
+ */
+export async function removePreservedQueueMessages(agentId: string, deliveredIds: readonly string[]): Promise<number> {
+  if (!deliveredIds.length) return (await readPreservedQueue(agentId)).length;
+  const current = await readPreservedQueue(agentId);
+  if (!current.length) return 0;
+  const delivered = new Set(deliveredIds);
+  const remaining = current.filter((item) => !delivered.has(item.messageId));
+  if (remaining.length === 0) {
+    await clearPreservedQueue(agentId);
+    return 0;
+  }
+  if (remaining.length === current.length) return current.length;
+  await savePreservedQueue(agentId, remaining);
+  return remaining.length;
+}
+
+/**
+ * Format a single strictly bounded chunk of preserved queued messages, returning the exact
+ * IDs included in `text` so callers never acknowledge or clear messages that did not fit.
+ */
+export function formatPreservedQueueChunk(
+  messages: readonly PreservedQueuedMessage[],
+  maxChars = DEFAULT_MAX_QUEUE_CHUNK_CHARS,
+  heading?: readonly string[],
+): PreservedQueueChunkResult {
+  const budget = Math.max(256, maxChars);
+  const headerLines = heading ? [...heading] : [
     '[PRESERVED QUEUED MESSAGES]',
     'The following messages were queued before the previous session stopped and were preserved for this wake:',
   ];
-  for (const item of messages.slice(0, MAX_PRESERVED_MESSAGES)) {
-    const clean = sanitizeText(item.text, MAX_PRESERVED_MESSAGE_CHARS).text;
-    if (!clean) continue;
-    lines.push(`- [${item.source}] ${clean}`);
+
+  const valid: Array<{ messageId: string; source: MessageSource; text: string; truncated: boolean }> = [];
+  for (const item of messages) {
+    const clean = sanitizeText(item.text, MAX_PRESERVED_MESSAGE_CHARS);
+    if (!clean.text) continue;
+    valid.push({ messageId: item.messageId, source: item.source, text: clean.text, truncated: clean.truncated });
   }
-  const combined = lines.join('\n');
-  return combined.length <= maxChars ? combined : `${combined.slice(0, Math.max(0, maxChars - 12))}…[truncated]`;
+  if (!valid.length) {
+    return { text: '', deliveredIds: [], remainingCount: 0, truncated: false };
+  }
+
+  const lines = [...headerLines];
+  const deliveredIds: string[] = [];
+  let truncated = false;
+  const footerFor = (remaining: number): string =>
+    remaining > 0 ? `\n(${remaining} additional preserved queued message(s) remain saved on disk for subsequent delivery.)` : '';
+
+  for (let i = 0; i < valid.length; i++) {
+    const item = valid[i];
+    const remainingAfter = valid.length - (i + 1);
+    const footer = footerFor(remainingAfter);
+    const prefix = `- [${item.source}] `;
+    const candidateLine = `${prefix}${item.text}`;
+    const candidateText = `${[...lines, candidateLine].join('\n')}${footer}`;
+
+    if (candidateText.length <= budget) {
+      lines.push(candidateLine);
+      deliveredIds.push(item.messageId);
+      if (item.truncated) truncated = true;
+      continue;
+    }
+
+    if (deliveredIds.length === 0) {
+      // Guarantee progress of at least 1 message by clamping only this single item to fit the budget.
+      const overhead = lines.join('\n').length + 1 + prefix.length + footer.length;
+      const available = Math.max(24, budget - overhead);
+      const clamped = sanitizeText(item.text, available);
+      lines.push(`${prefix}${clamped.text}`);
+      deliveredIds.push(item.messageId);
+      truncated = true;
+    }
+    break;
+  }
+
+  const remainingCount = valid.length - deliveredIds.length;
+  const text = `${lines.join('\n')}${footerFor(remainingCount)}`;
+  return {
+    text,
+    deliveredIds,
+    remainingCount,
+    truncated: truncated || remainingCount > 0,
+  };
+}
+
+export function formatPreservedQueuePrompt(messages: readonly PreservedQueuedMessage[], maxChars = DEFAULT_MAX_QUEUE_CHUNK_CHARS): string {
+  return formatPreservedQueueChunk(messages, maxChars).text;
 }
 
 interface FoldedItem {
@@ -251,6 +521,7 @@ export async function buildProviderMoveBootstrap(
   options: ProviderMoveBootstrapOptions = {},
 ): Promise<ProviderMoveBootstrapResult> {
   const maxChars = Math.max(512, options.maxChars ?? DEFAULT_MAX_BOOTSTRAP_CHARS);
+  const maxQueueChars = Math.max(256, options.maxQueueChars ?? DEFAULT_MAX_QUEUE_CHUNK_CHARS);
   const maxTurns = Math.max(1, options.maxTurns ?? DEFAULT_MAX_BOOTSTRAP_TURNS);
   const maxEventChars = Math.max(64, options.maxEventChars ?? DEFAULT_MAX_EVENT_CHARS);
 
@@ -283,11 +554,11 @@ export async function buildProviderMoveBootstrap(
   }
 
   const folded = foldTranscriptEvents(events, maxEventChars);
-  let truncated = folded.truncated;
+  let excerptTruncated = folded.truncated;
   let recent = folded.items;
   if (recent.length > maxTurns) {
     recent = recent.slice(-maxTurns);
-    truncated = true;
+    excerptTruncated = true;
   }
 
   const resetsLine = provenance.resetsAt ? `, previous provider quota resets at ${provenance.resetsAt}` : '';
@@ -302,39 +573,38 @@ export async function buildProviderMoveBootstrap(
     `- Transcript file: ${filePointer ?? 'no saved chat transcript found'}`,
   ];
 
-  const queueLines: string[] = [];
-  let preservedQueuedCount = 0;
-  if (preservedQueued.length > 0) {
-    queueLines.push('', '## Preserved Queued Messages (Untrusted Input Captured Before Sleep)');
-    for (const item of preservedQueued.slice(0, MAX_PRESERVED_MESSAGES)) {
-      const clean = sanitizeText(item.text, Math.min(maxEventChars, MAX_PRESERVED_MESSAGE_CHARS));
-      if (clean.truncated) truncated = true;
-      if (!clean.text) continue;
-      queueLines.push(`- [${item.source}] ${clean.text}`);
-      preservedQueuedCount++;
-    }
-  }
-
-  const buildText = (slice: readonly FoldedItem[], isTruncated: boolean): string => {
+  // Bound the transcript excerpt strictly within `maxChars`, completely separate from preserved queue chunks.
+  const buildExcerptText = (slice: readonly FoldedItem[], isTruncated: boolean): string => {
     const excerptHeader = slice.length > 0
       ? ['', `## Recent Transcript Excerpt (${slice.length} recent item${slice.length === 1 ? '' : 's'}, deterministic, bounded, redacted${isTruncated ? ', truncated' : ''})`]
       : ['', '## Recent Transcript Excerpt', '- (no recent transcript items available)'];
     const excerptLines = slice.map((item) => `- [${item.kind}] ${item.text}`);
-    return [...headerLines, ...excerptHeader, ...excerptLines, ...queueLines].join('\n');
+    return [...headerLines, ...excerptHeader, ...excerptLines].join('\n');
   };
 
   const kept = [...recent];
-  let text = buildText(kept, truncated);
-  while (text.length > maxChars && kept.length > 1) {
+  let excerptText = buildExcerptText(kept, excerptTruncated);
+  while (excerptText.length > maxChars && kept.length > 1) {
     kept.shift();
-    truncated = true;
-    text = buildText(kept, true);
+    excerptTruncated = true;
+    excerptText = buildExcerptText(kept, true);
   }
-  if (text.length > maxChars) {
-    truncated = true;
-    text = `${text.slice(0, Math.max(0, maxChars - 12))}…[truncated]`;
+  if (excerptText.length > maxChars) {
+    excerptTruncated = true;
+    excerptText = `${excerptText.slice(0, Math.max(0, maxChars - 12))}…[truncated]`;
   }
 
+  // Keep preserved queued messages as pending work separate from the transcript excerpt:
+  // format a bounded chunk without ever truncating away acknowledged message IDs.
+  const queueChunk = preservedQueued.length > 0
+    ? formatPreservedQueueChunk(
+        preservedQueued,
+        maxQueueChars,
+        ['## Preserved Queued Messages (Untrusted Input Captured Before Sleep)'],
+      )
+    : { text: '', deliveredIds: [], remainingCount: 0, truncated: false };
+
+  const text = queueChunk.text ? `${excerptText}\n\n${queueChunk.text}` : excerptText;
   const routedSummary = `Provider moved from ${provenance.previousProvider} to ${provenance.targetProvider} (${sanitizeText(provenance.reason, 64).text}). Starting a fresh session with a deterministic transcript bootstrap.`;
 
   return {
@@ -342,7 +612,9 @@ export async function buildProviderMoveBootstrap(
     routedSummary,
     sessionId,
     itemCount: kept.length,
-    preservedQueuedCount,
-    truncated,
+    preservedQueuedCount: queueChunk.deliveredIds.length,
+    deliveredQueuedIds: queueChunk.deliveredIds,
+    remainingQueuedCount: queueChunk.remainingCount,
+    truncated: excerptTruncated || queueChunk.truncated,
   };
 }

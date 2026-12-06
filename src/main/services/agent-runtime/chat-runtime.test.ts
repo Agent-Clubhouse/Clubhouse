@@ -3118,7 +3118,7 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
     const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
     const { runtime } = makeRuntime(driver);
     await runtime.start();
-    driver.last.emit({ type: 'turn_started', data: {} });
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     await flush();
     try {
       for (let i = 0; i < 21; i++) {
@@ -3138,7 +3138,7 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
     const driver = new FakeChatDriver('copilot_sdk', 'copilot-cli', STEERLESS);
     const { runtime } = makeRuntime(driver);
     await runtime.start();
-    driver.last.emit({ type: 'turn_started', turnId: 't1', data: {} });
+    driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
     await flush();
     try {
       await runtime.sendMessage('queued-before-freeze', { source: 'user', delivery: 'queued' });
@@ -3149,7 +3149,7 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
       await expect(runtime.sendMessage('late-while-frozen', { source: 'user', delivery: 'queued' })).rejects.toThrow(/frozen|stopping/i);
 
       // Turn ending while frozen must not drain the queued item out from under preservation.
-      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { reason: 'completed' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
       await flush();
       expect(driver.last.sent).toHaveLength(0);
       expect(freeze.snapshot().queuedMessages.map((m) => m.text)).toEqual(['queued-before-freeze']);
