@@ -49,8 +49,9 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
       />
       {showAutoRouting && (
         <AutoRoutingSection
-          projectPath={projectPath}
-          agentId={agent.id}
+          config={runtime.autoRouting}
+          lastSwitch={runtime.lastAutoSwitch}
+          onUpdate={runtime.saveAutoRouting}
           currentProvider={cli.id}
           providerOptions={cli.options}
         />

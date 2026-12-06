@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   DURABLE_AUTO_DEFAULT_LEVEL,
   formatAutoSwitchSummary,
@@ -39,50 +39,34 @@ function defaultOrder(
  * Live-editable so the user can pause, reorder, or pin at any time.
  */
 export function AutoRoutingSection({
-  projectPath,
-  agentId,
+  config: savedConfig,
+  lastSwitch = null,
+  onUpdate,
   currentProvider,
   providerOptions,
-  refreshKey = 0,
 }: {
-  projectPath: string;
-  agentId: string;
+  config: DurableAgentAutoRouting | null | undefined;
+  lastSwitch?: DurableAgentAutoSwitchRecord | null;
+  onUpdate: (next: DurableAgentAutoRouting) => Promise<void>;
   currentProvider: string;
   providerOptions: readonly AutoRoutingProviderOption[];
-  refreshKey?: number;
 }) {
-  const [config, setConfig] = useState<DurableAgentAutoRouting | null>(null);
-  const [lastSwitch, setLastSwitch] = useState<DurableAgentAutoSwitchRecord | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const config = normalizeDurableAgentAutoRouting(savedConfig);
   const candidateOptions = providerOptions.filter((o) => isAutoCandidateProvider(o.id));
   const labelOf = (id: string) =>
     candidateOptions.find((o) => o.id === id)?.displayName
     ?? providerDescriptor(id)?.displayName
     ?? id;
 
-  useEffect(() => {
-    let alive = true;
-    void window.clubhouse.agent.getDurableConfig(projectPath, agentId).then((saved) => {
-      if (!alive) return;
-      setConfig(normalizeDurableAgentAutoRouting(saved?.autoRouting));
-      setLastSwitch(saved?.lastAutoSwitch ?? null);
-    }).catch(() => {
-      // telemetry-exempt: defaults to off in UI if config cannot be read.
-    });
-    return () => { alive = false; };
-  }, [projectPath, agentId, refreshKey]);
-
   const commit = async (next: DurableAgentAutoRouting) => {
     setSaving(true);
     setError(null);
-    const prev = config;
-    setConfig(next);
     try {
-      await window.clubhouse.agent.updateDurableConfig(projectPath, agentId, { autoRouting: next });
+      await onUpdate(next);
     } catch (err) {
-      setConfig(prev);
       setError(err instanceof Error ? err.message : 'Could not save Auto routing settings.');
     } finally {
       setSaving(false);
