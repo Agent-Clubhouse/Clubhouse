@@ -371,7 +371,16 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
   const { evidence, created, originalLookup, originalHttp, originalHttps, originalConnect, originalWrite, originalEmit, prototype, originalSetProxy } = state;
   const fs = process.getBuiltinModule('fs');
   const logs = [];
-  let hasPrimaryError = false, hasCleanupError = false, cleanupError: unknown;
+  let hasCleanupError = false, cleanupError: unknown;
+  let result: {
+    logs: any[];
+    sessions: HtmlPreviewSessionCounters[];
+    fixtureProof: Array<Array<Record<string, unknown>>>;
+    distinctSessions: number;
+    unobservedRecords: number;
+    extraWindows: number;
+    diagnostics: HtmlPreviewDiagnostics;
+  };
   try {
     for (const record of evidence.records) {
       // Trusted main-process request bypasses page CSP and custom protocol handlers.
@@ -393,7 +402,7 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
         .map((record: any) => record.diag as HtmlPreviewSessionDiagnostics | undefined)
         .filter((diag: HtmlPreviewSessionDiagnostics | undefined): diag is HtmlPreviewSessionDiagnostics => !!diag),
     };
-    return {
+    result = {
       logs, sessions: evidence.records.map((record: any) => record.counters as HtmlPreviewSessionCounters),
       fixtureProof: evidence.records.map((record: any) => record.fixtureProof),
       distinctSessions: evidence.seenSessions.size,
@@ -401,9 +410,6 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
       extraWindows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length - evidence.windows,
       diagnostics,
     };
-  } catch (err) {
-    hasPrimaryError = true;
-    throw err;
   } finally {
     const steps: Array<() => void> = [
       () => { if (created) app.off('web-contents-created', created); },
@@ -420,6 +426,7 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
     for (const step of steps) {
       try { step(); } catch (err) { if (!hasCleanupError) { hasCleanupError = true; cleanupError = err; } }
     }
-    if (!hasPrimaryError && hasCleanupError) throw cleanupError;
   }
+  if (hasCleanupError) throw cleanupError;
+  return result;
 }
