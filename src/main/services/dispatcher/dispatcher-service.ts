@@ -747,10 +747,14 @@ export async function setDispatcherSetupStatus(status: Exclude<DispatcherSetupSt
  * model, as Settings' CLI change does, and Behavior gives both agents theirs,
  * so Choose models yourself goes off (#3191). Starts nothing.
  */
-export async function completeDispatcherSetup(input: DispatcherSetupInput): Promise<DispatcherState> {
+export async function completeDispatcherSetup(
+  input: DispatcherSetupInput,
+  options?: { assertCurrent?: () => void },
+): Promise<DispatcherState> {
   if (!isDispatcherEnabled()) throw new Error('Turn on the Dispatcher first, in Settings > Dispatcher.');
   if (!getProvider(input.provider)) throw new Error(`${input.provider} isn’t a provider Clubhouse knows.`);
   await enqueue(async () => {
+    options?.assertCurrent?.();
     // Setup picks one provider and a Behavior, so Behavior gives the models again (#3191). The picks are kept.
     await leaveModelsByHand();
     const coordinator = config ?? await readConfig();

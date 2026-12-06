@@ -9,6 +9,7 @@ import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './anne
 import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
+import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
@@ -36,6 +37,7 @@ import {
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
 import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
+import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
 import * as agentSettingsService from './agent-settings-service';
@@ -5836,6 +5838,198 @@ const handleLegacyDefaultsPreviewCopyNewRoute = legacyDefaultsReadRoute(async (c
   );
 }, 'legacy_defaults_preview_copy_new_failed');
 
+let annexDispatcherParityHost: ReturnType<typeof createDefaultAnnexDispatcherParityHost> | null = null;
+function getAnnexDispatcherParity() {
+  return (annexDispatcherParityHost ??= createDefaultAnnexDispatcherParityHost());
+}
+
+function decodeSafeDispatcherId(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw);
+    return isSafeRemoteDispatcherId(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function dispatcherParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<DispatcherParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or card/setup content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex dispatcher parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function dispatcherParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<DispatcherParityReply>,
+  errorCode: string,
+  maxBodyBytes: number,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('dispatcher_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (error) {
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or card/setup content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex dispatcher parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleDispatcherConnectableAgentsRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().listConnectableAgentsForRemote(authorized);
+}, 'dispatcher_connectable_agents_failed');
+
+const handleDispatcherAgentCardGetRoute = dispatcherParityReadRoute(async (ctx, match, authorized) => {
+  const agentId = decodeSafeDispatcherId(match[1]);
+  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readAgentCardForRemote(agentId, authorized);
+}, 'dispatcher_agent_card_read_failed');
+
+const handleDispatcherAgentCardSaveRoute = dispatcherParityWriteRoute(async (_ctx, match, body, authorized) => {
+  const agentId = decodeSafeDispatcherId(match[1]);
+  if (!agentId) return { status: 400, body: { error: 'invalid_id' } };
+  return getAnnexDispatcherParity().saveAgentCardForRemote(agentId, body, authorized);
+}, 'dispatcher_agent_card_save_failed', DISPATCHER_PARITY_LIMITS.maxCardBodyBytes);
+
+const handleDispatcherTeachingRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readTeachingForRemote(authorized);
+}, 'dispatcher_teaching_failed');
+
+const handleDispatcherCheckBehaviorRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'provider' && key !== 'level') return { status: 400, body: { error: 'invalid_query' } };
+  }
+  const providers = query.getAll('provider');
+  const levels = query.getAll('level');
+  if (providers.length !== 1 || levels.length !== 1) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().checkBehaviorForRemote(providers[0], levels[0], authorized);
+}, 'dispatcher_check_behavior_failed');
+
+const handleDispatcherSetupStatusRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setSetupStatusForRemote(body, authorized),
+  'dispatcher_setup_status_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherCompleteSetupRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().completeSetupForRemote(body, authorized),
+  'dispatcher_complete_setup_failed',
+  DISPATCHER_PARITY_LIMITS.maxSetupBodyBytes,
+);
+
+const handleDispatcherTryPersonalityRoute = dispatcherParityWriteRoute(
+  (ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, ctx.principal.fingerprint, authorized),
+  'dispatcher_try_personality_failed',
+  DISPATCHER_PARITY_LIMITS.maxCardBodyBytes,
+);
+
+const handleDispatcherLeadGetRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  if ([...query.keys()].length > 0) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().readLeadForRemote(authorized);
+}, 'dispatcher_lead_read_failed');
+
+const handleDispatcherLeadSetRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setLeadForRemote(body, authorized),
+  'dispatcher_lead_set_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadTakeBackRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().takeBackFromLeadForRemote(body, authorized),
+  'dispatcher_lead_take_back_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadFollowAgainRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().followLeadAgainForRemote(body, authorized),
+  'dispatcher_lead_follow_again_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherLeadOutboxRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().queueForLeadForRemote(body, authorized),
+  'dispatcher_lead_outbox_failed',
+  DISPATCHER_PARITY_LIMITS.maxLeadOutboxBodyBytes,
+);
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -8878,6 +9072,19 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/buffer$/, handler: handleAgentBufferRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/shell-busy$/, handler: handleShellBusyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/details(\?.*)?$/, handler: handleSelectedDispatcherDetailsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/connectable-agents(?:\?.*)?$/, handler: handleDispatcherConnectableAgentsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)(?:\?.*)?$/, handler: handleDispatcherAgentCardGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)$/, handler: handleDispatcherAgentCardSaveRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/teaching(?:\?.*)?$/, handler: handleDispatcherTeachingRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/setup\/check-behavior(?:\?.*)?$/, handler: handleDispatcherCheckBehaviorRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/status$/, handler: handleDispatcherSetupStatusRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/complete$/, handler: handleDispatcherCompleteSetupRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/try-personality$/, handler: handleDispatcherTryPersonalityRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/lead(?:\?.*)?$/, handler: handleDispatcherLeadGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead$/, handler: handleDispatcherLeadSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/take-back$/, handler: handleDispatcherLeadTakeBackRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/follow-again$/, handler: handleDispatcherLeadFollowAgainRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/lead\/outbox$/, handler: handleDispatcherLeadOutboxRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
