@@ -1121,7 +1121,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       }, () => true));
       expect(stalePartAdd.status).toBe(409);
       expect((stalePartAdd.body as { error: string }).error).toBe('stale');
-      expect((await service.listParts()).some((p) => p.name === 'Mutable')).toBe(false);
+      expect((await service.listParts('block')).some((p) => p.name === 'Mutable')).toBe(false);
 
       await fsp.writeFile(path.join(tplDir, 'mutable-tpl.json'), JSON.stringify({
         id: 'mutable-tpl',
