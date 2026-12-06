@@ -53,12 +53,13 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(classifyVitestProject('src/shared/icon-limits.test.ts')).toBe('shared');
       expect(classifyVitestProject('src/preload/index.test.ts')).toBe('preload');
       expect(classifyVitestProject('test/annex-v2/handoff-producer-admission.test.ts')).toBe('integration');
-      expect(classifyVitestProject('src\\main\\services\\handoff-apply.test.ts')).toBe('main');
+      expect(classifyVitestProject('src\\main\\services\\handoff-host.test.ts')).toBe('main');
+      expect(classifyVitestProject('src\\main\\services\\handoff-apply.git.test.ts')).toBe('io');
       expect(classifyVitestProject('./e2e/smoke.spec.ts')).toBe('unknown');
     });
 
     it('honors an explicit project attribute when provided', () => {
-      expect(classifyVitestProject('src/main/services/handoff-apply.test.ts', 'io')).toBe('io');
+      expect(classifyVitestProject('src/main/services/handoff-host.test.ts', 'io')).toBe('io');
     });
   });
 
@@ -408,7 +409,7 @@ describe('unit-slow-files-report (#4526)', () => {
     it('supports --json output and reads GITHUB_RUN_ATTEMPT from env', () => {
       const xmlPath = path.join(tempDir, 'test-results.xml');
       writeFileSync(xmlPath, junitXml([
-        '  <testsuite name="src/main/services/handoff-host-transfer.test.ts" tests="44" failures="0" errors="0" skipped="0" time="251.0"></testsuite>',
+        '  <testsuite name="src/main/services/handoff-host-transfer.git.test.ts" tests="44" failures="0" errors="0" skipped="0" time="251.0"></testsuite>',
       ]), 'utf8');
 
       let stdout = '';

@@ -105,7 +105,6 @@ function RemoteAgentRow({ agent, satelliteId, detailedStatus, iconDataUrl, navig
         {statusLabel}
       </span>
 
-      {/* Inline action buttons */}
       <div className="flex items-center gap-0.5 flex-shrink-0 ml-auto opacity-0 group-hover:opacity-100 transition-opacity" data-testid="satellite-agent-actions">
         {primaryAction && (
           <button
@@ -144,7 +143,6 @@ function RemoteProjectCard({ project, agents, satelliteId, agentIcons, detailedS
       className="bg-ctp-mantle border border-surface-0 rounded-xl overflow-hidden hover:border-surface-2 transition-colors"
       data-testid={`satellite-project-card-${project.id}`}
     >
-      {/* Project header */}
       <div className="flex items-center gap-3 px-5 py-4">
         <button
           onClick={() => onSelect(project.id)}
@@ -167,7 +165,6 @@ function RemoteProjectCard({ project, agents, satelliteId, agentIcons, detailedS
           </div>
         </button>
 
-        {/* Status pills */}
         <div className="flex items-center gap-1.5 flex-shrink-0">
           {statusDots.map((d) => (
             <span
@@ -182,7 +179,6 @@ function RemoteProjectCard({ project, agents, satelliteId, agentIcons, detailedS
         </div>
       </div>
 
-      {/* Agent rows */}
       {agents.length > 0 && (
         <div className="border-t border-surface-0 px-2 py-1.5">
           {agents.slice(0, 5).map((a) => (
@@ -356,7 +352,6 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
             Open settings
           </Button>
         </div>
-        {/* Header */}
         <div className="flex items-center gap-3 mb-6">
           <div
             className="w-10 h-10 rounded-lg flex items-center justify-center text-white flex-shrink-0"
@@ -400,7 +395,6 @@ export function SatelliteDashboard({ activeHostId }: SatelliteDashboardProps) {
 
         <SatelliteStats projects={projects} agents={agents} detailedStatuses={remoteAgentDetailedStatus} />
 
-        {/* Projects */}
         {projects.length > 0 && (
           <>
             <h2 className="text-sm font-semibold text-ctp-subtext1 uppercase tracking-wider mb-3">Projects</h2>

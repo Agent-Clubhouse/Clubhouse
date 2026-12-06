@@ -618,8 +618,8 @@ export const ATTR = {
     'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings',
     // Scribe runtime lifecycle tools (#4755)
     'start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes',
-    // Scribe Tier 2 zero-token calibration summary (#4758 PR A)
-    'scribe_calibration_summary',
+    // Scribe Tier 2 calibration, synthesis judge, and shadow comparison (#4758)
+    'scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow',
     'other',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),
@@ -1139,6 +1139,9 @@ export const ATTR = {
     'POST /api/v1/marketplace/operations',
     'GET /api/v1/identity',
     'GET /api/v1/annex/status',
+    'GET /api/v1/annex/settings',
+    'GET /api/v1/annex/network-members',
+    'POST /api/v1/annex/devices/rename',
     'GET /api/v1/annex/update-recovery',
     'GET /api/v1/status',
     'GET /api/v1/projects',

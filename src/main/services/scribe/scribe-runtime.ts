@@ -52,6 +52,7 @@ import {
   type ScribeInactivityAlert,
 } from './inactivity-alerts';
 import { markScribePassHelper, unmarkScribePassHelper } from './scribe-helper-tracker';
+import { reapOrphanedScribeJudgeHelpers, stopScribeJudgeEngine } from './scribe-judge';
 import { validateScribeId } from './scribe-paths';
 import { scrubScribeText, scrubScribeValue } from './scribe-scrubber';
 import { isScribeEnabled } from './scribe-settings';
@@ -220,6 +221,8 @@ export interface ScribeRuntimeDeps {
   launchScribePass: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
   isScribeHelperInStore: (helperAgentId: string) => Promise<ScribeHelperVerification>;
   disposeScribeHelper: (helperAgentId: string) => Promise<void>;
+  reapOrphanedJudgeHelpers?: () => Promise<void>;
+  stopJudgeEngine?: () => void;
 }
 
 // ── Target & Prompt Helpers ──────────────────────────────────────────────────
@@ -566,6 +569,16 @@ export class ScribeRuntime {
       }
     }
 
+    // Reap any orphaned Tier 2 judge/shadow helpers persisted before an earlier shutdown/crash.
+    if (this.deps.reapOrphanedJudgeHelpers) {
+      await this.deps.reapOrphanedJudgeHelpers().catch((err) => {
+        // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+        appLog(NS, 'warn', 'Could not reap orphaned Scribe judge helpers on startup', {
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+      });
+    }
+
     const active = scribes.filter((s) => s.status === 'active');
     if (active.length === 0) return;
 
@@ -628,6 +641,8 @@ export class ScribeRuntime {
         },
       );
     }
+    // Abort and dispose any in-flight Tier 2 judge/shadow helpers on shutdown.
+    this.deps.stopJudgeEngine?.();
   }
 
   // ── Lifecycle API ──────────────────────────────────────────────────────────
@@ -1322,6 +1337,8 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
     model: req.model,
     ...(req.effort ? { effort: req.effort } : {}),
     access: req.access,
+    ...(req.sandbox ? { sandbox: req.sandbox } : {}),
+    ...(req.approvalPolicy ? { approvalPolicy: req.approvalPolicy } : {}),
     parentAgentId: dispatcherId,
     parentProjectPath: dispatcherPath,
     disposable: true,
@@ -1446,6 +1463,8 @@ export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {
     launchScribePass: defaultLaunchScribePass,
     isScribeHelperInStore: defaultIsScribeHelperInStore,
     disposeScribeHelper: defaultDisposeScribeHelper,
+    reapOrphanedJudgeHelpers: reapOrphanedScribeJudgeHelpers,
+    stopJudgeEngine: stopScribeJudgeEngine,
   };
 }
 

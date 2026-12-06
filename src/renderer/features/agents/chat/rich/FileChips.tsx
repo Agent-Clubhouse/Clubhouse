@@ -25,6 +25,7 @@ import { MarkdownPreview } from '../../../../plugins/builtin/files/MarkdownPrevi
 import { HtmlPreview } from '../../../../components/HtmlPreview';
 import { isHtmlFile } from '../../../../utils/html-preview';
 import { languageFromPath, ReadOnlyMonacoEditor } from '../../../../plugins/builtin/canvas/ReadOnlyMonacoEditor';
+import { rendererLog } from '../../../../plugins/renderer-logger';
 import { findFilePaths, namesFileClearly, wholeFilePath, type FilePathMatch } from './file-paths';
 import { dataUrlOf } from './media';
 import { PdfPreview } from './PdfPreview';
@@ -172,7 +173,37 @@ export function clearFileChipCache(): void {
 
 // ── Preview ───────────────────────────────────────────────────────────────
 
-interface Target { path: string; line?: number; col?: number; kind: string; anchor: DOMRect }
+interface Target { path: string; line?: number; col?: number; kind: string; anchor: DOMRect; anchorEl: Element }
+
+/** Minimum anchor shift (px) that counts as the transcript actually scrolling away. */
+const ANCHOR_SCROLL_CLOSE_PX = 8;
+
+function isScrollableAncestor(scrollTarget: EventTarget | null, anchorEl: Element): boolean {
+  if (!scrollTarget) return false;
+  if (scrollTarget === window || scrollTarget === document) return true;
+  return scrollTarget instanceof Node && scrollTarget.contains(anchorEl);
+}
+
+function hasLayoutRect(rect: DOMRect): boolean {
+  return rect.width > 0 || rect.height > 0 || rect.top !== 0 || rect.left !== 0;
+}
+
+function anchorMovedPx(initial: DOMRect, anchorEl: Element): number | null {
+  if (!anchorEl.isConnected) return Infinity;
+  const current = anchorEl.getBoundingClientRect();
+  if (!hasLayoutRect(initial) && !hasLayoutRect(current)) return null;
+  return Math.max(Math.abs(current.top - initial.top), Math.abs(current.left - initial.left));
+}
+
+function scrollTargetKind(scrollTarget: EventTarget | null): 'window' | 'document' | 'stream' | 'code' | 'ancestor' {
+  if (scrollTarget === window) return 'window';
+  if (scrollTarget === document) return 'document';
+  if (scrollTarget instanceof Element) {
+    if (scrollTarget.getAttribute('data-testid') === 'chat-stream') return 'stream';
+    if (scrollTarget.tagName === 'PRE') return 'code';
+  }
+  return 'ancestor';
+}
 
 /** `:line` or `:line:col`, as the chip wrote it. */
 function locationSuffix(target: Target): string {
@@ -303,10 +334,26 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
     return () => { cancelled = true; };
   }, [agentId, target.path]);
   useEffect(() => {
+    const openedAt = performance.now();
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     const onDown = (e: MouseEvent) => { if (el.current && !el.current.contains(e.target as Node)) onClose(); };
-    // It's placed by the chip: once the transcript scrolls it would point at the wrong line.
-    const onScroll = (e: Event) => { if (el.current && !el.current.contains(e.target as Node)) onClose(); };
+    // It's placed by the chip: dismiss only when a scrollable ancestor of the chip
+    // moves it away (ignoring unrelated scrollers, queued 0-delta scrolls from open,
+    // and sub-threshold settle shifts).
+    const onScroll = (e: Event) => {
+      if (!el.current || (e.target instanceof Node && el.current.contains(e.target))) return;
+      if (target.anchorEl.isConnected && !isScrollableAncestor(e.target, target.anchorEl)) return;
+      const moved = anchorMovedPx(target.anchor, target.anchorEl);
+      if (moved !== null && moved < ANCHOR_SCROLL_CLOSE_PX) return;
+      rendererLog('app:chat', 'debug', 'File preview dismissed by scroll', {
+        meta: {
+          targetKind: scrollTargetKind(e.target),
+          movedPx: moved === null ? -1 : Number.isFinite(moved) ? Math.round(moved) : -2,
+          elapsedMs: Math.round(performance.now() - openedAt),
+        },
+      });
+      onClose();
+    };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('mousedown', onDown, true);
     window.addEventListener('scroll', onScroll, true);
@@ -315,7 +362,7 @@ function FilePreviewPopover({ agentId, target, onClose }: { agentId: string; tar
       window.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [onClose]);
+  }, [onClose, target.anchor, target.anchorEl]);
   const act = async (action: 'open' | 'reveal') => {
     try {
       const result = await window.clubhouse.chat.fileAction(agentId, target.path, action);
@@ -386,7 +433,7 @@ export function FileChipProvider({ agentId, children }: { agentId: string | null
   const [target, setTarget] = useState<Target | null>(null);
   const close = useCallback(() => setTarget(null), []);
   const openPath = useCallback((path: string, kind: string, anchor: Element) => {
-    setTarget({ path, kind, anchor: anchor.getBoundingClientRect() });
+    setTarget({ path, kind, anchor: anchor.getBoundingClientRect(), anchorEl: anchor });
   }, []);
   if (!agentId) return <>{children}</>;
   const open = (chip: Element) => {
@@ -398,6 +445,7 @@ export function FileChipProvider({ agentId, children }: { agentId: string | null
       path,
       kind: chip.getAttribute(FILE_ATTR) ?? 'other',
       anchor: chip.getBoundingClientRect(),
+      anchorEl: chip,
       ...(line >= 1 && { line, ...(col >= 1 && { col }) }),
     });
   };
