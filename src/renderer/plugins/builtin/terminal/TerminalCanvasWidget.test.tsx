@@ -1,3 +1,4 @@
+import React from 'react';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
@@ -6,7 +7,19 @@ import { createMockAPI } from '../../testing';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 import { useToastStore } from '../../../stores/toastStore';
 
-vi.mock('../../../features/terminal/ShellTerminal', () => ({ ShellTerminal: () => <div data-testid="shell" /> }));
+const shellMountSpy = vi.fn();
+const shellUnmountSpy = vi.fn();
+vi.mock('../../../features/terminal/ShellTerminal', () => ({
+  ShellTerminal: () => {
+    React.useEffect(() => {
+      shellMountSpy();
+      return () => {
+        shellUnmountSpy();
+      };
+    }, []);
+    return <div data-testid="shell" />;
+  },
+}));
 
 const projectId = 'remote||sat||project';
 
@@ -112,4 +125,32 @@ it.each([false, true])('retains shells on unmount and cancels pending lookup (re
   if (!resolvedFirst) await act(async () => { resolve(''); });
   expect(kill).not.toHaveBeenCalled();
   expect(spawnShell).not.toHaveBeenCalled();
+});
+
+it('remounts ShellTerminal on local canvas terminal restart even when spawn resolves in one batch', async () => {
+  shellMountSpy.mockClear();
+  shellUnmountSpy.mockClear();
+  const kill = vi.spyOn(window.clubhouse.pty, 'kill').mockResolvedValue(undefined);
+  const spawnShell = vi.spyOn(window.clubhouse.pty, 'spawnShell').mockResolvedValue(undefined);
+  vi.spyOn(window.clubhouse.pty, 'getBuffer').mockResolvedValue('');
+  vi.spyOn(window.clubhouse.pty, 'onExit').mockReturnValue(vi.fn());
+  const props = {
+    widgetId: 'local-restart',
+    metadata: { cwd: '/project', projectId: 'project' },
+    api: { context: { mode: 'app' }, projects: { list: () => [{ id: 'project', name: 'Project', path: '/project' }] } },
+    onUpdateMetadata: vi.fn(),
+    size: { width: 480, height: 360 },
+  } as unknown as CanvasWidgetComponentProps;
+
+  render(<TerminalCanvasWidget {...props} />);
+  await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
+  expect(shellMountSpy).toHaveBeenCalledTimes(1);
+  expect(shellUnmountSpy).toHaveBeenCalledTimes(0);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Restart terminal' }));
+  await waitFor(() => expect(spawnShell).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
+  expect(kill).toHaveBeenCalledTimes(1);
+  expect(shellUnmountSpy).toHaveBeenCalledTimes(1);
+  expect(shellMountSpy).toHaveBeenCalledTimes(2);
 });
