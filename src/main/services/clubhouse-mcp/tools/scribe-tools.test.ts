@@ -41,6 +41,7 @@ import { mcpAdapter } from '../mcp-adapter';
 import { setMcpCaller, _resetMcpCallGateForTesting } from '../mcp-call-gate';
 import { _resetOrchestrationGateForTesting } from '../orchestration-gate';
 import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry';
+import { checkToolGrant } from '../grant-check';
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
@@ -329,10 +330,22 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     const stopped = await callTool('dispatcher', 'stop_scribe', { scribeId: 'grant-watch-1' });
     expect(stopped.isError).toBeFalsy();
 
-    // Setting agent.create on my_helpers to Ask first also refuses autonomous start_scribe without approval.
+    // Setting agent.create on my_helpers to Ask first refuses up front with not_allowed
+    // across start_scribe, update_scribe, and extend_scribe without raising a dead-end approval prompt.
     await updateAgentGrantChanges('dispatcher', () => ({
       changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
     }));
+    // Tool-level grant check lets Ask first reach the tool handler (no ask_first prompt) where it refuses cleanly.
+    const askGrantCheck = checkToolGrant(
+      'dispatcher',
+      [
+        { actions: ['agent.observe'], target: 'app' },
+        { actions: ['agent.create'], target: 'my_helpers', askHandledByTool: true },
+      ],
+      {},
+    );
+    expect(askGrantCheck).toEqual({ ok: true });
+
     const refusedAsk = await callTool('dispatcher', 'start_scribe', {
       id: 'grant-watch-3',
       brief: 'Blocked while ask first.',
@@ -340,6 +353,21 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
       expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
     });
     expect(refusedAsk.isError).toBe(true);
+    expect(JSON.parse(refusedAsk.content[0].text).error.code).toBe('not_allowed');
+
+    const refusedUpdateAsk = await callTool('dispatcher', 'update_scribe', {
+      scribeId: 'grant-watch-1',
+      brief: 'Blocked update while ask first.',
+    });
+    expect(refusedUpdateAsk.isError).toBe(true);
+    expect(JSON.parse(refusedUpdateAsk.content[0].text).error.code).toBe('not_allowed');
+
+    const refusedExtendAsk = await callTool('dispatcher', 'extend_scribe', {
+      scribeId: 'grant-watch-1',
+      addMinutes: 15,
+    });
+    expect(refusedExtendAsk.isError).toBe(true);
+    expect(JSON.parse(refusedExtendAsk.content[0].text).error.code).toBe('not_allowed');
   });
 
   it('refuses MCP start_scribe with scribe_disabled when enabled is false while allowing extend_scribe and preserving saved settings (#4878)', async () => {

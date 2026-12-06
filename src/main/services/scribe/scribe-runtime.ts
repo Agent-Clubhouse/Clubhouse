@@ -136,6 +136,7 @@ export interface UpdateScribeInput {
   expiresAt?: string;
   wakePolicy?: ScribeWakePolicy;
   inactivityAlerts?: ScribeInactivityAlert[];
+  callerAgentId?: string;
 }
 
 export interface ExtendScribeInput {
@@ -188,6 +189,8 @@ export interface ScribePassRunResult {
   helperAgentId?: string;
 }
 
+export type ScribeHelperVerification = 'scribe' | 'not_scribe' | 'unknown';
+
 export interface ScribeRuntimeDeps {
   clock: ScribeRuntimeClock;
   store: ScribeStore;
@@ -215,6 +218,7 @@ export interface ScribeRuntimeDeps {
   ) => Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }>;
   resolveMinimumProvider: (preferredProvider?: string) => Promise<MinimumProviderResolution | { ok: false; message: string }>;
   launchScribePass: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
+  isScribeHelperInStore: (helperAgentId: string) => Promise<ScribeHelperVerification>;
   disposeScribeHelper: (helperAgentId: string) => Promise<void>;
 }
 
@@ -524,17 +528,35 @@ export class ScribeRuntime {
 
     const scribes = await this.deps.store.listScribes();
 
-    // Reap any persisted pass helper left behind by an earlier shutdown or crash.
+    // Reap any persisted pass helper left behind by an earlier shutdown or crash,
+    // after verifying it is actually a Scribe helper in the dispatcher-helpers store.
+    // On 'unknown' (e.g., unreadable/mid-flush store), retain helperAgentId for a later boot.
     for (const rec of scribes) {
       if (rec.helperAgentId) {
         const orphanedId = rec.helperAgentId;
         unmarkScribePassHelper(orphanedId);
-        await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
-          // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
-          appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
-            meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
-          });
+        const verdict: ScribeHelperVerification = await this.deps.isScribeHelperInStore(orphanedId).catch(() => {
+          // telemetry-exempt: unreadable store returns 'unknown' so the reference is preserved for retry
+          return 'unknown' as const;
         });
+        if (verdict === 'unknown') {
+          appLog(NS, 'warn', 'Deferring startup reap because dispatcher-helpers could not be read; keeping helperAgentId', {
+            meta: { scribeId: rec.id, helperAgentId: orphanedId },
+          });
+          continue;
+        }
+        if (verdict === 'scribe') {
+          await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
+            // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+            appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
+              meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
+            });
+          });
+        } else {
+          appLog(NS, 'warn', 'Skipping startup reap for helperAgentId not verified as a Scribe helper in dispatcher-helpers', {
+            meta: { scribeId: rec.id, helperAgentId: orphanedId },
+          });
+        }
         await this.deps.store.registerScribe({ id: rec.id, helperAgentId: '' }).catch((err) => {
           // telemetry-exempt: logged; best-effort cleanup of stale helper reference
           appLog(NS, 'warn', 'Could not clear reaped Scribe helper reference', {
@@ -703,6 +725,13 @@ export class ScribeRuntime {
 
   async updateScribe(scribeId: string, patch: UpdateScribeInput): Promise<ScribeRecord> {
     const id = validateScribeId(scribeId, 'scribeId');
+    const callerId = patch.callerAgentId ?? this.deps.dispatcherAgentId() ?? undefined;
+    if (callerId) {
+      const allowed = await this.deps.checkHelperCreationAllowed(callerId, { checkCap: false });
+      if (allowed.ok === false) {
+        throw new ScribeNotAllowedError(allowed.message);
+      }
+    }
     const existing = await this.deps.store.getScribe(id);
     if (!existing) throw new Error(`Unknown scribe: ${id}`);
     if (existing.status !== 'active' && existing.status !== 'paused') {
@@ -800,28 +829,53 @@ export class ScribeRuntime {
     this.deps.unregisterCollectorTargets(id);
     this.deps.unregisterInactivityRulesForScribe(id);
 
-    // Cleanly dispose any in-flight or persisted scribe helper (findings remain intact in <baseDir>/scribe/findings/).
+    // Cleanly dispose any in-flight or verified persisted scribe helper (findings remain intact in <baseDir>/scribe/findings/).
     const refreshed = await this.deps.store.getScribe(id);
-    const helpersToDispose = new Set<string>();
     const inFlightHelper = this.activePassHelperByScribe.get(id);
-    if (inFlightHelper) helpersToDispose.add(inFlightHelper);
-    if (refreshed?.helperAgentId) helpersToDispose.add(refreshed.helperAgentId);
+    let keepPersistedHelperRef = false;
 
-    for (const helperId of helpersToDispose) {
-      this.activePassHelpers.delete(helperId);
-      if (this.activePassHelperByScribe.get(id) === helperId) {
-        this.activePassHelperByScribe.delete(id);
-      }
-      this.disposedByStop.add(helperId);
-      unmarkScribePassHelper(helperId);
-      await this.deps.disposeScribeHelper(helperId).catch((err) => {
+    if (inFlightHelper) {
+      this.activePassHelpers.delete(inFlightHelper);
+      this.activePassHelperByScribe.delete(id);
+      this.disposedByStop.add(inFlightHelper);
+      unmarkScribePassHelper(inFlightHelper);
+      await this.deps.disposeScribeHelper(inFlightHelper).catch((err) => {
         // telemetry-exempt: logged; best-effort cleanup
-        appLog(NS, 'warn', 'Could not dispose Scribe helper during stop', {
-          meta: { scribeId: id, helperId, error: err instanceof Error ? err.message : String(err) },
+        appLog(NS, 'warn', 'Could not dispose in-flight Scribe helper during stop', {
+          meta: { scribeId: id, helperId: inFlightHelper, error: err instanceof Error ? err.message : String(err) },
         });
       });
     }
-    if (refreshed?.helperAgentId || inFlightHelper) {
+
+    if (refreshed?.helperAgentId && refreshed.helperAgentId !== inFlightHelper) {
+      const persistedId = refreshed.helperAgentId;
+      this.activePassHelpers.delete(persistedId);
+      this.disposedByStop.add(persistedId);
+      unmarkScribePassHelper(persistedId);
+      const verdict: ScribeHelperVerification = await this.deps.isScribeHelperInStore(persistedId).catch(() => {
+        // telemetry-exempt: unreadable store defers cleanup so a real scribe helper is not leaked
+        return 'unknown' as const;
+      });
+      if (verdict === 'unknown') {
+        keepPersistedHelperRef = true;
+        appLog(NS, 'warn', 'Deferring stop disposal because dispatcher-helpers could not be read; keeping helperAgentId', {
+          meta: { scribeId: id, helperId: persistedId },
+        });
+      } else if (verdict === 'scribe') {
+        await this.deps.disposeScribeHelper(persistedId).catch((err) => {
+          // telemetry-exempt: logged; best-effort cleanup
+          appLog(NS, 'warn', 'Could not dispose persisted Scribe helper during stop', {
+            meta: { scribeId: id, helperId: persistedId, error: err instanceof Error ? err.message : String(err) },
+          });
+        });
+      } else {
+        appLog(NS, 'warn', 'Skipping stop disposal for helperAgentId not verified as a Scribe helper in dispatcher-helpers', {
+          meta: { scribeId: id, helperId: persistedId },
+        });
+      }
+    }
+
+    if (!keepPersistedHelperRef && (refreshed?.helperAgentId || inFlightHelper)) {
       await this.deps.store.registerScribe({ id, helperAgentId: '' });
     }
 
@@ -1328,7 +1382,24 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
   });
 }
 
-async function defaultDisposeScribeHelper(helperAgentId: string): Promise<void> {
+export async function defaultIsScribeHelperInStore(helperAgentId: string): Promise<ScribeHelperVerification> {
+  try {
+    const cfg = await agentConfig.getDurableConfig(getDispatcherHelpersPath(), helperAgentId);
+    return cfg?.scribe === true ? 'scribe' : 'not_scribe';
+  } catch {
+    // telemetry-exempt: distinguish unreadable store ('unknown') from confirmed non-scribe/absent ('not_scribe')
+    return 'unknown';
+  }
+}
+
+export async function defaultDisposeScribeHelper(helperAgentId: string): Promise<void> {
+  const verdict = await defaultIsScribeHelperInStore(helperAgentId);
+  if (verdict !== 'scribe') {
+    appLog(NS, 'warn', 'Refusing to dispose helper not confirmed as a Scribe helper in dispatcher-helpers', {
+      meta: { helperAgentId, verdict },
+    });
+    return;
+  }
   const helpersStorePath = getDispatcherHelpersPath();
   try {
     if (agentSystem.isAgentRunning(helperAgentId)) {
@@ -1373,6 +1444,7 @@ export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {
     checkHelperCreationAllowed: defaultCheckHelperCreationAllowed,
     resolveMinimumProvider: defaultResolveMinimumProvider,
     launchScribePass: defaultLaunchScribePass,
+    isScribeHelperInStore: defaultIsScribeHelperInStore,
     disposeScribeHelper: defaultDisposeScribeHelper,
   };
 }
