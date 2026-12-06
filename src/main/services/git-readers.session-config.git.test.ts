@@ -130,7 +130,7 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
     expect(localNumstat.map((e) => e.path)).toEqual(['src/app.ts']);
     const annexNumstat = await gitRead.readNumstat(repo, startSha);
     expect(annexNumstat.status).toBe(200);
-    expect((annexNumstat.body as Array<{ path: string }>).map((e) => e.path)).toEqual(['src/app.ts']);
+    expect((annexNumstat.body as { entries: Array<{ path: string }> }).entries.map((e) => e.path)).toEqual(['src/app.ts']);
 
     // Branch changes (generic + Annex) including uncommitted count
     const localBranch = await gitService.getBranchChanges(repo, 'main', true);

@@ -7,7 +7,7 @@ import type { CanvasWidgetMetadata } from '../../../../shared/plugin-types';
 import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { TerminalCanvasWidget } from '../terminal/TerminalCanvasWidget';
 import { FileViewerCanvasWidget } from '../files/FileViewerCanvasWidget';
-import { openableWorktrees } from './remote-worktrees';
+import { listRemoteWorktreesResult, openableWorktrees } from './remote-worktrees';
 
 const shellIo = vi.hoisted(() => ({ current: undefined as { writeBinary?(sessionId: string, data: string): void } | undefined }));
 vi.mock('../../../features/terminal/ShellTerminal', () => ({ ShellTerminal: ({ io }: { io?: typeof shellIo.current }) => { shellIo.current = io; return <div data-testid="shell" />; } }));
@@ -46,8 +46,10 @@ describe('canvas cards of a remote project’s worktrees (#4669)', () => {
     window.clubhouse.annexClient.fileOperation = fileOperation as never;
   });
 
-  it('can open only a worktree an agent owns', () => {
+  it('can open only a worktree an agent owns and preserves truncated from bounded replies', async () => {
     expect(openableWorktrees(entries).map((w) => w.agentId)).toEqual(['owner']);
+    gitOperation.mockResolvedValueOnce({ entries, truncated: true });
+    await expect(listRemoteWorktreesResult('sat', 'project')).resolves.toEqual({ entries, truncated: true });
   });
 
   const terminal = (cwd: string) => {

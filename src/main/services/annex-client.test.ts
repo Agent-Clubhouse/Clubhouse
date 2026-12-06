@@ -412,11 +412,49 @@ describe('annex-client', () => {
       } finally { annexClient.stopClient(); annexControl.resetControlForTests(); }
     }
 
-    it('asks the host for line counts and HEAD, and unwraps the sha', async () => {
-      await host((path) => path.includes('head-sha') ? { sha } : [], async (asked) => {
+    it('asks the host for line counts and HEAD, unwraps the sha, and carries truncated + shape checks for diff-numstat and list-worktrees (#4669)', async () => {
+      let numstatBody: unknown = { entries: [] };
+      let worktreesBody: unknown = { entries: [{ path: '/host/repo', label: 'repo', branch: 'main', isBare: false }] };
+      await host((path) => {
+        if (path.includes('head-sha')) return { sha };
+        if (path.includes('list-worktrees')) return worktreesBody;
+        return numstatBody;
+      }, async (asked) => {
         await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'head-sha' })).resolves.toBe(sha);
-        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha, agentId: 'a', expectedWorktreePath: '/wt' })).resolves.toEqual([]);
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha, agentId: 'a', expectedWorktreePath: '/wt' }))
+          .resolves.toEqual({ entries: [], truncated: false });
         expect(asked).toEqual(['/api/v1/projects/p/git/head-sha', `/api/v1/projects/p/git/diff-numstat?agentId=a&expectedWorktreePath=%2Fwt&base=${sha}`]);
+
+        // Carries truncated: true from capped host replies.
+        numstatBody = { entries: [{ path: 'a.ts', added: 2, removed: 1, binary: false }], truncated: true };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', base: sha }))
+          .resolves.toEqual({ entries: [{ path: 'a.ts', added: 2, removed: 1, binary: false }], truncated: true });
+
+        // Backward-compatible with legacy bare-array replies.
+        numstatBody = [{ path: 'b.ts', added: 1, removed: 0, binary: false }];
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .resolves.toEqual({ entries: [{ path: 'b.ts', added: 1, removed: 0, binary: false }], truncated: false });
+
+        // Worktrees carry truncated and optional agent owner fields.
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .resolves.toEqual({ entries: [{ path: '/host/repo', label: 'repo', branch: 'main', isBare: false }], truncated: false });
+        worktreesBody = { entries: [{ path: '/host/wt', label: 'wt', branch: 'feat', isBare: false, agentId: 'a1', agentRoot: '/host/wt' }], truncated: true };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .resolves.toEqual({ entries: [{ path: '/host/wt', label: 'wt', branch: 'feat', isBare: false, agentId: 'a1', agentRoot: '/host/wt' }], truncated: true });
+
+        // Rejects malformed reply shapes.
+        numstatBody = { entries: [{ path: 'a.ts', added: 'bad', removed: 0, binary: false }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .rejects.toThrow('Invalid git diff-numstat response');
+        numstatBody = { entries: [], truncated: 'yes' };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat' }))
+          .rejects.toThrow('Invalid git diff-numstat response');
+        worktreesBody = { entries: [{ path: '/wt', label: 123, branch: 'main', isBare: false }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
+        worktreesBody = { entries: [], truncated: 1 };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
       });
     });
 

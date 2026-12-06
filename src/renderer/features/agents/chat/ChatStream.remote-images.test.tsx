@@ -50,7 +50,6 @@ describe('remote transcript host isolation with real contexts and remote-only me
   const LINKS = '[report](/etc/passwd) [drive](C:/Windows/system.ini) [file](file:///etc/passwd) [relative](./notes.md) [folder](/etc/) ![local](/etc/private.png)';
   const neverLocal = () => {
     expect(window.clubhouse.file.preview).not.toHaveBeenCalled();
-    expect(window.clubhouse.chat.importLocalImage).not.toHaveBeenCalled();
     expect(window.clubhouse.chat.mediaAction).not.toHaveBeenCalled();
     expect(window.clubhouse.git.githubRepo).not.toHaveBeenCalled();
   };
@@ -62,20 +61,24 @@ describe('remote transcript host isolation with real contexts and remote-only me
     for (const label of ['report', 'drive', 'file', 'relative', 'folder']) fireEvent.click(screen.getByText(label));
     await flush();
     neverLocal();
+    expect(window.clubhouse.chat.importLocalImage).not.toHaveBeenCalled();
     expect(window.clubhouse.chat.openLink).not.toHaveBeenCalled();
     expect(window.clubhouse.chat.statPaths).not.toHaveBeenCalled();
     expect(window.clubhouse.chat.readFilePreview).not.toHaveBeenCalled();
     expect(useFilePreviewStore.getState().target).toBeNull();
   });
 
-  it('rich on: links and chips go to the host through the namespaced id, and the preview reads from there (#4668)', async () => {
+  it('rich on: links, chips and markdown images go to the host through the namespaced id, and the preview reads from there (#4668)', async () => {
     window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ richChatContent: true }));
     window.clubhouse.chat.statPaths = vi.fn(async (_agent: string, paths: string[]) => paths.map((p) => ({ path: p, exists: true, kind: 'text' as const })));
     window.clubhouse.chat.readFilePreview = vi.fn(async () => ({ kind: 'text' as const, name: 'sentinel', size: 4, text: 'HOST' }));
+    window.clubhouse.chat.importLocalImage = vi.fn(async () => ({ ok: false as const, reason: 'missing' as const }));
     show(`${LINKS} and \`src/host-only.ts\``);
     await flush();
     await vi.waitFor(() => expect(window.clubhouse.chat.statPaths).toHaveBeenCalled());
     for (const [agent] of vi.mocked(window.clubhouse.chat.statPaths).mock.calls) expect(agent).toBe(id);
+    await vi.waitFor(() => expect(window.clubhouse.chat.importLocalImage).toHaveBeenCalledWith(id, '/etc/private.png'));
+    for (const [agent] of vi.mocked(window.clubhouse.chat.importLocalImage).mock.calls) expect(agent).toBe(id);
     fireEvent.click(screen.getByText('relative'));
     await vi.waitFor(() => expect(useFilePreviewStore.getState().target).toEqual({ path: '/controller/sentinel', line: undefined, col: undefined, agentId: id }));
     expect(window.clubhouse.chat.openLink).toHaveBeenCalledWith(id, './notes.md');

@@ -572,4 +572,17 @@ describe('remote grants and orchestration turn-off (#4666)', () => {
     expect(screen.getByLabelText('Helpers at once')).toHaveValue(6);
     expect(command).not.toHaveBeenCalled();
   });
+
+  it('offers Retry handshake for remote chat agents on click only, never on render (#4668)', async () => {
+    window.clubhouse.chat.retryHandshake = vi.fn(async () => ({
+      status: 'passed' as const,
+      message: 'Handshake passed for this check.',
+    }));
+    show();
+    const button = await screen.findByRole('button', { name: 'Retry handshake' });
+    expect(window.clubhouse.chat.retryHandshake).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(window.clubhouse.chat.retryHandshake).toHaveBeenCalledWith('remote||sat||p1', 'remote||sat||a1'));
+    expect(await screen.findByRole('status')).toHaveTextContent('Handshake passed for this check.');
+  });
 });

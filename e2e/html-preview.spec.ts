@@ -129,6 +129,7 @@ async function endEvidence(app: App) {
     distinctSessions: captured.distinctSessions,
     unobservedRecords: captured.unobservedRecords,
     fixtureProof: captured.fixtureProof,
+    diagnostics: captured.diagnostics,
     coverageFailures: [
       ...htmlPreviewEvidenceFailures(classification, captured.distinctSessions),
       ...htmlPreviewFixtureEvidenceFailures(captured.fixtureProof),
