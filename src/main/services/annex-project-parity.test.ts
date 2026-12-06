@@ -12,6 +12,13 @@ import {
   type AnnexProjectParityDeps,
 } from './annex-project-parity';
 import * as projectStateStore from './project-state-store';
+import {
+  readLaunchWrapper,
+  readWrapperCatalogSnapshot,
+  writeLaunchWrapper as writeLaunchWrapperService,
+  writeWrapperCatalogSnapshot,
+} from './agent-settings-service';
+import { readRemoteProjectDefaults, validateRemoteDefaultsPatch } from './project-maintenance';
 
 const PROJECT_A: Project = { id: 'proj_a', name: 'Alpha', path: '/test/alpha', displayName: 'Alpha 🚀 (main)', emoji: '🔥' };
 const PROJECT_B: Project = { id: 'proj_b', name: 'Beta', path: '/test/beta' };
@@ -491,7 +498,12 @@ describe('annex-project-parity host handlers (#4675)', () => {
 
     const clearRes = await host.writeLaunchWrapper('proj_a', { wrapper: null }, () => true);
     expect(clearRes).toEqual({ status: 200, body: { ok: true, configured: false }, committed: true });
-    expect(deps.writeLaunchWrapper).toHaveBeenLastCalledWith(PROJECT_A.path, undefined, expect.any(Function));
+    expect(deps.writeLaunchWrapper).toHaveBeenLastCalledWith(
+      PROJECT_A.path,
+      undefined,
+      expect.any(Function),
+      { clearCatalogSnapshot: true },
+    );
 
     // Rejects unknown keys, missing required fields, and invalid env keys.
     expect(await host.writeLaunchWrapper('proj_a', { wrapper, extra: 1 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
@@ -599,7 +611,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
 
     const okRes = await host.resetProject('proj_a', { confirmName: 'Alpha 🚀 (main)' }, () => true);
     expect(okRes).toEqual({ status: 200, body: { ok: true }, committed: true });
-    expect(deps.resetProject).toHaveBeenCalledWith(PROJECT_A.path, expect.any(Function));
+    expect(deps.resetProject).toHaveBeenCalledWith(PROJECT_A.path, expect.any(Function), expect.any(Function));
     expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
     // Missing .clubhouse returns { ok: true } without invoking resetProject.
@@ -635,8 +647,9 @@ describe('annex-project-parity host handlers (#4675)', () => {
 
     let postAllowed = true;
     const postDeps = makeDeps({
-      resetProject: vi.fn(async (_p, precondition) => {
+      resetProject: vi.fn(async (_p, precondition, onDeleteStarted) => {
         precondition?.();
+        onDeleteStarted?.();
         postAllowed = false;
       }),
     });
@@ -645,6 +658,71 @@ describe('annex-project-parity host handlers (#4675)', () => {
       body: { error: 'authorization_revoked_after_commit', committed: true },
     });
     expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    // Failure after fs.rm has started while revoked returns 409 committed (partial delete may have occurred).
+    let rmFailAllowed = true;
+    const rmFailRevokedDeps = makeDeps({
+      resetProject: vi.fn(async (_p, precondition, onDeleteStarted) => {
+        precondition?.();
+        onDeleteStarted?.();
+        rmFailAllowed = false;
+        throw new Error('EACCES: partial delete failure');
+      }),
+    });
+    expect(await createAnnexProjectParityHost(rmFailRevokedDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => rmFailAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+    });
+    expect(rmFailRevokedDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    // Failure before fs.rm starts while revoked returns 403 authorization_revoked.
+    let beforeRmAllowed = true;
+    const beforeRmRevokedDeps = makeDeps({
+      resetProject: vi.fn(async () => {
+        beforeRmAllowed = false;
+        throw new Error('audit failed before rm');
+      }),
+    });
+    expect(await createAnnexProjectParityHost(beforeRmRevokedDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => beforeRmAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(beforeRmRevokedDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+  });
+
+  it('atomically clears wrapperCatalogSnapshot when writeLaunchWrapper receives wrapper: null so removed MCP ids are no longer eligible', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'annex-project-wrapper-clear-'));
+    tempDirs.push(dir);
+    const project: Project = { id: 'proj_real', name: 'Real', path: dir };
+    await writeLaunchWrapperService(dir, {
+      binary: 'devwrap',
+      separator: '--',
+      orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
+      env: { TOKEN: 'secret' },
+    });
+    await writeWrapperCatalogSnapshot(dir, {
+      lastSeenCatalog: [{ id: 'stale-mcp', name: 'Stale', description: 'Old catalog item' }],
+      lastSeenAt: '2026-12-01T00:00:00.000Z',
+    });
+    expect(await readWrapperCatalogSnapshot(dir)).toBeDefined();
+
+    const host = createAnnexProjectParityHost(makeDeps({
+      listProjects: vi.fn(async () => [project]),
+      writeLaunchWrapper: (projectPath, wrapper, precondition, options) =>
+        writeLaunchWrapperService(projectPath, wrapper, precondition, options),
+    }));
+
+    const clearRes = await host.writeLaunchWrapper('proj_real', { wrapper: null }, () => true);
+    expect(clearRes).toEqual({ status: 200, body: { ok: true, configured: false }, committed: true });
+    expect(await readLaunchWrapper(dir)).toBeUndefined();
+    expect(await readWrapperCatalogSnapshot(dir)).toBeUndefined();
+
+    const defaults = await readRemoteProjectDefaults(dir);
+    expect(defaults.wrapper).toBeNull();
+    expect(defaults.catalogSnapshot).toBeNull();
+    expect(() => validateRemoteDefaultsPatch({ defaultMcps: ['stale-mcp'] }, defaults)).toThrow(
+      'Choose MCP IDs from the receiving project catalog.',
+    );
   });
 
   it('reviews and confirms pre-clone import retirement with commit-time revocation handling', async () => {

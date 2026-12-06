@@ -74,6 +74,7 @@ export interface AnnexProjectParityDeps {
     projectPath: string,
     wrapper: LaunchWrapperConfig | undefined,
     precondition?: () => void,
+    options?: { clearCatalogSnapshot?: boolean },
   ) => Promise<void>;
   writeMcpCatalog: (
     projectPath: string,
@@ -90,7 +91,11 @@ export interface AnnexProjectParityDeps {
     current: () => boolean,
   ) => Promise<{ view: ProjectLinksView; committed: boolean }>;
   clubhouseDirExists: (projectPath: string) => Promise<boolean>;
-  resetProject: (projectPath: string, precondition?: () => void) => Promise<void>;
+  resetProject: (
+    projectPath: string,
+    precondition?: () => void,
+    onDeleteStarted?: () => void,
+  ) => Promise<void>;
   reviewImportRetirement: (
     agentId: string,
     importId: string,
@@ -624,10 +629,15 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     const pathRefusal = await checkPathAllowed(project.path, authorized);
     if (pathRefusal) return pathRefusal;
     if (!authorized()) return revoked();
+    const precondition = () => {
+      if (!authorized()) throw new RevokedBeforeCommitError();
+    };
     try {
-      await deps.writeLaunchWrapper(project.path, parsed ?? undefined, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
+      if (parsed === null) {
+        await deps.writeLaunchWrapper(project.path, undefined, precondition, { clearCatalogSnapshot: true });
+      } else {
+        await deps.writeLaunchWrapper(project.path, parsed, precondition);
+      }
     } catch (err) {
       if (err instanceof RevokedBeforeCommitError) return revoked();
       throw err;
@@ -808,13 +818,26 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!exists) {
       return { status: 200, body: { ok: true } };
     }
+    let deleteStarted = false;
     try {
-      await deps.resetProject(project.path, () => {
-        if (!authorized()) throw new RevokedBeforeCommitError();
-      });
+      await deps.resetProject(
+        project.path,
+        () => {
+          if (!authorized()) throw new RevokedBeforeCommitError();
+        },
+        () => {
+          deleteStarted = true;
+        },
+      );
     } catch (err) {
       if (err instanceof RevokedBeforeCommitError) return revoked();
-      if (!authorized()) return revoked();
+      if (!authorized()) {
+        if (deleteStarted) {
+          deps.broadcastSnapshotRefresh();
+          return committedAfterRevoke();
+        }
+        return revoked();
+      }
       // telemetry-exempt: matches local project:reset-project returning false on rm failure without exposing host paths.
       return { status: 200, body: { ok: false } };
     }
@@ -908,8 +931,11 @@ export function createDefaultAnnexProjectParityHost(broadcastSnapshotRefresh: ()
     isProjectStateReady: () => projectStateStore.isProjectStateReady(),
     applyProjectStateChange: (op) => projectStateStore.applyProjectStateChange(op),
     getProjectState: () => projectStateStore.getProjectState(),
-    writeLaunchWrapper: (projectPath, wrapper, precondition) =>
-      (precondition ? writeLaunchWrapperService(projectPath, wrapper, precondition) : writeLaunchWrapperService(projectPath, wrapper)),
+    writeLaunchWrapper: (projectPath, wrapper, precondition, options) => {
+      if (options) return writeLaunchWrapperService(projectPath, wrapper, precondition, options);
+      if (precondition) return writeLaunchWrapperService(projectPath, wrapper, precondition);
+      return writeLaunchWrapperService(projectPath, wrapper);
+    },
     writeMcpCatalog: (projectPath, catalog, precondition) =>
       (precondition ? writeMcpCatalogService(projectPath, catalog, precondition) : writeMcpCatalogService(projectPath, catalog)),
     writeDefaultMcps: (projectPath, mcpIds, precondition) =>
@@ -924,8 +950,11 @@ export function createDefaultAnnexProjectParityHost(broadcastSnapshotRefresh: ()
         return false;
       }
     },
-    resetProject: (projectPath, precondition) =>
-      (precondition ? resetProjectDirectory(projectPath, precondition) : resetProjectDirectory(projectPath)),
+    resetProject: (projectPath, precondition, onDeleteStarted) => {
+      if (onDeleteStarted) return resetProjectDirectory(projectPath, precondition, onDeleteStarted);
+      if (precondition) return resetProjectDirectory(projectPath, precondition);
+      return resetProjectDirectory(projectPath);
+    },
     reviewImportRetirement: (agentId, importId, destination) =>
       reviewProjectImportRetirementForUser(agentId, importId, destination),
     retireImport: (reviewId, hooks) =>

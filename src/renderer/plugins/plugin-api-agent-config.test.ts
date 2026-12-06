@@ -202,6 +202,18 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     expect(window.clubhouse.annexClient.projectWriteMcpCatalog).toHaveBeenLastCalledWith('aa:bb', 'proj-1', []);
     expect(window.clubhouse.annexClient.projectWriteDefaultMcps).toHaveBeenLastCalledWith('aa:bb', 'proj-1', []);
     expect(window.clubhouse.project.writeLaunchWrapper).not.toHaveBeenCalled();
+    expect(window.clubhouse.project.writeWrapperCatalogSnapshot).not.toHaveBeenCalled();
+
+    // Cross-project remote removeWrapperPreset clears wrapper (+ host snapshot atomically via null), catalog, and defaultMcps in order.
+    const order: string[] = [];
+    window.clubhouse.annexClient.projectWriteLaunchWrapper = vi.fn(async () => { order.push('wrapper:null'); return { configured: false as const }; });
+    window.clubhouse.annexClient.projectWriteMcpCatalog = vi.fn(async () => { order.push('catalog:[]'); return { count: 0 }; });
+    window.clubhouse.annexClient.projectWriteDefaultMcps = vi.fn(async () => { order.push('mcps:[]'); return []; });
+    await api.removeWrapperPreset({ projectId: 'remote||aa:bb||proj-2' });
+    expect(order).toEqual(['wrapper:null', 'catalog:[]', 'mcps:[]']);
+    expect(window.clubhouse.annexClient.projectWriteLaunchWrapper).toHaveBeenCalledWith('aa:bb', 'proj-2', null);
+    expect(window.clubhouse.annexClient.projectWriteMcpCatalog).toHaveBeenCalledWith('aa:bb', 'proj-2', []);
+    expect(window.clubhouse.annexClient.projectWriteDefaultMcps).toHaveBeenCalledWith('aa:bb', 'proj-2', []);
   });
 
   it('resolves cross-project remote targets with bilateral consent and keeps local targets unchanged', () => {

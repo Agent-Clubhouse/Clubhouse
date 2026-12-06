@@ -6,10 +6,15 @@ import { PROJECT_RESET_EFFECTS, type RemoteProjectResetPreview } from '../../sha
 import { auditChanged, projectAuditTarget } from './settings-audit';
 
 /** The same .clubhouse deletion used by local Reset project. Never follows symlinks. */
-export async function resetProjectDirectory(projectPath: string, precondition?: () => void): Promise<void> {
+export async function resetProjectDirectory(
+  projectPath: string,
+  precondition?: () => void,
+  onDeleteStarted?: () => void,
+): Promise<void> {
   precondition?.();
   await auditChanged('project', 'project.reset', projectAuditTarget(projectPath));
   precondition?.();
+  onDeleteStarted?.();
   await fs.rm(path.join(projectPath, '.clubhouse'), { recursive: true, force: true });
 }
 

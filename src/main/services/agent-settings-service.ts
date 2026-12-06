@@ -1606,12 +1606,16 @@ export async function writeLaunchWrapper(
   projectPath: string,
   wrapper: LaunchWrapperConfig | undefined,
   precondition?: () => void,
+  options?: { clearCatalogSnapshot?: boolean },
 ): Promise<void> {
   await updateSettings(projectPath, (settings) => {
     if (wrapper) {
       settings.launchWrapper = wrapper;
     } else {
       delete settings.launchWrapper;
+      if (options?.clearCatalogSnapshot) {
+        delete settings.wrapperCatalogSnapshot;
+      }
     }
   }, precondition);
 }
