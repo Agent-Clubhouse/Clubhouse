@@ -61,6 +61,7 @@ import {
   type SessionEndReason,
 } from '../../../shared/chat';
 import { appendChatEvent, readChatTranscript } from './chat-transcript';
+import { emitLocalQueueTransition } from '../scribe/queue-telemetry';
 import { readPassiveChatTranscript } from './passive-chat-transcript';
 import { ChatDetailsRecorder } from './chat-details-evidence';
 import { currentRequestTraceparent } from '../../telemetry/facade';
@@ -1126,6 +1127,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private logQueueChange(status: 'queued' | 'dispatched' | 'dropped', item: QueuedMessage, reason?: QueueDropReason): void {
+    const now = this.now();
+    const waitedMs = Math.max(0, now - item.queuedAt);
     const messages = {
       queued: 'Chat message queued',
       dispatched: 'Queued chat message dispatched',
@@ -1138,10 +1141,24 @@ export class ChatAgentRuntime implements AgentRuntime {
         source: item.source,
         queueDepth: this.queued.length,
         messageCount: item.parts.length,
-        waitedMs: Math.max(0, this.now() - item.queuedAt),
+        waitedMs,
         ...(reason && { reason }),
       },
     });
+    if (status === 'queued' || status === 'dropped') {
+      emitLocalQueueTransition({
+        agentId: this.agentId,
+        messageId: item.messageId,
+        status,
+        source: item.source,
+        queuedAt: item.queuedAt,
+        at: now,
+        waitedMs,
+        queueDepth: this.queued.length,
+        messageCount: item.parts.length,
+        ...(reason && { reason }),
+      });
+    }
   }
 
   private heldQueueSummary(items: readonly QueuedMessage[] = this.queued) {
@@ -1275,6 +1292,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         const delivered = await this.submit(session, [...next.preamble, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
         for (const context of federation) context?.accepted(delivered);
         this.settleQueued(next, 'delivered');
+        const deliveredAt = this.now();
+        emitLocalQueueTransition({
+          agentId: this.agentId,
+          messageId: next.messageId,
+          status: 'delivered',
+          source: next.source,
+          queuedAt: next.queuedAt,
+          at: deliveredAt,
+          waitedMs: Math.max(0, deliveredAt - next.queuedAt),
+          queueDepth: this.queued.length,
+          messageCount: next.parts.length,
+        });
         accepted = true;
         if (this.session === session) await this.emitQueueState([next.messageId], 'delivered');
       }

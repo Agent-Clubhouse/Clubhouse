@@ -4,6 +4,7 @@ import { assertRemoteManagementAuthority, captureRemoteManagementAuthority, remo
 import { assertHandoffControlAuthority } from './handoff-control-authority';
 import type { SettingsCommitPrecondition } from './settings-store';
 import { validateExecutionPolicy, validateStoredExecutionPolicy } from '../../shared/execution-policy';
+import { validateDurableAgentAutoRouting } from '../../shared/agent-auto-routing';
 import { noteProviderSelection, withAgentActivity } from './agent-transition';
 import { execFile } from 'child_process';
 import { watch, type FSWatcher } from 'fs';
@@ -2377,6 +2378,7 @@ const AGENT_AUDIT_KEYS: Record<keyof DurableConfigUpdates, AuditKeyFormat | 'boo
   orchestrator: 'value',
   providerTransition: 'changed',
   providerMove: 'bookkeeping',
+  autoRouting: 'changed',
   model: 'value',
   contextWindow: 'value',
   freeAgentMode: 'value',
@@ -2428,6 +2430,9 @@ async function updateDurableConfigInner(
 ): Promise<void> {
   // Checked before anything changes, so a bad value never half-applies.
   validateExecutionPolicy(updates);
+  if (updates.autoRouting !== undefined && updates.autoRouting !== null) {
+    validateDurableAgentAutoRouting(updates.autoRouting);
+  }
   if (identity !== undefined && (!precondition || !identity || Array.isArray(identity)
     || Object.keys(identity).some(key => !['name', 'color', 'emoji'].includes(key))
     || identity.name !== undefined && typeof identity.name !== 'string'
@@ -2535,6 +2540,11 @@ async function updateDurableConfigInner(
     delete agent.providerMove;
   } else if (updates.providerMove !== undefined) {
     agent.providerMove = structuredClone(updates.providerMove);
+  }
+  if (updates.autoRouting === null) {
+    delete agent.autoRouting;
+  } else if (updates.autoRouting !== undefined) {
+    agent.autoRouting = structuredClone(updates.autoRouting);
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;
@@ -2980,7 +2990,7 @@ export function branchFromProblem(ref: unknown): string | null {
   if (typeof ref !== 'string' || ref.length === 0) return 'Enter the branch or commit to start from.';
   if (ref.length > 256) return 'Keep the branch to start from to 256 characters or fewer.';
   if (ref.startsWith('-')) return 'The branch to start from cannot start with -.';
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Starting Git refs must reject whitespace and ASCII control characters.
   if (/[\s\u0000-\u001f\u007f]/.test(ref)) return 'The branch to start from cannot contain spaces or control characters.';
   return null;
 }
@@ -5763,8 +5773,12 @@ export async function disposeHelper(
     };
   }
   try {
-    const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
-    await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
+    try {
+      const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
+      await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
+    } catch {
+      // telemetry-exempt: snapshot module load or capture failure must never block helper disposal
+    }
     await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result

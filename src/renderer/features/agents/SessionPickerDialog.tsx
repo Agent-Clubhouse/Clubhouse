@@ -261,7 +261,7 @@ export function SessionPickerDialog({ agentId, projectPath = '', orchestrator, r
   }, []);
 
   return createPortal(
-    // eslint-disable-next-line no-restricted-syntax
+    // eslint-disable-next-line no-restricted-syntax -- The session picker retains its existing portaled overlay and resume-busy dismissal handling.
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-modal">
       <div
         ref={dialogRef}

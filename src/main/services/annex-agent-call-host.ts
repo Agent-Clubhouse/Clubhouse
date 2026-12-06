@@ -31,6 +31,7 @@ import { authorizeRemoteGrant } from './remote-grant-approval';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { heldMessageApprovalMatches } from './held-message-approval';
 import { canonical } from '../../shared/canonical';
+import { readScopedObservedEvents, type ReadScribeEventsOptions } from './scribe/event-collector';
 
 /** Recovered work uses saved grants too: a sleeping sender is not revoked. */
 export async function authorizeQueuedAnnexCall(item: DeliveryOutboxItem): Promise<{ allowed: true } | { allowed: false; reason: string; notReady?: true }> {
@@ -203,6 +204,28 @@ export function decideRemoteObserveGrant(
     resolvedTarget = { ...target, relations: connected ? [...relations, 'connected'] : relations };
   }
   return decideGrant(address, 'agent.observe', resolvedTarget, dispatcher);
+}
+
+/**
+ * Strictly read-only remote observation under host-side `agent.observe` checks (#4752).
+ * Uses the exact same scoped reader and grant semantics as local `readObservedEventsForCaller`
+ * (no remote-only gates, never triggers token-spending work or state mutations).
+ */
+export function readObservedEventsForRemoteCaller(
+  machine: string,
+  agentId: string,
+  target: GrantCallTarget,
+  options: ReadScribeEventsOptions = {},
+): McpToolResult {
+  const refused = (): McpToolResult => ({
+    content: [{ type: 'text', text: 'This host does not allow agent.observe on that target.' }],
+    isError: true,
+  });
+  if (decideRemoteObserveGrant(machine, agentId, target).outcome !== 'allow') return refused();
+  const result = readScopedObservedEvents(target, options);
+  return decideRemoteObserveGrant(machine, agentId, target).outcome === 'allow'
+    ? { content: [{ type: 'text', text: JSON.stringify(result) }] }
+    : refused();
 }
 
 /** Recheck the host's own permission immediately before returning any configuration bytes. */

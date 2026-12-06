@@ -51,7 +51,9 @@ vi.mock('./annex-settings', () => ({ peekStatusSettings: () => ({ alias: 'Recipi
 import { callerGrants } from './clubhouse-mcp/grant-check';
 import { readHeldAgentIdentity } from './held-agent-identity';
 import { peekProjects, peekProjectsChecked } from './project-store';
-import { isConfigDispatcher, decideRemoteObserveGrant, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
+import { isConfigDispatcher, decideRemoteObserveGrant, readObservedEventsForRemoteCaller, readConfigForRemoteCaller, readProjectsForRemoteCaller, authorizeQueuedAnnexCall, reportAnnexDeliveryFailure } from './annex-agent-call-host';
+import { _resetScribeEventCollectorForTesting, readObservedEventsForCaller, registerScribeTargets } from './scribe/event-collector';
+import { publishAppEvent } from './app-event-bus';
 
 const item: DeliveryOutboxItem = {
   id: 'call', machine: 'peer', queuedAt: new Date().toISOString(),
@@ -442,5 +444,33 @@ describe('cross-computer host agent.observe grant checks (#4750)', () => {
     mocks.peerPending = true;
     expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
     expect(decideRemoteObserveGrant('peer', 'sender', { kind: 'app' })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
+  });
+
+  it('readObservedEventsForRemoteCaller enforces agent.observe parity with local readObservedEventsForCaller (read-only, no remote-only gates)', () => {
+    try {
+      registerScribeTargets('host-obs-test', [{ kind: 'agent', agentId: 'receiver' }]);
+      publishAppEvent({ type: 'agent.awake', agentId: 'receiver', at: 1000 });
+      publishAppEvent({ type: 'turn.ended', agentId: 'receiver', via: 'chat', outcome: 'completed', at: 2000 });
+
+      const remoteRes = readObservedEventsForRemoteCaller('peer', 'controller', targetAgent, { agentId: 'receiver' });
+      const localRes = readObservedEventsForCaller('controller', targetAgent, { agentId: 'receiver', isDispatcher: true });
+      expect(remoteRes.isError).toBeUndefined();
+      expect(localRes.isError).toBeUndefined();
+      expect(JSON.parse(remoteRes.content[0].text)).toEqual(JSON.parse(localRes.content[0].text));
+      expect(JSON.parse(remoteRes.content[0].text).events.map((e: { type: string }) => e.type)).toEqual(['agent.awake', 'turn.ended']);
+
+      // Unconnected ordinary remote caller with no grant is refused identically to local.
+      const deniedRemote = readObservedEventsForRemoteCaller('peer', 'sender', targetAgent, { agentId: 'receiver' });
+      expect(deniedRemote.isError).toBe(true);
+      expect(deniedRemote.content[0].text).not.toContain('turn.ended');
+
+      // Revoked peer is refused even if saved host grants allow.
+      mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'allow' }] };
+      mocks.member = false;
+      const revoked = readObservedEventsForRemoteCaller('peer', 'controller', targetAgent, { agentId: 'receiver' });
+      expect(revoked.isError).toBe(true);
+    } finally {
+      _resetScribeEventCollectorForTesting();
+    }
   });
 });

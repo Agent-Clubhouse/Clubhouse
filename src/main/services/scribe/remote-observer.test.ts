@@ -1,0 +1,369 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SatelliteConnection, SatelliteSnapshot } from '../annex-client';
+import type { AppEvent } from '../app-event-bus';
+import {
+  DEFAULT_REMOTE_POLL_INTERVAL_MS,
+  MAX_REMOTE_POLL_TARGETS_PER_CYCLE,
+  ScribeRemoteObserver,
+  type RemoteObserveReadResult,
+  type ScribeRemoteObserverDeps,
+} from './remote-observer';
+import { ScribeEventCollector, type ScribeCollectorDeps } from './event-collector';
+
+function makeSnapshot(agents: Record<string, unknown[]>, over: Partial<SatelliteSnapshot> = {}): SatelliteSnapshot {
+  return {
+    projects: [{ id: 'rproj-1', name: 'RemoteApp', path: '/remote/app' }],
+    agents,
+    quickAgents: {},
+    theme: {},
+    orchestrators: {},
+    pendingPermissions: [],
+    lastSeq: 1,
+    ...over,
+  };
+}
+
+function makeSatellite(fp: string, snapshot: SatelliteSnapshot | null, state: SatelliteConnection['state'] = 'connected'): SatelliteConnection {
+  return {
+    id: fp,
+    alias: 'MacMini',
+    icon: '',
+    color: 'blue',
+    fingerprint: fp,
+    state,
+    host: '10.0.0.2',
+    mainPort: 4444,
+    pairingPort: 4445,
+    snapshot,
+    lastError: null,
+  };
+}
+
+describe('ScribeRemoteObserver & bus event coverage (#4752 PR 2)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('does zero remote polling and attaches zero satellite listeners when no remote targets are registered', async () => {
+    const snapshotListeners = new Set<(machine: string) => void>();
+    const readStatusSpy = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: false, reason: 'unused' }));
+    const inspectHelperSpy = vi.fn(async (): Promise<RemoteObserveReadResult> => ({ ok: false, reason: 'unused' }));
+
+    const remoteDeps: ScribeRemoteObserverDeps = {
+      now: () => 1_700_000_000_000,
+      localMachineId: () => 'local-fp',
+      onSatelliteSnapshot: (fn) => { snapshotListeners.add(fn); return () => { snapshotListeners.delete(fn); }; },
+      getSatellites: () => [makeSatellite('peer-fp', makeSnapshot({ 'rproj-1': [{ id: 'ra1', kind: 'durable', status: 'running' }] }))],
+      getSatellite: () => null,
+      readRemoteStatus: readStatusSpy,
+      inspectRemoteHelper: inspectHelperSpy,
+    };
+
+    const emitted: unknown[] = [];
+    const observer = new ScribeRemoteObserver(remoteDeps, (evt) => emitted.push(evt));
+
+    // Local-only target: zero remote listeners and zero polling.
+    observer.syncTargets([{ id: 's-local', kind: 'scribe', targets: [{ kind: 'agent', agentId: 'a1' }] }]);
+    expect(snapshotListeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_POLL_INTERVAL_MS * 3);
+    expect(readStatusSpy).not.toHaveBeenCalled();
+    expect(inspectHelperSpy).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(0);
+
+    // Register remote target, then unregister: listeners attach and detach cleanly.
+    observer.syncTargets([{ id: 's-remote', kind: 'scribe', targets: [{ kind: 'machine', machineId: 'peer-fp' }] }]);
+    expect(snapshotListeners.size).toBe(1);
+    observer.syncTargets([]);
+    expect(snapshotListeners.size).toBe(0);
+  });
+
+  it('observes remote satellite snapshot transitions and enriches waiting agents via bounded read-only READ_TOOLS polling with #4751 pending-question summaries', async () => {
+    const snapshotListeners = new Set<(machine: string) => void>();
+    let now = 1_700_000_000_000;
+    const satellites = new Map<string, SatelliteConnection>();
+    satellites.set('peer-a', makeSatellite('peer-a', makeSnapshot({
+      'rproj-1': [
+        {
+          id: 'ra1',
+          name: 'RemoteLead',
+          kind: 'durable',
+          status: 'sleeping',
+          orchestrator: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+          contextWindow: '200000',
+        },
+        {
+          id: 'rh1',
+          name: 'RemoteHelper',
+          kind: 'durable',
+          parentAgentId: 'ra1',
+          status: 'running',
+          orchestrator: 'codex-cli',
+          model: 'gpt-5',
+          routing: { mode: 'auto', reason: 'lower_pressure' },
+        },
+      ],
+    })));
+
+    const readStatusSpy = vi.fn(async (machineId: string, agentId: string): Promise<RemoteObserveReadResult> => {
+      if (machineId === 'peer-a' && agentId === 'ra1') {
+        return {
+          ok: true,
+          status: {
+            running: true,
+            runtime: 'chat',
+            turnState: 'waiting_input',
+            pendingQuestions: [
+              {
+                questions: [
+                  {
+                    header: 'Deploy',
+                    prompt: 'Deploy with token ghp_1234567890abcdefghij1234567890?',
+                    options: [{ label: 'Yes' }, { label: 'No' }],
+                    multiSelect: false,
+                    allowFreeText: false,
+                  },
+                ],
+              },
+            ],
+            pendingPermissions: [],
+          },
+        };
+      }
+      return { ok: false, reason: 'not_connected' };
+    });
+
+    const inspectHelperSpy = vi.fn(async (machineId: string, helperId: string): Promise<RemoteObserveReadResult> => {
+      if (machineId === 'peer-a' && helperId === 'rh1') {
+        return {
+          ok: true,
+          status: {
+            running: true,
+            runtime: 'chat',
+            turnState: 'waiting_permission',
+            pendingQuestions: [],
+            pendingPermissions: [{ title: 'Run git push', toolName: 'Bash', detail: 'Bearer secretToken999999' }],
+          },
+        };
+      }
+      return { ok: false, reason: 'unavailable' };
+    });
+
+    const appListeners = new Set<(event: AppEvent) => void>();
+    const collectorDeps: ScribeCollectorDeps = {
+      now: () => now,
+      machineId: () => 'local-fp',
+      onAppEvent: (fn) => { appListeners.add(fn); return () => { appListeners.delete(fn); }; },
+      onChatEvent: () => () => {},
+      onProjectsChanged: () => () => {},
+      listProjects: async () => [{ id: 'proj-local', path: '/local/repo' }],
+      projectPathKey: (p) => p,
+      knownAgent: () => undefined,
+      getRegistration: () => undefined,
+      registeredAt: () => null,
+      peekDurableConfig: () => null,
+      getLedgerEntry: () => undefined,
+      getChatDriver: () => undefined,
+      getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
+      transcriptExists: () => false,
+      readChatTranscriptTail: async () => [],
+      remoteObserverDeps: {
+        now: () => now,
+        localMachineId: () => 'local-fp',
+        onSatelliteSnapshot: (fn) => { snapshotListeners.add(fn); return () => { snapshotListeners.delete(fn); }; },
+        getSatellites: () => [...satellites.values()],
+        getSatellite: (fp) => satellites.get(fp.toLowerCase()) ?? null,
+        readRemoteStatus: readStatusSpy,
+        inspectRemoteHelper: inspectHelperSpy,
+      },
+    };
+
+    const collector = new ScribeEventCollector(collectorDeps);
+    collector.registerTargets('scribe-remote', [{ kind: 'machine', machineId: 'PEER-A' }]);
+    await Promise.resolve();
+
+    // Baseline snapshot establishes initial state; now transition ra1 from sleeping -> running and push snapshot.
+    now += 5_000;
+    satellites.set('peer-a', makeSatellite('peer-a', makeSnapshot({
+      'rproj-1': [
+        {
+          id: 'ra1',
+          name: 'RemoteLead',
+          kind: 'durable',
+          status: 'running',
+          orchestrator: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+          contextWindow: '200000',
+          detailedStatus: { state: 'needs_permission', message: 'Has a question' },
+        },
+        {
+          id: 'rh1',
+          name: 'RemoteHelper',
+          kind: 'durable',
+          parentAgentId: 'ra1',
+          status: 'running',
+          orchestrator: 'codex-cli',
+          model: 'gpt-5',
+          routing: { mode: 'auto', reason: 'lower_pressure' },
+        },
+      ],
+    })));
+    for (const fn of snapshotListeners) fn('peer-a');
+    await collector.pollRemoteTargetsNow();
+
+    const events = collector.readEvents().events;
+    const awake = events.find((e) => e.type === 'agent.awake' && e.agentId === 'ra1');
+    expect(awake).toMatchObject({
+      type: 'agent.awake',
+      agentId: 'ra1',
+      projectId: 'rproj-1',
+      machineId: 'peer-a',
+      metadata: {
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      },
+      matchedRegistrationIds: ['scribe-remote'],
+    });
+
+    const qWait = events.find((e) => e.type === 'agent.waiting' && e.agentId === 'ra1' && e.reason === 'question');
+    expect(qWait?.type === 'agent.waiting' && qWait.pendingQuestion?.questions[0]?.header).toBe('Deploy');
+    expect(qWait?.type === 'agent.waiting' && qWait.pendingQuestion?.questions[0]?.prompt).not.toContain('ghp_1234567890abcdefghij1234567890');
+    expect(qWait?.type === 'agent.waiting' && qWait.pendingQuestion?.questions[0]?.prompt).toContain('<redacted>');
+
+    const pWait = events.find((e) => e.type === 'agent.waiting' && e.agentId === 'rh1' && e.reason === 'permission');
+    expect(pWait?.type === 'agent.waiting' && pWait.pendingPermission?.title).toBe('Run git push');
+    expect(pWait?.type === 'agent.waiting' && pWait.pendingPermission?.detail).not.toContain('secretToken999999');
+    expect(pWait?.metadata).toMatchObject({
+      provider: 'codex-cli',
+      model: 'gpt-5',
+      routingMode: 'auto',
+      routingReason: 'lower_pressure',
+    });
+
+    // Polling again with unchanged waiting state must NOT emit duplicate agent.waiting events.
+    const countBefore = collector.readEvents().events.length;
+    await collector.pollRemoteTargetsNow();
+    expect(collector.readEvents().events.length).toBe(countBefore);
+
+    // Offline peer is skipped without calling remote READ_TOOLS.
+    readStatusSpy.mockClear();
+    inspectHelperSpy.mockClear();
+    satellites.set('peer-a', makeSatellite('peer-a', null, 'disconnected'));
+    await collector.pollRemoteTargetsNow();
+    expect(readStatusSpy).not.toHaveBeenCalled();
+    expect(inspectHelperSpy).not.toHaveBeenCalled();
+
+    collector.reset();
+  });
+
+  it('bounds remote READ_TOOLS polls per cycle to MAX_REMOTE_POLL_TARGETS_PER_CYCLE', async () => {
+    const manyAgents = Array.from({ length: MAX_REMOTE_POLL_TARGETS_PER_CYCLE + 10 }, (_, i) => ({
+      id: `ra-${i}`,
+      name: `Remote-${i}`,
+      kind: 'durable',
+      status: 'running',
+      orchestrator: 'claude-code',
+    }));
+    const sat = makeSatellite('peer-many', makeSnapshot({ 'rproj-1': manyAgents }));
+    const readStatusSpy = vi.fn(async (): Promise<RemoteObserveReadResult> => ({
+      ok: true,
+      status: { running: true, runtime: 'chat', turnState: 'idle', pendingQuestions: [], pendingPermissions: [] },
+    }));
+
+    const observer = new ScribeRemoteObserver({
+      now: () => 1_700_000_000_000,
+      localMachineId: () => 'local-fp',
+      onSatelliteSnapshot: () => () => {},
+      getSatellites: () => [sat],
+      getSatellite: () => sat,
+      readRemoteStatus: readStatusSpy,
+      inspectRemoteHelper: async () => ({ ok: false, reason: 'unused' }),
+    }, () => {});
+
+    observer.syncTargets([{ id: 's-many', kind: 'scribe', targets: [{ kind: 'machine', machineId: 'peer-many' }] }]);
+    await observer.pollNow();
+    expect(readStatusSpy).toHaveBeenCalledTimes(MAX_REMOTE_POLL_TARGETS_PER_CYCLE);
+    observer.reset();
+  });
+
+  it('collects git.*, device.*, and group_project.* bus events for matching registrations', async () => {
+    const appListeners = new Set<(event: AppEvent) => void>();
+    const collector = new ScribeEventCollector({
+      now: () => 1_700_000_000_000,
+      machineId: () => 'local-fp',
+      onAppEvent: (fn) => { appListeners.add(fn); return () => { appListeners.delete(fn); }; },
+      onChatEvent: () => () => {},
+      onProjectsChanged: () => () => {},
+      listProjects: async () => [{ id: 'proj-1', path: '/repo/one' }],
+      projectPathKey: (p) => p,
+      knownAgent: () => undefined,
+      getRegistration: () => undefined,
+      registeredAt: () => null,
+      peekDurableConfig: () => null,
+      getLedgerEntry: () => undefined,
+      getChatDriver: () => undefined,
+      getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
+      transcriptExists: () => false,
+      readChatTranscriptTail: async () => [],
+    });
+
+    collector.registerTargets('rule-remote-agent', [{ kind: 'agent', agentId: 'ra1', machineId: 'peer-x' }], 'inactivity_rule');
+    collector.registerTargets('scribe-proj', [{ kind: 'project', projectId: 'proj-1' }], 'scribe');
+    collector.registerTargets('scribe-all', [{ kind: 'all_readable' }], 'scribe');
+    await Promise.resolve();
+
+    const emit = (e: AppEvent) => { for (const fn of appListeners) fn(e); };
+    emit({ type: 'git.commit', repoPath: '/repo/one', branch: 'feat/scribe', agentId: 'a1', at: 100 });
+    emit({ type: 'git.branch_switched', repoPath: '/repo/one', branch: 'main', previousBranch: 'feat/scribe', agentId: 'a1', at: 101 });
+    emit({ type: 'git.remote_updated', repoPath: '/repo/one', branch: 'main', remote: 'origin', at: 102 });
+    emit({ type: 'device.offline', device: { id: 'PEER-X', name: 'MacMini', kind: 'computer' }, at: 103 });
+    emit({ type: 'device.online', device: { id: 'PEER-X', name: 'MacMini', kind: 'computer' }, at: 104 });
+    emit({ type: 'group_project.message_posted', groupProjectId: 'gp-1', topic: 'status sk-secret1234567890abcdef', at: 105 });
+    emit({ type: 'group_project.member_joined', groupProjectId: 'gp-1', memberAddress: 'a1', at: 106 });
+    emit({ type: 'group_project.member_left', groupProjectId: 'gp-1', memberAddress: 'a1', at: 107 });
+
+    const events = collector.readEvents().events;
+    expect(events.map((e) => e.type)).toEqual([
+      'git.commit',
+      'git.branch_switched',
+      'git.remote_updated',
+      'device.offline',
+      'device.online',
+      'group_project.message_posted',
+      'group_project.member_joined',
+      'group_project.member_left',
+    ]);
+
+    const gitCommit = events[0];
+    expect(gitCommit).toMatchObject({
+      type: 'git.commit',
+      projectId: 'proj-1',
+      agentId: 'a1',
+      branch: 'feat/scribe',
+    });
+    expect(JSON.stringify(gitCommit)).not.toContain('/repo/one');
+
+    // device.offline for peer-x MUST match rule-remote-agent watching an agent on peer-x!
+    const devOffline = events[3];
+    expect(devOffline).toMatchObject({
+      type: 'device.offline',
+      machineId: 'peer-x',
+      deviceKind: 'computer',
+    });
+    expect(devOffline.matchedRegistrationIds).toContain('rule-remote-agent');
+
+    const gpPost = events[5];
+    expect(gpPost.type === 'group_project.message_posted' && gpPost.topic).not.toContain('sk-secret1234567890abcdef');
+    expect(gpPost.type === 'group_project.message_posted' && gpPost.topic).toContain('<redacted>');
+
+    collector.reset();
+  });
+});

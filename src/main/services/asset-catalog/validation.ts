@@ -37,7 +37,7 @@ const ASSET_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const SERVER_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const EXACT_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Catalog names must reject ASCII control characters, including DEL.
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?$/i;
 

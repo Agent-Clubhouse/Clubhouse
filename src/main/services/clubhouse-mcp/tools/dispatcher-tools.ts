@@ -237,7 +237,7 @@ const MAX_OUTPUT_LINES = 200;
 const MAX_OUTPUT_CHARS = 16_000;
 
 /** Terminal control sequences (OSC, CSI, then any other escape) and other control characters but tab and newline. */
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Terminal output must strip escape sequences and controls while keeping tabs and newlines.
 const TERMINAL_CONTROL = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]|[\x00-\x08\x0b-\x1f\x7f]/g;
 
 interface RecentOutput {

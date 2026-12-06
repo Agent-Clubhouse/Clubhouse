@@ -360,10 +360,9 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
       h.emitApp({ type: 'agent.asleep', agentId: 'a1', exitCode: 0, at: 11 });
       h.emitApp({ type: 'agent.deleted', agentId: 'a1', projectPath: '/repo/one', name: 'Alpha', at: 12 });
 
-      // Unrelated bus events must be ignored in PR 1.
+      // Unrelated bus events remain ignored.
       h.emitApp({ type: 'app.started', at: 13 });
       h.emitApp({ type: 'actions.changed', at: 14 });
-      h.emitApp({ type: 'git.commit', repoPath: '/repo/one', branch: 'main', agentId: 'a1', at: 15 });
 
       const { events } = h.collector.readEvents();
       expect(events.map((e) => e.type)).toEqual([

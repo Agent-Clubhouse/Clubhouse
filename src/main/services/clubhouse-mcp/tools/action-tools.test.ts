@@ -167,7 +167,7 @@ function seed(key: string, owner: ActionOwner): void {
 async function call(caller: string, tool: string, args: Record<string, unknown> = {}) {
   const result = await callTool(caller, tool, args);
   const text = result.content[0].text ?? '';
-  let body: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  let body: Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- Tool fixtures inspect different JSON response shapes through the same call helper.
   try { body = JSON.parse(text); } catch { body = { text }; }
   return { isError: !!result.isError, body };
 }

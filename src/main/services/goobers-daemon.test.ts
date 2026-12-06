@@ -57,7 +57,7 @@ afterEach(() => {
 describe('startDaemon', () => {
   it('spawns with execFile-style argv and getShellEnvironment() as env — never a shell string (§7.5 hard gate)', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({ PATH: '/usr/bin', FOO: 'bar' });
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: running(), instance: null, health: null, degraded: false });
@@ -72,7 +72,7 @@ describe('startDaemon', () => {
     expect(Array.isArray(call[1])).toBe(true);
     // never a shell string — argv entries carry no embedded whitespace
     expect((call[1] as string[]).every((a) => !a.includes(' '))).toBe(true);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Inspect spawn options without choosing one of the overloaded child_process.spawn signatures.
     const options = call[2] as any;
     expect(options.env).toEqual({ PATH: '/usr/bin', FOO: 'bar' });
     expect(options.detached).toBe(true);
@@ -80,7 +80,7 @@ describe('startDaemon', () => {
 
   it('reports success once liveness confirms running (success-by-observation)', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     let call = 0;
@@ -96,7 +96,7 @@ describe('startDaemon', () => {
 
   it('reports failure with captured stderr when the child exits before becoming ready', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -114,7 +114,7 @@ describe('startDaemon', () => {
 
   it('treats a lock-contention exit as success-adjacent and surfaces the holder kind', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -136,7 +136,7 @@ describe('startDaemon', () => {
 
   it('defaults holder kind to daemon when up.lock is unreadable', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -153,7 +153,7 @@ describe('startDaemon', () => {
   it('times out after 60s with the child still alive ⇒ outcome "unknown", never a plain failure (§7.5, M17)', async () => {
     vi.useFakeTimers();
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -178,7 +178,7 @@ describe('startDaemon', () => {
 
   it('rejects a second start while one is already in flight (non-reentrant)', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -193,7 +193,7 @@ describe('startDaemon', () => {
 
   it('rejects a stop while a start is in flight', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -208,7 +208,7 @@ describe('startDaemon', () => {
 
   it('caps the captured stderr buffer at 64KiB', async () => {
     const child = makeFakeChild();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
     vi.mocked(spawn).mockReturnValue(child as any);
     vi.mocked(getShellEnvironment).mockReturnValue({});
     vi.mocked(probeLiveness).mockResolvedValue({ daemon: notRunning(), instance: null, health: null, degraded: false });
@@ -230,7 +230,7 @@ describe('stopDaemon', () => {
     const child = makeFakeChild();
     vi.mocked(spawn).mockImplementation(() => {
       queueMicrotask(() => child.emit('exit', 0));
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
       return child as any;
     });
     vi.mocked(getShellEnvironment).mockReturnValue({});
@@ -243,7 +243,7 @@ describe('stopDaemon', () => {
     const child = makeFakeChild();
     vi.mocked(spawn).mockImplementation(() => {
       queueMicrotask(() => child.emit('exit', 1));
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
       return child as any;
     });
     vi.mocked(getShellEnvironment).mockReturnValue({});
@@ -256,7 +256,7 @@ describe('stopDaemon', () => {
     const child = makeFakeChild();
     vi.mocked(spawn).mockImplementation(() => {
       // never exits during this test
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
       return child as any;
     });
     vi.mocked(getShellEnvironment).mockReturnValue({});
@@ -273,7 +273,7 @@ describe('stopDaemon', () => {
     const child = makeFakeChild();
     vi.mocked(spawn).mockImplementation(() => {
       queueMicrotask(() => child.emit('exit', 2));
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- The fake child supplies only the event streams and unref used by the daemon lifecycle.
       return child as any;
     });
     vi.mocked(getShellEnvironment).mockReturnValue({});
