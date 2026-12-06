@@ -73,6 +73,28 @@ async function waitForEmptyCanvas(win: Page) {
     .catch(() => {});
 }
 
+/**
+ * Assert the topmost element at a viewport point is the test-id'd element or one
+ * of its descendants — i.e. a mousedown there would land on it, not on something
+ * overlapping it.
+ */
+async function expectPointerOn(win: Page, testId: string, x: number, y: number) {
+  const hit = await win.evaluate(
+    ([id, px, py]) => {
+      const target = document.querySelector(`[data-testid="${id}"]`);
+      const top = document.elementFromPoint(px as number, py as number);
+      return {
+        onTarget: !!target && !!top && target.contains(top),
+        topmost: top ? `${top.tagName.toLowerCase()}[data-testid=${top.getAttribute('data-testid') ?? ''}]` : null,
+      };
+    },
+    [testId, x, y] as const,
+  );
+  expect(hit, `topmost element at (${x}, ${y}) should be ${testId} or inside it`).toEqual(
+    expect.objectContaining({ onTarget: true }),
+  );
+}
+
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp());
   await assertRunLayout(window);
@@ -119,47 +141,99 @@ test.describe('Canvas golden path', () => {
     const zoneId = (await zoneCard.getAttribute('data-testid'))?.replace('zone-card-', '') ?? '';
     expect(zoneId).toBeTruthy();
 
-    // 4. Drag zone — mouse down on the drag icon (first ~50px of card width)
     const workspaceBox = (await workspace.boundingBox())!;
-    const cardBox = await zoneCard.boundingBox();
-    expect(cardBox).not.toBeNull();
+    const zoneBackground = window.locator(`[data-testid="zone-background-${zoneId}"]`);
+    const seHandle = window.locator(`[data-testid="zone-resize-se-${zoneId}"]`);
+    const viewportSize = await window.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    // Mouse events outside the workspace or the window never reach the zone, so
+    // every point the gestures use must sit inside both.
+    const visibleRight = Math.min(workspaceBox.x + workspaceBox.width, viewportSize.width);
+    const visibleBottom = Math.min(workspaceBox.y + workspaceBox.height, viewportSize.height);
 
-    const dragX = cardBox!.x + 25;
-    const dragY = cardBox!.y + cardBox!.height / 2;
+    // The zone is created at the canvas default size (600x400). The exact deltas below
+    // assume the canvas's default zoom of 1 and its 20px snap grid.
+    const backgroundBefore = (await zoneBackground.boundingBox())!;
+    expect(Math.round(backgroundBefore.width)).toBe(600);
+    expect(Math.round(backgroundBefore.height)).toBe(400);
+    const cardBefore = (await zoneCard.boundingBox())!;
 
-    // Cap drag so zone stays within workspace viewport. Math.max(0,...) prevents
-    // negative deltas (zone already near edge) which would drag in the wrong direction.
-    const dx = Math.max(0, Math.min(120, workspaceBox.x + workspaceBox.width - cardBox!.x - cardBox!.width - 30));
-    const dy = Math.max(0, Math.min(80, workspaceBox.y + workspaceBox.height - cardBox!.y - cardBox!.height - 30));
+    // 4. Drag zone up and left. Background: on Windows CI (#4955) a resize attempt that
+    // really moved the pointer left from x=1020 to x=945 left the zone's width unchanged;
+    // what was under the pointer at mousedown was not observed, so the cause is unknown.
+    // This test therefore (a) proves the element under the pointer at each mousedown, and
+    // (b) needs the SE handle to have at least 20px of forward room on both axes past
+    // where the pointer ends, asserting those preconditions with the measured workspace
+    // and window size rather than assuming them. Moving the zone toward the workspace's
+    // top-left first is what makes that room; it is not guaranteed for any window size.
+    //
+    // The pointer moves by an off-grid (-93, -57); only the drop's snap to the 20px grid
+    // turns that into the committed (-100, -60). While the button is down the zone follows
+    // the raw pointer delta, so an exact committed result cannot be a live position.
+    const dragPointerDelta = { x: -93, y: -57 };
+    const dragDelta = { x: -100, y: -60 };
+    const dragX = cardBefore.x + 25;
+    const dragY = cardBefore.y + cardBefore.height / 2;
+    expect(dragX + dragPointerDelta.x).toBeGreaterThanOrEqual(workspaceBox.x + 20);
+    expect(dragY + dragPointerDelta.y).toBeGreaterThanOrEqual(workspaceBox.y + 20);
 
     await window.mouse.move(dragX, dragY);
+    await expectPointerOn(window, `zone-drag-handle-${zoneId}`, dragX, dragY);
     await window.mouse.down();
-    await window.mouse.move(dragX + dx, dragY + dy, { steps: 12 });
+    await window.mouse.move(dragX + dragPointerDelta.x, dragY + dragPointerDelta.y, { steps: 12 });
     await window.mouse.up();
 
-    // Give React one frame to process the drop
-    await window.waitForTimeout(200);
-
-    // Card should still exist after drag (not deleted)
+    // The zone survives the drop.
     await expect(zoneCard).toBeVisible({ timeout: 3_000 });
 
-    // 5. Resize zone via SE corner handle — cap resize delta to keep zone in viewport
-    const seHandle = window.locator(`[data-testid="zone-resize-se-${zoneId}"]`);
-    const seVisible = await seHandle.isVisible({ timeout: 3_000 }).catch(() => false);
-    if (seVisible) {
-      const seBox = await seHandle.boundingBox();
-      if (seBox) {
-        const hx = seBox.x + seBox.width / 2;
-        const hy = seBox.y + seBox.height / 2;
-        const rdx = Math.max(0, Math.min(80, workspaceBox.x + workspaceBox.width - hx - 30));
-        const rdy = Math.max(0, Math.min(60, workspaceBox.y + workspaceBox.height - hy - 30));
-        await window.mouse.move(hx, hy);
-        await window.mouse.down();
-        await window.mouse.move(hx + rdx, hy + rdy, { steps: 10 });
-        await window.mouse.up();
-        await window.waitForTimeout(200);
-      }
-    }
+    // The drop commits the snapped position: the card and the background both moved
+    // by the snapped (-100, -60), not the raw pointer delta, and the zone kept its size.
+    await expect
+      .poll(async () => {
+        const card = (await zoneCard.boundingBox())!;
+        const background = (await zoneBackground.boundingBox())!;
+        return {
+          cardMoved: { x: Math.round(card.x - cardBefore.x), y: Math.round(card.y - cardBefore.y) },
+          backgroundMoved: { x: Math.round(background.x - backgroundBefore.x), y: Math.round(background.y - backgroundBefore.y) },
+          size: { width: Math.round(background.width), height: Math.round(background.height) },
+        };
+      }, { timeout: 5_000 })
+      .toEqual({
+        cardMoved: dragDelta,
+        backgroundMoved: dragDelta,
+        size: { width: 600, height: 400 },
+      });
+
+    // 5. Resize zone via the SE corner handle: the pointer moves (+53, +33), which the
+    // release snaps to growing the zone by (+60, +40) on both axes.
+    const backgroundAfterDrag = (await zoneBackground.boundingBox())!;
+    const seBox = (await seHandle.boundingBox())!;
+    const hx = seBox.x + seBox.width / 2;
+    const hy = seBox.y + seBox.height / 2;
+    const resizePointerDelta = { x: 53, y: 33 };
+    const resizeDelta = { x: 60, y: 40 };
+    // At least 20px of room remains past where the pointer ends.
+    expect(hx + resizePointerDelta.x + 20).toBeLessThanOrEqual(visibleRight);
+    expect(hy + resizePointerDelta.y + 20).toBeLessThanOrEqual(visibleBottom);
+
+    await window.mouse.move(hx, hy);
+    await expectPointerOn(window, `zone-resize-se-${zoneId}`, hx, hy);
+    await window.mouse.down();
+    await window.mouse.move(hx + resizePointerDelta.x, hy + resizePointerDelta.y, { steps: 10 });
+    await window.mouse.up();
+
+    // The release commits the snapped size and leaves the top-left corner where it was.
+    await expect
+      .poll(async () => {
+        const background = (await zoneBackground.boundingBox())!;
+        return {
+          grew: { width: Math.round(background.width - backgroundAfterDrag.width), height: Math.round(background.height - backgroundAfterDrag.height) },
+          originMoved: { x: Math.round(background.x - backgroundAfterDrag.x), y: Math.round(background.y - backgroundAfterDrag.y) },
+        };
+      }, { timeout: 5_000 })
+      .toEqual({
+        grew: { width: resizeDelta.x, height: resizeDelta.y },
+        originMoved: { x: 0, y: 0 },
+      });
 
     // 8. Delete zone — since it has no contained views the dialog is skipped.
     // dispatchEvent bypasses Playwright's viewport coordinate check entirely —
@@ -170,6 +244,7 @@ test.describe('Canvas golden path', () => {
     await expect(deleteBtn).toBeVisible({ timeout: 3_000 });
     await deleteBtn.dispatchEvent('click');
     await expect(zoneCard).not.toBeVisible({ timeout: 5_000 });
+    await expect(zoneBackground).toHaveCount(0, { timeout: 5_000 });
   });
 
   test('create agent views → close via title-bar button', async () => {
