@@ -11,6 +11,7 @@ import type {
   ThemeId,
   UpdateState,
 } from './types';
+import type { AccessLevel } from './agent-access';
 import type { AppUpdateFailureCategory } from './app-update';
 import type { UsageSummaryDays } from './usage-summary';
 
@@ -18,13 +19,19 @@ export const APP_LOGGING_SETTINGS_PATH = '/api/v1/app/logging/settings';
 export const APP_LOGGING_NAMESPACES_PATH = '/api/v1/app/logging/namespaces';
 export const APP_THEME_PATH = '/api/v1/app/theme';
 export const APP_ORCHESTRATORS_PATH = '/api/v1/app/orchestrators';
+export const APP_ORCHESTRATORS_HOOK_SERVER_PATH = '/api/v1/app/orchestrators/hook-server';
 export const APP_HEADLESS_SETTINGS_PATH = '/api/v1/app/headless-settings';
+export const APP_DEFAULT_ACCESS_PATH = '/api/v1/app/default-access';
 export const APP_ORCHESTRATION_SETTINGS_PATH = '/api/v1/app/orchestration-settings';
 export const APP_SESSION_SETTINGS_PATH = '/api/v1/app/session-settings';
 export const APP_EXPERIMENTAL_SETTINGS_PATH = '/api/v1/app/experimental-settings';
 export const APP_USAGE_SUMMARY_PATH = '/api/v1/app/usage-summary';
 export const APP_SOUND_PACKS_PATH = '/api/v1/app/sound-packs';
 export const APP_UPDATE_STATUS_PATH = '/api/v1/app/update-status';
+
+export function appSoundPackDeletePath(packId: string): string {
+  return `${APP_SOUND_PACKS_PATH}/${encodeURIComponent(packId)}`;
+}
 
 export function appUsageSummaryPath(days: UsageSummaryDays, options?: { refreshQuota?: boolean }): string {
   const qs = new URLSearchParams({ days: String(days) });
@@ -34,10 +41,21 @@ export function appUsageSummaryPath(days: UsageSummaryDays, options?: { refreshQ
 
 const REVISION_PATTERN = /^[a-f0-9]{64}$/;
 const LOG_NAMESPACE_PATTERN = /^[A-Za-z0-9:._-]{1,128}$/;
+const ORCHESTRATOR_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export const MAX_LOG_NAMESPACES_PATCH = 256;
+export const MAX_ORCHESTRATOR_ENTRIES = 32;
+export const MAX_PROJECT_OVERRIDES_PATCH = 200;
 export const VALID_LOG_RETENTIONS: readonly LogRetention[] = ['low', 'medium', 'high', 'unlimited'];
 export const VALID_LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
+
+function hasControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
 
 export function isValidAppParityRevision(value: unknown): value is string {
   return typeof value === 'string' && REVISION_PATTERN.test(value);
@@ -45,6 +63,25 @@ export function isValidAppParityRevision(value: unknown): value is string {
 
 export function isValidLogNamespace(value: unknown): value is string {
   return typeof value === 'string' && LOG_NAMESPACE_PATTERN.test(value);
+}
+
+export function isValidOrchestratorId(value: unknown): value is string {
+  return typeof value === 'string' && ORCHESTRATOR_ID_PATTERN.test(value);
+}
+
+export function isValidThemeIdInput(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !hasControlChar(value);
+}
+
+export function isValidSoundPackId(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= 100
+    && value !== '.'
+    && value !== '..'
+    && !/[\\/]/.test(value)
+    && !value.includes('..')
+    && !hasControlChar(value);
 }
 
 export function isValidLogRetention(value: unknown): value is LogRetention {
@@ -92,8 +129,14 @@ export interface RemoteOrchestratorSettings {
   autoDetected?: boolean;
 }
 
+export interface RemoteRegisteredOrchestrator {
+  id: string;
+  displayName: string;
+}
+
 export interface RemoteOrchestratorSettingsResponse {
   settings: RemoteOrchestratorSettings;
+  registeredProviders: RemoteRegisteredOrchestrator[];
   revision: string;
 }
 
@@ -149,4 +192,53 @@ export interface RemoteUpdateStatusResponse {
   applyAttempted: boolean;
   lastCheck: string | null;
   unsupportedReason: string | null;
+}
+
+export interface RemoteThemeSaveRequest {
+  expectedRevision: string;
+  themeId: ThemeId;
+}
+
+export interface RemoteOrchestratorSettingsPatch {
+  expectedRevision: string;
+  enabled: string[];
+}
+
+export interface RemoteOrchestratorHookServerRequest {
+  expectedRevision: string;
+  orchestratorId: string;
+  enabled: boolean;
+}
+
+export interface RemoteHeadlessSettingsPatch {
+  expectedRevision: string;
+  defaultMode?: SpawnMode;
+  projectOverridesById?: Record<string, SpawnMode | null>;
+}
+
+export interface RemoteDefaultAccessResponse {
+  level: AccessLevel;
+  revision: string;
+}
+
+export interface RemoteDefaultAccessRequest {
+  expectedRevision: string;
+  level: AccessLevel;
+}
+
+export interface RemoteOrchestrationSettingsPatch {
+  expectedRevision: string;
+  globalHelperCap: number;
+  controllerHelperCap?: number;
+}
+
+export interface RemoteSessionSettingsPatch {
+  expectedRevision: string;
+  promptForName?: boolean;
+  projectOverridesById?: Record<string, boolean | null>;
+}
+
+export interface RemoteDeleteSoundPackResponse {
+  deleted: true;
+  packId: string;
 }

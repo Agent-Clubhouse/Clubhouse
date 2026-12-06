@@ -274,7 +274,7 @@ export async function importSoundPack(): Promise<SoundPackInfo | null> {
   return imported;
 }
 
-export async function deleteSoundPack(packId: string): Promise<boolean> {
+export async function deleteSoundPack(packId: string, assertAuthorized?: () => void): Promise<boolean> {
   // Don't allow deleting plugin packs through this method
   if (packId.startsWith('plugin:')) return false;
 
@@ -283,6 +283,7 @@ export async function deleteSoundPack(packId: string): Promise<boolean> {
     const packDir = path.join(getSoundPacksDir(), packId);
     if (!await pathExists(packDir)) return false;
 
+    assertAuthorized?.();
     await fsp.rm(packDir, { recursive: true, force: true });
 
     // Remove this pack from any slot assignments

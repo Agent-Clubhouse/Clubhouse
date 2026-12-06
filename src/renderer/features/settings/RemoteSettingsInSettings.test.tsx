@@ -1014,4 +1014,83 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(screen.getByLabelText('Minimum level')).toHaveValue('debug');
     logView.unmount();
   });
+
+  it('edits remote theme, default access and deletes user sound packs on the selected host', async () => {
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+
+    // Theme on Display & UI
+    window.clubhouse.annexClient.appGetTheme = vi.fn(async () => ({
+      settings: { themeId: 'catppuccin-mocha' },
+      availableThemes: [
+        { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', type: 'dark' as const, source: 'builtin' as const },
+        { id: 'dracula', name: 'Dracula', type: 'dark' as const, source: 'builtin' as const },
+      ],
+      revision: rev1,
+    }));
+    window.clubhouse.annexClient.appSaveTheme = vi.fn(async () => ({
+      settings: { themeId: 'dracula' },
+      availableThemes: [
+        { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', type: 'dark' as const, source: 'builtin' as const },
+        { id: 'dracula', name: 'Dracula', type: 'dark' as const, source: 'builtin' as const },
+      ],
+      revision: rev2,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'display' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const displayView = render(<MainContentView />);
+    const themeSelect = await screen.findByLabelText('Theme');
+    fireEvent.change(themeSelect, { target: { value: 'dracula' } });
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveTheme).toHaveBeenCalledWith('fp-mini', {
+      expectedRevision: rev1,
+      themeId: 'dracula',
+    }));
+    displayView.unmount();
+
+    // Default access & registered-only providers on Agents & CLIs
+    window.clubhouse.annexClient.appGetDefaultAccess = vi.fn(async () => ({ level: 'ask' as const, revision: rev1 }));
+    window.clubhouse.annexClient.appSetDefaultAccess = vi.fn(async () => ({ level: 'auto' as const, revision: rev2 }));
+    window.clubhouse.annexClient.appGetOrchestratorSettings = vi.fn(async () => ({
+      settings: { enabled: ['claude-code'] },
+      registeredProviders: [
+        { id: 'claude-code', displayName: 'Claude Code' },
+        { id: 'codex-cli', displayName: 'Codex CLI' },
+      ],
+      revision: rev1,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'orchestrators' });
+    const orchView = render(<MainContentView />);
+    const accessSelect = await screen.findByLabelText('Default access');
+    expect(screen.getByLabelText('Enable Claude Code')).toBeInTheDocument();
+    expect(screen.getByLabelText('Enable Codex CLI')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Enable Antigravity')).not.toBeInTheDocument();
+    fireEvent.change(accessSelect, { target: { value: 'auto' } });
+    await waitFor(() => expect(window.clubhouse.annexClient.appSetDefaultAccess).toHaveBeenCalledWith('fp-mini', {
+      expectedRevision: rev1,
+      level: 'auto',
+    }));
+    orchView.unmount();
+
+    // Sound pack deletion on Notifications & alerts (plugin pack cannot be deleted)
+    window.clubhouse.annexClient.appListSoundPacks = vi.fn(async () => ({
+      packs: [
+        { id: 'retro', name: 'Retro', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' as const },
+        { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin' as const, pluginId: 'chime' },
+      ],
+    }));
+    window.clubhouse.annexClient.appDeleteSoundPack = vi.fn(async () => ({ deleted: true as const, packId: 'retro' }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'notifications' });
+    const notifView = render(<MainContentView />);
+    expect(await screen.findByText('Retro')).toBeInTheDocument();
+    expect(screen.getByText('Chime')).toBeInTheDocument();
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
+    expect(deleteButtons).toHaveLength(1);
+    fireEvent.click(deleteButtons[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm delete' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appDeleteSoundPack).toHaveBeenCalledWith('fp-mini', 'retro'));
+    notifView.unmount();
+  });
 });

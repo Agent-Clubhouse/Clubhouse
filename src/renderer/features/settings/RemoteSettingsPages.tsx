@@ -12,10 +12,16 @@ import type { EditorTextPreference } from '../../../shared/remote-editor-prefere
 import {
   VALID_LOG_LEVELS,
   VALID_LOG_RETENTIONS,
+  type RemoteDefaultAccessResponse,
+  type RemoteHeadlessSettingsResponse,
   type RemoteLoggingSettingsPatch,
   type RemoteLoggingSettingsResponse,
+  type RemoteOrchestratorSettingsResponse,
+  type RemoteSessionSettingsResponse,
+  type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
-import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention } from '../../../shared/types';
+import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
+import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SoundPackInfo, type SpawnMode } from '../../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -126,15 +132,112 @@ export function RemoteAboutSettingsView({ fingerprint, hostName, connected, gene
 
 export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+  const [defaultAccess, setDefaultAccess] = useState<RemoteDefaultAccessResponse | null>(null);
+  const [headless, setHeadless] = useState<RemoteHeadlessSettingsResponse | null>(null);
+  const [session, setSession] = useState<RemoteSessionSettingsResponse | null>(null);
+  const [orchestrators, setOrchestrators] = useState<RemoteOrchestratorSettingsResponse | null>(null);
+  const [loadingExtra, setLoadingExtra] = useState(false);
+  const [savingExtra, setSavingExtra] = useState(false);
+  const [extraError, setExtraError] = useState<string | null>(null);
+  const extraAttemptRef = useRef(0);
+
+  const loadExtra = useCallback(async () => {
+    if (!connected) return;
+    const attempt = ++extraAttemptRef.current;
+    setLoadingExtra(true);
+    setExtraError(null);
+    try {
+      const [accessRes, headlessRes, sessionRes, orchRes] = await Promise.all([
+        window.clubhouse.annexClient.appGetDefaultAccess(fingerprint),
+        window.clubhouse.annexClient.appGetHeadlessSettings(fingerprint),
+        window.clubhouse.annexClient.appGetSessionSettings(fingerprint),
+        window.clubhouse.annexClient.appGetOrchestratorSettings(fingerprint),
+      ]);
+      if (attempt !== extraAttemptRef.current) return;
+      setDefaultAccess(accessRes);
+      setHeadless(headlessRes);
+      setSession(sessionRes);
+      setOrchestrators(orchRes);
+    } catch {
+      if (attempt !== extraAttemptRef.current) return;
+      setExtraError(`Could not read agent defaults on ${hostName}.`);
+    } finally {
+      if (attempt === extraAttemptRef.current) setLoadingExtra(false);
+    }
+  }, [fingerprint, hostName, connected]);
+
+  useEffect(() => {
+    extraAttemptRef.current++;
+    setDefaultAccess(null);
+    setHeadless(null);
+    setSession(null);
+    setOrchestrators(null);
+    setExtraError(null);
+    if (connected) void loadExtra();
+    return () => { extraAttemptRef.current++; };
+  }, [fingerprint, connected, generation, loadExtra]);
+
+  const runSave = async (action: () => Promise<void>, fallbackMessage: string) => {
+    if (!connected || savingExtra) return;
+    setSavingExtra(true);
+    setExtraError(null);
+    try {
+      await action();
+    } catch (err) {
+      setExtraError(err instanceof Error && err.message ? err.message : fallbackMessage);
+    } finally {
+      setSavingExtra(false);
+    }
+  };
+
+  const toggleCli = (providerId: string, turnOn: boolean) => {
+    if (!orchestrators) return;
+    const current = orchestrators.settings.enabled;
+    const next = turnOn
+      ? (current.includes(providerId) ? current : [...current, providerId])
+      : current.filter((id) => id !== providerId);
+    void runSave(async () => {
+      setOrchestrators(await window.clubhouse.annexClient.appSaveOrchestratorSettings(fingerprint, {
+        expectedRevision: orchestrators.revision,
+        enabled: next,
+      }));
+    }, `Could not update enabled CLIs on ${hostName}.`);
+  };
+
+  const toggleHookServer = (providerId: string, enabled: boolean) => {
+    if (!orchestrators) return;
+    void runSave(async () => {
+      setOrchestrators(await window.clubhouse.annexClient.appSetOrchestratorHookServer(fingerprint, {
+        expectedRevision: orchestrators.revision,
+        orchestratorId: providerId,
+        enabled,
+      }));
+    }, `Could not update hook server setting on ${hostName}.`);
+  };
+
+  const knownProviders = orchestrators?.registeredProviders ?? [];
+  const busy = controller.busy || loadingExtra || savingExtra;
 
   return (
     <SettingsPage
       title="Agents & CLIs"
-      description="Chat view, per-CLI defaults and read-only app agent preferences."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
+      description="Chat view, per-CLI defaults and app agent preferences."
+      actions={(
+        <Button
+          kind="ghost"
+          disabled={!connected || busy}
+          onClick={() => {
+            controller.reload();
+            void loadExtra();
+          }}
+        >
+          Refresh
+        </Button>
+      )}
       testId="remote-orchestrators-settings"
     >
       <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
+      {extraError && <p role="alert" className={`${settingsError} mt-3`}>{extraError}</p>}
 
       <SettingsSection title="Chat and view defaults">
         <RemoteCatalogField settingKey="experimental.chat" labelOverride="Chat view" hostName={hostName} controller={controller} connected={connected} />
@@ -144,6 +247,105 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
         <RemoteCatalogField settingKey="chatRuntime.copilot-cli" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="chatRuntime.antigravity-cli" hostName={hostName} controller={controller} connected={connected} />
       </SettingsSection>
+
+      <SettingsSection title="New agent defaults">
+        {defaultAccess && (
+          <SettingsField label="Default access" help={`Starting access level for new agents created on ${hostName}.`}>
+            <select
+              aria-label="Default access"
+              value={defaultAccess.level}
+              disabled={!connected || savingExtra}
+              onChange={(e) => {
+                const level = e.target.value as AccessLevel;
+                void runSave(async () => {
+                  setDefaultAccess(await window.clubhouse.annexClient.appSetDefaultAccess(fingerprint, {
+                    expectedRevision: defaultAccess.revision,
+                    level,
+                  }));
+                }, `Could not update default access on ${hostName}.`);
+              }}
+              className={`${settingsInput} cursor-pointer`}
+            >
+              {ACCESS_LEVELS.map((level) => (
+                <option key={level} value={level}>{accessLabel(level)}</option>
+              ))}
+            </select>
+          </SettingsField>
+        )}
+
+        {headless && (
+          <SettingsField label="Quick agent mode" help={`Default spawn mode for quick agents on ${hostName}.`}>
+            <select
+              aria-label="Quick agent mode"
+              value={headless.defaultMode}
+              disabled={!connected || savingExtra}
+              onChange={(e) => {
+                const defaultMode = e.target.value as SpawnMode;
+                void runSave(async () => {
+                  setHeadless(await window.clubhouse.annexClient.appSaveHeadlessSettings(fingerprint, {
+                    expectedRevision: headless.revision,
+                    defaultMode,
+                  }));
+                }, `Could not update quick agent mode on ${hostName}.`);
+              }}
+              className={`${settingsInput} cursor-pointer`}
+            >
+              <option value="headless">Headless</option>
+              <option value="interactive">Interactive</option>
+            </select>
+          </SettingsField>
+        )}
+
+        {session && (
+          <SettingsField label="Prompt for session name" help={`Ask for a session name when a durable agent stops on ${hostName}.`}>
+            <Toggle
+              aria-label="Prompt for session name"
+              checked={session.promptForName}
+              disabled={!connected || savingExtra}
+              onChange={(promptForName) => {
+                void runSave(async () => {
+                  setSession(await window.clubhouse.annexClient.appSaveSessionSettings(fingerprint, {
+                    expectedRevision: session.revision,
+                    promptForName,
+                  }));
+                }, `Could not update session name prompt on ${hostName}.`);
+              }}
+            />
+          </SettingsField>
+        )}
+      </SettingsSection>
+
+      {orchestrators && (
+        <SettingsSection title="CLIs and hook servers">
+          {knownProviders.map((provider) => {
+            const isEnabled = orchestrators.settings.enabled.includes(provider.id);
+            const hookOn = orchestrators.settings.hookServerEnabled?.[provider.id] ?? (provider.id === 'claude-code');
+            return (
+              <SettingsField key={provider.id} label={provider.displayName}>
+                <div className="flex items-center gap-3">
+                  <Toggle
+                    aria-label={`Enable ${provider.displayName}`}
+                    checked={isEnabled}
+                    disabled={!connected || savingExtra}
+                    onChange={(v) => toggleCli(provider.id, v)}
+                  />
+                  {isEnabled && (
+                    <label className="flex items-center gap-1.5 text-xs text-ctp-subtext1">
+                      <span>Hooks</span>
+                      <Toggle
+                        aria-label={`${provider.displayName} hook server`}
+                        checked={hookOn}
+                        disabled={!connected || savingExtra}
+                        onChange={(v) => toggleHookServer(provider.id, v)}
+                      />
+                    </label>
+                  )}
+                </div>
+              </SettingsField>
+            );
+          })}
+        </SettingsSection>
+      )}
 
       {connected ? (
         <RemoteAgentAppDefaults key={`${fingerprint}:${generation}`} host={fingerprint} name={hostName} />
@@ -156,7 +358,6 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
       )}
 
       <SettingsSection title="Local only settings">
-        <SettingsField label="Default access" help={remoteControlReason('app.orchestrators.default-access', hostName)} disabled />
         <SettingsField label="Source control provider" help={remoteControlReason('app.orchestrators.source-control-provider', hostName)} disabled />
         <SettingsField label="Sleep idle chat agents after" help={remoteControlReason('app.orchestrators.chat-idle-timeout', hostName)} disabled />
       </SettingsSection>
@@ -166,24 +367,101 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
 
 export function RemoteDisplaySettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+  const [themeData, setThemeData] = useState<RemoteThemeResponse | null>(null);
+  const [loadingTheme, setLoadingTheme] = useState(false);
+  const [savingTheme, setSavingTheme] = useState(false);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  const themeAttemptRef = useRef(0);
+
+  const loadTheme = useCallback(async () => {
+    if (!connected) return;
+    const attempt = ++themeAttemptRef.current;
+    setLoadingTheme(true);
+    setThemeError(null);
+    try {
+      const data = await window.clubhouse.annexClient.appGetTheme(fingerprint);
+      if (attempt !== themeAttemptRef.current) return;
+      setThemeData(data);
+    } catch {
+      if (attempt !== themeAttemptRef.current) return;
+      setThemeError(`Could not read theme settings on ${hostName}.`);
+    } finally {
+      if (attempt === themeAttemptRef.current) setLoadingTheme(false);
+    }
+  }, [fingerprint, hostName, connected]);
+
+  useEffect(() => {
+    themeAttemptRef.current++;
+    setThemeData(null);
+    setThemeError(null);
+    if (connected) void loadTheme();
+    return () => { themeAttemptRef.current++; };
+  }, [fingerprint, connected, generation, loadTheme]);
+
+  const saveTheme = async (themeId: string) => {
+    if (!themeData || !connected || savingTheme) return;
+    setSavingTheme(true);
+    setThemeError(null);
+    try {
+      const updated = await window.clubhouse.annexClient.appSaveTheme(fingerprint, {
+        expectedRevision: themeData.revision,
+        themeId,
+      });
+      setThemeData(updated);
+    } catch {
+      setThemeError(`Could not save theme on ${hostName}. Refresh and try again.`);
+    } finally {
+      setSavingTheme(false);
+    }
+  };
+
+  const busy = controller.busy || loadingTheme || savingTheme;
 
   return (
     <SettingsPage
       title="Display & UI"
       description="Layout and theme rendering preferences."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
+      actions={(
+        <Button
+          kind="ghost"
+          disabled={!connected || busy}
+          onClick={() => {
+            controller.reload();
+            void loadTheme();
+          }}
+        >
+          Refresh
+        </Button>
+      )}
       testId="remote-display-settings"
     >
       <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
 
       <div className="mt-[22px]">
+        {themeError && <p role="alert" className={`${settingsError} mb-3`}>{themeError}</p>}
+        {themeData && (
+          <SettingsField label="Theme" help={`Color theme on ${hostName}.`}>
+            <select
+              aria-label="Theme"
+              value={themeData.settings.themeId}
+              disabled={!connected || savingTheme}
+              onChange={(e) => void saveTheme(e.target.value)}
+              className={`${settingsInput} cursor-pointer`}
+            >
+              {themeData.availableThemes.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}{t.source === 'plugin' ? ' (plugin)' : ''}
+                </option>
+              ))}
+            </select>
+          </SettingsField>
+        )}
         <RemoteCatalogField settingKey="experimental.newChrome" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="experimental.themeGradients" labelOverride="Theme gradients & fonts" hostName={hostName} controller={controller} connected={connected} />
         <RemoteCatalogField settingKey="app.restart" hostName={hostName} controller={controller} connected={connected} />
       </div>
 
       <SettingsSection title="Local only settings">
-        <SettingsField label="Theme" help={remoteControlReason('app.display.theme', hostName)} disabled />
         <SettingsField label="Idle projects" help={remoteControlReason('app.display.idle-projects', hostName)} disabled />
         <SettingsField label="Project and agent order" help={remoteControlReason('app.display.sidebar-order', hostName)} disabled />
       </SettingsSection>
@@ -543,12 +821,56 @@ export function RemoteKeyboardShortcutsSettingsView({ fingerprint, hostName, con
   );
 }
 
-export function RemoteNotificationsSettingsView({ fingerprint, hostName, connected }: RemotePageProps) {
+export function RemoteNotificationsSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const lifetime = useRemoteHumanLifetime(fingerprint);
+  const [packs, setPacks] = useState<SoundPackInfo[] | null>(null);
+  const [packsError, setPacksError] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const packsAttemptRef = useRef(0);
+
+  const loadPacks = useCallback(async () => {
+    if (!connected) return;
+    const attempt = ++packsAttemptRef.current;
+    setPacksError(null);
+    try {
+      const res = await window.clubhouse.annexClient.appListSoundPacks(fingerprint);
+      if (attempt !== packsAttemptRef.current) return;
+      setPacks(Array.isArray(res?.packs) ? res.packs : []);
+    } catch {
+      if (attempt !== packsAttemptRef.current) return;
+      setPacksError(`Could not read installed sound packs on ${hostName}.`);
+    }
+  }, [fingerprint, hostName, connected]);
+
+  useEffect(() => {
+    packsAttemptRef.current++;
+    setPacks(null);
+    setPacksError(null);
+    setConfirmDeleteId(null);
+    if (connected) void loadPacks();
+    return () => { packsAttemptRef.current++; };
+  }, [fingerprint, connected, generation, loadPacks]);
+
+  const handleDeletePack = async (packId: string) => {
+    if (!connected || deletingId) return;
+    setDeletingId(packId);
+    setPacksError(null);
+    try {
+      await window.clubhouse.annexClient.appDeleteSoundPack(fingerprint, packId);
+      setConfirmDeleteId(null);
+      await loadPacks();
+    } catch {
+      setPacksError(`Could not delete sound pack "${packId}" on ${hostName}.`);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <SettingsPage
       title="Notifications & alerts"
-      description="Read-only notification preferences and sound pack import."
+      description="Read-only notification preferences and sound pack management."
       testId="remote-notifications-settings"
     >
       {connected ? (
@@ -560,6 +882,39 @@ export function RemoteNotificationsSettingsView({ fingerprint, hostName, connect
           </SettingsBlock>
         </SettingsSection>
       )}
+
+      <SettingsSection title="Installed sound packs">
+        {packsError && <p role="alert" className={settingsError}>{packsError}</p>}
+        {connected && packs && packs.length === 0 && (
+          <SettingsBlock>
+            <p className={settingsHelp}>No sound packs installed on {hostName}.</p>
+          </SettingsBlock>
+        )}
+        {connected && packs && packs.map((pack) => (
+          <SettingsField
+            key={pack.id}
+            label={pack.name}
+            help={`${pack.source === 'plugin' ? 'Plugin pack' : 'User pack'} · ${Object.keys(pack.sounds).length} sound(s)`}
+          >
+            {pack.source === 'user' && (
+              confirmDeleteId === pack.id ? (
+                <div className="flex items-center gap-2">
+                  <Button kind="danger" disabled={deletingId !== null} onClick={() => void handleDeletePack(pack.id)}>
+                    Confirm delete
+                  </Button>
+                  <Button kind="ghost" disabled={deletingId !== null} onClick={() => setConfirmDeleteId(null)}>
+                    Cancel
+                  </Button>
+                </div>
+              ) : (
+                <Button kind="ghost" disabled={deletingId !== null} onClick={() => setConfirmDeleteId(pack.id)}>
+                  Delete
+                </Button>
+              )
+            )}
+          </SettingsField>
+        ))}
+      </SettingsSection>
 
       <SettingsSection title="Sound packs">
         <SettingsBlock>

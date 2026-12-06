@@ -11,3 +11,4 @@ const store = createSettingsStore<ThemeSettings>('theme-settings.json', {
 
 export const getSettings = store.get;
 export const saveSettings = store.save;
+export const updateSettings = store.update;

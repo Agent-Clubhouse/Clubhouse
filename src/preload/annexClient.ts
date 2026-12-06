@@ -37,16 +37,25 @@ import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDelet
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../shared/agent-grant-changes';
 import type {
+  RemoteDefaultAccessRequest,
+  RemoteDefaultAccessResponse,
+  RemoteDeleteSoundPackResponse,
   RemoteExperimentalSettingsResponse,
+  RemoteHeadlessSettingsPatch,
   RemoteHeadlessSettingsResponse,
   RemoteLoggingNamespacesResponse,
   RemoteLoggingSettingsPatch,
   RemoteLoggingSettingsResponse,
+  RemoteOrchestrationSettingsPatch,
   RemoteOrchestrationSettingsResponse,
+  RemoteOrchestratorHookServerRequest,
+  RemoteOrchestratorSettingsPatch,
   RemoteOrchestratorSettingsResponse,
+  RemoteSessionSettingsPatch,
   RemoteSessionSettingsResponse,
   RemoteSoundPacksResponse,
   RemoteThemeResponse,
+  RemoteThemeSaveRequest,
   RemoteUpdateStatusResponse,
 } from '../shared/remote-app-parity';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
@@ -222,6 +231,24 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS, satelliteId),
   appGetUpdateStatus: (satelliteId: string): Promise<RemoteUpdateStatusResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_UPDATE_STATUS, satelliteId),
+  appSaveTheme: (satelliteId: string, input: RemoteThemeSaveRequest): Promise<RemoteThemeResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_THEME, satelliteId, input),
+  appSaveOrchestratorSettings: (satelliteId: string, patch: RemoteOrchestratorSettingsPatch): Promise<RemoteOrchestratorSettingsResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, satelliteId, patch),
+  appSetOrchestratorHookServer: (satelliteId: string, input: RemoteOrchestratorHookServerRequest): Promise<RemoteOrchestratorSettingsResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, satelliteId, input),
+  appSaveHeadlessSettings: (satelliteId: string, patch: RemoteHeadlessSettingsPatch): Promise<RemoteHeadlessSettingsResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, satelliteId, patch),
+  appGetDefaultAccess: (satelliteId: string): Promise<RemoteDefaultAccessResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, satelliteId),
+  appSetDefaultAccess: (satelliteId: string, input: RemoteDefaultAccessRequest): Promise<RemoteDefaultAccessResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, satelliteId, input),
+  appSaveOrchestrationSettings: (satelliteId: string, patch: RemoteOrchestrationSettingsPatch): Promise<RemoteOrchestrationSettingsResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, satelliteId, patch),
+  appSaveSessionSettings: (satelliteId: string, patch: RemoteSessionSettingsPatch): Promise<RemoteSessionSettingsResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, satelliteId, patch),
+  appDeleteSoundPack: (satelliteId: string, packId: string): Promise<RemoteDeleteSoundPackResponse> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
   agentReorder: (satelliteId: string, projectId: string, orderedIds: string[]) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.AGENT_REORDER, satelliteId, projectId, orderedIds),
   canvasMutation: (satelliteId: string, projectId: string, canvasId: string, scope: string, mutation: unknown): Promise<void> =>

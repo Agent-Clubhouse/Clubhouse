@@ -305,6 +305,16 @@ describe('sound-service', () => {
       vi.mocked(pathExists).mockResolvedValue(false);
       expect(await deleteSoundPack('nonexistent')).toBe(false);
     });
+
+    it('invokes assertAuthorized before removing the pack directory and aborts if it throws', async () => {
+      vi.mocked(pathExists).mockResolvedValue(true);
+      await expect(
+        deleteSoundPack('my-pack', () => {
+          throw new Error('authorization_revoked');
+        }),
+      ).rejects.toThrow('authorization_revoked');
+      expect(fsp.rm).not.toHaveBeenCalled();
+    });
   });
 
   describe('getSoundData', () => {
