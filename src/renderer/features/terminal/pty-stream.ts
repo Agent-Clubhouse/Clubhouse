@@ -11,7 +11,7 @@ export { unseenPtySuffix } from '../../../shared/pty-seq';
  * only byte-exact for code points below 0x80.
  */
 export function isAsciiBinary(data: string): boolean {
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Only ASCII binary strings survive the text-only PTY transport byte-for-byte.
   return /^[\x00-\x7f]*$/.test(data);
 }
 

@@ -173,7 +173,7 @@ export function registerAnnexClientHandlers(): void {
     [stringArg(), stringArg(), stringArg()],
     (_event, satelliteId, agentId, data) => {
       // ASCII is the same bytes as text, which every host takes. Anything else goes as `binary`.
-      // eslint-disable-next-line no-control-regex
+      // eslint-disable-next-line no-control-regex -- The ASCII byte range decides whether PTY input can use the text transport unchanged.
       const payload = /^[\x00-\x7f]*$/.test(data) ? { agentId, data } : { agentId, binary: data };
       return annexClient.sendToSatellite(satelliteId, { type: 'pty:input', payload });
     },

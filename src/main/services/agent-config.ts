@@ -2980,7 +2980,7 @@ export function branchFromProblem(ref: unknown): string | null {
   if (typeof ref !== 'string' || ref.length === 0) return 'Enter the branch or commit to start from.';
   if (ref.length > 256) return 'Keep the branch to start from to 256 characters or fewer.';
   if (ref.startsWith('-')) return 'The branch to start from cannot start with -.';
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Starting Git refs must reject whitespace and ASCII control characters.
   if (/[\s\u0000-\u001f\u007f]/.test(ref)) return 'The branch to start from cannot contain spaces or control characters.';
   return null;
 }
