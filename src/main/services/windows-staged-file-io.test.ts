@@ -187,4 +187,64 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     expect(sys.publications).toBe(0);
     expect(sys.nodes.get(target)!.bytes).toEqual(original);
   });
+  it('refuses a high-nodeIno target replaced by a distinct 128-bit identity with the same rounded Number in preparePublication (#4596)', async () => {
+    const highInoA = ((33n << 48n) | 12344n).toString();
+    const highInoB = ((33n << 48n) | 12345n).toString();
+    expect(highInoB).not.toBe(highInoA);
+    expect(Number(highInoB)).toBe(Number(highInoA));
+    sys.nodes.get(target)!.id = highInoA;
+
+    const originalStat = io.rawStat(target);
+    const originalVersion = fileVersion(await io.async.stat(target));
+    const metadata = await io.metadata.inspect(target);
+    const session = await begin(); await upload(session);
+    const stage = `C:\\project\\.clubhouse-save-${session}\\content`;
+    const stageStat = io.rawStat(stage);
+
+    const swapTarget = () => {
+      const prev = sys.nodes.get(target)!;
+      sys.nodes.set(target, {
+        ...prev,
+        id: highInoB,
+        bytes: Buffer.from(prev.bytes),
+        times: { ...prev.times },
+        security: securityCopy(prev.security),
+        streams: [...prev.streams],
+      });
+    };
+
+    // 1. Direct preparePublication call: Number-rounded fileVersion collides, but lossless 128-bit witness catches the replacement.
+    swapTarget();
+    expect(fileVersion(await io.async.stat(target))).toBe(originalVersion);
+    expect(io.rawStat(target).identity).not.toBe(originalStat.identity);
+    expect(() => io.preparePublication(target, stage, {
+      metadata,
+      originalVersion,
+      nativeOriginalVersion: originalStat.witness,
+      stageIdentity: stageStat.identity,
+    })).toThrow('changed_since_read');
+    expect(sys.publications).toBe(0);
+    await call({ op: 'saveAbort', session });
+
+    // 2. End-to-end saveCommit: swap right after saveCommit's initial witness check so lstat collides on fileVersion
+    //    and preparePublication itself must refuse publication with changed_since_read.
+    sys.nodes.get(target)!.id = highInoA;
+    const session2 = await begin(); await upload(session2);
+    let authorityChecks = 0;
+    let prepareError: unknown;
+    const origPreparePublication = io.preparePublication.bind(io);
+    io.preparePublication = (...args) => {
+      try { return origPreparePublication(...args); }
+      catch (err) { prepareError = err; throw err; }
+    };
+    const commitRes = await call({ op: 'saveCommit', session: session2 }, async () => {
+      authorityChecks++;
+      if (authorityChecks === 2) swapTarget();
+    });
+    expect(prepareError).toMatchObject({ code: 'changed_since_read' });
+    expect(commitRes).toMatchObject({ state: 'unknown', reason: 'commit_outcome_uncertain' });
+    expect(sys.publications).toBe(0);
+    expect(sys.nodes.get(target)!.id).toBe(highInoB);
+    expect(sys.nodes.get(target)!.bytes).toEqual(original);
+  });
 });
