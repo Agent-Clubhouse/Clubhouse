@@ -364,6 +364,42 @@ it('backs the #4662 managed-library and template write channels with registered 
   }
 });
 
+it('backs the #4662 managed agent creation, switching and settings write channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.CREATE_AGENT, 'POST', '/api/v1/projects/project/managed/agents', 'POST /api/v1/projects/:id/managed/agents'],
+    [IPC.MANAGED.CONVERT_AGENT, 'POST', '/api/v1/projects/project/agents/agent/managed/convert', 'POST /api/v1/projects/:id/agents/:id/managed/convert'],
+    [IPC.MANAGED.UNMANAGE, 'POST', '/api/v1/projects/project/agents/agent/managed/unmanage', 'POST /api/v1/projects/:id/agents/:id/managed/unmanage'],
+    [IPC.MANAGED.APPLY_SETTINGS, 'POST', '/api/v1/projects/project/agents/agent/managed/settings', 'POST /api/v1/projects/:id/agents/:id/managed/settings'],
+    [IPC.MANAGED.SET_CLUBHOUSE_FEATURES, 'PATCH', '/api/v1/projects/project/agents/agent/managed/clubhouse-features', 'PATCH /api/v1/projects/:id/agents/:id/managed/clubhouse-features'],
+    [IPC.MANAGED.REMOVE_PERSONA_COPIES, 'POST', '/api/v1/projects/project/agents/agent/managed/persona-copies/remove', 'POST /api/v1/projects/:id/agents/:id/managed/persona-copies/remove'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
+
+it('backs the #4662 repository parts and templates review/import channels with registered host routes, telemetry templates, and zero remaining unclassified managed channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.REVIEW_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/review', 'POST /api/v1/projects/:id/managed/parts/review'],
+    [IPC.MANAGED.ADD_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/add', 'POST /api/v1/projects/:id/managed/parts/add'],
+    [IPC.MANAGED.UPDATE_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/part/update', 'POST /api/v1/projects/:id/managed/parts/:id/update'],
+    [IPC.MANAGED.KEEP_PROJECT_PART, 'POST', '/api/v1/projects/project/managed/parts/part/keep', 'POST /api/v1/projects/:id/managed/parts/:id/keep'],
+    [IPC.MANAGED.REVIEW_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/review', 'POST /api/v1/projects/:id/managed/templates/review'],
+    [IPC.MANAGED.ADD_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/add', 'POST /api/v1/projects/:id/managed/templates/add'],
+    [IPC.MANAGED.UPDATE_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/template/update', 'POST /api/v1/projects/:id/managed/templates/:id/update'],
+    [IPC.MANAGED.KEEP_PROJECT_TEMPLATE, 'POST', '/api/v1/projects/project/managed/templates/template/keep', 'POST /api/v1/projects/:id/managed/templates/:id/keep'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingManaged = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('managed:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingManaged).toEqual([]);
+});
+
 it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and telemetry templates and leaves zero unclassified channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],

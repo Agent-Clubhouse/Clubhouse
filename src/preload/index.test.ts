@@ -493,6 +493,66 @@ describe('preload IPC bridge', () => {
       await api.annexClient.managedTemplateFromAgent('sat-1', 'p1', 'a1', fromAgentInput);
       expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-template-from-agent', 'sat-1', 'p1', 'a1', fromAgentInput);
     });
+
+    it('forwards PR 2 managed agent creation, switching, settings and cleanup writes with exact arguments', async () => {
+      const createInput = { name: 'Nova', color: 'cyan', creationRequestId: 'req-1', settings: { access: 'ask' as const } };
+      await api.annexClient.managedCreateAgent('sat-1', 'p1', createInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-create-agent', 'sat-1', 'p1', createInput);
+
+      const convertInput = { keep: true };
+      await api.annexClient.managedConvertAgent('sat-1', 'p1', 'a1', convertInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-convert-agent', 'sat-1', 'p1', 'a1', convertInput);
+
+      const unmanageInput = { token: 'tok-1', restoreInstructions: false };
+      await api.annexClient.managedUnmanageAgent('sat-1', 'p1', 'a1', unmanageInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-unmanage-agent', 'sat-1', 'p1', 'a1', unmanageInput);
+
+      const applyInput = { settings: { model: null, effort: null } };
+      await api.annexClient.managedApplySettings('sat-1', 'p1', 'a1', applyInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-apply-settings', 'sat-1', 'p1', 'a1', applyInput);
+
+      const featuresInput = { on: false };
+      await api.annexClient.managedSetClubhouseFeatures('sat-1', 'p1', 'a1', featuresInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-set-clubhouse-features', 'sat-1', 'p1', 'a1', featuresInput);
+
+      const removeCopiesInput = { id: 'b1', expectedRevision: 2, expectedRemoved: 1 };
+      await api.annexClient.managedRemovePersonaCopies('sat-1', 'p1', 'a1', removeCopiesInput);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-remove-persona-copies', 'sat-1', 'p1', 'a1', removeCopiesInput);
+    });
+
+    it('forwards PR 3 repository part and template review/import writes with exact arguments and explicit approvePermissions', async () => {
+      const reviewPart = { key: 'block:guide' };
+      await api.annexClient.managedReviewProjectPart('sat-1', 'p1', reviewPart);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-review-project-part', 'sat-1', 'p1', reviewPart);
+
+      const addPart = { key: 'block:guide', hash: 'h1', choice: { mode: 'copy' as const, name: 'Guide' } };
+      await api.annexClient.managedAddProjectPart('sat-1', 'p1', addPart);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-add-project-part', 'sat-1', 'p1', addPart);
+
+      const updatePart = { expectedRevision: 1, hash: 'h2' };
+      await api.annexClient.managedUpdateProjectPart('sat-1', 'p1', 'part-1', updatePart);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-project-part', 'sat-1', 'p1', 'part-1', updatePart);
+
+      const keepPart = { hash: 'h2' };
+      await api.annexClient.managedKeepProjectPart('sat-1', 'p1', 'part-1', keepPart);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-keep-project-part', 'sat-1', 'p1', 'part-1', keepPart);
+
+      const reviewTpl = { key: 'starter', approvePermissions: false };
+      await api.annexClient.managedReviewProjectTemplate('sat-1', 'p1', reviewTpl);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-review-project-template', 'sat-1', 'p1', reviewTpl);
+
+      const addTpl = { key: 'starter', hash: 'h2', choice: { name: 'Starter', approvePermissions: true } };
+      await api.annexClient.managedAddProjectTemplate('sat-1', 'p1', addTpl);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-add-project-template', 'sat-1', 'p1', addTpl);
+
+      const updateTpl = { hash: 'h3', choice: { approvePermissions: false, targets: [{ projectId: 'p1', agentId: 'a1' }] } };
+      await api.annexClient.managedUpdateProjectTemplate('sat-1', 'p1', 'tmpl-1', updateTpl);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-update-project-template', 'sat-1', 'p1', 'tmpl-1', updateTpl);
+
+      const keepTpl = { hash: 'h3' };
+      await api.annexClient.managedKeepProjectTemplate('sat-1', 'p1', 'tmpl-1', keepTpl);
+      expect(invoke).toHaveBeenLastCalledWith('annex-client:managed-keep-project-template', 'sat-1', 'p1', 'tmpl-1', keepTpl);
+    });
   });
 });
 

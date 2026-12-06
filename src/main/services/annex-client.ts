@@ -132,24 +132,55 @@ import {
 } from '../../shared/remote-managed-reads';
 import {
   MANAGED_WRITES_LIMITS,
+  type RemoteAddProjectPartInput,
+  type RemoteAddProjectTemplateInput,
+  type RemoteApplyManagedSettingsInput,
+  type RemoteConvertManagedAgentInput,
+  type RemoteCreateManagedAgentInput,
   type RemoteCreateManagedPartInput,
+  type RemoteCreatedManagedAgent,
   type RemoteDeleteManagedPartInput,
   type RemoteForkManagedPartInput,
+  type RemoteKeepProjectPartInput,
+  type RemoteKeepProjectTemplateInput,
+  type RemoteProjectTemplateReview,
+  type RemoteRemovePersonaCopiesInput,
   type RemoteRestorePartRevisionInput,
+  type RemoteReviewProjectPartInput,
+  type RemoteReviewProjectTemplateInput,
+  type RemoteSetClubhouseFeaturesInput,
   type RemoteTemplateFromAgentInput,
+  type RemoteUnmanageAgentInput,
   type RemoteUpdateManagedPartInput,
+  type RemoteUpdateProjectPartInput,
+  type RemoteUpdateProjectTemplateInput,
+  type RemoteUpdateProjectTemplateResponse,
 } from '../../shared/remote-managed-writes';
 import {
+  addRemoteProjectPart,
+  addRemoteProjectTemplate,
+  applyRemoteManagedSettings,
+  convertRemoteAgentToManaged,
+  createRemoteManagedAgent,
   createRemoteManagedPart,
   createRemoteTemplateFromAgent,
   deleteRemoteManagedPart,
   deleteRemoteManagedTemplate,
   forkRemoteManagedPart,
+  keepRemoteProjectPart,
+  keepRemoteProjectTemplate,
+  removeRemotePersonaCopies,
   restoreRemotePartRevision,
+  reviewRemoteProjectPart,
+  reviewRemoteProjectTemplate,
+  setRemoteClubhouseFeatures,
+  unmanageRemoteAgent,
   updateRemoteManagedPart,
+  updateRemoteProjectPart,
+  updateRemoteProjectTemplate,
   type ManagedWritesTransport,
 } from './annex-managed-writes-client';
-import type { ManagedTemplate } from '../../shared/managed-agents-types';
+import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import {
   GROUP_PARITY_INJECT_MESSAGE_PATH,
@@ -5809,6 +5840,127 @@ export function requestCreateTemplateFromAgent(
   input: RemoteTemplateFromAgentInput,
 ): Promise<ManagedTemplate> {
   return createRemoteTemplateFromAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestCreateManagedAgent(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteCreateManagedAgentInput,
+): Promise<RemoteCreatedManagedAgent> {
+  return createRemoteManagedAgent(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestConvertAgentToManaged(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteConvertManagedAgentInput,
+): Promise<ManagedAgentSetup> {
+  return convertRemoteAgentToManaged(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestUnmanageAgent(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteUnmanageAgentInput,
+): Promise<void> {
+  return unmanageRemoteAgent(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestApplyManagedSettings(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteApplyManagedSettingsInput,
+): Promise<void> {
+  return applyRemoteManagedSettings(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestSetClubhouseFeatures(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteSetClubhouseFeaturesInput,
+): Promise<boolean> {
+  return setRemoteClubhouseFeatures(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestRemovePersonaCopies(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  input: RemoteRemovePersonaCopiesInput,
+): Promise<ManagedPersonaCopiesRemoval> {
+  return removeRemotePersonaCopies(managedWritesTransport, fingerprint, projectId, agentId, input);
+}
+
+export function requestReviewProjectPart(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteReviewProjectPartInput,
+): Promise<ProjectPartReview> {
+  return reviewRemoteProjectPart(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestAddProjectPart(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteAddProjectPartInput,
+): Promise<RemoteManagedPartSummary> {
+  return addRemoteProjectPart(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestUpdateProjectPart(
+  fingerprint: string,
+  projectId: string,
+  partId: string,
+  input: RemoteUpdateProjectPartInput,
+): Promise<RemoteManagedPartSummary> {
+  return updateRemoteProjectPart(managedWritesTransport, fingerprint, projectId, partId, input);
+}
+
+export function requestKeepProjectPart(
+  fingerprint: string,
+  projectId: string,
+  partId: string,
+  input: RemoteKeepProjectPartInput,
+): Promise<void> {
+  return keepRemoteProjectPart(managedWritesTransport, fingerprint, projectId, partId, input);
+}
+
+export function requestReviewProjectTemplate(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteReviewProjectTemplateInput,
+): Promise<RemoteProjectTemplateReview> {
+  return reviewRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestAddProjectTemplate(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteAddProjectTemplateInput,
+): Promise<ManagedTemplate> {
+  return addRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, input);
+}
+
+export function requestUpdateProjectTemplate(
+  fingerprint: string,
+  projectId: string,
+  templateId: string,
+  input: RemoteUpdateProjectTemplateInput,
+): Promise<RemoteUpdateProjectTemplateResponse> {
+  return updateRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, templateId, input);
+}
+
+export function requestKeepProjectTemplate(
+  fingerprint: string,
+  projectId: string,
+  templateId: string,
+  input: RemoteKeepProjectTemplateInput,
+): Promise<void> {
+  return keepRemoteProjectTemplate(managedWritesTransport, fingerprint, projectId, templateId, input);
 }
 
 // Group-project remote parity (#4677)

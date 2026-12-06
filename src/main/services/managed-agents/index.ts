@@ -370,8 +370,15 @@ export function previewPlain(projectPath: string, agentId: string): Promise<Mana
 }
 
 /** Switch a managed agent to plain, bringing back the earlier files chosen (D98). */
-export function switchPlain(projectPath: string, agentId: string, choice: ManagedPlainChoice): Promise<void> {
-  return switchToPlain(plainDeps(), projectPath, agentId, choice);
+export function switchPlain(
+  projectPath: string,
+  agentId: string,
+  choice: ManagedPlainChoice,
+  precondition?: import('../agent-config').ManagedSetupCommitPrecondition,
+): Promise<void> {
+  return precondition
+    ? switchToPlain(plainDeps(), projectPath, agentId, choice, precondition)
+    : switchToPlain(plainDeps(), projectPath, agentId, choice);
 }
 
 // ── Restart ────────────────────────────────────────────────────────────

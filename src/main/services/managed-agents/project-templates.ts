@@ -38,6 +38,8 @@ import type { CatalogEntry } from '../../../shared/asset-catalog-types';
 import { entries, missing, readFile, refuseDuplicateKeys, safeName, SourceError, sourceProblem } from './discovery';
 import { addedParts, projectPartKey, readRepoParts, registeredProject, type PartMeta, type ProjectRef } from './project-parts';
 import { builtinPart, checkTemplateSettings, ManagedError, type ManagedAgentsService } from './service';
+import type { ManagedSetupCommitPrecondition } from '../agent-config';
+import type { SettingsCommitPrecondition } from '../settings-store';
 
 const TEMPLATES = `${PROJECT_PARTS_FOLDER}/templates`;
 const MAX_TEMPLATE_BYTES = 256 * 1024;
@@ -350,8 +352,12 @@ export async function reviewProjectTemplate(service: ProjectTemplatesService, pr
  * through New agent like from any template.
  */
 export async function addProjectTemplate(
-  service: ProjectTemplatesService, projectPath: string, key: string, hash: string,
+  service: ProjectTemplatesService,
+  projectPath: string,
+  key: string,
+  hash: string,
   choice: { name: string; approvePermissions: boolean },
+  precondition?: SettingsCommitPrecondition,
 ): Promise<ManagedTemplate> {
   const r = await resolve(service, projectPath, key, choice.approvePermissions);
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
@@ -359,12 +365,18 @@ export async function addProjectTemplate(
   refuseUnresolved(r.refs);
   const name = choice.name.trim();
   if (!name || nameIssues(name).length > 0 || redactSecretValues(name) !== name) throw new ManagedError('invalid', 'Check the name.');
-  const made = await service.saveTemplate(
-    { name, description: r.file.description ?? '', setup: r.next.setup, settings: r.next.settings },
-    { source: { kind: 'project', projectId: r.project.id, key }, projectHash: r.hash },
-  );
+  const input = { name, description: r.file.description ?? '', setup: r.next.setup, settings: r.next.settings };
+  const project = { source: { kind: 'project' as const, projectId: r.project.id, key }, projectHash: r.hash };
+  const made = precondition
+    ? await service.saveTemplate(input, project, precondition)
+    : await service.saveTemplate(input, project);
   appLog('core:managed', 'info', 'Project template added', { meta: { templateId: made.id, permissions: choice.approvePermissions } });
   return made;
+}
+
+export interface UpdateProjectTemplateCommitPrecondition {
+  setupPrecondition: ManagedSetupCommitPrecondition;
+  templatePrecondition: SettingsCommitPrecondition;
 }
 
 /**
@@ -374,9 +386,13 @@ export async function addProjectTemplate(
  * The template's name and description stay as they are here.
  */
 export async function updateProjectTemplate(
-  service: ProjectTemplatesService, projectPath: string, templateId: string, hash: string,
+  service: ProjectTemplatesService,
+  projectPath: string,
+  templateId: string,
+  hash: string,
   choice: { approvePermissions: boolean; targets: Array<Pick<ManagedTemplatePushTarget, 'projectPath' | 'agentId'>> },
   applySettings: ApplySettings = defaultApplySettings,
+  commitPrecondition?: UpdateProjectTemplateCommitPrecondition,
 ): Promise<{ failed: Array<{ agentId: string; message: string }> }> {
   const template = (await service.listTemplates()).find((t) => t.id === templateId);
   if (!template?.source) throw new ManagedError('not_found', 'It isn\'t a template from a project.');
@@ -384,7 +400,13 @@ export async function updateProjectTemplate(
   if (r.current?.id !== templateId) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
   if (r.hash !== hash) throw new ManagedError('stale', 'It changed in the repository since you reviewed it. Review it again.');
   refuseUnresolved(r.refs);
-  const results = await service.pushTemplate(templateId, r.next, choice.targets);
+  const results = commitPrecondition
+    ? await service.pushTemplate(templateId, r.next, choice.targets, {
+      precondition: () => commitPrecondition.setupPrecondition,
+      checkTemplateWrite: () => commitPrecondition.templatePrecondition.check(),
+      templatePrecondition: commitPrecondition.templatePrecondition,
+    })
+    : await service.pushTemplate(templateId, r.next, choice.targets);
   const failed: Array<{ agentId: string; message: string }> = [];
   for (const t of results) {
     if (t.failed) { failed.push({ agentId: t.agentId, message: t.failed }); continue; }
@@ -396,10 +418,17 @@ export async function updateProjectTemplate(
 }
 
 /** Keep mine: the template stays as it is, and this repository copy doesn't ask again. */
-export async function keepProjectTemplate(service: ProjectTemplatesService, projectPath: string, templateId: string, hash: string): Promise<void> {
+export async function keepProjectTemplate(
+  service: ProjectTemplatesService,
+  projectPath: string,
+  templateId: string,
+  hash: string,
+  precondition?: SettingsCommitPrecondition,
+): Promise<void> {
   const project = await registeredProject(projectPath);
   const template = (await service.listTemplates()).find((t) => t.id === templateId);
   if (!template?.source || template.source.projectId !== project.id) throw new ManagedError('not_found', 'It isn\'t a template from this project.');
-  await service.setTemplateProjectHash(templateId, { keptHash: hash });
+  if (precondition) await service.setTemplateProjectHash(templateId, { keptHash: hash }, precondition);
+  else await service.setTemplateProjectHash(templateId, { keptHash: hash });
 }
 
