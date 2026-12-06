@@ -44,7 +44,6 @@ import { callTool, getScopedToolList, _resetForTesting } from '../tool-registry'
 import { registerClubhouseMcpTools } from './register-all';
 import { _resetScribeStoreForTesting, getScribeStore } from '../../scribe/scribe-store';
 import { _resetScribeRuntimeForTesting } from '../../scribe/scribe-runtime';
-import { _resetScribeSynthesisEngineForTesting } from '../../scribe/scribe-synthesis';
 import { getScribeSettings, isScribeEnabled } from '../../scribe/scribe-settings';
 import { _resetScribeEventCollectorForTesting } from '../../scribe/event-collector';
 import { _resetScribeInactivityEngineForTesting, createInactivityWaitStorage } from '../../scribe/inactivity-alerts';
@@ -79,7 +78,6 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     env.userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scribe-tools-ud-'));
     resetAllSettingsStoresForTests();
     _resetScribeRuntimeForTesting();
-    _resetScribeSynthesisEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     _resetScribeStoreForTesting();
@@ -108,7 +106,6 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
   afterEach(async () => {
     for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
     _resetScribeRuntimeForTesting();
-    _resetScribeSynthesisEngineForTesting();
     _resetScribeInactivityEngineForTesting();
     _resetScribeEventCollectorForTesting();
     await getScribeStore().flush().catch((): void => undefined);
@@ -390,19 +387,16 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
     );
   });
 
-  it('exposes Tier 2 synthesis tools only to Dispatcher controller, keeps token-spending runs off by default, and serves zero-token calibration summaries (#4758)', async () => {
-    const synthTools = ['scribe_calibration_summary', 'scribe_run_synthesis', 'scribe_run_shadow'] as const;
-
+  it('exposes zero-token scribe_calibration_summary exclusively to the Dispatcher controller (#4758 PR A)', async () => {
     const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
-    for (const name of synthTools) {
-      expect(dispNames.has(name), `dispatcher should see ${name}`).toBe(true);
-    }
+    expect(dispNames.has('scribe_calibration_summary')).toBe(true);
+    // Token-spending synthesis/shadow tools are NOT shipped in PR A.
+    expect(dispNames.has('scribe_run_synthesis')).toBe(false);
+    expect(dispNames.has('scribe_run_shadow')).toBe(false);
 
     for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
       const names = new Set(getScopedToolList(nonController).map((t) => t.name));
-      for (const name of synthTools) {
-        expect(names.has(name), `${nonController} must not see ${name}`).toBe(false);
-      }
+      expect(names.has('scribe_calibration_summary'), `${nonController} must not see scribe_calibration_summary`).toBe(false);
       const refused = await callTool(nonController, 'scribe_calibration_summary', {});
       expect(refused.isError).toBe(true);
     }
@@ -416,32 +410,5 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
       autoApplied: false,
       memoryMutated: false,
     });
-
-    // Autonomous Dispatcher-initiated synthesis and shadow runs are OFF by default.
-    const synthOff = await callTool('dispatcher', 'scribe_run_synthesis', {
-      mode: 'retrospective',
-      initiatedBy: 'dispatcher',
-    });
-    expect(synthOff.isError).toBe(true);
-    expect(JSON.parse(synthOff.content[0].text).error.code).toBe('synthesis_disabled');
-
-    const shadowOff = await callTool('dispatcher', 'scribe_run_shadow', {
-      hypothesis: 'Test Codex vs Claude',
-      initiatedBy: 'dispatcher',
-      candidates: [{ provider: 'codex-cli' }, { provider: 'claude-code' }],
-    });
-    expect(shadowOff.isError).toBe(true);
-    expect(JSON.parse(shadowOff.content[0].text).error.code).toBe('shadow_runs_disabled');
-
-    // Under Ask first on agent.create@my_helpers, user-initiated synthesis refuses up front with not_allowed.
-    await updateAgentGrantChanges('dispatcher', () => ({
-      changes: [{ action: 'agent.create', target: { kind: 'my_helpers' }, mode: 'ask' }],
-    }));
-    const askRefused = await callTool('dispatcher', 'scribe_run_synthesis', {
-      mode: 'playbook',
-      initiatedBy: 'user',
-    });
-    expect(askRefused.isError).toBe(true);
-    expect(JSON.parse(askRefused.content[0].text).error.code).toBe('not_allowed');
   });
 });
