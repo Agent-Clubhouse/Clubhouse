@@ -43,6 +43,10 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import { heldMessageApprovalFactory } from './held-message-approval';
 import { effectiveAgentGrants } from './agent-grants-service';
 import { getAgentGrantRevision, updateAgentGrantChanges } from './agent-grants-store';
+import { chatEventsToText } from './agent-runtime/chat-text';
+import { summarizePendingPermissions, summarizePendingQuestions } from './agent-runtime/pending-interaction-summary';
+import { pendingInteractions } from './mobile-control';
+import { CHAT_CONTRACT_VERSION, type ChatEvent } from '../../shared/chat';
 import { authorizeQueuedAnnexCall } from './annex-agent-call-host';
 import { currentSettingsOrigin } from './settings-audit';
 import { devicesChanged } from './annex-device-signal';
@@ -2890,6 +2894,103 @@ describe('controller Dispatcher reads (#4011)', () => {
       expect((await forwardDispatcherRead('here', `dispatcher@${OTHER}`, 'inspect_helper', { machine: 'Studio', ...args }, () => true)).isError).toBe(true);
       expect(get).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('cross-computer pending question visibility (#4751)', () => {
+  it('exposes full pending AskUserQuestion text and options across computers via get_status and read_output', async () => {
+    await setConnectionLink(inbound.from, inbound.to, true);
+    const askEvents: ChatEvent[] = [
+      { v: CHAT_CONTRACT_VERSION, agentId: 'receiver', sessionId: 's1', seq: 1, ts: 1000, type: 'tool_call', data: { toolCallId: 'tc1', kind: 'other', title: 'AskUserQuestion', status: 'pending' } },
+      {
+        v: CHAT_CONTRACT_VERSION, agentId: 'receiver', sessionId: 's1', seq: 2, ts: 1001, type: 'question',
+        data: {
+          requestId: 'req-remote-1',
+          toolCallId: 'tc1',
+          questions: [{
+            id: 'Which release channel?',
+            header: 'Channel',
+            prompt: 'Which release channel should we publish to?',
+            options: [
+              { id: 'beta', label: 'Beta', description: 'Internal testers first' },
+              { id: 'stable', label: 'Stable', description: 'All users' },
+            ],
+            multiSelect: false,
+            allowFreeText: true,
+          }],
+        },
+      },
+    ];
+    let events: ChatEvent[] = [...askEvents];
+    let turnState: 'waiting_input' | 'running' = 'waiting_input';
+    stop();
+    stop = startFixture(createAnnexDeliveryStore(), {
+      transport: {
+        ...transport,
+        post: async (_machine, _path, body) => {
+          const outcome = await receiveAgentCall(OTHER, {
+            ...body,
+            from: { agentId: 'sender', name: 'Sender' },
+            to: 'receiver',
+            epoch: { sender: state.peerPairing, receiver: state.pairing },
+          }, now);
+          return 'result' in outcome ? { status: 200, body: { result: outcome.result } } : { status: outcome.status, body: { error: outcome.error } };
+        },
+      },
+      runTool: async (tool) => {
+        if (tool === 'get_status') {
+          const pending = pendingInteractions(events);
+          return ok(JSON.stringify({
+            status: 'running',
+            running: true,
+            runtime: 'chat',
+            turnState,
+            ...(turnState === 'waiting_input' && {
+              pendingQuestions: summarizePendingQuestions(pending.pendingQuestions),
+              pendingPermissions: summarizePendingPermissions(pending.pendingPermissions),
+            }),
+          }));
+        }
+        if (tool === 'read_output') return ok(chatEventsToText(events, 50));
+        return ok('unexpected');
+      },
+    });
+
+    const statusRes = await forwardAgentCall('sender', `receiver@${OTHER}`, 'Receiver', 'get_status', {}, now);
+    expect(statusRes.isError).toBeFalsy();
+    const statusJson = JSON.parse(textOf(statusRes));
+    expect(statusJson.turnState).toBe('waiting_input');
+    expect(statusJson.pendingPermissions).toEqual([]);
+    expect(statusJson.pendingQuestions).toEqual([{
+      questions: [{
+        header: 'Channel',
+        prompt: 'Which release channel should we publish to?',
+        options: [
+          { label: 'Beta', description: 'Internal testers first' },
+          { label: 'Stable', description: 'All users' },
+        ],
+        multiSelect: false,
+        allowFreeText: true,
+      }],
+    }]);
+
+    const outputRes = await forwardAgentCall('sender', `receiver@${OTHER}`, 'Receiver', 'read_output', {}, now);
+    expect(outputRes.isError).toBeFalsy();
+    expect(textOf(outputRes)).toContain('1. Channel. Which release channel should we publish to?');
+    expect(textOf(outputRes)).toContain('Options: "Beta" (Internal testers first); "Stable" (All users)');
+    expect(textOf(outputRes)).toContain('Pick one. Your own text is fine too.');
+
+    // Once answered, get_status clears pendingQuestions and read_output shows the resolution.
+    events = [
+      ...askEvents,
+      { v: CHAT_CONTRACT_VERSION, agentId: 'receiver', sessionId: 's1', seq: 3, ts: 1002, type: 'question_resolved', data: { requestId: 'req-remote-1', answers: { 'Which release channel?': 'beta' } } },
+    ];
+    turnState = 'running';
+    const clearedStatus = JSON.parse(textOf(await forwardAgentCall('sender', `receiver@${OTHER}`, 'Receiver', 'get_status', {}, now)));
+    expect(clearedStatus.turnState).toBe('running');
+    expect(clearedStatus).not.toHaveProperty('pendingQuestions');
+    const resolvedOutput = textOf(await forwardAgentCall('sender', `receiver@${OTHER}`, 'Receiver', 'read_output', {}, now));
+    expect(resolvedOutput).toContain('[question resolved] Channel: "Beta"');
   });
 });
 

@@ -1631,7 +1631,7 @@ describe('ToolRegistry', () => {
     });
     it('offers machine on the read tools only to the Dispatcher, but keeps it on list_projects', () => {
       registerGlobalTool('list_handoffs', { description: 'h', inputSchema: { type: 'object', properties: { state: { type: 'string' }, machine: { type: 'string' } } } }, vi.fn());
-      registerGlobalTool('inspect_helper', { description: 'ih', inputSchema: { type: 'object', properties: { helper: { type: 'string' }, lines: { type: 'number' }, machine: { type: 'string' } } } }, vi.fn());
+      registerGlobalTool('inspect_helper', { description: 'ih', inputSchema: { type: 'object', properties: { helper: { type: 'string' }, lines: { type: 'number' }, machine: { type: 'string' } } } }, vi.fn(), { grant: { actions: ['agent.read'], target: 'agent_arg' } });
       register();
       const props = (id: string, name: string) => Object.keys(getScopedToolList(id).find((t) => t.name === name)!.inputSchema.properties as object);
       expect(props('agent-2', 'list_handoffs')).toEqual(['state']);
