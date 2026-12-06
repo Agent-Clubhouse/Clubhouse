@@ -13,7 +13,9 @@
 // JUnit file, written by e2e-retry-outcomes-reporter.mjs from Playwright's own
 // TestCase.outcome(), expectedStatus and attempt statuses) can resolve a JUnit
 // flaky case to passed / skipped / expected-failure. It is used only for an
-// exact, unique (spec, test) match whose attempts agree with the JUnit tags and
+// exact, unique (spec, test) match on the full uncapped identities (display caps
+// and whitespace collapsing never enter matching; names Playwright's JUnit reporter
+// alters by stripping characters stay unknown) whose attempts agree with the JUnit tags and
 // with Playwright's outcome rules, from the SAME invocation: the sidecar's runId
 // must equal the nonempty <testsuites id> (PLAYWRIGHT_JUNIT_SUITE_ID) of the
 // JUnit file. Anything else stays explicitly unknown.
@@ -279,7 +281,7 @@ export function parsePlaywrightJunitXml(xml) {
   let currentCase = null;
 
   const rootActual = { tests: 0, failures: 0, errors: 0, skipped: 0 };
-  /** @type {Array<{ file: string, name: string, keyTruncated: boolean, outcome: 'no_failure_tag' | 'retried_after_failure_outcome_unknown' | 'failed' | 'skipped_unproven', observedRetries: number | null, observedFailedAttempts: number | null }>} */
+  /** @type {Array<{ file: string, name: string, identity: string, outcome: 'no_failure_tag' | 'retried_after_failure_outcome_unknown' | 'failed' | 'skipped_unproven', observedRetries: number | null, observedFailedAttempts: number | null }>} */
   const cases = [];
   let truncatedFields = 0;
 
@@ -290,7 +292,8 @@ export function parsePlaywrightJunitXml(xml) {
     const nameCapped = capField(tc.name, MAX_TEST_NAME_BYTES);
     if (fileCapped.truncated) truncatedFields += 1;
     if (nameCapped.truncated) truncatedFields += 1;
-    const keyTruncated = fileCapped.truncated || nameCapped.truncated;
+    // Full, uncapped identity (display caps never enter matching): JUnit's own file/name strings.
+    const identity = evidenceKey(tc.file || suiteFile, tc.rawName);
 
     if (activeSuite) activeSuite.actual.tests += 1;
     rootActual.tests += 1;
@@ -299,7 +302,7 @@ export function parsePlaywrightJunitXml(xml) {
       if (activeSuite) activeSuite.actual.skipped += 1;
       rootActual.skipped += 1;
       cases.push({
-        keyTruncated,
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'skipped_unproven',
@@ -321,7 +324,7 @@ export function parsePlaywrightJunitXml(xml) {
       const observedRetries = tc.rerunAttempts > 0 ? tc.rerunAttempts : null;
       const observedFailedAttempts = observedRetries !== null ? 1 + observedRetries : 1;
       cases.push({
-        keyTruncated,
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'failed',
@@ -336,7 +339,7 @@ export function parsePlaywrightJunitXml(xml) {
       // AND failure->skipped (expectedStatus='skipped'). It proves an observed
       // failure and retry ONLY — the final outcome is unknown.
       cases.push({
-        keyTruncated,
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'retried_after_failure_outcome_unknown',
@@ -350,7 +353,7 @@ export function parsePlaywrightJunitXml(xml) {
     // (legacy includeRetries=false drops failure->pass; includeRetries=true
     // still drops unexpected-pass->expected-failure).
     cases.push({
-      keyTruncated,
+      identity,
       file: fileCapped.text,
       name: nameCapped.text,
       outcome: 'no_failure_tag',
@@ -565,6 +568,7 @@ export function parsePlaywrightJunitXml(xml) {
       const tc = {
         file: attrs.file || attrs.classname || '',
         name: testName,
+        rawName: attrs.name,
         flakyAttempts: 0,
         rerunAttempts: 0,
         hasFailure: false,
@@ -619,35 +623,16 @@ const ATTEMPT_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'in
 const TEST_OUTCOMES = new Set(['skipped', 'expected', 'unexpected', 'flaky']);
 
 /**
- * Playwright's computeTestCaseOutcome (pinned 1.65.1), used only to reject
- * sidecar entries whose recorded outcome disagrees with their own attempts.
- *
- * @param {string} expected
- * @param {string[]} attempts
+ * Characters Playwright's JUnit reporter deletes from every attribute value
+ * (discouragedXMLCharacters in reporters/junit, same in 1.64.1 and 1.65.1). It
+ * also escapes & " ' < >, which the parser here reverses exactly. Anything else,
+ * including whitespace, reaches the file unchanged.
  */
-export function playwrightOutcome(expected, attempts) {
-  let skipped = 0;
-  let matched = 0;
-  let unexpected = 0;
-  for (const status of attempts) {
-    if (status === 'interrupted') continue;
-    if (status === 'skipped') {
-      if (expected === 'skipped') skipped += 1;
-    } else if (status === expected) {
-      matched += 1;
-    } else {
-      unexpected += 1;
-    }
-  }
-  if (matched === 0 && unexpected === 0) return 'skipped';
-  if (unexpected === 0) return 'expected';
-  if (matched === 0 && skipped === 0) return 'unexpected';
-  return 'flaky';
-}
+const JUNIT_STRIPPED_CHARS = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f]/g;
 
-/** @param {string} file @param {string} name */
+/** Full-identity key; never built from display-capped strings. @param {string} file @param {string} name */
 function evidenceKey(file, name) {
-  return `${file}\u0000${name}`;
+  return JSON.stringify([file, name]);
 }
 
 /**
@@ -657,7 +642,10 @@ function evidenceKey(file, name) {
  * @param {string} filePath
  * @param {number} expectedTests total tests parsed from the JUnit file
  * @param {string} expectedRunId <testsuites id> of that JUnit file (empty when absent)
- * @returns {{ status: 'ok' | 'missing' | 'unreadable' | 'malformed' | 'mismatched', reason: string | null, entries: Map<string, { count: number, entry: { expected: string, outcome: string, attempts: string[] } }> }}
+ * Entries are keyed by the identity JUnit would write for them (stripped characters removed);
+ * an entry whose raw strings lose characters that way is unrepresentable, so it still counts
+ * toward collisions but can never be matched.
+ * @returns {{ status: 'ok' | 'missing' | 'unreadable' | 'malformed' | 'mismatched', reason: string | null, entries: Map<string, { count: number, representable: boolean, entry: { expected: string, outcome: string, attempts: string[] } }> }}
  */
 export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
   const entries = new Map();
@@ -692,13 +680,16 @@ export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
     ) {
       return fail('malformed', 'invalid retried entry');
     }
-    const file = capField(item.file, MAX_SPEC_PATH_BYTES, { normalizeSlashes: true });
-    const name = capField(item.name, MAX_TEST_NAME_BYTES);
-    if (file.truncated || name.truncated) continue; // a truncated key can never prove identity
-    const key = evidenceKey(file.text, name.text);
+    const file = item.file.replace(JUNIT_STRIPPED_CHARS, '');
+    const name = item.name.replace(JUNIT_STRIPPED_CHARS, '');
+    const representable = file === item.file && name === item.name;
+    const key = evidenceKey(file, name);
     const seen = entries.get(key);
-    if (seen) seen.count += 1;
-    else entries.set(key, { count: 1, entry: { expected: item.expected, outcome: item.outcome, attempts } });
+    if (seen) {
+      seen.count += 1;
+    } else {
+      entries.set(key, { count: 1, representable, entry: { expected: item.expected, outcome: item.outcome, attempts } });
+    }
   }
   return { status: 'ok', reason: null, entries };
 }
@@ -713,7 +704,8 @@ export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
  */
 function finalOutcomeFromEvidence(entry, observedFailedAttempts) {
   const { expected, outcome, attempts } = entry;
-  if (outcome !== 'flaky' || playwrightOutcome(expected, attempts) !== outcome) return null;
+  // outcome is Playwright's own TestCase.outcome() as recorded by the reporter; only 'flaky' is a retry that ended ok.
+  if (outcome !== 'flaky') return null;
   if (attempts.includes('interrupted')) return null;
   const last = attempts[attempts.length - 1];
   const earlier = attempts.slice(0, -1);
@@ -721,7 +713,7 @@ function finalOutcomeFromEvidence(entry, observedFailedAttempts) {
   const earlierFailed = earlier.every((s) => s === 'failed' || s === 'timedOut');
   if (expected === 'passed' && last === 'passed' && earlierFailed) return 'passed';
   if (expected === 'skipped' && last === 'skipped' && earlierFailed) return 'skipped';
-  if (expected === 'failed' && last === 'failed' && earlier.every((s) => s === 'passed' || s === 'timedOut')) return 'expected_failure';
+  if (expected === 'failed' && last === 'failed' && earlier.every((s) => s === 'timedOut')) return 'expected_failure';
   return null;
 }
 
@@ -814,16 +806,18 @@ export function buildRetryReport(junitPath, { job, outcomesPath }) {
   report.counts.total = parsed.cases.length;
 
   const hasRetryCandidates = parsed.cases.some((tc) => tc.outcome === 'retried_after_failure_outcome_unknown');
-  const evidence = outcomesPath && hasRetryCandidates ? loadRetryOutcomes(outcomesPath, parsed.cases.length, parsed.suiteId ?? '') : null;
-  if (evidence && evidence.status !== 'missing') {
-    report.outcomeEvidence = { status: evidence.status, reason: evidence.reason ? capField(evidence.reason, MAX_REASON_BYTES).text : null };
-  }
   /** @type {Map<string, number>} */
   const junitKeyCounts = new Map();
   for (const tc of parsed.cases) {
-    if (tc.keyTruncated) continue;
-    const key = evidenceKey(tc.file, tc.name);
-    junitKeyCounts.set(key, (junitKeyCounts.get(key) ?? 0) + 1);
+    junitKeyCounts.set(tc.identity, (junitKeyCounts.get(tc.identity) ?? 0) + 1);
+  }
+  let evidence = outcomesPath && hasRetryCandidates ? loadRetryOutcomes(outcomesPath, parsed.cases.length, parsed.suiteId ?? '') : null;
+  if (evidence?.status === 'ok' && [...evidence.entries.keys()].some((key) => !junitKeyCounts.has(key))) {
+    // A sidecar entry for a test the JUnit file does not have: not this run's evidence.
+    evidence = { status: 'mismatched', reason: 'sidecar entry without a JUnit test', entries: new Map() };
+  }
+  if (evidence && evidence.status !== 'missing') {
+    report.outcomeEvidence = { status: evidence.status, reason: evidence.reason ? capField(evidence.reason, MAX_REASON_BYTES).text : null };
   }
 
   for (const tc of parsed.cases) {
@@ -837,9 +831,8 @@ export function buildRetryReport(junitPath, { job, outcomesPath }) {
       const retries = tc.observedRetries ?? 1;
       report.counts.observedFirstAttemptFailures += 1;
       report.counts.observedRetryAttempts += retries;
-      const key = evidenceKey(tc.file, tc.name);
-      const hit = evidence?.status === 'ok' && !tc.keyTruncated && junitKeyCounts.get(key) === 1 ? evidence.entries.get(key) : undefined;
-      const final = hit && hit.count === 1 ? finalOutcomeFromEvidence(hit.entry, tc.observedFailedAttempts ?? retries) : null;
+      const hit = evidence?.status === 'ok' && junitKeyCounts.get(tc.identity) === 1 ? evidence.entries.get(tc.identity) : undefined;
+      const final = hit && hit.count === 1 && hit.representable ? finalOutcomeFromEvidence(hit.entry, tc.observedFailedAttempts ?? retries) : null;
       if (final) {
         if (final === 'passed') report.counts.passedOnRetry += 1;
         else if (final === 'skipped') report.counts.endedSkippedAfterRetry += 1;
