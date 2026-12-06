@@ -243,7 +243,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const shownHelperCount = isRemote ? remoteHelperCount : helperCount || allHelperCount;
   if (!loading && shownHelperCount > 0 && !helperChoice) {
     return createPortal(
-      // eslint-disable-next-line no-restricted-syntax
+      // eslint-disable-next-line no-restricted-syntax -- The helper-cleanup choice retains its existing portaled confirmation overlay.
       <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
         <div
           className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[440px] shadow-2xl"
@@ -297,7 +297,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   // Non-worktree agents get a simple unregister dialog
   if (!agent.worktreePath) {
     return createPortal(
-      // eslint-disable-next-line no-restricted-syntax
+      // eslint-disable-next-line no-restricted-syntax -- Non-worktree unregister confirmation retains its existing portaled overlay.
       <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
         <div
           className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[400px] shadow-2xl"
@@ -359,7 +359,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
   const handleLeaveFiles = () => handleExecute('unregister');
 
   return createPortal(
-    // eslint-disable-next-line no-restricted-syntax
+    // eslint-disable-next-line no-restricted-syntax -- Worktree removal choices retain their existing portaled confirmation overlay.
     <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/50" onClick={closeDeleteDialog}>
       <div
         className="bg-ctp-mantle border border-surface-0 rounded-xl p-5 w-[480px] shadow-2xl max-h-[80vh] flex flex-col"

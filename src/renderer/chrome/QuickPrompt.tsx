@@ -146,7 +146,7 @@ function QuickPromptPanel() {
   );
 
   return (
-    // eslint-disable-next-line no-restricted-syntax
+    // eslint-disable-next-line no-restricted-syntax -- The quick prompt retains its top-aligned overlay and busy-aware backdrop dismissal.
     <div className="fixed inset-0 z-modal" data-testid="quick-prompt-overlay">
       <div className="absolute inset-0 bg-ctp-crust/40" onClick={() => { if (!busy) close(); }} />
       <div className="relative flex justify-center pt-[12vh] px-4 pointer-events-none">

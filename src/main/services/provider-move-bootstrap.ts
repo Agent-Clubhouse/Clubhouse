@@ -29,7 +29,7 @@ export const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
 const PRESERVED_QUEUE_FILENAME = 'preserved-queue.json';
 const VALID_SOURCES: ReadonlySet<string> = new Set(['user', 'mission', 'mcp', 'shoulder_tap', 'group_project', 'annex', 'system', 'action']);
 
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Bootstrap transcript text must strip terminal escapes and nonprinting controls before redaction.
 const ANSI_AND_CONTROL = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 export interface ProviderMoveBootstrapOptions {

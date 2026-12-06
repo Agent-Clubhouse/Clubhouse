@@ -8354,7 +8354,7 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       const binary = payload.data === undefined && payload.binary !== undefined;
       const inputData = (binary ? payload.binary : payload.data) as string;
       if (!agentId || typeof inputData !== 'string') break;
-      // eslint-disable-next-line no-control-regex
+      // eslint-disable-next-line no-control-regex -- Binary PTY input must contain only single-byte code points before it is forwarded.
       if (binary && !/^[\x00-\xff]*$/.test(inputData)) break;
       if (inputData.length > MAX_PTY_INPUT_SIZE) {
         sendPtyError(ws, 'pty:input', 'pty:input data exceeds 64KB limit', { agentId });

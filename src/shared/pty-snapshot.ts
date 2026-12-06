@@ -88,7 +88,7 @@ export async function writePtySnapshot(
   }
 }
 
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Alternate-screen state is encoded by literal ESC sequences in the PTY stream.
 const ALT_SCREEN_TOGGLE = /\x1b\[\?(?:1049|1047|47)([hl])/g;
 
 /**

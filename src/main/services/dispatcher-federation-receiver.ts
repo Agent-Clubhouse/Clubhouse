@@ -21,7 +21,7 @@ import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
 import { assertRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
 
 /** A remote-supplied name on a card a person reads: one short line, no control characters (#4169 review). */
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Remote display names must remove control characters and remain a single readable line.
 const cardName = (value: string) => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64) || 'unknown';
 
 /** The calling controller as Needs you names it: its Dispatcher on its computer (#4138). */

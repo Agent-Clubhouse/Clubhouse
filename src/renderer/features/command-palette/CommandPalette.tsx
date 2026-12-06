@@ -164,7 +164,7 @@ export function CommandPalette() {
   const activeOptionId = filteredItems[selectedIndex] ? optionId(LISTBOX_ID, selectedIndex) : undefined;
 
   return (
-    // eslint-disable-next-line no-restricted-syntax
+    // eslint-disable-next-line no-restricted-syntax -- The command palette retains its top-aligned overlay and keyboard-driven listbox.
     <div className="fixed inset-0 z-modal" data-testid="command-palette-overlay" onKeyDown={handleKeyDown}>
       <div className="absolute inset-0 bg-ctp-crust/40" onClick={close} />
       <div className="relative flex justify-center pt-[12vh] px-4 pointer-events-none">
