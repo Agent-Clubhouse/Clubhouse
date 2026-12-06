@@ -1015,6 +1015,189 @@ jobs:
       issues: write
       actions: read
     steps:
+      - name: Collect bounded failing-test evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # No checkout or new token permissions; artifacts remain data-only.
+          if ! python3 - <<'PY_EVIDENCE' > "$RUNNER_TEMP/validate-failed-tests.md" 2>/dev/null
+          # BEGIN bounded JUnit evidence parser (tested verbatim)
+          import io
+          import json
+          import os
+          import re
+          import subprocess
+          import threading
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          MAX_ARCHIVE = 8 * 1024 * 1024
+          MAX_XML = 16 * 1024 * 1024
+          MAX_TOTAL_XML = 64 * 1024 * 1024
+          MAX_DOWNLOAD = 64 * 1024 * 1024
+          MAX_ARTIFACTS = 8
+          MAX_PATHS = 20
+
+
+          def gh_bytes(endpoint, limit):
+              # Fixed API endpoints only; never execute artifact code or extract a ZIP.
+              with subprocess.Popen(['gh', 'api', endpoint], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                  timer = threading.Timer(8, proc.kill)
+                  timer.start()
+                  try:
+                      data = proc.stdout.read(limit + 1)
+                      if len(data) > limit:
+                          proc.kill()
+                      code = proc.wait()
+                      if code or len(data) > limit:
+                          raise ValueError('unavailable API response')
+                      return data
+                  finally:
+                      timer.cancel()
+
+
+          def artifact_for_job(name):
+              patterns = [
+                  (r'Unit \+ Component Tests \(([a-z0-9-]+), ([12])/2\)', 'test-results'),
+                  (r'E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'playwright-traces'),
+                  (r'Annex E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'annex-traces'),
+                  (r'Chat E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'chat-e2e-traces'),
+                  (r'Classic layout E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'classic-e2e-traces'),
+              ]
+              for pattern, prefix in patterns:
+                  match = re.fullmatch(pattern, name)
+                  if match:
+                      return prefix + '-' + '-'.join(match.groups())
+              match = re.fullmatch(r'Heavy Unit Tests \(windows-latest, (transfer|producer)\)', name)
+              if match:
+                  return 'test-results-windows-latest-heavy-' + match[1]
+              match = re.fullmatch(r'Stable-mode E2E Tests \(([a-z0-9-]+)\)', name)
+              if match:
+                  return 'stable-e2e-traces-' + match[1]
+              return 'macos-build-results' if name == 'macOS build + E2E smoke' else None
+
+
+          def test_path(value, e2e):
+              if not isinstance(value, str) or len(value) > 384:
+                  return None
+              value = value.replace('\\', '/')
+              if e2e and '/' not in value and value.endswith('.spec.ts'):
+                  value = 'e2e/' + value
+              if not re.fullmatch(r'(src|test|scripts|e2e)/[A-Za-z0-9_./ -]+\.(test|spec)\.[cm]?[jt]sx?', value):
+                  return None
+              if any(part in ('', '.', '..') for part in value.split('/')):
+                  return None
+              return value
+
+
+          def archive_evidence(data, e2e, budget):
+              if len(data) > MAX_ARCHIVE:
+                  raise ValueError('archive limit')
+              paths, rejected, reports = set(), 0, 0
+              with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                  members = archive.infolist()
+                  if len(members) > 256:
+                      raise ValueError('entry limit')
+                  seen = set()
+                  for entry in members:
+                      if entry.filename not in ('test-results.xml', 'junit.xml', 'test-results/junit.xml'):
+                          continue
+                      if entry.filename in seen or entry.file_size > MAX_XML or entry.file_size > budget['remaining']:
+                          raise ValueError('report limit')
+                      seen.add(entry.filename)
+                      budget['remaining'] -= entry.file_size
+                      xml = archive.read(entry).decode('utf-8-sig')
+                      if '<!DOCTYPE' in xml.upper() or '<!ENTITY' in xml.upper():
+                          raise ValueError('DTD forbidden')
+                      tree = ET.fromstring(xml)
+                      if tree.tag.rsplit('}', 1)[-1] not in ('testsuite', 'testsuites'):
+                          raise ValueError('not JUnit')
+                      reports += 1
+                      for suite in tree.iter():
+                          for case in suite:
+                              if case.tag.rsplit('}', 1)[-1] != 'testcase':
+                                  continue
+                              if not any(child.tag.rsplit('}', 1)[-1] in ('failure', 'error') for child in case):
+                                  continue
+                              candidates = [case.get('file'), case.get('classname'), suite.get('file'), suite.get('name')]
+                              valid = next((p for value in candidates if (p := test_path(value, e2e))), None)
+                              if valid:
+                                  paths.add(valid)
+                                  if len(paths) > MAX_PATHS + 1:
+                                      paths.remove(max(paths))
+                              else:
+                                  rejected += 1
+              return paths, rejected, reports
+
+
+          def collect_evidence(jobs, listing, load):
+              failed = [job for job in jobs.get('jobs', []) if job.get('conclusion') in ('failure', 'timed_out')]
+              paths, readable, rejected, downloaded = set(), 0, 0, 0
+              budget = {'remaining': MAX_TOTAL_XML}
+              attempted = 0
+              for job in failed:
+                  name = artifact_for_job(job.get('name', ''))
+                  matches = [a for a in listing.get('artifacts', []) if a.get('name') == name] if name else []
+                  if len(matches) != 1 or attempted >= MAX_ARTIFACTS:
+                      continue
+                  artifact = matches[0]
+                  size, identifier = artifact.get('size_in_bytes'), artifact.get('id')
+                  if artifact.get('expired') or type(size) is not int or not 0 <= size <= MAX_ARCHIVE or type(identifier) is not int or identifier <= 0:
+                      continue
+                  if downloaded + size > MAX_DOWNLOAD:
+                      continue
+                  attempted += 1
+                  try:
+                      data = load(identifier)
+                      downloaded += len(data)
+                      if downloaded > MAX_DOWNLOAD:
+                          continue
+                      found, skipped, reports = archive_evidence(data, not name.startswith('test-results-'), budget)
+                      rejected += skipped
+                      paths.update(found)
+                      while len(paths) > MAX_PATHS + 1:
+                          paths.remove(max(paths))
+                      readable += bool(reports)
+                  except Exception:
+                      # Missing/expired/malformed/over-budget evidence never suppresses the issue.
+                      continue
+              lines = ['### Failing test file evidence (current-run artifacts)']
+              lines += [f'- `{p}`' for p in sorted(paths)[:MAX_PATHS]]
+              if not paths:
+                  lines += ['No validated failing test paths available; this is not a passing result.']
+              lines += [f'Coverage: {readable}/{len(failed)} failed jobs have readable bounded JUnit; {len(failed) - readable} unavailable, missing, unmapped or limited.']
+              if jobs.get('total_count', 0) > 100 or listing.get('total_count', 0) > 100:
+                  lines += ['API listing truncated; coverage is incomplete.']
+              if rejected:
+                  lines += [f'{rejected} failed cases had no validated repository-relative test path.']
+              if len(paths) > MAX_PATHS:
+                  lines += [f'Only the first {MAX_PATHS} validated paths are shown.']
+              lines += ['JUnit may omit setup/crash failures. No tests were re-run by this reporter.']
+              result = '\n'.join(lines)
+              if len(result.encode('utf-8')) > 12000:
+                  raise ValueError('output limit')
+              return result
+
+
+          def main():
+              repo, run = os.environ.get('GH_REPO', ''), os.environ.get('RUN_ID', '')
+              if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or not re.fullmatch(r'[0-9]{1,20}', run):
+                  raise ValueError('invalid scope')
+              prefix = f'repos/{repo}/actions'
+              jobs = json.loads(gh_bytes(f'{prefix}/runs/{run}/jobs?per_page=100&filter=latest', 1024 * 1024))
+              artifacts = json.loads(gh_bytes(f'{prefix}/runs/{run}/artifacts?per_page=100', 1024 * 1024))
+              print(collect_evidence(jobs, artifacts, lambda identifier: gh_bytes(f'{prefix}/artifacts/{identifier}/zip', MAX_ARCHIVE)))
+
+
+          if __name__ == '__main__':
+              main()
+          # END bounded JUnit evidence parser
+          PY_EVIDENCE
+          then
+            printf '%s\n' 'Failing test file evidence unavailable; job/run reporting is retained. No tests were re-run.' > "$RUNNER_TEMP/validate-failed-tests.md"
+          fi
       - name: Open or update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1038,6 +1221,11 @@ jobs:
             fi
           fi
           body=$(printf 'Validate failed on `%s` (%s) at %s.\n\n%s%s\n\nRun: %s\n' "$EVENT" "${SHA:0:12}" "$(date -u +%Y-%m-%dT%H:%MZ)" "${failed:-"- (job list unavailable)"}" "$range" "$RUN_URL")
+          evidence='Failing test file evidence unavailable; job/run reporting is retained. No tests were re-run.'
+          if [ -s "$RUNNER_TEMP/validate-failed-tests.md" ] && [ "$(wc -c < "$RUNNER_TEMP/validate-failed-tests.md")" -le 12000 ]; then
+            evidence=$(cat "$RUNNER_TEMP/validate-failed-tests.md")
+          fi
+          body=$(printf '%s\n\n%s\n' "$body" "$evidence")
           gh label create ci-main-failure --color B60205 --description "Validate failed on main or the daily run" 2>/dev/null || true
           n=$(gh issue list --state open --label ci-main-failure --limit 1 --json number -q '.[0].number // empty')
           if [ -n "$n" ]; then
