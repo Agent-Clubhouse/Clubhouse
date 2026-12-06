@@ -73,7 +73,7 @@ export const agentSettings = {
     ipcRenderer.invoke(IPC.AGENT.READ_PLUGIN_MANAGED_PARTS, projectPath, pluginId),
   getProjectConfigBreakdown: (projectPath: string, knownPluginIds: string[]) =>
     ipcRenderer.invoke(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN, projectPath, knownPluginIds),
-  removePluginInjectionItem: (projectPath: string, itemId: string): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, projectPath, itemId),
+  removePluginInjectionItem: (projectPath: string, itemId: string, expectedValue?: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, projectPath, itemId, expectedValue),
   },
 };

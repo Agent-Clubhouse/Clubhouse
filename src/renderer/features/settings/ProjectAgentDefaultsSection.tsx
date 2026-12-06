@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useCallback, useMemo, type ReactNode } from 'react';
 
 import type { SourceControlProvider, ProjectAgentDefaults, ProjectAgentDefaultsPatch, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../../shared/types';
+import { expectedRemovalValueForItem } from '../../../shared/remote-agent-config-parity';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { Toggle } from '../../components/Toggle';
@@ -296,7 +297,11 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
     if (!removeTarget) return;
     setRemoving(removeTarget.id);
     try {
-      await window.clubhouse.agentSettings.removePluginInjectionItem(projectPath, removeTarget.id);
+      await window.clubhouse.agentSettings.removePluginInjectionItem(
+        projectPath,
+        removeTarget.id,
+        expectedRemovalValueForItem(removeTarget),
+      );
       await refreshBreakdown();
       setLegacyReload((n) => n + 1);
     } catch { /* ignore */ }

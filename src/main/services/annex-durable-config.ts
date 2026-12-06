@@ -7,6 +7,7 @@
  * are redacted on read, and partial writes preserve unset fields and saved
  * legacy values.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { isAccessLevel, isLegacyFreeAgent } from '../../shared/agent-access';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import {
@@ -18,8 +19,15 @@ import {
   type RemoteQuickAgentDefaultsPatch,
 } from '../../shared/remote-durable-config';
 import type { DurableAgentConfig, DurableConfigUpdates, QuickAgentDefaults, SourceControlProvider } from '../../shared/types';
-import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
-import { isSecretEnvName } from './asset-catalog/validation';
+import { REDACTED } from '../telemetry/diag-redaction';
+import type { ManagedSetupCommitPrecondition } from './agent-config';
+import {
+  redactDurableConfigForRemote,
+  redactMcpConfigsForRemote,
+  redactMcpFlagValue,
+} from './remote-durable-config-redaction';
+
+export { redactDurableConfigForRemote, redactMcpConfigsForRemote };
 
 const ALLOWED_PATCH_KEYS = new Set<string>(REMOTE_DURABLE_CONFIG_PATCH_KEYS);
 const ALLOWED_QUICK_KEYS = new Set(['systemPrompt', 'allowedTools', 'defaultModel', 'access', 'freeAgentMode']);
@@ -34,7 +42,12 @@ export class DurableConfigRouteError extends Error {
 
 export interface DurableConfigHostDeps {
   getDurableConfig: (projectPath: string, agentId: string, options?: { forLaunch: boolean }) => Promise<DurableAgentConfig | null>;
-  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) => Promise<void>;
+  updateDurableConfig: (
+    projectPath: string,
+    agentId: string,
+    updates: DurableConfigUpdates,
+    precondition?: ManagedSetupCommitPrecondition,
+  ) => Promise<void>;
   withSavedAccess: <T extends DurableAgentConfig>(record: T, projectPath?: string) => T;
 }
 
@@ -47,47 +60,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
-}
-
-function isSecretMcpFlag(flag: string): boolean {
-  const stripped = flag.replace(/^--?/, '');
-  return isSecretKey(flag) || isSecretKey(stripped) || isSecretEnvName(stripped);
-}
-
-function redactMcpFlagValue(flag: string, value: string): string {
-  if (!value) return value;
-  if (isSecretMcpFlag(flag)) return REDACTED;
-  return redactSecretValues(value);
-}
-
-export function redactMcpConfigsForRemote(
-  mcpConfigs: Record<string, Record<string, string>> | undefined,
-): Record<string, Record<string, string>> | undefined {
-  if (!mcpConfigs) return mcpConfigs;
-  const redacted: Record<string, Record<string, string>> = {};
-  for (const [serverId, flags] of Object.entries(mcpConfigs)) {
-    const cleanFlags: Record<string, string> = {};
-    for (const [flag, val] of Object.entries(flags)) {
-      cleanFlags[flag] = typeof val === 'string' ? redactMcpFlagValue(flag, val) : val;
-    }
-    redacted[serverId] = cleanFlags;
-  }
-  return redacted;
-}
-
-export function redactDurableConfigForRemote(config: DurableAgentConfig): DurableAgentConfig {
-  const copy = structuredClone(config);
-  if (copy.mcpConfigs) {
-    copy.mcpConfigs = redactMcpConfigsForRemote(copy.mcpConfigs);
-  }
-  if (typeof copy.buildCommand === 'string') copy.buildCommand = redactSecretValues(copy.buildCommand);
-  if (typeof copy.testCommand === 'string') copy.testCommand = redactSecretValues(copy.testCommand);
-  if (typeof copy.lintCommand === 'string') copy.lintCommand = redactSecretValues(copy.lintCommand);
-  if (typeof copy.mission === 'string') copy.mission = redactSecretValues(copy.mission);
-  if (copy.quickAgentDefaults && typeof copy.quickAgentDefaults.systemPrompt === 'string') {
-    copy.quickAgentDefaults.systemPrompt = redactSecretValues(copy.quickAgentDefaults.systemPrompt);
-  }
-  return copy;
 }
 
 function validateSafeString(value: unknown, maxLength: number): string {
@@ -359,7 +331,22 @@ export async function updateDurableConfigForRemote(
   const existing = await deps.getDurableConfig(project.path, agentId);
   if (!existing || isDisposedAgent(existing)) throw new DurableConfigRouteError('agent_not_found', 404);
   const updates = mergeDurableConfigPatch(existing, patch);
-  await deps.updateDurableConfig(project.path, agentId, updates);
+  const needsMergePrecondition = patch.quickAgentDefaults !== undefined || patch.mcpConfigs !== undefined;
+  const precondition: ManagedSetupCommitPrecondition | undefined = needsMergePrecondition
+    ? {
+      prepare: async () => undefined,
+      check: (latest) => {
+        if (
+          latest.createdAt !== existing.createdAt
+          || (patch.quickAgentDefaults !== undefined && !isDeepStrictEqual(latest.quickAgentDefaults, existing.quickAgentDefaults))
+          || (patch.mcpConfigs !== undefined && !isDeepStrictEqual(latest.mcpConfigs, existing.mcpConfigs))
+        ) {
+          throw new DurableConfigRouteError('durable_config_stale', 409);
+        }
+      },
+    }
+    : undefined;
+  await deps.updateDurableConfig(project.path, agentId, updates, precondition);
   const saved = await deps.getDurableConfig(project.path, agentId);
   if (!saved || isDisposedAgent(saved)) throw new DurableConfigRouteError('agent_not_found', 404);
   const withAccess = deps.withSavedAccess(saved, project.path);

@@ -96,6 +96,7 @@ All PRs must pass `npm run typecheck` and `npm test`. The CI workflow runs these
 - Keep PRs focused — one feature or fix per PR
 - Include a clear description of what changed and why
 - Add tests for new functionality
+- When a PR closes a test-infrastructure issue, show the guard failing on a deliberately planted violation in the PR description or a linked CI artifact.
 - If your PR modifies the plugin API surface (`src/shared/plugin-types.ts`), the CI will flag it for review
 
 ## Reporting Bugs

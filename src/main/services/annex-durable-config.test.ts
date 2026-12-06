@@ -9,10 +9,15 @@ import {
   mergeDurableConfigPatch,
   readDurableConfigForRemote,
   redactDurableConfigForRemote,
+  redactMcpConfigsForRemote,
   updateDurableConfigForRemote,
   validateRemoteDurableConfigPatch,
   type DurableConfigHostDeps,
 } from './annex-durable-config';
+import {
+  redactDurableConfigForRemote as sharedRedactDurableConfigForRemote,
+  redactMcpConfigsForRemote as sharedRedactMcpConfigsForRemote,
+} from './remote-durable-config-redaction';
 import { clearAgentConfigCache, getDurableConfig, updateDurableConfig } from './agent-config';
 
 function makeAgent(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
@@ -111,6 +116,11 @@ describe('annex durable config host service (#4667)', () => {
     expect(JSON.stringify(redacted)).not.toContain('sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA');
   });
 
+  it('reuses the shared remote durable-config redaction helpers directly', () => {
+    expect(redactDurableConfigForRemote).toBe(sharedRedactDurableConfigForRemote);
+    expect(redactMcpConfigsForRemote).toBe(sharedRedactMcpConfigsForRemote);
+  });
+
   it('refuses unknown or protected patch fields without calling updateDurableConfig', () => {
     for (const bad of [
       null,
@@ -172,7 +182,7 @@ describe('annex durable config host service (#4667)', () => {
     try {
       const deps: DurableConfigHostDeps = {
         getDurableConfig,
-        updateDurableConfig,
+        updateDurableConfig: (p, id, u, precondition) => updateDurableConfig(p, id, u, undefined, precondition),
         withSavedAccess: (config) => ({ ...config, access: config.access ?? 'ask' }),
       };
 
@@ -217,5 +227,24 @@ describe('annex durable config host service (#4667)', () => {
       clearAgentConfigCache();
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a stale remote durable config merge when a concurrent local edit changes the target record', async () => {
+    const initial = makeAgent({ buildCommand: 'npm run build' });
+    const concurrentlyEdited = makeAgent({
+      buildCommand: 'npm run build',
+      quickAgentDefaults: { systemPrompt: 'Changed locally mid-flight', freeAgentMode: true },
+    });
+    const deps: DurableConfigHostDeps = {
+      getDurableConfig: vi.fn(async () => initial),
+      updateDurableConfig: vi.fn(async (_p, _id, _u, precondition) => {
+        if (precondition) precondition.check(concurrentlyEdited);
+      }),
+      withSavedAccess: (config) => config,
+    };
+
+    await expect(updateDurableConfigForRemote(deps, { id: 'p1', path: '/project' }, 'agent-1', {
+      quickAgentDefaults: { defaultModel: 'haiku' },
+    })).rejects.toMatchObject({ code: 'durable_config_stale', statusCode: 409 });
   });
 });

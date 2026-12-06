@@ -63,10 +63,14 @@ function assertPluginDataAccess(
     return refuse(permission, 'reserved namespace');
   }
 
-  // agentConfig keeps its bookkeeping at the existing project path; only its
-  // owning plugin's agent-config permission authorizes these KV operations.
+  // agentConfig keeps local bookkeeping at the existing project path and remote
+  // bookkeeping under global scope with `remote-` prefixed keys; only its owning
+  // plugin's agent-config permission authorizes these KV operations.
   const agentConfig = req.pluginId.startsWith('_agentconfig');
-  if (agentConfig && (permission !== 'storage' || req.scope !== 'project' || !req.pluginId.startsWith('_agentconfig:'))) {
+  const validAgentConfigScope =
+    req.scope === 'project'
+    || (req.scope === 'global' && (operation === 'list' || (typeof req.key === 'string' && req.key.startsWith('remote-'))));
+  if (agentConfig && (permission !== 'storage' || !validAgentConfigScope || !req.pluginId.startsWith('_agentconfig:'))) {
     return refuse(permission, 'reserved namespace');
   }
   const pluginId = agentConfig ? req.pluginId.slice('_agentconfig:'.length) : req.pluginId;

@@ -1,0 +1,226 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { REDACTED } from '../telemetry/diag-redaction';
+import {
+  PluginAgentConfigError,
+  deleteSourceAgentTemplateForRemote,
+  deleteSourceSkillForRemote,
+  readPluginManagedPartsForRemote,
+  setPluginManagedPartsForRemote,
+  updatePluginAgentDefaultsForRemote,
+  writeSourceAgentTemplateForRemote,
+  writeSourceSkillForRemote,
+  type PluginAgentConfigHostDeps,
+} from './annex-plugin-agent-config';
+import {
+  deleteSourceAgentTemplate,
+  deleteSourceSkill,
+  readProjectAgentDefaults,
+  updateProjectAgentDefaults,
+  writeSourceAgentTemplateContent,
+  writeSourceSkillContent,
+} from './agent-settings-service';
+
+describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
+  it('updates plugin agent defaults with host validation and refuses invalid pluginId or parts', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-plugin-defaults-'));
+    try {
+      const deps: Partial<PluginAgentConfigHostDeps> = {
+        getPluginManifest: vi.fn(async (id: string) => (
+          id === 'my-plugin' ? { id, permissions: ['agent-config', 'agent-config.permissions', 'agent-config.mcp'] } as never : undefined
+        )),
+        updateProjectAgentDefaults,
+      };
+      await updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'my-plugin', {
+        instructions: 'Plugin guidance',
+        allow: ['Read(**)'],
+      });
+      const saved = await readProjectAgentDefaults(root);
+      expect(saved.instructions).toContain('<!-- plugin:my-plugin:start -->');
+      expect(saved.permissions?.allow).toEqual(['Read(**) /* plugin:my-plugin */']);
+
+      for (const badPlugin of ['../evil', 'a/b', '', 'BAD_UPPER']) {
+        await expect(updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, badPlugin, { instructions: 'x' }))
+          .rejects.toThrow(PluginAgentConfigError);
+      }
+      await expect(updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'my-plugin', { unknownField: 1 }))
+        .rejects.toThrow(PluginAgentConfigError);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('sets and reads plugin managed parts, refusing permission rules on set and redacting secrets on read', async () => {
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      getPluginManifest: vi.fn(async (id: string) => (
+        id === 'my-plugin' ? { id, permissions: ['agent-config', 'agent-config.mcp'] } as never : undefined
+      )),
+      setPluginManagedParts: vi.fn(async () => ({ notes: ['ok'] })),
+      readPluginManagedParts: vi.fn(async () => ({
+        instructions: 'Use token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA here.',
+        mcpServers: ['srv-1'],
+      })),
+    };
+
+    const setRes = await setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'my-plugin', {
+      instructions: 'Be helpful',
+    });
+    expect(deps.setPluginManagedParts).toHaveBeenCalledWith('/proj', 'my-plugin', { instructions: 'Be helpful' });
+    expect(setRes).toEqual({ version: 1, projectId: 'p1', pluginId: 'my-plugin', result: { notes: ['ok'] } });
+
+    await expect(setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'my-plugin', { allow: ['Read'] }))
+      .rejects.toThrow(PluginAgentConfigError);
+
+    const readRes = await readPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'my-plugin');
+    expect(readRes.parts.instructions).toBe(`Use token ${REDACTED} here.`);
+    expect(readRes.parts.mcpServers).toEqual(['srv-1']);
+    expect(JSON.stringify(readRes)).not.toContain('sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA');
+  });
+
+  it('writes and deletes source skills while refusing traversal names and symlinks', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-source-skills-'));
+    const skillsDir = path.join(root, '.clubhouse', 'skills');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep', 'utf8');
+    await fs.symlink(outsideDir, path.join(skillsDir, 'plugin-demo-link'));
+
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceSkillContent,
+      deleteSourceSkill,
+    };
+
+    try {
+      for (const bad of ['../outside', '..\\outside', 'a/b', '.', '..', 'bad.', '']) {
+        await expect(writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad, '# nope'))
+          .rejects.toThrow(PluginAgentConfigError);
+        await expect(deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad))
+          .rejects.toThrow(PluginAgentConfigError);
+      }
+
+      // Symlink refused on both write and delete; outside dir untouched.
+      await expect(writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# overwrite'))
+        .rejects.toThrow(PluginAgentConfigError);
+      await expect(deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link'))
+        .rejects.toThrow(PluginAgentConfigError);
+      expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
+
+      // Valid source skill write + delete works.
+      await writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint', '# Lint skill');
+      expect(await fs.readFile(path.join(skillsDir, 'plugin-demo-lint', 'SKILL.md'), 'utf8')).toBe('# Lint skill');
+      await deleteSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-lint');
+      await expect(fs.stat(path.join(skillsDir, 'plugin-demo-lint'))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('writes and deletes source agent templates while refusing traversal names and symlinks', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-source-templates-'));
+    const templatesDir = path.join(root, '.clubhouse', 'agent-templates');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(templatesDir, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep', 'utf8');
+    await fs.symlink(outsideDir, path.join(templatesDir, 'plugin-demo-link'));
+
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceAgentTemplateContent,
+      deleteSourceAgentTemplate,
+    };
+
+    try {
+      for (const bad of ['../outside', '..\\outside', 'a/b', '.', '..', 'bad.', '']) {
+        await expect(writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad, '# nope'))
+          .rejects.toThrow(PluginAgentConfigError);
+        await expect(deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, bad))
+          .rejects.toThrow(PluginAgentConfigError);
+      }
+
+      // Symlink refused on both write and delete.
+      await expect(writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# overwrite'))
+        .rejects.toThrow(PluginAgentConfigError);
+      await expect(deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link'))
+        .rejects.toThrow(PluginAgentConfigError);
+      expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
+
+      // Valid source template write + delete works.
+      await writeSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot', '# Bot template');
+      expect(await fs.readFile(path.join(templatesDir, 'plugin-demo-bot', 'README.md'), 'utf8')).toBe('# Bot template');
+      await deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot');
+      await expect(fs.stat(path.join(templatesDir, 'plugin-demo-bot'))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies host plugin installation and manifest permissions before plugin defaults or managed parts operations (#4862 finding 3)', async () => {
+    const updateProjectAgentDefaultsMock = vi.fn(async () => ({}));
+    const setPluginManagedPartsMock = vi.fn(async () => ({ notes: [] }));
+    const readPluginManagedPartsMock = vi.fn(async () => ({ instructions: null, mcpServers: [] }));
+
+    const manifests = new Map<string, { id: string; permissions?: string[] }>([
+      ['basic-plugin', { id: 'basic-plugin', permissions: ['agent-config'] }],
+      ['no-perm-plugin', { id: 'no-perm-plugin', permissions: ['storage'] }],
+    ]);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      getPluginManifest: vi.fn(async (id: string) => manifests.get(id) as never),
+      updateProjectAgentDefaults: updateProjectAgentDefaultsMock,
+      setPluginManagedParts: setPluginManagedPartsMock,
+      readPluginManagedParts: readPluginManagedPartsMock,
+    };
+
+    // Uninstalled plugin is refused with 403.
+    await expect(
+      readPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'missing-plugin'),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config is refused with 403.
+    await expect(
+      setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'no-perm-plugin', { instructions: 'hi' }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config.mcp cannot set mcpServers.
+    await expect(
+      setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'basic-plugin', { mcpServers: { s: { command: 'x' } } }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config.permissions cannot modify allow/deny rules.
+    await expect(
+      updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'basic-plugin', { allow: ['Read(**)'] }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    expect(updateProjectAgentDefaultsMock).not.toHaveBeenCalled();
+    expect(setPluginManagedPartsMock).not.toHaveBeenCalled();
+    expect(readPluginManagedPartsMock).not.toHaveBeenCalled();
+  });
+
+  it('follows settings.json.bak fallback when resolving project skill subdir for symlink checks (#4862 finding 4)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-bak-subdir-'));
+    const clubhouseDir = path.join(root, '.clubhouse');
+    const customSkillsDir = path.join(clubhouseDir, 'custom-skills');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(customSkillsDir, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep', 'utf8');
+    await fs.writeFile(path.join(clubhouseDir, 'settings.json'), '{not valid json', 'utf8');
+    await fs.writeFile(path.join(clubhouseDir, 'settings.json.bak'), JSON.stringify({ defaultSkillsPath: 'custom-skills' }), 'utf8');
+    await fs.symlink(outsideDir, path.join(customSkillsDir, 'plugin-demo-link'));
+
+    const writeMock = vi.fn(async () => undefined);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceSkillContent: writeMock,
+    };
+    try {
+      await expect(
+        writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# nope'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+      expect(writeMock).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
