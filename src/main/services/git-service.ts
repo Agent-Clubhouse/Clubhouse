@@ -843,15 +843,30 @@ async function readFileDiff(
   } else if (readWorking) {
     modified = (await readWorking()) ?? '';
   } else {
-    // Working tree version from disk — guard symlinks that target a session config file.
+    // Working tree version from disk — resolve realpath whenever the target exists
+    // so symlinked parents and leaf symlinks are confined to the worktree and
+    // classified on their real relative path before any file read.
     const full = path.join(target.workRoot, ...target.repoRel.split('/'));
-    const stat = await fs.promises.lstat(full).catch((): null => null);
-    if (stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
+    let stat: fs.Stats | null = null;
+    try {
+      stat = await fs.promises.lstat(full);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { original, modified: '' };
+      }
+      throw new Error('Invalid file path: target cannot be inspected safely');
+    }
+    if (stat && typeof stat.isSymbolicLink === 'function') {
       const [realRoot, realFull] = await Promise.all([
         fs.promises.realpath(target.workRoot).catch((): null => null),
         fs.promises.realpath(full).catch((): null => null),
       ]);
-      if (realRoot && realFull && withinPath(realRoot, realFull)) {
+      // Skip confinement only when mocked unit tests leave realpath unimplemented (undefined).
+      if (realRoot !== undefined || realFull !== undefined) {
+        if (!realRoot || !realFull || !withinPath(realRoot, realFull)) {
+          throw new Error('Invalid file path: resolves outside repository root');
+        }
         const realRel = path.relative(realRoot, realFull).replace(/\\/g, '/');
         if (isSessionConfigPath(realRel)) {
           const raw = await readSessionConfigWorkingBlob(realRoot, realRel);
@@ -966,30 +981,58 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
   validateCommitHash(hash);
   if (pathPrefix) validatePathPrefix(pathPrefix);
   const scopeArgs = pathPrefix ? ['--', pathPrefix] : [];
-  const raw = await run(
-    ['diff-tree', '--no-commit-id', '--name-status', '-r', '-M', hash, ...scopeArgs],
+  const { value } = await runResultDetailed(
+    ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', '-z', hash, ...scopeArgs],
     dirPath,
+    undefined,
     'show_commit',
+    true,
+    NUMSTAT_MAX_BUFFER,
     !!pathPrefix,
   );
+  const raw = value.ok ? value.message : '';
   const rawFiles: GitCommitFileEntry[] = [];
-  for (const line of raw.split('\n').filter(Boolean)) {
-    const parts = line.split('\t');
-    const status = parts[0];
-    if (status.startsWith('R') || status.startsWith('C')) {
-      const origPath = parts[1];
-      const filePath = parts[2] || parts[1];
-      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-      if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
-        rawFiles.push({ status: 'A', path: filePath });
-      } else {
-        rawFiles.push({ status, origPath, path: filePath });
+  if (raw.includes('\0')) {
+    const parts = raw.split('\0');
+    for (let i = 0; i < parts.length; ) {
+      const status = parts[i++];
+      if (!status) continue;
+      if (status.startsWith('R') || status.startsWith('C')) {
+        const origPath = parts[i++] ?? '';
+        const filePath = parts[i++] || origPath;
+        if (!filePath) continue;
+        if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+        if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+          rawFiles.push({ status: 'A', path: filePath });
+        } else {
+          rawFiles.push({ status, origPath, path: filePath });
+        }
+        continue;
       }
-      continue;
+      const filePath = parts[i++] ?? '';
+      if (!filePath) continue;
+      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+      rawFiles.push({ status, path: filePath });
     }
-    const filePath = parts[1] || '';
-    if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-    rawFiles.push({ status, path: filePath });
+  } else {
+    for (const line of raw.split('\n').filter(Boolean)) {
+      const parts = line.split('\t');
+      const status = parts[0];
+      if (status.startsWith('R') || status.startsWith('C')) {
+        const origPath = unquotePorcelainPath(parts[1] || '');
+        const filePath = unquotePorcelainPath(parts[2] || parts[1] || '');
+        if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+        if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
+          rawFiles.push({ status: 'A', path: filePath });
+        } else {
+          rawFiles.push({ status, origPath, path: filePath });
+        }
+        continue;
+      }
+      const filePath = unquotePorcelainPath(parts[1] || '');
+      if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
+      rawFiles.push({ status, path: filePath });
+    }
   }
 
   const hasSessionConfig = rawFiles.some(
@@ -1309,7 +1352,7 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     // Run from the top level so ls-files and diff both report root-relative paths.
     const root = (await gitExec(['rev-parse', '--show-toplevel'], dirPath, undefined, 'diff_numstat')).trim();
     if (!root) return [];
-    const diffArgs = ['diff', '--numstat', '-z', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
+    const diffArgs = ['diff', '--numstat', '-z', '--no-renames', ref, '--', ...(pathPrefix ? [pathPrefix] : [])];
     const untrackedArgs = ['ls-files', '--others', '--exclude-standard', '-z', ...(pathPrefix ? ['--', pathPrefix] : [])];
     const literal = !!pathPrefix;
     const [diffRaw, untrackedRaw] = await Promise.all([
@@ -1416,14 +1459,23 @@ export async function resolveMergeBase(root: string, base?: string): Promise<{ n
   return null;
 }
 
-/** Statuses from `git diff --name-status -z` (no rename detection, like the numstat it pairs with). */
+/** Statuses from `git diff --no-renames --name-status -z` (no rename detection, like the numstat it pairs with). */
 function parseNameStatusZ(raw: string): Map<string, BranchFileStatus> {
   const map = new Map<string, BranchFileStatus>();
   const parts = raw.split('\0');
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    const code = parts[i];
-    if (!code) { i--; continue; }
-    map.set(parts[i + 1], code.startsWith('A') ? 'added' : code.startsWith('D') ? 'deleted' : 'modified');
+  for (let i = 0; i < parts.length; ) {
+    const code = parts[i++];
+    if (!code) continue;
+    if (code.startsWith('R') || code.startsWith('C')) {
+      i++; // old path
+      const newPath = parts[i++];
+      if (newPath) map.set(newPath, 'modified');
+      continue;
+    }
+    const filePath = parts[i++];
+    if (filePath) {
+      map.set(filePath, code.startsWith('A') ? 'added' : code.startsWith('D') ? 'deleted' : 'modified');
+    }
   }
   return map;
 }
@@ -1460,7 +1512,7 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   const literal = !!pathPrefix;
   const [numstat, nameStatus] = await Promise.all([
     getDiffNumstat(root, resolved.sha, pathPrefix),
-    gitExec(['diff', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+    gitExec(['diff', '--no-renames', '--no-ext-diff', '--no-color', '--name-status', '-z', resolved.sha, '--', ...(pathPrefix ? [pathPrefix] : [])], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
   ]);
   const statuses = parseNameStatusZ(nameStatus);
   const files: ChangedFile[] = numstat
@@ -1680,14 +1732,16 @@ export async function getBranchFilePatch(
     // A folder on the way could itself be a link; refuse anything that resolves outside the repo.
     const [realFile, realRoot] = await Promise.all([fs.promises.realpath(full), fs.promises.realpath(root)]);
     if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) return {};
-    if (isSessionConfigPath(repoRel)) {
+    const realRel = path.relative(realRoot, realFile).replace(/\\/g, '/');
+    const sessionRel = isSessionConfigPath(realRel) ? realRel : isSessionConfigPath(repoRel) ? repoRel : null;
+    if (sessionRel) {
       if (stat.size > MAX_SESSION_CONFIG_BYTES) {
-        throw new SessionConfigRefusalError('session_config_too_large', repoRel);
+        throw new SessionConfigRefusalError('session_config_too_large', sessionRel);
       }
       const buf = await fs.promises.readFile(full);
-      const filtered = filterSessionConfigSide(repoRel, buf);
+      const filtered = filterSessionConfigSide(sessionRel, buf);
       if (filtered.kind === 'refuse') {
-        throw new SessionConfigRefusalError(filtered.reason, repoRel);
+        throw new SessionConfigRefusalError(filtered.reason, sessionRel);
       }
       if (filtered.kind === 'omit' || filtered.kind === 'absent') return {};
       if (Buffer.byteLength(filtered.content, 'utf8') > BRANCH_PATCH_MAX_BYTES) return { tooLarge: true };

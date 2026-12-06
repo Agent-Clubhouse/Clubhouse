@@ -4449,72 +4449,18 @@ async function planWorktreeSessionConfigSave(wt: string): Promise<{ ops: SaveSes
 }
 
 /**
- * Before pushing to a remote, verify no unpushed commit on the branch contains
- * Clubhouse-generated or unclassifiable session config. Never rewrites history;
- * fails closed so the push and delete stop cleanly.
+ * Verify every session config file in `ref`'s tree can be classified safely
+ * (regular blob, within size limit, valid UTF-8, sanitizer does not refuse).
  */
-async function assertNoUnpushedSessionConfigCommits(
-  wt: string,
-  agent: DurableAgentConfig,
-  branch: string | undefined,
-): Promise<void> {
-  let range: string | null = null;
-  if (branch && !branch.startsWith('-') && !branch.includes(':')) {
-    try {
-      const remoteTip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`], wt)).trim();
-      if (/^[0-9a-f]{40,64}$/i.test(remoteTip)) {
-        range = `${remoteTip}..HEAD`;
-      }
-    } catch {
-      // telemetry-exempt: no remote tracking ref yet.
-    }
-  }
-  if (!range && agent.branchStartSha && /^[0-9a-f]{40,64}$/i.test(agent.branchStartSha)) {
-    try {
-      await execGitFileAsync(['merge-base', '--is-ancestor', agent.branchStartSha, 'HEAD'], wt);
-      range = `${agent.branchStartSha}..HEAD`;
-    } catch {
-      // telemetry-exempt: branchStartSha is not an ancestor of HEAD; fall back to HEAD tree inspection.
-    }
-  }
-
-  if (range) {
-    const logRaw = await execGitFileAsync(
-      ['log', '-m', '--format=%x1e%H', '--name-only', '-z', range, '--', ...SESSION_CONFIG_LIST_SPECS],
-      wt,
-      SAVE_MAX_BUFFER,
-    );
-    if (!logRaw) return;
-    for (const record of logRaw.split('\x1e').filter(Boolean)) {
-      const fields = record.split('\0').filter(Boolean);
-      const commitSha = fields[0]?.trim();
-      if (!commitSha || !/^[0-9a-f]{40,64}$/i.test(commitSha)) continue;
-      for (const rel of fields.slice(1)) {
-        const cleanRel = rel.replace(/^\n+/, '');
-        if (!cleanRel || !isSessionConfigPath(cleanRel)) continue;
-        const entry = await readWorktreeTreeBlob(wt, commitSha, cleanRel);
-        if (!entry) continue;
-        const checked = filterSessionConfigSide(cleanRel, entry.raw);
-        if (checked.kind !== 'unchanged') {
-          throw new SessionConfigRefusalError(
-            checked.kind === 'refuse' ? checked.reason : 'session_config_in_unpushed_commit',
-            cleanRel,
-          );
-        }
-      }
-    }
-    return;
-  }
-
-  // Fallback when no remote ref or branchStartSha range exists: inspect HEAD tree.
-  let headRaw = '';
+async function assertTreeSessionConfigClassifiable(wt: string, ref: string): Promise<void> {
+  let treeRaw = '';
   try {
-    headRaw = await execGitFileAsync(['ls-tree', '-r', '-z', '-l', '--full-tree', 'HEAD'], wt, SAVE_MAX_BUFFER);
+    treeRaw = await execGitFileAsync(['ls-tree', '-r', '-z', '-l', '--full-tree', ref], wt, SAVE_MAX_BUFFER);
   } catch {
-    // telemetry-exempt: unborn HEAD has no committed session config blobs.
+    // telemetry-exempt: missing/unborn ref has no tree entries to check.
     return;
   }
-  for (const item of headRaw.split('\0').filter(Boolean)) {
+  for (const item of treeRaw.split('\0').filter(Boolean)) {
     const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(item);
     if (!match || !isSessionConfigPath(match[5])) continue;
     const rel = match[5];
@@ -4527,11 +4473,64 @@ async function assertNoUnpushedSessionConfigCommits(
     }
     const bytes = await execGitBufferAsync(['cat-file', 'blob', match[3]], wt, MAX_SESSION_CONFIG_BYTES + 1024);
     const checked = filterSessionConfigSide(rel, bytes);
-    if (checked.kind !== 'unchanged') {
-      throw new SessionConfigRefusalError(
-        checked.kind === 'refuse' ? checked.reason : 'session_config_in_unpushed_commit',
-        rel,
-      );
+    if (checked.kind === 'refuse') {
+      throw new SessionConfigRefusalError(checked.reason, rel);
+    }
+  }
+}
+
+/**
+ * Before pushing to a remote, verify no unpushed commit reachable from `targetRef`
+ * (every commit not already on `origin`, or all of `targetRef`'s history when
+ * `origin` has no refs) contains Clubhouse-generated or unclassifiable session
+ * config. Never rewrites history; fails closed so the push and delete stop cleanly.
+ */
+async function assertNoUnpushedSessionConfigCommits(
+  wt: string,
+  targetRef = 'HEAD',
+): Promise<void> {
+  if (!targetRef || targetRef.startsWith('-') || targetRef.includes(':')) {
+    throw new SessionConfigRefusalError('session_config_git_read_failed');
+  }
+  let logRaw = '';
+  try {
+    logRaw = await execGitFileAsync(
+      ['log', '-m', '--format=%x1e%H', '--name-only', '-z', targetRef, '--not', '--remotes=origin', '--', ...SESSION_CONFIG_LIST_SPECS],
+      wt,
+      SAVE_MAX_BUFFER,
+    );
+  } catch {
+    // Missing ref (e.g. unborn HEAD) has no commits to push; any other git failure fails closed.
+    try {
+      const verified = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `${targetRef}^{commit}`], wt)).trim();
+      if (!/^[0-9a-f]{40,64}$/i.test(verified)) return;
+    } catch {
+      // telemetry-exempt: unborn HEAD or nonexistent ref has no commits to push.
+      return;
+    }
+    throw new SessionConfigRefusalError('session_config_git_read_failed');
+  }
+  if (!logRaw) return;
+  const checkedPairs = new Set<string>();
+  for (const record of logRaw.split('\x1e').filter(Boolean)) {
+    const fields = record.split('\0').filter(Boolean);
+    const commitSha = fields[0]?.trim();
+    if (!commitSha || !/^[0-9a-f]{40,64}$/i.test(commitSha)) continue;
+    for (const rel of fields.slice(1)) {
+      const cleanRel = rel.replace(/^\n+/, '');
+      if (!cleanRel || !isSessionConfigPath(cleanRel)) continue;
+      const pairKey = `${commitSha}\0${cleanRel}`;
+      if (checkedPairs.has(pairKey)) continue;
+      checkedPairs.add(pairKey);
+      const entry = await readWorktreeTreeBlob(wt, commitSha, cleanRel);
+      if (!entry) continue;
+      const checked = filterSessionConfigSide(cleanRel, entry.raw);
+      if (checked.kind !== 'unchanged') {
+        throw new SessionConfigRefusalError(
+          checked.kind === 'refuse' ? checked.reason : 'session_config_in_unpushed_commit',
+          cleanRel,
+        );
+      }
     }
   }
 }
@@ -4572,7 +4571,7 @@ async function saveWorktreeBeforeDelete(
   // Fail closed BEFORE creating any git object, modifying the index, or pushing.
   const plan = await planWorktreeSessionConfigSave(wt);
   if (hasRemote) {
-    await assertNoUnpushedSessionConfigCommits(wt, agent, branch);
+    await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
   }
 
   await stage(['add', '-A', '--', '.', ...SESSION_CONFIG_EXCLUDE_SPECS], "Couldn't stage the agent's changes");
@@ -4751,11 +4750,23 @@ async function deleteWithCleanupBranchGuardedInner(projectPath: string, agentId:
   let onCleanupBranch = false;
   let saved: SavedBeforeDelete;
   try {
-    // Preflight session config classification before creating/switching branches.
+    // Preflight session config classification before creating or switching branches.
     await planWorktreeSessionConfigSave(wt);
+    let existingCleanupBranch = false;
+    try {
+      const tip = (await execGitFileAsync(['rev-parse', '--verify', '--quiet', `refs/heads/${cleanupBranch}^{commit}`], wt)).trim();
+      existingCleanupBranch = /^[0-9a-f]{40,64}$/i.test(tip);
+    } catch {
+      // telemetry-exempt: cleanup branch does not exist yet.
+    }
     const preflightRemote = (await execGitFileAsync(['remote'], wt, SAVE_MAX_BUFFER)).trim();
-    if (preflightRemote) {
-      await assertNoUnpushedSessionConfigCommits(wt, agent, cleanupBranch);
+    if (existingCleanupBranch) {
+      await assertTreeSessionConfigClassifiable(wt, `refs/heads/${cleanupBranch}`);
+      if (preflightRemote) {
+        await assertNoUnpushedSessionConfigCommits(wt, `refs/heads/${cleanupBranch}`);
+      }
+    } else if (preflightRemote) {
+      await assertNoUnpushedSessionConfigCommits(wt, 'HEAD');
     }
 
     // Create and checkout cleanup branch

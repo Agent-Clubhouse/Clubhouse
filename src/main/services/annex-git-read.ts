@@ -15,6 +15,7 @@ import {
   SessionConfigRefusalError,
   filterSessionConfigSide,
   isSessionConfigPath,
+  sessionConfigRefusalMessage,
 } from './clubhouse-session-config';
 
 export interface GitReadReply { status: number; body: unknown }
@@ -31,7 +32,14 @@ export interface GitScope {
 }
 
 const refuse = (status: number, error: string): GitReadReply => ({ status, body: { error } });
-const refuseSessionConfig = (reason: string): GitReadReply => ({ status: 422, body: { error: 'session_config_refused', reason } });
+const refuseSessionConfig = (reason: string, relPath?: string): GitReadReply => ({
+  status: 422,
+  body: {
+    error: 'session_config_refused',
+    reason,
+    message: sessionConfigRefusalMessage(reason, relPath),
+  },
+});
 
 const isNotGitReply = (reply: GitReadReply): boolean =>
   reply.status === 409 && (reply.body as { error?: unknown } | null)?.error === 'not_git_repo';
@@ -265,7 +273,7 @@ async function readWorking(spot: Spot, repoRel: string): Promise<{ text: string 
       if (!isSession) return { text: read.bytes.toString('utf-8') };
       const sessionPath = resolvedIsSession ? spot.relative : repoRel;
       const filtered = filterSessionConfigSide(sessionPath, read.bytes);
-      if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
+      if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason, sessionPath);
       if (filtered.kind === 'absent') return { text: null };
       // When `repoRel` itself is a session config path, `getFileDiff` reconciles
       // both sides together (preserving tracked empty skeletons). When only the
@@ -276,7 +284,7 @@ async function readWorking(spot: Spot, repoRel: string): Promise<{ text: string 
     }
     case 'missing':
     case 'directory': return { text: null };
-    case 'too-large': return isSession ? refuseSessionConfig('session_config_too_large') : refuse(413, 'file_too_large');
+    case 'too-large': return isSession ? refuseSessionConfig('session_config_too_large', resolvedIsSession ? spot.relative : repoRel) : refuse(413, 'file_too_large');
     case 'unsafe': return refuse(403, 'path_traversal');
     default: return refuse(409, 'file_changed');
   }
@@ -303,7 +311,7 @@ async function diffFrom(
     });
   } catch (err) {
     if (refusals.length) return refusals[0];
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
   if (refusals.length) return refusals[0];
@@ -376,7 +384,7 @@ async function readUntrackedPatch(spot: Spot, cwdRel: string, repoRel: string): 
     case 'ok':
       if (isSession) {
         const filtered = filterSessionConfigSide(repoRel, read.bytes);
-        if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
+        if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason, repoRel);
         if (filtered.kind === 'omit' || filtered.kind === 'absent') return { patch: {} };
         return { patch: { newText: filtered.content } };
       }
@@ -384,7 +392,7 @@ async function readUntrackedPatch(spot: Spot, cwdRel: string, repoRel: string): 
         ? { patch: { binary: true } }
         : { patch: { newText: read.bytes.toString('utf-8') } };
     case 'too-large':
-      return isSession ? refuseSessionConfig('session_config_too_large') : { patch: { tooLarge: true } };
+      return isSession ? refuseSessionConfig('session_config_too_large', repoRel) : { patch: { tooLarge: true } };
     case 'missing':
     case 'directory':
       return { patch: {} };
@@ -469,7 +477,7 @@ async function checkSessionConfigSymlink(scope: GitScope, cwdRel: string, repoRe
   if (!isSessionConfigPath(repoRel)) return null;
   const leaf = path.join(scope.cwdReal, ...cwdRel.split('/'));
   const stat = await lstat(leaf).catch((): null => null);
-  if (stat?.isSymbolicLink()) return refuseSessionConfig('session_config_symlink');
+  if (stat?.isSymbolicLink()) return refuseSessionConfig('session_config_symlink', repoRel);
   return null;
 }
 
@@ -564,7 +572,7 @@ export async function readInfo(cwd: string, owningProjectPath?: string): Promise
       : await gitService.getGitInfo(scope.topReal);
     return { status: 200, body: info };
   } catch (err) {
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
 }
@@ -602,7 +610,7 @@ export async function readShowCommit(
       : await gitService.showCommit(scope.topReal, commit.sha);
     return { status: 200, body: detail };
   } catch (err) {
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
 }
@@ -633,7 +641,7 @@ export async function readCommitDiff(
   try {
     diff = await gitService.getCommitFileDiff(scope.topReal, commit.sha, norm.repoRel);
   } catch (err) {
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
   if (await folderIdentity(pinRoot).catch((): null => null) !== folder) return refuse(403, 'path_traversal');
@@ -669,7 +677,7 @@ export async function readNumstat(
       body: prefix ? await gitService.getDiffNumstat(scope.topReal, commit.sha, prefix) : await gitService.getDiffNumstat(scope.topReal, commit.sha),
     };
   } catch (err) {
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
 }
@@ -691,7 +699,7 @@ export async function readBranchChanges(
       : await gitService.getBranchChanges(scope.topReal, base, counts);
     return { status: 200, body: changes };
   } catch (err) {
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
 }
@@ -725,6 +733,8 @@ export async function readBranchFilePatch(
   if (!('repoRel' in norm)) return norm;
   const auth = assertWithinScope(norm.repoRel, scope);
   if (!('cwdRel' in auth)) return auth;
+  const linkCheck = await checkSessionConfigSymlink(scope, auth.cwdRel, norm.repoRel);
+  if (linkCheck) return linkCheck;
   if (base !== undefined && (!base || base.startsWith('-') || base.includes('\0') || base.includes(':') || base.includes('..'))) {
     return refuse(400, 'invalid_base');
   }
@@ -751,7 +761,7 @@ export async function readBranchFilePatch(
     );
   } catch (err) {
     if (refusals.length) return refusals[0];
-    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason, err.relPath);
     throw err;
   }
   if (refusals.length) return refusals[0];

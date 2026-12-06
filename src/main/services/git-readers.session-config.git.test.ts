@@ -167,11 +167,13 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
   it('keeps user-authored entries while stripping Clubhouse entries across tracked, staged, and untracked files', async () => {
     const baseMcp = `${JSON.stringify({ mcpServers: { mine: USER_SERVER } }, null, 2)}\n`;
     const baseToml = 'model = "o3"\n';
+    git(repo, 'checkout', 'main');
     await writeRepoFile('.mcp.json', baseMcp);
     await writeRepoFile('.codex/config.toml', baseToml);
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'add user configs');
     const startSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-b', 'agent/mixed');
 
     // Tracked .mcp.json gets BOTH a user edit AND Clubhouse bridge entry (and is staged).
     const editedMcp = JSON.stringify({
@@ -574,11 +576,13 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
         gamma: { command: 'node', args: ['gamma.js'] },
       },
     }, null, 2)}\n`;
+    git(repo, 'checkout', 'main');
     await writeRepoFile('template.json', sharedLines);
     await writeRepoFile('keep.txt', 'line 1\nline 2\nline 3\nline 4\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-m', 'base files for rename');
     const baseSha = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-b', 'agent/rename-test');
 
     // Rename template.json -> .mcp.json (100% similarity) and keep.txt -> moved.txt (100% similarity)
     // and add a Clubhouse entry to .mcp.json

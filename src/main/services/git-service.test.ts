@@ -1314,7 +1314,7 @@ describe('getDiffNumstat', () => {
       { path: 'new.txt', added: 3, removed: 0, binary: false },
       { path: 'big.bin', added: 0, removed: 0, binary: true },
     ]);
-    expect(calls.find((c) => c.args[0] === 'diff')).toEqual({ args: ['diff', '--numstat', '-z', 'abc1234', '--'], cwd: ROOT });
+    expect(calls.find((c) => c.args[0] === 'diff')).toEqual({ args: ['diff', '--numstat', '-z', '--no-renames', 'abc1234', '--'], cwd: ROOT });
     expect(calls.find((c) => c.args[0] === 'ls-files')).toEqual({ args: ['ls-files', '--others', '--exclude-standard', '-z'], cwd: ROOT });
     expect(fs.promises.readFile).toHaveBeenCalledWith(path.join(ROOT, 'new.txt'));
   });

@@ -72,6 +72,43 @@ export type SessionConfigDiffResult =
   | { kind: 'refuse'; reason: string }
   | { kind: 'ok'; original: string; modified: string; beforePresent: boolean; afterPresent: boolean; changed: boolean };
 
+const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  invalid_json: 'Fix the JSON syntax or remove the generated config file before retrying.',
+  invalid_jsonc: 'Fix the JSONC syntax or remove the generated config file before retrying.',
+  invalid_toml: 'Fix the TOML syntax or remove the generated config file before retrying.',
+  unsupported_json_root: 'Replace the file with a valid JSON object or remove it before retrying.',
+  duplicate_key: 'Remove duplicate keys from the config file before retrying.',
+  invalid_container_shape: 'Fix the malformed config section or remove the file before retrying.',
+  invalid_mcp_servers: 'Fix the [mcp_servers] table in the TOML config or remove the file before retrying.',
+  unrecognized_hook_callback: 'Remove the custom Clubhouse callback entry or replace literal values with environment variable references.',
+  jsonc_edit_failed: 'Simplify or remove the generated session entries in this config file before retrying.',
+  toml_unsupported_session_shape: 'Remove the inline Clubhouse session entry from the TOML config before retrying.',
+  toml_edit_overlap: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  toml_edit_failed: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  toml_edit_incomplete: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  session_config_too_large: 'Trim or remove the oversized session config file (limit 2 MiB) before retrying.',
+  session_config_binary: 'Replace the binary session config file with plain UTF-8 text or remove it before retrying.',
+  session_config_invalid_utf8: 'Re-save the session config file as valid UTF-8 text or remove it before retrying.',
+  session_config_symlink: 'Replace the symbolic link at this session config path with a regular file or remove it.',
+  session_config_unsupported_mode: 'Replace this session config path with a regular file or remove it before retrying.',
+  session_config_unsupported_type: 'Replace this session config path with a regular file or remove it before retrying.',
+  session_config_outside_worktree: 'Move or replace the session config file so it resides inside the worktree.',
+  session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
+  session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
+  session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
+  session_config_diff_too_large: 'Reduce the size of changes in the session config file before retrying.',
+  session_config_unreadable: 'Check permissions for the session config file and retry.',
+  session_config_git_read_failed: 'Check the git repository state for the session config file and retry.',
+};
+
+/** Plain-English guidance for a session config refusal reason (never leaks content or raw codes). */
+export function sessionConfigRefusalMessage(reason: string, relPath?: string): string {
+  const instruction = SESSION_CONFIG_REFUSAL_INSTRUCTIONS[reason]
+    ?? 'Inspect, fix, or remove the session config file before retrying.';
+  const target = relPath ? ` "${normalizeSessionConfigPath(relPath)}"` : '';
+  return `Cannot process session config${target}. ${instruction}`;
+}
+
 /**
  * Raised when a session config file cannot be classified safely (malformed,
  * over-bound, binary/non-UTF-8, symlink, conflicted, or unrecognized callback).
@@ -80,7 +117,7 @@ export type SessionConfigDiffResult =
 export class SessionConfigRefusalError extends Error {
   readonly code = 'session_config_refused' as const;
   constructor(readonly reason: string, readonly relPath?: string) {
-    super(`Refused session config${relPath ? ` "${normalizeSessionConfigPath(relPath)}"` : ''}: ${reason}`);
+    super(sessionConfigRefusalMessage(reason, relPath));
     this.name = 'SessionConfigRefusalError';
   }
 }
