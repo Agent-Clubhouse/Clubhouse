@@ -305,7 +305,18 @@ vi.mock('./helper-index', async (importOriginal) => {
 });
 vi.mock('./orchestration-policy', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./orchestration-policy')>();
-  return { ...actual, resolveHelperLaunchSettings: vi.fn(async () => ({ access: 'standard', permissionMode: 'default', capped: false, ceiling: 'standard' })) };
+  return {
+    ...actual,
+    resolveHelperLaunchSettings: vi.fn(async () => ({
+      freeAgentMode: false,
+      permissionMode: 'auto' as const,
+      access: 'ask' as const,
+      level: 'standard' as const,
+      ceiling: 'standard' as const,
+      ceilingAccess: 'ask' as const,
+      clamped: false,
+    })),
+  };
 });
 vi.mock('./agent-grants-service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./agent-grants-service')>();
@@ -16183,7 +16194,15 @@ describe('annex-server', () => {
       ]);
       vi.mocked(agentConfigModule.getDisposeChecks).mockResolvedValueOnce({ dirty: 2, unpushed: 1, unmerged: 0 });
       vi.mocked(agentConfigModule.resolveHelpersForDelete).mockResolvedValueOnce({ ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] });
-      vi.mocked(orchPolicy.resolveHelperLaunchSettings).mockResolvedValueOnce({ access: 'auto', permissionMode: 'acceptEdits', capped: true, ceiling: 'auto' });
+      vi.mocked(orchPolicy.resolveHelperLaunchSettings).mockResolvedValueOnce({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        access: 'auto_edit',
+        level: 'auto',
+        ceiling: 'auto',
+        ceilingAccess: 'auto_edit',
+        clamped: true,
+      });
       vi.mocked(grantsSvc.readAgentGrants).mockResolvedValueOnce({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: true });
       vi.mocked(toolReg.grantToolMap).mockReturnValueOnce({ 'agent.read': ['read_output'] });
       vi.mocked(agentConfigModule.getBackupInfo).mockResolvedValueOnce({ backupAgents: [], currentCount: 0, recoveryRequired: true });
@@ -16209,7 +16228,15 @@ describe('annex-server', () => {
 
       const accessRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/helper-access?helperProvider=claude-code');
       expect(accessRes.status).toBe(200);
-      expect(JSON.parse(accessRes.body)).toEqual({ access: 'auto', permissionMode: 'acceptEdits', capped: true, ceiling: 'auto' });
+      expect(JSON.parse(accessRes.body)).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        access: 'auto_edit',
+        level: 'auto',
+        ceiling: 'auto',
+        ceilingAccess: 'auto_edit',
+        clamped: true,
+      });
       expect(orchPolicy.resolveHelperLaunchSettings).toHaveBeenCalledWith('/test/a', 'orch_1', { helperProvider: 'claude-code' });
 
       const grantsRes = await request(port, 'GET', '/api/v1/projects/proj_a/agents/orch_1/grants');

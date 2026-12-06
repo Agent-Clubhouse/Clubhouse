@@ -497,6 +497,53 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote agent parity read handlers (#4666)
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_LIST_HELPERS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), booleanArg({ optional: true }), booleanArg({ optional: true })],
+    (_event, satelliteId, projectId, agentId, recursive, includeDisposed) =>
+      annexClient.requestAgentHelpers(satelliteId, projectId, agentId, { recursive, includeDisposed }),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DISPOSE_CHECKS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
+    (_event, satelliteId, projectId, agentId) =>
+      annexClient.requestAgentDisposeChecks(satelliteId, projectId, agentId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_DELETE_HELPERS_PREVIEW, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg()],
+    (_event, satelliteId, projectId, agentId, choice) => {
+      if (choice !== 'dispose' && choice !== 'keep') throw new Error(`Unknown helper choice: ${choice}`);
+      return annexClient.requestAgentDeleteHelpersPreview(satelliteId, projectId, agentId, choice);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_HELPER_ACCESS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 }), stringArg({ optional: true, maxLength: 64 })],
+    (_event, satelliteId, projectId, agentId, helperProvider) =>
+      annexClient.requestAgentHelperAccess(satelliteId, projectId, agentId, helperProvider),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANTS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 }), stringArg({ maxLength: 240 })],
+    async (event, satelliteId, projectId, agentId) => {
+      if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error('agent_grants_human_window_required');
+      }
+      return annexClient.requestAgentGrants(satelliteId, projectId, agentId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_GET_GRANT_TOOLS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAgentGrantTools(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_BACKUP_INFO, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 240 })],
+    (_event, satelliteId, projectId) => annexClient.requestAgentBackupInfo(satelliteId, projectId),
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],

@@ -460,7 +460,7 @@ describe('annex-client', () => {
         if (route.includes('/helpers')) return [];
         if (route.includes('/dispose-checks')) return { dirty: 0, unpushed: 1, unmerged: 0 };
         if (route.includes('/delete-helpers-preview')) return { ok: true, message: 'No helpers', helperIds: [] };
-        if (route.includes('/helper-access')) return { access: 'standard', permissionMode: 'default', capped: false, ceiling: 'standard' };
+        if (route.includes('/helper-access')) return { freeAgentMode: false, permissionMode: 'auto', access: 'ask', level: 'standard', ceiling: 'standard', ceilingAccess: 'ask', clamped: false };
         if (route.includes('/grants')) return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false };
         if (route.includes('/grant-tools')) return { 'agent.read': ['read_output'] };
         if (route.includes('/agent-backup')) return null;
@@ -469,7 +469,15 @@ describe('annex-client', () => {
         await expect(annexClient.requestAgentHelpers(fingerprint, 'p1', 'a1', { recursive: false, includeDisposed: true })).resolves.toEqual([]);
         await expect(annexClient.requestAgentDisposeChecks(fingerprint, 'p1', 'h1')).resolves.toEqual({ dirty: 0, unpushed: 1, unmerged: 0 });
         await expect(annexClient.requestAgentDeleteHelpersPreview(fingerprint, 'p1', 'a1', 'dispose')).resolves.toEqual({ ok: true, message: 'No helpers', helperIds: [] });
-        await expect(annexClient.requestAgentHelperAccess(fingerprint, 'p1', 'a1', 'claude-code')).resolves.toEqual({ access: 'standard', permissionMode: 'default', capped: false, ceiling: 'standard' });
+        await expect(annexClient.requestAgentHelperAccess(fingerprint, 'p1', 'a1', 'claude-code')).resolves.toEqual({
+          freeAgentMode: false,
+          permissionMode: 'auto',
+          access: 'ask',
+          level: 'standard',
+          ceiling: 'standard',
+          ceilingAccess: 'ask',
+          clamped: false,
+        });
         await expect(annexClient.requestAgentGrants(fingerprint, 'p1', 'a1')).resolves.toEqual({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false });
         await expect(annexClient.requestAgentGrantTools(fingerprint)).resolves.toEqual({ 'agent.read': ['read_output'] });
         await expect(annexClient.requestAgentBackupInfo(fingerprint, 'p1')).resolves.toBeNull();

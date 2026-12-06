@@ -5,6 +5,7 @@ import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
+import { annexAgentParity, type AgentParityReply } from './annex-agent-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
@@ -4912,6 +4913,64 @@ async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMa
   }
 }
 
+function agentParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AgentParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('agent_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw agent paths, grants or settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex agent parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleAgentHelpersRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'list_helpers_failed',
+);
+const handleAgentDisposeChecksRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readDisposeChecks(match[1], match[2], authorized),
+  'dispose_checks_failed',
+);
+const handleAgentDeleteHelpersPreviewRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readDeleteHelpersPreview(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'delete_helpers_preview_failed',
+);
+const handleAgentHelperAccessRoute = agentParityReadRoute(
+  (ctx, match, authorized) => annexAgentParity.readHelperAccess(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'helper_access_failed',
+);
+const handleAgentGrantsReadRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readAgentGrants(match[1], match[2], authorized),
+  'grants_read_failed',
+);
+const handleGrantToolsRoute = agentParityReadRoute(
+  (_ctx, _match, authorized) => annexAgentParity.readGrantTools(authorized),
+  'grant_tools_failed',
+);
+const handleProjectAgentBackupRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexAgentParity.readBackupInfo(match[1], authorized),
+  'backup_info_failed',
+);
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -7756,6 +7815,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/durable$/, handler: handleDurableCreationRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/delete-helpers-preview(\?.*)?$/, handler: handleAgentDeleteHelpersPreviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-access(\?.*)?$/, handler: handleAgentHelperAccessRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentGrantsReadRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/grant-tools$/, handler: handleGrantToolsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup$/, handler: handleProjectAgentBackupRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

@@ -44,10 +44,13 @@ function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentPari
     getDisposeChecks: vi.fn(async (): Promise<HelperDisposeChecks> => ({ dirty: 1, unpushed: 2, unmerged: 0 })),
     resolveHelpersForDelete: vi.fn(async (): Promise<HelperCascadeResult> => ({ ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] })),
     resolveHelperLaunchSettings: vi.fn(async (): Promise<HelperAccessResolution> => ({
-      access: 'standard',
-      permissionMode: 'default',
-      capped: false,
+      freeAgentMode: false,
+      permissionMode: 'auto',
+      access: 'ask',
+      level: 'standard',
       ceiling: 'standard',
+      ceilingAccess: 'ask',
+      clamped: false,
     })),
     readAgentGrants: vi.fn(async (): Promise<AgentGrantsView> => ({
       rows: [],
