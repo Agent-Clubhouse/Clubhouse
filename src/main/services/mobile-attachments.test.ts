@@ -1,18 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 import type * as http from 'http';
-import { CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
 
-vi.mock('./agent-runtime/chat-attachments', () => ({
-  STAGED_TTL_MS: 24 * 60 * 60 * 1000,
-  stageAttachmentData: vi.fn(),
-  resolveAttachments: vi.fn(),
-}));
+vi.mock('./agent-runtime/chat-attachments', () => {
+  class AttachmentValidationError extends Error {
+    constructor(readonly code: string, readonly statusCode: number, message: string) { super(message); }
+  }
+  return {
+    STAGED_TTL_MS: 24 * 60 * 60 * 1000,
+    AttachmentValidationError,
+    stageAttachmentData: vi.fn(),
+    stageAttachmentFileData: vi.fn(),
+    resolveAttachments: vi.fn(),
+    discardStagedAttachment: vi.fn(),
+  };
+});
 
-import { resolveAttachments, stageAttachmentData } from './agent-runtime/chat-attachments';
+import { AttachmentValidationError, resolveAttachments, stageAttachmentData, stageAttachmentFileData } from './agent-runtime/chat-attachments';
 import {
   MOBILE_ATTACHMENTS_CAPABILITY, MOBILE_UPLOAD_QUOTA, MOBILE_UPLOAD_RATE, MobileAttachmentService, MobileUploadError,
-  isUploadContentType, readCappedBody,
+  isFileUploadContentType, isUploadContentType, readCappedBody,
 } from './mobile-attachments';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 7, 0, 0, 0, 9, 8, 6, 0, 0, 0]);
@@ -34,6 +42,9 @@ beforeEach(() => {
     if (data[0] !== 0x89) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
     return { id: `id-${++nextId}`, name: 'phone-image', kind: 'image', mimeType: 'image/png', size: data.byteLength, pasted: true };
   });
+  vi.mocked(stageAttachmentFileData).mockReset().mockImplementation(async (_agent, data, name) => ({
+    id: `file-${++nextId}`, name: name ?? 'attachment.bin', kind: 'file', mimeType: 'application/octet-stream', size: data.byteLength, pasted: false,
+  }));
   vi.mocked(resolveAttachments).mockReset().mockResolvedValue([{ type: 'image', mimeType: 'image/png', path: '/staged.png' }]);
   service = new MobileAttachmentService(() => clock);
 });
@@ -59,6 +70,16 @@ describe('isUploadContentType', () => {
   it('takes the supported image types and raw bytes only', () => {
     for (const t of ['image/png', 'image/jpeg; charset=binary', 'IMAGE/WEBP', 'application/octet-stream']) expect(isUploadContentType(t)).toBe(true);
     for (const t of [undefined, '', 'application/json', 'multipart/form-data; boundary=x', 'image/svg+xml']) expect(isUploadContentType(t)).toBe(false);
+  });
+});
+
+describe('isFileUploadContentType', () => {
+  it('accepts raw octet-stream only', () => {
+    expect(isFileUploadContentType('application/octet-stream')).toBe(true);
+    expect(isFileUploadContentType('APPLICATION/OCTET-STREAM; charset=binary')).toBe(true);
+    for (const t of [undefined, '', 'application/json', 'multipart/form-data; boundary=x', 'image/png', 'text/plain']) {
+      expect(isFileUploadContentType(t)).toBe(false);
+    }
   });
 });
 
@@ -111,5 +132,60 @@ describe('MobileAttachmentService', () => {
 
   it('advertises the desktop image limits', () => {
     expect(MOBILE_ATTACHMENTS_CAPABILITY).toEqual({ version: 1, imageTypes: ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], maxImageBytes: 3932160, maxCount: 10 });
+  });
+
+  it('stages any file from 0 to 20 MB, maps FS errors to 500 without charging quota, and shares the 256 MB/day cap (#4668)', async () => {
+    const notes = new TextEncoder().encode('hello remote');
+    const uploaded = await service.uploadFile('desktop', 'agent', notes, { name: 'notes.txt' });
+    expect(uploaded).toEqual({ version: 1, attachmentId: 'file-1', kind: 'file', name: 'notes.txt', mimeType: 'application/octet-stream', bytes: notes.byteLength });
+    expect(stageAttachmentFileData).toHaveBeenCalledWith('agent', notes, 'notes.txt');
+
+    // Empty 0-byte files and arbitrary binary bytes are accepted (matching local parity)
+    const empty = await service.uploadFile('desktop', 'agent', new Uint8Array(), { name: 'empty.txt' });
+    expect(empty).toMatchObject({ kind: 'file', name: 'empty.txt', bytes: 0 });
+    const elf = await service.uploadFile('desktop', 'agent', new Uint8Array([0x7f, 0x45, 0x4c, 0x46]), { name: 'tool.bin' });
+    expect(elf).toMatchObject({ kind: 'file', name: 'tool.bin', bytes: 4 });
+
+    // Oversized (> 20 MB) is refused
+    await expect(service.uploadFile('desktop', 'agent', new Uint8Array(CHAT_FILE_MAX_BYTES + 1))).rejects.toMatchObject({ code: 'too_large', statusCode: 413 });
+
+    // Typed validation error maps to its status code; raw FS/OS error maps to 500 upload_failed
+    vi.mocked(stageAttachmentFileData).mockRejectedValueOnce(new AttachmentValidationError('unsupported_file_type', 415, 'bad'));
+    await expect(service.uploadFile('desktop', 'agent', notes)).rejects.toMatchObject({ code: 'unsupported_file_type', statusCode: 415 });
+    vi.mocked(stageAttachmentFileData).mockRejectedValueOnce(Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' }));
+    await expect(service.uploadFile('desktop', 'agent', notes)).rejects.toMatchObject({ code: 'upload_failed', statusCode: 500 });
+
+    // Rejected uploads do NOT charge quota or rate limit
+    const cleanSvc = new MobileAttachmentService(() => clock);
+    const big = new Uint8Array(CHAT_FILE_MAX_BYTES);
+    for (let i = 0; i < MOBILE_UPLOAD_RATE.max + 5; i++) {
+      vi.mocked(stageAttachmentFileData).mockRejectedValueOnce(new Error('EIO'));
+      await expect(cleanSvc.uploadFile('peer-err', 'agent', big)).rejects.toMatchObject({ code: 'upload_failed', statusCode: 500 });
+    }
+    await expect(cleanSvc.uploadFile('peer-err', 'agent', big)).resolves.toMatchObject({ bytes: CHAT_FILE_MAX_BYTES });
+
+    // Non-image ids resolve even when capabilities.images is false; image ids still require images: true
+    vi.mocked(resolveAttachments).mockResolvedValueOnce([{ type: 'file', path: '/staged/notes.txt', name: 'notes.txt' }]);
+    const noImages = { ...MINIMAL_CHAT_CAPABILITIES, images: false };
+    expect(await service.resolveFor('desktop', 'agent', [uploaded.attachmentId], noImages)).toEqual([
+      { type: 'file', path: '/staged/notes.txt', name: 'notes.txt' },
+    ]);
+
+    const img = await service.upload('desktop', 'agent', PNG);
+    await expect(service.resolveFor('desktop', 'agent', [img.attachmentId], noImages)).rejects.toMatchObject({ code: 'images_not_supported' });
+    await expect(service.resolveFor('desktop', 'agent', [uploaded.attachmentId, img.attachmentId], noImages)).rejects.toMatchObject({ code: 'images_not_supported' });
+
+    // Shared 256 MB/day quota between images and non-image files
+    const quotaSvc = new MobileAttachmentService(() => clock);
+    const bigChunk = new Uint8Array(CHAT_FILE_MAX_BYTES);
+    bigChunk.fill(0x61); // 'a'
+    for (let i = 0; i < 12; i++) {
+      await quotaSvc.uploadFile('peer-q', 'agent', bigChunk);
+      clock += MOBILE_UPLOAD_RATE.windowMs;
+    }
+    // 12 * 20 MB = 240 MB used; 20 MB file exceeds 256 MB shared daily quota
+    await expect(quotaSvc.uploadFile('peer-q', 'agent', bigChunk)).rejects.toMatchObject({ code: 'quota_exceeded', statusCode: 429 });
+    // Even an image upload that would cross 256 MB is rejected by the same quota
+    expect(() => quotaSvc.checkLimits('peer-q', 17 * 1024 * 1024)).toThrow(MobileUploadError);
   });
 });

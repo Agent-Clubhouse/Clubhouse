@@ -4,23 +4,25 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatCapabilities } from '../../../shared/chat';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>();
-  return { ...real, mkdir: vi.fn(real.mkdir), readdir: vi.fn(real.readdir), writeFile: vi.fn(real.writeFile), realpath: vi.fn(real.realpath) };
+  return { ...real, mkdir: vi.fn(real.mkdir), readdir: vi.fn(real.readdir), writeFile: vi.fn(real.writeFile), rename: vi.fn(real.rename), realpath: vi.fn(real.realpath) };
 });
 
 const paths = vi.hoisted(() => ({ userData: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }));
 
 import {
+  AttachmentValidationError,
   attachmentsDir,
   clearStagedAttachments,
   resolveAttachments,
   SAVED_ATTACHMENT_TTL_MS,
   sniffImage,
   stageAttachmentData,
+  stageAttachmentFileData,
   stageAttachmentPath,
 } from './chat-attachments';
 
@@ -173,5 +175,81 @@ describe('P6 staging fences inside real filesystem awaits', () => {
     expect(await result).toMatchObject({ message: 'revoked' });
     expect(fs.readdirSync(attachmentsDir('a'))).toEqual([]);
     expect(fsp.writeFile).toHaveBeenCalledTimes(boundary === 'mkdir' || boundary === 'readdir' ? 0 : 1);
+  });
+});
+
+describe('remote file staging parity (#4668)', () => {
+  it('picks sanitized allowlisted extensions and falls back to .bin for executable/unknown/traversal names', () => {
+    expect(safeStagedAttachmentExtension('notes.md')).toBe('md');
+    expect(safeStagedAttachmentExtension('../../evil/data.JSON')).toBe('json');
+    expect(safeStagedAttachmentExtension('report.pdf')).toBe('pdf');
+    expect(safeStagedAttachmentExtension('shot.png')).toBe('png');
+    expect(safeStagedAttachmentExtension('deploy.sh')).toBe('bin');
+    expect(safeStagedAttachmentExtension('run.bat')).toBe('bin');
+    expect(safeStagedAttachmentExtension('setup.ps1')).toBe('bin');
+    expect(safeStagedAttachmentExtension('tool.exe')).toBe('bin');
+    expect(safeStagedAttachmentExtension('../../etc/passwd')).toBe('bin');
+    expect(safeStagedAttachmentExtension(undefined)).toBe('bin');
+  });
+
+  it('accepts 0-byte, shebang, binary and disk image files up to 20 MB with 0600 UUID storage and no remote-only type gate', async () => {
+    const folder = attachmentsDir('agent-file');
+    fs.mkdirSync(folder, { recursive: true });
+    const staleTmp = path.join(folder, 'abandoned.pdf.1234.tmp');
+    fs.writeFileSync(staleTmp, 'stale');
+    const oldTime = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
+    fs.utimesSync(staleTmp, oldTime, oldTime);
+
+    const cases = [
+      { bytes: Buffer.alloc(0), rawName: 'empty.txt', expectedName: 'empty.txt', expectedExt: 'txt' },
+      { bytes: Buffer.from('#!/bin/sh\necho hi\n'), rawName: '../../evil/deploy.sh', expectedName: 'deploy.sh', expectedExt: 'bin' },
+      { bytes: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), rawName: 'tool.exe', expectedName: 'tool.exe', expectedExt: 'bin' },
+      { bytes: PNG, rawName: 'shot.png', expectedName: 'shot.png', expectedExt: 'png' },
+    ];
+    for (const c of cases) {
+      let committed = false;
+      const staged = await stageAttachmentFileData('agent-file', c.bytes, c.rawName, {
+        beforeCommit: () => {},
+        onCommitted: () => { committed = true; },
+      });
+      expect(committed).toBe(true);
+      expect(staged).toEqual({
+        id: expect.any(String),
+        name: c.expectedName,
+        kind: 'file',
+        mimeType: 'application/octet-stream',
+        size: c.bytes.length,
+        pasted: false,
+      });
+      const [block] = await resolveAttachments('agent-file', [staged.id], noImages);
+      expect(block).toEqual({ type: 'file', path: expect.stringMatching(new RegExp(`\\.${c.expectedExt}$`)), name: c.expectedName });
+      const saved = (block as { path: string }).path;
+      expect(saved.startsWith(fs.realpathSync.native(folder))).toBe(true);
+      expect(path.basename(saved)).not.toBe(c.expectedName);
+      expect(fs.readFileSync(saved).equals(c.bytes)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(saved).mode & 0o777).toBe(0o600);
+      }
+    }
+    expect(fs.existsSync(staleTmp)).toBe(false);
+
+    await expect(stageAttachmentFileData('agent-file', new Uint8Array(CHAT_FILE_MAX_BYTES + 1), 'huge.bin'))
+      .rejects.toBeInstanceOf(AttachmentValidationError);
+  });
+
+  it('aborts cleanly at commit fence before rename without leaving any temp or final file', async () => {
+    let calls = 0;
+    let committed = false;
+    const pdf = Buffer.from('%PDF-1.7\n%content\n');
+    await expect(stageAttachmentFileData('agent-fence', pdf, 'spec.pdf', {
+      beforeCommit: () => {
+        calls++;
+        // 4th call is immediately before fsp.rename (after mkdir, pruneSaved, writeFile)
+        if (calls === 4) throw new Error('revoked_at_rename');
+      },
+      onCommitted: () => { committed = true; },
+    })).rejects.toThrow('revoked_at_rename');
+    expect(committed).toBe(false);
+    expect(fs.readdirSync(attachmentsDir('agent-fence'))).toEqual([]);
   });
 });

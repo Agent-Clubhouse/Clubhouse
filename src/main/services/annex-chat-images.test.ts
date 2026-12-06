@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
-import { readRemoteChatMedia, uploadRemoteChatImage, type ChatImageTransport } from './annex-chat-images';
+import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage, type ChatImageTransport } from './annex-chat-images';
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const ref = `${'a'.repeat(64)}.png`;
@@ -84,5 +84,56 @@ describe('remote chat ref/byte-only transport', () => {
   });
   it.each([{ version: 1, attachmentId: '/private', mimeType: 'image/png', bytes: png.length }, { version: 1, attachmentId: 'id', mimeType: 'image/jpeg', bytes: png.length }, { version: 1, attachmentId: 'id', mimeType: 'image/png', bytes: 0 }])('refuses malformed upload receipt', async (body) => {
     await expect(uploadRemoteChatImage(transport(body), 'host', 'agent', png)).rejects.toThrow();
+  });
+
+  it('uploads any file (including 0-byte, shebang, binary and disk images) up to 20 MB to /file-attachments (#4668)', async () => {
+    for (const [bytes, rawName, expectedName] of [
+      [Buffer.from('# Design notes\n'), '../../evil/notes.md', 'notes.md'],
+      [Buffer.alloc(0), 'empty.txt', 'empty.txt'],
+      [Buffer.from('#!/bin/sh\necho hi\n'), 'deploy.sh', 'deploy.sh'],
+      [Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]), 'tool.bin', 'tool.bin'],
+      [png, 'shot.png', 'shot.png'],
+    ] as const) {
+      const request = vi.fn<ChatImageTransport>(async () => reply({
+        version: 1, attachmentId: 'file-uuid', kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: bytes.length,
+      }));
+      expect(await uploadRemoteChatFile(request, 'host', 'agent/a', new Uint8Array(bytes), rawName)).toEqual({
+        attachmentId: 'file-uuid', kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: bytes.length,
+      });
+      expect(request).toHaveBeenCalledWith('host', {
+        method: 'POST',
+        path: '/api/v1/mobile/agents/agent%2Fa/file-attachments',
+        headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': expectedName },
+        body: bytes,
+        timeoutMs: 60_000,
+        maxResponseBytes: 64 * 1024,
+      });
+    }
+  });
+
+  it('refuses oversized (> 20 MB) file before networking (#4668)', async () => {
+    const request = vi.fn<ChatImageTransport>();
+    await expect(uploadRemoteChatFile(request, 'host', 'agent', new Uint8Array(CHAT_FILE_MAX_BYTES + 1), 'huge.bin')).rejects.toThrow(/20 MB/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { version: 1, attachmentId: 'id', kind: 'image', name: 'a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: '../bad', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: '../a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 4 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 5, extra: true },
+  ])('rejects malformed non-image upload receipt (#4668)', async (body) => {
+    const request = vi.fn<ChatImageTransport>(async () => reply(body));
+    await expect(uploadRemoteChatFile(request, 'host', 'agent', new TextEncoder().encode('hello'), 'a.txt')).rejects.toThrow('Invalid attachment response');
+  });
+
+  it('maps 409 committed and bounded error codes without echoing raw remote paths (#4668)', async () => {
+    const notes = new TextEncoder().encode('hello');
+    const committedReq = vi.fn<ChatImageTransport>(async () => reply({ version: 1, error: 'authorization_revoked', committed: true }, 409));
+    await expect(uploadRemoteChatFile(committedReq, 'host', 'agent', notes)).rejects.toThrow(/saved on the other computer/);
+    const leakReq = vi.fn<ChatImageTransport>(async () => reply({ error: 'unknown', detail: '/Users/secret/path' }, 500));
+    await expect(uploadRemoteChatFile(leakReq, 'host', 'agent', notes)).rejects.toThrow('HTTP 500');
+    await expect(uploadRemoteChatFile(leakReq, 'host', 'agent', notes)).rejects.not.toThrow('/Users/secret');
   });
 });

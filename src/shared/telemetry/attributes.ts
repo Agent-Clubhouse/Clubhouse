@@ -1038,6 +1038,7 @@ export const ATTR = {
     'PATCH /api/v1/app/availability',
     'GET /api/v1/app/startup',
     'POST /api/v1/mobile/agents/:id/attachments',
+    'POST /api/v1/mobile/agents/:id/file-attachments',
     'GET /api/v1/sound-pack-imports',
     'GET /api/v1/sound-pack-imports/capabilities',
     'POST /api/v1/sound-pack-imports/reviews',

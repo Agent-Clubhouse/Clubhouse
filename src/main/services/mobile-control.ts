@@ -387,12 +387,19 @@ export async function executeChatCommand(command: Extract<MobileCommand, { sessi
     const blocks: ContentBlock[] = command.text ? [{ type: 'text', text: command.text }] : [];
     if (command.attachmentIds?.length) {
       const caps = runtime.getCapabilities?.();
-      // The negotiated session decides; with no session record nothing is offered.
-      if (!isFeatureOffered(resolveEffectiveFeature({ declarations: undefined, runtime: 'chat', feature: 'images', session: caps }))) throw new MobileControlError('images_not_supported');
+      // The negotiated session decides image support; non-image file attachments do not require it (#4668).
+      const imagesOffered = isFeatureOffered(resolveEffectiveFeature({ declarations: undefined, runtime: 'chat', feature: 'images', session: caps }));
       if (!resolveAttachments) throw new MobileControlError('attachment_unavailable');
-      try { blocks.push(...await resolveAttachments(command.attachmentIds, caps)); }
-      catch { // telemetry-exempt: expired or foreign ids are a bounded caller error; no content is logged.
-        throw new MobileControlError('attachment_unavailable'); }
+      let resolved: ContentBlock[];
+      try { resolved = await resolveAttachments(command.attachmentIds, caps); }
+      catch (err) { // telemetry-exempt: expired or foreign ids are a bounded caller error; no content is logged.
+        if (err instanceof MobileControlError) throw err;
+        throw new MobileControlError('attachment_unavailable');
+      }
+      if (!imagesOffered && resolved.some((block) => block.type === 'image')) {
+        throw new MobileControlError('images_not_supported');
+      }
+      blocks.push(...resolved);
       assertCurrent();
       if (runtime.getSessionId?.() !== command.sessionId) throw new MobileControlError('session_mismatch');
     }

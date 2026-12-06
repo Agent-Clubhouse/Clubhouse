@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Agent } from '../../../../shared/types';
 import type { ChatEvent } from '../../../../shared/chat';
 import { foldChatEvents, useChatStore } from '../../../stores/chatStore';
@@ -66,5 +66,34 @@ describe('remote chat session controls', () => {
     expect(onSwitch).toHaveBeenCalledOnce();
     expect(window.clubhouse.chat.sendMessage).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
+  });
+
+  it('withholds remote attachment input until capabilities load, then allows both images:true and images:false (#4668)', async () => {
+    const stage = vi.fn()
+      .mockResolvedValueOnce({ id: 'att-img', name: 'shot.png', kind: 'image', mimeType: 'image/png', size: 12, pasted: true })
+      .mockResolvedValueOnce({ id: 'att-file', name: 'notes.md', kind: 'file', mimeType: 'text/plain', size: 7, pasted: false });
+    window.clubhouse.chat.stageAttachment = stage;
+    const loaded = useChatStore.getState().agents[id];
+    useChatStore.setState({ agents: { [id]: { ...loaded, state: 'idle', capabilities: null } } });
+    const { rerender } = render(<RemoteView />);
+    expect(screen.queryByTestId('chat-attach-input')).toBeNull();
+
+    act(() => {
+      useChatStore.setState({ agents: { [id]: { ...loaded, state: 'idle', capabilities: { ...loaded.capabilities!, images: true } } } });
+    });
+    rerender(<RemoteView />);
+    const input = screen.getByTestId('chat-attach-input');
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'shot.png', { type: 'image/png' })] } });
+    expect(await screen.findByTestId('chat-attachment')).toHaveTextContent('shot.png');
+    expect(stage).toHaveBeenNthCalledWith(1, id, expect.any(File), { imagesAllowed: true });
+
+    act(() => {
+      useChatDraftStore.setState({ drafts: {}, attachments: {}, pendingSends: {}, failedSends: {}, uncertainDrafts: {} });
+      useChatStore.setState({ agents: { [id]: { ...loaded, state: 'idle', capabilities: { ...loaded.capabilities!, images: false } } } });
+    });
+    rerender(<RemoteView />);
+    fireEvent.change(screen.getByTestId('chat-attach-input'), { target: { files: [new File(['# notes'], 'notes.md', { type: 'text/markdown' })] } });
+    expect(await screen.findByTestId('chat-attachment')).toHaveTextContent('notes.md');
+    expect(stage).toHaveBeenNthCalledWith(2, id, expect.any(File), { imagesAllowed: false });
   });
 });

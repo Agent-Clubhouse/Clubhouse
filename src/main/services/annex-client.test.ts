@@ -8600,6 +8600,25 @@ describe('annex-client', () => {
         await expect(annexClient.requestChatMedia(FP, 'agent', ref)).resolves.toEqual({ mimeType: 'image/png', data: new Uint8Array(png) });
         await expect(annexClient.requestChatImageUpload(FP, 'agent', png)).resolves.toMatchObject({ attachmentId: 'id' });
         expect(annexControl.request).toHaveBeenCalledWith(FP, expect.objectContaining({ method: 'POST', path: '/api/v1/mobile/agents/agent/attachments', body: png }), expect.objectContaining({ maxResponseBytes: 65536, signal: expect.any(AbortSignal) }));
+        const notes = Buffer.from('# notes\n');
+        vi.mocked(annexControl.request).mockResolvedValueOnce({
+          status: 200,
+          headers: {},
+          body: Buffer.from(JSON.stringify({ version: 1, attachmentId: 'file-id', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length })),
+        });
+        await expect(annexClient.requestChatFileUpload(FP, 'agent', notes, 'notes.md')).resolves.toEqual({
+          attachmentId: 'file-id', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length,
+        });
+        expect(annexControl.request).toHaveBeenLastCalledWith(
+          FP,
+          expect.objectContaining({
+            method: 'POST',
+            path: '/api/v1/mobile/agents/agent/file-attachments',
+            headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'notes.md' },
+            body: notes,
+          }),
+          expect.objectContaining({ maxResponseBytes: 65536, signal: expect.any(AbortSignal) }),
+        );
         expect(https.request).not.toHaveBeenCalled();
       });
       it('withholds reverse image content if the original trust changes during the read', async () => {

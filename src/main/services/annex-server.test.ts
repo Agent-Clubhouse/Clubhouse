@@ -6522,6 +6522,241 @@ describe('annex-server', () => {
       } finally { clearChatRuntimes(); }
     }, 15000);
 
+    it('stages non-image files over /file-attachments with sniffing, 0600 storage, images:false chat.send, and commit fencing (#4668)', async () => {
+      const forge = (await import('node-forge')).default;
+      const https = await import('https');
+      const crypto = await import('crypto');
+      const actualTls = await vi.importActual<typeof import('./annex-tls')>('./annex-tls');
+      const keys = forge.pki.rsa.generateKeyPair(2048);
+      const cert = forge.pki.createCertificate(); cert.publicKey = keys.publicKey;
+      cert.serialNumber = positiveSerial();
+      cert.validity.notBefore = new Date(Date.now() - 1000); cert.validity.notAfter = new Date(Date.now() + 86400000);
+      cert.setSubject([{ name: 'commonName', value: 'file-attach-controller' }]); cert.setIssuer(cert.subject.attributes);
+      cert.sign(keys.privateKey, forge.md.sha256.create());
+      const credentials = { cert: forge.pki.certificateToPem(cert), key: forge.pki.privateKeyToPem(keys.privateKey) };
+      const publicKey = crypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+      vi.mocked(annexTls.createTlsServerOptions).mockReturnValue({ ...credentials, requestCert: true, rejectUnauthorized: false });
+      vi.mocked(annexTls.extractPeerFingerprint).mockImplementation(actualTls.extractPeerFingerprint);
+      vi.mocked(annexTls.extractPeerCertificateFingerprint).mockImplementation(actualTls.extractPeerCertificateFingerprint);
+      vi.mocked(annexTls.extractPeerCertificateDer).mockImplementation(actualTls.extractPeerCertificateDer);
+      vi.mocked(annexTls.getCertificateFingerprint).mockReturnValue(new crypto.X509Certificate(credentials.cert).fingerprint256);
+      vi.mocked(annexIdentity.computeFingerprint).mockReturnValue('file-attach-controller');
+      const peers = new Map<string, import('../../shared/types').AnnexPeer>();
+      vi.mocked(annexPeers.addPeer).mockImplementation((peer) => { peers.set(peer.fingerprint, peer); });
+      vi.mocked(annexPeers.getPeer).mockImplementation((fp) => peers.get(fp));
+      annexServer.start(); await new Promise((resolve) => setTimeout(resolve, 100));
+      const status = annexServer.getStatus();
+      const send = (method: string, route: string, body: Buffer | object | undefined, opts: { client?: { cert: string; key: string } | null; headers?: Record<string, string> } = {}) =>
+        new Promise<{ status: number; body: any; headers: Record<string, unknown> }>((resolve, reject) => {
+          const raw = Buffer.isBuffer(body) ? body : body ? Buffer.from(JSON.stringify(body)) : undefined;
+          const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method, ...(opts.client === null ? {} : opts.client ?? credentials),
+            rejectUnauthorized: false, agent: false,
+            headers: { 'Content-Type': 'application/json', ...(raw && { 'Content-Length': String(raw.length) }), ...opts.headers } }, (res) => {
+            let data = ''; res.on('data', (chunk) => { data += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(data), headers: res.headers }));
+          }); req.on('error', reject); if (raw) req.write(raw); req.end();
+        });
+      const pair = await send('POST', '/pair', { pin: status.pin, publicKey });
+      expect(pair.status).toBe(200);
+      const savedPeer = peers.get('file-attach-controller')!;
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/test/project' }] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a', name: 'agent', color: 'blue', createdAt: '2026-01-01' }] as any);
+      let images = false;
+      const sendMessage = vi.fn().mockResolvedValue({ delivery: 'prompt', messageId: 'm-file' });
+      registerChatRuntime({ kind: 'chat', agentId: 'a', isRunning: () => true, getState: () => 'idle', getSessionId: () => 's',
+        getCapabilities: () => ({ images }), sendMessage, readTranscript: async () => ({ events: [] }) } as any);
+      try {
+        const route = '/api/v1/mobile/agents/a/file-attachments';
+        const octets = { headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': encodeURIComponent('../../evil/report.md') } };
+        const notes = Buffer.from('# Release checklist\nAll green.\n');
+
+        // 1. Auth: mTLS required, non-controller peers rejected with 403 peer_role_not_allowed
+        const bearerOnly = await send('POST', route, notes, { client: null, headers: { 'Content-Type': 'application/octet-stream', Authorization: `Bearer ${pair.body.token}` } });
+        expect(bearerOnly).toMatchObject({ status: 403, body: { error: 'client_certificate_required' } });
+        peers.set('file-attach-controller', { ...savedPeer, role: 'satellite' });
+        expect(await send('POST', route, notes, octets)).toMatchObject({ status: 403, body: { error: 'peer_role_not_allowed' } });
+        peers.set('file-attach-controller', savedPeer);
+
+        // 2. Strict query, agent id, content-type, header and oversized checks
+        expect(await send('POST', `${route}?extra=1`, notes, octets)).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+        expect(await send('POST', '/api/v1/mobile/agents/..%2Fetc/file-attachments', notes, octets)).toMatchObject({ status: 400, body: { error: 'invalid_id' } });
+        expect(await send('POST', route, { text: 'json' })).toMatchObject({ status: 415, body: { error: 'unsupported_media_type' } });
+        expect(await send('POST', route, notes, { headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': '%ZZ' } })).toMatchObject({ status: 400, body: { error: 'invalid_header' } });
+        const oversized = await new Promise<{ status: number; connection: unknown; body: any }>((resolve, reject) => {
+          const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials, rejectUnauthorized: false, agent: false,
+            headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(20 * 1024 * 1024 + 1) } }, (res) => {
+            let data = ''; res.on('data', (chunk) => { data += chunk; });
+            res.on('end', () => { resolve({ status: res.statusCode!, connection: res.headers.connection, body: JSON.parse(data) }); req.destroy(); });
+          }); req.on('error', reject); req.flushHeaders();
+        });
+        expect(oversized).toEqual({ status: 413, connection: 'close', body: { version: 1, error: 'too_large' } });
+
+        // 3. Full local parity: 0-byte empty file, shebang script (.sh -> .bin), binary bytes (.exe -> .bin), and disk PNG when images: false are all accepted and stored 0600
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        for (const [payload, rawName, expectedName] of [
+          [Buffer.alloc(0), 'empty.txt', 'empty.txt'],
+          [Buffer.from('#!/bin/sh\necho hi\n'), '../../evil/deploy.sh', 'deploy.sh'],
+          [Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), 'tool.exe', 'tool.exe'],
+          [png, 'shot.png', 'shot.png'],
+        ] as const) {
+          const res = await send('POST', route, payload, {
+            headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': encodeURIComponent(rawName) },
+          });
+          expect(res).toMatchObject({
+            status: 200,
+            body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: payload.length },
+          });
+        }
+
+        // 4. Succeeds with images: false inside withSettingsSurface, stores host-generated 0600 file, and chat.send accepts non-image attachmentId
+        const { MobileAttachmentService } = await import('./mobile-attachments');
+        const origUploadFile = MobileAttachmentService.prototype.uploadFile;
+        let observedOrigin: unknown;
+        const originSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
+          observedOrigin = currentSettingsOrigin();
+          return origUploadFile.call(this, p, a, d, o);
+        });
+        const uploaded = await send('POST', route, notes, octets);
+        originSpy.mockRestore();
+        expect(observedOrigin).toEqual({ surface: 'annex_desktop', actorId: 'file-attach-controller' });
+        expect(uploaded).toMatchObject({
+          status: 200,
+          body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'report.md', mimeType: 'application/octet-stream', bytes: notes.length },
+        });
+        const capability = await send('GET', '/api/v1/mobile/capabilities', undefined);
+        const sent = await send('POST', '/api/v1/mobile/commands', {
+          version: 1, epoch: capability.body.epoch, commandId: 'file-1', type: 'chat.send',
+          agentId: 'a', sessionId: 's', text: '', attachmentIds: [uploaded.body.attachmentId],
+        });
+        expect(sent.body).toMatchObject({ status: 'completed', result: { messageId: 'm-file' } });
+        expect(sendMessage).toHaveBeenCalledWith(
+          [{ type: 'file', path: expect.stringMatching(/chat-attachments.*\.md$/), name: 'report.md' }],
+          { source: 'annex', delivery: 'auto', clientCommandId: 'file-1' },
+        );
+        const storedPath = sendMessage.mock.calls[0][0][0].path as string;
+        expect(path.basename(storedPath)).not.toBe('report.md');
+        if (process.platform !== 'win32') {
+          expect(fs.statSync(storedPath).mode & 0o777).toBe(0o600);
+        }
+
+        // 5. Image attachmentId STILL requires images: true when sent via chat.send
+        images = true;
+        const imgUploaded = await send('POST', '/api/v1/mobile/agents/a/attachments', png, { headers: { 'Content-Type': 'image/png' } });
+        expect(imgUploaded.status).toBe(200);
+        images = false;
+        const imgRejected = await send('POST', '/api/v1/mobile/commands', {
+          version: 1, epoch: capability.body.epoch, commandId: 'img-when-off', type: 'chat.send',
+          agentId: 'a', sessionId: 's', text: '', attachmentIds: [imgUploaded.body.attachmentId],
+        });
+        expect(imgRejected.body).toMatchObject({ status: 'rejected', error: { code: 'images_not_supported' } });
+
+        // 6. FS/OS errors map to 500 upload_failed before commit, and 409 {version:1, error:'upload_failed', committed:true} after commit
+        const fsBeforeSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockRejectedValueOnce(new Error('ENOSPC'));
+        const fsBefore = await send('POST', route, notes, octets);
+        fsBeforeSpy.mockRestore();
+        expect(fsBefore).toEqual({ status: 500, body: { version: 1, error: 'upload_failed' }, headers: expect.any(Object) });
+
+        const fsAfterSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(async function (this: InstanceType<typeof MobileAttachmentService>, _p, _a, _d, o) {
+          o?.commit?.beforeCommit();
+          o?.commit?.onCommitted?.();
+          throw new Error('EIO after rename');
+        });
+        const fsAfter = await send('POST', route, notes, octets);
+        fsAfterSpy.mockRestore();
+        expect(fsAfter).toMatchObject({ status: 409, body: { version: 1, error: 'upload_failed', committed: true } });
+
+        // 7. Commit-time revocation: before rename -> 403 (nothing committed); after rename -> 409 {committed:true} (never 403)
+        const stageDir = path.dirname(storedPath);
+        const beforeFiles = fs.readdirSync(stageDir).sort();
+        const preSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
+          let beforeCalls = 0;
+          const wrappedCommit = o?.commit ? {
+            beforeCommit: () => {
+              beforeCalls++;
+              // Revoke right before the 4th check (immediately before atomic rename, after temp write)
+              if (beforeCalls === 4) peers.set('file-attach-controller', { ...savedPeer, role: 'satellite' });
+              o.commit!.beforeCommit();
+            },
+            onCommitted: o.commit.onCommitted,
+          } : undefined;
+          return origUploadFile.call(this, p, a, d, { ...o, ...(wrappedCommit ? { commit: wrappedCommit } : {}) });
+        });
+        const preCommitRevoked = await send('POST', route, Buffer.from('%PDF-1.7\n%pre\n'), {
+          headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'pre.pdf' },
+        });
+        preSpy.mockRestore();
+        expect(preCommitRevoked).toMatchObject({ status: 403, body: { version: 1, error: 'authorization_revoked' } });
+        expect(preCommitRevoked.body).not.toHaveProperty('committed');
+        expect(fs.readdirSync(stageDir).sort()).toEqual(beforeFiles);
+
+        peers.set('file-attach-controller', savedPeer);
+        const postSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
+          const wrappedCommit = o?.commit ? {
+            beforeCommit: o.commit.beforeCommit,
+            onCommitted: () => {
+              o.commit!.onCommitted?.();
+              peers.set('file-attach-controller', { ...savedPeer, role: 'satellite' });
+            },
+          } : undefined;
+          return origUploadFile.call(this, p, a, d, { ...o, ...(wrappedCommit ? { commit: wrappedCommit } : {}) });
+        });
+        const postCommitRevoked = await send('POST', route, Buffer.from('%PDF-1.7\n%post\n'), {
+          headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'spec.pdf' },
+        });
+        postSpy.mockRestore();
+        expect(postCommitRevoked).toMatchObject({ status: 409, body: { version: 1, error: 'authorization_revoked', committed: true } });
+        peers.set('file-attach-controller', savedPeer);
+
+        // 8. Client abort mid-body leaves no orphaned temp or final file, and socket destruction after rename produces no unhandled rejection
+        const unhandled: unknown[] = [];
+        const onUnhandled = (err: unknown) => unhandled.push(err);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+          const filesBeforeAbort = fs.readdirSync(stageDir).sort();
+          await new Promise<void>((resolve) => {
+            const req = https.request({
+              host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials,
+              rejectUnauthorized: false, agent: false,
+              headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '1024' },
+            });
+            req.on('error', () => resolve());
+            req.on('close', () => resolve());
+            req.write(Buffer.alloc(64, 0x61));
+            setTimeout(() => req.destroy(), 20);
+          });
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          expect(fs.readdirSync(stageDir).sort()).toEqual(filesBeforeAbort);
+
+          let clientReq: ReturnType<typeof https.request> | undefined;
+          const postDestroySpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
+            const wrappedCommit = o?.commit ? {
+              beforeCommit: o.commit.beforeCommit,
+              onCommitted: () => {
+                o.commit!.onCommitted?.();
+                clientReq?.destroy();
+              },
+            } : undefined;
+            return origUploadFile.call(this, p, a, d, { ...o, ...(wrappedCommit ? { commit: wrappedCommit } : {}) });
+          });
+          await new Promise<void>((resolve) => {
+            clientReq = https.request({
+              host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials,
+              rejectUnauthorized: false, agent: false,
+              headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(notes.length) },
+            });
+            clientReq.on('error', () => resolve());
+            clientReq.on('close', () => resolve());
+            clientReq.end(notes);
+          });
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          postDestroySpy.mockRestore();
+          expect(unhandled).toEqual([]);
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+        }
+      } finally { clearChatRuntimes(); }
+    }, 15000);
+
     it('P6 clipboard entry point refuses over the existing cap before decoding or touching a file', () => {
       const write = vi.spyOn(fs, 'writeFileSync');
       expect(annexServer.handleClipboardImage('pty-1', 'a'.repeat(10 * 1024 * 1024 + 1), 'image/png')).toEqual({ code: 'too_large', message: 'clipboard:image data exceeds 10MB limit' });

@@ -369,15 +369,24 @@ describe('mobile validation and chat dispatch', () => {
     await executeChatCommand(captioned as any, rt, async () => true, () => {}, resolve);
     expect(rt.sendMessage).toHaveBeenLastCalledWith([{ type: 'text', text: 'hello' }, image], expect.anything());
   });
-  it('refuses attachments for agents without image support, and unusable ids, sending nothing', async () => {
+  it('refuses image attachments without image support while allowing non-image file attachments (#4668)', async () => {
     const cmd = parseMobileCommand(command(new MobileCommandService(), { attachmentIds: ['att-1'] }));
-    const resolve = vi.fn().mockResolvedValue([]);
+    const image = { type: 'image', mimeType: 'image/png', path: '/staged/x.png' } as const;
+    const file = { type: 'file', path: '/staged/notes.txt', name: 'notes.txt' } as const;
     for (const caps of [undefined, { images: false }]) {
       const rt = Object.assign(runtime(), { getCapabilities: () => caps });
-      await expect(executeChatCommand(cmd as any, rt, async () => true, () => {}, resolve)).rejects.toMatchObject({ code: 'images_not_supported' });
+      const resolveImage = vi.fn().mockResolvedValue([image]);
+      await expect(executeChatCommand(cmd as any, rt, async () => true, () => {}, resolveImage)).rejects.toMatchObject({ code: 'images_not_supported' });
       expect(rt.sendMessage).not.toHaveBeenCalled();
+
+      const resolveImageErr = vi.fn().mockRejectedValue(new MobileControlError('images_not_supported'));
+      await expect(executeChatCommand(cmd as any, rt, async () => true, () => {}, resolveImageErr)).rejects.toMatchObject({ code: 'images_not_supported' });
+      expect(rt.sendMessage).not.toHaveBeenCalled();
+
+      const resolveFile = vi.fn().mockResolvedValue([file]);
+      await executeChatCommand(cmd as any, rt, async () => true, () => {}, resolveFile);
+      expect(rt.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'hello' }, file], expect.objectContaining({ source: 'annex' }));
     }
-    expect(resolve).not.toHaveBeenCalled();
     const rt = Object.assign(runtime(), { getCapabilities: () => ({ images: true }) });
     const failing = vi.fn().mockRejectedValue(new Error('/Users/me/secret.png moved'));
     const err = await executeChatCommand(cmd as any, rt, async () => true, () => {}, failing).catch((e) => e);

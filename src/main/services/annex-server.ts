@@ -1,6 +1,6 @@
 import { providerSessionHistory } from '../../shared/providers/descriptors';
 import { readMobileChatStat } from './annex-chat-stat';
-import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, type ChatParityReply } from './annex-chat-parity';
+import { ANNEX_CHAT_PARITY_LIMITS, createDefaultAnnexChatParityHost, validateChatParityAgentId, type ChatParityReply } from './annex-chat-parity';
 import { ChatFileAccessError, MAX_STAT_PATHS } from './agent-runtime/chat-files';
 import { ManagedPayloadStaging } from './managed-payload-staging';
 import { createAnnexManagedMcps } from './annex-managed-mcps-host';
@@ -185,7 +185,7 @@ import { onGrantRequestsChanged } from './grant-requests';
 import { getAppUpdateStatus, onAppUpdateChanged, checkAppUpdate, requestAppUpdate, cancelAppUpdate } from './app-update-request';
 import { APP_UPDATE_CHANGED_EVENT, APP_UPDATE_IDLE_WAIT_MS } from '../../shared/app-update';
 import { onDisposeRequestsChanged } from './helper-dispose-requests';
-import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, MobileUploadError, isUploadContentType, readCappedBody } from './mobile-attachments';
+import { MOBILE_ATTACHMENTS_CAPABILITY, MobileAttachmentService, MobileUploadError, isFileUploadContentType, isUploadContentType, readCappedBody } from './mobile-attachments';
 import { sniffImage } from './agent-runtime/chat-attachments';
 
 import type Bonjour from 'bonjour-service';
@@ -246,7 +246,7 @@ import { isSessionCapable, getProvider } from '../orchestrators';
 import { getAgentRuntime, isChatAgent, onChatEvent } from './agent-runtime';
 import { localMemberObservation } from './group-project-member-status';
 import { chatDetailedStatus } from '../../shared/chat-agent-status';
-import { CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, type ChatEvent, type ChatSessionState } from '../../shared/chat';
 import { injectPtyText } from './agent-runtime/pty-input';
 import { AgentStoppingError } from './agent-runtime/agent-stopping';
 import { spawnAgent, killAgent, getAvailableOrchestrators, isHeadlessAgent, resolveOrchestrator } from './agent-system';
@@ -10350,6 +10350,149 @@ async function handleMobileAttachmentRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
+const ATTACHMENT_NAME_HEADER = 'x-clubhouse-attachment-name';
+const MAX_ATTACHMENT_NAME_HEADER_BYTES = 512;
+
+function parseAttachmentNameHeader(raw: string | string[] | undefined): { ok: true; name?: string } | { ok: false } {
+  if (raw === undefined) return { ok: true };
+  if (Array.isArray(raw) || raw.length === 0 || raw.length > MAX_ATTACHMENT_NAME_HEADER_BYTES || /[\0\r\n]/.test(raw)) {
+    return { ok: false };
+  }
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (!decoded || decoded.includes('\0')) return { ok: false };
+    return { ok: true, name: decoded };
+  } catch {
+    // telemetry-exempt: malformed header encoding returns 400 invalid_header.
+    return { ok: false };
+  }
+}
+
+/**
+ * Paired-controller file attachment staging (#4668):
+ * POST /api/v1/mobile/agents/:id/file-attachments.
+ *
+ * Behind pinned mTLS + `controlsThisMachine` + `withSettingsSurface`.
+ * Matches local staging's content acceptance (0 bytes up to CHAT_FILE_MAX_BYTES = 20 MB),
+ * shares the 20/min and 256 MB/day host-disk bound with image uploads, generates a
+ * host-owned random UUID filename with a sanitized allowlisted extension (falling back
+ * to `.bin`) stored 0600 inside `attachmentsDir(agentId)`, and rechecks authorization
+ * AT COMMIT (immediately before the atomic rename; returning 409 `{committed:true}`
+ * if revoked or failing after commit).
+ */
+async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  if (!ctx.res.destroyed && !ctx.res.writableEnded) ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const replyJson = (status: number, body: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    sendJson(ctx.res, status, body);
+  };
+  const replyJsonAndDrain = (status: number, body: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    sendJsonAndDrain(ctx.req, ctx.res, status, body);
+  };
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
+  const peer = findPairedPeer(principal.fingerprint);
+  if (!peer || !annexPeers.controlsThisMachine(peer)) {
+    replyJsonAndDrain(403, { version: 1, error: 'peer_role_not_allowed' });
+    return;
+  }
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const authorized = () => {
+    const currentPeer = findPairedPeer(principal.fingerprint);
+    return !!server && server === tlsServer && generation === serverGeneration
+      && mobileCommands.epoch === epoch && pairing.current()
+      && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  };
+  let registrationLease: agentConfig.DurableRegistrationLease | null = null;
+  let bodyRead = false;
+  let committed = false;
+  const refuse = (status: number, error: string, retryAfterMs?: number) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+    if (!bodyRead) {
+      const declared = Number(ctx.req.headers['content-length']);
+      if (Number.isFinite(declared) && declared <= CHAT_FILE_MAX_BYTES && status !== 413) ctx.req.resume();
+      else { replyJsonAndDrain(status, { version: 1, error }); return; }
+    }
+    replyJson(status, { version: 1, error });
+  };
+  try {
+    const query = new URL(ctx.url, 'http://localhost').searchParams;
+    if ([...query.keys()].length > 0) { refuse(400, 'invalid_query'); return; }
+    const agentId = validateChatParityAgentId(match[1]);
+    if (!agentId) { refuse(400, 'invalid_id'); return; }
+    if (!isFileUploadContentType(ctx.req.headers['content-type'])) { refuse(415, 'unsupported_media_type'); return; }
+    const nameHeader = parseAttachmentNameHeader(ctx.req.headers[ATTACHMENT_NAME_HEADER]);
+    if (!nameHeader.ok) { refuse(400, 'invalid_header'); return; }
+    const declared = Number(ctx.req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > CHAT_FILE_MAX_BYTES) { refuse(413, 'too_large'); return; }
+    mobileAttachments.checkLimits(principal.fingerprint, Math.min(Number.isFinite(declared) && declared > 0 ? declared : 0, CHAT_FILE_MAX_BYTES));
+    const projectGeneration = projectStore.projectRegistryMutationState().generation;
+    const info = await findMobileAgent(agentId);
+    if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
+    if ((!info || isDisposedAgent(info.config)) && !trackedQuickAgents.has(agentId)) { refuse(404, 'agent_not_found'); return; }
+    const runtime = getAgentRuntime(agentId);
+    if (!runtime || runtime.kind !== 'chat' || !runtime.isRunning()) { refuse(409, 'not_chat'); return; }
+    const quick = trackedQuickAgents.get(agentId);
+    const registration = info && !isDisposedAgent(info.config) ? { project: info.project, createdAt: info.config.createdAt } : undefined;
+    if (registration && !isDispatcherProjectId(registration.project.id)) {
+      registrationLease = await agentConfig.readDurableRegistrationLease(registration.project.path, agentId, registration.createdAt);
+      if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
+      if (!registrationLease) { refuse(404, 'agent_not_found'); return; }
+    }
+    const body = await readCappedBody(ctx.req, CHAT_FILE_MAX_BYTES);
+    bodyRead = true;
+    if (!authorized()) { refuse(403, 'authorization_revoked'); return; }
+    const beforeCommit = () => {
+      if (!authorized()) throw new MobileUploadError('authorization_revoked', 403);
+      if (getAgentRuntime(agentId) !== runtime || !runtime.isRunning()) throw new MobileUploadError('not_chat', 409);
+      if (registration) {
+        const projects = projectStore.projectRegistryMutationState();
+        if (projects.pending || projects.generation !== projectGeneration) throw new MobileUploadError('agent_not_found', 404);
+        if (isDispatcherProjectId(registration.project.id)) {
+          const current = activeDispatcher(agentId)?.config;
+          if (!current || isDisposedAgent(current) || current.createdAt !== registration.createdAt) throw new MobileUploadError('agent_not_found', 404);
+        } else if (!registrationLease?.isCurrent()) throw new MobileUploadError('agent_not_found', 404);
+      } else if (!quick || trackedQuickAgents.get(agentId) !== quick) throw new MobileUploadError('agent_not_found', 404);
+    };
+    const onCommitted = () => { committed = true; };
+    const uploadOpts = nameHeader.name !== undefined
+      ? { name: nameHeader.name, commit: { beforeCommit, onCommitted } }
+      : { commit: { beforeCommit, onCommitted } };
+    const result = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+      mobileAttachments.uploadFile(principal.fingerprint, agentId, body, uploadOpts),
+    );
+    if (!authorized()) {
+      if (committed) { replyJson(409, { version: 1, error: 'authorization_revoked', committed: true }); return; }
+      replyJson(403, { version: 1, error: 'authorization_revoked' });
+      return;
+    }
+    if (Buffer.byteLength(JSON.stringify(result), 'utf8') > ANNEX_CHAT_PARITY_LIMITS.maxResponseBytes) {
+      replyJson(500, { version: 1, error: 'response_too_large', ...(committed ? { committed: true } : {}) });
+      return;
+    }
+    replyJson(200, result);
+  } catch (err) {
+    // telemetry-exempt: bounded upload errors only; never log file paths or bytes.
+    if (committed) {
+      if (!authorized() || (err instanceof MobileUploadError && err.code === 'authorization_revoked')) {
+        replyJson(409, { version: 1, error: 'authorization_revoked', committed: true });
+        return;
+      }
+      replyJson(409, { version: 1, error: 'upload_failed', committed: true });
+      return;
+    }
+    if (err instanceof MobileUploadError) refuse(err.statusCode, err.code, err.retryAfterMs);
+    else if (!authorized()) refuse(403, 'authorization_revoked');
+    else refuse(500, 'upload_failed');
+  } finally {
+    await registrationLease?.close();
+  }
+}
+
 let fileWatchHost: RemoteFileWatches | undefined;
 function getFileWatchHost(): RemoteFileWatches {
   return fileWatchHost ??= new RemoteFileWatches(listener => {
@@ -10521,6 +10664,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/project-handoff-policy\/operations$/, handler: (ctx, match) => handleHandoffPolicyRoute(ctx, 'submit', match) },
   { method: 'GET', pattern: /^\/api\/v1\/project-handoff-policy\/operations\/([^/?#]+)\/([^/?#]+)$/, handler: (ctx, match) => handleHandoffPolicyRoute(ctx, 'status', match) },
   { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/attachments$/, handler: handleMobileAttachmentRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/file-attachments(\?.*)?$/, handler: handleMobileFileAttachmentRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/attachments\/([^/?]+)(\?.*)?$/, handler: handleSentFileRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/]+)\/stat(\?.*)?$/, handler: handleMobileStatRoute },
   { method: 'GET', pattern: /^\/api\/v1\/mobile\/agents\/([^/?]+)\/run-transcript(\?.*)?$/, handler: handleRunTranscriptRoute },

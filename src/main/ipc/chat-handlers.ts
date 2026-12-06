@@ -9,7 +9,7 @@ import * as fsp from 'fs/promises';
 import { app, BrowserWindow, clipboard, ClipboardItem, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { ChatAgentRuntimeInfo, ChatQuestionAnswers, ChatRuntimeSettings, ContentBlock, MessageDelivery, PermissionLevel, PermissionResponseExtras } from '../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, PERMISSION_LEVELS, RICH_CHAT_CONTENT_FLAG, isMediaRef } from '../../shared/chat';
 import { getAgentRuntime, readChatTranscript, listChatSessions, onChatEvent } from '../services/agent-runtime';
 import { getAgentRuntimeInfo, type AgentRuntimeQuery } from '../services/agent-runtime/runtime-info';
 import { createStatusBridge } from '../services/agent-runtime/chat-status-bridge';
@@ -18,7 +18,7 @@ import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, type ArgValidator } from './validation';
-import { resolveAttachments, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
+import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
 import { isGraduatedFeatureOn } from '../services/experimental-settings';
@@ -110,16 +110,21 @@ const mediaRefArg: ArgValidator<string> = (value, argName) => {
   return value;
 };
 
-interface StageInput { path?: unknown; data?: unknown; name?: unknown; imagesAllowed?: unknown }
+interface StageInput { path?: unknown; data?: unknown; name?: unknown; imagesAllowed?: unknown; pasted?: unknown }
+
+const STAGE_INPUT_KEYS: ReadonlySet<string> = new Set(['path', 'data', 'name', 'imagesAllowed', 'pasted']);
 
 /** Bounds checked before anything is read or written. */
 function validateStageInput(input: StageInput, argName: string): void {
+  if (Object.keys(input).some((k) => !STAGE_INPUT_KEYS.has(k))) throw new Error(`${argName} contains unsupported fields`);
   if (input.path !== undefined && (typeof input.path !== 'string' || input.path.length > 4096)) throw new Error(`${argName}.path must be a path`);
   if (input.data !== undefined) {
     if (!(input.data instanceof Uint8Array)) throw new Error(`${argName}.data must be bytes`);
-    if (input.data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be 3.75 MB or smaller');
+    if (input.data.byteLength > CHAT_FILE_MAX_BYTES) throw new Error('Files must be 20 MB or smaller');
   }
+  if (input.name !== undefined && (typeof input.name !== 'string' || input.name.length > 512)) throw new Error(`${argName}.name must be a string`);
   if (input.imagesAllowed !== undefined && typeof input.imagesAllowed !== 'boolean') throw new Error(`${argName}.imagesAllowed must be a boolean`);
+  if (input.pasted !== undefined && typeof input.pasted !== 'boolean') throw new Error(`${argName}.pasted must be a boolean`);
 }
 
 function validateRuntimeQuery(query: AgentRuntimeQuery, argName: string): void {
@@ -218,10 +223,31 @@ export function registerChatHandlers(): void {
       const name = typeof input.name === 'string' ? input.name.slice(0, 255) : undefined;
       const target = remoteImageTarget(agentId);
       if (target) {
-        if (input.path !== undefined || !(input.data instanceof Uint8Array)) throw new Error('Remote attachments must be image bytes, never a path');
-        if (input.imagesAllowed !== true) throw new Error("This agent's chat can't take images");
-        const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
-        return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: true };
+        if (input.path !== undefined || !(input.data instanceof Uint8Array)) throw new Error('Remote attachments must be file bytes, never a path');
+        const pasted = input.pasted === true;
+        if (pasted) {
+          if (input.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");
+          if (!input.data.byteLength) throw new Error('The pasted image is empty');
+          if (input.data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be 3.75 MB or smaller');
+          if (!sniffImage(input.data)) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
+          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
+          assertTopFrameOfAppWindow(event);
+          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: true };
+        }
+        // Disk files match local staging: raster images <= 3.75 MB with image capability go to /attachments;
+        // everything else (including 0-byte files, disk images > 3.75 MB up to 20 MB, and disk images when
+        // images are not allowed) goes to /file-attachments as kind 'file'.
+        if (input.data.byteLength <= CHAT_IMAGE_MAX_BYTES && input.imagesAllowed === true && sniffImage(input.data)) {
+          const result = await (await import('../services/annex-client')).requestChatImageUpload(target.machine, target.agentId, input.data);
+          assertTopFrameOfAppWindow(event);
+          return { id: result.attachmentId, name: name || 'image', kind: 'image' as const, mimeType: result.mimeType, size: result.bytes, pasted: false };
+        }
+        const annexClient = await import('../services/annex-client');
+        const result = name !== undefined
+          ? await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data, name)
+          : await annexClient.requestChatFileUpload(target.machine, target.agentId, input.data);
+        assertTopFrameOfAppWindow(event);
+        return { id: result.attachmentId, name: result.name, kind: 'file' as const, mimeType: result.mimeType, size: result.bytes, pasted: false };
       }
       if (typeof input.path === 'string') return stageAttachmentPath(agentId, input.path, name);
       if (input.data instanceof Uint8Array) {

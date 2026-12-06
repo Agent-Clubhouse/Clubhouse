@@ -25,6 +25,42 @@ export function isChatImageType(mimeType: string): boolean {
   return CHAT_IMAGE_TYPES.includes(mimeType);
 }
 
+/**
+ * Safe non-executable extensions a host may pair with a random UUID when
+ * storing a remote staged file attachment (#4668). Shell, batch, binary and
+ * launcher extensions fall back to `.bin`.
+ */
+export const SAFE_STAGED_ATTACHMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'txt', 'md', 'markdown', 'json', 'jsonl', 'ndjson', 'csv', 'tsv',
+  'xml', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'log',
+  'diff', 'patch', 'sql', 'graphql', 'gql', 'html', 'htm',
+  'css', 'scss', 'less', 'svg', 'js', 'mjs', 'cjs', 'jsx',
+  'ts', 'mts', 'cts', 'tsx', 'py', 'rb', 'go', 'rs', 'java',
+  'kt', 'swift', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs',
+  'php', 'lua', 'r', 'tex', 'rst', 'adoc', 'properties',
+  'pdf', 'rtf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  'odt', 'ods', 'odp',
+  'zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'tar',
+  'png', 'jpg', 'jpeg', 'gif', 'webp',
+]);
+
+/**
+ * Pick a sanitized lowercase extension from a closed allowlist for host-side
+ * storage under a random UUID filename, falling back to `'bin'` (#4668).
+ * Never uses the remote filename as a path and never emits executable extensions.
+ */
+export function safeStagedAttachmentExtension(nameHint?: string): string {
+  if (nameHint) {
+    const base = nameHint.split(/[\\/]/).pop() ?? '';
+    const dot = base.lastIndexOf('.');
+    if (dot > 0 && dot < base.length - 1) {
+      const ext = base.slice(dot + 1).toLowerCase();
+      if (SAFE_STAGED_ATTACHMENT_EXTENSIONS.has(ext)) return ext;
+    }
+  }
+  return 'bin';
+}
+
 /** A file main has checked and will attach when its id is sent. */
 export interface StagedChatAttachment {
   id: string;

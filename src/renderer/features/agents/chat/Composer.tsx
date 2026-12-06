@@ -741,6 +741,7 @@ export function Composer(props: ComposerProps) {
             type="file"
             multiple
             hidden
+            disabled={disabled || attachments.length >= CHAT_ATTACHMENTS_MAX}
             data-testid="chat-attach-input"
             onChange={(e) => { void addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }}
           />

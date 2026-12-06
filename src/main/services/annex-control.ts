@@ -59,7 +59,7 @@ import * as annexTls from './annex-tls';
 import { appLog } from './log-service';
 import { CLIPBOARD_IMAGE_MAX_BASE64, MOBILE_CONTENT_MAX_BASE64 } from '../../shared/annex-binary-limits';
 import { ControlBulkLane, BULK_CHUNK_BYTES, type BulkKind } from './annex-control-bulk';
-import { CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
 import { FULL_EVENT_MAX_BYTES } from './annex-full-events';
 import { HANDOFF_TRANSFER_BODY_BYTES } from '../../shared/handoff-transfer';
 import { ICON_SERVED_MAX_BYTES } from '../../shared/icon-limits';
@@ -511,10 +511,15 @@ function requestDigest(request: ControlHttpRequest): string {
 
 /** Routes whose existing bodies belong on the bulk lane even when small. */
 function binaryPath(path: string): boolean {
-  return /\/(?:attachments|content|files\/read|handoffs\/transfer|icons\/|chat\/events\/)/.test(path);
+  return /\/(?:attachments|file-attachments|content|files\/read|handoffs\/transfer|icons\/|chat\/events\/)/.test(path);
+}
+function isAttachmentUploadPath(path: string): boolean {
+  return /\/attachments$/.test(path) || /\/file-attachments(?:\?.*)?$/.test(path);
 }
 function requestBodyLimit(path: string): number {
-  return /^\/api\/v1\/mobile\/agents\/[^/]+\/attachments$/.test(path) ? CHAT_IMAGE_MAX_BYTES : CONTROL_FRAME_MAX_BYTES;
+  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/attachments$/.test(path)) return CHAT_IMAGE_MAX_BYTES;
+  if (/^\/api\/v1\/mobile\/agents\/[^/?]+\/file-attachments(?:\?.*)?$/.test(path)) return CHAT_FILE_MAX_BYTES;
+  return CONTROL_FRAME_MAX_BYTES;
 }
 const GIT_DIFF_RESPONSE_MAX_BYTES = 32 * 1024 * 1024;
 /** Whole bulletin boards and native transcript pages: the same finite envelope as Git diffs (#3613). */
@@ -607,7 +612,7 @@ function makeBulkLane(link: Link): ControlBulkLane {
         pending.reject(new ControlRequestError('response_too_large', !isReadOnlyMethod(pending.method), id));
         return true;
       }
-      if (link.direction !== 'out' || !link.features?.has('request') || link.replying.has(id) || message?.type !== 'request' || size <= requestBodyLimit(message.path) || !/\/attachments$/.test(message.path)) return false;
+      if (link.direction !== 'out' || !link.features?.has('request') || link.replying.has(id) || message?.type !== 'request' || size <= requestBodyLimit(message.path) || !isAttachmentUploadPath(message.path)) return false;
       return rawSend(link, { v: 1, type: 'response', id, ...toWire(jsonResponse(413, { version: 1, error: 'too_large' })) });
     },
     complete: (kind, id, meta, body) => {
@@ -1425,7 +1430,7 @@ export function request(fingerprint: string, input: ControlRequestInput, options
     link.cancelled.delete(id);
     link.pending.set(id, { id, method: input.method, path: input.path, maxResponseBytes: options.maxResponseBytes, resolve, reject, cleanup, progress: () => timer.refresh?.() });
     if (link.features?.has('bulk') && bytes && (binaryPath(input.path) || bytes.length > BULK_CHUNK_BYTES)) {
-      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !/\/attachments$/.test(input.path)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('request_too_large', false, id)); return; }
+      if (bytes.length > CONTROL_FRAME_MAX_BYTES && !isAttachmentUploadPath(input.path)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('request_too_large', false, id)); return; }
       const meta = { method: input.method, path: input.path, ...(input.headers && { headers: input.headers }) };
       if (!link.bulk.send('request', id, meta, bytes)) { link.pending.delete(id); cleanup(); reject(new ControlRequestError('busy', false, id)); }
       return;
