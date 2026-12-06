@@ -10,7 +10,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
  *   a helper at its orchestrator's ceiling.
  */
 
-import { listDurable, peekDurableConfigs, getDurableConfig } from '../../agent-config';
+import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
 import { BUSY_STATES } from '../../agent-runtime/checkpoint-tracker';
@@ -23,7 +23,15 @@ import type { McpToolResult } from '../types';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { IPC } from '../../../../shared/ipc-channels';
 import { deliverNow } from './helper-delivery';
-import type { RoutedMessagePart } from '../../../../shared/chat';
+import type { RoutedMessagePart, RuntimePendingSnapshot } from '../../../../shared/chat';
+import {
+  buildProviderMoveBootstrap,
+  clearPreservedQueue,
+  formatPreservedQueuePrompt,
+  readPreservedQueue,
+  savePreservedQueue,
+  type ProviderMoveBootstrapResult,
+} from '../../provider-move-bootstrap';
 
 function jsonResult(value: unknown, isError = false): McpToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], ...(isError && { isError }) };
@@ -72,8 +80,34 @@ async function runningHelpers(projectPath: string, agentId: string): Promise<Arr
   }
 }
 
-/** Why this agent can't be stopped without force, or null when it is idle. */
-function turnRefusal(agentId: string, name: string): { reason: string; state?: string; note: string } | null {
+interface TurnRefusal {
+  reason: string;
+  state?: string;
+  note: string;
+  pendingApprovals?: number;
+  pendingApprovalIds?: string[];
+  pendingQuestions?: number;
+  pendingQuestionIds?: string[];
+  queuedMessageCount?: number;
+}
+
+function pendingFields(pending: RuntimePendingSnapshot | undefined): Pick<TurnRefusal, 'pendingApprovals' | 'pendingApprovalIds' | 'pendingQuestions' | 'pendingQuestionIds' | 'queuedMessageCount'> {
+  if (!pending) return {};
+  return {
+    ...(pending.pendingPermissionIds.length > 0 && {
+      pendingApprovals: pending.pendingPermissionIds.length,
+      pendingApprovalIds: pending.pendingPermissionIds,
+    }),
+    ...(pending.pendingQuestionIds.length > 0 && {
+      pendingQuestions: pending.pendingQuestionIds.length,
+      pendingQuestionIds: pending.pendingQuestionIds,
+    }),
+    ...(pending.queuedMessages.length > 0 && { queuedMessageCount: pending.queuedMessages.length }),
+  };
+}
+
+/** Why this agent can't be stopped without force, or null when it is idle with no pending work. */
+function turnRefusal(agentId: string, name: string): TurnRefusal | null {
   const runtime = getAgentRuntime(agentId);
   if (runtime?.kind !== 'chat') {
     return {
@@ -83,13 +117,46 @@ function turnRefusal(agentId: string, name: string): { reason: string; state?: s
     };
   }
   const state = runtime.getState();
-  if (!BUSY_STATES.has(state)) return null;
-  return {
-    reason: 'mid_turn',
-    state,
-    note: `${name} is mid-turn (${state}). Wait for it to finish, ` +
-      'or call sleep_agent again with force: true to stop it and lose the turn in progress.',
-  };
+  const pending = runtime.getPendingSnapshot?.();
+  const surface = pendingFields(pending);
+  const hasApprovals = (pending?.pendingPermissionIds.length ?? 0) > 0 || state === 'waiting_permission';
+  const hasQuestions = (pending?.pendingQuestionIds.length ?? 0) > 0 || state === 'waiting_input';
+  const hasQueued = (pending?.queuedMessages.length ?? 0) > 0;
+  const hasPendingWork = hasQueued || pending?.hasActiveTurn === true || runtime.hasPendingWork?.() === true;
+
+  if (BUSY_STATES.has(state)) {
+    const waitingParts: string[] = [];
+    if (hasApprovals) waitingParts.push('an in-flight human approval (only a human click answers an approval)');
+    if (hasQuestions) waitingParts.push('an open question awaiting an answer');
+    if (hasQueued) waitingParts.push(`${pending!.queuedMessages.length} queued message(s)`);
+    const detail = waitingParts.length
+      ? ` It has ${waitingParts.join(' and ')}. Wait for the human to answer or for pending work to finish, `
+      : ' Wait for it to finish, ';
+    return {
+      reason: 'mid_turn',
+      state,
+      ...surface,
+      note: `${name} is mid-turn (${state}).${detail}` +
+        'or call sleep_agent again with force: true to stop it (queued messages will be preserved for the next wake, but in-flight approvals/questions and the active turn will be interrupted).',
+    };
+  }
+  if (hasApprovals || hasQuestions) {
+    return {
+      reason: 'pending_approvals_or_questions',
+      state,
+      ...surface,
+      note: `${name} has in-flight human approvals or open questions that have not been answered (only a human click answers an approval). Wait for them to resolve, or pass force: true to interrupt them.`,
+    };
+  }
+  if (hasPendingWork) {
+    return {
+      reason: 'pending_work',
+      state,
+      ...surface,
+      note: `${name} still has pending work${hasQueued ? ` (${pending!.queuedMessages.length} queued message(s))` : ''}. Wait for it to finish, or pass force: true to sleep now and preserve queued messages for the next wake.`,
+    };
+  }
+  return null;
 }
 
 export interface SleepAgentRequest {
@@ -125,13 +192,41 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
     const helperFields = helpers.length ? { runningHelpers: helpers } : {};
 
     // A sleep already under way (from here or the app) needs no force: it is waited on.
+    let preservedQueuedCount = 0;
+    let cancelledApprovals: string[] = [];
+    let cancelledQuestions: string[] = [];
     if (agentSystem.isAgentStopping(targetId)) {
       await agentSystem.waitForAgentStopped(targetId);
     } else {
       const refusal = force ? null : turnRefusal(targetId, targetName);
       if (refusal) {
-        appLog('core:mcp', 'info', 'sleep_agent: refused without force', { meta: { callerId, targetId, reason: refusal.reason } });
+        appLog('core:mcp', 'info', 'sleep_agent: refused without force', {
+          meta: {
+            callerId, targetId, reason: refusal.reason,
+            ...(refusal.pendingApprovals && { pendingApprovals: refusal.pendingApprovals }),
+            ...(refusal.pendingQuestions && { pendingQuestions: refusal.pendingQuestions }),
+            ...(refusal.queuedMessageCount && { queuedMessageCount: refusal.queuedMessageCount }),
+          },
+        });
         return jsonResult({ ...target, status: 'refused', ...refusal, ...helperFields }, true);
+      }
+      // Capture undispatched queued messages and in-flight approvals/questions before stopping
+      // so queued work is preserved for the next wake and cancelled human gates are surfaced explicitly.
+      const runtime = getAgentRuntime(targetId);
+      const pending = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
+      if (pending) {
+        cancelledApprovals = pending.pendingPermissionIds;
+        cancelledQuestions = pending.pendingQuestionIds;
+        if (pending.queuedMessages.length > 0) {
+          try {
+            preservedQueuedCount = await savePreservedQueue(targetId, pending.queuedMessages);
+          } catch (err) {
+            // telemetry-exempt: log count/error without message text; sleep proceeds safely.
+            appLog('core:mcp', 'warn', 'sleep_agent: could not persist queued messages before stop', {
+              meta: { callerId, targetId, queuedCount: pending.queuedMessages.length, error: errorText(err) },
+            });
+          }
+        }
       }
       // The caller's name becomes the target's sleep reason ("put to sleep by …").
       const by = bindingManager.getBindingsForAgent(callerId)[0]?.agentName;
@@ -148,16 +243,35 @@ export async function sleepAgent({ callerId, targetId, targetName, force, assert
       });
     }
 
+    const pendingOutcomeFields = {
+      ...(preservedQueuedCount > 0 && { preservedQueuedMessages: preservedQueuedCount }),
+      ...(cancelledApprovals.length > 0 && {
+        cancelledPendingApprovals: cancelledApprovals.length,
+        cancelledPendingApprovalIds: cancelledApprovals,
+      }),
+      ...(cancelledQuestions.length > 0 && {
+        cancelledPendingQuestions: cancelledQuestions.length,
+        cancelledPendingQuestionIds: cancelledQuestions,
+      }),
+    };
+
     if (agentSystem.isAgentRunning(targetId)) {
       appLog('core:mcp', 'warn', 'sleep_agent: target has not exited', { meta: { callerId, targetId } });
       return jsonResult({
-        ...target, status: 'stopping', ...helperFields,
+        ...target, status: 'stopping', ...helperFields, ...pendingOutcomeFields,
         note: 'It was told to stop but has not exited yet. Check again before waking it.',
       });
     }
     broadcastToAllWindows(IPC.AGENT.AGENT_SLEEPING, targetId);
-    appLog('core:mcp', 'info', 'sleep_agent: target put to sleep', { meta: { callerId, targetId, force } });
-    return jsonResult({ ...target, status: 'sleeping', ...helperFields });
+    appLog('core:mcp', 'info', 'sleep_agent: target put to sleep', {
+      meta: {
+        callerId, targetId, force,
+        ...(preservedQueuedCount > 0 && { preservedQueuedMessages: preservedQueuedCount }),
+        ...(cancelledApprovals.length > 0 && { cancelledPendingApprovals: cancelledApprovals.length }),
+        ...(cancelledQuestions.length > 0 && { cancelledPendingQuestions: cancelledQuestions.length }),
+      },
+    });
+    return jsonResult({ ...target, status: 'sleeping', ...helperFields, ...pendingOutcomeFields });
   } catch (err) {
     // telemetry-exempt: the error reaches the caller as the tool result
     return { content: [{ type: 'text', text: `Failed to sleep agent: ${errorText(err)}` }], isError: true };
@@ -237,6 +351,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
   // Claimed before anything is awaited.
   waking.add(targetId);
   let announced = false;
+  let effectiveMission = mission;
   try {
     // Read after any wait above: the exit just saved the session id this wake resumes.
     const durable = await locate(targetId);
@@ -247,6 +362,26 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     if (admission && !admission(durable)) return revoked();
     const { agentConfig, projectPath } = durable;
     const resume = requestedResume ?? !!agentConfig.lastSessionId;
+    const hasResumableSession = resume && !!agentConfig.lastSessionId;
+    const pendingMove = !hasResumableSession
+      && agentConfig.providerMove?.bootstrapPending
+      && agentConfig.providerMove.targetProvider === agentConfig.orchestrator
+      ? agentConfig.providerMove
+      : undefined;
+    const preservedQueued = await readPreservedQueue(targetId);
+    let bootstrap: ProviderMoveBootstrapResult | undefined;
+    let effectiveMissionRouted = missionRouted;
+    if (pendingMove) {
+      bootstrap = await buildProviderMoveBootstrap(targetId, pendingMove, preservedQueued);
+      effectiveMission = mission ? `${bootstrap.text}\n\n---\n\n${mission}` : bootstrap.text;
+      if (!effectiveMissionRouted) effectiveMissionRouted = [{ fromClubhouse: true, text: bootstrap.routedSummary }];
+    } else if (preservedQueued.length > 0) {
+      const preservedText = formatPreservedQueuePrompt(preservedQueued);
+      effectiveMission = mission ? `${preservedText}\n\n---\n\n${mission}` : preservedText;
+      if (!effectiveMissionRouted) {
+        effectiveMissionRouted = [{ fromClubhouse: true, text: `Delivering ${preservedQueued.length} preserved queued message(s) from before sleep.` }];
+      }
+    }
     announced = true;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, targetId);
     let outcome: agentSystem.SpawnOutcome | undefined;
@@ -257,8 +392,8 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       cwd: agentConfig.worktreePath || projectPath,
       kind: 'durable',
       model: agentConfig.model,
-      mission,
-      missionRouted,
+      mission: effectiveMission,
+      missionRouted: effectiveMissionRouted,
       causalTaskId: taskId,
       orchestrator: agentConfig.orchestrator,
       freeAgentMode: agentConfig.freeAgentMode,
@@ -267,7 +402,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       onOutcome: (o) => { outcome = o; },
       ...(admission && { beforeCreate: () => {
         if (!admission(durable)) throw new Error('The connection was revoked before the agent could be woken.');
-      }, ...(mission && { beforeInput: () => {
+      }, ...(effectiveMission && { beforeInput: () => {
         if (!admission(durable)) throw new Error('The connection was revoked before input.');
       } }) }),
     });
@@ -285,22 +420,60 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
             : 'It is not running after the start: it may have exited at once. Check get_status for why.',
       }, failed);
     }
+    // Clear one-shot bootstrap flag and preserved queue only after the target actually started.
+    if (pendingMove) {
+      try {
+        await updateDurableConfig(projectPath, targetId, {
+          providerMove: { ...pendingMove, bootstrapPending: false },
+        });
+      } catch (err) {
+        // telemetry-exempt: wake already succeeded; log metadata only.
+        appLog('core:mcp', 'warn', 'wake_agent: could not clear providerMove.bootstrapPending', {
+          meta: { callerId, targetId, error: errorText(err) },
+        });
+      }
+    }
+    if (preservedQueued.length > 0) {
+      await clearPreservedQueue(targetId);
+    }
     // What actually happened, not what was asked (#4619): a saved session the
     // runtime couldn't resume starts a new one, and a chat agent can land in the terminal.
     const resumed = outcome ? outcome.resumed : resume;
-    appLog('core:mcp', 'info', 'wake_agent: target woken', { meta: { callerId, targetId, projectPath, resume, resumed, runtime: outcome?.runtime ?? null, freshReason: outcome?.freshReason ?? null, terminalFallback: !!outcome?.terminalFallback } });
+    appLog('core:mcp', 'info', 'wake_agent: target woken', {
+      meta: {
+        callerId, targetId, projectPath, resume, resumed,
+        runtime: outcome?.runtime ?? null,
+        freshReason: outcome?.freshReason ?? null,
+        terminalFallback: !!outcome?.terminalFallback,
+        ...(bootstrap && { bootstrapDelivered: true, bootstrapItems: bootstrap.itemCount, bootstrapPreservedQueued: bootstrap.preservedQueuedCount, bootstrapTruncated: bootstrap.truncated }),
+        ...(!bootstrap && preservedQueued.length > 0 && { preservedQueuedDelivered: preservedQueued.length }),
+      },
+    });
     return jsonResult({
       ...target, status: 'running', resumed,
       ...(outcome && { runtime: outcome.runtime }),
       ...(resume && !resumed && { notResumedReason: outcome?.freshReason ?? 'not_honored', note: 'The saved session could not be resumed here, so a new session started.' }),
       ...(outcome?.terminalFallback && { terminalFallback: outcome.terminalFallback }),
       ...(mission && { messageDelivered: true }),
+      ...(bootstrap && {
+        bootstrapDelivered: true,
+        bootstrap: {
+          previousProvider: pendingMove!.previousProvider,
+          targetProvider: pendingMove!.targetProvider,
+          reason: pendingMove!.reason,
+          transcriptSessionId: bootstrap.sessionId,
+          itemCount: bootstrap.itemCount,
+          preservedQueuedCount: bootstrap.preservedQueuedCount,
+          truncated: bootstrap.truncated,
+        },
+      }),
+      ...(!bootstrap && preservedQueued.length > 0 && { preservedQueuedDelivered: preservedQueued.length }),
     });
   } catch (err) {
     // telemetry-exempt: logged, and the error reaches the caller as the tool result
     const reason = errorText(err);
     if (announced) broadcastToAllWindows(IPC.AGENT.AGENT_WAKE_FAILED, targetId, reason);
-    appLog('core:mcp', 'warn', 'wake_agent: could not wake target', { meta: { callerId, targetId, error: new LogRedactor([], [mission ?? '']).text(reason) } });
+    appLog('core:mcp', 'warn', 'wake_agent: could not wake target', { meta: { callerId, targetId, error: new LogRedactor([], [mission ?? '', effectiveMission ?? '']).text(reason) } });
     return { content: [{ type: 'text', text: `Failed to wake agent: ${reason}` }], isError: true };
   } finally {
     waking.delete(targetId);

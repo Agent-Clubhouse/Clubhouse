@@ -168,12 +168,17 @@ export function registerAgentTools(): void {
       label: change ? 'Change Provider' : 'Preview Provider',
       mcp: { targetKind: 'agent', nameSuffix: change ? 'change_provider' : 'preview_provider', group: 'dispatcher', grant: { actions: ['agent.configure'], target: 'bound' } },
       description: change
-        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), prepares a missing managed target instruction file on supported platforms. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
-        : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed instruction preparation and catalog-validated model/effort selection. Sleep separately first; unavailable or incompatible targets are blocked.',
+        ? 'Save the previewed provider (and optional v2 model/effort) for this sleeping connected agent. Requires expectedState from preview_provider with the same options. With contractVersion: 2 (or model/effort), prepares a missing managed target instruction file on supported platforms. Records move provenance (previousProvider, reason, optional resetsAt) and queues a deterministic transcript bootstrap for the next wake by default. Never stops, wakes, or resumes across providers. Old sessions remain in history.'
+        : 'Preview a provider change for this connected agent: active versus saved provider, local CLI availability, instruction compatibility, reset settings, any existing move provenance, and an expectedState token. Pass contractVersion: 2 (or optional target model/effort) for v2 managed instruction preparation and catalog-validated model/effort selection. Sleep separately first; unavailable or incompatible targets are blocked.',
       inputSchema: { type: 'object', additionalProperties: false,
         properties: {
           provider: { type: 'string', description: 'Target CLI provider id.' },
-          ...(change ? { expectedState: { type: 'string', description: 'From preview_provider for the same target and options.' } } : {}),
+          ...(change ? {
+            expectedState: { type: 'string', description: 'From preview_provider for the same target and options.' },
+            reason: { type: 'string', minLength: 1, maxLength: 128, description: 'Optional short reason for the move (for example quota_exhausted, manual, move_back). Stored in move provenance and audit.' },
+            resetsAt: { type: 'string', format: 'date-time', maxLength: 64, description: 'Optional ISO-8601 timestamp when the previous provider quota resets, enabling optional move-back.' },
+            bootstrap: { type: 'boolean', description: 'Whether to deliver a bounded, deterministic transcript bootstrap on the next wake under the new provider. Defaults to true on cross-provider moves.' },
+          } : {}),
           contractVersion: { type: 'number', minimum: 2, maximum: 2, description: 'Pass 2 to opt into v2 provider control (managed instruction preparation on macOS/Linux and v2 receipt). Automatically enabled when model or effort is provided.' },
           model: { anyOf: [{ type: 'string', minLength: 1, maxLength: 256 }, { type: 'null' }], description: 'Optional target model id from list_models (not "default"), or null for provider default. Enables v2 provider control.' },
           effort: { anyOf: [{ type: 'string', minLength: 1, maxLength: 64 }, { type: 'null' }], description: 'Optional target reasoning effort from list_models, or null for provider default. Enables v2 provider control.' },
@@ -385,6 +390,7 @@ export function registerAgentTools(): void {
 
       let pendingQuestionCount: number | undefined;
       let pendingPermissionCount: number | undefined;
+      let queuedMessageCount: number | undefined;
 
       if (running) {
         const runtime = getAgentRuntime(targetId);
@@ -411,6 +417,21 @@ export function registerAgentTools(): void {
           pendingQuestionCount = pendingQuestions.length;
           pendingPermissionCount = pendingPermissions.length;
         }
+        const pendingSnapshot = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
+        if (pendingSnapshot) {
+          if (pendingSnapshot.pendingPermissionIds.length > 0) {
+            status.pendingApprovalCount = pendingSnapshot.pendingPermissionIds.length;
+            pendingPermissionCount ??= pendingSnapshot.pendingPermissionIds.length;
+          }
+          if (pendingSnapshot.pendingQuestionIds.length > 0) {
+            status.pendingQuestionCount = pendingSnapshot.pendingQuestionIds.length;
+            pendingQuestionCount ??= pendingSnapshot.pendingQuestionIds.length;
+          }
+          if (pendingSnapshot.queuedMessages.length > 0) {
+            status.queuedMessages = pendingSnapshot.queuedMessages.length;
+            queuedMessageCount = pendingSnapshot.queuedMessages.length;
+          }
+        }
       }
 
       appLog('core:mcp', 'info', 'get_status: resolved', {
@@ -423,6 +444,7 @@ export function registerAgentTools(): void {
           ...(status.turnState !== undefined && { turnState: status.turnState }),
           ...(pendingQuestionCount !== undefined && { pendingQuestionCount }),
           ...(pendingPermissionCount !== undefined && { pendingPermissionCount }),
+          ...(queuedMessageCount !== undefined && { queuedMessageCount }),
         },
       });
 

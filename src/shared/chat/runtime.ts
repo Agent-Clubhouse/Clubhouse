@@ -192,6 +192,22 @@ export interface ChatPendingWorkDiagnostic {
   driverId: string;
 }
 
+/** A bounded, undispatched message captured from a chat runtime queue before sleep (#4765). */
+export interface PreservedQueuedMessage {
+  messageId: string;
+  source: MessageSource;
+  queuedAt: number;
+  text: string;
+}
+
+/** Read-only snapshot of unsettled approvals, questions, and queued messages in a live runtime (#4765). */
+export interface RuntimePendingSnapshot {
+  pendingPermissionIds: string[];
+  pendingQuestionIds: string[];
+  queuedMessages: PreservedQueuedMessage[];
+  hasActiveTurn: boolean;
+}
+
 export interface AgentRuntime {
   readonly kind: AgentRuntimeKind;
   readonly agentId: string;
@@ -217,6 +233,8 @@ export interface AgentRuntime {
   hasPendingWork?(options?: { heldQueue?: boolean }): boolean;
   /** Bounded pending-work counters for update-gate diagnostics; no agent ids or text (#4727). */
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
+  /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
+  getPendingSnapshot?(): RuntimePendingSnapshot;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */
   hasReceivedInput?(): boolean;
   /** Clubhouse chat session identity, used to reject stale remote commands. */

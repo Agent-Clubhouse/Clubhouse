@@ -260,7 +260,7 @@ const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; argNames: re
   },
   change_remote_agent_provider: {
     tool: 'change_provider',
-    argNames: ['provider', 'expectedState', 'contractVersion', 'model', 'effort'],
+    argNames: ['provider', 'expectedState', 'contractVersion', 'model', 'effort', 'reason', 'resetsAt', 'bootstrap'],
     validArgs: (toolArgs) => isValidDispatcherProviderArgs(true, toolArgs),
   },
 };

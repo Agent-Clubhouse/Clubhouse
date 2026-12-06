@@ -168,4 +168,19 @@ describe('provider-move-bootstrap (#4765)', () => {
     await clearPreservedQueue('agent-1');
     expect(await readPreservedQueue('agent-1')).toEqual([]);
   });
+
+  it('trims oldest preserved queued messages instead of dropping all when multi-byte UTF-8 exceeds byte budget', async () => {
+    const heavy = Array.from({ length: 20 }, (_, i) => ({
+      messageId: `m${i + 1}`,
+      source: 'user' as const,
+      queuedAt: 100 + i,
+      text: `msg-${i + 1}-${'🚀'.repeat(600)}`,
+    }));
+    const saved = await savePreservedQueue('agent-1', heavy);
+    expect(saved).toBeGreaterThan(0);
+    expect(saved).toBeLessThan(20);
+    const loaded = await readPreservedQueue('agent-1');
+    expect(loaded).toHaveLength(saved);
+    expect(loaded[loaded.length - 1].messageId).toBe('m20');
+  });
 });

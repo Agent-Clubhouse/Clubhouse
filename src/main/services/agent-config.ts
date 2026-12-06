@@ -2376,6 +2376,7 @@ export async function clearContextWindow(projectPath: string, agentId: string, n
 const AGENT_AUDIT_KEYS: Record<keyof DurableConfigUpdates, AuditKeyFormat | 'bookkeeping'> = {
   orchestrator: 'value',
   providerTransition: 'changed',
+  providerMove: 'bookkeeping',
   model: 'value',
   contextWindow: 'value',
   freeAgentMode: 'value',
@@ -2504,6 +2505,10 @@ async function updateDurableConfigInner(
       // Every setting path comes through here: full settings, the card, the phone.
       delete agent.lastSessionId;
       delete agent.providerTransition;
+      if (updates.providerMove === undefined) {
+        writtenFields.add('providerMove');
+        delete agent.providerMove;
+      }
       if (updates.model === undefined) delete agent.model;
       // A value only means something to the CLI it was chosen for.
       if (updates.contextWindow === undefined) {
@@ -2525,6 +2530,11 @@ async function updateDurableConfigInner(
   }
   if (updates.providerTransition !== undefined) {
     agent.providerTransition = structuredClone(updates.providerTransition);
+  }
+  if (updates.providerMove === null) {
+    delete agent.providerMove;
+  } else if (updates.providerMove !== undefined) {
+    agent.providerMove = structuredClone(updates.providerMove);
   }
   if (updates.model !== undefined) {
     const modelBefore = agent.model;

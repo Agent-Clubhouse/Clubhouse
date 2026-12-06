@@ -42,7 +42,9 @@ import {
   type ChatQuestionAnswers,
   type ChatSessionState,
   type PermissionResponseExtras,
+  type PreservedQueuedMessage,
   type RuntimeExitInfo,
+  type RuntimePendingSnapshot,
   type ContentBlock,
   type MessageDelivery,
   type MessageSource,
@@ -796,6 +798,29 @@ export class ChatAgentRuntime implements AgentRuntime {
       queuedCount: this.queued.length,
       pendingTurnsCount: this.pendingTurns.size,
       driverId: this.opts.driverId,
+    };
+  }
+
+  getPendingSnapshot(): RuntimePendingSnapshot {
+    const items = this.pendingDispatch ? [this.pendingDispatch, ...this.queued] : this.queued;
+    const queuedMessages: PreservedQueuedMessage[] = items.slice(0, 20).map((item) => ({
+      messageId: item.messageId,
+      source: item.source,
+      queuedAt: item.queuedAt,
+      text: item.parts
+        .flatMap((blocks) => blocks.map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 1000),
+    }));
+    const pendingPermissionIds = [...this.permissions.values()]
+      .filter((p) => !p.settled)
+      .map((p) => p.chatRequestId);
+    return {
+      pendingPermissionIds,
+      pendingQuestionIds: [...this.questions],
+      queuedMessages,
+      hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0,
     };
   }
 

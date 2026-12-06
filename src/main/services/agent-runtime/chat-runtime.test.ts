@@ -3083,11 +3083,12 @@ describe('Codex permission scope through the shared desktop/Annex event contract
 
 describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
   it('reports unsettled permissions, questions, and queued messages without mutating queue state', async () => {
-    const driver = new FakeChatDriver();
+    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
     const { runtime } = makeRuntime(driver);
     await runtime.start();
     try {
       driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      await flush();
       await runtime.sendMessage('Queued follow-up task', { source: 'user', delivery: 'queued' });
       driver.last.emit({
         type: 'permission_request',
@@ -3097,7 +3098,7 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
       driver.last.emit({
         type: 'question',
         turnId: 't1',
-        data: { requestId: 'q-4765', questions: [{ id: 'q1', prompt: 'Pick one', options: [{ id: 'a', label: 'A' }] }] },
+        data: { requestId: 'q-4765', questions: [{ id: 'q1', prompt: 'Pick one', allowFreeText: false, options: [{ id: 'a', label: 'A' }] }] },
       });
       await flush();
 
