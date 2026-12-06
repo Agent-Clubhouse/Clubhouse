@@ -1,0 +1,213 @@
+{
+  "version": 1,
+  "sourceCommit": "fde39cd349e0e468299c2a2b02a27d5057a7ad17",
+  "files": {
+    "scripts/ci/stable-candidate.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/index.ts": 1
+      }
+    },
+    "src/main/browser-session-guard.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/index.ts": 1
+      }
+    },
+    "src/main/chat/acp/protocol.test.ts": {
+      "reason": "Vendored schema/provenance/license integrity contract; fixed files/read counts (#4530).",
+      "targets": {
+        "src/main/chat/acp/schema/LICENSE": 1,
+        "src/main/chat/acp/schema/PROVENANCE.md": 1,
+        "src/main/chat/acp/schema/schema.v1.json": 1
+      }
+    },
+    "src/main/orchestrators/provider-doc-contract.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/features/help/content/settings-orchestrators.md": 1
+      }
+    },
+    "src/main/services/annex-server.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/annex-server.ts": 9
+      }
+    },
+    "src/main/services/annex-terminal-file-drops.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/index.ts": 1,
+        "src/main/services/annex-server.ts": 1
+      }
+    },
+    "src/main/services/clubhouse-mcp/tools/group-project-author-boundary.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/clubhouse-mcp/tools/group-project-management-tools.ts": 2,
+        "src/main/services/clubhouse-mcp/tools/group-project-tools.ts": 1,
+        "src/main/services/group-project-host.ts": 1
+      }
+    },
+    "src/main/services/clubhouse-mcp/tools/group-project-management-tools.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/preload/groupProject.ts": 1
+      }
+    },
+    "src/main/services/dispatcher-lead-approvals.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/ipc/annex-client-handlers.ts": 1,
+        "src/main/services/annex-client.ts": 1
+      }
+    },
+    "src/main/services/framebriar/feedback-service.diagnostics.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/framebriar/feedback-service.ts": 1,
+        "src/main/services/framebriar/index.ts": 1
+      }
+    },
+    "src/main/services/group-project-person-author-boundary.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/annex-server.ts": 1
+      }
+    },
+    "src/main/services/managed-agents/group-projects-text.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/features/help/content/group-project-glossary.md": 1,
+        "src/renderer/features/help/content/group-projects.md": 1
+      }
+    },
+    "src/main/startup-order.test.ts": {
+      "reason": "Legacy startup-order source guard; behavioral composition-root replacement remains #4530/#4524 work.",
+      "targets": {
+        "src/main/index.ts": 1
+      }
+    },
+    "src/renderer/features/agents/chat/ChatStream.overflow.test.tsx": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    },
+    "src/renderer/import-map.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.html": 1
+      }
+    },
+    "src/renderer/plugins/PluginDialog.test.tsx": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.css": 1,
+        "src/renderer/plugins/PluginDialog.tsx": 1
+      }
+    },
+    "src/renderer/plugins/builtin-canvas-widgets.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/features/settings/PluginListSettings.tsx": 1,
+        "src/renderer/plugins/builtin/canvas/CanvasContextMenu.tsx": 1,
+        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1
+      }
+    },
+    "src/renderer/plugins/builtin/canvas/canvas-ux-fixes.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/plugins/builtin/canvas/WireConfigPopover.tsx": 1
+      }
+    },
+    "src/renderer/plugins/builtin/canvas/feature-gating.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/features/settings/PluginListSettings.tsx": 1
+      }
+    },
+    "src/renderer/plugins/builtin/canvas/main.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1,
+        "src/renderer/plugins/builtin/canvas/main.ts": 7
+      }
+    },
+    "src/renderer/plugins/builtin/group-project/GroupProjectCanvasWidget.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/ipc/annex-client-handlers.ts": 1,
+        "src/main/services/annex-client.ts": 2,
+        "src/main/services/annex-server.ts": 2
+      }
+    },
+    "src/renderer/plugins/plugin-api-widgets-remote.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/plugins/plugin-api-ui.ts": 1
+      }
+    },
+    "src/renderer/scrollbar-autohide.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    },
+    "src/renderer/select-style.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    },
+    "src/renderer/stores/canvas-annex-sync.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/plugins/builtin/canvas/CanvasView.tsx": 1,
+        "src/renderer/plugins/builtin/canvas/CanvasWorkspace.tsx": 1
+      }
+    },
+    "src/renderer/theme-gradient-surfaces.test.tsx": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    },
+    "src/shared/helper-routing.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/managed-agents/builtin-text/orchestrator.md": 1
+      }
+    },
+    "src/shared/ipc-channel-sync.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/canvas-flush.ts": 1
+      }
+    },
+    "src/shared/remote-parity-inventory.test.ts": {
+      "reason": "API parity inventory contract; fixed target/read count (#4530).",
+      "targets": {
+        "src/shared/remote-parity-inventory.ts": 1
+      }
+    },
+    "test/mcp-target-tools.test.ts": {
+      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
+      "targets": {
+        "src/main/services/clubhouse-mcp/tool-registry.ts": 1
+      }
+    },
+    "test/tailwind-theme-color-classes.test.ts": {
+      "reason": "CSS token/utility architecture contract; fixed target/read count (#4530).",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    },
+    "test/tailwind-z-index-utilities.test.ts": {
+      "reason": "CSS token/utility architecture contract; fixed target/read count (#4530).",
+      "targets": {
+        "src/renderer/index.css": 1
+      }
+    }
+  }
+}
