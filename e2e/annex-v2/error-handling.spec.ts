@@ -2,14 +2,18 @@
  * Annex V2 Error Handling E2E Tests
  *
  * Negative tests: wrong PIN, connections without the pinned client
- * certificate, rapid connect/disconnect, and concurrent pairing.
+ * certificate, rapid connect/disconnect, concurrent pairing, pairing on the
+ * plain port, and the wrong-PIN lockout (these last two came from
+ * annex-v2/minimal-test.spec.ts, which launched an app for them: #4717).
  */
 import { test, expect } from '@playwright/test';
 import { launchDual, cleanupDual, type DualInstanceHandles } from './dual-launch';
 import {
   enableAnnexViaPreload,
   getAnnexStatus,
+  getRawAnnexStatus,
   pairOverTls,
+  plainPairingPortRequest,
   tryPairOverTls,
   connectWs,
   connectWsWithoutCertificate,
@@ -111,5 +115,42 @@ test.describe('error handling', () => {
     expect(replies.map((r) => r.status).sort()).toEqual([200, 410]);
     const refused = replies.find((r) => r.status === 410)!;
     expect(refused.body).toMatchObject({ error: 'pin_used', message: expect.any(String) });
+  });
+
+  test('POST /pair on the plain pairing port is 410 update_required and pairs nothing', async () => {
+    const status = await getRawAnnexStatus(handles.satellite.window);
+
+    const identity = generateTestIdentity();
+    const reply = await plainPairingPortRequest('127.0.0.1', status.pairingPort, 'POST', '/pair', {
+      pin: status.pin,
+      publicKey: identity.ed25519PublicKeyBase64,
+    });
+    expect(reply.status).toBe(410);
+    expect(reply.body).toMatchObject({ error: 'update_required', message: expect.any(String) });
+    expect(reply.body).not.toHaveProperty('token');
+
+    const peers = await handles.satellite.window.evaluate(async () => (window as any).clubhouse.annex.listPeers());
+    expect(peers.some((p: { fingerprint: string }) => p.fingerprint === identity.fingerprint)).toBe(false);
+  });
+
+  // Last: it fills the satellite's wrong-PIN counters, and unlocking rotates the PIN.
+  test('brute-force lockout after wrong PINs', async () => {
+    const identity = generateTestIdentity();
+
+    try {
+      for (let i = 0; i < 5; i++) {
+        const reply = await tryPairOverTls('127.0.0.1', satPort, '0000', identity);
+        // Wrong PIN (409), or already slowed down (429)
+        expect([409, 429]).toContain(reply.status);
+      }
+
+      // The next attempt is refused (429) even with the correct PIN
+      const locked = await tryPairOverTls('127.0.0.1', satPort, await currentPin(), identity);
+      expect(locked.status).toBe(429);
+    } finally {
+      await handles.satellite.window.evaluate(async () => {
+        await (window as any).clubhouse.annex.unlockPairing();
+      });
+    }
   });
 });
