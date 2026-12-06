@@ -22,7 +22,7 @@ import * as path from 'path';
 import { formatAgentAddress } from '../../shared/agent-address';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import type { QuotaView } from '../../shared/helper-routing';
+import type { QuotaView, QuotaWindowName } from '../../shared/helper-routing';
 import {
   DEFAULT_QUOTA_ALERT_COALESCE_MS,
   DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
@@ -32,6 +32,7 @@ import {
   QUOTA_ALERT_VERSION,
   QuotaAlertTracker,
   evaluateQuotaForAgent,
+  extractReadableWindows,
   formatQuotaStallAlertBatch,
   quotaAlertKey,
   sanitizeAlertLabel,
@@ -89,7 +90,7 @@ export interface QuotaStallMonitorDeps {
   selfMachine(): { id: string; name: string };
   runningLocalDurableAgents(): LocalDurableAgentInfo[];
   peekProviderQuota(providerId: string, options?: { model?: string; now?: number }): QuotaView;
-  isSyntheticQuotaReset(providerId: string, resetsAtMs: number): boolean;
+  isSyntheticQuotaReset(providerId: string, resetsAtMs: number, windowName?: QuotaWindowName | null): boolean;
   onProviderQuotaSignal(listener: (signal: ProviderQuotaSignal) => void): () => void;
   onAppEvent(listener: (event: AppEvent) => void): () => void;
   publishAppEvent(event: { type: 'agent.quota_alert'; alert: QuotaStallAlert }): void;
@@ -114,6 +115,13 @@ export interface QuotaStallMonitorDeps {
     message: string,
     idempotencyKey: string,
   ): Promise<McpToolResult>;
+}
+
+interface PendingAlertEntry {
+  alert: QuotaStallAlert;
+  monitorGen: number;
+  agentGen: number;
+  enqueuedAt: number;
 }
 
 function defaultRunningLocalDurableAgents(): LocalDurableAgentInfo[] {
@@ -197,26 +205,55 @@ let options: Required<QuotaStallMonitorOptions> = {
 };
 
 let tracker = new QuotaAlertTracker(options);
-const pending = new Map<string, QuotaStallAlert>();
+const pending = new Map<string, PendingAlertEntry>();
+const agentGenerations = new Map<string, number>();
+let monitorGeneration = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let deliveryChain: Promise<void> = Promise.resolve();
 let stopHandle: (() => void) | null = null;
 
-function sanitizeResetsAt(providerId: string, resetsAt: string | null): string | null {
+function agentGenKey(machineId: string, agentId: string): string {
+  return `${machineId.toLowerCase()}|${agentId}`;
+}
+
+function currentAgentGen(machineId: string, agentId: string): number {
+  return agentGenerations.get(agentGenKey(machineId, agentId)) ?? 0;
+}
+
+function clearAgentState(machineId: string, agentId: string): void {
+  const genKey = agentGenKey(machineId, agentId);
+  agentGenerations.set(genKey, (agentGenerations.get(genKey) ?? 0) + 1);
+  const prefix = `${machineId.toLowerCase()}|${agentId}|`;
+  for (const key of [...pending.keys()]) {
+    if (key.startsWith(prefix)) pending.delete(key);
+  }
+  if (pending.size === 0 && flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  tracker.clearAgent(machineId, agentId);
+}
+
+function sanitizeResetsAt(providerId: string, resetsAt: string | null, windowName?: QuotaWindowName | null): string | null {
   if (!resetsAt) return null;
   const ms = Date.parse(resetsAt);
   if (!Number.isFinite(ms)) return null;
-  return deps.isSyntheticQuotaReset(providerId, ms) ? null : new Date(ms).toISOString();
+  return deps.isSyntheticQuotaReset(providerId, ms, windowName) ? null : new Date(ms).toISOString();
 }
 
 function enqueueAlert(alert: QuotaStallAlert, now: number): void {
-  if (!tracker.recordAlert(alert, now)) return;
-  deps.publishAppEvent({ type: 'agent.quota_alert', alert });
+  if (!tracker.wouldEmit(alert, now)) return;
   const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
   const existing = pending.get(key);
-  // Within one coalescing batch, never downgrade an already-queued exhaustion to near_limit.
-  if (existing && existing.state === 'exhausted' && alert.state === 'near_limit') return;
-  pending.set(key, alert);
+  // Within one coalescing batch, never downgrade an already-queued exhaustion or re-emit identical state.
+  if (existing && (existing.alert.state === 'exhausted' || existing.alert.state === alert.state)) return;
+  deps.publishAppEvent({ type: 'agent.quota_alert', alert });
+  pending.set(key, {
+    alert,
+    monitorGen: monitorGeneration,
+    agentGen: currentAgentGen(alert.machine.id, alert.agent.id),
+    enqueuedAt: now,
+  });
   scheduleFlush();
 }
 
@@ -247,12 +284,20 @@ function evaluateLocalAgentFromCache(
     return;
   }
 
-  const resetsAt = sanitizeResetsAt(agent.provider, result.resetsAt);
-  if (result.kind === 'healthy') {
-    tracker.recordHealthy(machine.id, agent.id, agent.provider, result.limitingWindow, result.usedPercent, resetsAt, now);
-    return;
+  // Update hysteresis recovery independently for every readable window, leaving unknown windows untouched.
+  const readableWindows = extractReadableWindows(agent.provider, quota, now, {
+    ...(agent.model && { model: agent.model }),
+  }).map((w) => ({
+    ...w,
+    resetsAt: sanitizeResetsAt(agent.provider, w.resetsAt, w.windowName),
+  }));
+  if (readableWindows.length > 0) {
+    tracker.recordWindowReadings(machine.id, agent.id, agent.provider, readableWindows, now);
   }
 
+  if (result.kind === 'healthy') return;
+
+  const resetsAt = sanitizeResetsAt(agent.provider, result.resetsAt, result.limitingWindow);
   enqueueAlert({
     version: QUOTA_ALERT_VERSION,
     scope: 'local',
@@ -288,9 +333,9 @@ function handleRuntimeRateLimit(agentId: string, providerId: string, reportedRes
   const limitingWindow = evaluated.kind === 'unknown' ? null : evaluated.limitingWindow;
   const usedPercent = evaluated.kind === 'unknown' ? null : evaluated.usedPercent;
   const explicitReset = reportedResetsAtMs !== undefined && Number.isFinite(reportedResetsAtMs) && reportedResetsAtMs > now
-    ? sanitizeResetsAt(provider, new Date(reportedResetsAtMs).toISOString())
+    ? sanitizeResetsAt(provider, new Date(reportedResetsAtMs).toISOString(), limitingWindow)
     : null;
-  const cachedReset = evaluated.kind === 'unknown' ? null : sanitizeResetsAt(provider, evaluated.resetsAt);
+  const cachedReset = evaluated.kind === 'unknown' ? null : sanitizeResetsAt(provider, evaluated.resetsAt, limitingWindow);
   const resetsAt = explicitReset ?? cachedReset;
 
   enqueueAlert({
@@ -327,6 +372,10 @@ function handleQuotaSignal(signal: ProviderQuotaSignal): void {
 }
 
 function handleAppEvent(event: AppEvent): void {
+  if (event.type === 'agent.asleep' || event.type === 'agent.deleted') {
+    clearAgentState(deps.selfMachine().id, event.agentId);
+    return;
+  }
   if (event.type === 'agent.awake') {
     const agent = deps.runningLocalDurableAgents().find((a) => a.id === event.agentId);
     if (!agent) return;
@@ -348,6 +397,21 @@ function extractQuotaView(entry: unknown): QuotaView | undefined {
   const q = candidate as Record<string, unknown>;
   if (typeof q.state !== 'string' || typeof q.source !== 'string') return undefined;
   return candidate as QuotaView;
+}
+
+function isRemoteAgentRunning(satellite: SatelliteConnection | null, agentId: string): boolean {
+  if (!satellite || satellite.state !== 'connected' || !satellite.snapshot) return false;
+  for (const [projectId, rawAgents] of Object.entries(satellite.snapshot.agents ?? {})) {
+    if (projectId === DISPATCHER_PROJECT_ID || !Array.isArray(rawAgents)) continue;
+    for (const rawAgent of rawAgents) {
+      if (!rawAgent || typeof rawAgent !== 'object') continue;
+      const agent = rawAgent as Record<string, unknown>;
+      if (agent.id === agentId && agent.kind === 'durable' && agent.status === 'running' && !agent.disposedAt) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -406,10 +470,13 @@ export function observeRemoteProviderQuotas(
         tracker.recordUnknown(machineId, agent.id, provider, now);
         continue;
       }
-      if (result.kind === 'healthy') {
-        tracker.recordHealthy(machineId, agent.id, provider, result.limitingWindow, result.usedPercent, result.resetsAt, now);
-        continue;
+
+      const readableWindows = extractReadableWindows(provider, quota, now, { ...(model && { model }) });
+      if (readableWindows.length > 0) {
+        tracker.recordWindowReadings(machineId, agent.id, provider, readableWindows, now);
       }
+
+      if (result.kind === 'healthy') continue;
 
       const projectKey = typeof agent.projectId === 'string' ? agent.projectId : projectId;
       const projectName = projectNames.get(projectKey);
@@ -497,11 +564,11 @@ async function tryForwardLocalBatchToLead(alerts: readonly QuotaStallAlert[]): P
   }
 }
 
-async function deliverBatchToLocalDispatcher(alerts: readonly QuotaStallAlert[]): Promise<void> {
-  if (alerts.length === 0) return;
-  if (!deps.dispatcherEnabled()) return;
+async function deliverBatchToLocalDispatcher(alerts: readonly QuotaStallAlert[]): Promise<boolean> {
+  if (alerts.length === 0) return false;
+  if (!deps.dispatcherEnabled()) return false;
   const dispatcherId = deps.dispatcherAgentId();
-  if (!dispatcherId) return;
+  if (!dispatcherId) return false;
   const inboxId = deps.dispatcherInboxId(dispatcherId);
   const text = formatQuotaStallAlertBatch(alerts);
   deps.noteBackgroundWork(inboxId);
@@ -524,7 +591,7 @@ async function deliverBatchToLocalDispatcher(alerts: readonly QuotaStallAlert[])
       appLog(NS, 'warn', 'Quota stall alert was not delivered to local Dispatcher', {
         meta: { count: alerts.length },
       });
-      return;
+      return false;
     }
     appLog(NS, 'info', 'Delivered quota stall alert to Dispatcher', {
       meta: {
@@ -535,47 +602,115 @@ async function deliverBatchToLocalDispatcher(alerts: readonly QuotaStallAlert[])
         scopes: [...new Set(alerts.map((a) => a.scope))],
       },
     });
+    return true;
   } catch (err) {
     deps.clearBackgroundWork(inboxId);
     // telemetry-exempt: logged; monitor must never crash caller or runtime
     appLog(NS, 'warn', 'Failed to deliver quota stall alert to Dispatcher', {
       meta: { count: alerts.length, error: err instanceof Error ? err.name : 'unknown' },
     });
+    return false;
   }
 }
 
-async function deliverPendingBatch(batch: QuotaStallAlert[]): Promise<void> {
-  if (batch.length === 0) return;
-  const localAlerts = batch.filter((a) => a.scope === 'local');
-  const remoteAlerts = batch.filter((a) => a.scope === 'remote');
+function filterLiveEntries(entries: readonly PendingAlertEntry[], batchMonitorGen: number): QuotaStallAlert[] {
+  if (batchMonitorGen !== monitorGeneration) return [];
+  const liveLocalIds = new Set(deps.runningLocalDurableAgents().map((a) => a.id));
+  const out: QuotaStallAlert[] = [];
+  for (const entry of entries) {
+    if (entry.monitorGen !== monitorGeneration) continue;
+    const { alert } = entry;
+    if (entry.agentGen !== currentAgentGen(alert.machine.id, alert.agent.id)) continue;
+    if (alert.scope === 'local') {
+      if (!liveLocalIds.has(alert.agent.id)) continue;
+    } else {
+      const sat = deps.getSatellite(alert.machine.id);
+      if (sat && !isRemoteAgentRunning(sat, alert.agent.id)) continue;
+    }
+    out.push(alert);
+  }
+  return out;
+}
+
+function markDelivered(alerts: readonly QuotaStallAlert[]): void {
+  const deliveredAt = deps.now();
+  for (const alert of alerts) {
+    tracker.recordAlert(alert, deliveredAt);
+  }
+}
+
+async function deliverPendingBatch(entries: PendingAlertEntry[], batchMonitorGen: number): Promise<void> {
+  const live = filterLiveEntries(entries, batchMonitorGen);
+  if (live.length === 0) return;
+
+  const localAlerts = live.filter((a) => a.scope === 'local');
+  const remoteAlerts = live.filter((a) => a.scope === 'remote');
   const forLocalDispatcher: QuotaStallAlert[] = [...remoteAlerts];
 
   if (localAlerts.length > 0) {
+    if (batchMonitorGen !== monitorGeneration) return;
     const forwarded = await tryForwardLocalBatchToLead(localAlerts);
-    if (!forwarded) forLocalDispatcher.unshift(...localAlerts);
+    if (forwarded) {
+      if (batchMonitorGen === monitorGeneration) markDelivered(localAlerts);
+    } else {
+      forLocalDispatcher.unshift(...localAlerts);
+    }
   }
   if (forLocalDispatcher.length > 0) {
-    await deliverBatchToLocalDispatcher(forLocalDispatcher);
+    if (batchMonitorGen !== monitorGeneration) return;
+    const delivered = await deliverBatchToLocalDispatcher(forLocalDispatcher);
+    if (delivered && batchMonitorGen === monitorGeneration) {
+      markDelivered(forLocalDispatcher);
+    }
   }
 }
 
-/** Flush any coalesced quota alerts now. Serialized so deliveries stay in order. */
+/**
+ * Flush up to one bounded batch (`QUOTA_ALERT_MAX_BATCH`) of coalesced alerts.
+ * Any remaining overflow stays queued in `pending` (not dropped or deduplicated)
+ * and schedules a follow-up flush automatically.
+ */
 export function flushQuotaStallAlerts(): Promise<void> {
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  const batch = [...pending.values()].slice(0, QUOTA_ALERT_MAX_BATCH);
-  pending.clear();
-  if (batch.length === 0) return deliveryChain;
-  const run = deliveryChain.then(() => deliverPendingBatch(batch), () => deliverPendingBatch(batch));
+  if (pending.size === 0) return deliveryChain;
+  const slice = [...pending.entries()].slice(0, QUOTA_ALERT_MAX_BATCH);
+  const batch: PendingAlertEntry[] = [];
+  for (const [key, entry] of slice) {
+    pending.delete(key);
+    batch.push(entry);
+  }
+  if (pending.size > 0) scheduleFlush();
+
+  const batchMonitorGen = monitorGeneration;
+  const run = deliveryChain.then(
+    () => deliverPendingBatch(batch, batchMonitorGen),
+    () => deliverPendingBatch(batch, batchMonitorGen),
+  );
   deliveryChain = run.catch((): void => undefined);
   return run;
 }
 
-/** Read-only snapshot of active (non-expired) durable-agent quota alerts. */
+/** Read-only snapshot of active (non-expired) durable-agent quota alerts, including pending coalesced alerts. */
 export function getActiveQuotaStallAlerts(now: number = deps.now()): QuotaStallAlert[] {
-  return tracker.getActive(now);
+  const byKey = new Map<string, QuotaStallAlert>();
+  for (const alert of tracker.getActive(now)) {
+    byKey.set(quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow), alert);
+  }
+  for (const [key, entry] of pending) {
+    const resetMs = entry.alert.resetsAt ? Date.parse(entry.alert.resetsAt) : null;
+    if (resetMs !== null && Number.isFinite(resetMs) && resetMs <= now) continue;
+    const prev = byKey.get(key);
+    if (!prev || entry.alert.state === 'exhausted') byKey.set(key, entry.alert);
+  }
+  return [...byKey.values()];
+}
+
+/** Stop monitoring and discard any pending coalesced deliveries (fencing in-flight batches). */
+export function stopQuotaStallMonitor(): void {
+  stopHandle?.();
 }
 
 /**
@@ -606,6 +741,8 @@ export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () 
       clearTimeout(flushTimer);
       flushTimer = null;
     }
+    pending.clear();
+    monitorGeneration++;
     stopHandle = null;
   };
   return stopHandle;
@@ -625,6 +762,8 @@ export async function _resetQuotaStallMonitorForTesting(): Promise<void> {
     flushTimer = null;
   }
   pending.clear();
+  agentGenerations.clear();
+  monitorGeneration++;
   await deliveryChain;
   deliveryChain = Promise.resolve();
   deps = defaultDeps;

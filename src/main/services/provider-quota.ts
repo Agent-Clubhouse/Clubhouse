@@ -25,6 +25,8 @@ import {
   type QuotaSource,
   type QuotaView,
   type QuotaWindow,
+  type QuotaWindowName,
+  type QuotaWindowView,
 } from '../../shared/helper-routing';
 import type { UsageLimit } from '../../shared/chat/events';
 import { getProvider } from '../orchestrators';
@@ -71,8 +73,6 @@ interface QuotaEntry {
   readAt?: number;
   failedAt?: number;
   inFlight?: Promise<SettledRead>;
-  /** Set when noteProviderFailure synthesized a fallback cooldown reset rather than a provider-reported reset. */
-  syntheticResetAt?: number;
   /**
    * Auto leaves this provider alone until the last of these ends.
    * Explicit starts aren't affected. By kind, since one can be cleared and the
@@ -106,10 +106,72 @@ function emitQuotaSignal(signal: ProviderQuotaSignal): void {
   }
 }
 
-/** True when `resetsAtMs` matches a fallback cooldown synthesized by noteProviderFailure rather than a provider-reported reset. */
-export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number): boolean {
-  const synthetic = entries.get(providerId)?.syntheticResetAt;
-  return synthetic !== undefined && Math.abs(synthetic - resetsAtMs) <= 1_000;
+function windowWireName(window: QuotaWindow): QuotaWindowName {
+  if (window.name === 'week') return 'weekly';
+  if (window.name === '5h') return 'fiveHour';
+  if (window.name === 'agy_bucket') {
+    const mapped = antigravityBucketWindowName(window.window ?? '');
+    if (mapped === 'week') return 'weekly';
+    if (mapped === '5h') return 'fiveHour';
+  }
+  if (window.name.startsWith('week:') || window.name === 'week_opus' || window.name === 'week_sonnet') {
+    return `model:${window.name.replace(/^week[:_]/, '')}`;
+  }
+  return 'other';
+}
+
+/**
+ * True when `resetsAtMs` matches a per-window fallback cooldown synthesized by
+ * `noteProviderFailure` rather than a provider-reported reset.
+ */
+export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number, windowName?: QuotaWindowName | null): boolean {
+  const windows = entries.get(providerId)?.windows;
+  if (!windows?.length || !Number.isFinite(resetsAtMs)) return false;
+  return windows.some((w) => {
+    if (!w.syntheticReset || w.resetsAt === undefined || Math.abs(w.resetsAt - resetsAtMs) > 1_000) return false;
+    if (!windowName) return true;
+    return windowWireName(w).toLowerCase() === windowName.toLowerCase();
+  });
+}
+
+function maskWindowView<T extends QuotaWindowView>(providerId: string, view: T, windowName?: QuotaWindowName): T {
+  if (!view.resetsAt) return view;
+  const ms = Date.parse(view.resetsAt);
+  if (view.syntheticReset || (Number.isFinite(ms) && isSyntheticQuotaReset(providerId, ms, windowName))) {
+    const { syntheticReset: _drop, ...rest } = view;
+    return { ...rest, resetsAt: null } as T;
+  }
+  return view;
+}
+
+/**
+ * Return a copy of `view` with any synthetic fallback cooldown reset masked to
+ * `null` so remote surfaces never export a local cooldown as a provider reset.
+ */
+export function maskSyntheticQuotaView(providerId: string, view: QuotaView): QuotaView {
+  const maskTopReset = (): string | null | undefined => {
+    if (view.resetsAt === undefined) return undefined;
+    if (view.resetsAt === null) return null;
+    const ms = Date.parse(view.resetsAt);
+    return Number.isFinite(ms) && isSyntheticQuotaReset(providerId, ms, view.limitingWindow) ? null : view.resetsAt;
+  };
+  return {
+    ...view,
+    ...(view.resetsAt !== undefined && { resetsAt: maskTopReset() }),
+    ...(view.weekly && { weekly: maskWindowView(providerId, view.weekly, 'weekly') }),
+    ...(view.fiveHour && { fiveHour: maskWindowView(providerId, view.fiveHour, 'fiveHour') }),
+    ...(view.otherWindows && { otherWindows: view.otherWindows.map((w) => maskWindowView(providerId, w, 'other')) }),
+    ...(view.modelWindows && {
+      modelWindows: view.modelWindows.map((w) => maskWindowView(providerId, w, `model:${w.name}` as QuotaWindowName)),
+    }),
+    ...(view.buckets && {
+      buckets: view.buckets.map((b) => {
+        const mapped = antigravityBucketWindowName(b.window);
+        const name: QuotaWindowName | undefined = mapped === 'week' ? 'weekly' : mapped === '5h' ? 'fiveHour' : undefined;
+        return maskWindowView(providerId, b, name);
+      }),
+    }),
+  };
 }
 
 function entryFor(providerId: string): QuotaEntry {
@@ -147,7 +209,6 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       entry.source = 'cli_query';
       entry.notApplicable = reading.kind === 'not_applicable';
       entry.windows = reading.kind === 'windows' ? reading.windows : [];
-      entry.syntheticResetAt = undefined;
       const plan = reading.kind === 'windows' ? reading.calibrationPlan : undefined;
       if (plan !== entry.calibrationPlan || !entry.calibrationGeneration) entry.calibrationGeneration = plan ? randomUUID() : undefined;
       entry.calibrationPlan = plan;
@@ -303,10 +364,14 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
   if (counted.length === 0) return;
   for (const limit of counted) {
     const known = entry.windows.find((w) => w.name === limit.window);
+    const hasAuthoritativeReset = limit.resetsAt !== undefined;
     const next: QuotaWindow = {
       name: limit.window,
       ...(limit.utilization !== undefined ? { usedPercent: Math.round(limit.utilization * 100) } : known?.usedPercent !== undefined ? { usedPercent: known.usedPercent } : {}),
-      ...(limit.resetsAt !== undefined ? { resetsAt: limit.resetsAt } : known?.resetsAt !== undefined ? { resetsAt: known.resetsAt } : {}),
+      ...(hasAuthoritativeReset ? { resetsAt: limit.resetsAt } : known?.resetsAt !== undefined ? { resetsAt: known.resetsAt } : {}),
+      // Preserve per-window synthetic provenance if the carried reset came from a fallback cooldown;
+      // an authoritative resetsAt on this window clears it for this window only.
+      ...(!hasAuthoritativeReset && known?.syntheticReset ? { syntheticReset: true } : {}),
       // Only the provider's own word: `ok` clears an earlier one, and silence keeps it.
       ...(limit.status === 'exceeded' || (limit.status === undefined && known?.limitReached) ? { limitReached: true } : {}),
       asOf: now,
@@ -314,7 +379,6 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
     entry.windows = [...entry.windows.filter((w) => w.name !== limit.window), next];
   }
   entry.notApplicable = false;
-  entry.syntheticResetAt = undefined;
   entry.source = 'session_event';
 }
 
@@ -361,14 +425,14 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
       ? resetsAt ?? entry.windows
-        .filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now && !isSyntheticQuotaReset(providerId, w.resetsAt))
+        .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
         .map((w) => w.resetsAt!)
         .sort((a, b) => b - a)[0]
       : undefined;
+    const isSynthetic = !(knownReset && knownReset > now);
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     if (kind === 'quota') {
-      entry.syntheticResetAt = knownReset && knownReset > now ? undefined : until;
       const activeWindows = entry.windows.filter((w) =>
         (w.resetsAt === undefined || w.resetsAt > now)
         && (w.name === '5h' || w.name === 'week' || (w.name === 'agy_bucket' && antigravityBucketWindowName(w.window ?? '') !== null)));
@@ -377,12 +441,16 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
       if (target) {
+        const { syntheticReset: _prevSynthetic, ...rest } = target;
         entry.windows = [
           ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
-          { ...target, limitReached: true, resetsAt: until, asOf: now },
+          { ...rest, limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
         ];
       } else {
-        entry.windows = [...entry.windows.filter((w) => w.name !== 'window'), { name: 'window', limitReached: true, resetsAt: until, asOf: now }];
+        entry.windows = [
+          ...entry.windows.filter((w) => w.name !== 'window'),
+          { name: 'window', limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
+        ];
       }
       entry.source = 'session_event';
       entry.notApplicable = false;
@@ -466,7 +534,7 @@ export function watchSessionQuota(): () => void {
         const providerId = running.orchestrator;
         const knownReset = kind === 'quota'
           ? entryFor(providerId).windows
-            .filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now && !isSyntheticQuotaReset(providerId, w.resetsAt))
+            .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
             .map((w) => w.resetsAt!)
             .sort((a, b) => b - a)[0]
           : undefined;

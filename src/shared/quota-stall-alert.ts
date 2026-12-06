@@ -96,6 +96,13 @@ export interface EvaluateQuotaOptions {
   nearLimitPercent?: number;
 }
 
+export interface ReadableQuotaWindow {
+  windowName: QuotaWindowName;
+  usedPercent: number;
+  resetsAt: string | null;
+  limitReached: boolean;
+}
+
 /** Single-line sanitized display text: strips control chars and bounds length. */
 export function sanitizeAlertLabel(value: unknown, maxLen = 80, fallback = 'unknown'): string {
   if (typeof value !== 'string') return fallback;
@@ -172,7 +179,8 @@ export function evaluateQuotaForAgent(
   if (projected.state === 'unknown') return { kind: 'unknown' };
 
   const baseView = pickWindowView(projected, projected.limitingWindow);
-  const baseReset = strictIsoTimestamp(baseView?.resetsAt ?? projected.resetsAt);
+  const baseSynthetic = baseView?.syntheticReset === true;
+  const baseReset = baseSynthetic ? null : strictIsoTimestamp(baseView?.resetsAt ?? projected.resetsAt);
   const baseResetMs = parseMs(baseReset);
   const baseExpired = baseResetMs !== null && baseResetMs <= now;
 
@@ -192,7 +200,7 @@ export function evaluateQuotaForAgent(
     const modelLower = options.model.trim().toLowerCase();
     for (const mw of projected.modelWindows) {
       if (!mw || typeof mw.name !== 'string' || mw.name.toLowerCase() !== modelLower) continue;
-      const resetsAt = strictIsoTimestamp(mw.resetsAt);
+      const resetsAt = mw.syntheticReset ? null : strictIsoTimestamp(mw.resetsAt);
       const resetMs = parseMs(resetsAt);
       if (resetMs !== null && resetMs <= now) continue;
       const usedPercent = validPercent(mw.usedPercent);
@@ -250,6 +258,56 @@ export function evaluateQuotaForAgent(
   };
 }
 
+/**
+ * Extract every currently readable, non-expired window from a QuotaView so
+ * per-window hysteresis recovery updates each known window independently while
+ * leaving absent/unknown windows untouched.
+ */
+export function extractReadableWindows(
+  providerId: string,
+  quota: QuotaView | undefined,
+  now: number,
+  options: Pick<EvaluateQuotaOptions, 'model'> = {},
+): ReadableQuotaWindow[] {
+  if (!quota || quota.state === 'unknown') return [];
+  const projected = antigravityAutoQuota(providerId, quota, now, options.model ? { model: options.model } : {});
+  if (projected.state === 'unknown') return [];
+
+  const out: ReadableQuotaWindow[] = [];
+  const pushWindow = (windowName: QuotaWindowName, view: QuotaWindowView | null | undefined): void => {
+    if (!view) return;
+    const usedPercent = validPercent(view.usedPercent);
+    if (usedPercent === null) return;
+    const rawReset = strictIsoTimestamp(view.resetsAt);
+    const rawResetMs = parseMs(rawReset);
+    if (rawResetMs !== null && rawResetMs <= now) return;
+    out.push({
+      windowName,
+      usedPercent,
+      resetsAt: view.syntheticReset ? null : rawReset,
+      limitReached: view.limitReached === true,
+    });
+  };
+
+  pushWindow('weekly', projected.weekly);
+  pushWindow('fiveHour', projected.fiveHour);
+
+  if (options.model && providerId !== 'antigravity-cli' && projected.modelWindows?.length) {
+    const modelLower = options.model.trim().toLowerCase();
+    for (const mw of projected.modelWindows) {
+      if (!mw || typeof mw.name !== 'string' || mw.name.toLowerCase() !== modelLower) continue;
+      pushWindow(`model:${mw.name}` as QuotaWindowName, mw);
+    }
+  }
+
+  if (projected.otherWindows?.length) {
+    const other = pickWindowView(projected, 'other');
+    pushWindow('other', other);
+  }
+
+  return out;
+}
+
 // ── Deduplication & Hysteresis ──────────────────────────────────────────────
 
 export interface QuotaAlertTrackerOptions {
@@ -301,7 +359,16 @@ export class QuotaAlertTracker {
       : DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS;
   }
 
-  /** Record a candidate alert. Returns true when it should be emitted, false when deduplicated. */
+  /** Read-only check: true when `alert` is not currently deduplicated. */
+  wouldEmit(alert: QuotaStallAlert, now: number): boolean {
+    this.prune(now);
+    const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
+    const nextResetMs = parseMs(alert.resetsAt);
+    const prev = this.entries.get(key);
+    return !prev || this.shouldEmit(prev, alert.state, nextResetMs, now);
+  }
+
+  /** Record a delivered alert. Returns true when it was newly emitted, false when deduplicated. */
   recordAlert(alert: QuotaStallAlert, now: number): boolean {
     this.prune(now);
     const key = quotaAlertKey(alert.machine.id, alert.agent.id, alert.provider, alert.limitingWindow);
@@ -328,6 +395,14 @@ export class QuotaAlertTracker {
     return true;
   }
 
+  /** Drop all tracked entries for a stopped or deleted agent. */
+  clearAgent(machineId: string, agentId: string): void {
+    const prefix = `${machineId.toLowerCase()}|${agentId}|`;
+    for (const key of [...this.entries.keys()]) {
+      if (key.startsWith(prefix)) this.entries.delete(key);
+    }
+  }
+
   private shouldEmit(prev: TrackedAlertEntry, nextState: QuotaAlertState, nextResetMs: number | null, now: number): boolean {
     // Escalation from approaching stall to actually stalled always fires.
     if (prev.state === 'near_limit' && nextState === 'exhausted') return true;
@@ -344,8 +419,52 @@ export class QuotaAlertTracker {
   }
 
   /**
-   * Observe a healthy reading for an agent/provider. Re-arms tracked alerts when
-   * the window rolled over or usage dropped below the hysteresis clear threshold.
+   * Update hysteresis recovery independently for each readable window.
+   * Unknown or absent windows are never cleared here.
+   */
+  recordWindowReadings(
+    machineId: string,
+    agentId: string,
+    provider: string,
+    windows: readonly ReadableQuotaWindow[],
+    now: number,
+  ): void {
+    this.prune(now);
+    if (windows.length === 0) return;
+    const prefix = `${machineId.toLowerCase()}|${agentId}|${provider}|`;
+    const byWindow = new Map<string, ReadableQuotaWindow>();
+    for (const w of windows) byWindow.set(w.windowName.toLowerCase(), w);
+
+    for (const [key, entry] of [...this.entries]) {
+      if (!key.startsWith(prefix)) continue;
+      if (entry.resetsAtMs !== null && now >= entry.resetsAtMs) {
+        this.entries.delete(key);
+        continue;
+      }
+      if (entry.alert.limitingWindow === null) {
+        // Re-arm an unknown-window runtime stall only if every readable window is clearly healthy.
+        if (windows.every((w) => !w.limitReached && w.usedPercent < this.clearPercent)) {
+          this.entries.delete(key);
+        }
+        continue;
+      }
+      const reading = byWindow.get(entry.alert.limitingWindow.toLowerCase());
+      // Window not present in this reading -> unknown; leave untouched.
+      if (!reading || reading.limitReached) continue;
+      const nextResetMs = parseMs(reading.resetsAt);
+      if (entry.resetsAtMs !== null && nextResetMs !== null && !sameReset(entry.resetsAtMs, nextResetMs)) {
+        this.entries.delete(key);
+        continue;
+      }
+      if (reading.usedPercent < this.clearPercent) {
+        this.entries.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Observe a single healthy window reading for an agent/provider. Re-arms
+   * tracked alerts when the window rolled over or usage dropped below clearPercent.
    */
   recordHealthy(
     machineId: string,
@@ -356,24 +475,27 @@ export class QuotaAlertTracker {
     resetsAt: string | null,
     now: number,
   ): void {
+    if (limitingWindow !== null && usedPercent !== null) {
+      this.recordWindowReadings(machineId, agentId, provider, [
+        { windowName: limitingWindow, usedPercent, resetsAt, limitReached: false },
+      ], now);
+      return;
+    }
     this.prune(now);
     const prefix = `${machineId.toLowerCase()}|${agentId}|${provider}|`;
     const nextResetMs = parseMs(resetsAt);
     for (const [key, entry] of [...this.entries]) {
       if (!key.startsWith(prefix)) continue;
-      // Clear expired entries regardless of window name.
       if (entry.resetsAtMs !== null && now >= entry.resetsAtMs) {
         this.entries.delete(key);
         continue;
       }
-      // If a matching window (or runtime stall) rolled over to a new reset time, re-arm.
       const sameWindow = entry.alert.limitingWindow === limitingWindow || entry.alert.limitingWindow === null;
       if (!sameWindow) continue;
       if (entry.resetsAtMs !== null && nextResetMs !== null && !sameReset(entry.resetsAtMs, nextResetMs)) {
         this.entries.delete(key);
         continue;
       }
-      // Hysteresis: only re-arm once usage clearly drops below the clear threshold.
       if (usedPercent !== null && usedPercent < this.clearPercent) {
         this.entries.delete(key);
       }
