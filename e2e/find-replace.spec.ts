@@ -44,7 +44,7 @@ test.describe.configure({ mode: 'serial' });
 async function focusEditor() {
   const viewLines = window.locator('.monaco-editor .view-lines').first();
   await viewLines.click();
-  await expect(window.locator('.monaco-editor .view-overlays.focused').first()).toBeVisible({ timeout: 5_000 });
+  await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 5_000 });
 }
 
 /** Focus the editor on a known repeated keyword token (`export` appears on lines 2 and 6). */
@@ -54,7 +54,7 @@ async function focusEditorOnExportToken() {
   }).first();
   await expect(exportToken).toBeVisible({ timeout: 5_000 });
   await exportToken.click();
-  await expect(window.locator('.monaco-editor .view-overlays.focused').first()).toBeVisible({ timeout: 5_000 });
+  await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 5_000 });
   await expect(window.locator('.monaco-editor .cursors-layer > .cursor')).toHaveCount(1, { timeout: 3_000 });
 }
 
@@ -383,10 +383,12 @@ test.describe('Find/Replace Console Errors', () => {
 
   test('exercise find/replace to collect any errors', async () => {
     await openFind();
+    const findInput = window.locator('.find-widget .find-part textarea.input').first();
     const matchInfo = window.locator('.find-widget .matchesCount');
     await window.keyboard.press('ControlOrMeta+a');
     await window.keyboard.type('name', { delay: 30 });
-    await expect(matchInfo).toHaveText(/\d+\s+of\s+[2-9]\d*/, { timeout: 5_000 });
+    await expect(findInput).toHaveValue('name', { timeout: 3_000 });
+    await expect(matchInfo).toHaveText(/\d+\s+of\s+7/, { timeout: 5_000 });
     const initialMatch = (await matchInfo.textContent()) ?? '';
 
     await window.keyboard.press('Enter');
