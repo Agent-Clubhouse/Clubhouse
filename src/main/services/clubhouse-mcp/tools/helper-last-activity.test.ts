@@ -183,15 +183,15 @@ describe('list_helpers lastActivity (#4945)', () => {
 
     // 15 minutes later: turn starts and streams output.
     clock = t0 + 15 * 60_000;
-    driver.last.emit({ type: 'turn_started', data: {} });
-    driver.last.emit({ type: 'agent_message_chunk', data: { text: 'Investigating...' } });
+    driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+    driver.last.emit({ type: 'agent_message_chunk', data: { messageId: 'm-1', text: 'Investigating...' } });
     await flush();
     [helper] = parse(await callTool('orch', 'list_helpers', {})).helpers;
     expect(helper.lastActivity).toBe(new Date(clock).toISOString());
 
     // 22 minutes after spawn: helper invokes a tool call.
     clock = t0 + 22 * 60_000;
-    driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-1', toolName: 'read_file', title: 'Read file', status: 'in_progress' } });
+    driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-1', kind: 'read', toolName: 'read_file', title: 'Read file', status: 'in_progress' } });
     await flush();
     [helper] = parse(await callTool('orch', 'list_helpers', {})).helpers;
     expect(helper.lastActivity).toBe(new Date(clock).toISOString());
@@ -271,14 +271,14 @@ describe('list_helpers lastActivity (#4945)', () => {
     // Advance to T0 + 30 min.
     const t30 = t0 + 30 * 60_000;
     clock = t30;
-    driver.last.emit({ type: 'agent_message_chunk', data: { text: 'Done.' } });
+    driver.last.emit({ type: 'agent_message_chunk', data: { messageId: 'm-2', text: 'Done.' } });
     await flush();
     let [helper] = parse(await callTool('orch', 'list_helpers', {})).helpers;
     expect(helper.lastActivity).toBe(new Date(t30).toISOString());
 
     // Clock steps backwards: lastActivity must not regress.
     clock = t0 + 5 * 60_000;
-    driver.last.emit({ type: 'agent_message_chunk', data: { text: 'Late chunk' } });
+    driver.last.emit({ type: 'agent_message_chunk', data: { messageId: 'm-3', text: 'Late chunk' } });
     await flush();
     [helper] = parse(await callTool('orch', 'list_helpers', {})).helpers;
     expect(helper.lastActivity).toBe(new Date(t30).toISOString());

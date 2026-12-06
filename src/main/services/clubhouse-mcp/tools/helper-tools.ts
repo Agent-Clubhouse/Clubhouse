@@ -319,6 +319,8 @@ function notifyOrchestrator(orchestratorId: string, text: string): void {
  * twice.
  */
 const spawnFailures = new Map<string, string>();
+/** Highest activity timestamp (epoch ms) observed per helper in this run, so lastActivity never moves backwards. */
+const highWaterActivity = new Map<string, number>();
 /** Background starts still running, for tests. */
 const inflight = new Set<Promise<void>>();
 
@@ -1210,7 +1212,7 @@ export function helperStatus(helper: DurableAgentConfig): { status: HelperStatus
   return { status: 'sleeping' };
 }
 
-/** The latest time Clubhouse saw the helper do anything: a session, a sleep, its creation. */
+/** The latest time Clubhouse saw the helper do anything: live runtime activity, a session, a sleep, its creation. */
 function lastActivity(helper: DurableAgentConfig): string | undefined {
   const times = [
     helper.createdAt,
@@ -1218,8 +1220,25 @@ function lastActivity(helper: DurableAgentConfig): string | undefined {
     helper.lastSleep?.at,
     ...(helper.sessionHistory ?? []).map((s) => s.lastActiveAt),
   ].filter((t): t is string => !!t && !Number.isNaN(Date.parse(t)));
-  if (times.length === 0) return undefined;
-  return times.reduce((a, b) => (Date.parse(a) >= Date.parse(b) ? a : b));
+  let best = times.length > 0
+    ? times.reduce((a, b) => (Date.parse(a) >= Date.parse(b) ? a : b))
+    : undefined;
+  let bestMs = best ? Date.parse(best) : -Infinity;
+
+  const live = getAgentRuntime(helper.id)?.getLastActivity?.();
+  if (typeof live === 'number' && Number.isFinite(live) && live > bestMs) {
+    best = new Date(live).toISOString();
+    bestMs = live;
+  }
+
+  const prev = highWaterActivity.get(helper.id);
+  if (prev !== undefined && prev > bestMs) {
+    return new Date(prev).toISOString();
+  }
+  if (Number.isFinite(bestMs)) {
+    highWaterActivity.set(helper.id, bestMs);
+  }
+  return best;
 }
 
 export async function describeHelper({ projectPath, config: helper }: HelperEntry, projects: readonly Project[]): Promise<Record<string, unknown>> {
@@ -1856,6 +1875,7 @@ export function _resetHelperToolsForTesting(): void {
   unwatchStartRequests?.();
   resetHelperSpawning();
   spawnFailures.clear();
+  highWaterActivity.clear();
   inflight.clear();
   startChain = Promise.resolve();
   lastApprovalNotice.clear();

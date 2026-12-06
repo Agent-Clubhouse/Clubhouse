@@ -14,7 +14,7 @@ import type { PasteSubmitTiming } from '../../orchestrators';
 import { agentRegistry } from '../agent-registry';
 import * as permissionQueue from '../annex-permission-queue';
 import { onAgentExit } from '../agent-exit-broadcast';
-import { hookTurnState } from '../app-event-bus';
+import { hookTurnActivity, hookTurnState } from '../app-event-bus';
 import type {
   AgentRuntime,
   ContentBlock,
@@ -86,6 +86,14 @@ export class PtyAgentRuntime implements AgentRuntime {
 
   hasReceivedInput(): boolean {
     return ptyManager.hasReceivedInput(this.agentId);
+  }
+
+  getLastActivity(): number | null {
+    const ptyAt = ptyManager.getLastActivity(this.agentId);
+    const hookAt = hookTurnActivity(this.agentId) ?? null;
+    if (ptyAt === null) return hookAt;
+    if (hookAt === null) return ptyAt;
+    return Math.max(ptyAt, hookAt);
   }
 
   async sendMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
