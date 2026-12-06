@@ -61,6 +61,8 @@ import {
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
+import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
+import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
 import { isRemoteDetailsQuery, type RemoteDetailsQuery } from '../../shared/remote-details-query';
@@ -3907,6 +3909,14 @@ export const remoteRunTranscript = {
   info: (machine: string, agentId: string) => readRemoteRunTranscriptInfo(requestSatelliteRaw, machine, agentId),
   page: (machine: string, agentId: string, offset: number, limit: number) => readRemoteRunTranscriptPage(requestSatelliteRaw, machine, agentId, offset, limit),
   from: (machine: string, agentId: string, cursor: number) => readRemoteRunTranscriptFrom(requestSatelliteRaw, machine, agentId, cursor),
+};
+
+/** Full read and partial write of a remote durable agent's saved record (#4667). */
+export const remoteDurableConfig = {
+  get: (machine: string, projectId: string, agentId: string, forLaunch = false) =>
+    readRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, forLaunch),
+  update: (machine: string, projectId: string, agentId: string, patch: RemoteDurableConfigPatch) =>
+    updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

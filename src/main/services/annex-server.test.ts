@@ -16570,6 +16570,94 @@ describe('annex-server', () => {
       expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
     });
   });
+
+  describe('remote durable config routes (#4667)', () => {
+    it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
+      const saved = {
+        id: 'durable-1',
+        name: 'Builder',
+        color: 'indigo',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        orchestrator: 'claude-code' as const,
+        model: 'opus',
+        effort: 'medium',
+        persona: 'legacy-qa',
+        clubhouseModeOverride: false,
+        freeAgentMode: true,
+        mission: 'legacy-mission',
+        buildCommand: 'npm run build',
+        testCommand: 'npm test',
+        lintCommand: 'npm run lint',
+        sourceControlProvider: 'github' as const,
+        quickAgentDefaults: { systemPrompt: 'Original', defaultModel: 'sonnet', freeAgentMode: true },
+        mcpIds: ['ado'],
+        mcpConfigs: { ado: { '--org': 'contoso', '--token': 'ghp_1234567890abcdefghij123456' } },
+      };
+      let current = structuredClone(saved);
+      vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project', path: '/test/project' }] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockImplementation(async (_p, id) => (id === 'durable-1' ? structuredClone(current) : null));
+      vi.mocked(agentConfigModule.updateDurableConfig).mockImplementation(async (_p, _id, updates) => {
+        current = { ...current, ...updates } as typeof current;
+      });
+
+      const { port } = await startAndPair();
+
+      // Unpaired caller is refused.
+      asUnpaired();
+      const unpairedGet = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-1/durable-config');
+      expect([401, 403]).toContain(unpairedGet.status);
+
+      asUnpaired();
+      const unpairedPatch = await request(port, 'PATCH', '/api/v1/projects/proj-1/agents/durable-1/durable-config', { effort: 'high' });
+      expect([401, 403]).toContain(unpairedPatch.status);
+
+      // Malformed IDs are refused.
+      const badId = await request(port, 'GET', '/api/v1/projects/..%2Fetc/agents/durable-1/durable-config');
+      expect(badId.status).toBe(400);
+      const badAgent = await request(port, 'PATCH', '/api/v1/projects/proj-1/agents/..%2Fbad/durable-config', { effort: 'high' });
+      expect(badAgent.status).toBe(400);
+
+      // Unknown project or agent returns 404.
+      expect((await request(port, 'GET', '/api/v1/projects/missing/agents/durable-1/durable-config')).status).toBe(404);
+      expect((await request(port, 'GET', '/api/v1/projects/proj-1/agents/missing/durable-config')).status).toBe(404);
+
+      // Paired GET returns full record with redacted MCP token.
+      const getRes = await request(port, 'GET', '/api/v1/projects/proj-1/agents/durable-1/durable-config');
+      expect(getRes.status).toBe(200);
+      expect(getRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+      const getJson = JSON.parse(getRes.body);
+      expect(getJson.config.effort).toBe('medium');
+      expect(getJson.config.persona).toBe('legacy-qa');
+      expect(getJson.config.mcpConfigs.ado['--org']).toBe('contoso');
+      expect(getJson.config.mcpConfigs.ado['--token']).toBe('<redacted>');
+
+      // Disallowed fields (e.g. sandbox, orchestrator) are rejected with 400.
+      const badPatch = await request(port, 'PATCH', '/api/v1/projects/proj-1/agents/durable-1/durable-config', { sandbox: 'danger-full-access' });
+      expect(badPatch.status).toBe(400);
+
+      // Partial PATCH updates requested fields and preserves unset and legacy fields.
+      const patchRes = await request(port, 'PATCH', '/api/v1/projects/proj-1/agents/durable-1/durable-config', {
+        effort: 'high',
+        buildCommand: 'pnpm build',
+        sourceControlProvider: 'azure-devops',
+        quickAgentDefaults: { systemPrompt: 'Updated' },
+        mcpConfigs: { ado: { '--org': 'fabrikam' } },
+      });
+      expect(patchRes.status).toBe(200);
+      expect(patchRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+      const patchJson = JSON.parse(patchRes.body);
+      expect(patchJson.config.effort).toBe('high');
+      expect(patchJson.config.buildCommand).toBe('pnpm build');
+      expect(patchJson.config.sourceControlProvider).toBe('azure-devops');
+      expect(patchJson.config.persona).toBe('legacy-qa');
+      expect(patchJson.config.clubhouseModeOverride).toBe(false);
+      expect(patchJson.config.quickAgentDefaults).toMatchObject({ systemPrompt: 'Updated', defaultModel: 'sonnet', freeAgentMode: true });
+      expect(patchJson.config.mcpConfigs.ado['--org']).toBe('fabrikam');
+      expect(patchJson.config.mcpConfigs.ado['--token']).toBe('<redacted>');
+      // The real token in storage was preserved.
+      expect(current.mcpConfigs.ado['--token']).toBe('ghp_1234567890abcdefghij123456');
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.

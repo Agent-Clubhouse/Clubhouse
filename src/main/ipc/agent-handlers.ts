@@ -1,4 +1,5 @@
 import { addressFromNamespacedId } from '../../shared/agent-address';
+import { isSafeRemoteConfigId, type RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { switchDurableAgentRuntime } from '../services/agent-runtime-switch';
 import * as runtimeProjects from '../services/project-store';
 import type { RuntimeMode } from '../../shared/agent-runtime-switch';
@@ -220,6 +221,26 @@ function remoteRunTarget(agentId: string): { machine: string; agentId: string } 
   return { machine: target.machine, agentId: target.agentId };
 }
 
+/** A remote durable agent (`remote||machine||projectId`, `remote||machine||agentId`), or null when both are local. */
+function remoteDurableTarget(projectRef: string, agentId: string): { machine: string; projectId: string; agentId: string } | null {
+  const projectRemote = projectRef.startsWith('remote||');
+  const agentRemote = agentId.startsWith('remote||');
+  if (!projectRemote && !agentRemote) return null;
+  if (!projectRemote || !agentRemote) throw new Error('Invalid remote agent');
+  const project = addressFromNamespacedId(projectRef);
+  const agent = addressFromNamespacedId(agentId);
+  if (
+    !project?.machine || !agent?.machine
+    || project.machine !== agent.machine
+    || project.machine.length > 256
+    || !isSafeRemoteConfigId(project.agentId)
+    || !isSafeRemoteConfigId(agent.agentId)
+  ) {
+    throw new Error('Invalid remote agent');
+  }
+  return { machine: project.machine, projectId: project.agentId, agentId: agent.agentId };
+}
+
 export function registerAgentHandlers(): void {
   forwardConfigChanges();
   ipcMain.handle(IPC.AGENT.LIST_DURABLE, withValidatedArgs(
@@ -368,6 +389,10 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.GET_DURABLE_CONFIG, withValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, forLaunch) => {
+      const remote = remoteDurableTarget(projectPath, agentId);
+      if (remote) {
+        return (await import('../services/annex-client')).remoteDurableConfig.get(remote.machine, remote.projectId, remote.agentId, forLaunch === true);
+      }
       const config = await agentConfig.getDurableConfig(projectPath, agentId, ...(forLaunch ? [{ forLaunch: true }] : []));
       return config ? withSavedAccess(config, projectPath) : config;
     },
@@ -376,6 +401,11 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(IPC.AGENT.UPDATE_DURABLE_CONFIG, withValidatedArgs(
     [stringArg(), stringArg(), objectArg<DurableConfigUpdates>()],
     async (_event, projectPath, agentId, updates) => {
+      const remote = remoteDurableTarget(projectPath, agentId);
+      if (remote) {
+        await (await import('../services/annex-client')).remoteDurableConfig.update(remote.machine, remote.projectId, remote.agentId, updates as RemoteDurableConfigPatch);
+        return;
+      }
       return agentConfig.updateDurableConfig(projectPath, agentId, updates);
     },
   ));
