@@ -4972,19 +4972,21 @@ const durableConfigHostDeps = {
     updates: Parameters<typeof agentConfig.updateDurableConfig>[2],
     precondition?: Parameters<typeof agentConfig.updateDurableConfig>[4],
   ) => agentConfig.updateDurableConfig(projectPath, agentId, updates, undefined, precondition),
-  withSavedAccess,
+  withSavedAccess: <T extends Parameters<typeof withSavedAccess>[0]>(agent: T) => withSavedAccess(agent),
 };
 
 const agentConfigParityHostDeps = {
   getDurableConfig: (projectPath: string, agentId: string) => agentConfig.getDurableConfig(projectPath, agentId),
   resolveOrchestrator: (projectPath: string, orchestrator?: string) => resolveOrchestrator(projectPath, orchestrator),
-  withAgentTransition,
+  withAgentTransition: <T>(agentId: string, fn: () => Promise<T>) => withAgentTransition(agentId, fn),
   readMcpConfig: (worktreePath: string, conv?: agentSettingsService.SettingsConventions) =>
     agentSettingsService.readMcpConfig(worktreePath, conv),
   deleteSkill: (worktreePath: string, skillName: string, conv?: agentSettingsService.SettingsConventions) =>
     agentSettingsService.deleteSkill(worktreePath, skillName, conv),
-  getProjectConfigBreakdown,
-  removePluginInjectionItem,
+  getProjectConfigBreakdown: (...args: Parameters<typeof getProjectConfigBreakdown>) =>
+    getProjectConfigBreakdown(...args),
+  removePluginInjectionItem: (...args: Parameters<typeof removePluginInjectionItem>) =>
+    removePluginInjectionItem(...args),
 };
 
 const pluginAgentConfigHostDeps = {
@@ -4992,7 +4994,8 @@ const pluginAgentConfigHostDeps = {
     await pluginManifestRegistry.initializeTrustedManifests();
     return pluginManifestRegistry.getManifest(pluginId);
   },
-  updateProjectAgentDefaults: agentSettingsService.updateProjectAgentDefaults,
+  updateProjectAgentDefaults: (...args: Parameters<typeof agentSettingsService.updateProjectAgentDefaults>) =>
+    agentSettingsService.updateProjectAgentDefaults(...args),
   setPluginManagedParts: async (projectPath: string, pluginId: string, update: import('./plugin-parts').PluginManagedPartsUpdate) => {
     const { setPluginManagedParts } = await import('./plugin-parts');
     return setPluginManagedParts(projectPath, pluginId, update);
@@ -5001,10 +5004,14 @@ const pluginAgentConfigHostDeps = {
     const { readPluginManagedParts } = await import('./plugin-parts');
     return readPluginManagedParts(projectPath, pluginId);
   },
-  writeSourceSkillContent: agentSettingsService.writeSourceSkillContent,
-  deleteSourceSkill: agentSettingsService.deleteSourceSkill,
-  writeSourceAgentTemplateContent: agentSettingsService.writeSourceAgentTemplateContent,
-  deleteSourceAgentTemplate: agentSettingsService.deleteSourceAgentTemplate,
+  writeSourceSkillContent: (...args: Parameters<typeof agentSettingsService.writeSourceSkillContent>) =>
+    agentSettingsService.writeSourceSkillContent(...args),
+  deleteSourceSkill: (...args: Parameters<typeof agentSettingsService.deleteSourceSkill>) =>
+    agentSettingsService.deleteSourceSkill(...args),
+  writeSourceAgentTemplateContent: (...args: Parameters<typeof agentSettingsService.writeSourceAgentTemplateContent>) =>
+    agentSettingsService.writeSourceAgentTemplateContent(...args),
+  deleteSourceAgentTemplate: (...args: Parameters<typeof agentSettingsService.deleteSourceAgentTemplate>) =>
+    agentSettingsService.deleteSourceAgentTemplate(...args),
 };
 
 const handleDurableConfigGetRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
