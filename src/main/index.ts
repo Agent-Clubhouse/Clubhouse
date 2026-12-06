@@ -368,6 +368,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:agent', 'warn', 'The durable-agent Auto failover monitor did not start', { meta: { code: codeOf(err) } });
     }
+    // Time-bounded Scribe runtime loop (#4755, part of #4748).
+    try {
+      const { startScribeRuntime } = await import('./services/scribe/scribe-runtime');
+      if (!startupLifetime.signal.aborted) stopScribeRuntime = startScribeRuntime();
+    } catch (err) {
+      appLog('core:scribe', 'warn', 'The Scribe runtime did not start', { meta: { code: codeOf(err) } });
+    }
     startDevicePresence();
     publishAppStarted();
   }).catch((err) => {
@@ -593,6 +600,7 @@ app.on('activate', async () => {
 let stopQuotaStallMonitor: (() => void) | null = null;
 let stopScribeInactivityEngine: (() => void) | null = null;
 let stopDurableAutoFailover: (() => void) | null = null;
+let stopScribeRuntime: (() => void) | null = null;
 setShutdownBegin(() => {
   startupCanCreateWindow = false;
   startupLifetime.abort();
@@ -603,6 +611,8 @@ setShutdownBegin(() => {
   stopScribeInactivityEngine = null;
   stopDurableAutoFailover?.();
   stopDurableAutoFailover = null;
+  stopScribeRuntime?.();
+  stopScribeRuntime = null;
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();

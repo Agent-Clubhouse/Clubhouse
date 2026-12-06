@@ -3567,6 +3567,8 @@ export async function beginDurableCreation(
     ...(parentAgentId !== undefined && params.disposable ? { disposable: true } : {}),
     ...(isControllerHelper ? { controllerHelper: true as const } : {}),
     ...(isControllerHelper && params.targetProjectPath ? { targetProjectPath: params.targetProjectPath } : {}),
+    ...(params.scribe ? { scribe: true as const } : {}),
+    ...(params.scribe && params.scribeTargets ? { scribeTargets: [...params.scribeTargets] } : {}),
     // Clubhouse Mode was retired (#2901). A new agent never used it, so the switch to managed
     // must not take it for one that did where the old setting is still on for the project (D59).
     ...(legacyClubhouseModeEnabled(projectPath) ? { clubhouseModeOverride: true } : {}),

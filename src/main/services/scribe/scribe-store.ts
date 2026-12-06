@@ -27,7 +27,9 @@ import {
   onScribeCollectedEvent,
   type ScribeCollectedEvent,
   type ScribeCollectedEventType,
+  type ScribeTarget,
 } from './event-collector';
+import type { ScribeInactivityAlert } from './inactivity-alerts';
 import {
   ensureContainedPrivateDir,
   getScribeEpisodesDir,
@@ -81,9 +83,11 @@ import {
   type ScribeRawRecord,
   type ScribeRecord,
   type ScribeRegistryFile,
+  type ScribeSandboxMode,
   type ScribeSpendSummary,
   type ScribeStatus,
   type ScribeUpdateFindingInput,
+  type ScribeWakePolicy,
 } from './scribe-types';
 
 export const DEFAULT_SEGMENT_MAX_BYTES = 1024 * 1024; // 1 MB per rotated JSONL segment
@@ -128,6 +132,18 @@ export interface RegisterScribeInput {
   helperAgentId?: string;
   cursor?: number;
   expiresAt?: string;
+  brief?: string;
+  goals?: string[];
+  targets?: ScribeTarget[];
+  wakePolicy?: ScribeWakePolicy;
+  inactivityAlerts?: ScribeInactivityAlert[];
+  createdBy?: 'user' | 'dispatcher';
+  wakeActionKey?: string;
+  sandboxMode?: ScribeSandboxMode;
+  provider?: string;
+  model?: string;
+  effort?: string | null;
+  lastPassAt?: number;
 }
 
 export interface AppendRawResult {
@@ -269,7 +285,14 @@ function cloneSpend(spend: ScribeSpendSummary): ScribeSpendSummary {
 }
 
 function cloneRecord(rec: ScribeRecord): ScribeRecord {
-  return { ...rec, spend: cloneSpend(rec.spend) };
+  return {
+    ...rec,
+    spend: cloneSpend(rec.spend),
+    ...(rec.goals ? { goals: [...rec.goals] } : {}),
+    ...(rec.targets ? { targets: rec.targets.map((t) => ({ ...t })) } : {}),
+    ...(rec.wakePolicy ? { wakePolicy: { ...rec.wakePolicy, ...(rec.wakePolicy.throttle ? { throttle: { ...rec.wakePolicy.throttle } } : {}) } } : {}),
+    ...(rec.inactivityAlerts ? { inactivityAlerts: rec.inactivityAlerts.map((a) => ({ ...a, ...(a.targets ? { targets: a.targets.map((t) => ({ ...t })) } : {}) })) } : {}),
+  };
 }
 
 function addNullableMetric(a: number | null, b: number | null | undefined): number | null {
@@ -607,6 +630,20 @@ export class ScribeStore {
                   createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : this.now(),
                   updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : this.now(),
                   ...(typeof rec.expiresAt === 'string' ? { expiresAt: rec.expiresAt } : {}),
+                  ...(typeof rec.brief === 'string' ? { brief: rec.brief } : {}),
+                  ...(Array.isArray(rec.goals) ? { goals: rec.goals.filter((g): g is string => typeof g === 'string').slice(0, 20) } : {}),
+                  ...(Array.isArray(rec.targets) ? { targets: rec.targets } : {}),
+                  ...(rec.wakePolicy && typeof rec.wakePolicy === 'object' ? { wakePolicy: rec.wakePolicy } : {}),
+                  ...(Array.isArray(rec.inactivityAlerts) ? { inactivityAlerts: rec.inactivityAlerts } : {}),
+                  ...(rec.createdBy === 'user' || rec.createdBy === 'dispatcher' ? { createdBy: rec.createdBy } : {}),
+                  ...(typeof rec.wakeActionKey === 'string' && rec.wakeActionKey ? { wakeActionKey: rec.wakeActionKey } : {}),
+                  ...(rec.sandboxMode === 'read-only' || rec.sandboxMode === 'full_access' || rec.sandboxMode === 'inherited'
+                    ? { sandboxMode: rec.sandboxMode }
+                    : {}),
+                  ...(typeof rec.provider === 'string' && rec.provider ? { provider: rec.provider } : {}),
+                  ...(typeof rec.model === 'string' && rec.model ? { model: rec.model } : {}),
+                  ...(rec.effort === null || typeof rec.effort === 'string' ? { effort: rec.effort } : {}),
+                  ...(typeof rec.lastPassAt === 'number' && Number.isFinite(rec.lastPassAt) ? { lastPassAt: rec.lastPassAt } : {}),
                 });
               }
             } catch {
@@ -709,6 +746,26 @@ export class ScribeStore {
       const scrubbedTitle = input.title !== undefined
         ? scrubScribeText(input.title, { maxChars: 200, mode: 'prose' }).text
         : existing?.title;
+      const scrubbedBrief = input.brief !== undefined
+        ? scrubScribeText(input.brief, { maxChars: 4000, mode: 'prose' }).text
+        : existing?.brief;
+      const scrubbedGoals = input.goals !== undefined
+        ? input.goals.slice(0, 20).map((g) => scrubScribeText(g, { maxChars: 400, mode: 'prose' }).text).filter(Boolean)
+        : existing?.goals;
+      const targets = input.targets !== undefined ? input.targets.map((t) => ({ ...t })) : existing?.targets;
+      const wakePolicy = input.wakePolicy !== undefined ? { ...input.wakePolicy } : existing?.wakePolicy;
+      const inactivityAlerts = input.inactivityAlerts !== undefined
+        ? input.inactivityAlerts.map((a) => ({ ...a, ...(a.targets ? { targets: a.targets.map((t) => ({ ...t })) } : {}) }))
+        : existing?.inactivityAlerts;
+      const createdBy = input.createdBy ?? existing?.createdBy;
+      const wakeActionKey = input.wakeActionKey !== undefined
+        ? (input.wakeActionKey || undefined)
+        : existing?.wakeActionKey;
+      const sandboxMode = input.sandboxMode ?? existing?.sandboxMode;
+      const provider = input.provider ?? existing?.provider;
+      const model = input.model ?? existing?.model;
+      const effort = input.effort !== undefined ? input.effort : existing?.effort;
+      const lastPassAt = input.lastPassAt !== undefined ? input.lastPassAt : existing?.lastPassAt;
       const next: ScribeRecord = {
         id,
         ...(scrubbedTitle !== undefined ? { title: scrubbedTitle } : {}),
@@ -727,6 +784,18 @@ export class ScribeStore {
         ...(input.expiresAt !== undefined
           ? { expiresAt: input.expiresAt }
           : (existing?.expiresAt !== undefined ? { expiresAt: existing.expiresAt } : {})),
+        ...(scrubbedBrief !== undefined ? { brief: scrubbedBrief } : {}),
+        ...(scrubbedGoals !== undefined ? { goals: scrubbedGoals } : {}),
+        ...(targets !== undefined ? { targets } : {}),
+        ...(wakePolicy !== undefined ? { wakePolicy } : {}),
+        ...(inactivityAlerts !== undefined ? { inactivityAlerts } : {}),
+        ...(createdBy !== undefined ? { createdBy } : {}),
+        ...(wakeActionKey !== undefined ? { wakeActionKey } : {}),
+        ...(sandboxMode !== undefined ? { sandboxMode } : {}),
+        ...(provider !== undefined ? { provider } : {}),
+        ...(model !== undefined ? { model } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        ...(lastPassAt !== undefined ? { lastPassAt } : {}),
       };
       this.scribes.set(id, next);
       await this.persistRegistry();

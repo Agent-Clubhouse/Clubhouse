@@ -616,6 +616,8 @@ export const ATTR = {
     // Scribe storage and on-demand search (#4754)
     'scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding',
     'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings',
+    // Scribe runtime lifecycle tools (#4755)
+    'start_scribe', 'update_scribe', 'extend_scribe', 'stop_scribe', 'list_scribes',
     'other',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),

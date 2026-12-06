@@ -772,6 +772,10 @@ export interface StartDurableCreationParams extends DurableWorktreeOptions {
   controllerHelper?: true;
   /** Target git repository path for a project-targeted controller helper (#4749). */
   targetProjectPath?: string;
+  /** Observe-only Scribe helper (#4750, #4755): enforces `facts.scribe` minimal grant profile. */
+  scribe?: true;
+  /** Scoped target grants for an observe-only Scribe helper (#4750, #4755). */
+  scribeTargets?: import('./agent-grants').GrantTarget[];
 }
 
 /** Maps an orchestrator ID to its wrapper subcommand */

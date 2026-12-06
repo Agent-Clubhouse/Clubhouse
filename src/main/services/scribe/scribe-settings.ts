@@ -18,6 +18,8 @@ export const MAX_SCRIBE_RAW_CAP_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 export const MAX_SCRIBE_EPISODES_CAP_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 
 export interface ScribeSettings {
+  /** Optional user on/off toggle for Scribe; absent means enabled (#4878). */
+  enabled?: boolean;
   /** Total byte budget for `<baseDir>/scribe/raw/`. Default: 50 MB. */
   rawMaxBytes: number;
   /** Total byte budget for `<baseDir>/scribe/episodes/`. Default: 20 MB. */
@@ -53,6 +55,9 @@ function normalizeScribeSettings(raw: Record<string, unknown>): ScribeSettings {
     MAX_SCRIBE_EPISODES_CAP_BYTES,
   );
   const out: ScribeSettings = { rawMaxBytes, episodesMaxBytes };
+  if (typeof raw.enabled === 'boolean') {
+    out.enabled = raw.enabled;
+  }
   if (typeof raw.perScribeSoftRawBytes === 'number' && Number.isFinite(raw.perScribeSoftRawBytes) && raw.perScribeSoftRawBytes >= MIN_SCRIBE_CAP_BYTES) {
     out.perScribeSoftRawBytes = Math.min(rawMaxBytes, Math.floor(raw.perScribeSoftRawBytes));
   }
@@ -66,13 +71,21 @@ const store = createSettingsStore<ScribeSettings>(
   {
     audit: {
       key: 'scribe',
-      keys: ['rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes'],
+      keys: ['enabled', 'rawMaxBytes', 'episodesMaxBytes', 'perScribeSoftRawBytes'],
     },
   },
 );
 
 export const getScribeSettings = store.get;
 export const saveScribeSettings = store.save;
+
+/**
+ * Read-only check for the Scribe on/off toggle: absent means enabled; only an
+ * explicit `enabled: false` disables Scribe. Never writes or deletes settings.
+ */
+export function isScribeEnabled(): boolean {
+  return store.get().enabled !== false;
+}
 
 export async function updateScribeSettings(
   fn: (current: ScribeSettings) => ScribeSettings,
