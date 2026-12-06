@@ -1,38 +1,78 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void) }));
+const w = vi.hoisted(() => ({ enabled: true, access: 'open', version: 1, removed: false, disabled: [] as string[], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, census: vi.fn(), afterCensus: undefined as undefined | (() => void), lastSelection: undefined as unknown, lastActor: undefined as any }));
 vi.mock('./agent-provider-control', () => ({
-  previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any) => { await actor.assertAuthorized(); return { canSave: true }; },
-  changeAgentProvider: async (_p: string, _t: string, _v: string, _s: string, actor: any) => { if (w.revoke) w.control = 'ask-everything'; if (w.revokeBinding) w.disabled = ['read_output']; await actor.assertAuthorized(); w.commits++; return { status: 'changed' }; },
+  previewAgentProvider: async (_p: string, _t: string, _v: string, actor: any, _g?: number, selection?: unknown) => { w.lastActor = actor; w.lastSelection = selection; await actor.assertAuthorized(); return { canSave: true }; },
+  changeAgentProvider: async (_p: string, _t: string, _v: string, _s: string, actor: any, selection?: unknown) => { w.lastActor = actor; w.lastSelection = selection; if (w.revoke) w.control = 'ask-everything'; if (w.revokeBinding) w.disabled = ['read_output']; await actor.assertAuthorized(); actor.assertCommitAuthorized?.(); w.commits++; return { status: 'changed' }; },
 }));
 vi.mock('./agent-registry', () => ({ agentRegistry: { get: () => ({ projectPath: '/dispatcher' }) } }));
 vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => w.enabled }));
 vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ mcpCallAccess: () => w.access }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getVersion: () => w.version, getBindingsForAgent: () => [{ targetId: 'target', targetKind: 'agent', disabledTools: w.disabled }] } }));
 vi.mock('./persisted-bindings', () => ({ isBindingRemovedByUser: () => w.removed }));
-vi.mock('./dispatcher-connections', () => ({ readAgentCensus: w.census, isConnectedOrchestrator: () => w.connected && !w.helper }));
+vi.mock('./dispatcher-connections', () => ({
+  readAgentCensus: w.census,
+  isLinkableAgent: () => w.connected && !w.helper,
+  isConnectedOrchestrator: () => w.connected && !w.helper && w.orchestrate,
+}));
 vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordDispatcherControl: vi.fn(() => true), auditString: (s: string) => s }));
 vi.mock('./project-store', () => ({ list: async () => [{ path: '/project', id: 'project' }] }));
 vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
 import { dispatcherProviderControl } from './dispatcher-provider-control';
 const run = () => dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'token' });
 beforeEach(() => {
-  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined });
+  Object.assign(w, { enabled: true, access: 'open', version: 1, removed: false, disabled: [], control: 'hands-off', connected: true, orchestrate: true, helper: false, commits: 0, revoke: false, revokeBinding: false, afterCensus: undefined, lastSelection: undefined, lastActor: undefined });
   w.census.mockReset().mockImplementation(async () => {
     await Promise.resolve(); w.afterCensus?.();
-    return { registered: new Set(['/project']), unreadable: new Set(), agents: new Map([['target', { projectPath: '/project', agent: { id: 'target' }, policy: { control: w.control } }]]) };
+    return { registered: new Set(['/project']), unreadable: new Set(), agents: new Map([['target', { projectPath: '/project', agent: { id: 'target' }, policy: { control: w.control, orchestrate: w.orchestrate, connectToDispatcher: w.connected } }]]) };
   });
 });
 it.each(['hands-off', 'ask-before-start'])('saves under existing %s control without starting', async (control) => { w.control = control; expect(await run()).toMatchObject({ status: 'changed' }); expect(w.commits).toBe(1); });
+it('allows a connected non-orchestrator durable agent (isLinkableAgent, #4765)', async () => {
+  w.orchestrate = false;
+  expect(await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli' })).toMatchObject({ canSave: true });
+  expect(await run()).toMatchObject({ status: 'changed' });
+  expect(w.commits).toBe(1);
+});
 it.each([
   ['enabled', false, 'not_dispatcher'], ['access', 'report_only', 'not_dispatcher'], ['removed', true, 'permission_revoked'],
-  ['disabled', ['sleep_agent'], 'tool_denied'], ['disabled', ['change_provider'], 'tool_denied'], ['connected', false, 'not_connected_orchestrator'],
-  ['helper', true, 'not_connected_orchestrator'], ['control', 'ask-everything', 'control_requires_user'],
+  ['disabled', ['sleep_agent'], 'tool_denied'], ['disabled', ['change_provider'], 'tool_denied'], ['connected', false, 'not_connected_to_dispatcher'],
+  ['helper', true, 'not_connected_to_dispatcher'], ['control', 'ask-everything', 'control_requires_user'],
 ] as const)('refuses %s=%s', async (key, value, code) => { Object.assign(w, { [key]: value }); await expect(run()).rejects.toMatchObject({ code }); expect(w.commits).toBe(0); });
 it('rechecks the target policy at commit', async () => { w.revoke = true; await expect(run()).rejects.toMatchObject({ code: 'control_requires_user' }); expect(w.commits).toBe(0); });
 it('does not expose arbitrary settings, self or unwired targets', async () => {
-  await expect(dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'x', model: 'anything' })).rejects.toMatchObject({ code: 'invalid_args' });
+  await expect(dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'x', access: 'full_access' })).rejects.toMatchObject({ code: 'invalid_args' });
+  await expect(dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'x', freeAgentMode: true })).rejects.toMatchObject({ code: 'invalid_args' });
   await expect(dispatcherProviderControl('dispatcher', 'dispatcher', false, { provider: 'codex-cli' })).rejects.toMatchObject({ code: 'self_target' });
   await expect(dispatcherProviderControl('dispatcher', 'other', false, { provider: 'codex-cli' })).rejects.toMatchObject({ code: 'permission_revoked' });
+});
+it('maps optional v2 contractVersion, model and effort to ProviderSelection while keeping v1 when omitted (#4765)', async () => {
+  await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli' });
+  expect(w.lastSelection).toBeUndefined();
+  await dispatcherProviderControl('dispatcher', 'target', false, { provider: 'codex-cli', contractVersion: 2 });
+  expect(w.lastSelection).toEqual({ contractVersion: 2 });
+  expect(typeof w.lastActor.assertCommitAuthorized).toBe('function');
+  await dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'tok', model: 'gpt-5.4', effort: 'high' });
+  expect(w.lastSelection).toEqual({ contractVersion: 2, model: { kind: 'selected', id: 'gpt-5.4' }, effort: 'high' });
+  await dispatcherProviderControl('dispatcher', 'target', true, { provider: 'codex-cli', expectedState: 'tok', model: null, effort: null });
+  expect(w.lastSelection).toEqual({ contractVersion: 2, model: { kind: 'provider_default' }, effort: null });
+});
+it.each([
+  { provider: 'codex-cli', contractVersion: 1 },
+  { provider: 'codex-cli', contractVersion: 3 },
+  { provider: 'codex-cli', contractVersion: '2' },
+  { provider: 'codex-cli', model: '' },
+  { provider: 'codex-cli', model: 'default' },
+  { provider: 'codex-cli', model: 'a'.repeat(257) },
+  { provider: 'codex-cli', model: 'bad\nmodel' },
+  { provider: 'codex-cli', model: 7 },
+  { provider: 'codex-cli', effort: '' },
+  { provider: 'codex-cli', effort: 'a'.repeat(65) },
+  { provider: 'codex-cli', effort: 'high\x00' },
+  { provider: 'codex-cli', effort: true },
+  { provider: 'bad\nprovider' },
+])('refuses invalid v2/selection arguments %j', async (args) => {
+  await expect(dispatcherProviderControl('dispatcher', 'target', false, args)).rejects.toMatchObject({ code: 'invalid_args' });
+  expect(w.commits).toBe(0);
 });
 
 it('rejects a change to this wire at commit', async () => { w.revokeBinding = true; await expect(run()).rejects.toMatchObject({ code: 'permission_revoked' }); expect(w.commits).toBe(0); });
@@ -114,12 +154,20 @@ describe('own Dispatcher control for another computer', () => {
   });
   it.each([
     ['enabled', false, 'not_dispatcher'], ['access', 'report_only', 'not_dispatcher'], ['removed', true, 'permission_revoked'],
-    ['disabled', ['sleep_agent'], 'tool_denied'], ['disabled', ['change_provider'], 'tool_denied'], ['connected', false, 'not_connected_orchestrator'],
+    ['disabled', ['sleep_agent'], 'tool_denied'], ['disabled', ['change_provider'], 'tool_denied'], ['connected', false, 'not_connected_to_dispatcher'],
     ['control', 'ask-everything', 'control_requires_user'],
   ] as const)('still refuses %s=%s exactly as locally', async (key, value, code) => {
     Object.assign(w, { [key]: value });
     await expect(ownRun()).rejects.toMatchObject({ code });
     expect(w.commits).toBe(0);
+  });
+  it('allows non-orchestrator connected agents and v2 model/effort remotely (#4765)', async () => {
+    w.orchestrate = false;
+    await expect(dispatcherProviderControl('dispatcher', 'target', true,
+      { provider: 'codex-cli', expectedState: 'token', contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+      { key: 'own', assertAuthorized: vi.fn(), ownDispatcher: true })).resolves.toMatchObject({ status: 'changed' });
+    expect(w.lastSelection).toEqual({ contractVersion: 2, model: { kind: 'selected', id: 'gpt-5.4' }, effort: 'high' });
+    expect(w.commits).toBe(1);
   });
   it('refuses when the fence closes before the commit', async () => {
     w.revoke = false;

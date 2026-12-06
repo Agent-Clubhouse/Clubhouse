@@ -1254,6 +1254,45 @@ describe('AgentTools', () => {
       expect(native).toHaveBeenCalledExactlyOnceWith('dispatcher-1', 'orch-1', change, args);
     });
 
+    it.each([false, true])('accepts optional v2 contractVersion, model and effort (including null) on provider tools (change=%s, #4765)', async (change) => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const control = await import('../../dispatcher-provider-control');
+      const native = vi.spyOn(control, 'dispatcherProviderControl').mockResolvedValue({ status: change ? 'changed' : 'preview' } as never);
+      const suffix = change ? 'change_provider' : 'preview_provider';
+      for (const extra of [
+        { contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+        { contractVersion: 2, model: null, effort: null },
+      ]) {
+        native.mockClear();
+        const args = { provider: 'codex-cli', ...(change && { expectedState: 'reviewed' }), ...extra };
+        const result = await callTool('dispatcher-1', agentToolName(toTarget, suffix), args);
+        expect(result.isError, JSON.stringify(result)).toBeFalsy();
+        expect(native).toHaveBeenCalledExactlyOnceWith('dispatcher-1', 'orch-1', change, args);
+      }
+    });
+
+    it('preserves structured transition diagnostics from v2 provider errors (#4765)', async () => {
+      vi.spyOn(agentGrants, 'getAgentGrantChanges').mockReturnValue({ changes: [
+        { action: 'agent.configure', target: { kind: 'any' }, mode: 'allow' },
+      ] });
+      const { MobileControlError } = await import('../../mobile-control');
+      const control = await import('../../dispatcher-provider-control');
+      vi.spyOn(control, 'dispatcherProviderControl').mockRejectedValueOnce(
+        new MobileControlError('managed_preparation_retained', 409, 'failed', 'Native preparation may remain.', {
+          transition: { status: 'not_applied', persisted: false, savedUnchanged: true, nativePreparation: 'may_remain' },
+        }),
+      );
+      const result = await callTool('dispatcher-1', agentToolName(toTarget, 'change_provider'), { provider: 'codex-cli', expectedState: 'tok', contractVersion: 2 });
+      expect(result.isError).toBe(true);
+      expect(JSON.parse(result.content[0].text!)).toEqual({
+        status: 'blocked',
+        code: 'managed_preparation_retained',
+        transition: { status: 'not_applied', persisted: false, savedUnchanged: true, nativePreparation: 'may_remain' },
+      });
+    });
+
     it('MCP05 threads only the main-owned recipient admission and throwing authorization callbacks', async () => {
       let allowed = true;
       const locate = vi.fn();
