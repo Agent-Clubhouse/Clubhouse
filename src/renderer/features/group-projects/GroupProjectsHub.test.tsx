@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GroupProject, GroupProjectCoverage } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { useUIStore } from '../../stores/uiStore';
 import { GroupProjectsHub } from './GroupProjectsHub';
 import type { GroupProjectsView } from './groupProjectsNavStore';
 
@@ -35,14 +34,16 @@ beforeEach(() => {
 
 describe('GroupProjectsHub states', () => {
   it.each([
-    [{}, 'Post notifications: On'],
-    [{ pollingEnabled: false }, 'Post notifications: On'],
-    [{ grants: { deliver: 'off' } }, 'Post notifications: Off'],
-    [{ pollingEnabled: true }, 'Post notifications: On'],
-  ])('exposes the effective state in the row for %j', async (metadata, label) => {
+    [{}, null],
+    [{ pollingEnabled: false }, null],
+    [{ grants: { deliver: 'off' } }, 'Notifications off'],
+    [{ pollingEnabled: true }, null],
+  ])('shows a short state only when notifications are off for %j', async (metadata, label) => {
     vi.mocked(window.clubhouse.groupProject.list).mockResolvedValue([{ ...appGroup, metadata }]);
     render(<Harness />);
-    expect(await screen.findByRole('button', { name: 'Daily coordination' })).toHaveTextContent(label);
+    const row = await screen.findByRole('button', { name: 'Daily coordination' });
+    if (label) expect(row).toHaveTextContent(label);
+    else expect(row).not.toHaveTextContent(/Notifications|Post notifications/);
   });
 
   it('says it is loading, and keeps New group project off until the inventory is known', async () => {
@@ -79,20 +80,65 @@ describe('GroupProjectsHub states', () => {
 });
 
 describe('GroupProjectsHub list', () => {
-  it('sections by project and app-wide, with scope, reach and host in plain text', async () => {
+  it('renders compact one-line rows and collapses legacy groups into one review row', async () => {
     render(<Harness />);
     await screen.findByRole('button', { name: 'Daily coordination' });
     const headings = screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual(['Atlas', 'Beacon', 'Projects on Studio Mac', 'App-wide', 'Needs scope review']);
+    expect(headings).toEqual(['Atlas', 'Beacon', 'Projects on Studio Mac', 'App-wide']);
     const atlasRow = screen.getByRole('button', { name: 'Release checks' });
-    expect(atlasRow).toHaveTextContent('Scope: Atlas. Reach: This computer.');
-    expect(atlasRow).toHaveTextContent('Computer: This computer');
     expect(await within(atlasRow).findByText('2 members')).toBeInTheDocument();
+    expect(atlasRow).not.toHaveTextContent('Scope:');
+    expect(atlasRow).not.toHaveTextContent('Computer:');
+    expect(atlasRow).not.toHaveTextContent('Post notifications');
     const copyRow = screen.getByRole('button', { name: 'Release planning' });
-    expect(copyRow).toHaveTextContent('Scope: a project on Studio Mac. Reach: Network.');
-    expect(copyRow).toHaveTextContent('Computer: Studio Mac, offline. Showing a saved copy, 1 change waits for it.');
-    expect(screen.getByRole('button', { name: 'Legacy review' })).toHaveTextContent('Scope unresolved. Existing members kept.');
+    expect(copyRow).toHaveTextContent('Offline, 1 waiting');
+    expect(copyRow).toHaveTextContent('2 members');
+    expect(copyRow).not.toHaveTextContent('Computer:');
+    expect(screen.queryByRole('button', { name: 'Legacy review' })).not.toBeInTheDocument();
+    const legacyRow = screen.getByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('1 group needs a scope');
+    expect(within(legacyRow).getByRole('button', { name: 'Review' })).toBeInTheDocument();
     expect(screen.getByText(/Coverage not verified on this computer/)).toBeInTheDocument();
+  });
+
+  it('collapses multiple legacy groups into one row with the count and navigates to Review without modifying data', async () => {
+    const legacyTwo = group('g6', 'Old ops', { scope: undefined });
+    const legacyThree = group('g7', 'Old triage', { scope: undefined });
+    vi.mocked(window.clubhouse.groupProject.list).mockResolvedValue([atlasGroup, legacy, legacyTwo, legacyThree]);
+    const del = vi.spyOn(window.clubhouse.groupProject, 'delete');
+    const upd = vi.spyOn(window.clubhouse.groupProject, 'update');
+    const setScope = vi.spyOn(window.clubhouse.groupProject, 'setScope');
+    const onOpen = vi.fn();
+    render(<Harness onOpen={onOpen} />);
+    await screen.findByRole('button', { name: 'Release checks' });
+    const before = JSON.stringify(useGroupProjectStore.getState().projects);
+
+    const legacyRow = screen.getByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('3 groups need a scope');
+    const reviewButton = within(legacyRow).getByRole('button', { name: 'Review' });
+    expect(reviewButton).toHaveAccessibleDescription('3 groups need a scope');
+    fireEvent.click(reviewButton);
+
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
+    expect(screen.queryByTestId('group-projects-legacy-row')).not.toBeInTheDocument();
+    const list = screen.getByRole('list', { name: 'Needs scope review group projects' });
+    expect(within(list).getByRole('button', { name: 'Legacy review' })).toBeInTheDocument();
+    expect(within(list).getByRole('button', { name: 'Old ops' })).toBeInTheDocument();
+    expect(within(list).getByRole('button', { name: 'Old triage' })).toBeInTheDocument();
+    // No repeated boilerplate lines on each legacy row.
+    expect(list).not.toHaveTextContent('Scope unresolved');
+
+    fireEvent.click(within(list).getByRole('button', { name: 'Old ops' }));
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith('g6');
+
+    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Group Projects');
+    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('3 groups need a scope');
+
+    expect(del).not.toHaveBeenCalled();
+    expect(upd).not.toHaveBeenCalled();
+    expect(setScope).not.toHaveBeenCalled();
+    expect(JSON.stringify(useGroupProjectStore.getState().projects)).toBe(before);
   });
 
   it('opens a group by its id when its row is clicked', async () => {
@@ -113,6 +159,11 @@ describe('GroupProjectsHub list', () => {
     expect(screen.queryByRole('button', { name: 'Daily coordination' })).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'atlas' } });
     expect(screen.getByRole('button', { name: 'Release checks' })).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'legacy' } });
+    expect(screen.getByText('1 group project')).toBeInTheDocument();
+    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('1 matching group needs a scope');
+    expect(within(screen.getByTestId('group-projects-legacy-row')).getByRole('button', { name: 'Review' }))
+      .toHaveAccessibleDescription('1 matching group needs a scope');
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(screen.getByText('No matches.')).toBeInTheDocument();
     expect(screen.queryByText('No group projects yet.')).not.toBeInTheDocument();
@@ -170,6 +221,9 @@ describe('GroupProjectsHub project view (lens)', () => {
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
     await screen.findByRole('button', { name: 'Release checks' });
     fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
+    const legacyRow = await screen.findByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('1 group needs a scope');
+    fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
     expect(await screen.findByRole('button', { name: 'Legacy review' })).toBeInTheDocument();
   });
 
@@ -206,12 +260,12 @@ describe('GroupProjectsHub verified coverage (#3549)', () => {
   ] });
   const show = (list: GroupProjectCoverage[]) => vi.spyOn(window.clubhouse.groupProject, 'getCoverage').mockResolvedValue(list);
 
-  it('lists a copy linked to this project under the project, with what it covers', async () => {
+  it('lists a copy linked to this project under the project without stacking coverage prose in the row', async () => {
     show([linked]);
     render(<Harness initial={{ kind: 'project', projectId: 'p-atlas' }} />);
-    await screen.findByRole('button', { name: 'Release planning' });
+    const copyRow = await screen.findByRole('button', { name: 'Release planning' });
     await waitFor(() => expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent)).toEqual(['Atlas', 'App-wide']));
-    expect(screen.getByText('Covers Atlas, Atlas on Studio Mac.')).toBeInTheDocument();
+    expect(copyRow).toHaveTextContent('Offline, 1 waiting');
     expect(screen.queryByText(/Coverage not verified on this computer/)).not.toBeInTheDocument();
   });
 
@@ -236,16 +290,12 @@ describe('GroupProjectsHub verified coverage (#3549)', () => {
     expect(screen.getAllByText(/Coverage not verified on this computer/).length).toBeGreaterThan(0);
   });
 
-  it('offers a link for a repository match without linking, covering or including it', async () => {
+  it('keeps rows one-line without stacking repository match prose (Offer to link lives in Members)', async () => {
     show([coverage({ repositoryMatches: [{ projectId: 'p-atlas', name: 'Atlas' }] })]);
-    const openProjectSettings = vi.fn();
-    useUIStore.setState({ openProjectSettings });
     const link = vi.spyOn(window.clubhouse.groupProject, 'setAutomaticMembership');
     render(<Harness />);
-    const offer = await screen.findByRole('button', { name: 'Offer to link Atlas' });
-    expect(screen.getByText(/not linked, so it is not covered/)).toBeInTheDocument();
-    fireEvent.click(offer);
-    expect(openProjectSettings).toHaveBeenCalledExactlyOnceWith('p-atlas');
+    await screen.findByRole('button', { name: 'Release planning' });
+    expect(screen.queryByRole('button', { name: 'Offer to link Atlas' })).not.toBeInTheDocument();
     expect(link).not.toHaveBeenCalled();
   });
 });

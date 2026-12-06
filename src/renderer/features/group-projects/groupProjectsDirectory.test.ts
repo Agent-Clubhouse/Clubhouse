@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GroupProject, GroupProjectCoverage } from '../../../shared/group-project-types';
 import {
-  buildDirectory, coverageLine, coverageOf, COVERAGE_NOT_VERIFIED, matchesQuery, scopeKind, scopeReachLine, type DirectoryProject,
+  buildDirectory, coverageLine, coverageOf, COVERAGE_NOT_VERIFIED, matchesQuery, scopeKind, scopeReachLine, shortRowState, type DirectoryProject,
 } from './groupProjectsDirectory';
 
 const group = (id: string, name: string, over: Partial<GroupProject> = {}): GroupProject => ({
@@ -212,5 +212,37 @@ describe('verified network coverage (#3549)', () => {
     expect(coverageLine(cov({ localUnknown: true, complete: false }))).toBe(`${COVERAGE_NOT_VERIFIED}.`);
     expect(coverageLine(cov({ scoped: false }))).toBeNull();
     expect(coverageLine(undefined)).toBeNull();
+  });
+});
+
+describe('buildDirectory, review view', () => {
+  it('lists only unresolved legacy groups, counts hidden groups, and never modifies records', () => {
+    const secondLegacy = group('g8', 'Another legacy', { scope: undefined });
+    const input = [...all, secondLegacy];
+    const before = JSON.stringify(input);
+    const dir = buildDirectory(input, projects, { kind: 'review' }, '');
+    expect(dir.sections).toHaveLength(1);
+    expect(dir.sections[0].key).toBe('review');
+    expect(dir.sections[0].heading).toBe('Needs scope review');
+    expect(dir.sections[0].note).toBeUndefined();
+    expect(dir.sections[0].groups.map((g) => g.id)).toEqual(['g8', 'g6']);
+    expect(dir.shown).toBe(2);
+    expect(dir.hiddenByView).toBe(6);
+    expect(JSON.stringify(input)).toBe(before);
+  });
+});
+
+describe('shortRowState', () => {
+  it('returns null for normal local groups and a concise state for notable conditions', () => {
+    expect(shortRowState(atlasLocal)).toBeNull();
+    expect(shortRowState(appWide)).toBeNull();
+    expect(shortRowState(legacy)).toBeNull();
+    expect(shortRowState(appNetwork)).toBe('Network');
+    expect(shortRowState({ ...appWide, metadata: { grants: { deliver: 'off' } } })).toBe('Notifications off');
+    expect(shortRowState(replica, cov({ localUnknown: true, complete: false }))).toBe('Not verified');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 0, refusals: [] } })).toBe('Offline');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'cached', waitingWrites: 2, refusals: [] } })).toBe('Offline, 2 waiting');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'online', waitingWrites: 1, refusals: [] } })).toBe('1 waiting');
+    expect(shortRowState({ ...replica, network: { role: 'replica', state: 'host-removed', waitingWrites: 0, refusals: [] } })).toBe('Read-only');
   });
 });
