@@ -454,6 +454,38 @@ describe('annex-client', () => {
         }
       });
     });
+
+    it('requests agent parity read routes and refuses malformed ids before dialling (#4666)', async () => {
+      await host((route) => {
+        if (route.includes('/helpers')) return [];
+        if (route.includes('/dispose-checks')) return { dirty: 0, unpushed: 1, unmerged: 0 };
+        if (route.includes('/delete-helpers-preview')) return { ok: true, message: 'No helpers', helperIds: [] };
+        if (route.includes('/helper-access')) return { access: 'standard', permissionMode: 'default', capped: false, ceiling: 'standard' };
+        if (route.includes('/grants')) return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false };
+        if (route.includes('/grant-tools')) return { 'agent.read': ['read_output'] };
+        if (route.includes('/agent-backup')) return null;
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestAgentHelpers(fingerprint, 'p1', 'a1', { recursive: false, includeDisposed: true })).resolves.toEqual([]);
+        await expect(annexClient.requestAgentDisposeChecks(fingerprint, 'p1', 'h1')).resolves.toEqual({ dirty: 0, unpushed: 1, unmerged: 0 });
+        await expect(annexClient.requestAgentDeleteHelpersPreview(fingerprint, 'p1', 'a1', 'dispose')).resolves.toEqual({ ok: true, message: 'No helpers', helperIds: [] });
+        await expect(annexClient.requestAgentHelperAccess(fingerprint, 'p1', 'a1', 'claude-code')).resolves.toEqual({ access: 'standard', permissionMode: 'default', capped: false, ceiling: 'standard' });
+        await expect(annexClient.requestAgentGrants(fingerprint, 'p1', 'a1')).resolves.toEqual({ rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false });
+        await expect(annexClient.requestAgentGrantTools(fingerprint)).resolves.toEqual({ 'agent.read': ['read_output'] });
+        await expect(annexClient.requestAgentBackupInfo(fingerprint, 'p1')).resolves.toBeNull();
+        expect(asked).toEqual([
+          '/api/v1/projects/p1/agents/a1/helpers?recursive=false&includeDisposed=true',
+          '/api/v1/projects/p1/agents/h1/dispose-checks',
+          '/api/v1/projects/p1/agents/a1/delete-helpers-preview?choice=dispose',
+          '/api/v1/projects/p1/agents/a1/helper-access?helperProvider=claude-code',
+          '/api/v1/projects/p1/agents/a1/grants',
+          '/api/v1/app/grant-tools',
+          '/api/v1/projects/p1/agent-backup',
+        ]);
+        await expect(annexClient.requestAgentGrants(fingerprint, '../bad', 'a1')).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(7);
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {

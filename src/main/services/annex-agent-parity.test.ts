@@ -1,0 +1,193 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { DurableAgentConfig, HelperCascadeResult, HelperDisposeChecks, Project } from '../../shared/types';
+import type { HelperAccessResolution } from '../../shared/orchestration-policy';
+import type { AgentGrantsView, GrantToolMap } from '../../shared/agent-grant-changes';
+import {
+  isValidHelperProvider,
+  isValidParityId,
+  agentBackupPath,
+  agentDeleteHelpersPreviewPath,
+  agentDisposeChecksPath,
+  agentGrantsPath,
+  agentHelperAccessPath,
+  agentHelpersPath,
+  GRANT_TOOLS_PATH,
+} from '../../shared/remote-agent-parity';
+import {
+  createAnnexAgentParityHost,
+  type AnnexAgentParityDeps,
+} from './annex-agent-parity';
+
+const PROJECT_A: Project = { id: 'proj_a', name: 'Project A', path: '/workspace/a' };
+const PROJECT_B: Project = { id: 'proj_b', name: 'Project B', path: '/workspace/b' };
+const DISPATCHER_PROJECT: Project = { id: '__dispatcher__', name: 'Dispatcher', path: '/app/dispatcher' };
+
+function makeConfig(overrides: Partial<DurableAgentConfig> = {}): DurableAgentConfig {
+  return {
+    id: 'helper_1',
+    name: 'calm-otter',
+    color: 'indigo',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    parentAgentId: 'orch_1',
+    ...overrides,
+  };
+}
+
+function makeDeps(overrides: Partial<AnnexAgentParityDeps> = {}): AnnexAgentParityDeps {
+  return {
+    listProjects: vi.fn(async () => [PROJECT_A, PROJECT_B]),
+    dispatcherFolderProject: vi.fn((id: string) => (id === '__dispatcher__' ? DISPATCHER_PROJECT : undefined)),
+    listHelpersEverywhere: vi.fn(async () => [
+      { projectPath: PROJECT_A.path, config: makeConfig({ id: 'h1' }) },
+      { projectPath: PROJECT_B.path, config: makeConfig({ id: 'h2', disposedAt: '2026-01-02T00:00:00.000Z' }) },
+    ]),
+    getDisposeChecks: vi.fn(async (): Promise<HelperDisposeChecks> => ({ dirty: 1, unpushed: 2, unmerged: 0 })),
+    resolveHelpersForDelete: vi.fn(async (): Promise<HelperCascadeResult> => ({ ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] })),
+    resolveHelperLaunchSettings: vi.fn(async (): Promise<HelperAccessResolution> => ({
+      access: 'standard',
+      permissionMode: 'default',
+      capped: false,
+      ceiling: 'standard',
+    })),
+    readAgentGrants: vi.fn(async (): Promise<AgentGrantsView> => ({
+      rows: [],
+      carried: [],
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+    })),
+    grantToolMap: vi.fn((): GrantToolMap => ({ 'agent.read': ['read_output'] })),
+    getBackupInfo: vi.fn(async () => ({ backupAgents: [makeConfig({ id: 'recovered_1' })], currentCount: 0, recoveryRequired: true })),
+    ...overrides,
+  };
+}
+
+describe('remote-agent-parity shared validators and paths (#4666)', () => {
+  it('accepts normal ids and refuses empty, traversal, slash, whitespace, @, control and overlong ids', () => {
+    expect(isValidParityId('proj_a')).toBe(true);
+    expect(isValidParityId('__dispatcher__')).toBe(true);
+    expect(isValidParityId('agent-1.2_3')).toBe(true);
+    for (const bad of ['', '.', '..', '../etc', 'a/b', 'a\\b', 'a b', 'agent@host', 'a\0b', 'a\nb', 'x'.repeat(241), null, 42]) {
+      expect(isValidParityId(bad), String(bad)).toBe(false);
+    }
+  });
+
+  it('validates helperProvider identifiers strictly', () => {
+    expect(isValidHelperProvider('claude-code')).toBe(true);
+    expect(isValidHelperProvider('codex_cli')).toBe(true);
+    for (const bad of ['', '../x', 'a/b', 'a b', 'x'.repeat(65), null]) {
+      expect(isValidHelperProvider(bad), String(bad)).toBe(false);
+    }
+  });
+
+  it('builds canonical route paths', () => {
+    expect(agentHelpersPath('proj_a', 'orch_1', { recursive: true, includeDisposed: true }))
+      .toBe('/api/v1/projects/proj_a/agents/orch_1/helpers?recursive=true&includeDisposed=true');
+    expect(agentDisposeChecksPath('proj_a', 'h1')).toBe('/api/v1/projects/proj_a/agents/h1/dispose-checks');
+    expect(agentDeleteHelpersPreviewPath('proj_a', 'orch_1', 'dispose'))
+      .toBe('/api/v1/projects/proj_a/agents/orch_1/delete-helpers-preview?choice=dispose');
+    expect(agentHelperAccessPath('proj_a', 'orch_1', 'claude-code'))
+      .toBe('/api/v1/projects/proj_a/agents/orch_1/helper-access?helperProvider=claude-code');
+    expect(agentGrantsPath('proj_a', 'orch_1')).toBe('/api/v1/projects/proj_a/agents/orch_1/grants');
+    expect(GRANT_TOOLS_PATH).toBe('/api/v1/app/grant-tools');
+    expect(agentBackupPath('proj_a')).toBe('/api/v1/projects/proj_a/agent-backup');
+  });
+});
+
+describe('annex-agent-parity host read handlers (#4666)', () => {
+  it('lists cross-project and disposed helpers with projectIds through listHelpersEverywhere', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    const reply = await host.readHelpers('proj_a', 'orch_1', new URLSearchParams('recursive=false&includeDisposed=true'), () => true);
+    expect(reply.status).toBe(200);
+    expect(deps.listHelpersEverywhere).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', { recursive: false, includeDisposed: true });
+    expect(reply.body).toEqual([
+      { projectId: 'proj_a', projectPath: PROJECT_A.path, config: expect.objectContaining({ id: 'h1' }) },
+      { projectId: 'proj_b', projectPath: PROJECT_B.path, config: expect.objectContaining({ id: 'h2', disposedAt: '2026-01-02T00:00:00.000Z' }) },
+    ]);
+  });
+
+  it('rejects malformed ids and invalid query params on readHelpers without calling host services', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    expect(await host.readHelpers('..', 'orch_1', new URLSearchParams(), () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.readHelpers('proj_a', '%E0%A4%A', new URLSearchParams(), () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.readHelpers('proj_a', 'orch_1', new URLSearchParams('recursive=yes'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    expect(await host.readHelpers('proj_a', 'orch_1', new URLSearchParams('extra=1'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    expect(deps.listHelpersEverywhere).not.toHaveBeenCalled();
+  });
+
+  it('reads dispose checks through agentConfig.getDisposeChecks', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    const reply = await host.readDisposeChecks('proj_a', 'h1', () => true);
+    expect(reply).toEqual({ status: 200, body: { dirty: 1, unpushed: 2, unmerged: 0 } });
+    expect(deps.getDisposeChecks).toHaveBeenCalledWith(PROJECT_A.path, 'h1');
+  });
+
+  it('previews resolve-helpers-for-delete strictly in dryRun mode', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    const reply = await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=dispose'), () => true);
+    expect(reply).toEqual({ status: 200, body: { ok: true, message: 'Would delete 1 helper(s)', helperIds: ['h1'] } });
+    expect(deps.resolveHelpersForDelete).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', 'dispose', { dryRun: true });
+
+    expect(await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams(), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    expect(await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=cancel'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+    expect(await host.readDeleteHelpersPreview('proj_a', 'orch_1', new URLSearchParams('choice=dispose&dryRun=false'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+  });
+
+  it('resolves helper launch access and maps missing orchestrator to 404', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    const reply = await host.readHelperAccess('proj_a', 'orch_1', new URLSearchParams('helperProvider=codex-cli'), () => true);
+    expect(reply.status).toBe(200);
+    expect(deps.resolveHelperLaunchSettings).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1', { helperProvider: 'codex-cli' });
+
+    vi.mocked(deps.resolveHelperLaunchSettings).mockRejectedValueOnce(new Error('Orchestrator not found'));
+    expect(await host.readHelperAccess('proj_a', 'missing', new URLSearchParams(), () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+    expect(await host.readHelperAccess('proj_a', 'orch_1', new URLSearchParams('helperProvider=../bad'), () => true)).toEqual({ status: 400, body: { error: 'invalid_query' } });
+  });
+
+  it('reads saved grants for ordinary agents and the Dispatcher, and grant tools catalog', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    expect((await host.readAgentGrants('proj_a', 'orch_1', () => true)).status).toBe(200);
+    expect(deps.readAgentGrants).toHaveBeenCalledWith(PROJECT_A.path, 'orch_1');
+
+    expect((await host.readAgentGrants('__dispatcher__', 'dispatcher', () => true)).status).toBe(200);
+    expect(deps.readAgentGrants).toHaveBeenCalledWith(DISPATCHER_PROJECT.path, 'dispatcher');
+
+    vi.mocked(deps.readAgentGrants).mockRejectedValueOnce(new Error('Agent not found'));
+    expect(await host.readAgentGrants('proj_a', 'missing', () => true)).toEqual({ status: 404, body: { error: 'agent_not_found' } });
+
+    expect(await host.readGrantTools(() => true)).toEqual({ status: 200, body: { 'agent.read': ['read_output'] } });
+  });
+
+  it('reads project backup info passively and returns null when healthy', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAgentParityHost(deps);
+    const damaged = await host.readBackupInfo('proj_a', () => true);
+    expect(damaged).toEqual({
+      status: 200,
+      body: { backupAgents: [expect.objectContaining({ id: 'recovered_1' })], currentCount: 0, recoveryRequired: true },
+    });
+    expect(deps.getBackupInfo).toHaveBeenCalledWith(PROJECT_A.path);
+
+    vi.mocked(deps.getBackupInfo).mockResolvedValueOnce(null);
+    expect(await host.readBackupInfo('proj_a', () => true)).toEqual({ status: 200, body: null });
+    expect(await host.readBackupInfo('unknown_proj', () => true)).toEqual({ status: 404, body: { error: 'project_not_found' } });
+  });
+
+  it('refuses with 403 authorization_revoked when authorization drops mid-read', async () => {
+    let ok = true;
+    const deps = makeDeps({
+      readAgentGrants: vi.fn(async () => {
+        ok = false;
+        return { rows: [], carried: [], helper: false, dispatcher: false, orchestrates: false };
+      }),
+    });
+    const host = createAnnexAgentParityHost(deps);
+    expect(await host.readAgentGrants('proj_a', 'orch_1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+  });
+});
