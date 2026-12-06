@@ -514,34 +514,31 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
       const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
       const nextUntil = Math.max(prev?.until ?? 0, until);
-      const targetIsFresh = target !== undefined && Number.isFinite(target.asOf) && now - target.asOf <= QUOTA_STALE_MS;
-      const targetReset = targetIsFresh
+      const targetIsFresh = target !== undefined
         && !target.syntheticReset
+        && Number.isFinite(target.asOf)
+        && now - target.asOf <= QUOTA_STALE_MS;
+      const resetsMatch = target !== undefined
+        && (resetsAt === undefined || target.resetsAt === undefined || target.resetsAt === resetsAt);
+      const targetReset = targetIsFresh && resetsMatch
         && target.resetsAt !== undefined
         && target.resetsAt > now
-        && (resetsAt === undefined || target.resetsAt === resetsAt)
         ? target.resetsAt
         : undefined;
-      const targetUsed = targetIsFresh && typeof target.usedPercent === 'number' && Number.isFinite(target.usedPercent)
+      const targetUsed = targetIsFresh && resetsMatch
+        && typeof target.usedPercent === 'number'
+        && Number.isFinite(target.usedPercent)
         ? target.usedPercent
         : undefined;
-      const currentAnchor = targetIsFresh && (targetReset !== undefined || targetUsed !== undefined)
+      // Take (limitingWindow, anchoredReset, usedPercent) solely from the current
+      // matching fresh window; never inherit prev's anchor or attach on a mismatched reset.
+      const anchor = targetIsFresh && resetsMatch && (targetReset !== undefined || targetUsed !== undefined)
         ? {
           limitingWindow: windowWireName(target),
           ...(targetReset !== undefined && { anchoredReset: targetReset }),
           ...(targetUsed !== undefined && { usedPercent: targetUsed }),
         }
         : undefined;
-      const prevAnchor = prev?.limitingWindow !== undefined
-        ? {
-          limitingWindow: prev.limitingWindow,
-          ...(prev.anchoredReset !== undefined && { anchoredReset: prev.anchoredReset }),
-          ...(prev.usedPercent !== undefined && { usedPercent: prev.usedPercent }),
-        }
-        : undefined;
-      // Keep (limitingWindow, anchoredReset, usedPercent) taken together from one window;
-      // never inherit an expired cooldown or mix fields from different windows.
-      const anchor = prev && prev.until > until ? prevAnchor : currentAnchor;
       entry.cooldowns.quota = {
         until: nextUntil,
         at: now,

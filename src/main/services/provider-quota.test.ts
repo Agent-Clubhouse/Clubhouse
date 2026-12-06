@@ -935,7 +935,7 @@ describe('recheckProviderQuotaCooldown (#4086)', () => {
     expect(await isProviderCoolingDown('claude-code')).toBe(true);
   });
 
-  it('does not mix anchor fields across different windows when a new failure arrives during an active cooldown', async () => {
+  it('does not mix anchor fields across different windows without an explicit reset', async () => {
     const unsub = watchSessionQuota();
     try {
       W.registrations.set('a1', { projectPath: '/p', orchestrator: 'claude-code' });
@@ -951,13 +951,13 @@ describe('recheckProviderQuotaCooldown (#4086)', () => {
       await noteProviderFailure('claude-code', 'quota');
 
       // Session later reports week exceeded (96%, no reset) while 5h is still active;
-      // new failure extends until weekReset. Must NOT pair target='weekly' with prev's fiveReset.
+      // new failure without explicit resetsAt must NOT pair target='weekly' with 5h's fiveReset.
       vi.setSystemTime(NOW + 20_000);
       W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: 'week', status: 'exceeded', utilization: 0.96 }] } });
-      await noteProviderFailure('claude-code', 'quota', weekReset);
+      await noteProviderFailure('claude-code', 'quota');
 
       // Fresh read still reports week at 96% (near_limit) with weekReset (> fiveReset):
-      // must NOT falsely clear via prev's fiveReset.
+      // must NOT falsely clear as later_reset via 5h's fiveReset.
       W.read = async () => ({
         kind: 'windows',
         windows: [
@@ -971,6 +971,57 @@ describe('recheckProviderQuotaCooldown (#4086)', () => {
     } finally {
       unsub();
     }
+  });
+
+  it('does not inherit an elapsed prev anchor when a second failure arrives during a 30-minute fallback cooldown', async () => {
+    const firstReset = NOW + 10 * 60_000;
+    const secondReset = NOW + 25 * 60_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: '5h', usedPercent: 96, resetsAt: firstReset, asOf: Date.now() }],
+    });
+    await readProviderQuota('claude-code');
+
+    // First failure at T+10s uses 30m fallback (until T+30m10s) and anchors to T+10m.
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota');
+
+    // Second failure at T+15m (after T+10m has elapsed) with explicit 5h reset at T+25m
+    // keeps until=T+30m10s but must NOT inherit the elapsed T+10m anchor.
+    vi.setSystemTime(NOW + 15 * 60_000);
+    await noteProviderFailure('claude-code', 'quota', secondReset);
+
+    // Next near_limit recheck must NOT falsely clear as later_reset.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: '5h', usedPercent: 96, resetsAt: secondReset, asOf: Date.now() }],
+    });
+    vi.setSystemTime(NOW + 15 * 60_000 + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('does not attach target window or usage when noteProviderFailure receives a mismatched explicit resetsAt', async () => {
+    const weekReset = NOW + 5 * 86_400_000;
+    const fiveReset = NOW + 2 * 3_600_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: weekReset, asOf: Date.now() }],
+    });
+    await readProviderQuota('claude-code');
+
+    // Mismatched explicit resetsAt (fiveReset !== weekReset) leaves anchor unset.
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota', fiveReset);
+
+    // Near-limit recheck with lower usage (96 < 100) and later reset (> weekReset) must NOT clear.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 96, resetsAt: weekReset + 86_400_000, asOf: Date.now() }],
+    });
+    vi.setSystemTime(NOW + 20_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
   });
 
   it('does not clear a quota cooldown from an in-flight read started before noteProviderFailure that completes at 0%', async () => {
