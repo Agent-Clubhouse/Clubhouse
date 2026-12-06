@@ -18,11 +18,17 @@ import { CoverageSummary } from './CoverageSummary';
 /** Notifications within this window share one preview read. */
 const PREVIEW_REFRESH_MS = 100;
 
-export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel }: {
+export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel, satelliteId = null }: {
   /** The scope the form starts on: the project view supplies its project, the hub the whole app. */
   defaultScope?: GroupProjectScope;
   onCreated?: (project: GroupProject) => void;
   onCancel?: () => void;
+  /**
+   * When set, routes `createHosts` and `createOnHost` through the paired desktop
+   * controller IPC. `previewAutoJoin` and local `create()` (when `host === null`)
+   * still run locally because no remote helpers exist for those channels yet.
+   */
+  satelliteId?: string | null;
 }) {
   const create = useGroupProjectStore((s) => s.create);
   const createOnHost = useGroupProjectStore((s) => s.createOnHost);
@@ -60,18 +66,48 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
   const remoteDraft = useRef<{ host: string; name: string; options: GroupProjectCreateOptions } | null>(null);
+  const satelliteRef = useRef(satelliteId);
+  satelliteRef.current = satelliteId;
+  const targetGen = useRef(0);
+  const hostsGen = useRef(0);
+  const activeRequestId = useRef(0);
   const network = scope.reach === 'network';
 
+  useEffect(() => {
+    targetGen.current++;
+    hostsGen.current++;
+    activeRequestId.current++;
+    pending.current = false;
+    remoteRef.current = null;
+    remoteDraft.current = null;
+    setCreating(false);
+    setHost(null);
+    setHosts(null);
+    setHostsError(null);
+    setRemote(null);
+    setPollProblem(null);
+    setError(null);
+    setCreated(false);
+  }, [satelliteId]);
+
   const loadHosts = useCallback(async () => {
+    const gen = targetGen.current;
+    const sat = satelliteId;
+    const request = ++hostsGen.current;
     setHostsError(null);
     try {
-      setHosts(await window.clubhouse.groupProject.createHosts());
+      const result = sat
+        ? await window.clubhouse.annexClient.gpCreateHosts(sat)
+        : await window.clubhouse.groupProject.createHosts();
+      if (targetGen.current !== gen || satelliteRef.current !== sat || hostsGen.current !== request) return;
+      setHosts(result);
     } catch (err) {
       // telemetry-exempt: shown beside the host choice with Check again
+      if (targetGen.current !== gen || satelliteRef.current !== sat || hostsGen.current !== request) return;
       setHosts(null);
       setHostsError(ipcErrorMessage(err));
     }
-  }, []);
+  }, [satelliteId]);
   useEffect(() => { if (network) void loadHosts(); }, [network, loadHosts]);
 
   /** A changed draft is a new request: the old id is dropped unless it is still waiting. */
@@ -118,11 +154,20 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const sendRemote = useCallback(async (retryOf?: string) => {
     const draft = remoteDraft.current;
     if (!draft || pending.current) return;
+    const gen = targetGen.current;
+    const sat = satelliteId;
+    const reqId = ++activeRequestId.current;
+    const isStale = () => targetGen.current !== gen || satelliteRef.current !== sat;
     pending.current = true;
     setCreating(true);
     setError(null);
     try {
-      const outcome = await createOnHost(draft.host, draft.name, draft.options, retryOf);
+      const outcome = sat
+        ? (retryOf !== undefined
+            ? await window.clubhouse.annexClient.gpCreateOnHost(sat, draft.host, draft.name, draft.options, retryOf)
+            : await window.clubhouse.annexClient.gpCreateOnHost(sat, draft.host, draft.name, draft.options))
+        : await createOnHost(draft.host, draft.name, draft.options, retryOf);
+      if (isStale()) return;
       // A failed check while approval waits changes nothing: the request may still be approved there.
       if (remoteRef.current?.status === 'waiting' && (outcome.status === 'unreachable' || outcome.status === 'busy')) {
         setPollProblem(outcome.reason);
@@ -138,21 +183,29 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       }
     } catch (err) {
       // telemetry-exempt: shown inline; the draft is kept
+      if (isStale()) return;
       if (remoteRef.current?.status === 'waiting') setPollProblem(ipcErrorMessage(err));
       else setError(`Not created. ${ipcErrorMessage(err)}`);
     } finally {
-      pending.current = false;
-      setCreating(false);
+      if (activeRequestId.current === reqId) {
+        pending.current = false;
+        setCreating(false);
+      }
     }
-  }, [createOnHost, onCreated]);
+  }, [createOnHost, onCreated, satelliteId]);
 
   // While approval waits on the host, ask again now and then with the same request id.
   const waitingId = remote?.status === 'waiting' ? remote.requestId : null;
   useEffect(() => {
-    if (!waitingId) return;
-    const timer = setInterval(() => { void sendRemote(waitingId); }, APPROVAL_POLL_MS);
+    if (!waitingId || !remoteDraft.current) return;
+    const gen = targetGen.current;
+    const sat = satelliteId;
+    const timer = setInterval(() => {
+      if (targetGen.current !== gen || satelliteRef.current !== sat) return;
+      void sendRemote(waitingId);
+    }, APPROVAL_POLL_MS);
     return () => clearInterval(timer);
-  }, [waitingId, sendRemote]);
+  }, [waitingId, sendRemote, satelliteId]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -174,21 +227,29 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       await sendRemote();
       return;
     }
+    const gen = targetGen.current;
+    const sat = satelliteId;
+    const reqId = ++activeRequestId.current;
+    const isStale = () => targetGen.current !== gen || satelliteRef.current !== sat;
     pending.current = true;
     setCreating(true);
     setError(null);
     setCreated(false);
     try {
       const project = await create(trimmed, options);
+      if (isStale()) return;
       setName('');
       setCreated(true);
       onCreated?.(project);
     } catch (err) {
       // telemetry-exempt: the failed creation is shown inline and its draft is retained.
+      if (isStale()) return;
       setError(`Not created. ${ipcErrorMessage(err)}`);
     } finally {
-      pending.current = false;
-      setCreating(false);
+      if (activeRequestId.current === reqId) {
+        pending.current = false;
+        setCreating(false);
+      }
     }
   };
 

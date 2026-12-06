@@ -17556,6 +17556,107 @@ describe('annex-server', () => {
         grantSpy.mockRestore(); rolesSpy.mockRestore(); regSpy.mockRestore(); rtSpy.mockRestore();
       }
     });
+
+    it('serves all 6 group-project membership-write and create-on-host parity routes over mTLS with controlsThisMachine, 413 cap and post-commit 409', async () => {
+      const hostMod = await import('./group-project-host');
+      const membershipMod = await import('./group-project-membership');
+      const remoteCreateMod = await import('./group-project-remote-create');
+      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+      const memView = {
+        groupProjectId: 'gp_w2',
+        managed: true,
+        autoJoin: true,
+        includeLinkedComputers: false,
+        members: [{ agentId: 'agent_1', name: 'Lead\u202E', kind: 'durable' as const, via: 'explicit' as const }],
+        excluded: [],
+      };
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn());
+      const addSpy = vi.spyOn(membershipMod, 'addMember').mockResolvedValue(memView);
+      const excludeSpy = vi.spyOn(membershipMod, 'excludeMember').mockResolvedValue(memView);
+      const confirmSpy = vi.spyOn(membershipMod, 'confirmUnlinkedMembers').mockResolvedValue(memView);
+      const autoSpy = vi.spyOn(membershipMod, 'setAutomaticMembership').mockResolvedValue(memView);
+      const reconcileSpy = vi.spyOn(membershipMod, 'reconcileAutoJoinMembership').mockResolvedValue(undefined);
+      const descMemSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue(memView);
+      const listHostsSpy = vi.spyOn(remoteCreateMod.groupProjectRemoteCreate, 'listHosts').mockResolvedValue([
+        { machine: null, name: 'This computer', state: 'online' },
+        { machine: REMOTE_FP, name: 'Studio\u202E', state: 'online' },
+      ]);
+      const createOnSpy = vi.spyOn(remoteCreateMod.groupProjectRemoteCreate, 'createOn').mockImplementation(
+        async (_host, _name, _opts, _retryOf, _author, commitGuard) => {
+          commitGuard?.assertAuthorized();
+          commitGuard?.onCommitted();
+          return {
+            requestId: 'rc_live1',
+            host: REMOTE_FP,
+            hostName: 'Studio\u202E',
+            status: 'created',
+            groupProjectId: 'gp_remote_live',
+            project: null,
+          };
+        },
+      );
+      try {
+        const { port } = await startAndPair();
+
+        const hostsRes = await request(port, 'GET', '/api/v1/group-projects/create-hosts');
+        expect(hostsRes.status).toBe(200);
+        expect(hostsRes.body).not.toContain('\u202E');
+
+        const writes: Array<[string, Record<string, unknown>]> = [
+          ['/api/v1/group-projects/gp_w2/members/add', { agentId: 'agent_1' }],
+          ['/api/v1/group-projects/gp_w2/members/exclude', { agentId: 'agent_1' }],
+          ['/api/v1/group-projects/gp_w2/members/confirm-unlinked', { confirmLeaving: [`remote_1@${REMOTE_FP}`] }],
+          ['/api/v1/group-projects/gp_w2/automatic-membership', { autoJoin: false, includeLinkedComputers: false }],
+          ['/api/v1/group-projects/create-on-host', { host: REMOTE_FP, name: 'Squad', options: { scope: { level: 'app', reach: 'network' } } }],
+        ];
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `paired POST ${route}`).toBe(200);
+          expect(res.body).not.toContain('\u202E');
+        }
+        expect(exclusiveSpy).toHaveBeenCalledTimes(4);
+        expect(reconcileSpy).toHaveBeenCalledTimes(4);
+        expect(createOnSpy).toHaveBeenCalledWith(
+          REMOTE_FP,
+          'Squad',
+          { scope: { level: 'app', reach: 'network' } },
+          undefined,
+          { kind: 'person' },
+          expect.any(Object),
+        );
+
+        // Oversized body returns 413 payload_too_large via isBodyTooLarge.
+        const oversizedRes = await request(port, 'POST', '/api/v1/group-projects/gp_w2/members/add', {
+          agentId: 'a'.repeat(130 * 1024),
+        });
+        expect(oversizedRes.status).toBe(413);
+        expect(JSON.parse(oversizedRes.body)).toEqual({ error: 'payload_too_large' });
+
+        // Post-commit revocation returns 409 group_write_outcome_unknown rather than 403.
+        const { beforeGroupWriteEffect } = await import('./group-project-write-authority');
+        addSpy.mockImplementationOnce(async (id) => {
+          beforeGroupWriteEffect(id, 'membership');
+          asUnpaired();
+          return memView;
+        });
+        const postCommitMem = await request(port, 'POST', '/api/v1/group-projects/gp_w2/members/add', { agentId: 'agent_1' });
+        expect(postCommitMem.status).toBe(409);
+        expect(JSON.parse(postCommitMem.body)).toEqual({ error: 'group_write_outcome_unknown', committed: true });
+
+        // Satellite (non-controller) peer is refused with 403 on both read and write routes.
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        expect((await request(port, 'GET', '/api/v1/group-projects/create-hosts')).status).toBe(403);
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `satellite POST ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        exclusiveSpy.mockRestore(); addSpy.mockRestore(); excludeSpy.mockRestore(); confirmSpy.mockRestore();
+        autoSpy.mockRestore(); reconcileSpy.mockRestore(); descMemSpy.mockRestore();
+        listHostsSpy.mockRestore(); createOnSpy.mockRestore();
+      }
+    });
   });
 
   describe('remote Goobers parity routes (#4685)', () => {

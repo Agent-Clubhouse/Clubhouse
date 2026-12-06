@@ -631,6 +631,13 @@ export const IPC = {
     GP_GET_ROLES: 'annex-client:gp-get-roles',
     /** Give an agent lead or admin on a satellite group project (#3360). */
     GP_SET_ROLE: 'annex-client:gp-set-role',
+    /** Group-project remote parity membership and cross-host create controls (#4677). */
+    GP_ADD_MEMBER: 'annex-client:gp-add-member',
+    GP_EXCLUDE_MEMBER: 'annex-client:gp-exclude-member',
+    GP_CONFIRM_UNLINKED_MEMBERS: 'annex-client:gp-confirm-unlinked-members',
+    GP_SET_AUTOMATIC_MEMBERSHIP: 'annex-client:gp-set-automatic-membership',
+    GP_CREATE_HOSTS: 'annex-client:gp-create-hosts',
+    GP_CREATE_ON_HOST: 'annex-client:gp-create-on-host',
     HOST_AVAILABILITY: 'annex-client:host-availability',
     AGENT_HELPER_TEMPLATE: 'annex-client:agent-helper-template',
     AGENT_ICON: 'annex-client:agent-icon',

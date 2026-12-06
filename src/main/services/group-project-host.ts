@@ -786,6 +786,7 @@ class GroupProjectHostService {
       const seq = await this.seqOf(id);
       if (isEmptyPatch(patch)) return { membership: current, seq };
       if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
+      beforeGroupWriteEffect(id, 'replica-forward');
       const result = await this.forward(replica, { op: 'membership', patch }, options.author ?? { label: 'membership' },
         () => ({ membership: next, seq }), () => ({ membership: next, seq, queued: true }));
       options.precondition?.atomicCommitted?.('');
