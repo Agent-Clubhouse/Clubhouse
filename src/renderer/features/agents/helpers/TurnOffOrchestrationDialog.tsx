@@ -25,12 +25,20 @@ import { HELPER_STATE_LABEL, checkLines, helperState, joinNames, plainFailure, p
 import { reloadProjectAgents, sameProjectPath } from './orchestration-hooks';
 import { CheckList } from './CheckList';
 
+export interface RemoteTurnOffTarget {
+  satelliteId: string;
+  projectId: string;
+  agentId: string;
+  helpers?: Array<{ projectId?: string; projectName?: string; config: DurableAgentConfig }>;
+}
+
 interface Props {
   agent: Pick<Agent, 'id' | 'name' | 'projectId'>;
   projectPath: string;
   helperIds: string[];
   /** The helpers by the project they're in. Defaults to all of them in `projectPath`. */
   helperProjects?: HelperProjectGroup[];
+  remoteTarget?: RemoteTurnOffTarget;
   /** Closed: `policy` is set when orchestration went off. */
   onDone: (policy?: ResolvedOrchestrationPolicy) => void;
 }
@@ -73,10 +81,17 @@ interface ListedHelper {
   projectName?: string;
 }
 
-export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, helperProjects, onDone }: Props) {
+export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, helperProjects, remoteTarget, onDone }: Props) {
   const rail = useAgentStore((s) => s.agents);
   const projects = useProjectStore((s) => s.projects);
-  const [helpers, setHelpers] = useState<ListedHelper[]>([]);
+  const [helpers, setHelpers] = useState<ListedHelper[]>(() =>
+    remoteTarget
+      ? (remoteTarget.helpers ?? []).map((entry) => ({
+          config: entry.config,
+          ...(entry.projectId !== remoteTarget.projectId && entry.projectName ? { projectName: entry.projectName } : {}),
+        }))
+      : [],
+  );
   const [phase, setPhase] = useState<Phase>({ kind: 'choose' });
   const groups = useMemo(
     () => (helperProjects && helperProjects.length > 0 ? helperProjects : [{ projectPath, helperIds }]),
@@ -88,6 +103,13 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
   );
 
   useEffect(() => {
+    if (remoteTarget) {
+      setHelpers((remoteTarget.helpers ?? []).map((entry) => ({
+        config: entry.config,
+        ...(entry.projectId !== remoteTarget.projectId && entry.projectName ? { projectName: entry.projectName } : {}),
+      })));
+      return;
+    }
     let alive = true;
     Promise.all(groups.map(async (group): Promise<ListedHelper[]> => {
       const home = sameProjectPath(group.projectPath, projectPath);
@@ -103,10 +125,11 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
       }
     })).then((lists) => { if (alive) setHelpers(lists.flat()); });
     return () => { alive = false; };
-  }, [groups, projectPath, projectFor]);
+  }, [groups, projectPath, projectFor, remoteTarget]);
 
   /** Reload the rail of every project holding one of the helpers, the agent's own first. */
   const reloadAll = async (disposedIds: readonly string[] = []) => {
+    if (remoteTarget) return;
     await reloadProjectAgents(agent.projectId, projectPath, disposedIds);
     for (const group of groups) {
       if (sameProjectPath(group.projectPath, projectPath)) continue;
@@ -122,7 +145,10 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
     if (working) return;
     if (phase.kind === 'partial') { onDone(phase.policy); return; }
     // Nothing changes on cancel; main is told so it can drop anything held for the choice.
-    void Promise.resolve().then(() => window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, 'cancel')).catch(() => {
+    const cancelCall = remoteTarget
+      ? () => window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, 'cancel')
+      : () => window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, 'cancel');
+    void Promise.resolve().then(cancelCall).catch(() => {
       // telemetry-exempt: cancelling changes nothing, so a failed call has nothing to undo.
     });
     onDone();
@@ -132,7 +158,9 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
     setPhase({ kind: 'working', choice, force });
     let result: TurnOffOrchestrationResult;
     try {
-      result = await window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, choice, force || undefined);
+      result = remoteTarget
+        ? await window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, choice, force || undefined)
+        : await window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, choice, force || undefined);
     } catch (err) {
       // telemetry-exempt: shown in the dialog; nothing changed.
       setPhase({ kind: 'failed', message: err instanceof Error ? err.message : String(err) });
@@ -233,7 +261,7 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
                 <li key={h.id} className="flex items-center gap-2">
                   <span className="text-ctp-text">{h.name}</span>
                   <span className="text-ctp-overlay1">
-                    {HELPER_STATE_LABEL[helperState(h, rail[h.id])].toLowerCase()}
+                    {HELPER_STATE_LABEL[helperState(h, remoteTarget ? undefined : rail[h.id])].toLowerCase()}
                     {projectName && <span data-testid="turn-off-helper-project">, in {projectName}</span>}
                   </span>
                 </li>

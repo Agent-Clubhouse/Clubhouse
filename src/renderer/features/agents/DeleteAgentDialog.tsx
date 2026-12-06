@@ -6,10 +6,10 @@ import { useAgentStore, DeleteMode } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useRemoteProjectStore, isRemoteAgentId, parseNamespacedId, isRemoteProjectId } from '../../stores/remoteProjectStore';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
-import type { AgentDeleteResult, HelperDeleteChoice, WorktreeStatus } from '../../../shared/types';
+import type { AgentDeleteResult, HelperDeleteChoice, HelperInProject, WorktreeStatus } from '../../../shared/types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { Spinner } from '../../components/Spinner';
-import { listLiveHelpers } from '../../stores/agent/agentLifecycleSlice';
+import { describeHelperBlock, listLiveHelpers } from '../../stores/agent/agentLifecycleSlice';
 import { RemoteDeletePatchDialog } from './RemoteDeletePatchDialog';
 import { useLegacyPatchPreview, LegacyIgnoredNotice } from './LegacyPatchPreview';
 
@@ -135,12 +135,28 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     try {
       if (isRemote) {
         if (!remoteTargetValid) throw new Error('The original remote deletion target is no longer selected.');
-        const s = await requestWorktreeStatus(
-          remoteParts.satelliteId,
-          remoteProjectParts.agentId, // original project ID
-          remoteParts.agentId,         // original agent ID
-        );
+        const listRemoteHelpers = (recursive: boolean): Promise<HelperInProject[]> =>
+          typeof window.clubhouse.annexClient?.agentListHelpers === 'function'
+            ? window.clubhouse.annexClient.agentListHelpers(
+                remoteParts.satelliteId,
+                remoteProjectParts.agentId,
+                remoteParts.agentId,
+                recursive,
+                false,
+              ).then((rows) => (Array.isArray(rows) ? rows : [])).catch((): HelperInProject[] => [])
+            : Promise.resolve([]);
+        const [s, helpers, allHelpers] = await Promise.all([
+          requestWorktreeStatus(
+            remoteParts.satelliteId,
+            remoteProjectParts.agentId, // original project ID
+            remoteParts.agentId,         // original agent ID
+          ),
+          listRemoteHelpers(false),
+          listRemoteHelpers(true),
+        ]);
         setStatus(s as WorktreeStatus);
+        setHelperCount(helpers.length);
+        setAllHelperCount(allHelpers.length);
       } else if (activeProject) {
         const [s, helpers, allHelpers] = await Promise.all([
           window.clubhouse.agent.getWorktreeStatus(activeProject.path, deleteDialogAgent),
@@ -186,6 +202,24 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     setError(null);
     try {
       if (isRemote && remoteParts && remoteProjectParts) {
+        if (choice === 'dispose' && typeof window.clubhouse.annexClient?.agentDeleteHelpersPreview === 'function') {
+          try {
+            const preview = await window.clubhouse.annexClient.agentDeleteHelpersPreview(
+              remoteParts.satelliteId,
+              remoteProjectParts.agentId,
+              remoteParts.agentId,
+              'dispose',
+            );
+            if (preview && !preview.ok) {
+              setError(describeHelperBlock(preview));
+              setPendingRemoteMode(mode);
+              setHelperChoice(null);
+              return;
+            }
+          } catch {
+            // Older host without preview route: fall through to delete which checks on the host.
+          }
+        }
         await receipt.run(() => sendAgentDeleteDurable(
           remoteParts.satelliteId,
           remoteProjectParts.agentId, // original project ID
@@ -240,7 +274,7 @@ function SelectedDeleteAgentDialog({ retainedAgent }: { retainedAgent: import('.
     }
   };
 
-  const shownHelperCount = isRemote ? remoteHelperCount : helperCount || allHelperCount;
+  const shownHelperCount = isRemote ? (remoteHelperCount || helperCount || allHelperCount) : (helperCount || allHelperCount);
   if (!loading && shownHelperCount > 0 && !helperChoice) {
     return createPortal(
       // eslint-disable-next-line no-restricted-syntax -- The helper-cleanup choice retains its existing portaled confirmation overlay.

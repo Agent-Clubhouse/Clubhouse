@@ -240,3 +240,44 @@ describe('Clubhouse permissions page (#2971)', () => {
     for (const radio of within(appRow).getAllByRole('radio')) expect(radio).toBeDisabled();
   });
 });
+
+describe('remote Clubhouse permissions (#4666)', () => {
+  const remoteTarget = { satelliteId: 'sat', projectId: 'p1', agentId: 'a1' };
+
+  beforeEach(() => {
+    window.clubhouse.annexClient.agentGetGrants = vi.fn(async () => defaultsView());
+    window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({ 'agent.message': ['send_message'] }));
+    window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => defaultsView());
+    window.clubhouse.annexClient.agentResetGrants = vi.fn(async () => defaultsView());
+  });
+
+  it('reads grants and tools from the selected host without calling local IPC or local connection summaries', async () => {
+    render(<AgentGrantsSettings agent={{ id: 'remote||sat||a1', name: 'remote-lead' }} projectPath={undefined} remoteTarget={remoteTarget} />);
+    await screen.findByRole('radiogroup', { name: 'Wake (Its helpers)' });
+    expect(window.clubhouse.annexClient.agentGetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1');
+    expect(window.clubhouse.annexClient.agentGetGrantTools).toHaveBeenCalledWith('sat');
+    expect(window.clubhouse.agent.getGrants).not.toHaveBeenCalled();
+    expect(window.clubhouse.agent.getGrantTools).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('agent-connection-summary')).not.toBeInTheDocument();
+  });
+
+  it('writes a single grant change on explicit person click and resets grants on the selected host', async () => {
+    const saved = withChange(defaultsView(), 'agent.wake', 'ask');
+    window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => saved);
+    window.clubhouse.annexClient.agentResetGrants = vi.fn(async () => defaultsView());
+
+    render(<AgentGrantsSettings agent={{ id: 'remote||sat||a1', name: 'remote-lead' }} projectPath={undefined} remoteTarget={remoteTarget} />);
+    await screen.findByRole('radiogroup', { name: 'Wake (Its helpers)' });
+
+    fireEvent.click(radios('Wake (Its helpers)').getByRole('radio', { name: 'Ask first' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.agentSetGrant).toHaveBeenCalledWith(
+      'sat', 'p1', 'a1', { action: 'agent.wake', target: { kind: 'my_helpers' }, mode: 'ask' },
+    ));
+    expect(window.clubhouse.agent.setGrant).not.toHaveBeenCalled();
+
+    const resetBtn = await screen.findByTestId('agent-grants-reset');
+    fireEvent.click(resetBtn);
+    await waitFor(() => expect(window.clubhouse.annexClient.agentResetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1'));
+    expect(window.clubhouse.agent.resetGrants).not.toHaveBeenCalled();
+  });
+});

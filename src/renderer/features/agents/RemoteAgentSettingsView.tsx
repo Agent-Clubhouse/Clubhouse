@@ -1,7 +1,8 @@
 import { RemoteManagedSetup } from './RemoteManagedSetup';
 import { RemoteAgentLaunchCatalog } from './RemoteAgentLaunchCatalog';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Agent } from '../../../shared/types';
+import type { Agent, HelperInProject } from '../../../shared/types';
+import type { ResolvedOrchestrationPolicy } from '../../../shared/orchestration-policy';
 import { remoteCommand, remoteRead } from '../../services/remote-commands';
 import { useAgentStore } from '../../stores/agentStore';
 import { parseNamespacedId } from '../../stores/remoteProjectStore';
@@ -20,6 +21,9 @@ import { RemoteAgentInstructions } from './RemoteAgentInstructions';
 import { RemoteAgentProviderSkills } from './RemoteAgentProviderSkills';
 import { RemoteAgentProviderMcp } from './RemoteAgentProviderMcp';
 import { RemoteAgentPermissions } from './RemoteAgentPermissions';
+import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
+import { AgentGrantsSettings } from './AgentGrantsSettings';
+import { TurnOffOrchestrationDialog } from './helpers/TurnOffOrchestrationDialog';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -88,12 +92,13 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [turnOffHelpers, setTurnOffHelpers] = useState<HelperInProject[] | null>(null);
   const [instructionsDirty, setInstructionsDirty] = useState(false), [instructionsBusy, setInstructionsBusy] = useState(false);
   const [skillsDirty, setSkillsDirty] = useState(false), [skillsBusy, setSkillsBusy] = useState(false);
   const [mcpDirty, setMcpDirty] = useState(false), [mcpBusy, setMcpBusy] = useState(false);
   const [permissionsDirty, setPermissionsDirty] = useState(false), [permissionsBusy, setPermissionsBusy] = useState(false);
   const [managedDirty, setManagedDirty] = useState(false), [managedBusy, setManagedBusy] = useState(false);
-  const sharedBusy = busy || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || managedBusy || managedDirty;
+  const sharedBusy = busy || !!turnOffHelpers || instructionsBusy || skillsBusy || mcpBusy || permissionsBusy || managedBusy || managedDirty;
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
   const satelliteId = address?.satelliteId;
@@ -104,7 +109,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   const humanCurrent = () => remoteHumanLifetime(satelliteId ?? '') === humanLifetime;
   useLayoutEffect(() => {
     const current = ++generation.current;
-    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setInstructionsDirty(false); setInstructionsBusy(false); setSkillsDirty(false); setSkillsBusy(false); setMcpDirty(false); setMcpBusy(false); setPermissionsDirty(false); setPermissionsBusy(false); setManagedDirty(false); setManagedBusy(false); setPreview(null); setNotice(null); setError(null);
+    setBaseline(null); setDraft({}); setHelperDraft({}); setProvider(''); setBusy(false); setTurnOffHelpers(null); setInstructionsDirty(false); setInstructionsBusy(false); setSkillsDirty(false); setSkillsBusy(false); setMcpDirty(false); setMcpBusy(false); setPermissionsDirty(false); setPermissionsBusy(false); setManagedDirty(false); setManagedBusy(false); setPreview(null); setNotice(null); setError(null);
     if (!satelliteId || !agentId) { setError('This remote agent does not have a valid host address. No changes have been saved.'); return; }
     remoteRead<unknown>(satelliteId, 'agent-settings', agentId).then((raw) => {
       const value = settingsFrom(raw, agentId, projectId);
@@ -137,6 +142,21 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       if (baseline.orchestration) for (const key of helperKeys) if (helperDraft[key] !== baseline.orchestration[key]) policy[key] = helperDraft[key]!;
       if (Object.keys(policy).length) update.orchestration = policy;
       if (Object.keys(update).length === 2) { setNotice('No changes to save.'); return; }
+      if (baseline.orchestration?.orchestrate === true && policy.orchestrate === false && projectId && typeof window.clubhouse.annexClient?.agentListHelpers === 'function') {
+        const liveHelpers = await window.clubhouse.annexClient.agentListHelpers(satelliteId, projectId, agentId, true, false).catch((): HelperInProject[] => []);
+        if (current !== generation.current || !humanCurrent()) return;
+        if (Array.isArray(liveHelpers) && liveHelpers.length > 0) {
+          const hasOtherChanges =
+            Object.keys(update).some((k) => k !== 'type' && k !== 'agentId' && k !== 'orchestration') ||
+            Object.keys(policy).some((k) => k !== 'orchestrate');
+          if (hasOtherChanges) {
+            setError('Save your other settings before turning orchestration off while this agent has live helpers. Nothing was saved and your draft is still here.');
+            return;
+          }
+          setTurnOffHelpers(liveHelpers);
+          return;
+        }
+      }
       if (policyKeys.some(key => key in update)) { update.epoch = baseline.epoch; update.expectedState = baseline.executionPolicy!.expectedState; }
       await remoteCommand(satelliteId, update);
       if (current !== generation.current || !humanCurrent()) return;
@@ -147,6 +167,22 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
       setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null); setNotice(`Saved on ${host}. Values below were read back from that computer.`);
     } catch (reason) { if (current === generation.current && humanCurrent()) setError(`${errorText(reason)} Your draft is still here. Check the host before retrying if the connection was interrupted.`); }
     finally { if (current === generation.current && humanCurrent()) setBusy(false); }
+  };
+  const finishTurnOff = async (policyResult?: ResolvedOrchestrationPolicy) => {
+    setTurnOffHelpers(null);
+    if (!policyResult || policyResult.orchestrate || !satelliteId || !agentId || !humanCurrent()) return;
+    const current = generation.current;
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const saved = await readBack();
+      if (current !== generation.current || !humanCurrent()) return;
+      setBaseline(saved); setDraft(draftFrom(saved)); setHelperDraft(helpersFrom(saved)); setPreview(null);
+      setNotice(`Saved on ${host}. Values below were read back from that computer.`);
+    } catch (reason) {
+      if (current === generation.current && humanCurrent()) setError(`${errorText(reason)} Check the host before retrying if the connection was interrupted.`);
+    } finally {
+      if (current === generation.current && humanCurrent()) setBusy(false);
+    }
   };
   const resetHelpers = async () => {
     if (!satelliteId || !agentId || sharedBusy || dirty || !humanCurrent()) return;
@@ -184,6 +220,7 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
   };
   return <div className="p-6 overflow-y-auto h-full" data-testid="remote-agent-settings">
     <PageTitle title="Agent settings" sub={`Saved settings on ${host}`} right={<Button kind="quiet" disabled={sharedBusy} onClick={requestCloseAgentSettings}>Close</Button>} />
+    <AgentConfigRecoveryNotice projectId={agent.projectId} projectPath="" />
     {error && <p role="alert" className="text-sm text-ctp-error my-3">{error}</p>}
     {notice && <p role="status" className="text-sm text-ctp-subtext0 my-3">{notice}</p>}
     {!baseline ? <><p role="status">{error ? 'Settings could not be loaded. No edits are available.' : 'Reading settings from the host...'}</p><Button disabled={sharedBusy} onClick={() => setRetry((value) => value + 1)}>Read settings again</Button></> : <>
@@ -234,7 +271,20 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
     {baseline && <RemoteAgentProviderSkills agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || dirty || providerDirty || mcpDirty || mcpBusy || permissionsDirty || permissionsBusy} onDirty={setSkillsDirty} onBusy={setSkillsBusy} />}
     {baseline && <RemoteAgentProviderMcp agent={agent} disabled={managedBusy || managedDirty || busy || instructionsBusy || instructionsDirty || skillsBusy || skillsDirty || dirty || providerDirty || permissionsDirty || permissionsBusy} onDirty={setMcpDirty} onBusy={setMcpBusy} />}
     {baseline && <RemoteAgentPermissions agent={agent} disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || dirty || providerDirty} onDirty={setPermissionsDirty} onBusy={setPermissionsBusy} />}
+    {baseline && satelliteId && projectId && agentId && agent.kind === 'durable' && <>
+      <SectionHeading title="Clubhouse permissions" />
+      <AgentGrantsSettings agent={agent} projectPath={undefined} remoteTarget={{ satelliteId, projectId, agentId }} />
+    </>}
     {baseline && <RemoteAgentLaunchCatalog agent={agent} />}
+    {turnOffHelpers && satelliteId && projectId && agentId && (
+      <TurnOffOrchestrationDialog
+        agent={agent}
+        projectPath=""
+        helperIds={turnOffHelpers.map((h) => h.config.id)}
+        remoteTarget={{ satelliteId, projectId, agentId, helpers: turnOffHelpers }}
+        onDone={(policyResult) => { void finishTurnOff(policyResult); }}
+      />
+    )}
     <ConfirmDestructiveAction
       open={pendingLeave !== null}
       title="Leave with unsaved changes?"
