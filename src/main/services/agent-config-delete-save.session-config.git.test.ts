@@ -293,11 +293,40 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     await flushAllAgentConfigs();
 
     expect(result.ok).toBe(false);
-    expect(result.message).toMatch(/session_config_in_unpushed_commit/);
+    expect(result.message).toMatch(/unpushed commit/i);
+    expect(result.message).not.toMatch(/session_config_in_unpushed_commit/);
     expect(result.message).toContain('Nothing was deleted');
     expect(fs.existsSync(wt)).toBe(true);
     expect((await agentRow())?.worktreePath).toBe(wt);
     // Remote received nothing
+    expect(revOrNull(`refs/heads/${branch}`, remote)).toBeNull();
+  });
+
+  it('refuses when an earlier unpushed commit added and later deleted Clubhouse session config with no origin ref or branchStartSha', async () => {
+    const remote = setupRemote();
+    // Clear branchStartSha from agents.json so neither origin/<branch> nor branchStartSha is available
+    const rows = JSON.parse(await fs.promises.readFile(path.join(project, '.clubhouse', 'agents.json'), 'utf-8')) as DurableAgentConfig[];
+    delete rows[0].branchStartSha;
+    fs.writeFileSync(path.join(project, '.clubhouse', 'agents.json'), JSON.stringify(rows, null, 2));
+    clearAgentConfigCache();
+
+    // Earlier commit adds .mcp.json, later commit deletes it so HEAD's tree looks clean
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'add clubhouse mcp'], wt);
+    git(['rm', '-q', '.mcp.json'], wt);
+    writeWt('work.txt', 'after delete\n');
+    git(['add', 'work.txt'], wt);
+    git(['commit', '-q', '-m', 'delete mcp and add work'], wt);
+
+    const result = await run(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/unpushed commit/i);
+    expect(result.message).not.toMatch(/session_config_in_unpushed_commit/);
+    expect(result.message).toContain('Nothing was deleted');
+    expect(fs.existsSync(wt)).toBe(true);
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBeNull();
   });
 
@@ -312,7 +341,8 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     await flushAllAgentConfigs();
 
     expect(result.ok).toBe(false);
-    expect(result.message).toMatch(/invalid_json/);
+    expect(result.message).toMatch(/JSON syntax/i);
+    expect(result.message).not.toMatch(/invalid_json/);
     expect(result.message).toContain('Nothing was deleted');
     expect(result.message).not.toContain(SYNTHETIC_NONCE);
     expect(fs.existsSync(wt)).toBe(true);
@@ -339,5 +369,50 @@ describe.each(MODES)('$mode keeps Clubhouse-generated session config out of stag
     expect(tip).not.toBeNull();
     expect(git(['show', `${tip}:.mcp.json`])).toBe(pureUser.trim());
     expect(revOrNull(`refs/heads/${branch}`, remote)).toBe(tip);
+  });
+});
+
+describe('deleteWithCleanupBranch preflights an existing cleanup branch before checkout', () => {
+  it('refuses before switching branches when an existing cleanup branch has an unpushed commit with Clubhouse session config', async () => {
+    const remote = setupRemote();
+    const cleanupBranch = `${NAME}/cleanup`;
+    // Create cleanup branch with a dirty commit, then return worktree to clean standby branch
+    git(['checkout', '-q', '-b', cleanupBranch], wt);
+    writeWt('.mcp.json', JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'cleanup dirty commit'], wt);
+    git(['checkout', '-q', `${NAME}/standby`], wt);
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe(`${NAME}/standby`);
+
+    const result = await deleteWithCleanupBranch(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/unpushed commit/i);
+    expect(result.message).toContain('Nothing was deleted');
+    expect(result.message).not.toContain(`now on ${cleanupBranch}`);
+    // Worktree was NEVER checked out onto the cleanup branch
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe(`${NAME}/standby`);
+    expect(fs.existsSync(wt)).toBe(true);
+    expect(revOrNull(`refs/heads/${cleanupBranch}`, remote)).toBeNull();
+  });
+
+  it('refuses before switching branches when an existing cleanup branch tree has a malformed session config file (even without a remote)', async () => {
+    const cleanupBranch = `${NAME}/cleanup`;
+    git(['checkout', '-q', '-b', cleanupBranch], wt);
+    writeWt('.mcp.json', `{ "mcpServers": "${SYNTHETIC_NONCE}" `);
+    git(['add', '.mcp.json'], wt);
+    git(['commit', '-q', '-m', 'cleanup malformed commit'], wt);
+    git(['checkout', '-q', `${NAME}/standby`], wt);
+
+    const result = await deleteWithCleanupBranch(project, AGENT_ID);
+    await flushAllAgentConfigs();
+
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/JSON syntax/i);
+    expect(result.message).toContain('Nothing was deleted');
+    expect(result.message).not.toContain(`now on ${cleanupBranch}`);
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe(`${NAME}/standby`);
+    expect(fs.existsSync(wt)).toBe(true);
   });
 });

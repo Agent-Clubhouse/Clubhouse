@@ -381,14 +381,19 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
     const startSha = git(repo, 'rev-parse', 'HEAD');
     await writeRepoFile('.mcp.json', `{ "mcpServers": { "clubhouse": "${SYNTHETIC_NONCE}" `);
 
-    // Generic readers reject instead of passing raw content through
-    await expect(gitService.getGitInfo(repo)).rejects.toThrow(/invalid_json/);
-    await expect(gitService.getFileDiff(repo, '.mcp.json', false)).rejects.toThrow(/invalid_json/);
-    await expect(gitService.getDiffNumstat(repo, startSha)).rejects.toThrow(/invalid_json/);
-    await expect(gitService.getBranchChanges(repo, 'main', true)).rejects.toThrow(/invalid_json/);
-    await expect(gitService.getBranchFilePatch(repo, '.mcp.json', 'main')).rejects.toThrow(/invalid_json/);
+    // Generic readers reject with plain-English instructions (no raw snake_case codes)
+    for (const op of [
+      () => gitService.getGitInfo(repo),
+      () => gitService.getFileDiff(repo, '.mcp.json', false),
+      () => gitService.getDiffNumstat(repo, startSha),
+      () => gitService.getBranchChanges(repo, 'main', true),
+      () => gitService.getBranchFilePatch(repo, '.mcp.json', 'main'),
+    ]) {
+      await expect(op()).rejects.toThrow(/JSON syntax/i);
+      await expect(op()).rejects.not.toThrow(/invalid_json/);
+    }
 
-    // Annex readers return 422 session_config_refused and never transmit raw bytes
+    // Annex readers return 422 session_config_refused with machine-readable reason + plain message
     for (const reply of [
       await gitRead.readInfo(repo),
       await gitRead.readDiff(repo, '.mcp.json', false),
@@ -397,7 +402,11 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
       await gitRead.readBranchChanges(repo, 'main', true),
       await gitRead.readBranchFilePatch(repo, '.mcp.json', 'main'),
     ]) {
-      expect(reply).toEqual({ status: 422, body: { error: 'session_config_refused', reason: 'invalid_json' } });
+      expect(reply).toMatchObject({
+        status: 422,
+        body: { error: 'session_config_refused', reason: 'invalid_json', message: expect.stringMatching(/JSON syntax/i) },
+      });
+      expect((reply.body as { message: string }).message).not.toMatch(/invalid_json|session_config_/);
       assertNoSessionMaterial(reply);
     }
 
@@ -405,23 +414,27 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
     git(repo, 'add', '.mcp.json');
     git(repo, 'commit', '-m', 'malformed mcp');
     const badCommit = git(repo, 'rev-parse', 'HEAD');
-    await expect(gitService.showCommit(repo, badCommit)).rejects.toThrow(/invalid_json/);
-    await expect(gitService.getCommitFileDiff(repo, badCommit, '.mcp.json')).rejects.toThrow(/invalid_json/);
-    expect(await gitRead.readShowCommit(repo, badCommit)).toEqual({
+    await expect(gitService.showCommit(repo, badCommit)).rejects.toThrow(/JSON syntax/i);
+    await expect(gitService.getCommitFileDiff(repo, badCommit, '.mcp.json')).rejects.toThrow(/JSON syntax/i);
+    expect(await gitRead.readShowCommit(repo, badCommit)).toMatchObject({
       status: 422,
-      body: { error: 'session_config_refused', reason: 'invalid_json' },
+      body: { error: 'session_config_refused', reason: 'invalid_json', message: expect.stringMatching(/JSON syntax/i) },
     });
-    expect(await gitRead.readCommitDiff(repo, badCommit, '.mcp.json')).toEqual({
+    expect(await gitRead.readCommitDiff(repo, badCommit, '.mcp.json')).toMatchObject({
       status: 422,
-      body: { error: 'session_config_refused', reason: 'invalid_json' },
+      body: { error: 'session_config_refused', reason: 'invalid_json', message: expect.stringMatching(/JSON syntax/i) },
     });
   });
 
   it('fails closed on binary NUL bytes and unrecognized callback nonces', async () => {
     await writeRepoFile('.mcp.json', Buffer.from(`{"mcpServers":{"x":"${SYNTHETIC_NONCE}"}}\0`));
-    await expect(gitService.getFileDiff(repo, '.mcp.json', false)).rejects.toThrow(/session_config_binary/);
+    await expect(gitService.getFileDiff(repo, '.mcp.json', false)).rejects.toThrow(/binary/i);
     const binReply = await gitRead.readDiff(repo, '.mcp.json', false);
-    expect(binReply).toEqual({ status: 422, body: { error: 'session_config_refused', reason: 'session_config_binary' } });
+    expect(binReply).toMatchObject({
+      status: 422,
+      body: { error: 'session_config_refused', reason: 'session_config_binary', message: expect.stringMatching(/binary/i) },
+    });
+    expect((binReply.body as { message: string }).message).not.toMatch(/session_config_binary/);
     assertNoSessionMaterial(binReply);
 
     await rm(join(repo, '.mcp.json'));
@@ -430,19 +443,29 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
         Stop: [{ hooks: [{ type: 'command', command: `python3 send.py --header "X-Clubhouse-Nonce: ${SYNTHETIC_NONCE}"` }] }],
       },
     }));
-    await expect(gitService.getFileDiff(repo, '.claude/settings.local.json', false)).rejects.toThrow(/unrecognized_hook_callback/);
+    await expect(gitService.getFileDiff(repo, '.claude/settings.local.json', false)).rejects.toThrow(/environment variable/i);
     const cbReply = await gitRead.readBranchFilePatch(repo, '.claude/settings.local.json', 'main');
-    expect(cbReply).toEqual({ status: 422, body: { error: 'session_config_refused', reason: 'unrecognized_hook_callback' } });
+    expect(cbReply).toMatchObject({
+      status: 422,
+      body: { error: 'session_config_refused', reason: 'unrecognized_hook_callback', message: expect.stringMatching(/environment variable/i) },
+    });
+    expect((cbReply.body as { message: string }).message).not.toMatch(/unrecognized_hook_callback/);
     assertNoSessionMaterial(cbReply);
   });
 
-  it.skipIf(process.platform === 'win32')('guards symlinks pointing to or sitting at a session config path', async () => {
+  it.skipIf(process.platform === 'win32')('guards leaf symlinks, symlinked parent directories, and outside-worktree symlinks', async () => {
     await writeRepoFile('.mcp.json', JSON.stringify({
       mcpServers: { mine: USER_SERVER, clubhouse: BRIDGE_SERVER },
     }, null, 2));
+    await writeRepoFile('.claude/settings.local.json', JSON.stringify({
+      permissions: { allow: ['Read'] },
+      hooks: { Stop: [{ hooks: [HOOK_ENTRY] }] },
+    }, null, 2));
     await symlink(join(repo, '.mcp.json'), join(repo, 'alias.json'), 'file');
+    // Symlinked parent directory pointing to .claude
+    await symlink(join(repo, '.claude'), join(repo, 'claude_link'), 'dir');
 
-    // Reading via a symlink to .mcp.json never exposes Clubhouse entries
+    // Reading via a leaf symlink to .mcp.json never exposes Clubhouse entries
     const localAlias = await gitService.getFileDiff(repo, 'alias.json', false);
     assertNoSessionMaterial(localAlias);
     expect(JSON.parse(localAlias.modified)).toEqual({ mcpServers: { mine: USER_SERVER } });
@@ -452,16 +475,139 @@ describe('generic and Annex git readers filter Clubhouse-generated session confi
     assertNoSessionMaterial(annexAlias);
     expect(JSON.parse((annexAlias.body as { modified: string }).modified)).toEqual({ mcpServers: { mine: USER_SERVER } });
 
-    // A symlink sitting directly at a session config path fails closed
+    // Reading through a symlinked parent directory (claude_link/settings.local.json) must classify on real path
+    const localParentLinkDiff = await gitService.getFileDiff(repo, 'claude_link/settings.local.json', false);
+    assertNoSessionMaterial(localParentLinkDiff);
+    expect(JSON.parse(localParentLinkDiff.modified)).toEqual({ permissions: { allow: ['Read'] } });
+
+    const localParentLinkPatch = await gitService.getBranchFilePatch(repo, 'claude_link/settings.local.json', 'main');
+    assertNoSessionMaterial(localParentLinkPatch);
+    if (localParentLinkPatch.newText) {
+      expect(JSON.parse(localParentLinkPatch.newText)).toEqual({ permissions: { allow: ['Read'] } });
+    }
+
+    const annexParentLinkDiff = await gitRead.readDiff(repo, 'claude_link/settings.local.json', false);
+    expect(annexParentLinkDiff.status).toBe(200);
+    assertNoSessionMaterial(annexParentLinkDiff);
+    expect(JSON.parse((annexParentLinkDiff.body as { modified: string }).modified)).toEqual({ permissions: { allow: ['Read'] } });
+
+    // Leaf symlink and parent symlink resolving outside the worktree must refuse and never fall through to readFile
+    const outsideDir = join(tmpRoot, 'outside-secret');
+    await mkdir(outsideDir, { recursive: true });
+    const outsideMarker = 'OUTSIDE-WORKTREE-CONTENT-DO-NOT-READ';
+    await writeFile(join(outsideDir, 'secret.txt'), `${outsideMarker}\n`);
+    await symlink(join(outsideDir, 'secret.txt'), join(repo, 'escape-leaf.txt'), 'file');
+    await symlink(outsideDir, join(repo, 'escape-dir'), 'dir');
+
+    await expect(gitService.getFileDiff(repo, 'escape-leaf.txt', false)).rejects.toThrow(/outside/i);
+    await expect(gitService.getFileDiff(repo, 'escape-dir/secret.txt', false)).rejects.toThrow(/outside/i);
+
+    // A symlink sitting directly at a session config path fails closed in diff AND branch-file-patch
     await writeRepoFile('target.txt', `raw ${SYNTHETIC_NONCE}\n`);
     await mkdir(join(repo, '.codex'), { recursive: true });
     await symlink(join(repo, 'target.txt'), join(repo, '.codex', 'config.toml'), 'file');
 
-    await expect(gitService.getFileDiff(repo, '.codex/config.toml', false)).rejects.toThrow(/session_config_symlink/);
-    const annexLink = await gitRead.readDiff(repo, '.codex/config.toml', false);
-    expect(annexLink).toEqual({ status: 422, body: { error: 'session_config_refused', reason: 'session_config_symlink' } });
-    assertNoSessionMaterial(annexLink);
+    await expect(gitService.getFileDiff(repo, '.codex/config.toml', false)).rejects.toThrow(/symbolic link/i);
+    const annexLinkDiff = await gitRead.readDiff(repo, '.codex/config.toml', false);
+    expect(annexLinkDiff).toMatchObject({
+      status: 422,
+      body: { error: 'session_config_refused', reason: 'session_config_symlink', message: expect.stringMatching(/symbolic link/i) },
+    });
+    assertNoSessionMaterial(annexLinkDiff);
+
+    const annexLinkPatch = await gitRead.readBranchFilePatch(repo, '.codex/config.toml', 'main');
+    expect(annexLinkPatch).toMatchObject({
+      status: 422,
+      body: { error: 'session_config_refused', reason: 'session_config_symlink', message: expect.stringMatching(/symbolic link/i) },
+    });
+    assertNoSessionMaterial(annexLinkPatch);
 
     expect(fs.existsSync(join(repo, '.codex', 'config.toml'))).toBe(true);
+  });
+
+  it('handles non-ASCII directory paths and root commits in showCommit and readShowCommit without C-quoting bypass', async () => {
+    // Non-ASCII folder path that git C-quotes when -z is omitted
+    const nonAsciiPath = 'café/.mcp.json';
+    await writeRepoFile('feature.txt', 'v1\n');
+    await writeRepoFile(nonAsciiPath, JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'non-ascii path with clubhouse-only mcp');
+    const cClean = git(repo, 'rev-parse', 'HEAD');
+
+    const localShow = await gitService.showCommit(repo, cClean);
+    expect(localShow.files.map((f) => f.path)).toEqual(['feature.txt']);
+    const annexShow = await gitRead.readShowCommit(repo, cClean);
+    expect(annexShow.status).toBe(200);
+    expect((annexShow.body as { files: Array<{ path: string }> }).files.map((f) => f.path)).toEqual(['feature.txt']);
+
+    // Malformed non-ASCII session config must fail closed
+    await writeRepoFile(nonAsciiPath, `{ "mcpServers": "${SYNTHETIC_NONCE}" `);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'malformed non-ascii mcp');
+    const cBad = git(repo, 'rev-parse', 'HEAD');
+
+    await expect(gitService.showCommit(repo, cBad)).rejects.toThrow(/JSON syntax/i);
+    expect(await gitRead.readShowCommit(repo, cBad)).toMatchObject({
+      status: 422,
+      body: { error: 'session_config_refused', reason: 'invalid_json' },
+    });
+
+    // Root/initial commit containing wholly Clubhouse-generated .mcp.json + README.md
+    const rootRepo = join(tmpRoot, 'root-commit-repo');
+    await mkdir(rootRepo, { recursive: true });
+    git(rootRepo, 'init', '-b', 'main', '.');
+    await writeFile(join(rootRepo, 'README.md'), 'init\n');
+    await writeFile(join(rootRepo, '.mcp.json'), JSON.stringify({ mcpServers: { clubhouse: BRIDGE_SERVER } }, null, 2));
+    git(rootRepo, 'add', '-A');
+    git(rootRepo, 'commit', '-m', 'root commit');
+    const rootSha = git(rootRepo, 'rev-parse', 'HEAD');
+
+    const rootShow = await gitService.showCommit(rootRepo, rootSha);
+    expect(rootShow.files.map((f) => f.path)).toEqual(['README.md']);
+  });
+
+  it('disables rename detection in getDiffNumstat and getBranchChanges so renamed files and status pairs stay intact', async () => {
+    const sharedLines = `${JSON.stringify({
+      mcpServers: {
+        alpha: { command: 'node', args: ['alpha.js'] },
+        beta: { command: 'node', args: ['beta.js'] },
+        gamma: { command: 'node', args: ['gamma.js'] },
+      },
+    }, null, 2)}\n`;
+    await writeRepoFile('template.json', sharedLines);
+    await writeRepoFile('keep.txt', 'line 1\nline 2\nline 3\nline 4\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'base files for rename');
+    const baseSha = git(repo, 'rev-parse', 'HEAD');
+
+    // Rename template.json -> .mcp.json (100% similarity) and keep.txt -> moved.txt (100% similarity)
+    // and add a Clubhouse entry to .mcp.json
+    git(repo, 'mv', 'template.json', '.mcp.json');
+    git(repo, 'mv', 'keep.txt', 'moved.txt');
+    const withBridge = JSON.stringify({
+      mcpServers: {
+        alpha: { command: 'node', args: ['alpha.js'] },
+        beta: { command: 'node', args: ['beta.js'] },
+        gamma: { command: 'node', args: ['gamma.js'] },
+        clubhouse: BRIDGE_SERVER,
+      },
+    }, null, 2);
+    await writeRepoFile('.mcp.json', withBridge);
+
+    // With --no-renames, numstat must NOT drop template.json or keep.txt
+    const numstat = await gitService.getDiffNumstat(repo, baseSha);
+    const numstatPaths = numstat.map((e) => e.path).sort();
+    expect(numstatPaths).toEqual(['.mcp.json', 'keep.txt', 'moved.txt', 'template.json']);
+    // .mcp.json additions reflect only sanitized user lines (not the Clubhouse bridge entry)
+    const mcpEntry = numstat.find((e) => e.path === '.mcp.json')!;
+    expect(mcpEntry.added).toBe(sharedLines.trimEnd().split('\n').length);
+
+    // Branch changes must pair statuses accurately (no 3-field R record desync in parseNameStatusZ)
+    const branch = await gitService.getBranchChanges(repo, 'main');
+    const statusByPath = Object.fromEntries(branch.files.map((f) => [f.path, f.status]));
+    expect(statusByPath['template.json']).toBe('deleted');
+    expect(statusByPath['keep.txt']).toBe('deleted');
+    expect(statusByPath['moved.txt']).toBe('added');
+    expect(statusByPath['.mcp.json']).toBe('added');
   });
 });
