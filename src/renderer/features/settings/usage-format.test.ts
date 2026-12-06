@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaBar } from '../../../shared/quota-pace';
 import type { UsageRollupTotals } from '../../../shared/usage-rollup.mjs';
-import { asOfText, projectionText, resetText, roleName, usageText, usedFill, usedText } from './usage-format';
+import { asOfText, groupPlanBars, projectionText, remainingFill, remainingText, resetText, roleName, usageText } from './usage-format';
 
 const totals = (over: Partial<UsageRollupTotals>): UsageRollupTotals => ({
   turns: 2, turnsWithoutUsage: 0, turnsWithoutId: 0, uncachedInput: 100, missing: {}, sources: {},
@@ -12,18 +12,41 @@ const NOW = Date.parse('2026-12-05T12:00:00.000Z');
 const bar = (over: Partial<QuotaBar>): QuotaBar => ({ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: null, usedPercent: 61.6, resetsAt: null, ...over });
 
 describe('plan limit text', () => {
-  it('reads every window as percent used', () => {
-    expect(usedText(bar({}), NOW)).toBe('62% used');
-    expect(usedText(bar({ usedPercent: 0 }), NOW)).toBe('0% used');
-    expect(usedText(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe('Limit reached');
-    expect(usedFill(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe(100);
+  it('reads every window as percent remaining', () => {
+    expect(remainingText(bar({}), NOW)).toBe('38% remaining');
+    expect(remainingFill(bar({}), NOW)).toBe(38);
+    expect(remainingText(bar({ usedPercent: 0 }), NOW)).toBe('100% remaining');
+    expect(remainingText(bar({ usedPercent: 100 }), NOW)).toBe('0% remaining');
+    expect(remainingText(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe('Limit reached');
+    expect(remainingFill(bar({ usedPercent: 10, limitReached: true }), NOW)).toBe(0);
   });
 
   it('says unknown, never a percentage, when there is none or the window has reset since', () => {
-    expect(usedText(bar({ usedPercent: null }), NOW)).toBe('unknown');
+    expect(remainingText(bar({ usedPercent: null }), NOW)).toBe('unknown');
     const past = bar({ resetsAt: new Date(NOW - 1).toISOString() });
-    expect(usedText(past, NOW)).toBe('unknown');
+    expect(remainingText(past, NOW)).toBe('unknown');
     expect(resetText(past, NOW)).toBe('Reset since this reading');
+  });
+
+  it('picks the lowest-remaining model group as limiting and keeps the rest in others', () => {
+    const grouped = [
+      bar({ key: 'a-w', group: 'Gemini Models', usedPercent: 10 }),
+      bar({ key: 'a-5h', group: 'Gemini Models', label: '5-hour', usedPercent: 5 }),
+      bar({ key: 'b-w', group: 'Claude Models', usedPercent: 75 }),
+      bar({ key: 'b-5h', group: 'Claude Models', label: '5-hour', usedPercent: 40 }),
+      bar({ key: 'c-w', group: 'Flash Models', usedPercent: 20 }),
+    ];
+    const result = groupPlanBars(grouped, NOW);
+    expect(result.ungrouped).toEqual([]);
+    expect(result.limiting?.group).toBe('Claude Models');
+    expect(result.limiting?.bars.map((b) => b.key)).toEqual(['b-w', 'b-5h']);
+    expect(result.others.map((g) => g.group)).toEqual(['Gemini Models', 'Flash Models']);
+
+    const reached = groupPlanBars([
+      bar({ key: 'a-w', group: 'Gemini Models', usedPercent: 90 }),
+      bar({ key: 'b-w', group: 'Claude Models', usedPercent: 10, limitReached: true }),
+    ], NOW);
+    expect(reached.limiting?.group).toBe('Claude Models');
   });
 
   it('names the reset’s day and time, and the date when it is more than a week off', () => {
