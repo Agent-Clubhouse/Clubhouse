@@ -22,7 +22,20 @@ import * as path from 'path';
 import { formatAgentAddress } from '../../shared/agent-address';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
-import type { QuotaView, QuotaWindowName } from '../../shared/helper-routing';
+import {
+  autoReserve,
+  isAutoReserveProvider,
+  isRetainedPercent,
+  type AutoBudgetSetting,
+} from '../../shared/helper-auto-budget';
+import {
+  antigravityAutoQuota,
+  type QuotaView,
+  type QuotaWindowName,
+} from '../../shared/helper-routing';
+import { providerDescriptor } from '../../shared/providers/descriptors';
+import { sameReset } from '../../shared/quota-pace';
+import type { NotificationSettings } from '../../shared/types';
 import {
   DEFAULT_QUOTA_ALERT_COALESCE_MS,
   DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
@@ -37,6 +50,7 @@ import {
   quotaAlertKey,
   sanitizeAlertLabel,
   strictIsoTimestamp,
+  type QuotaAlertState,
   type QuotaStallAlert,
 } from '../../shared/quota-stall-alert';
 import { peekCachedDurableConfig } from './agent-config';
@@ -55,6 +69,9 @@ import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherIdentityAgentI
 import { isDispatcherEnabled } from './dispatcher/dispatcher-settings';
 import { clearDispatcherBackgroundWork, noteDispatcherBackgroundWork } from './dispatcher/dispatcher-usage';
 import { appLog } from './log-service';
+import * as notificationService from './notification-service';
+import { getAutoBudgetSetting } from './orchestration-settings';
+import { recordQuotaSample } from '../telemetry/helper-usage';
 import {
   classifyStartFailure,
   isSyntheticQuotaReset,
@@ -64,6 +81,12 @@ import {
 } from './provider-quota';
 
 const NS = 'core:dispatcher';
+
+/**
+ * Default near-limit threshold (%) for user desktop notifications when no
+ * enabled Auto budget reserve ceiling applies for the provider.
+ */
+export const DEFAULT_PROVIDER_NEAR_LIMIT_PERCENT = 90;
 
 export interface LocalDurableAgentInfo {
   id: string;
@@ -75,8 +98,10 @@ export interface LocalDurableAgentInfo {
 }
 
 export interface QuotaStallMonitorOptions {
-  /** Configurable near-limit percentage threshold (default QUOTA_NEAR_LIMIT_PERCENT = 95). */
+  /** Configurable near-limit percentage threshold for Dispatcher alerts (default QUOTA_NEAR_LIMIT_PERCENT = 95). */
   nearLimitPercent?: number;
+  /** Optional override for user near-limit desktop alert threshold (default: Auto budget ceiling if enabled, else 90). */
+  userNearLimitPercent?: number;
   /** Hysteresis drop below nearLimitPercent before re-arming in the same window (default 5). */
   hysteresisDropPercent?: number;
   /** Deduplication cooldown when resetsAt is unknown (default 30 min). */
@@ -115,6 +140,10 @@ export interface QuotaStallMonitorDeps {
     message: string,
     idempotencyKey: string,
   ): Promise<McpToolResult>;
+  getAutoBudgetSetting(): AutoBudgetSetting | undefined;
+  getNotificationSettings(): Pick<NotificationSettings, 'enabled' | 'playSound'>;
+  sendNotification(title: string, body: string, silent: boolean): void;
+  recordQuotaAlertTelemetry(providerId: string, quota: QuotaView): void;
 }
 
 interface PendingAlertEntry {
@@ -194,17 +223,34 @@ const defaultDeps: QuotaStallMonitorDeps = {
       message,
       idempotency_key: idempotencyKey,
     }),
+  getAutoBudgetSetting,
+  getNotificationSettings: () => notificationService.getSettings(),
+  sendNotification: (title, body, silent) => notificationService.sendNotification(title, body, silent),
+  recordQuotaAlertTelemetry: (providerId, quota) => recordQuotaSample(providerId, quota),
 };
 
 let deps: QuotaStallMonitorDeps = defaultDeps;
-let options: Required<QuotaStallMonitorOptions> = {
+interface ResolvedQuotaStallMonitorOptions {
+  nearLimitPercent: number;
+  userNearLimitPercent?: number;
+  hysteresisDropPercent: number;
+  unknownResetCooldownMs: number;
+  coalesceMs: number;
+}
+let options: ResolvedQuotaStallMonitorOptions = {
   nearLimitPercent: DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
   hysteresisDropPercent: DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
   unknownResetCooldownMs: DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
   coalesceMs: DEFAULT_QUOTA_ALERT_COALESCE_MS,
 };
 
+interface UserQuotaAlertRecord {
+  resetsAtMs: number | null;
+  alertedAt: number;
+}
+
 let tracker = new QuotaAlertTracker(options);
+const userAlertedWindows = new Map<string, UserQuotaAlertRecord>();
 const pending = new Map<string, PendingAlertEntry>();
 const agentGenerations = new Map<string, number>();
 let monitorGeneration = 0;
@@ -359,11 +405,173 @@ function handleRuntimeRateLimit(agentId: string, providerId: string, reportedRes
   }, now);
 }
 
+function resolveProviderNearLimitPercent(providerId: string): number {
+  if (typeof options.userNearLimitPercent === 'number' && Number.isFinite(options.userNearLimitPercent)) {
+    return Math.min(100, Math.max(1, options.userNearLimitPercent));
+  }
+  const policy = deps.getAutoBudgetSetting();
+  if (policy && policy !== 'invalid' && policy.enabled && isAutoReserveProvider(providerId)) {
+    const retained = autoReserve(policy.reserves, providerId);
+    if (isRetainedPercent(retained)) {
+      return Math.min(100, Math.max(1, 100 - retained));
+    }
+  }
+  return DEFAULT_PROVIDER_NEAR_LIMIT_PERCENT;
+}
+
+function providerUserAlertKey(providerId: string, limitingWindow: QuotaWindowName | null): string {
+  return `${providerId}|${limitingWindow ?? 'plan'}`;
+}
+
+function providerDisplayName(providerId: string): string {
+  const descriptor = providerDescriptor(providerId);
+  const label = descriptor?.shortName || descriptor?.displayName || providerId;
+  return sanitizeAlertLabel(label, 64, providerId);
+}
+
+function formatPlainWindowLabel(window: QuotaWindowName | null): string {
+  if (!window || window === 'other') return 'plan limit';
+  if (window === 'weekly') return 'weekly limit';
+  if (window === 'fiveHour') return '5-hour limit';
+  if (window.startsWith('model:')) {
+    const model = sanitizeAlertLabel(window.slice('model:'.length), 48, '');
+    return model ? `${model} model limit` : 'model limit';
+  }
+  return 'plan limit';
+}
+
+function formatPlainResetClause(resetsAt: string | null, now: number): string {
+  if (!resetsAt) return '';
+  const ms = Date.parse(resetsAt);
+  if (!Number.isFinite(ms)) return '';
+  const at = new Date(ms);
+  const far = ms - now > 7 * 24 * 60 * 60_000;
+  const formatted = at.toLocaleString(undefined, {
+    weekday: 'short',
+    ...(far && { month: 'short', day: 'numeric' }),
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return ` Resets ${formatted}.`;
+}
+
+/** Format a plain-text desktop notification for a provider near-limit or exhausted quota reading. */
+export function formatProviderNearLimitNotification(args: {
+  providerId: string;
+  state: QuotaAlertState;
+  limitingWindow: QuotaWindowName | null;
+  usedPercent: number | null;
+  resetsAt: string | null;
+  now: number;
+}): { title: string; body: string } {
+  const cliName = providerDisplayName(args.providerId);
+  const windowLabel = formatPlainWindowLabel(args.limitingWindow);
+  const resetClause = formatPlainResetClause(args.resetsAt, args.now);
+  const pct = args.usedPercent !== null && Number.isFinite(args.usedPercent)
+    ? Math.round(args.usedPercent)
+    : null;
+  if (args.state === 'exhausted') {
+    const title = `${cliName} plan limit reached`;
+    const body = pct !== null
+      ? `${cliName} reached its ${windowLabel} (${pct}% used).${resetClause}`
+      : `${cliName} reached its ${windowLabel}.${resetClause}`;
+    return { title, body };
+  }
+  const title = `${cliName} near plan limit`;
+  const body = pct !== null
+    ? `${cliName} is at ${pct}% of its ${windowLabel}.${resetClause}`
+    : `${cliName} is close to its ${windowLabel}.${resetClause}`;
+  return { title, body };
+}
+
+function pruneUserAlertsForProvider(providerId: string, now: number): void {
+  const prefix = `${providerId}|`;
+  for (const [key, entry] of [...userAlertedWindows]) {
+    if (!key.startsWith(prefix)) continue;
+    const expiredReset = entry.resetsAtMs !== null && now >= entry.resetsAtMs;
+    const expiredUnknown = entry.resetsAtMs === null && now - entry.alertedAt >= options.unknownResetCooldownMs;
+    if (expiredReset || expiredUnknown) userAlertedWindows.delete(key);
+  }
+}
+
+function rearmRolledOverUserAlerts(providerId: string, quota: QuotaView, now: number): void {
+  const readable = extractReadableWindows(providerId, quota, now);
+  if (readable.length === 0) return;
+  for (const w of readable) {
+    const key = providerUserAlertKey(providerId, w.windowName);
+    const prev = userAlertedWindows.get(key);
+    if (!prev || prev.resetsAtMs === null) continue;
+    const sanitized = sanitizeResetsAt(providerId, w.resetsAt, w.windowName);
+    const nextResetMs = sanitized ? Date.parse(sanitized) : null;
+    if (nextResetMs !== null && Number.isFinite(nextResetMs) && !sameReset(prev.resetsAtMs, nextResetMs)) {
+      userAlertedWindows.delete(key);
+    }
+  }
+}
+
+/**
+ * Evaluate a provider's latest known quota reading and notify the user once per
+ * limiting window per CLI when it crosses the near-limit threshold.
+ * Runs independently of Auto routing, active helpers, or Dispatcher state.
+ */
+function evaluateProviderNearLimitForUser(providerId: string, now: number): void {
+  pruneUserAlertsForProvider(providerId, now);
+  const quota = deps.peekProviderQuota(providerId, { now });
+  const nearLimitPercent = resolveProviderNearLimitPercent(providerId);
+  const result = evaluateQuotaForAgent(providerId, quota, now, { nearLimitPercent });
+  if (result.kind === 'unknown') return;
+
+  rearmRolledOverUserAlerts(providerId, quota, now);
+  if (result.kind === 'healthy') return;
+
+  const resetsAt = sanitizeResetsAt(providerId, result.resetsAt, result.limitingWindow);
+  const resetsAtMs = resetsAt ? Date.parse(resetsAt) : null;
+  const key = providerUserAlertKey(providerId, result.limitingWindow);
+  const prev = userAlertedWindows.get(key);
+
+  if (prev) {
+    if (prev.resetsAtMs !== null && resetsAtMs !== null && !sameReset(prev.resetsAtMs, resetsAtMs)) {
+      userAlertedWindows.delete(key);
+    } else if (prev.resetsAtMs === null && resetsAtMs !== null) {
+      // Same recent window now reports a real reset timestamp: attach it so reset re-arms cleanly, without double-notifying.
+      prev.resetsAtMs = resetsAtMs;
+      return;
+    } else {
+      return;
+    }
+  }
+
+  const notifSettings = deps.getNotificationSettings();
+  if (!notifSettings.enabled) return;
+
+  const { title, body } = formatProviderNearLimitNotification({
+    providerId,
+    state: result.state,
+    limitingWindow: result.limitingWindow,
+    usedPercent: result.usedPercent,
+    resetsAt,
+    now,
+  });
+
+  deps.sendNotification(title, body, !notifSettings.playSound);
+  userAlertedWindows.set(key, { resetsAtMs, alertedAt: now });
+  appLog(NS, 'info', 'Notified user of provider near-limit quota', {
+    meta: {
+      provider: providerId,
+      state: result.state,
+      limitingWindow: result.limitingWindow,
+      thresholdPercent: nearLimitPercent,
+    },
+  });
+  deps.recordQuotaAlertTelemetry(providerId, antigravityAutoQuota(providerId, quota, now));
+}
+
 function handleQuotaSignal(signal: ProviderQuotaSignal): void {
   if (signal.kind === 'runtime_rate_limited') {
     handleRuntimeRateLimit(signal.agentId, signal.providerId, signal.resetsAt, signal.now);
     return;
   }
+  evaluateProviderNearLimitForUser(signal.providerId, signal.now);
   const trigger = signal.source === 'session_event' ? 'session_usage' : 'provider_quota';
   for (const agent of deps.runningLocalDurableAgents()) {
     if (agent.provider !== signal.providerId) continue;
@@ -721,11 +929,13 @@ export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () 
   if (stopHandle) return stopHandle;
   options = {
     nearLimitPercent: opts.nearLimitPercent ?? DEFAULT_QUOTA_ALERT_NEAR_LIMIT_PERCENT,
+    ...(opts.userNearLimitPercent !== undefined && { userNearLimitPercent: opts.userNearLimitPercent }),
     hysteresisDropPercent: opts.hysteresisDropPercent ?? DEFAULT_QUOTA_ALERT_HYSTERESIS_DROP_PERCENT,
     unknownResetCooldownMs: opts.unknownResetCooldownMs ?? DEFAULT_QUOTA_ALERT_UNKNOWN_RESET_COOLDOWN_MS,
     coalesceMs: opts.coalesceMs ?? DEFAULT_QUOTA_ALERT_COALESCE_MS,
   };
   tracker = new QuotaAlertTracker(options);
+  userAlertedWindows.clear();
 
   const unsubs = [
     deps.onProviderQuotaSignal(handleQuotaSignal),
@@ -742,6 +952,7 @@ export function startQuotaStallMonitor(opts: QuotaStallMonitorOptions = {}): () 
       flushTimer = null;
     }
     pending.clear();
+    userAlertedWindows.clear();
     monitorGeneration++;
     stopHandle = null;
   };
@@ -762,6 +973,7 @@ export async function _resetQuotaStallMonitorForTesting(): Promise<void> {
     flushTimer = null;
   }
   pending.clear();
+  userAlertedWindows.clear();
   agentGenerations.clear();
   monitorGeneration++;
   await deliveryChain;
