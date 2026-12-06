@@ -36,6 +36,7 @@ import {
   flushAgentConfig,
   listDurable,
   onAgentConfigChanged,
+  peekCachedDurableConfig,
   renameDurable,
   settleAgentsFileChecksForTests,
   setOrchestrationConfig,
@@ -126,6 +127,64 @@ describe.each([0, 25])('agents.json watcher (#2729), stat taking %i ms extra', (
     // One watcher the whole time: none was closed and reopened.
     expect(watchers).toHaveLength(1);
     expect(watchers[0].close).not.toHaveBeenCalled();
+  });
+
+  it('keeps a clean cache entry when the watcher reports the app\'s own flush (#4781)', async () => {
+    expect(await shownName()).toBe('first');
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'renamed-in-app');
+    await flushAgentConfig(projectPath);
+    await settle();
+
+    const changed = vi.fn();
+    const off = onAgentConfigChanged(changed);
+    try {
+      watchers[0].fire('rename', 'agents.json');
+      watchers[0].fire('change', 'agents.json');
+      expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('renamed-in-app');
+      expect(changed).not.toHaveBeenCalled();
+    } finally {
+      off();
+    }
+  });
+
+  it('invalidates the cache on an external edit after a self-write, even with the same byte length (#4781)', async () => {
+    expect(await shownName()).toBe('first');
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'same-len-a');
+    await flushAgentConfig(projectPath);
+    await settle();
+
+    watchers[0].fire('change', 'agents.json');
+    expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')?.name).toBe('same-len-a');
+
+    const changed = vi.fn();
+    const off = onAgentConfigChanged(changed);
+    try {
+      saveByHand('same-len-b');
+      watchers[0].fire('change', 'agents.json');
+      expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')).toBeNull();
+      expect(changed).toHaveBeenCalledWith(projectPath);
+      expect(await shownName()).toBe('same-len-b');
+    } finally {
+      off();
+    }
+  });
+
+  it('invalidates the cache when agents.json is replaced by a symlink, even with identical content (#4781)', async () => {
+    expect(await shownName()).toBe('first');
+    await settle();
+    await renameDurable(projectPath, 'durable_watch_1', 'symlink-check');
+    await flushAgentConfig(projectPath);
+    await settle();
+
+    const target = path.join(projectPath, '.clubhouse', 'agents-copy.json');
+    fs.copyFileSync(agentsFile, target);
+    fs.unlinkSync(agentsFile);
+    fs.symlinkSync(target, agentsFile);
+
+    watchers[0].fire('change', 'agents.json');
+    expect(peekCachedDurableConfig(projectPath, 'durable_watch_1')).toBeNull();
   });
 
   it('sees an edit whose watcher event never arrives', async () => {

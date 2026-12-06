@@ -443,6 +443,8 @@ interface ConfigWatch {
   /** agents.json as last seen: inode, size and mtime, 'missing', or null before the first look. */
   signature: string | null;
   checking: boolean;
+  /** Content fingerprint of the app's most recent write to agents.json (#4781). */
+  lastSelfWrite: { hash: string; bytes: number; diskSnapshot: string } | null;
 }
 
 const configWatchers = new Map<string, ConfigWatch>();
@@ -1005,12 +1007,21 @@ async function writeAgentsToDiskWithOptions(
   // Atomic write: write to temp file then rename — prevents partial/corrupt
   // files if the process crashes mid-write. We update the backup only after the
   // main file rename succeeds so a crash can never leave both files corrupt.
+  const serialized = JSON.stringify(agents, null, 2);
+  const serializedBuffer = Buffer.from(serialized, 'utf-8');
+  const selfWrite = {
+    hash: hashAgentsFile(serializedBuffer),
+    bytes: serializedBuffer.byteLength,
+    diskSnapshot: JSON.stringify(agents),
+  };
   const tmpPath = configPath + '.tmp.' + randomUUID().slice(0, 8);
   await trackOperation('agents.json write', () => persist.timed('agents', async () => {
     await assertPrimaryStorage();
     try {
-      await fsp.writeFile(tmpPath, JSON.stringify(agents, null, 2), 'utf-8');
+      await fsp.writeFile(tmpPath, serialized, 'utf-8');
       await renameAgentsFile(tmpPath, configPath, assertPrimaryStorage, options.precondition?.check);
+      const watchedAfterWrite = configWatchers.get(projectPath);
+      if (watchedAfterWrite) watchedAfterWrite.lastSelfWrite = selfWrite;
       options.committed?.();
     } catch (error) {
       if (options.precondition) { try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: cleanup of this guarded write's own staging file cannot reinterpret its failure. */ } }
@@ -1130,6 +1141,7 @@ function ensureConfigWatcher(projectPath: string): void {
     check: setInterval(() => { void checkAgentsFile(projectPath, watched); }, AGENTS_FILE_CHECK_INTERVAL_MS),
     signature: previous?.signature ?? null,
     checking: false,
+    lastSelfWrite: previous?.lastSelfWrite ?? null,
   };
   watched.check.unref?.();
   configWatchers.set(projectPath, watched);
@@ -1148,10 +1160,33 @@ function onConfigWatcherFailed(projectPath: string, watched: ConfigWatch): void 
   if (entry && !entry.dirty && !entry.pendingFlush) dropCacheEntry(projectPath, entry);
 }
 
+function hashAgentsFile(raw: Buffer): string {
+  return createHash('sha256').update(raw).digest('hex');
+}
+
+/** Whether agents.json on disk still matches the app's own most recent flush (#4781). */
+function isOwnAgentsWrite(projectPath: string, entry: CacheEntry): boolean {
+  const selfWrite = configWatchers.get(projectPath)?.lastSelfWrite;
+  if (!selfWrite || selfWrite.diskSnapshot !== entry.diskSnapshot) return false;
+  if (selfWrite.bytes > CACHED_DURABLE_CONFIGS_MAX_BYTES) return false;
+  try {
+    const configPath = agentsConfigPath(projectPath);
+    const stats = fs.lstatSync(configPath);
+    if (!stats.isFile() || stats.size !== selfWrite.bytes) return false;
+    const raw = fs.readFileSync(configPath);
+    return hashAgentsFile(raw) === selfWrite.hash;
+  } catch {
+    return false;
+  }
+}
+
 /** An external change to agents.json: drop a clean cache entry and tell listeners. The watcher stays open. */
 function onAgentsFileChanged(projectPath: string): void {
   const entry = configCache.get(projectPath);
   if (entry && !entry.dirty && !entry.pendingFlush) {
+    if (isOwnAgentsWrite(projectPath, entry)) return;
+    const watched = configWatchers.get(projectPath);
+    if (watched) watched.lastSelfWrite = null;
     dropCacheEntry(projectPath, entry);
   }
   notifyAgentConfigChanged(projectPath);

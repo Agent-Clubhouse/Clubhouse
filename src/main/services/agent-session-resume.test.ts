@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../shared/types';
-const s = vi.hoisted(() => ({ running: false, mode: 'terminal', token: undefined as string | undefined, authorized: true,
+const s = vi.hoisted(() => ({ running: false, mode: 'terminal', token: undefined as string | undefined, authorized: true, cacheLoaded: true,
   config: {} as Record<string, unknown>, blocked: false, member: true, native: true, nativeId: 'selected',
   onList: undefined as (() => void) | undefined, beforeWrite: undefined as (() => void) | undefined,
   beforeSpawn: undefined as (() => void) | undefined, stopSettled: true }));
@@ -9,7 +9,8 @@ const provider = vi.hoisted(() => ({ id: 'claude-code', listSessions: vi.fn(asyn
 vi.mock('../orchestrators', () => ({ isSessionCapable: () => true }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: vi.fn(async () => structuredClone(s.config)),
-  peekCachedDurableConfig: vi.fn(() => structuredClone(s.config)),
+  peekCachedDurableConfig: vi.fn(() => s.cacheLoaded ? structuredClone(s.config) : null),
+  initializeDurableProject: vi.fn(async () => { s.cacheLoaded = true; }),
   addSessionEntry: vi.fn(async (_p, _a, entry, before) => { s.beforeWrite?.(); before?.(); s.config.sessionHistory = [entry]; s.config.lastSessionId = entry.sessionId; }),
   flushAgentConfig: vi.fn(async () => {}),
 }));
@@ -34,7 +35,7 @@ import { listAgentResumeSessions, resumeSelectedAgentSession } from './agent-ses
 const project: Project = { id: 'p', name: 'Host project', path: '/host/project' };
 const authorized = () => { if (!s.authorized) throw new Error('Host access revoked'); };
 beforeEach(() => {
-  vi.clearAllMocks(); clearSessionCaptures(); s.running = false; s.mode = 'terminal'; s.token = undefined; s.authorized = true;
+  vi.clearAllMocks(); clearSessionCaptures(); s.running = false; s.mode = 'terminal'; s.token = undefined; s.authorized = true; s.cacheLoaded = true;
   s.config = { id: 'a', name: 'Named agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSleep: { reason: 'user' } };
   s.blocked = false; s.member = true; s.native = true; s.nativeId = 'selected'; s.onList = undefined; s.beforeWrite = undefined; s.beforeSpawn = undefined; s.stopSettled = true;
 });
@@ -137,5 +138,37 @@ describe('selected session host admission', () => {
       await expect(resumeSelectedAgentSession(project, 'a', 'selected')).rejects.toMatchObject({ code: 'agent_transition_busy' });
     });
     expect(system.spawnAgent).not.toHaveBeenCalled();
+  });
+  it('resumes a selected session when the settings cache was dropped before or during preparation (#4781)', async () => {
+    s.cacheLoaded = false;
+    s.onList = () => { s.cacheLoaded = false; };
+    await expect(resumeSelectedAgentSession(project, 'a', 'selected', 'Continue', authorized))
+      .resolves.toEqual({ version: 1, agentId: 'a', sessionId: 'selected', resumed: true, started: true });
+    expect(config.initializeDurableProject).toHaveBeenCalled();
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+  });
+  it('reloads and resumes when the settings cache drops right before history write (#4781)', async () => {
+    let droppedWrite = false;
+    s.beforeWrite = () => { if (!droppedWrite) { droppedWrite = true; s.cacheLoaded = false; } };
+    await expect(resumeSelectedAgentSession(project, 'a', 'selected', undefined, authorized))
+      .resolves.toEqual({ version: 1, agentId: 'a', sessionId: 'selected', resumed: true, started: true });
+    expect(config.addSessionEntry).toHaveBeenCalledTimes(2);
+    expect(s.running).toBe(true);
+  });
+  it('refuses once without retrying spawnAgent when the settings cache drops inside beforeCreate (#4781)', async () => {
+    s.beforeSpawn = () => { s.cacheLoaded = false; };
+    await expect(resumeSelectedAgentSession(project, 'a', 'selected', undefined, authorized))
+      .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/Nothing was started/i) });
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+    expect(s.running).toBe(false);
+  });
+  it('refuses with a specific reason and starts nothing when a dropped cache cannot be reloaded (#4781)', async () => {
+    s.cacheLoaded = false;
+    vi.mocked(config.initializeDurableProject).mockImplementationOnce(async () => {});
+    await expect(resumeSelectedAgentSession(project, 'a', 'selected', undefined, authorized))
+      .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/could not be loaded.*Nothing was started/i) });
+    expect(config.addSessionEntry).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+    expect(s.running).toBe(false);
   });
 });

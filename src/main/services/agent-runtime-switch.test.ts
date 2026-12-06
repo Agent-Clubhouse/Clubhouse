@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../shared/types';
+import type { AgentRuntime } from '../../shared/chat';
 const s = vi.hoisted(() => ({ mode: 'terminal' as 'chat' | 'terminal', running: true, identity: 'original', enabled: true, driver: true,
+  cacheLoaded: true,
   config: { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' } as Record<string, unknown>,
   phases: [] as string[], authorized: true, replacement: false, noSession: false, beforeFlush: undefined as (() => void) | undefined }));
 const chat = vi.hoisted(() => ({ kind: 'chat', isRunning: () => s.running, getSessionId: vi.fn(() => 'app-session' as string | null), getNativeSessionId: vi.fn(() => 'exit-captured-session' as string | undefined) }));
 vi.mock('./agent-config', () => ({
   getDurableConfig: vi.fn(async () => { s.phases.push('read'); return structuredClone(s.config); }),
-  peekCachedDurableConfig: vi.fn(() => structuredClone(s.config)),
+  peekCachedDurableConfig: vi.fn(() => s.cacheLoaded ? structuredClone(s.config) : null),
+  initializeDurableProject: vi.fn(async () => { s.cacheLoaded = true; }),
   updateDurableConfig: vi.fn(async (_p, _a, patch, before) => { await before?.(); s.phases.push('write'); Object.assign(s.config, patch); if (patch.runtimeMode === null) delete s.config.runtimeMode; }),
   flushAgentConfig: vi.fn(async () => { s.phases.push('flush'); s.beforeFlush?.(); }),
 }));
@@ -37,7 +40,7 @@ const project: Project = { id: 'p', name: 'Project', path: '/project' };
 const authorized = () => { if (!s.authorized) throw new Error('Access revoked'); };
 
 beforeEach(() => {
-  vi.clearAllMocks(); chat.getSessionId.mockReturnValue('app-session'); chat.getNativeSessionId.mockReturnValue('exit-captured-session'); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true;
+  vi.clearAllMocks(); chat.getSessionId.mockReturnValue('app-session'); chat.getNativeSessionId.mockReturnValue('exit-captured-session'); clearSessionCaptures(); s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.enabled = true; s.driver = true; s.cacheLoaded = true;
   s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
   s.phases = []; s.authorized = true; s.replacement = false; s.noSession = false; s.beforeFlush = undefined;
 });
@@ -168,5 +171,81 @@ describe('shared host runtime transition', () => {
     await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Stop refused');
     vi.mocked(system.spawnAgent).mockRejectedValueOnce(new Error('Start refused'));
     await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized)).rejects.toThrow('Start refused');
+  });
+  it('switches runtime when the settings cache was dropped before the switch (#4781)', async () => {
+    s.cacheLoaded = false;
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+      .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
+    expect(config.initializeDurableProject).toHaveBeenCalled();
+    expect(system.killAgent).toHaveBeenCalledTimes(1);
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+  });
+  it('reloads and switches when the settings cache drops inside updateDurableConfig beforeCommit or before stop (#4781)', async () => {
+    const defaultUpdate = vi.mocked(config.updateDurableConfig).getMockImplementation()!;
+    const defaultKill = vi.mocked(system.killAgent).getMockImplementation()!;
+    let droppedUpdate = false;
+    vi.mocked(config.updateDurableConfig).mockImplementation(async (p, a, patch, before) => {
+      if (!droppedUpdate) {
+        droppedUpdate = true;
+        s.cacheLoaded = false;
+      }
+      return defaultUpdate(p, a, patch, before);
+    });
+    vi.mocked(system.killAgent).mockImplementationOnce(async (_a, _p, _o, _t, options) => {
+      s.cacheLoaded = false;
+      options?.beforeStop?.();
+      throw new Error('a refused fence must not reach the stop');
+    });
+    try {
+      await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+        .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
+      expect(config.updateDurableConfig).toHaveBeenCalledTimes(2);
+      expect(s.phases.filter((phase) => phase === 'kill')).toHaveLength(1);
+      expect(s.phases.filter((phase) => phase === 'spawn')).toHaveLength(1);
+    } finally {
+      vi.mocked(config.updateDurableConfig).mockImplementation(defaultUpdate);
+      vi.mocked(system.killAgent).mockImplementation(defaultKill);
+    }
+  });
+  it('reloads a cache dropped after stop before spawn, and refuses once without retrying if it drops inside spawnAgent (#4781)', async () => {
+    const defaultKill = vi.mocked(system.killAgent).getMockImplementation()!;
+    const defaultSpawn = vi.mocked(system.spawnAgent).getMockImplementation()!;
+    // Case 1: cache drops after killAgent before spawnAgent -> reloaded by sameLoadedConfig before spawnAgent.
+    vi.mocked(system.killAgent).mockImplementationOnce(async (...args) => {
+      await defaultKill(...args);
+      s.cacheLoaded = false;
+    });
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+      .resolves.toMatchObject({ version: 1, agentId: 'a', runtime: 'chat', resumed: true });
+    expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+
+    // Case 2: cache drops inside spawnAgent's beforeCreate -> refuses once with stale_state, never retries spawnAgent.
+    vi.clearAllMocks();
+    s.mode = 'terminal'; s.running = true; s.identity = 'original'; s.cacheLoaded = true;
+    s.config = { id: 'a', name: 'Agent', color: 'blue', createdAt: 'created', orchestrator: 'claude-code', lastSessionId: 'old-session' };
+    vi.mocked(system.spawnAgent).mockImplementationOnce(async (params) => {
+      s.cacheLoaded = false;
+      params.beforeCreate?.(chat as unknown as AgentRuntime);
+      throw new Error('a refused fence must not reach the start');
+    });
+    try {
+      await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+        .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/Nothing was started/i) });
+      expect(system.spawnAgent).toHaveBeenCalledTimes(1);
+      expect(s.running).toBe(false);
+    } finally {
+      vi.mocked(system.killAgent).mockImplementation(defaultKill);
+      vi.mocked(system.spawnAgent).mockImplementation(defaultSpawn);
+    }
+  });
+  it('refuses with a specific reason and stops nothing when a dropped cache cannot be reloaded (#4781)', async () => {
+    s.cacheLoaded = false;
+    vi.mocked(config.initializeDurableProject).mockImplementationOnce(async () => {});
+    await expect(switchDurableAgentRuntime(project, 'a', 'chat', authorized, 'terminal'))
+      .rejects.toMatchObject({ code: 'stale_state', message: expect.stringMatching(/could not be loaded.*Nothing was stopped/i) });
+    expect(config.updateDurableConfig).not.toHaveBeenCalled();
+    expect(system.killAgent).not.toHaveBeenCalled();
+    expect(system.spawnAgent).not.toHaveBeenCalled();
+    expect(s.running).toBe(true);
   });
 });

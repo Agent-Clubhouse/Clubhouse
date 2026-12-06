@@ -28,8 +28,34 @@ async function configFor(project: Project, agentId: string): Promise<DurableAgen
   return structuredClone(config);
 }
 const withoutSleep = (value: Readonly<DurableAgentConfig> | null | undefined) => { if (!value) return value; const copy = { ...value }; delete copy.lastSleep; return copy; };
+
+/** The cache entry was dropped between loading it and a synchronous fence: not a change, but nothing to compare (#4781). */
+class SessionResumeConfigUnloadedError extends AgentSessionResumeError {
+  constructor(message = 'Agent settings were reloaded from disk while resuming the session, so they could not be checked. Nothing was started.') {
+    super('stale_state', message);
+  }
+}
+
+const RELOAD_RETRIES = 3;
+
+async function loadedConfig(projectPath: string, agentId: string): Promise<Readonly<DurableAgentConfig> | null> {
+  const cached = configStore.peekCachedDurableConfig(projectPath, agentId);
+  if (cached) return cached;
+  await configStore.initializeDurableProject(projectPath);
+  return configStore.peekCachedDurableConfig(projectPath, agentId);
+}
+
 function sameConfig(project: Project, agentId: string, pinned: DurableAgentConfig): void {
-  if (!isDeepStrictEqual(withoutSleep(configStore.peekCachedDurableConfig(project.path, agentId)), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
+  const current = configStore.peekCachedDurableConfig(project.path, agentId);
+  if (!current) throw new SessionResumeConfigUnloadedError();
+  if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
+}
+
+async function sameLoadedConfig(project: Project, agentId: string, pinned: DurableAgentConfig, afterReload: () => void): Promise<void> {
+  const current = await loadedConfig(project.path, agentId);
+  afterReload();
+  if (!current) throw new SessionResumeConfigUnloadedError('The agent’s saved settings could not be loaded for the session resume. Nothing was started.');
+  if (!isDeepStrictEqual(withoutSleep(current), withoutSleep(pinned))) fail('stale_state', 'Agent settings changed. Read its sessions again before starting.');
 }
 
 /** Passive session reads verify current launch records without requiring a loaded mutable cache. */
@@ -68,9 +94,9 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
     assertSleeping();
     const config = await configFor(project, agentId);
     const provider = await resolveOrchestrator(project.path, config.orchestrator);
-    assertSleeping(); sameConfig(project, agentId, config);
+    await sameLoadedConfig(project, agentId, config, assertSleeping);
     const listed = await listSessions(project.path, agentId, provider.id);
-    assertSleeping(); sameConfig(project, agentId, config);
+    await sameLoadedConfig(project, agentId, config, assertSleeping);
     let selected = listed.find((row) => row.sessionId === sessionId);
     if (!selected) return fail('session_not_found', 'That session is no longer in this agent’s history. Refresh the list.', 404);
     const blocked = selected.blocked === true;
@@ -83,17 +109,28 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
       // A newly discovered/legacy row needs positive current-provider evidence before adding provenance.
       if (previousEntry?.orchestrator !== provider.id) {
         const native = await provider.listSessions(config.worktreePath || project.path, { fresh: true });
-        assertSleeping(); sameConfig(project, agentId, config);
+        await sameLoadedConfig(project, agentId, config, assertSleeping);
         if (!native.some((row) => row.sessionId === sessionId)) return fail('session_unverified', 'The host could not verify this session in the selected CLI. Nothing was started.');
       }
     }
     const currentRows = await listSessions(project.path, agentId, provider.id);
-    assertSleeping(); sameConfig(project, agentId, config);
+    await sameLoadedConfig(project, agentId, config, assertSleeping);
     selected = currentRows.find((row) => row.sessionId === sessionId);
     if (!selected || (selected.blocked === true) !== blocked) return fail('stale_state', 'That session changed. Refresh its history before starting.');
     if (!blocked) {
-      await configStore.addSessionEntry(project.path, agentId, { sessionId, startedAt: selected.startedAt, lastActiveAt: selected.lastActiveAt,
-        ...(selected.friendlyName && { friendlyName: selected.friendlyName }), orchestrator: provider.id as OrchestratorId }, () => { assertSleeping(); assertCaptureReady(); sameConfig(project, agentId, config); });
+      for (let reloads = 0; ;) {
+        try {
+          await configStore.addSessionEntry(project.path, agentId, { sessionId, startedAt: selected.startedAt, lastActiveAt: selected.lastActiveAt,
+            ...(selected.friendlyName && { friendlyName: selected.friendlyName }), orchestrator: provider.id as OrchestratorId }, () => { assertSleeping(); assertCaptureReady(); sameConfig(project, agentId, config); });
+          break;
+        } catch (error) {
+          if (error instanceof SessionResumeConfigUnloadedError && ++reloads < RELOAD_RETRIES) {
+            await sameLoadedConfig(project, agentId, config, () => { assertSleeping(); assertCaptureReady(); });
+            continue;
+          }
+          throw error;
+        }
+      }
       await configStore.flushAgentConfig(project.path);
     }
     const prepared = await configFor(project, agentId);
@@ -106,6 +143,7 @@ export async function resumeSelectedAgentSession(project: Project, agentId: stri
     let createdChat: AgentRuntime | undefined;
     let createdTerminal: string | undefined;
     const beforeCreate = (candidate?: AgentRuntime) => { assertSleeping(candidate); assertCaptureReady(); sameConfig(project, agentId, prepared); createdChat = candidate; };
+    await sameLoadedConfig(project, agentId, prepared, () => { assertSleeping(); assertCaptureReady(); });
     beforeCreate();
     await spawnAgent({ agentId, projectPath: project.path, cwd: prepared.worktreePath || project.path, kind: 'durable',
       model: prepared.model, orchestrator: provider.id, freeAgentMode: prepared.freeAgentMode, mission: message,
