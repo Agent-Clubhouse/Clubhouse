@@ -786,6 +786,53 @@ describe('annex-client-handlers', () => {
     await expect(handler({}, 'sat', 'shell', 'project', 'agent')).rejects.toThrow('Host refused');
   });
 
+  it('gates worktreeId shell spawns and git worktree operations by assertParityHumanWindow and validates worktreeId (#4669)', async () => {
+    const validWtId = `wt_${'b'.repeat(24)}`;
+    const mainFrame = {};
+    const humanEvent = { sender: { mainFrame }, senderFrame: mainFrame };
+    const subframeEvent = { sender: { mainFrame }, senderFrame: {} };
+    const fromWebContents = vi.spyOn((await import('electron')).BrowserWindow, 'fromWebContents');
+    const gitOpSpy = vi.spyOn(annexClient, 'requestGitOperation').mockResolvedValue({ entries: [], truncated: false });
+    try {
+      fromWebContents.mockReturnValue({} as never);
+      const spawnHandler = handlers.get(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL)!;
+      const gitHandler = handlers.get(IPC.ANNEX_CLIENT.GIT_OPERATION)!;
+
+      // Subframe / non-human window is refused for worktreeId shell spawn and list-worktrees / worktreeId git ops.
+      await expect(spawnHandler(subframeEvent, 'sat', 'shell', 'project', undefined, validWtId))
+        .rejects.toThrow('worktree_parity_human_window_required');
+      await expect(gitHandler(subframeEvent, 'sat', 'project', { operation: 'list-worktrees' }))
+        .rejects.toThrow('git_parity_human_window_required');
+      await expect(gitHandler(subframeEvent, 'sat', 'project', { operation: 'info', worktreeId: validWtId }))
+        .rejects.toThrow('git_parity_human_window_required');
+
+      // Invalid or conflicting worktreeId is rejected before reaching host.
+      await expect(spawnHandler(humanEvent, 'sat', 'shell', 'project', undefined, '/raw/path'))
+        .rejects.toThrow('invalid_worktree_id');
+      await expect(spawnHandler(humanEvent, 'sat', 'shell', 'project', 'agent', validWtId))
+        .rejects.toThrow('git_target_conflict');
+      await expect(gitHandler(humanEvent, 'sat', 'project', { operation: 'info', worktreeId: '/raw/path' }))
+        .rejects.toThrow('invalid_worktree_id');
+      await expect(gitHandler(humanEvent, 'sat', 'project', { operation: 'info', worktreeId: validWtId, agentId: 'a' }))
+        .rejects.toThrow('git_target_conflict');
+
+      // Valid human main-frame window forwards worktreeId to host shell spawn and git operations.
+      vi.mocked(requestRemoteShell).mockRejectedValueOnce(Object.assign(new Error('Missing'), { code: 'session_not_found' }));
+      await spawnHandler(humanEvent, 'sat', 'shell', 'project', undefined, validWtId);
+      expect(requestRemoteShell).toHaveBeenLastCalledWith(
+        'sat', 'pty:spawn-shell', { sessionId: 'shell', projectId: 'project', worktreeId: validWtId }, annexClient.sendToSatellite,
+      );
+
+      await gitHandler(humanEvent, 'sat', 'project', { operation: 'list-worktrees' });
+      expect(gitOpSpy).toHaveBeenLastCalledWith('sat', 'project', { operation: 'list-worktrees' });
+      await gitHandler(humanEvent, 'sat', 'project', { operation: 'stage', worktreeId: validWtId, path: 'a.txt' });
+      expect(gitOpSpy).toHaveBeenLastCalledWith('sat', 'project', { operation: 'stage', worktreeId: validWtId, path: 'a.txt' });
+    } finally {
+      fromWebContents.mockRestore();
+      gitOpSpy.mockRestore();
+    }
+  });
+
   it.each([IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL])('propagates host failure and success for %s', async (channel) => {
     await handlers.get(channel)!({}, 'sat', 'shell');
     vi.mocked(requestRemoteShell).mockRejectedValueOnce(new Error('Host refused'));

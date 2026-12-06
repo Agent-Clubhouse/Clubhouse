@@ -860,8 +860,8 @@ export interface CanvasAPI {
 }
 
 export interface TerminalAPI {
-  /** Spawn an interactive shell in cwd (defaults to project root). For remote projects, optional namespaced agentId selects a host-resolved agent directory; cwd never grants a remote path. */
-  spawn(sessionId: string, cwd?: string, agentId?: string): Promise<void>;
+  /** Spawn an interactive shell in cwd (defaults to project root). For remote projects, optional namespaced agentId or opaque host worktreeId selects a host-resolved directory; cwd never grants a remote path. */
+  spawn(sessionId: string, cwd?: string, agentId?: string, worktreeId?: string): Promise<void>;
   /** Write data to a terminal session. */
   write(sessionId: string, data: string): void;
   /** Resize a terminal session. */
@@ -1262,8 +1262,8 @@ export interface AnnexAPI {
   ptyInput(satelliteId: string, sessionId: string, data: string): Promise<void>;
   /** Resize a remote PTY session. */
   ptyResize(satelliteId: string, sessionId: string, cols: number, rows: number): Promise<void>;
-  /** Spawn a shell session on a satellite project. */
-  ptySpawnShell(satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void>;
+  /** Spawn a shell session on a satellite project (optional agentId or opaque host worktreeId). */
+  ptySpawnShell(satelliteId: string, sessionId: string, projectId: string, agentId?: string, worktreeId?: string): Promise<void>;
   /** Fetch buffered output for a remote PTY session. */
   ptyGetBuffer(satelliteId: string, sessionId: string): Promise<string>;
   /** Send a clipboard image to a remote PTY. */

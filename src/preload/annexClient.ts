@@ -120,8 +120,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_TREE, satelliteId, projectId, options),
   fileRead: (satelliteId: string, projectId: string, path: string): Promise<string> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FILE_READ, satelliteId, projectId, path),
-  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string): Promise<void> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId),
+  ptySpawnShell: (satelliteId: string, sessionId: string, projectId: string, agentId?: string, worktreeId?: string): Promise<void> =>
+    worktreeId !== undefined
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId, worktreeId)
+      : agentId !== undefined
+        ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId, agentId)
+        : ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_SPAWN_SHELL, satelliteId, sessionId, projectId),
   ptyCloseShell: (satelliteId: string, sessionId: string): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.PTY_CLOSE_SHELL, satelliteId, sessionId),
   clipboardImage: (satelliteId: string, agentId: string, base64: string, mimeType: string): Promise<void> =>

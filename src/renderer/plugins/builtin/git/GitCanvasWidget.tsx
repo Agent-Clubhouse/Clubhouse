@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CanvasWidgetComponentProps } from '../../../../shared/plugin-types';
-import type { GitInfo, GitStatusFile } from '../../../../shared/types';
+import type { GitInfo, GitStatusFile, GitWorktreeEntry } from '../../../../shared/types';
+import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { createGitOps } from './remote-git';
 import { evaluateSelectionPersistence } from './selection';
-import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { listRemoteWorktrees, selectableWorktrees } from '../canvas/remote-worktrees';
 import { Spinner } from '../../../components/Spinner';
 import { GitStatusReadError } from './GitStatusReadError';
 import { WidgetPicker, projectRows } from '../canvas/WidgetPicker';
@@ -42,6 +44,9 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const worktreePath = metadata.worktreePath as string | undefined;
+  const worktreeId = metadata.worktreeId as string | undefined;
+  const isRemote = !!(projectId && isRemoteProjectId(projectId));
+  const remoteParts = useMemo(() => (isRemote && projectId ? parseNamespacedId(projectId) : null), [isRemote, projectId]);
 
   const activeProject = useMemo(
     () => projectId ? projects.find((p) => p.id === projectId) : null,
@@ -50,6 +55,8 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
 
   const effectivePath = worktreePath || activeProject?.path;
   const [gitInfo, setGitInfo] = useState<GitInfo | null>(null);
+  const [localWorktrees, setLocalWorktrees] = useState<GitWorktreeEntry[]>([]);
+  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -63,10 +70,49 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   const selectionMissesRef = useRef(0);
   const retryInfo = useRef<() => void>(() => {});
 
-  const git = useMemo(
-    () => effectivePath && !(projectId && isRemoteProjectId(projectId) && worktreePath && !metadata.agentId) ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null,
-    [effectivePath, projectId, metadata.agentId],
-  );
+  useEffect(() => {
+    let active = true;
+    if (isRemote) {
+      setLocalWorktrees([]);
+      if (!remoteParts?.satelliteId || !remoteParts.agentId) { setRemoteWorktrees([]); return; }
+      listRemoteWorktrees(remoteParts.satelliteId, remoteParts.agentId)
+        .then((entries) => { if (active) setRemoteWorktrees(entries); })
+        .catch(() => { if (active) setRemoteWorktrees([]); });
+      return () => { active = false; };
+    }
+    setRemoteWorktrees([]);
+    if (!activeProject?.path || !window.clubhouse?.git?.listWorktrees) { setLocalWorktrees([]); return; }
+    window.clubhouse.git.listWorktrees(activeProject.path)
+      .then((entries: GitWorktreeEntry[]) => { if (active) setLocalWorktrees(entries); })
+      .catch(() => { if (active) setLocalWorktrees([]); });
+    return () => { active = false; };
+  }, [isRemote, remoteParts, activeProject?.path]);
+
+  const worktreeChoices = useMemo(() => {
+    if (isRemote) {
+      return selectableWorktrees(remoteWorktrees).map((wt) => ({
+        value: wt.worktreeId,
+        label: wt.isMain ? '/ (main)' : wt.label,
+        branch: wt.branch,
+        title: wt.displayPath || wt.path,
+      }));
+    }
+    return localWorktrees.map((wt) => ({
+      value: wt.path,
+      label: wt.isBare ? '/ (main)' : wt.label,
+      branch: wt.branch,
+      title: wt.path,
+    }));
+  }, [isRemote, remoteWorktrees, localWorktrees]);
+
+  const git = useMemo(() => {
+    if (isRemote && projectId) {
+      if (worktreeId) return createGitOps('__remote__', projectId, undefined, false, worktreeId);
+      if (worktreePath && !metadata.agentId) return null;
+      return effectivePath ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null;
+    }
+    return effectivePath ? createGitOps(effectivePath, projectId, metadata.agentId as string | undefined) : null;
+  }, [effectivePath, projectId, metadata.agentId, isRemote, worktreePath, worktreeId]);
 
   // Poll git info
   useEffect(() => {
@@ -142,8 +188,16 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
   }, [selectedFile, git, gitInfo]);
 
   const handleSelectProject = useCallback((pid: string) => {
-    onUpdateMetadata({ projectId: pid, worktreePath: null });
+    onUpdateMetadata({ projectId: pid, worktreePath: null, worktreeId: null });
   }, [onUpdateMetadata]);
+
+  const handleSelectWorktree = useCallback((value: string) => {
+    if (isRemote) {
+      onUpdateMetadata({ worktreeId: value || null, worktreePath: null, agentId: null });
+    } else {
+      onUpdateMetadata({ worktreePath: value || null, worktreeId: null });
+    }
+  }, [isRemote, onUpdateMetadata]);
 
   const toggleSection = useCallback((key: string) => {
     setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -194,6 +248,23 @@ export function GitCanvasWidget({ widgetId: _widgetId, api, metadata, onUpdateMe
       {/* Header */}
       <div className="h-[30px] flex items-center gap-2 px-3 border-b border-surface-0 flex-shrink-0">
         <span className="text-[13px] font-medium text-ctp-text truncate">{gitInfo.branch}</span>
+        {worktreeChoices.length > 1 && (
+          <select
+            className="h-6 max-w-[160px] px-1.5 text-xs bg-ctp-base text-ctp-subtext1 border border-surface-1 rounded-md cursor-pointer truncate focus-ring"
+            value={isRemote ? (worktreeId ?? '') : (worktreePath || activeProject?.path || '')}
+            onChange={(e) => handleSelectWorktree(e.target.value)}
+            aria-label="Switch worktree"
+            data-testid="git-canvas-worktree-selector"
+          >
+            {isRemote && <option value="">Current</option>}
+            {worktreeChoices.map((wt) => (
+              <option key={wt.value} value={wt.value} title={wt.title}>
+                {wt.label}
+                {wt.branch ? ` [${wt.branch}]` : ''}
+              </option>
+            ))}
+          </select>
+        )}
         {(gitInfo.ahead > 0 || gitInfo.behind > 0) && (
           <span className="text-xs text-ctp-overlay1 flex-shrink-0" data-testid="git-ahead-behind">
             {[gitInfo.ahead > 0 && `${gitInfo.ahead} ahead`, gitInfo.behind > 0 && `${gitInfo.behind} behind`].filter(Boolean).join(', ')}

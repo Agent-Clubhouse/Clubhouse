@@ -455,6 +455,34 @@ describe('annex-client', () => {
         worktreesBody = { entries: [], truncated: 1 };
         await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
           .rejects.toThrow('Invalid git worktrees response');
+
+        // Validates opaque worktreeId, displayPath, and isMain on list-worktrees replies (#4669).
+        const validWtId = `wt_${'a'.repeat(24)}`;
+        worktreesBody = {
+          entries: [{ path: '~/wt', displayPath: '~/wt', label: 'wt', branch: 'feat', isBare: false, isMain: false, worktreeId: validWtId }],
+        };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .resolves.toEqual({
+            entries: [{ path: '~/wt', displayPath: '~/wt', label: 'wt', branch: 'feat', isBare: false, isMain: false, worktreeId: validWtId }],
+            truncated: false,
+          });
+        worktreesBody = { entries: [{ path: '~/wt', label: 'wt', branch: 'feat', isBare: false, worktreeId: '/raw/path' }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
+        worktreesBody = { entries: [{ path: '~/wt', label: 'wt', branch: 'feat', isBare: false, isMain: 'yes' }] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'list-worktrees' }))
+          .rejects.toThrow('Invalid git worktrees response');
+
+        // Forwards valid worktreeId on GET reads and rejects invalid/conflicting ids client-side.
+        asked.length = 0;
+        numstatBody = { entries: [] };
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'diff-numstat', worktreeId: validWtId }))
+          .resolves.toEqual({ entries: [], truncated: false });
+        expect(asked).toEqual([`/api/v1/projects/p/git/diff-numstat?worktreeId=${validWtId}`]);
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'info', worktreeId: '/raw/path' }))
+          .rejects.toThrow('invalid_worktree_id');
+        await expect(annexClient.requestGitOperation(fingerprint, 'p', { operation: 'info', worktreeId: validWtId, agentId: 'a' }))
+          .rejects.toThrow('git_target_conflict');
       });
     });
 

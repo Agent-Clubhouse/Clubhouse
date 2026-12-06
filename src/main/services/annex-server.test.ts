@@ -13413,6 +13413,90 @@ describe('annex-server', () => {
         }
       });
 
+      it('lists confined host worktrees with stable worktreeId and targets an unowned worktree across git read and write routes (#4669)', async () => {
+        const unownedDir = path.join(path.dirname(folder), `unowned-wt-${Date.now()}`);
+        git('worktree', 'add', '-q', '-b', 'unowned-branch', unownedDir, start);
+        try {
+          const unownedReal = await fsp.realpath(unownedDir);
+          await fsp.writeFile(path.join(unownedReal, 'unowned.txt'), 'unowned-only\n');
+          const { ask } = await link();
+
+          // 1. Strict query validation on list-worktrees.
+          expect(await ask('GET', route('list-worktrees?unexpected=1'))).toMatchObject({ status: 400, body: { error: 'invalid_query' } });
+
+          // 2. Lists both main and unowned worktrees with opaque worktreeIds and no agentId on unowned.
+          const listReply = await ask('GET', route('list-worktrees'));
+          expect(listReply.status).toBe(200);
+          const entries = (listReply.body as { entries: Array<{ worktreeId?: string; label: string; branch: string; isMain?: boolean; agentId?: string; displayPath?: string }> }).entries;
+          const unowned = entries.find((e) => e.branch === 'unowned-branch');
+          expect(unowned).toBeDefined();
+          expect(unowned!.worktreeId).toMatch(/^wt_[0-9a-f]{24}$/);
+          expect(unowned!.agentId).toBeUndefined();
+          expect(unowned!.isMain).toBe(false);
+          expect(typeof unowned!.displayPath).toBe('string');
+
+          // 3. Git reads target the unowned worktree by worktreeId only.
+          const infoReply = await ask('GET', route(`info?worktreeId=${unowned!.worktreeId}`));
+          expect(infoReply.status).toBe(200);
+          expect((infoReply.body as { branch: string; status: Array<{ path: string }> }).branch).toBe('unowned-branch');
+          expect((infoReply.body as { status: Array<{ path: string }> }).status.some((s) => s.path === 'unowned.txt')).toBe(true);
+          expect((infoReply.body as { status: Array<{ path: string }> }).status.some((s) => s.path === 'a.txt')).toBe(false);
+
+          // 4. Rejects invalid worktreeId, unknown worktreeId, and conflict with agentId.
+          expect(await ask('GET', route(`info?worktreeId=${encodeURIComponent(unownedReal)}`))).toMatchObject({ status: 400, body: { error: 'invalid_worktree_id' } });
+          expect(await ask('GET', route(`info?worktreeId=wt_${'0'.repeat(24)}`))).toMatchObject({ status: 404, body: { error: 'worktree_not_found' } });
+          expect(await ask('GET', route(`info?worktreeId=${unowned!.worktreeId}&agentId=owner`))).toMatchObject({ status: 400, body: { error: 'git_target_conflict' } });
+
+          // 5. Git write targets the unowned worktree via worktreeId and leaves project root untouched.
+          const stageSpy = vi.spyOn(gitService, 'stage').mockResolvedValueOnce({ ok: true });
+          try {
+            const stageReply = await ask('POST', route('stage'), { worktreeId: unowned!.worktreeId, path: 'unowned.txt' });
+            expect(stageReply).toMatchObject({ status: 200, body: { ok: true } });
+            expect(stageSpy).toHaveBeenCalledExactlyOnceWith(unownedReal, 'unowned.txt');
+          } finally {
+            stageSpy.mockRestore();
+          }
+
+          // 6. Post-commit revocation returns 409 { committed: true }, never 403.
+          const commitSpy = vi.spyOn(gitService, 'stage').mockImplementationOnce(async () => {
+            current = { ...MEMBER, pairingId: 'repaired-after-commit' };
+            return { ok: true };
+          });
+          try {
+            const postCommit = await ask('POST', route('stage'), { worktreeId: unowned!.worktreeId, path: 'unowned.txt' });
+            expect(postCommit).toMatchObject({ status: 409, body: { error: 'authorization_revoked', committed: true } });
+          } finally {
+            commitSpy.mockRestore();
+            current = MEMBER;
+          }
+
+          // 7. Re-pairing during list-worktrees lookup (captured before first await) refuses with 403.
+          vi.mocked(projectStore.list).mockImplementationOnce(() => {
+            current = { ...MEMBER, pairingId: 'repaired-during-list-worktrees' };
+            return [{ ...PROJECT, path: folder }] as any;
+          });
+          try {
+            expect(await ask('GET', route('list-worktrees'))).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          } finally {
+            vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+            current = MEMBER;
+          }
+
+          // 8. Non-controller peer (controlsThisMachine = false) is refused with 403 peer_role_not_allowed.
+          const { port, token } = await startAndPair();
+          current = { ...MEMBER, role: 'satellite' as any };
+          try {
+            const refused = await request(port, 'GET', route('list-worktrees'), undefined, authHeaders(token));
+            expect(refused.status).toBe(403);
+            expect(JSON.parse(refused.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+          } finally {
+            current = MEMBER;
+          }
+        } finally {
+          git('worktree', 'remove', '--force', unownedDir);
+        }
+      });
+
       it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
         await startAndPair();
         const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });

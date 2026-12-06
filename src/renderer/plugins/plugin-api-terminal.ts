@@ -1,5 +1,6 @@
 import React from 'react';
 import type { PluginContext, TerminalAPI, Disposable } from '../../shared/plugin-types';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { remoteTerminalAgentId } from './remote-terminal-target';
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../stores/annexClientStore';
@@ -69,8 +70,14 @@ export function createTerminalAPI(ctx: PluginContext): TerminalAPI {
   };
 
   return {
-    async spawn(sessionId: string, cwd?: string, agentId?: string): Promise<void> {
+    async spawn(sessionId: string, cwd?: string, agentId?: string, worktreeId?: string): Promise<void> {
       if (isRemote && remoteParts) {
+        if (worktreeId !== undefined) {
+          if (agentId !== undefined) throw new Error('git_target_conflict');
+          if (!isValidRemoteWorktreeId(worktreeId)) throw new Error('invalid_worktree_id');
+          await window.clubhouse.annexClient.ptySpawnShell(remoteParts.satelliteId, fullId(sessionId), remoteParts.agentId, undefined, worktreeId);
+          return;
+        }
         if (agentId !== undefined) {
           const agent = useRemoteProjectStore.getState().remoteAgents[agentId];
           const original = agent?.id === agentId ? remoteTerminalAgentId(ctx.projectId!, agent) : undefined;
