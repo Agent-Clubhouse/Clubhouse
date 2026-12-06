@@ -14,6 +14,7 @@ import {
   FIXTURE_SMOKE,
   FIXTURE_B,
   addProject,
+  assertActiveProject,
   assertNotBlankScreen,
   assertRunLayout,
   navigateToSmokeProject,
@@ -117,51 +118,61 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
   test('clicking an agent selects it (active state)', async () => {
     const agentItem = await revealAgent(window, 'smoke_agent_1');
     await agentItem.click();
-    await window.waitForTimeout(500);
 
+    await expect(agentItem).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
     await assertNotBlankScreen(window);
-    const isActive = await agentItem.getAttribute('data-active');
-    expect(isActive).toBe('true');
   });
 
   test('completed footer section is present (with regex pattern check)', async () => {
     test.skip(await isNewLayout(window), 'The Completed footer is classic only; the new layout lists finished quick agents in its tree.');
     await navigateToSmokeProject(window);
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-smoke');
 
     const footer = window.locator('[data-testid="completed-footer"]');
     await expect(footer).toBeVisible({ timeout: 5_000 });
 
     const toggle = window.locator('[data-testid="completed-toggle"]');
-    const text = await toggle.textContent();
-    expect(text).toMatch(/Completed \(\d+\)/);
+    await expect(toggle).toHaveText(/Completed \(\d+\)/, { timeout: 5_000 });
   });
 
   test('agent delete button visible via hover', async () => {
     const agentItem = await revealAgent(window, 'smoke_agent_2', 15_000);
 
     await agentItem.hover();
-    await window.waitForTimeout(300);
 
     const deleteBtn = agentItem.locator('[data-testid="action-delete"]');
     const overflowBtn = agentItem.locator('[data-testid="action-overflow"]');
 
-    const deleteVisible = await deleteBtn.isVisible({ timeout: 2_000 }).catch(() => false);
-    const overflowVisible = await overflowBtn.isVisible({ timeout: 2_000 }).catch(() => false);
-
-    expect(deleteVisible || overflowVisible).toBe(true);
+    if (await isNewLayout(window)) {
+      await expect(overflowBtn).toBeVisible({ timeout: 5_000 });
+    } else {
+      await expect(deleteBtn.or(overflowBtn).first()).toBeVisible({ timeout: 5_000 });
+    }
   });
 
   test('cross-project agent guard (smoke agents NOT in project-b)', async () => {
     // Add project-b and switch to it
     await addProject(electronApp, window, FIXTURE_B);
+    await assertActiveProject(window, 'project-b');
+
+    const newLayout = await isNewLayout(window);
+    const bGroup = newLayout
+      ? window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_B)}"]`)
+      : null;
+    if (bGroup) {
+      await expect(bGroup).toBeVisible({ timeout: 10_000 });
+    } else {
+      await expect(window.locator('[data-testid="agent-list"]')).toBeVisible({ timeout: 5_000 });
+    }
+
+    // Delayed negative guard: project-b has no agents, so async durable-agent
+    // loading emits no DOM change on completion; observe briefly before
+    // asserting that no smoke agents leak into project-b.
     await window.waitForTimeout(500);
 
-    if (await isNewLayout(window)) {
+    if (bGroup) {
       // The tree shows every project at once, so the guard is that project-b's
       // group holds none of the smoke agents, and project-smoke's still does.
-      const bGroup = window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_B)}"]`);
-      await expect(bGroup).toBeVisible({ timeout: 10_000 });
       await expect(bGroup.locator('[data-testid^="agent-item-smoke"]')).toHaveCount(0);
       await expect(bGroup.locator('[data-testid^="sleeping-fold-"]')).toHaveCount(0);
       const smokeGroup = window.locator(`[data-testid="project-group-${await projectIdFor(window, FIXTURE_SMOKE)}"]`);
@@ -172,11 +183,7 @@ test.describe('Agent Lifecycle — Fixture Agents', () => {
     }
 
     // Smoke agents should NOT be visible in project-b
-    const smokeAgentVisible = await window
-      .locator('[data-testid^="agent-item-smoke"]')
-      .isVisible({ timeout: 1_000 })
-      .catch(() => false);
-    expect(smokeAgentVisible).toBe(false);
+    await expect(window.locator('[data-testid^="agent-item-smoke"]')).toHaveCount(0);
 
     // Switch back to smoke project for subsequent tests
     await navigateToSmokeProject(window);
@@ -284,7 +291,6 @@ test.describe('Agent Lifecycle — Delete via Context Menu', () => {
 
     // Open context menu
     await item.click({ button: 'right' });
-    await window.waitForTimeout(500);
 
     const contextMenu = window.locator('[data-testid="agent-context-menu"]');
     await expect(contextMenu).toBeVisible({ timeout: 5_000 });
@@ -292,42 +298,37 @@ test.describe('Agent Lifecycle — Delete via Context Menu', () => {
     const ctxDelete = window.locator('[data-testid="ctx-delete"]');
     await expect(ctxDelete).toBeVisible({ timeout: 3_000 });
     await ctxDelete.click();
-    await window.waitForTimeout(500);
+    await expect(contextMenu).toBeHidden({ timeout: 3_000 });
 
     // The delete/remove confirmation dialog should appear
     const removeHeader = window.locator('text=Remove smoke-beta').first();
     const deleteHeader = window.locator('text=Delete smoke-beta').first();
-
-    const removeVisible = await removeHeader.isVisible({ timeout: 5_000 }).catch(() => false);
-    const deleteVisible = await deleteHeader.isVisible({ timeout: 1_000 }).catch(() => false);
-    expect(removeVisible || deleteVisible).toBe(true);
+    const confirmHeader = removeHeader.or(deleteHeader).first();
+    await expect(confirmHeader).toBeVisible({ timeout: 5_000 });
 
     // Confirm deletion
     const removeBtn = window.locator('button:has-text("Remove")').last();
     const deleteBtnConfirm = window.locator('button:has-text("Delete")').last();
     const leaveBtn = window.locator('button:has-text("Leave files")');
+    await expect(removeBtn.or(leaveBtn).or(deleteBtnConfirm).first()).toBeVisible({ timeout: 5_000 });
 
-    const canRemove = await removeBtn.isVisible({ timeout: 2_000 }).catch(() => false);
-    const canLeave = await leaveBtn.isVisible({ timeout: 1_000 }).catch(() => false);
-    const canDelete = await deleteBtnConfirm.isVisible({ timeout: 1_000 }).catch(() => false);
-
-    if (canRemove) {
+    if (await removeBtn.isVisible()) {
       await removeBtn.click();
-    } else if (canLeave) {
+    } else if (await leaveBtn.isVisible()) {
       await leaveBtn.click();
-    } else if (canDelete) {
+    } else {
+      await expect(deleteBtnConfirm).toBeVisible({ timeout: 5_000 });
       await deleteBtnConfirm.click();
     }
 
-    await window.waitForTimeout(2_000);
+    await expect(confirmHeader).toBeHidden({ timeout: 10_000 });
 
     if (await isNewLayout(window)) {
       // Its row only exists while the fold is open, so count what the fold says.
       const projectId = await projectIdFor(window, FIXTURE_SMOKE);
       await expect(window.locator(`[data-testid="sleeping-fold-${projectId}"]`)).toContainText('1 sleeping', { timeout: 10_000 });
     }
-    const count = await window.locator('[data-agent-name="smoke-beta"]').count();
-    expect(count).toBe(0);
+    await expect(window.locator('[data-agent-name="smoke-beta"]')).toHaveCount(0, { timeout: 10_000 });
   });
 });
 
@@ -354,7 +355,6 @@ test.describe('Agent Lifecycle — Dropdown', () => {
     const dropdownBtn = window.locator('button:has-text("▾")');
     await expect(dropdownBtn).toBeVisible({ timeout: 5_000 });
     await dropdownBtn.click();
-    await window.waitForTimeout(300);
 
     const durableOption = window.locator('button:has-text("Durable")');
     const quickOption = window.locator('button:has-text("Quick Agent")');
@@ -369,6 +369,8 @@ test.describe('Agent Lifecycle — Dropdown', () => {
     const backdrop = window.locator('.fixed.inset-0');
     await expect(backdrop).toBeVisible({ timeout: 5_000 });
     await backdrop.click({ force: true });
-    await window.waitForTimeout(200);
+    await expect(durableOption).toBeHidden({ timeout: 3_000 });
+    await expect(quickOption).toBeHidden({ timeout: 3_000 });
+    await expect(backdrop).toBeHidden({ timeout: 3_000 });
   });
 });
