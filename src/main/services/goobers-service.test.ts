@@ -2226,13 +2226,19 @@ describe('GoobersService — pre-effect authorization hooks (#4685)', () => {
     enabledService.subscribe();
     await flush();
     const startsBefore = vi.mocked(startDaemon).mock.calls.length;
-
-    await expect(enabledService.daemonStart(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
-    expect(vi.mocked(startDaemon).mock.calls.length).toBe(startsBefore);
-    expect(enabledService.getState().daemon.state).not.toBe('starting');
+    const { tel } = await import('../telemetry/facade');
+    const flowSpy = vi.spyOn(tel, 'flow');
+    try {
+      await expect(enabledService.daemonStart(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(vi.mocked(startDaemon).mock.calls.length).toBe(startsBefore);
+      expect(enabledService.getState().daemon.state).not.toBe('starting');
+      expect(flowSpy).not.toHaveBeenCalled();
+    } finally {
+      flowSpy.mockRestore();
+    }
   });
 
-  it('aborts daemonStop before stopDaemon when beforeSpawn throws', async () => {
+  it('aborts daemonStop before stopDaemon when beforeSpawn throws without recording daemon failure telemetry', async () => {
     fs.writeFileSync(path.join(tmpRoot, 'instance.yaml'), 'kind: Instance\n');
     fs.writeFileSync(path.join(tmpRoot, '.instance-id'), 'eaf74575d8de50fa5471027ba7fd15cb\n');
     const binaryPath = path.join(tmpRoot, 'goobers-bin');
@@ -2242,9 +2248,15 @@ describe('GoobersService — pre-effect authorization hooks (#4685)', () => {
     service.subscribe();
     await flush();
     const stopsBefore = vi.mocked(stopDaemon).mock.calls.length;
-
-    await expect(service.daemonStop(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
-    expect(vi.mocked(stopDaemon).mock.calls.length).toBe(stopsBefore);
-    expect(service.getState().daemon.state).not.toBe('stopping');
+    const { tel } = await import('../telemetry/facade');
+    const flowSpy = vi.spyOn(tel, 'flow');
+    try {
+      await expect(service.daemonStop(() => { throw new Error('revoked'); })).rejects.toThrow('revoked');
+      expect(vi.mocked(stopDaemon).mock.calls.length).toBe(stopsBefore);
+      expect(service.getState().daemon.state).not.toBe('stopping');
+      expect(flowSpy).not.toHaveBeenCalled();
+    } finally {
+      flowSpy.mockRestore();
+    }
   });
 });

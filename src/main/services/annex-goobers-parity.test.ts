@@ -185,6 +185,85 @@ describe('annex-goobers-parity (#4685)', () => {
       body: { error: { code: 'unsupported-platform', message: 'Goobers is not supported on this platform' } },
     });
     expect(unsupported.deps.subscribe).not.toHaveBeenCalled();
+
+    // daemonStart and daemonStop return the same error envelope on unsupported platforms (matching local goobers-handlers.ts).
+    expect(await unsupported.host.daemonStart({}, () => true)).toEqual({
+      status: 200,
+      body: { error: { code: 'unsupported-platform', message: 'Goobers is not supported on this platform' } },
+    });
+    expect(await unsupported.host.daemonStop({}, () => true)).toEqual({
+      status: 200,
+      body: { error: { code: 'unsupported-platform', message: 'Goobers is not supported on this platform' } },
+    });
+    expect(unsupported.deps.daemonStart).not.toHaveBeenCalled();
+    expect(unsupported.deps.daemonStop).not.toHaveBeenCalled();
+  });
+
+  it('redacts exact home directories without leaking usernames and trims paths containing spaces', async () => {
+    const placeholderHome = '/Users/example-user';
+    const state = makeState({
+      instanceRoot: placeholderHome,
+      daemon: {
+        state: 'running',
+        address: `${placeholderHome}/Library/Application Support/Goobers App/daemon.sock`,
+        pid: 12345,
+        version: '0.4.0',
+        startedAt: '2026-12-06T00:00:00.000Z',
+        lastTickAgeMillis: 100,
+        draining: false,
+      },
+      instance: {
+        ...makeState().instance!,
+        instanceRoot: `${placeholderHome}/My Workspace/Goobers Data`,
+        warnings: [
+          {
+            code: 'CFG002',
+            explanation: `Exact home ${placeholderHome} and spaced ${placeholderHome}/Application Support/Goobers Data/config.yaml failed`,
+          },
+          {
+            code: 'CFG003',
+            explanation: `Quoted "${placeholderHome}/My Dir/my file.yaml" and copied /opt/My Dir/a.txt to /var/Other Dir/b.txt`,
+          },
+          {
+            code: 'CFG004',
+            explanation: `Windows C:\\Program Files\\Goobers App\\state.db failed`,
+          },
+        ],
+        storageHealth: {
+          ...makeState().instance!.storageHealth!,
+          path: `${placeholderHome}/`,
+        },
+      },
+      lastError: {
+        code: 'probe_failed',
+        message: `Cannot read /opt/My Workspace/Goobers App/state.db: EACCES`,
+        stderr: `home=${placeholderHome} path=/srv/App Support/Goobers Dir/`,
+        logPathHint: placeholderHome,
+      },
+    });
+    const { host } = makeDeps({
+      homeDir: placeholderHome,
+      getState: vi.fn(async () => state),
+    });
+
+    const res = await host.getState(() => true);
+    expect(res.status).toBe(200);
+    const body = res.body as GoobersConnectionState;
+    expect(body.instanceRoot).toBe('<home>');
+    expect(body.daemon.address).toBe('.../daemon.sock');
+    expect(body.instance?.instanceRoot).toBe('.../Goobers Data');
+    expect(body.instance?.storageHealth?.path).toBe('<home>/');
+    expect(body.lastError?.logPathHint).toBe('<home>');
+    expect(body.instance?.warnings[0].explanation).toBe('Exact home <home> and spaced .../config.yaml failed');
+    expect(body.instance?.warnings[1].explanation).toBe('Quoted ".../my file.yaml" and copied .../a.txt to .../b.txt');
+    expect(body.instance?.warnings[2].explanation).toBe('Windows .../state.db failed');
+    expect(body.lastError?.message).toBe('Cannot read .../state.db: EACCES');
+    expect(body.lastError?.stderr).toBe('home=<home> path=.../Goobers Dir/');
+    const serialized = JSON.stringify(body);
+    expect(serialized).not.toContain('example-user');
+    expect(serialized).not.toContain('Application Support');
+    expect(serialized).not.toContain('My Workspace');
+    expect(serialized).not.toContain('Program Files');
   });
 
   it('validates candidate instance roots with strict input rules, instanceId preservation, and path redaction', async () => {
@@ -350,8 +429,10 @@ describe('annex-goobers-parity (#4685)', () => {
     expect(isRemoteGoobersDisconnectResponse({ ok: true })).toBe(true);
     expect(isRemoteGoobersDisconnectResponse({ ok: false })).toBe(false);
     expect(isRemoteGoobersDaemonStartResponse({ ok: true, holderKind: 'daemon' })).toBe(true);
+    expect(isRemoteGoobersDaemonStartResponse({ error: { code: 'unsupported-platform', message: 'no' } })).toBe(true);
     expect(isRemoteGoobersDaemonStartResponse({ ok: true, holderKind: 'other' })).toBe(false);
     expect(isRemoteGoobersDaemonStopResponse({ ok: true, alreadyStopped: true })).toBe(true);
+    expect(isRemoteGoobersDaemonStopResponse({ error: { code: 'unsupported-platform', message: 'no' } })).toBe(true);
     expect(isRemoteGoobersDaemonStopResponse({ ok: true, alreadyStopped: 'yes' })).toBe(false);
   });
 });

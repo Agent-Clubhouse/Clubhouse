@@ -51,8 +51,8 @@ export type RemoteGoobersValidateRootResponse = RemoteGoobersRootValidationResul
 export type RemoteGoobersConnectResponse = GoobersConnectionState | RemoteGoobersErrorEnvelope;
 export type RemoteGoobersDisconnectResponse = { ok: true } | RemoteGoobersErrorEnvelope;
 export type RemoteGoobersListRunsResponse = RunList | RemoteGoobersErrorEnvelope;
-export type RemoteGoobersDaemonStartResponse = RemoteGoobersDaemonStartResult;
-export type RemoteGoobersDaemonStopResponse = RemoteGoobersDaemonStopResult;
+export type RemoteGoobersDaemonStartResponse = RemoteGoobersDaemonStartResult | RemoteGoobersErrorEnvelope;
+export type RemoteGoobersDaemonStopResponse = RemoteGoobersDaemonStopResult | RemoteGoobersErrorEnvelope;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 // eslint-disable-next-line no-control-regex -- intentionally rejects ASCII control characters in Goobers path and query validators
@@ -176,6 +176,7 @@ export function isRemoteGoobersListRunsResponse(value: unknown): value is Remote
 }
 
 export function isRemoteGoobersDaemonStartResponse(value: unknown): value is RemoteGoobersDaemonStartResponse {
+  if (isRemoteGoobersErrorEnvelope(value)) return true;
   if (!isRecord(value) || typeof value.ok !== 'boolean') return false;
   if (value.error !== undefined && typeof value.error !== 'string') return false;
   if (value.holderKind !== undefined && value.holderKind !== 'daemon' && value.holderKind !== 'manual') return false;
@@ -184,6 +185,7 @@ export function isRemoteGoobersDaemonStartResponse(value: unknown): value is Rem
 }
 
 export function isRemoteGoobersDaemonStopResponse(value: unknown): value is RemoteGoobersDaemonStopResponse {
+  if (isRemoteGoobersErrorEnvelope(value)) return true;
   if (!isRecord(value) || typeof value.ok !== 'boolean') return false;
   if (value.error !== undefined && typeof value.error !== 'string') return false;
   if (value.alreadyStopped !== undefined && typeof value.alreadyStopped !== 'boolean') return false;
