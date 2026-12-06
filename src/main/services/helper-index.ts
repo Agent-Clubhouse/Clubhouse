@@ -18,11 +18,14 @@ import * as projectStore from './project-store';
 import { pathExists } from './fs-utils';
 import { appLog } from './log-service';
 import { captureReadOnlyAgentInventoryWitness } from './read-only-agent-target-witness';
+import { getDispatcherHelpersPath, isDispatcherHelpersPath } from './dispatcher/dispatcher-paths';
 
-/** An agent and the project whose agents.json holds it. */
+/** An agent and the project (or isolated controller-helper store) whose agents.json holds it. */
 export interface HelperEntry {
   projectPath: string;
   config: DurableAgentConfig;
+  /** True for Dispatcher controller helpers stored under `<baseDir>/dispatcher-helpers/` (#4749). */
+  controllerHelper?: true;
 }
 
 export interface ListHelpersEverywhereOptions {
@@ -59,10 +62,11 @@ export function clearHelperIndexCache(): void {
 }
 
 async function projectPaths(homePath: string, readOnly = false): Promise<string[]> {
+  const controllerStore = getDispatcherHelpersPath();
   if (readOnly) {
     const inventory = await projectStore.peekProjectsChecked({ strict: true });
     if (!inventory.readable) throw new Error('Registered helper projects are unreadable without recovery.');
-    return [homePath, ...inventory.projects.map((p) => p.path)];
+    return [homePath, ...inventory.projects.map((p) => p.path), controllerStore];
   }
   let registered: string[] = [];
   try {
@@ -73,7 +77,7 @@ async function projectPaths(homePath: string, readOnly = false): Promise<string[
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
   }
-  return [homePath, ...registered];
+  return [homePath, ...registered, controllerStore];
 }
 
 async function buildIndex(projectPathsInOrder: string[], readOnly = false, receipts?: Array<{ current(): boolean }>): Promise<IndexedAgent[]> {
@@ -90,11 +94,14 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
   };
   const result: IndexedAgent[] = [];
   for (const projectPath of projectPathsInOrder) {
+    const isControllerStore = isDispatcherHelpersPath(projectPath);
     const key = await keyOf(projectPath);
     if (seen.has(key)) continue;
     seen.add(key);
+    // The controller-helper store is created on demand: absent means no controller helpers exist yet.
+    if (isControllerStore && !await pathExists(projectPath)) continue;
     // A registered project whose folder is gone holds no agents; don't load it.
-    if (projectPath !== homePath && !await pathExists(projectPath)) {
+    if (projectPath !== homePath && !isControllerStore && !await pathExists(projectPath)) {
       if (readOnly) throw new Error('A registered helper project is unavailable.');
       continue;
     }
@@ -118,7 +125,8 @@ async function buildIndex(projectPathsInOrder: string[], readOnly = false, recei
       const parentKey = !config.parentAgentId
         ? undefined
         : config.parentProjectPath ? await keyOf(config.parentProjectPath) : key;
-      result.push({ projectPath, config, key, parentKey });
+      const controllerHelper = isControllerStore || config.controllerHelper === true ? true as const : undefined;
+      result.push({ projectPath, config, ...(controllerHelper && { controllerHelper }), key, parentKey });
     }
   }
   return result;
@@ -154,7 +162,11 @@ export async function listHelpersEverywhere(
   const index = await indexFor(homePath, options.readOnly, options.readOnly ? options.receipts : undefined);
   const isChildOf = (row: IndexedAgent, parentKey: string, parentId: string) =>
     row.config.parentAgentId === parentId && row.parentKey === parentKey;
-  const entry = ({ projectPath, config }: IndexedAgent): HelperEntry => ({ projectPath, config });
+  const entry = ({ projectPath, config, controllerHelper }: IndexedAgent): HelperEntry => ({
+    projectPath,
+    config,
+    ...(controllerHelper && { controllerHelper }),
+  });
 
   if (!options.recursive) {
     return index
@@ -177,12 +189,16 @@ export async function listHelpersEverywhere(
   return result;
 }
 
-/** Every live helper in every local project, whoever its parent is: what the global limits and Auto's load count. */
+/** Every live helper in every local project (and the controller-helper store), whoever its parent is: what Auto's load counts. */
 export async function listAllHelpers(homePath: string): Promise<HelperEntry[]> {
   const index = await indexFor(homePath);
   return index
     .filter((row) => row.config.parentAgentId && !isDisposedAgent(row.config))
-    .map(({ projectPath, config }) => ({ projectPath, config }));
+    .map(({ projectPath, config, controllerHelper }) => ({
+      projectPath,
+      config,
+      ...(controllerHelper && { controllerHelper }),
+    }));
 }
 
 /**

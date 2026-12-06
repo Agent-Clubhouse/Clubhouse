@@ -8,7 +8,7 @@ import type { ChatHandshakeRetryResult } from '../../../shared/chat';
 import { isDisposedAgent } from '../../../shared/agent-helpers';
 import { agentConfigGeneration, peekDurableConfigs } from '../agent-config';
 import { projectRegistryMutationState, peekProjects } from '../project-store';
-import { isDispatcherPath } from '../dispatcher/dispatcher-paths';
+import { isDispatcherHelpersPath, isDispatcherPath } from '../dispatcher/dispatcher-paths';
 import { agentRegistry } from '../agent-registry';
 import { agentTransitionGeneration } from '../agent-transition';
 import { resolveOrchestrator, resolveCommandPrefix } from '../agent-system';
@@ -58,7 +58,7 @@ async function context(requestedProjectPath: string, agentId: string) {
   const registryFiles = () => hash(['projects.json', 'projects.json.bak'].map((name) => fileWitness(path.join(getBaseDirPath(), name))));
   const registryBytes = registryFiles();
   const registered = (await peekProjects()).find((p) => path.resolve(p.path) === path.resolve(requestedProjectPath));
-  if (!registered && !isDispatcherPath(requestedProjectPath)) throw new RetryContextError('Project is no longer registered.');
+  if (!registered && !isDispatcherPath(requestedProjectPath) && !isDispatcherHelpersPath(requestedProjectPath)) throw new RetryContextError('Project is no longer registered.');
   if (hash(projectRegistryMutationState()) !== hash(registryVersion) || registryFiles() !== registryBytes) throw new RetryContextError('Project registration changed while resolving this check.');
   const projectPath = path.resolve(registered?.path ?? requestedProjectPath);
   const mutationWitness = () => [projectRegistryMutationState(), projectSettingsMutationState(projectPath)];

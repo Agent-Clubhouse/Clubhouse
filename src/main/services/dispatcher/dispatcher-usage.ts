@@ -20,9 +20,12 @@ import * as path from 'path';
 import type { ChatEvent, TokenUsage } from '../../../shared/chat';
 import { emptyUsageSplit, type DispatcherUsageKind, type DispatcherUsageSplit, type DispatcherUsageTotals } from '../../../shared/dispatcher-usage';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { agentRegistry } from '../agent-registry';
+import { isKnownControllerHelper } from '../app-event-sources';
 import { getBaseDirPath } from '../base-dir';
 import { appLog } from '../log-service';
 import { writeFileAtomic } from './dispatcher-memory';
+import { isDispatcherHelpersPath } from './dispatcher-paths';
 import { isDispatcherIdentityAgentId } from './dispatcher-service';
 import { dayKey } from './dispatcher-memory-timeline';
 import { recordDispatcherTurn } from '../../telemetry/dispatcher-telemetry';
@@ -42,6 +45,7 @@ interface OpenTurn {
 
 interface Deps {
   isDispatcherAgent(agentId: string): boolean;
+  isControllerHelper?(agentId: string): boolean;
   file(): string;
   now(): number;
 }
@@ -136,6 +140,12 @@ function isDispatcherAgent(agentId: string): boolean {
   return deps ? deps.isDispatcherAgent(agentId) : isDispatcherIdentityAgentId(agentId);
 }
 
+function isControllerHelper(agentId: string): boolean {
+  if (deps?.isControllerHelper) return deps.isControllerHelper(agentId);
+  if (deps) return false;
+  return isDispatcherHelpersPath(agentRegistry.get(agentId)?.projectPath) || isKnownControllerHelper(agentId);
+}
+
 /**
  * Note that background work is about to reach one of the Dispatcher's agents,
  * so its next turn counts as background.
@@ -152,9 +162,14 @@ export function clearDispatcherBackgroundWork(agentId: string): void {
 /** Count one chat event. Exported for tests; startDispatcherUsage feeds it. */
 export function countDispatcherChatEvent(event: ChatEvent): void {
   if (event.type !== 'turn_started' && event.type !== 'usage' && event.type !== 'turn_ended') return;
-  if (!isDispatcherAgent(event.agentId)) return;
+  const controllerHelper = isControllerHelper(event.agentId);
+  if (!isDispatcherAgent(event.agentId) && !controllerHelper) return;
   const key = `${event.agentId}:${event.turnId ?? ''}`;
   if (event.type === 'turn_started') {
+    if (controllerHelper) {
+      openTurns.set(key, { kind: 'background' });
+      return;
+    }
     const until = pendingBackground.get(event.agentId);
     pendingBackground.delete(event.agentId);
     openTurns.set(key, { kind: until !== undefined && until >= now() ? 'background' : 'conversations' });
@@ -172,7 +187,7 @@ export function countDispatcherChatEvent(event: ChatEvent): void {
     }
     return;
   }
-  const turn = openTurns.get(key) ?? { kind: 'conversations' as const };
+  const turn = openTurns.get(key) ?? { kind: controllerHelper ? 'background' as const : 'conversations' as const };
   openTurns.delete(key);
   if (event.data.usage) turn.tokens = event.data.usage;
   if (event.data.costUsd !== undefined) turn.costUsd = event.data.costUsd;
