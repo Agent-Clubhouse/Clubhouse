@@ -182,5 +182,12 @@ global:get_annex_versions readOnly=true destructive=false openWorld=false
 global:list_annex_discovered readOnly=true destructive=false openWorld=false
 global:fetch_annex_peer_report readOnly=true destructive=false openWorld=true
 global:get_annex_peer_report_cached readOnly=true destructive=false openWorld=false
-global:set_theme readOnly=false destructive=false openWorld=false"
+global:set_theme readOnly=false destructive=false openWorld=false
+global:scribe_record_episode readOnly=false destructive=false openWorld=false
+global:scribe_emit_finding readOnly=false destructive=false openWorld=false
+global:scribe_update_finding readOnly=false destructive=false openWorld=false
+global:scribe_search readOnly=true destructive=false openWorld=false
+global:scribe_read_raw readOnly=true destructive=false openWorld=false
+global:scribe_read_episodes readOnly=true destructive=false openWorld=false
+global:scribe_list_findings readOnly=true destructive=false openWorld=false"
 `;

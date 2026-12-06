@@ -44,6 +44,7 @@ import { registerAnnexDeliveryTools } from './annex-delivery-tools';
 import { registerThemeTools } from './theme-tools';
 import { registerAnnexNetworkTools } from './annex-network-tools';
 import { registerAnnexStatusTools } from './annex-status-tools';
+import { registerScribeTools } from './scribe-tools';
 
 export function registerClubhouseMcpTools(): void {
   registerProviderUsageTools();
@@ -87,4 +88,5 @@ export function registerClubhouseMcpTools(): void {
   registerAnnexStatusTools();
   registerAnnexPeerReportTools();
   registerThemeTools();
+  registerScribeTools();
 }

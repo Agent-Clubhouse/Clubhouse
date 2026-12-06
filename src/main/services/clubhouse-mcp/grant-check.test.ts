@@ -247,11 +247,13 @@ describe('grant check parity (#2968)', () => {
     // set_helper_presets (#2785) is new, and needs settings.app.write, which no agent holds with Allow yet.
     // The device tools (#3068) are new: only the Dispatcher sees devices, and it asks before changing any.
     const localAnnexTools = ['get_annex_status', 'list_annex_peers', 'get_annex_peer', 'list_annex_links', 'get_annex_link_health', 'get_annex_versions', 'list_annex_discovered', 'get_annex_peer_report_cached'];
+    const scribeTools = ['scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding', 'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings'];
     const deviceTools = ['probe_capacity', 'list_devices', 'reconnect_device', 'remove_device', 'rename_device', 'start_adding_device'];
     const manage = deviceTools.filter((t) => t !== 'list_devices' && t !== 'probe_capacity');
     expect(diffs.sort()).toEqual([
       ...CALLERS.map((caller) => `${caller}: send_file_to_computer`), // New send permission defaults to Ask first.
       ...['helper', 'orchestrator', 'plain'].flatMap((caller) => localAnnexTools.map((tool) => `${caller}: ${tool}`)),
+      ...['helper', 'orchestrator', 'plain'].flatMap((caller) => scribeTools.map((tool) => `${caller}: ${tool}`)),
       // check_app_update (#4702) uses the existing app.update grant, Ask first for the Dispatcher by default.
       'dispatcher: check_app_update', 'dispatcher: message_parent', ...manage.map((t) => `dispatcher: ${t}`), 'dispatcher: set_helper_presets',
       ...deviceTools.map((t) => `helper: ${t}`), 'helper: set_helper_presets',
@@ -699,7 +701,9 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       expect(listedNames).toContain(buildToolName(peerBinding, 'get_status'));
       expect(listedNames).toContain(buildToolName(peerBinding, 'read_output'));
       expect(listedNames).toContain(buildToolName(peerBinding, 'check_connectivity'));
-      // Every listed tool must be read-only (no write, destructive, send, start, stop, answer, or approve tools).
+      // Every listed tool must be read-only OR one of the schema-validated Scribe-store write tools
+      // (no destructive, send, start, stop, answer, or approve tools).
+      const scribeStoreWriteTools = new Set(['scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding']);
       for (const def of listed) {
         const suffix = def.name.includes('__') ? def.name.split('__').pop()! : def.name;
         const kind = def.name.startsWith('clubhouse__') ? 'agent'
@@ -707,7 +711,11 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
             : def.name.startsWith('group__') ? 'group-project'
               : 'global';
         const ann = annotationsByName.get(`${kind}:${suffix}`);
-        expect(ann?.readOnlyHint, `listed tool ${def.name} must be readOnlyHint: true`).toBe(true);
+        if (kind === 'global' && scribeStoreWriteTools.has(suffix)) {
+          expect(ann?.readOnlyHint, `scribe store write tool ${def.name}`).toBe(false);
+        } else {
+          expect(ann?.readOnlyHint, `listed tool ${def.name} must be readOnlyHint: true`).toBe(true);
+        }
         expect(ann?.destructiveHint, `listed tool ${def.name} must not be destructive`).toBe(false);
       }
 

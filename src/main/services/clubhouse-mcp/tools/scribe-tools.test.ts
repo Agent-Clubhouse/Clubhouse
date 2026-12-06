@@ -15,7 +15,7 @@ vi.mock('electron', async (original) => {
     ...actual,
     app: {
       ...actual.app,
-      getPath: (name: string) => {
+      getPath: (name: Parameters<typeof actual.app.getPath>[0]) => {
         if (name === 'userData' && env.userDataDir) return env.userDataDir;
         if (name === 'home' && env.baseDir) return env.baseDir;
         return actual.app.getPath(name);

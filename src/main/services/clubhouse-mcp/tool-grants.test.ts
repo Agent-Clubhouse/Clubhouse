@@ -77,10 +77,10 @@ describe('tool grant declarations (#2967)', () => {
     // Its own tools and its chat's count; a helper's or a connected agent's are theirs.
     const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
     const withoutTool = [...new Set(defaults.map((g) => g.action))].filter((a) => !callable.has(a)).sort();
-    // Canvas-only actions the Dispatcher has no canvas for, the model list, project defaults,
-    // and agent.observe (whose Scribe observation/store tools land in Slice 4): none of them is offered in "What else can you do?".
+    // Canvas-only actions the Dispatcher has no canvas for, the model list, and project defaults:
+    // none of them is offered in "What else can you do?".
     expect(withoutTool).toEqual([
-      'agent.observe', 'browser.act', 'browser.read', 'group_project.post', 'group_project.read', 'models.read', 'project.configure',
+      'browser.act', 'browser.read', 'group_project.post', 'group_project.read', 'models.read', 'project.configure',
     ]);
   });
 
@@ -311,7 +311,14 @@ describe('tool grant declarations (#2967)', () => {
       list_annex_discovered: annex.read on app
       fetch_annex_peer_report: annex.read on app
       get_annex_peer_report_cached: annex.read on app
-      set_theme: settings.app.write on app"
+      set_theme: settings.app.write on app
+      scribe_record_episode: agent.observe on app
+      scribe_emit_finding: agent.observe on app
+      scribe_update_finding: agent.observe on app
+      scribe_search: agent.observe on app
+      scribe_read_raw: agent.observe on app
+      scribe_read_episodes: agent.observe on app
+      scribe_list_findings: agent.observe on app"
     `);
   });
 });

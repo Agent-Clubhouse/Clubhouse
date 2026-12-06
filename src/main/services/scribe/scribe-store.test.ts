@@ -15,7 +15,7 @@ vi.mock('electron', async (original) => {
     ...actual,
     app: {
       ...actual.app,
-      getPath: (name: string) => {
+      getPath: (name: Parameters<typeof actual.app.getPath>[0]) => {
         if (name === 'userData' && env.userDataDir) return env.userDataDir;
         if (name === 'home' && env.baseDir) return env.baseDir;
         return actual.app.getPath(name);
@@ -330,7 +330,6 @@ describe('ScribeStore bounded storage, retention, schemas, search, and isolation
       openThreads: [],
       evidenceRefs: [],
       findingIds: [],
-      // @ts-expect-error testing runtime host overwrite of forged ts
       ts: 1234,
     });
     expect(recorded.ts).toBe(1_765_000_000_555);
@@ -393,7 +392,6 @@ describe('ScribeStore bounded storage, retention, schemas, search, and isolation
     // 3. Updating finding rejects silent overwrite of title/summary and appends to corrections[]
     await expect(store.updateFinding({
       findingId: first.finding.id,
-      // @ts-expect-error testing runtime rejection of overwriting summary
       summary: 'Rewritten history',
     })).rejects.toBeInstanceOf(ScribeValidationError);
 
