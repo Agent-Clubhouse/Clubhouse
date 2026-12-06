@@ -31,6 +31,7 @@ import {
 } from './event-collector';
 import type { ScribeInactivityAlert } from './inactivity-alerts';
 import {
+  assertSafeScribeDeletePath,
   ensureContainedPrivateDir,
   getScribeEpisodesDir,
   getScribeFindingPath,
@@ -1138,6 +1139,86 @@ export class ScribeStore {
     return this.serialize(async () => {
       await this.ensureLoaded();
       return this.pruneEpisodesUnlocked();
+    });
+  }
+
+  /**
+   * Explicit user-initiated clear of raw and/or episodes tiers (#4756).
+   * Open findings are NEVER deleted unless `confirmDeleteOpenFindings === true`.
+   */
+  clearStorage(options: {
+    raw?: boolean;
+    episodes?: boolean;
+    confirmDeleteOpenFindings?: boolean;
+  }): Promise<{
+    deletedRawSegments: number;
+    deletedEpisodeSegments: number;
+    deletedOpenFindings: number;
+  }> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      const root = this.getRootPath();
+      let deletedRawSegments = 0;
+      let deletedEpisodeSegments = 0;
+      let deletedOpenFindings = 0;
+
+      if (options.raw === true) {
+        const rawSegments = await listTierSegments(root, 'raw');
+        for (const seg of rawSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'raw');
+            await fsp.unlink(seg.filePath);
+            deletedRawSegments++;
+            this.knownRawSegmentMaxSeq.delete(path.resolve(seg.filePath));
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeRawSegments.clear();
+        this.backpressureState.clear();
+      }
+
+      if (options.episodes === true) {
+        const epSegments = await listTierSegments(root, 'episodes');
+        for (const seg of epSegments) {
+          try {
+            await assertSafeScribeDeletePath(root, seg.filePath, 'episodes');
+            await fsp.unlink(seg.filePath);
+            deletedEpisodeSegments++;
+          } catch {
+            // telemetry-exempt: containment check or missing file; skip safely
+          }
+        }
+        this.activeEpisodeSegments.clear();
+      }
+
+      if (options.confirmDeleteOpenFindings === true) {
+        const findingsDir = getScribeFindingsDir(root);
+        const verifiedFindings = await verifyExistingContainedDir(root, findingsDir).catch((): null => null);
+        const openIds = [...this.findings.values()]
+          .filter((f) => f.status === 'open')
+          .map((f) => f.id);
+        for (const findingId of openIds) {
+          if (verifiedFindings) {
+            const filePath = getScribeFindingPath(root, findingId);
+            try {
+              const stat = await fsp.lstat(filePath);
+              if (stat.isFile() && !stat.isSymbolicLink()) {
+                await fsp.unlink(filePath);
+              }
+            } catch {
+              // telemetry-exempt: file already absent or unreadable
+            }
+          }
+          this.findings.delete(findingId);
+          deletedOpenFindings++;
+        }
+        if (deletedOpenFindings > 0) {
+          await this.persistFindingsIndex();
+        }
+      }
+
+      return { deletedRawSegments, deletedEpisodeSegments, deletedOpenFindings };
     });
   }
 

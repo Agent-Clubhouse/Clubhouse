@@ -840,6 +840,11 @@ export class ScribeRuntime {
     return this.deps.store.getScribe(scribeId);
   }
 
+  /** Read-only check whether a scribe pass is currently executing. */
+  isPassRunning(scribeId: string): boolean {
+    return this.runningPasses.has(scribeId);
+  }
+
   // ── Fresh-Context Pass Execution & Direct Spend Accounting ─────────────────
 
   async runPass(scribeId: string, opts: { wrapUp?: boolean } = {}): Promise<ScribePassRunResult> {

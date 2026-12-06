@@ -985,4 +985,23 @@ export const IPC = {
     /** Main → renderer broadcast: { enabled, level } changed. */
     STATE_CHANGED: 'telemetry:state-changed',
   },
+  /** Scribe UI management on the Dispatcher (#4756). */
+  SCRIBE: {
+    GET_OVERVIEW: 'scribe:get-overview',
+    UPDATE_SETTINGS: 'scribe:update-settings',
+    PRUNE_STORAGE: 'scribe:prune-storage',
+    CLEAR_STORAGE: 'scribe:clear-storage',
+    START: 'scribe:start',
+    UPDATE: 'scribe:update',
+    EXTEND: 'scribe:extend',
+    STOP: 'scribe:stop',
+    UPDATE_FINDING: 'scribe:update-finding',
+    CREATE_BRIEF: 'scribe:create-brief',
+    UPDATE_BRIEF: 'scribe:update-brief',
+    DUPLICATE_BRIEF: 'scribe:duplicate-brief',
+    DELETE_BRIEF: 'scribe:delete-brief',
+    RESET_BRIEFS: 'scribe:reset-briefs',
+    /** Main → renderer broadcast whenever Scribe state, settings, findings, or briefs change. */
+    CHANGED: 'scribe:changed',
+  },
 } as const;

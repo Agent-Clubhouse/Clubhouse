@@ -4,6 +4,7 @@ import { requestLeaveAgentSettings } from '../agents/agentSettingsPages';
 import { useDispatcherStore, visibleDispatcherAgentId } from './dispatcherStore';
 import { useDispatcherDebugStore } from './dispatcherDebug';
 import { useRemoteDispatcherSelection } from './remoteDispatcherSelection';
+import { requestScribeSettingsFocus } from '../scribe/useScribeOverview';
 
 /**
  * Opening and closing the Dispatcher's view (#2538). The view is a uiStore
@@ -71,6 +72,12 @@ export function openDispatcherSettings(): void {
   ui.setSettingsContext('app');
   ui.setSettingsSubPage('dispatcher');
   if (ui.explorerTab !== 'settings') ui.toggleSettings();
+}
+
+/** Settings > Dispatcher scrolled to the Scribe section (#4756). */
+export function openDispatcherScribeSettings(): void {
+  requestScribeSettingsFocus();
+  openDispatcherSettings();
 }
 
 /** "Set up Auto" (#3045): Settings > Smart selection (#3186), where the Auto mapping is chosen per provider. */

@@ -120,7 +120,7 @@ describe('DispatcherSettingsView', () => {
       expect(window.clubhouse.dispatcher.setEnabled).toHaveBeenCalledWith(true);
       await waitFor(() => expect(screen.getByRole('switch', { name: 'Turn on Dispatcher' }).getAttribute('aria-checked')).toBe('true'));
       const headings = screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent);
-      expect(headings).toEqual(['Identity', 'Behavior', 'Connected agents', 'Reset']);
+      expect(headings).toEqual(['Identity', 'Behavior', 'Connected agents', 'Scribe', 'Reset']);
     });
 
     it('has no model, context, access or "runs in" fields', async () => {
