@@ -25,6 +25,8 @@ import {
   type QuotaSource,
   type QuotaView,
   type QuotaWindow,
+  type QuotaWindowName,
+  type QuotaWindowView,
 } from '../../shared/helper-routing';
 import type { UsageLimit } from '../../shared/chat/events';
 import { getProvider } from '../orchestrators';
@@ -79,7 +81,98 @@ interface QuotaEntry {
   cooldowns: Partial<Record<StartFailureClass, Cooldown>>;
 }
 
+export type ProviderQuotaSignal =
+  | { kind: 'quota_updated'; providerId: string; source: 'cli_query' | 'session_event'; now: number }
+  | { kind: 'runtime_rate_limited'; providerId: string; agentId: string; resetsAt?: number; now: number };
+
+export type ProviderQuotaSignalListener = (signal: ProviderQuotaSignal) => void;
+
 const entries = new Map<string, QuotaEntry>();
+const quotaSignalListeners = new Set<ProviderQuotaSignalListener>();
+
+/** Subscribe to token-free quota updates and observed runtime rate-limit signals. Never probes. */
+export function onProviderQuotaSignal(listener: ProviderQuotaSignalListener): () => void {
+  quotaSignalListeners.add(listener);
+  return () => { quotaSignalListeners.delete(listener); };
+}
+
+function emitQuotaSignal(signal: ProviderQuotaSignal): void {
+  for (const listener of [...quotaSignalListeners]) {
+    try {
+      listener(signal);
+    } catch {
+      // telemetry-exempt: one listener failing must not break quota recording or other listeners
+    }
+  }
+}
+
+function windowWireName(window: QuotaWindow): QuotaWindowName {
+  if (window.name === 'week') return 'weekly';
+  if (window.name === '5h') return 'fiveHour';
+  if (window.name === 'agy_bucket') {
+    const mapped = antigravityBucketWindowName(window.window ?? '');
+    if (mapped === 'week') return 'weekly';
+    if (mapped === '5h') return 'fiveHour';
+  }
+  if (window.name.startsWith('week:') || window.name === 'week_opus' || window.name === 'week_sonnet') {
+    return `model:${window.name.replace(/^week[:_]/, '')}`;
+  }
+  return 'other';
+}
+
+/**
+ * True when `resetsAtMs` matches a per-window fallback cooldown synthesized by
+ * `noteProviderFailure` rather than a provider-reported reset.
+ */
+export function isSyntheticQuotaReset(providerId: string, resetsAtMs: number, windowName?: QuotaWindowName | null): boolean {
+  const windows = entries.get(providerId)?.windows;
+  if (!windows?.length || !Number.isFinite(resetsAtMs)) return false;
+  return windows.some((w) => {
+    if (!w.syntheticReset || w.resetsAt === undefined || Math.abs(w.resetsAt - resetsAtMs) > 1_000) return false;
+    if (!windowName) return true;
+    return windowWireName(w).toLowerCase() === windowName.toLowerCase();
+  });
+}
+
+function maskWindowView<T extends QuotaWindowView>(providerId: string, view: T, windowName?: QuotaWindowName): T {
+  if (!view.resetsAt) return view;
+  const ms = Date.parse(view.resetsAt);
+  if (view.syntheticReset || (Number.isFinite(ms) && isSyntheticQuotaReset(providerId, ms, windowName))) {
+    const { syntheticReset: _drop, ...rest } = view;
+    return { ...rest, resetsAt: null } as T;
+  }
+  return view;
+}
+
+/**
+ * Return a copy of `view` with any synthetic fallback cooldown reset masked to
+ * `null` so remote surfaces never export a local cooldown as a provider reset.
+ */
+export function maskSyntheticQuotaView(providerId: string, view: QuotaView): QuotaView {
+  const maskTopReset = (): string | null | undefined => {
+    if (view.resetsAt === undefined) return undefined;
+    if (view.resetsAt === null) return null;
+    const ms = Date.parse(view.resetsAt);
+    return Number.isFinite(ms) && isSyntheticQuotaReset(providerId, ms, view.limitingWindow) ? null : view.resetsAt;
+  };
+  return {
+    ...view,
+    ...(view.resetsAt !== undefined && { resetsAt: maskTopReset() }),
+    ...(view.weekly && { weekly: maskWindowView(providerId, view.weekly, 'weekly') }),
+    ...(view.fiveHour && { fiveHour: maskWindowView(providerId, view.fiveHour, 'fiveHour') }),
+    ...(view.otherWindows && { otherWindows: view.otherWindows.map((w) => maskWindowView(providerId, w, 'other')) }),
+    ...(view.modelWindows && {
+      modelWindows: view.modelWindows.map((w) => maskWindowView(providerId, w, `model:${w.name}` as QuotaWindowName)),
+    }),
+    ...(view.buckets && {
+      buckets: view.buckets.map((b) => {
+        const mapped = antigravityBucketWindowName(b.window);
+        const name: QuotaWindowName | undefined = mapped === 'week' ? 'weekly' : mapped === '5h' ? 'fiveHour' : undefined;
+        return maskWindowView(providerId, b, name);
+      }),
+    }),
+  };
+}
 
 function entryFor(providerId: string): QuotaEntry {
   let entry = entries.get(providerId);
@@ -135,6 +228,9 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
       recordQuotaSample(providerId, projected);
       recordQuotaHistory(providerId, entry.windows, now);
+      if (reading.kind === 'windows') {
+        emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
+      }
       return { startedAt, outcome: reading.kind };
     })
     .catch((err: unknown): SettledRead => {
@@ -268,10 +364,14 @@ function mergeSessionLimits(entry: QuotaEntry, limits: readonly UsageLimit[], no
   if (counted.length === 0) return;
   for (const limit of counted) {
     const known = entry.windows.find((w) => w.name === limit.window);
+    const hasAuthoritativeReset = limit.resetsAt !== undefined;
     const next: QuotaWindow = {
       name: limit.window,
       ...(limit.utilization !== undefined ? { usedPercent: Math.round(limit.utilization * 100) } : known?.usedPercent !== undefined ? { usedPercent: known.usedPercent } : {}),
-      ...(limit.resetsAt !== undefined ? { resetsAt: limit.resetsAt } : known?.resetsAt !== undefined ? { resetsAt: known.resetsAt } : {}),
+      ...(hasAuthoritativeReset ? { resetsAt: limit.resetsAt } : known?.resetsAt !== undefined ? { resetsAt: known.resetsAt } : {}),
+      // Preserve per-window synthetic provenance if the carried reset came from a fallback cooldown;
+      // an authoritative resetsAt on this window clears it for this window only.
+      ...(!hasAuthoritativeReset && known?.syntheticReset ? { syntheticReset: true } : {}),
       // Only the provider's own word: `ok` clears an earlier one, and silence keeps it.
       ...(limit.status === 'exceeded' || (limit.status === undefined && known?.limitReached) ? { limitReached: true } : {}),
       asOf: now,
@@ -324,8 +424,12 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
     const now = Date.now();
     // A limit we already know is reached says when it comes back.
     const knownReset = kind === 'quota'
-      ? resetsAt ?? entry.windows.filter((w) => w.limitReached && w.resetsAt !== undefined && w.resetsAt > now).map((w) => w.resetsAt!).sort((a, b) => b - a)[0]
+      ? resetsAt ?? entry.windows
+        .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
+        .map((w) => w.resetsAt!)
+        .sort((a, b) => b - a)[0]
       : undefined;
+    const isSynthetic = !(knownReset && knownReset > now);
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
     entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     if (kind === 'quota') {
@@ -337,12 +441,16 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
       if (target) {
+        const { syntheticReset: _prevSynthetic, ...rest } = target;
         entry.windows = [
           ...entry.windows.filter((w) => w !== target && w.name !== 'window'),
-          { ...target, limitReached: true, resetsAt: until, asOf: now },
+          { ...rest, limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
         ];
       } else {
-        entry.windows = [...entry.windows.filter((w) => w.name !== 'window'), { name: 'window', limitReached: true, resetsAt: until, asOf: now }];
+        entry.windows = [
+          ...entry.windows.filter((w) => w.name !== 'window'),
+          { name: 'window', limitReached: true, resetsAt: until, ...(isSynthetic && { syntheticReset: true }), asOf: now },
+        ];
       }
       entry.source = 'session_event';
       entry.notApplicable = false;
@@ -410,7 +518,7 @@ const SESSION_ERROR_CLASS: Record<string, StartFailureClass> = {
 export function watchSessionQuota(): () => void {
   return onChatEvent((event) => {
     if (event.type === 'error') {
-      const data = event.data as { code?: string; message?: string };
+      const data = event.data as { code?: string; message?: string; willRetry?: boolean };
       const code = data.code ?? '';
       const running = agentRegistry.get(event.agentId);
       const kind = SESSION_ERROR_CLASS[code]
@@ -421,7 +529,26 @@ export function watchSessionQuota(): () => void {
           && QUOTA_LIMIT_MESSAGE.test(data.message)
           ? 'quota'
           : undefined);
-      if (kind && running?.orchestrator) void noteProviderFailure(running.orchestrator, kind);
+      if (kind && running?.orchestrator) {
+        const now = Date.now();
+        const providerId = running.orchestrator;
+        const knownReset = kind === 'quota'
+          ? entryFor(providerId).windows
+            .filter((w) => w.limitReached && !w.syntheticReset && w.resetsAt !== undefined && w.resetsAt > now)
+            .map((w) => w.resetsAt!)
+            .sort((a, b) => b - a)[0]
+          : undefined;
+        void noteProviderFailure(providerId, kind);
+        if (kind === 'quota' && data.willRetry !== true) {
+          emitQuotaSignal({
+            kind: 'runtime_rate_limited',
+            providerId,
+            agentId: event.agentId,
+            ...(knownReset !== undefined && { resetsAt: knownReset }),
+            now,
+          });
+        }
+      }
       return;
     }
     if (event.type !== 'usage') return;
@@ -433,8 +560,10 @@ export function watchSessionQuota(): () => void {
     // merging flattened chat-session windows (`week`/`5h`) would drop group/bucket metadata.
     if (registration.orchestrator === ANTIGRAVITY_PROVIDER_ID) return;
     try {
-      mergeSessionLimits(entryFor(registration.orchestrator), limits, Date.now());
-      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows);
+      const now = Date.now();
+      mergeSessionLimits(entryFor(registration.orchestrator), limits, now);
+      recordQuotaHistory(registration.orchestrator, entryFor(registration.orchestrator).windows, now);
+      emitQuotaSignal({ kind: 'quota_updated', providerId: registration.orchestrator, source: 'session_event', now });
     } catch (err) {
       // telemetry-exempt: logged; the next read has it anyway.
       appLog('core:orchestrator', 'warn', 'Could not note a session\'s plan limits', { meta: { error: err instanceof Error ? err.name : 'unknown' } });

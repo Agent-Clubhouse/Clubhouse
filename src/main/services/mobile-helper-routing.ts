@@ -29,6 +29,7 @@ import {
 } from '../../shared/helper-routing';
 import type { DurableAgentConfig } from '../../shared/types';
 import { HelperRoutingError, readHelperRouting, updateHelperPresets } from './helper-routing';
+import { maskSyntheticQuotaView } from './provider-quota';
 import { MobileControlError } from './mobile-control';
 import { activeDispatcher, isDisabledDispatcherId } from './mobile-dispatcher';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
@@ -88,7 +89,7 @@ export async function mobileHelperRouting(options: { projectPath?: string; agent
   const policy = options.agent && !dispatcher
     ? (await resolveOrchestrationPolicies(options.agent.project.path, [options.agent.config])).get(options.agent.config.id)
     : undefined;
-  const settings = await readHelperRouting({
+  const raw = await readHelperRouting({
     ...(options.projectPath && { projectPath: options.projectPath }),
     autoContext: {
       ...(options.projectPath && { projectPath: options.projectPath }),
@@ -96,6 +97,14 @@ export async function mobileHelperRouting(options: { projectPath?: string; agent
       ...(options.agent && policy && { agent: { config: options.agent.config, policy } }),
     },
   });
+  // Never export a local fallback cooldown reset over Annex as a provider-reported resetsAt.
+  const providers = Object.fromEntries(
+    Object.entries(raw.providers).map(([providerId, entry]) => [
+      providerId,
+      { ...entry, quota: maskSyntheticQuotaView(providerId, entry.quota) },
+    ]),
+  );
+  const settings: HelperRoutingSettings = { ...raw, providers };
   if (!options.agentId) return settings;
   return { ...settings, agent: await agentUse(options.agentId, options.agent) };
 }

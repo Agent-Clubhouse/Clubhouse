@@ -480,6 +480,8 @@ export interface QuotaWindow {
   resetsAt?: number;
   /** The provider itself said this limit is reached. Used percent alone never sets this. */
   limitReached?: boolean;
+  /** Internal provenance: true when `resetsAt` came from a fallback cooldown rather than the provider. */
+  syntheticReset?: boolean;
   /** Epoch milliseconds: when this window was last heard. */
   asOf: number;
 }
@@ -494,6 +496,8 @@ export interface QuotaWindowView {
   resetsAt: string | null;
   /** Only when the provider explicitly reported this window exhausted; never inferred from percent. */
   limitReached?: boolean;
+  /** Optional provenance marker when a window carries a synthetic fallback reset rather than a provider reset. */
+  syntheticReset?: boolean;
 }
 
 export interface QuotaView {

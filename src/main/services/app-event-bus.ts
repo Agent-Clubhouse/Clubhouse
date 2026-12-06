@@ -9,6 +9,7 @@
  */
 
 import type { HookEventKind, QuickAgentOwner, TurnOutcome } from '../../shared/types';
+import type { QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { ChatEvent, TurnStopReason } from '../../shared/chat';
 import { COMPACTION_SETTLED } from '../../shared/chat';
 import { withoutGroupWriteScope } from './group-project-write-authority';
@@ -59,6 +60,7 @@ export type AppEvent = Stamp & (
   | { type: 'app.returned'; actionIds: string[] }
   | { type: 'project.added'; projectId: string; projectPath: string }
   | { type: 'project.removed'; projectId: string; projectPath: string }
+  | { type: 'agent.quota_alert'; alert: QuotaStallAlert }
 );
 
 export type AppEventType = AppEvent['type'];

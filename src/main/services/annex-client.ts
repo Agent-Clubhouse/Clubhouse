@@ -1146,6 +1146,17 @@ export function onSatelliteSnapshot(listener: (machine: string) => void): () => 
   return () => { snapshotListeners.delete(listener); };
 }
 
+const remoteHelperRoutingListeners = new Set<(machine: string, providers: Record<string, unknown>) => void>();
+
+/**
+ * Told opportunistically when an existing remote helper-routing read returns
+ * provider quota views (#4764). Never starts a probe or extra network call.
+ */
+export function onRemoteHelperRoutingRead(listener: (machine: string, providers: Record<string, unknown>) => void): () => void {
+  remoteHelperRoutingListeners.add(listener);
+  return () => { remoteHelperRoutingListeners.delete(listener); };
+}
+
 function satelliteFor(machine: string): SatelliteConnectionInternal | undefined {
   const fp = machine.toLowerCase();
   for (const sat of satellites.values()) if (sat.fingerprint.toLowerCase() === fp) return sat;
@@ -4091,6 +4102,19 @@ export async function requestMobileRead(fingerprint: string, resource: string, i
   }
   const epoch = (response.body as { epoch?: unknown } | null)?.epoch;
   if (typeof epoch === 'string' && epoch) satelliteEpochs.set(fingerprint, epoch);
+  if (resource === 'helper-routing' && response.body && typeof response.body === 'object' && !Array.isArray(response.body)) {
+    const providers = (response.body as { providers?: unknown }).providers;
+    if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
+      const fp = sat.fingerprint.toLowerCase();
+      for (const listener of [...remoteHelperRoutingListeners]) {
+        try {
+          listener(fp, providers as Record<string, unknown>);
+        } catch {
+          // telemetry-exempt: an observer failure must never break the helper-routing read
+        }
+      }
+    }
+  }
   return response.body;
 }
 
