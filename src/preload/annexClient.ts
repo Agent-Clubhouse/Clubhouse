@@ -58,6 +58,7 @@ import type {
   RemoteThemeSaveRequest,
   RemoteUpdateStatusResponse,
 } from '../shared/remote-app-parity';
+import type { FeedbackHeldClearResult, FeedbackHeldReleaseResult, FeedbackStatus } from '../shared/feedback-types';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryOptions } from '../shared/usage-summary';
 
 export const annexClient = {
@@ -226,7 +227,9 @@ export const annexClient = {
   appGetExperimentalSettings: (satelliteId: string): Promise<RemoteExperimentalSettingsResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_EXPERIMENTAL_SETTINGS, satelliteId),
   appGetUsageSummary: (satelliteId: string, days: UsageSummaryDays, options?: UsageSummaryOptions): Promise<UsageSummary> =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days, options),
+    options !== undefined
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days, options)
+      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_USAGE_SUMMARY, satelliteId, days),
   appListSoundPacks: (satelliteId: string): Promise<RemoteSoundPacksResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_LIST_SOUND_PACKS, satelliteId),
   appGetUpdateStatus: (satelliteId: string): Promise<RemoteUpdateStatusResponse> =>
@@ -249,6 +252,12 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, satelliteId, patch),
   appDeleteSoundPack: (satelliteId: string, packId: string): Promise<RemoteDeleteSoundPackResponse> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, satelliteId, packId),
+  appGetFeedbackStatus: (satelliteId: string): Promise<FeedbackStatus> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_GET_FEEDBACK_STATUS, satelliteId),
+  appReleaseHeldFeedback: (satelliteId: string, releaseToken: string): Promise<FeedbackHeldReleaseResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_RELEASE_HELD_FEEDBACK, satelliteId, releaseToken),
+  appClearHeldFeedback: (satelliteId: string, clearToken: string): Promise<FeedbackHeldClearResult> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.APP_CLEAR_HELD_FEEDBACK, satelliteId, clearToken),
   annexGetSettings: (satelliteId: string): Promise<AnnexSettings> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, satelliteId),
   annexListNetworkMembers: (satelliteId: string): Promise<RemoteAnnexNetworkMembersResult> =>

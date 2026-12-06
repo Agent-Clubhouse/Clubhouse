@@ -84,7 +84,17 @@ function clearHintText(held: number, unreadable: number, unreadableBytes: number
  * out with a new connection on their own: the user sends or clears them here. The enrollment
  * behind them is opaque, so nothing here can name an account.
  */
-export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStatus; onStatus: (status: FeedbackStatus) => void }) {
+export function FeedbackHeldReports({
+  status,
+  onStatus,
+  releaseHeld = (token) => window.clubhouse.feedback.releaseHeld(token),
+  clearHeld = (token) => window.clubhouse.feedback.clearHeld(token),
+}: {
+  status: FeedbackStatus;
+  onStatus: (status: FeedbackStatus) => void;
+  releaseHeld?: (releaseToken: string) => Promise<FeedbackHeldReleaseResult>;
+  clearHeld?: (clearToken: string) => Promise<FeedbackHeldClearResult>;
+}) {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -95,7 +105,7 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
   const send = async (releaseToken: string) => {
     setBusy(true);
     try {
-      const { status: next, ...result } = await window.clubhouse.feedback.releaseHeld(releaseToken);
+      const { status: next, ...result } = await releaseHeld(releaseToken);
       onStatus(next);
       const fresh = next.outbox.releaseToken;
       // The same token means status hasn't caught up yet: the SDK returns without it after 1 s.
@@ -122,7 +132,7 @@ export function FeedbackHeldReports({ status, onStatus }: { status: FeedbackStat
   const clear = async (clearToken: string) => {
     setBusy(true);
     try {
-      const { status: next, ...result } = await window.clubhouse.feedback.clearHeld(clearToken);
+      const { status: next, ...result } = await clearHeld(clearToken);
       onStatus(next);
       const fresh = next.outbox.clearToken;
       if (result.code === 'stale-release' && fresh && fresh !== clearToken) {

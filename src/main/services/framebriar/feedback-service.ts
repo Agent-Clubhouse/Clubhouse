@@ -818,9 +818,10 @@ export class FeedbackService {
    * shown when the user confirmed, never one read here: if the enrollment or the held set moved
    * since, the SDK changes nothing and says stale-release.
    */
-  async releaseHeldReports(releaseToken: string): Promise<FeedbackHeldReleaseResult> {
+  async releaseHeldReports(releaseToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldReleaseResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const { released, remaining, failed, code } = await this.sdk().outbox.releaseHeldReports({ releaseToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports release', { released, remaining, failed, code: code ?? null });
     return { released, remaining, failed, ...(code && { code }), status: this.status() };
@@ -830,9 +831,10 @@ export class FeedbackService {
    * Discard the held reports only. The token must be the one shown when the user confirmed, for the
    * same reason as a release. Takes no access token and sends nothing, so it works unenrolled.
    */
-  async clearHeldReports(clearToken: string): Promise<FeedbackHeldClearResult> {
+  async clearHeldReports(clearToken: string, assertAuthorized?: () => void): Promise<FeedbackHeldClearResult> {
     await this.start();
     await this.recheckStorage();
+    assertAuthorized?.();
     const { cleared, remaining, failed, code } = await this.sdk().outbox.clearHeldReports({ clearToken });
     this.log(failed > 0 || code ? 'warn' : 'info', 'Feedback held reports clear', { cleared, remaining, failed, code: code ?? null });
     return { cleared, remaining, failed, ...(code && { code }), status: this.status() };

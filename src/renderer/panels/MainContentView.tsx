@@ -56,6 +56,7 @@ import {
   RemoteDisplaySettingsView,
   RemoteEditorSettingsView,
   RemoteExperimentalSettingsView,
+  RemoteFeedbackSettingsView,
   RemoteGoobersSettingsView,
   RemoteHelpersPage,
   RemoteKeyboardShortcutsSettingsView,
@@ -142,17 +143,7 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'goobers') return <RemoteGoobersSettingsView key={key} {...props} />;
   if (settingsSubPage === 'logging') return <RemoteLoggingSettingsView key={key} {...props} />;
   if (settingsSubPage === 'experimental') return <RemoteExperimentalSettingsView key={key} {...props} />;
-  if (settingsSubPage === 'feedback') {
-    return (
-      <RemoteReadOnlySettingsPage
-        title="Feedback"
-        description="Send feedback and manage held reports."
-        fieldLabel="Feedback"
-        reason={remoteSurfaceReason('app.feedback', props.hostName)}
-        testId="remote-feedback-settings"
-      />
-    );
-  }
+  if (settingsSubPage === 'feedback') return <RemoteFeedbackSettingsView key={key} {...props} />;
   if (settingsSubPage === 'whats-new') {
     return (
       <RemoteReadOnlySettingsPage
