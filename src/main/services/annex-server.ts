@@ -6,7 +6,7 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
-import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
+import { createDefaultAnnexProjectParityHost, PROJECT_PARITY_WRITE_MAX_BYTES } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
 import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
@@ -5422,30 +5422,148 @@ function agentParityReadRoute(
 }
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
-const annexProjectParity = createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
 
-const handleProjectRepoKeysRoute = agentParityReadRoute(
-  (_ctx, _match, authorized) => annexProjectParity.readRepoKeys(authorized),
+let annexProjectParityHost: ReturnType<typeof createDefaultAnnexProjectParityHost> | null = null;
+function getAnnexProjectParity() {
+  return (annexProjectParityHost ??= createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh()));
+}
+
+function projectParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('project_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, authorized),
+      );
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or project settings content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex project parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function projectParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<AppParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('project_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown = {};
+    try {
+      const raw = (await readCappedBody(ctx.req, PROJECT_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw write payload.
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
+        return;
+      }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      committed = reply.committed === true;
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or project settings content.
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex project parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleProjectRepoKeysRoute = projectParityReadRoute(
+  (_ctx, _match, authorized) => getAnnexProjectParity().readRepoKeys(authorized),
   'project_repo_keys_failed',
 );
-const handleProjectCheckGitRoute = agentParityReadRoute(
-  (_ctx, match, authorized) => annexProjectParity.checkGit(match[1], authorized),
+const handleProjectCheckGitRoute = projectParityReadRoute(
+  (_ctx, match, authorized) => getAnnexProjectParity().checkGit(match[1], authorized),
   'project_check_git_failed',
 );
-const handleProjectGitInitRoute = agentParityWriteRoute(
-  (_ctx, match, body, authorized) => annexProjectParity.gitInit(match[1], body, authorized),
+const handleProjectGitInitRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().gitInit(match[1], body, authorized),
   'project_git_init_failed',
 );
-const handleProjectReorderRoute = agentParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexProjectParity.reorderProjects(body, authorized),
+const handleProjectReorderRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().reorderProjects(body, authorized),
   'project_reorder_failed',
 );
-const handleProjectClubhouseFilesRoute = agentParityReadRoute(
-  (_ctx, match, authorized) => annexProjectParity.listClubhouseFiles(match[1], authorized),
+const handleProjectClubhouseFilesRoute = projectParityReadRoute(
+  (_ctx, match, authorized) => getAnnexProjectParity().listClubhouseFiles(match[1], authorized),
   'project_clubhouse_files_failed',
 );
-const handleProjectStateApplyRoute = agentParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexProjectParity.applyProjectState(body, authorized),
+const handleProjectStateApplyRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().applyProjectState(body, authorized),
   'project_state_apply_failed',
 );
 
@@ -5506,8 +5624,8 @@ function agentParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
-        sendJson(ctx.res, 413, { error: 'payload_too_large' });
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
       sendJson(ctx.res, 400, { error: 'invalid_body' });
@@ -5620,7 +5738,7 @@ function appParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
+      if (isBodyTooLarge(err)) {
         sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
@@ -5633,19 +5751,35 @@ function appParityWriteRoute(
       sendJson(ctx.res, 403, { error: 'authorization_revoked' });
       return;
     }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(ctx, match, body, authorized),
       );
+      committed = reply.committed === true;
       if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
         sendJson(ctx.res, 409, reply.body);
         return;
       }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
       // telemetry-exempt: never log raw host paths or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       appLog('core:annex', 'warn', 'Annex app parity write failed', { meta: boundedErrorMeta(err) });
       sendJson(ctx.res, 500, { error: errorCode });
     }
@@ -6422,7 +6556,7 @@ function managedReadRoute(
         if (raw.length > 0) body = JSON.parse(raw);
       } catch (err) {
         // telemetry-exempt: never log raw preview setup or settings payloads.
-        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
         sendJson(ctx.res, 400, { error: 'invalid_body' });
         return;
       }

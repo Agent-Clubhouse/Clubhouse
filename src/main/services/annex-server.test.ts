@@ -15406,6 +15406,7 @@ describe('annex-server', () => {
       for (const [method, route, body] of routes) {
         const res = await request(port, method, route, body);
         expect(res.status, `satellite ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
 
       // Non-controller peer role is also refused on all routes.
@@ -15413,6 +15414,7 @@ describe('annex-server', () => {
       for (const [method, route, body] of routes) {
         const res = await request(port, method, route, body);
         expect(res.status, `non-controller ${method} ${route}`).toBe(403);
+        expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
       }
 
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
@@ -15426,30 +15428,113 @@ describe('annex-server', () => {
         expect(res.status, `bad id ${route}`).toBe(400);
         expect(JSON.parse(res.body).error).toBe('invalid_id');
       }
+
+      // Remote-supplied identity fields and extra op keys are rejected on /api/v1/projects/state.
+      const identityRes = await request(port, 'POST', '/api/v1/projects/state', {
+        clientId: 'local-window',
+        seq: 1,
+        op: { type: 'setIdleDays', days: 7 },
+      });
+      expect(identityRes.status).toBe(400);
+      expect(JSON.parse(identityRes.body).error).toBe('invalid_body');
+
+      // Sandbox denial maps to a closed 403 without leaking host filesystem paths.
+      const pathSandbox = await import('./path-sandbox');
+      vi.mocked(projectStore.list).mockResolvedValue([
+        { id: 'proj_a', name: 'Alpha', path: '/Users/secret/private/alpha' },
+      ] as never);
+      vi.spyOn(pathSandbox, 'assertAllowedPath').mockRejectedValueOnce(new Error('Denied: /Users/secret/private/alpha'));
+      const deniedRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
+      expect(deniedRes.status).toBe(403);
+      expect(JSON.parse(deniedRes.body)).toEqual({ error: 'path_not_allowed' });
+      expect(deniedRes.body).not.toContain('/Users/secret');
     });
 
-    it('returns 403 authorization_revoked when peer authorization is revoked mid-request on project writes', async () => {
+    it('enforces commit-time precondition (403) and post-commit revocation (409 committed) on project writes and runs inside withSettingsSurface', async () => {
       const pathSandbox = await import('./path-sandbox');
+      const settingsAudit = await import('./settings-audit');
+      const repoKeysSvc = await import('./project-repo-keys');
       const { port } = await startAndPair();
       vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_a', name: 'Alpha', path: '/test/alpha' },
       ] as never);
+
+      // Verify both read and write routes execute inside withSettingsSurface.
+      let readSurface: unknown;
+      vi.spyOn(repoKeysSvc, 'repoKeysFor').mockImplementationOnce(async () => {
+        readSurface = settingsAudit.currentSettingsOrigin().surface;
+        return {};
+      });
+      const readRes = await request(port, 'GET', '/api/v1/projects/repo-keys');
+      expect(readRes.status).toBe(200);
+      expect(readSurface).toBe('annex_desktop');
+
       vi.spyOn(pathSandbox, 'assertAllowedPath').mockImplementationOnce(async () => {
         asUnpaired();
       });
-
       const gitInitRes = await request(port, 'POST', '/api/v1/projects/proj_a/git-init', {});
       expect(gitInitRes.status).toBe(403);
       expect(JSON.parse(gitInitRes.body).error).toBe('authorization_revoked');
 
+      // Mid-await revocation caught by reorder commit precondition aborts before commit -> 403.
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
-      vi.mocked(projectStore.reorder).mockImplementationOnce(async () => {
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async (_orderedIds, precondition) => {
+        await Promise.resolve();
+        asUnpaired();
+        precondition?.();
+        return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
+      });
+      const preCommitRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(preCommitRes.status).toBe(403);
+      expect(JSON.parse(preCommitRes.body).error).toBe('authorization_revoked');
+
+      // Post-commit revocation after reorder commits -> 409 { committed: true }, never 403.
+      let writeSurface: unknown;
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(projectStore.reorder).mockImplementationOnce(async (_orderedIds, precondition) => {
+        writeSurface = settingsAudit.currentSettingsOrigin().surface;
+        precondition?.();
         asUnpaired();
         return [{ id: 'proj_a', name: 'Alpha', path: '/test/alpha' }] as never;
       });
-      const reorderRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
-      expect(reorderRes.status).toBe(403);
-      expect(JSON.parse(reorderRes.body).error).toBe('authorization_revoked');
+      const postCommitRes = await request(port, 'POST', '/api/v1/projects/reorder', { orderedIds: ['proj_a'] });
+      expect(writeSurface).toBe('annex_desktop');
+      expect(postCommitRes.status).toBe(409);
+      expect(JSON.parse(postCommitRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // S2: when revocation lands after the handler commits and returns a committed 200,
+      // the route wrapper maps it to 409 committed rather than 403.
+      const stateStore = await import('./project-state-store');
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(stateStore.isProjectStateReady).mockReturnValue(true);
+      vi.mocked(stateStore.applyProjectStateChange).mockReturnValueOnce(true);
+      vi.spyOn(stateStore, 'getProjectState').mockImplementationOnce(() => {
+        asUnpaired();
+        return { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 21 };
+      });
+      const wrapperCommittedRes = await request(port, 'POST', '/api/v1/projects/state', {
+        op: { type: 'setIdleDays', days: 21 },
+      });
+      expect(wrapperCommittedRes.status).toBe(409);
+      expect(JSON.parse(wrapperCommittedRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // S1: oversized POST bodies return 413 payload_too_large on project parity and app parity routes.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      const oversizedProjectBody = { orderedIds: ['a'.repeat(1700 * 1024)] };
+      const project413 = await request(port, 'POST', '/api/v1/projects/reorder', oversizedProjectBody);
+      expect(project413.status).toBe(413);
+      expect(JSON.parse(project413.body)).toEqual({ error: 'payload_too_large' });
+
+      const oversizedAppBody = { fingerprint: 'aa:bb', name: 'x'.repeat(140 * 1024) };
+      const app413 = await request(port, 'POST', '/api/v1/annex/devices/rename', oversizedAppBody);
+      expect(app413.status).toBe(413);
+      expect(JSON.parse(app413.body)).toEqual({ error: 'payload_too_large' });
     });
   });
 

@@ -5225,43 +5225,98 @@ export async function requestRestoreFromBackup(
   };
 }
 
-export async function requestProjectRepoKeys(fingerprint: string): Promise<Record<string, string>> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys') as { repoKeys: Record<string, string> };
-  return res.repoKeys;
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+export async function requestProjectRepoKeys(
+  fingerprint: string,
+): Promise<{ repoKeys: Record<string, string>; truncated?: boolean }> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys');
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.repoKeys)
+    || Object.values(res.repoKeys).some((v) => typeof v !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid project repo-keys response');
+  }
+  return {
+    repoKeys: res.repoKeys as Record<string, string>,
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectCheckGit(fingerprint: string, projectId: string): Promise<boolean> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/check-git`) as { isGitRepo: boolean };
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/check-git`);
+  if (!isRecordObject(res) || typeof res.isGitRepo !== 'boolean') {
+    throw new Error('Invalid project check-git response');
+  }
   return res.isGitRepo;
 }
 
 export async function requestProjectGitInit(fingerprint: string, projectId: string): Promise<boolean> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodeURIComponent(projectId)}/git-init`, {}) as { ok: boolean };
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', `/api/v1/projects/${encodeURIComponent(projectId)}/git-init`, {});
+  if (!isRecordObject(res) || typeof res.ok !== 'boolean') {
+    throw new Error('Invalid project git-init response');
+  }
   return res.ok;
 }
 
-export async function requestProjectReorder(fingerprint: string, orderedIds: string[]): Promise<import('../../shared/types').Project[]> {
+export async function requestProjectReorder(
+  fingerprint: string,
+  orderedIds: string[],
+): Promise<{ projects: import('../../shared/types').Project[]; truncated?: boolean }> {
   for (const id of orderedIds) assertParityId(id, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds }) as { projects: import('../../shared/types').Project[] };
-  return res.projects;
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds });
+  if (
+    !isRecordObject(res)
+    || !Array.isArray(res.projects)
+    || res.projects.some((p) => !isRecordObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || typeof p.path !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid project reorder response');
+  }
+  return {
+    projects: res.projects as import('../../shared/types').Project[],
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectClubhouseFiles(fingerprint: string, projectId: string): Promise<string[]> {
   assertParityId(projectId, 'projectId');
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/clubhouse-files`) as { files: string[] };
-  return res.files;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', `/api/v1/projects/${encodeURIComponent(projectId)}/clubhouse-files`);
+  if (!isRecordObject(res) || !Array.isArray(res.files) || res.files.some((entry) => typeof entry !== 'string')) {
+    throw new Error('Invalid project clubhouse-files response');
+  }
+  return res.files as string[];
 }
 
 export async function requestProjectStateApply(
   fingerprint: string,
   op: import('../../shared/project-state').ProjectStateOp,
 ): Promise<import('../../shared/project-state').ProjectState> {
+  if ('projectId' in op) assertParityId(op.projectId, 'projectId');
+  if ('projectIds' in op) {
+    for (const id of op.projectIds) assertParityId(id, 'projectId');
+  }
   const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/state', {
     op,
-  }) as { state: import('../../shared/project-state').ProjectState };
-  return res.state;
+  });
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.state)
+    || !Array.isArray(res.state.pinnedProjectIds)
+    || !Array.isArray(res.state.inactiveProjectIds)
+    || !isRecordObject(res.state.projectActivity)
+    || typeof res.state.idleDays !== 'number'
+    || !Number.isFinite(res.state.idleDays)
+  ) {
+    throw new Error('Invalid project state response');
+  }
+  return res.state as unknown as import('../../shared/project-state').ProjectState;
 }
 
 // Remote app settings and logging parity (#4140, #4674)
