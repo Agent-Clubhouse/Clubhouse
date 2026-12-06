@@ -24,6 +24,7 @@ import {
   selectProject,
 } from './smoke-helpers';
 import { isNewLayout } from './layout';
+import { replayCompleteStartupHistory } from './startup-history';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -63,22 +64,19 @@ test.beforeAll(async () => {
     page.on('pageerror', pageError);
     return { page, consoleMessage, pageError };
   });
+  const root = window.locator('#root');
+  await expect(root).toBeVisible({ timeout: 10_000 });
+  const initialContent = await root.evaluate((el: HTMLElement) => ({ children: el.children.length, text: el.innerText.trim() }));
+  expect(initialContent.children).toBeGreaterThan(0);
+  expect(initialContent.text.length).toBeGreaterThan(0);
   for (const collector of collectors) {
     const [messages, errors] = await Promise.all([
       collector.page.consoleMessages({ filter: 'all' }),
       collector.page.pageErrors({ filter: 'all' }),
     ]);
-    // Playwright retains at most 200 of each. A saturated history cannot prove
-    // startup was clean, even if all retained messages look benign.
-    expect(messages.length, 'Startup console history may be truncated').toBeLessThan(200);
-    expect(errors.length, 'Startup page-error history may be truncated').toBeLessThan(200);
-    messages.forEach(collector.consoleMessage);
-    errors.forEach(collector.pageError);
+    replayCompleteStartupHistory(messages, errors, collector.consoleMessage, collector.pageError);
   }
   await assertRunLayout(window);
-  const root = window.locator('#root');
-  await expect(root).toBeVisible({ timeout: 10_000 });
-  await expect.poll(() => root.evaluate(el => el.children.length), { timeout: 10_000 }).toBeGreaterThan(0);
   // Preserve app-launch's deferred-startup negative-observation window. The
   // boundary ends here, before any navigation; later guards keep their scope.
   await window.waitForTimeout(2_000);
