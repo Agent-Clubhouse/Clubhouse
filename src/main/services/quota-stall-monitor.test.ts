@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../shared/chat';
+import type { AutoBudgetSetting } from '../../shared/helper-auto-budget';
 import type { PlanQuotaReading, QuotaView } from '../../shared/helper-routing';
 import { QUOTA_ALERT_TAG, type QuotaStallAlert } from '../../shared/quota-stall-alert';
 import type { SatelliteConnection } from './annex-client';
 import type { AppEvent } from './app-event-bus';
 import type { DispatcherDeliveryRequest } from './clubhouse-mcp/tools/dispatcher-delivery';
 import {
+  DEFAULT_PROVIDER_NEAR_LIMIT_PERCENT,
   _resetQuotaStallMonitorForTesting,
   _setQuotaStallMonitorDepsForTesting,
   flushQuotaStallAlerts,
+  formatProviderNearLimitNotification,
   getActiveQuotaStallAlerts,
   observeRemoteProviderQuotas,
   startQuotaStallMonitor,
@@ -58,6 +61,13 @@ vi.mock('./quota-history', () => ({
 vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
+vi.mock('./notification-service', () => ({
+  getSettings: () => ({ enabled: true, playSound: true }),
+  sendNotification: vi.fn(),
+}));
+vi.mock('./orchestration-settings', () => ({
+  getAutoBudgetSetting: () => undefined,
+}));
 
 const BASE_NOW = Date.parse('2026-12-05T18:00:00.000Z');
 const IN_2H_MS = BASE_NOW + 2 * 60 * 60_000;
@@ -88,6 +98,10 @@ function createHarness() {
   let dispatcherId: string | null = 'disp-local';
   const noteBg = vi.fn();
   const clearBg = vi.fn();
+  let autoBudgetSetting: AutoBudgetSetting | undefined;
+  let notificationSettings = { enabled: true, playSound: true };
+  const notifications: Array<{ title: string; body: string; silent: boolean }> = [];
+  const telemetrySamples: Array<{ providerId: string; quota: QuotaView }> = [];
 
   _setQuotaStallMonitorDepsForTesting({
     now: () => now,
@@ -119,6 +133,10 @@ function createHarness() {
       forwarded.push({ localDispatcherId, targetAddress, targetName, message, idempotencyKey });
       return forwardResult;
     },
+    getAutoBudgetSetting: () => autoBudgetSetting,
+    getNotificationSettings: () => notificationSettings,
+    sendNotification: (title, body, silent) => { notifications.push({ title, body, silent }); },
+    recordQuotaAlertTelemetry: (providerId, quota) => { telemetrySamples.push({ providerId, quota }); },
   });
 
   return {
@@ -145,6 +163,12 @@ function createHarness() {
       if (opts.enabled !== undefined) dispatcherEnabled = opts.enabled;
       if (opts.id !== undefined) dispatcherId = opts.id;
     },
+    setAutoBudgetSetting(setting: AutoBudgetSetting | undefined) {
+      autoBudgetSetting = setting;
+    },
+    setNotificationSettings(next: Partial<{ enabled: boolean; playSound: boolean }>) {
+      notificationSettings = { ...notificationSettings, ...next };
+    },
     emitQuotaSignal(signal: ProviderQuotaSignal) {
       for (const l of signalListeners) l(signal);
     },
@@ -157,6 +181,8 @@ function createHarness() {
     publishedAlerts,
     delivered,
     forwarded,
+    notifications,
+    telemetrySamples,
     noteBg,
     clearBg,
   };
@@ -922,5 +948,346 @@ describe('regression tests for #4820 review blockers', () => {
     h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 240_000 });
     await flushQuotaStallAlerts();
     expect(h.delivered).toHaveLength(2);
+  });
+});
+
+describe('provider near-limit user alerts (independent of Auto routing and durable agents)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_NOW);
+  });
+
+  afterEach(async () => {
+    await _resetQuotaStallMonitorForTesting();
+    _resetProviderQuotaForTesting();
+    H.providers.clear();
+    H.registrations.clear();
+    H.chatListener = null;
+    vi.useRealTimers();
+  });
+
+  it('notifies once when a known quota reading crosses the default 90% threshold with zero Auto helpers or durable agents', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    h.setDispatcher({ enabled: false, id: null });
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    // Below default 90% threshold -> no notification.
+    h.setQuota('claude-code', {
+      state: 'low',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: IN_7D_ISO,
+      weekly: { usedPercent: DEFAULT_PROVIDER_NEAR_LIMIT_PERCENT - 1, resetsAt: IN_7D_ISO },
+      fiveHour: { usedPercent: 30, resetsAt: IN_2H_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(0);
+
+    // Crosses 90% -> notifies user with CLI name, window, percent, and reset time in plain wording.
+    h.advance(60_000);
+    h.setQuota('claude-code', {
+      state: 'low',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: IN_7D_ISO,
+      weekly: { usedPercent: DEFAULT_PROVIDER_NEAR_LIMIT_PERCENT, resetsAt: IN_7D_ISO },
+      fiveHour: { usedPercent: 35, resetsAt: IN_2H_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'session_event', now: h.now });
+
+    expect(h.notifications).toHaveLength(1);
+    const [note] = h.notifications;
+    expect(note.title).toBe('Claude Code near plan limit');
+    expect(note.body).toContain('Claude Code');
+    expect(note.body).toContain('90%');
+    expect(note.body).toContain('weekly limit');
+    expect(note.body).toContain('Resets ');
+    expect(note.body).not.toMatch(/[—–]/);
+    expect(note.title).not.toMatch(/[—–]/);
+    expect(note.body).not.toMatch(/\b(?:NEAR LIMIT|STALLED|QUOTA_ALERT)\b/);
+    expect(note.silent).toBe(false);
+    expect(h.telemetrySamples).toHaveLength(1);
+    expect(h.telemetrySamples[0].providerId).toBe('claude-code');
+  });
+
+  it('uses the enabled Auto budget reserve ceiling when present and falls back to 90% when off or invalid', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    h.setAutoBudgetSetting({
+      version: 1,
+      enabled: true,
+      reserves: { 'claude-code': 15, 'codex-cli': 10 },
+    });
+
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    // Claude Code ceiling is 100 - 15 = 85%: 85% triggers alert.
+    h.setQuota('claude-code', {
+      state: 'low',
+      source: 'cli_query',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: IN_7D_ISO,
+      weekly: { usedPercent: 85, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    expect(h.notifications).toHaveLength(1);
+    expect(h.notifications[0].body).toContain('85%');
+
+    // Codex ceiling is 100 - 10 = 90%: 85% does not trigger.
+    h.setQuota('codex-cli', {
+      state: 'low',
+      source: 'cli_query',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: IN_2H_ISO,
+      fiveHour: { usedPercent: 85, resetsAt: IN_2H_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'cli_query', now: h.now });
+    expect(h.notifications).toHaveLength(1);
+
+    // Invalid policy falls back to default 90%.
+    h.setAutoBudgetSetting('invalid');
+    h.setQuota('codex-cli', {
+      state: 'low',
+      source: 'cli_query',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: IN_2H_ISO,
+      fiveHour: { usedPercent: 90, resetsAt: IN_2H_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'cli_query', now: h.now });
+    expect(h.notifications).toHaveLength(2);
+    expect(h.notifications[1].title).toBe('Codex near plan limit');
+    expect(h.notifications[1].body).toContain('5-hour limit');
+  });
+
+  it('dedupes within the same window and re-arms after reset', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    // First crossing in fiveHour window -> alerts once.
+    h.setQuota('codex-cli', {
+      state: 'low',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: IN_2H_ISO,
+      fiveHour: { usedPercent: 91, resetsAt: IN_2H_ISO },
+      weekly: { usedPercent: 40, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(1);
+
+    // Higher usage and slight reset jitter (+30s) in the same window -> suppressed.
+    h.advance(5 * 60_000);
+    const jitteredReset = new Date(IN_2H_MS + 30_000).toISOString();
+    h.setQuota('codex-cli', {
+      state: 'near_limit',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: jitteredReset,
+      fiveHour: { usedPercent: 97, resetsAt: jitteredReset },
+      weekly: { usedPercent: 42, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(1);
+
+    // Exhausted in the same window -> still suppressed (once per window per CLI).
+    h.advance(5 * 60_000);
+    h.setQuota('codex-cli', {
+      state: 'exhausted',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: IN_2H_ISO,
+      fiveHour: { usedPercent: 100, resetsAt: IN_2H_ISO, limitReached: true },
+      weekly: { usedPercent: 43, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(1);
+
+    // Different window on same CLI (weekly) alerts independently.
+    h.advance(2 * 60 * 60_000); // past fiveHour reset
+    const nextFiveHourReset = new Date(h.now + 5 * 60 * 60_000).toISOString();
+    h.setQuota('codex-cli', {
+      state: 'low',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: IN_7D_ISO,
+      fiveHour: { usedPercent: 15, resetsAt: nextFiveHourReset },
+      weekly: { usedPercent: 92, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(2);
+    expect(h.notifications[1].body).toContain('weekly limit');
+
+    // New fiveHour window crosses threshold again after reset -> re-armed and alerts!
+    h.advance(10 * 60_000);
+    h.setQuota('codex-cli', {
+      state: 'low',
+      source: 'session_event',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'fiveHour',
+      resetsAt: nextFiveHourReset,
+      fiveHour: { usedPercent: 93, resetsAt: nextFiveHourReset },
+      weekly: { usedPercent: 92, resetsAt: IN_7D_ISO },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'codex-cli', source: 'session_event', now: h.now });
+    expect(h.notifications).toHaveLength(3);
+    expect(h.notifications[2].body).toContain('5-hour limit');
+  });
+
+  it('never alerts on unknown quota states and never shows unknown as 0%', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    const unknownViews: QuotaView[] = [
+      { state: 'unknown', unknownReason: 'not_read', source: 'none', asOf: null },
+      { state: 'unknown', unknownReason: 'stale', source: 'cli_query', asOf: new Date(h.now - 30 * 60_000).toISOString() },
+      { state: 'unknown', unknownReason: 'not_applicable', source: 'cli_query', asOf: new Date(h.now).toISOString() },
+      { state: 'unknown', unknownReason: 'read_failed', source: 'none', asOf: null },
+      { state: 'unknown', unknownReason: 'not_supported', source: 'none', asOf: null },
+    ];
+
+    for (const view of unknownViews) {
+      h.setQuota('copilot-cli', view);
+      h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'copilot-cli', source: 'cli_query', now: h.now });
+    }
+
+    expect(h.notifications).toHaveLength(0);
+    expect(h.telemetrySamples).toHaveLength(0);
+  });
+
+  it('notifies for Antigravity bucket-structured quota readings', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    h.setQuota('antigravity-cli', {
+      state: 'low',
+      source: 'cli_query',
+      asOf: new Date(h.now).toISOString(),
+      buckets: [
+        { group: 'Gemini', bucket: 'gemini_week', window: 'weekly', usedPercent: 92, resetsAt: IN_7D_ISO },
+        { group: 'Gemini', bucket: 'gemini_5h', window: '5h', usedPercent: 20, resetsAt: IN_2H_ISO },
+      ],
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'antigravity-cli', source: 'cli_query', now: h.now });
+
+    expect(h.notifications).toHaveLength(1);
+    expect(h.notifications[0].title).toBe('Antigravity near plan limit');
+    expect(h.notifications[0].body).toContain('92%');
+    expect(h.notifications[0].body).toContain('weekly limit');
+  });
+
+  it('respects notification settings (enabled and playSound) and omits reset when unknown', () => {
+    const h = createHarness();
+    h.setAgents([]);
+    h.setNotificationSettings({ enabled: false, playSound: false });
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    h.setQuota('claude-code', {
+      state: 'low',
+      source: 'cli_query',
+      asOf: new Date(h.now).toISOString(),
+      limitingWindow: 'weekly',
+      resetsAt: null,
+      weekly: { usedPercent: 94, resetsAt: null },
+    });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now });
+    expect(h.notifications).toHaveLength(0);
+
+    // Re-enabling notifications allows the alert to fire silently without a reset clause.
+    h.setNotificationSettings({ enabled: true, playSound: false });
+    h.emitQuotaSignal({ kind: 'quota_updated', providerId: 'claude-code', source: 'cli_query', now: h.now + 10_000 });
+    expect(h.notifications).toHaveLength(1);
+    expect(h.notifications[0].silent).toBe(true);
+    expect(h.notifications[0].body).toBe('Claude Code is at 94% of its weekly limit.');
+    expect(h.notifications[0].body).not.toContain('Resets');
+  });
+
+  it('fires end-to-end from real provider-quota session usage and CLI probe with zero Auto helpers', async () => {
+    const notifications: Array<{ title: string; body: string; silent: boolean }> = [];
+    const telemetrySamples: Array<{ providerId: string; quota: QuotaView }> = [];
+    _setQuotaStallMonitorDepsForTesting({
+      now: () => Date.now(),
+      selfMachine: () => ({ id: 'fp-self', name: 'Studio' }),
+      runningLocalDurableAgents: () => [],
+      peekProviderQuota,
+      isSyntheticQuotaReset,
+      onProviderQuotaSignal,
+      onAppEvent: () => () => undefined,
+      publishAppEvent: vi.fn(),
+      onRemoteHelperRoutingRead: () => () => undefined,
+      dispatcherEnabled: () => false,
+      dispatcherAgentId: () => null,
+      getAutoBudgetSetting: () => undefined,
+      getNotificationSettings: () => ({ enabled: true, playSound: true }),
+      sendNotification: (title, body, silent) => { notifications.push({ title, body, silent }); },
+      recordQuotaAlertTelemetry: (providerId, quota) => { telemetrySamples.push({ providerId, quota }); },
+    });
+
+    H.providers.set('claude-code', {
+      readPlanQuota: async () => ({
+        kind: 'windows',
+        windows: [{ name: 'week', usedPercent: 91, resetsAt: IN_7D_MS, asOf: Date.now() }],
+      }),
+    });
+    H.providers.set('codex-cli', {
+      readPlanQuota: async () => ({ kind: 'windows', windows: [] }),
+    });
+    // A top-level / explicit session (not an Auto helper, not in runningLocalDurableAgents).
+    H.registrations.set('top-level-codex', { projectPath: '/proj', orchestrator: 'codex-cli', runtime: 'chat' });
+
+    const stopWatch = watchSessionQuota();
+    startQuotaStallMonitor({ coalesceMs: 100 });
+
+    // 1. CLI quota probe fires user notification even with zero agents.
+    await readProviderQuota('claude-code');
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0].title).toBe('Claude Code near plan limit');
+    expect(notifications[0].body).toContain('91%');
+
+    // 2. Session usage event from an explicit top-level session fires user notification.
+    H.chatListener?.({
+      type: 'usage',
+      agentId: 'top-level-codex',
+      ts: Date.now(),
+      data: {
+        limits: [{ window: '5h', utilization: 0.93, resetsAt: IN_2H_MS }],
+      },
+    } as ChatEvent);
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1].title).toBe('Codex near plan limit');
+    expect(notifications[1].body).toContain('93%');
+    expect(notifications[1].body).toContain('5-hour limit');
+    expect(telemetrySamples).toHaveLength(2);
+
+    stopWatch();
+  });
+
+  it('formatProviderNearLimitNotification formats exhausted and model-scoped windows in plain wording', () => {
+    const note = formatProviderNearLimitNotification({
+      providerId: 'claude-code',
+      state: 'exhausted',
+      limitingWindow: 'model:opus',
+      usedPercent: 100,
+      resetsAt: IN_7D_ISO,
+      now: BASE_NOW,
+    });
+    expect(note.title).toBe('Claude Code plan limit reached');
+    expect(note.body).toContain('opus model limit');
+    expect(note.body).toContain('100% used');
+    expect(note.body).toContain('Resets ');
+    expect(note.body).not.toMatch(/[—–]/);
   });
 });
