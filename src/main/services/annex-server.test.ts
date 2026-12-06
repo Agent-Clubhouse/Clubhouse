@@ -513,6 +513,7 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
+import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
 import { canonical } from '../../shared/canonical';
@@ -763,82 +764,11 @@ function setupHostPickFixture() {
   });
 }
 
-/** Throwaway TLS credentials for the suite's server and clients (loopback only). */
-let testCredentials: { cert: string; key: string } | null = null;
-function suiteCredentials(): { cert: string; key: string } {
-  if (testCredentials) return testCredentials;
-  const keys = forgeLib.pki.rsa.generateKeyPair(2048);
-  const cert = forgeLib.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
-  cert.serialNumber = '01';
-  cert.validity.notBefore = new Date(Date.now() - 60_000);
-  cert.validity.notAfter = new Date(Date.now() + 86_400_000);
-  cert.setSubject([{ name: 'commonName', value: 'annex-server-test' }]);
-  cert.setIssuer(cert.subject.attributes);
-  cert.sign(keys.privateKey, forgeLib.md.sha256.create());
-  testCredentials = { cert: forgeLib.pki.certificateToPem(cert), key: forgeLib.pki.privateKeyToPem(keys.privateKey) };
-  return testCredentials;
-}
-
-/** The paired controller every suite connection presents unless a test says otherwise. */
-const TEST_CONTROLLER = {
-  fingerprint: 'c0:c0:c0:c0',
-  publicKey: 'controller-public-key',
-  alias: 'Test Controller',
-  icon: 'computer',
-  color: 'indigo',
-  pairedAt: '2026-01-01T00:00:00.000Z',
-  lastSeen: '2026-01-01T00:00:00.000Z',
-  role: 'controller' as const,
-  tlsCertificateFingerprint: 'AB:CD:EF:01',
-};
-
-function request(port: number, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    // The pairing port is plain HTTP; the main port is TLS only.
-    const plain = port === (annexServer.getStatus() as { pairingPort?: number }).pairingPort;
-    const transport = plain ? http : https;
-    const req = transport.request({
-      hostname: '127.0.0.1',
-      port,
-      path,
-      method,
-      ...(plain ? {} : { ...suiteCredentials(), rejectUnauthorized: false, agent: false }),
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-    }, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => resolve({ status: res.statusCode || 0, body: data }));
-    });
-    req.on('error', reject);
-    if (body !== undefined) req.write(JSON.stringify(body));
-    req.end();
-  });
-}
-
-/** Starts the server; every request then comes from TEST_CONTROLLER, already paired and pinned. */
-async function startAndPair(): Promise<{ port: number; token: string; pin: string }> {
-  annexServer.start();
-  await vi.waitFor(() => expect(annexServer.getStatus().port).toBeGreaterThan(0));
-  const status = annexServer.getStatus();
-  const previousPorts = annexSettings.getLastPorts();
-  if (previousPorts.mainPort) expect(status.port).toBe(previousPorts.mainPort);
-  if (previousPorts.pairingPort) expect(status.pairingPort).toBe(previousPorts.pairingPort);
-  // `token` is kept so call sites read the same; the server ignores Authorization headers.
-  return { port: status.port, token: 'ignored-bearer', pin: status.pin };
-}
-
-/** The next connection presents no paired identity. */
-function asUnpaired(): void {
-  vi.mocked(annexTls.extractPeerFingerprint).mockReturnValueOnce(null);
-}
-
-function authHeaders(token: string): Record<string, string> {
-  return { Authorization: `Bearer ${token}` };
-}
+const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
+  annexServer,
+  annexSettings,
+  annexTls,
+});
 
 /** Actual catalog owner/primary reader; only metadata and saved policy leaves are inert. */
 async function projectCatalogFixture(machine = TEST_CONTROLLER.fingerprint) {
@@ -1256,6 +1186,23 @@ describe('annex-server', () => {
           expect(badReply.status).toBe(400);
         }
         expect(f.reader).toHaveBeenCalledTimes(1);
+      } finally { f.stop(); }
+    });
+    it('forwards read_provider_usage over the authenticated read route and rejects invalid args (#4764)', async () => {
+      const f = await fixture();
+      try {
+        const okDefault = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: '{}' }));
+        expect(okDefault.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'read_provider_usage', args: {} }, expect.any(Function));
+        const okDays = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: JSON.stringify({ days: 1 }) }));
+        expect(okDays.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'read_provider_usage', args: { days: 1 } }, expect.any(Function));
+        expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+        for (const bad of [{ days: 2 }, { days: '7' }, { refresh: true }, { provider: 'claude-code' }, { reason: 'approved' }]) {
+          const badReply = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: JSON.stringify(bad) }));
+          expect(badReply.status).toBe(400);
+        }
+        expect(f.reader).toHaveBeenCalledTimes(2);
       } finally { f.stop(); }
     });
     it.each([

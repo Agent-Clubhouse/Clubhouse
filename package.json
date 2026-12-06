@@ -19,7 +19,7 @@
     "bench:git-watcher": "vitest run --config vitest.git-watch-bench.config.ts",
     "test:components": "vitest run --project renderer",
     "test:e2e": "npx playwright test",
-    "check:test-coverage-ratchet": "node scripts/check-test-coverage-ratchet.mjs",
+    "check:test-marker-ratchet": "node scripts/check-test-marker-ratchet.mjs",
     "codex:generate-types": "node scripts/generate-codex-app-server-types.mjs",
     "codex:check-types": "node scripts/generate-codex-app-server-types.mjs --check",
     "acp:check-schema": "node scripts/acp-schema-pin.mjs",

@@ -10,6 +10,7 @@ import type { AgentSleepInfo } from '../../../shared/types';
 import type { SessionEndReason } from '../../../shared/chat';
 import { IPC } from '../../../shared/ipc-channels';
 import { updateDurableConfig } from '../agent-config';
+import { noteAgentSleepInfo } from '../scribe/event-collector';
 import { appLog } from '../log-service';
 import { broadcastToAllWindows } from '../../util/ipc-broadcast';
 
@@ -79,6 +80,7 @@ export function terminalStartFailure(exit: { provider: string; exitCode: number;
 
 /** Persist the reason on the durable config and tell the renderer. Never throws. */
 export async function recordSleep(projectPath: string, agentId: string, info: AgentSleepInfo): Promise<void> {
+  noteAgentSleepInfo(agentId, projectPath, info);
   appLog('core:agent', 'info', 'Agent went to sleep', { meta: { agentId, ...info } });
   broadcastToAllWindows(IPC.AGENT.AGENT_SLEEP_REASON, agentId, info);
   try {

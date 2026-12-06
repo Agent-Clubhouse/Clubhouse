@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint';
 import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
+import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -117,6 +118,10 @@ export default tseslint.config(
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    plugins: { 'clubhouse-comments': { rules: { 'require-disable-description': requireDisableDescription } } },
+    rules: { 'clubhouse-comments/require-disable-description': 'error' },
+  },
   {
     plugins: {
       'import-x': importX,

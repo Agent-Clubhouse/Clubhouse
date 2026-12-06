@@ -4,6 +4,7 @@ import type { AnnexCallContext, AnnexDeliveryEpoch, AnnexDeliveryFailure, AnnexD
 import type { McpToolResult } from './clubhouse-mcp/types';
 import { validHeldMessageApprovalFields, type HeldMessageApprovalFields } from './held-message-approval';
 import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
+import { emitAnnexDeliveryTransition } from './scribe/queue-telemetry';
 
 export const DELIVERY_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 export const DELIVERY_RETENTION_MS = DELIVERY_MAX_AGE_MS + 24 * 60 * 60_000;
@@ -229,6 +230,7 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
     update(change, now = Date.now(), precondition) {
       const task = lock.catch(() => {}).then(async () => {
         const file = get();
+        const prevDeliveries = new Map(file.deliveries.map((d) => [d.callId, { state: d.state, attempts: d.attempts, reason: d.reason, updatedAt: d.updatedAt }]));
         const waiting = new Set(file.outbox.map((i) => i.id));
         file.inbox = file.inbox.filter((r) => now - Date.parse(r.updatedAt) < DELIVERY_RETENTION_MS);
         file.deliveries = file.deliveries.filter((r) => waiting.has(r.callId) || r.failureNotified === false || now - Date.parse(r.updatedAt) < DELIVERY_RETENTION_MS);
@@ -243,6 +245,26 @@ export function createAnnexDeliveryStore(filename = 'annex-agent-outbox.json'): 
         }
         await store.save(file, precondition);
         committed = structuredClone(file);
+        for (const rec of file.deliveries) {
+          const prev = prevDeliveries.get(rec.callId);
+          if (prev && prev.state === rec.state && prev.attempts === rec.attempts && prev.reason === rec.reason) continue;
+          const queuedMs = Date.parse(rec.queuedAt);
+          const updatedMs = Date.parse(rec.updatedAt);
+          const at = Number.isFinite(updatedMs) ? updatedMs : now;
+          const queuedAt = Number.isFinite(queuedMs) ? queuedMs : null;
+          emitAnnexDeliveryTransition({
+            callId: rec.callId,
+            callerId: rec.callerId,
+            targetId: rec.targetId,
+            tool: rec.tool,
+            state: rec.state,
+            queuedAt,
+            at,
+            waitedMs: queuedAt !== null ? Math.max(0, at - queuedAt) : null,
+            attempts: rec.attempts,
+            ...(rec.reason ? { reason: rec.reason } : {}),
+          });
+        }
       });
       lock = task;
       return task;

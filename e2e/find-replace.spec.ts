@@ -61,7 +61,14 @@ async function focusEditorOnExportToken() {
   await expect(exportToken).toBeVisible({ timeout: 5_000 });
   const cursor = window.getByTestId('files-cursor');
   await expect(async () => {
-    await exportToken.click();
+    const box = await exportToken.boundingBox({ timeout: 2_000 });
+    expect(box).not.toBeNull();
+    // Dispatch a real pointer click at the visible token's coordinates rather
+    // than locator.click(): when Monaco's presentation caret (`.cursors-layer
+    // > .cursor`) is already parked on the token's center (Ln 2, Col 4 after
+    // the prior Cmd+D test), Playwright's hit-target check rejects the click
+    // even though Monaco handles the pointer event normally.
+    await window.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 2_000 });
     await window.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),

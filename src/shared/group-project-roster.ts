@@ -157,7 +157,7 @@ function fail(what: string): never {
 
 /** A display label: control characters gone, trimmed and clipped. */
 export function clipLabel(value: string): string {
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Roster display labels must strip control characters and Unicode line separators.
   const clean = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
   return clean.length > ROSTER_LABEL_MAX ? `${clean.slice(0, ROSTER_LABEL_MAX - 1)}…` : clean;
 }

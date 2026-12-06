@@ -107,7 +107,7 @@ export interface ReadableQuotaWindow {
 /** Single-line sanitized display text: strips control chars and bounds length. */
 export function sanitizeAlertLabel(value: unknown, maxLen = 80, fallback = 'unknown'): string {
   if (typeof value !== 'string') return fallback;
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Alert labels must strip control characters and line separators before display.
   const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
   return cleaned || fallback;
 }

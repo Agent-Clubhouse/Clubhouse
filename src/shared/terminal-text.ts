@@ -6,7 +6,7 @@
  * Newlines and tabs are kept; a carriage return counts as a line break.
  */
 
-/* eslint-disable no-control-regex */
+/* eslint-disable no-control-regex -- These patterns remove literal terminal escape and control sequences from display text. */
 const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 /** DCS, SOS, PM and APC strings, ended by ST. */
 const STRING_SEQUENCE = /\x1b[PX^_][^\x1b]*(?:\x1b\\)/g;

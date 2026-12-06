@@ -7,7 +7,7 @@
 export const SKILL_ENTRYPOINT = 'SKILL.md';
 export const MAX_SKILL_PATH_CHARS = 200;
 
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Skill path segments must reject ASCII control characters, including DEL.
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
 const SEGMENT_ILLEGAL_RE = /[<>:"|?*\\/]/;
 const WINDOWS_DEVICE_RE = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?$/i;

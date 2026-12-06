@@ -81,7 +81,7 @@ export function presetForText(text: string): DispatcherPersonalityPreset {
 
 /** One line, no control characters, capped. Empty when nothing is left. */
 export function cleanDispatcherName(name: string): string {
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Dispatcher display names must remove ASCII control characters and stay on one line.
   return name.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, DISPATCHER_NAME_MAX);
 }
 

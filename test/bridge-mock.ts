@@ -14,10 +14,10 @@ import { DISPATCHER_OFF } from '../src/shared/dispatcher-types';
 import { emptyUsageTotals } from '../src/shared/dispatcher-usage';
 
 /** Every bridge member required, functions with loose signatures, nested namespaces recursively. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Bridge stubs accept arbitrary argument lists while the mapped type checks member coverage.
 type AnyFunction = (...args: any[]) => unknown;
 export type BridgeShape<T> = {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Detect callable bridge members with arbitrary arguments and results before mapping their stubs.
   [K in keyof T]-?: T[K] extends (...args: any[]) => any ? AnyFunction
     : T[K] extends object ? BridgeShape<T[K]> : T[K];
 };

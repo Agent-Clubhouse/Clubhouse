@@ -3797,7 +3797,7 @@ describe('annex-client', () => {
       let wsInstance: any = null;
 
       vi.mocked(WsMock).mockImplementation(function (this: any) {
-        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- Capture the constructed mock WebSocket so the test can drive its connection callbacks.
         wsInstance = this;
         this.readyState = 1;
         this.socket = makeMockSocket('PP:QQ:RR:SS');

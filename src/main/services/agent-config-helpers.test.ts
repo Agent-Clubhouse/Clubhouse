@@ -208,6 +208,12 @@ import { delivered } from './managed-agents/delivery-records';
 import {
   _resetGrantRequestsForTesting, listGrantRequests, onGrantRequestsChanged, recordGrantRequest,
 } from './grant-requests';
+import {
+  _resetScribeEventCollectorForTesting,
+  onScribeCollectedEvent,
+  readScribeEvents,
+  registerScribeTargets,
+} from './scribe/event-collector';
 
 const PROJECT_PATH = path.resolve('helpers-project');
 const CONFIG_PATH = path.join(PROJECT_PATH, '.clubhouse', 'agents.json');
@@ -1440,5 +1446,86 @@ describe('the saved context choice (#2660)', () => {
     await updateDurableConfig(PROJECT_PATH, 'durable_1_a', { freeAgentMode: true });
     expect(contextCheck).not.toHaveBeenCalled();
     expect((await saved('durable_1_a')).contextWindow).toBe('500000');
+  });
+});
+
+describe('Scribe pre-dispose helper snapshot (#4752)', () => {
+  afterEach(() => {
+    _resetScribeEventCollectorForTesting();
+  });
+
+  it('captures a scrubbed pre-dispose snapshot BEFORE worktree removal and preserves disposeChecks and hand_off', async () => {
+    seed([
+      agent('durable_parent'),
+      withWorktree(
+        'durable_helper',
+        { dirty: 0, unpushed: 0, unmerged: 2 },
+        {
+          parentAgentId: 'durable_parent',
+          orchestrator: 'claude-code',
+          model: 'claude-sonnet-4-5',
+          effort: 'high',
+          contextWindow: '200000',
+          handoff: {
+            how: 'pushed',
+            note: 'Branch pushed with secret ghp_1234567890abcdefghij1234567890',
+            at: '2026-12-05T12:00:00.000Z',
+          },
+        },
+      ),
+    ]);
+
+    let worktreeExistedDuringSnapshot = false;
+    registerScribeTargets('scribe-dispose-test', [{ kind: 'agent', agentId: 'durable_parent' }]);
+    const stopListen = onScribeCollectedEvent((event) => {
+      if (event.type === 'helper.snapshot' && event.agentId === 'durable_helper') {
+        worktreeExistedDuringSnapshot = dirs.has(worktree('durable_helper'));
+      }
+    });
+
+    try {
+      const result = await disposeHelper(PROJECT_PATH, 'durable_helper', { expectedParentId: 'durable_parent' });
+      expect(result).toMatchObject({ ok: true });
+    } finally {
+      stopListen();
+    }
+
+    expect(worktreeExistedDuringSnapshot).toBe(true);
+    expect(dirs.has(worktree('durable_helper'))).toBe(false);
+
+    const { events } = readScribeEvents({ types: ['helper.snapshot'] });
+    expect(events).toHaveLength(1);
+    const snap = events[0];
+    expect(snap).toMatchObject({
+      type: 'helper.snapshot',
+      agentId: 'durable_helper',
+      parentAgentId: 'durable_parent',
+      reason: 'dispose',
+      disposeChecks: { dirty: 0, unpushed: 0, unmerged: 2, error: null },
+      metadata: {
+        provider: 'claude-code',
+        model: 'claude-sonnet-4-5',
+        effort: 'high',
+      },
+    });
+    expect(snap.type === 'helper.snapshot' && snap.handoff?.how).toBe('pushed');
+    expect(snap.type === 'helper.snapshot' && snap.handoff?.note).not.toContain('ghp_1234567890abcdefghij1234567890');
+    expect(snap.type === 'helper.snapshot' && snap.handoff?.note).toContain('<redacted>');
+  });
+
+  it('still completes helper disposal if the snapshot hook throws unexpectedly', async () => {
+    seed([
+      agent('durable_parent'),
+      withWorktree('durable_helper_err', { dirty: 0, unpushed: 0, unmerged: 0 }, { parentAgentId: 'durable_parent' }),
+    ]);
+    const collectorMod = await import('./scribe/event-collector');
+    const spy = vi.spyOn(collectorMod, 'captureHelperSnapshotBeforeDispose').mockRejectedValueOnce(new Error('simulated collector module failure'));
+    try {
+      const result = await disposeHelper(PROJECT_PATH, 'durable_helper_err', { expectedParentId: 'durable_parent' });
+      expect(result).toMatchObject({ ok: true });
+      expect(dirs.has(worktree('durable_helper_err'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

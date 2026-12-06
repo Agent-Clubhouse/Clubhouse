@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const scriptPath = path.resolve('scripts/check-test-coverage-ratchet.mjs');
+const scriptPath = path.resolve('scripts/check-test-marker-ratchet.mjs');
 const marker = 'TODO' + '(TC-CRIT-03)';
 let sandbox: string | undefined;
 
@@ -22,9 +22,9 @@ afterEach(() => {
  */
 const GIT_SANDBOX_BUDGET_MS = 30_000;
 
-describe('test coverage ratchet', () => {
+describe('test TODO marker ratchet', () => {
   it('fails when marker occurrences exceed the baseline, including in one file', () => {
-    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'coverage-ratchet-test-'));
+    sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'test-marker-ratchet-'));
     execFileSync('git', ['init', '--quiet'], { cwd: sandbox });
     fs.writeFileSync(path.join(sandbox, 'example.ts'), `${marker}\n`.repeat(30));
     execFileSync('git', ['add', 'example.ts'], { cwd: sandbox });
