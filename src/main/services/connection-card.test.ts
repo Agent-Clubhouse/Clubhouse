@@ -31,7 +31,9 @@ vi.mock('./connection-grants', () => ({ bindingTargetOf: (end: { agentId: string
 vi.mock('./persisted-bindings', () => ({ claimSourceBinding: () => 'created', clearBindingRemovedByUser: vi.fn(), collectSourcesByPair: async () => ({ bySource: new Map(), failed: [] }), registerPersistedBindingSource: vi.fn(() => () => {}), onBindingRemovedByUser: () => () => {}, rebuildPersistedBindings: vi.fn() }));
 
 import { addCardConnection, cardConnectionSource, listConnectionPickerTargets, rememberConnectionSnapshot, removeCardConnection, startCardConnections } from './connection-card';
+import { ConnectionsAuthorizationRevokedError } from './connection-auth-fence';
 import { getConnectionDirection, putConnectionDirection } from './connection-grants-store';
+import * as agentConfig from './agent-config';
 import { localToolsFromAllow } from '../../shared/connection-grants';
 import { resetAllSettingsStoresForTests } from './settings-store';
 
@@ -122,4 +124,87 @@ it.each([false, true])('preserves each stored tool-only direction unknown switch
     expect(reverse.enabledTools).toEqual(['future_allowed_reverse']); expect(reverse.cardLink).toBeDefined();
   } else expect(getConnectionDirection(to, from)).toEqual(reverseBefore);
   expect(getConnectionDirection(from, unrelated.to)).toEqual(unrelatedBefore);
+});
+
+it('separates #4066 ordinary-agent restriction from commit preconditions and blocks writes on mid-read revocation (#4664)', async () => {
+  await rememberConnectionSnapshot(state.machine, {
+    projects: [{ id: 'p', name: 'Remote' }],
+    agents: { p: [{ id: 'c', name: 'Gamma', kind: 'durable' }] },
+  });
+  let authorized = true;
+  const precondition = {
+    prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+  };
+
+  // #4066 callers explicitly opt into ordinary-agent / card-direction restrictions.
+  await expect(addCardConnection(
+    { agentId: 'a', targetId: 'g', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [] },
+    precondition,
+    { restrictToOrdinaryAgents: true },
+  )).rejects.toThrow('ordinary agents on its host only');
+  await expect(addCardConnection(
+    { agentId: 'a', targetId: 'c', targetKind: 'agent', machineId: state.machine, twoWay: false, allow: [], allowBack: [] },
+    precondition,
+    { restrictToOrdinaryAgents: true },
+  )).rejects.toThrow('ordinary agents on its host only');
+
+  // #4664 remote parity passes a precondition without that restriction and succeeds for group-project and cross-computer targets.
+  await addCardConnection(
+    { agentId: 'a', targetId: 'g', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [] },
+    precondition,
+  );
+  await addCardConnection(
+    { agentId: 'a', targetId: 'c', targetKind: 'agent', machineId: state.machine, twoWay: false, allow: ['send_message'], allowBack: [] },
+    precondition,
+  );
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'c', machineId: state.machine })?.cardLink).toBeDefined();
+  await expect(removeCardConnection('a', 'g', precondition, { restrictToCardDirections: true }))
+    .rejects.toThrow('personal card source changed');
+  await removeCardConnection('a', 'g', precondition);
+  expect(await cardConnectionSource.collect()).not.toEqual(expect.arrayContaining([expect.objectContaining({ targetId: 'g' })]));
+
+  // Revocation firing inside addCardConnection's own async read prevents any store write.
+  vi.mocked(agentConfig.listDurable).mockImplementationOnce(async () => {
+    authorized = false;
+    return [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Beta' }] as never;
+  });
+  await expect(addCardConnection(
+    { agentId: 'a', targetId: 'b', targetKind: 'agent', twoWay: false, allow: ['send_message'], allowBack: [] },
+    precondition,
+  )).rejects.toThrow(ConnectionsAuthorizationRevokedError);
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })).toBeUndefined();
+});
+
+it('finishes in-memory follow-through (clearBindingRemovedByUser and rebuildPersistedBindings) if revocation fires after commit (#4664)', async () => {
+  const persisted = await import('./persisted-bindings');
+  vi.mocked(persisted.clearBindingRemovedByUser).mockClear();
+  vi.mocked(persisted.rebuildPersistedBindings).mockClear();
+
+  let authorized = true;
+  let committed = false;
+  const precondition = {
+    prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    committed: () => {
+      committed = true;
+      authorized = false;
+    },
+  };
+
+  await addCardConnection(
+    { agentId: 'a', targetId: 'b', targetKind: 'agent', twoWay: false, allow: ['send_message'], allowBack: [] },
+    precondition,
+  );
+  expect(committed).toBe(true);
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })?.cardLink).toBeDefined();
+  expect(persisted.clearBindingRemovedByUser).toHaveBeenCalledWith('a', 'b');
+  expect(persisted.rebuildPersistedBindings).toHaveBeenCalledTimes(1);
+
+  authorized = true;
+  committed = false;
+  await removeCardConnection('a', 'b', precondition);
+  expect(committed).toBe(true);
+  expect(getConnectionDirection({ agentId: 'a' }, { agentId: 'b' })?.cardLink).toBeUndefined();
+  expect(persisted.rebuildPersistedBindings).toHaveBeenCalledTimes(2);
 });

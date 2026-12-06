@@ -243,3 +243,31 @@ describe('pruneOutOfScopeConnections across projects', () => {
     expect((await readConnections(home)).map((c) => c.targetId)).toEqual(['durable_far']);
   });
 });
+
+describe('removeStoredPair rename-level commit fence (#4664)', () => {
+  it('aborts right before fsp.rename without changing the store when revoked during temp write', async () => {
+    const { removeStoredPair } = await import('./orchestrator-connections');
+    const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
+    const fsp = await import('fs/promises');
+    await addConnections(home, [entry('durable_lead', 'durable_h1')]);
+    let authorized = true;
+    let committed = false;
+    const precondition = {
+      prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      atomicCommitted: () => { committed = true; },
+    };
+    const origWriteFile = fsp.writeFile;
+    const writeSpy = vi.spyOn(fsp, 'writeFile').mockImplementationOnce(async (...args) => {
+      await origWriteFile(...args);
+      authorized = false;
+    });
+    try {
+      await expect(removeStoredPair('durable_lead', 'durable_h1', precondition)).rejects.toThrow(ConnectionsAuthorizationRevokedError);
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(committed).toBe(false);
+    expect((await readConnections(home)).map((c) => c.targetId)).toEqual(['durable_h1']);
+  });
+});

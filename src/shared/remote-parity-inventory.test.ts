@@ -378,3 +378,109 @@ it('backs the #4662 managed agent creation, switching and settings write channel
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and telemetry templates and leaves zero unclassified channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],
+    [IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, 'GET', '/api/v1/connections/tool-connections', 'GET /api/v1/connections/tool-connections'],
+    [IPC.MCP_BINDING.GET_DISPATCHER_LINKS, 'GET', '/api/v1/connections/dispatcher-links', 'GET /api/v1/connections/dispatcher-links'],
+    [IPC.MCP_BINDING.GET_CONNECTION_SOURCES, 'GET', '/api/v1/connections/sources', 'GET /api/v1/connections/sources'],
+    [IPC.MCP_BINDING.LIST_CARD_TARGETS, 'GET', '/api/v1/connections/card-targets', 'GET /api/v1/connections/card-targets'],
+    [IPC.CANVAS_CMD.GET_TARGET_CANVASES, 'GET', '/api/v1/connections/canvas-targets', 'GET /api/v1/connections/canvas-targets'],
+    [IPC.CANVAS_CMD.READ_FOR_NAVIGATION, 'GET', '/api/v1/connections/canvas-navigation', 'GET /api/v1/connections/canvas-navigation'],
+    [IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, 'GET', '/api/v1/connections/agent-target', 'GET /api/v1/connections/agent-target'],
+    [IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, 'GET', '/api/v1/connections/guidance', 'GET /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, 'GET', '/api/v1/connections/guidance/tool-catalog', 'GET /api/v1/connections/guidance/tool-catalog'],
+    [IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance/preview', 'POST /api/v1/connections/guidance/preview'],
+    [IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance', 'POST /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.SET_INSTRUCTIONS, 'POST', '/api/v1/connections/instructions', 'POST /api/v1/connections/instructions'],
+    [IPC.MCP_BINDING.ADD_CARD_CONNECTION, 'POST', '/api/v1/connections/card', 'POST /api/v1/connections/card'],
+    [IPC.MCP_BINDING.MAKE_TWO_WAY, 'POST', '/api/v1/connections/make-two-way', 'POST /api/v1/connections/make-two-way'],
+    [IPC.MCP_BINDING.SET_DISABLED_TOOLS, 'POST', '/api/v1/connections/disabled-tools', 'POST /api/v1/connections/disabled-tools'],
+    [IPC.MCP_BINDING.SET_LOCAL_WAKE, 'POST', '/api/v1/connections/local-wake', 'POST /api/v1/connections/local-wake'],
+    [IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, 'POST', '/api/v1/connections/sources/remove', 'POST /api/v1/connections/sources/remove'],
+    [IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, 'POST', '/api/v1/connections/remote-tools', 'POST /api/v1/connections/remote-tools'],
+    [IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, 'POST', '/api/v1/connections/remote-sources/remove', 'POST /api/v1/connections/remote-sources/remove'],
+    [IPC.MCP_BINDING.BIND, 'POST', '/api/v1/connections/bind', 'POST /api/v1/connections/bind'],
+    [IPC.MCP_BINDING.UNBIND, 'POST', '/api/v1/connections/unbind', 'POST /api/v1/connections/unbind'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingConnections = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('canvas-cmd:') || id.startsWith('mcp-binding:')) && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingConnections).toEqual([]);
+});
+
+it('backs all 13 #4663 dispatcher parity channels with registered routes and telemetry templates and leaves zero unclassified dispatcher:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, 'GET', '/api/v1/dispatcher/connectable-agents', 'GET /api/v1/dispatcher/connectable-agents'],
+    [IPC.DISPATCHER.GET_AGENT_CARD, 'GET', '/api/v1/dispatcher/agent-cards/agent', 'GET /api/v1/dispatcher/agent-cards/:id'],
+    [IPC.DISPATCHER.SAVE_AGENT_CARD, 'PATCH', '/api/v1/dispatcher/agent-cards/agent', 'PATCH /api/v1/dispatcher/agent-cards/:id'],
+    [IPC.DISPATCHER.GET_TEACHING, 'GET', '/api/v1/dispatcher/teaching', 'GET /api/v1/dispatcher/teaching'],
+    [IPC.DISPATCHER.CHECK_BEHAVIOR, 'GET', '/api/v1/dispatcher/setup/check-behavior', 'GET /api/v1/dispatcher/setup/check-behavior'],
+    [IPC.DISPATCHER.SET_SETUP_STATUS, 'POST', '/api/v1/dispatcher/setup/status', 'POST /api/v1/dispatcher/setup/status'],
+    [IPC.DISPATCHER.COMPLETE_SETUP, 'POST', '/api/v1/dispatcher/setup/complete', 'POST /api/v1/dispatcher/setup/complete'],
+    [IPC.DISPATCHER.TRY_PERSONALITY, 'POST', '/api/v1/dispatcher/setup/try-personality', 'POST /api/v1/dispatcher/setup/try-personality'],
+    [IPC.DISPATCHER.GET_LEAD, 'GET', '/api/v1/dispatcher/lead', 'GET /api/v1/dispatcher/lead'],
+    [IPC.DISPATCHER.SET_LEAD, 'POST', '/api/v1/dispatcher/lead', 'POST /api/v1/dispatcher/lead'],
+    [IPC.DISPATCHER.TAKE_BACK, 'POST', '/api/v1/dispatcher/lead/take-back', 'POST /api/v1/dispatcher/lead/take-back'],
+    [IPC.DISPATCHER.FOLLOW_AGAIN, 'POST', '/api/v1/dispatcher/lead/follow-again', 'POST /api/v1/dispatcher/lead/follow-again'],
+    [IPC.DISPATCHER.QUEUE_FOR_LEAD, 'POST', '/api/v1/dispatcher/lead/outbox', 'POST /api/v1/dispatcher/lead/outbox'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingDispatcher = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('dispatcher:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingDispatcher).toEqual([]);
+});
+
+it('backs the #4677 read-only group-project parity channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GROUP_PROJECT.LIST, 'GET', '/api/v1/group-projects/host-views', 'GET /api/v1/group-projects/host-views'],
+    [IPC.GROUP_PROJECT.GET, 'GET', '/api/v1/group-projects/gp/host-view', 'GET /api/v1/group-projects/:id/host-view'],
+    [IPC.GROUP_PROJECT.SCOPE_OPTIONS, 'GET', '/api/v1/group-projects/scope-options', 'GET /api/v1/group-projects/scope-options'],
+    [IPC.GROUP_PROJECT.GET_OPERATIONS, 'GET', '/api/v1/group-projects/gp/operations', 'GET /api/v1/group-projects/:id/operations'],
+    [IPC.GROUP_PROJECT.GET_RETENTION_CONFIG, 'GET', '/api/v1/group-projects/gp/retention', 'GET /api/v1/group-projects/:id/retention'],
+    [IPC.GROUP_PROJECT.ESTIMATE_TRIM, 'GET', '/api/v1/group-projects/gp/estimate-trim', 'GET /api/v1/group-projects/:id/estimate-trim'],
+    [IPC.GROUP_PROJECT.LIST_MEMBERS, 'GET', '/api/v1/group-projects/gp/membership', 'GET /api/v1/group-projects/:id/membership'],
+    [IPC.GROUP_PROJECT.PREVIEW_AUTO_JOIN, 'POST', '/api/v1/group-projects/preview-auto-join', 'POST /api/v1/group-projects/preview-auto-join'],
+    [IPC.GROUP_PROJECT.GET_COVERAGE, 'GET', '/api/v1/group-projects/coverage', 'GET /api/v1/group-projects/coverage'],
+    [IPC.GROUP_PROJECT.GET_ROSTER, 'GET', '/api/v1/group-projects/gp/roster', 'GET /api/v1/group-projects/:id/roster'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
+
+it('backs the #4677 group-project write parity channels and leaves only the 6 waiver-gated channels unclassified', () => {
+  const remoteWrites: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals', 'POST /api/v1/group-projects/:id/dismiss-refusals'],
+    [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention', 'POST /api/v1/group-projects/:id/retention'],
+    [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message', 'POST /api/v1/group-projects/inject-message'],
+    [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer', 'POST /api/v1/group-projects/:id/auto-join-offer'],
+    [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants', 'POST /api/v1/group-projects/:id/own-grants'],
+  ];
+  for (const [channel, method, routePath, template] of remoteWrites) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remaining = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('group-project:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id)
+    .sort();
+  expect(remaining).toEqual([
+    IPC.GROUP_PROJECT.ADD_MEMBER,
+    IPC.GROUP_PROJECT.CONFIRM_UNLINKED_MEMBERS,
+    IPC.GROUP_PROJECT.CREATE_HOSTS,
+    IPC.GROUP_PROJECT.CREATE_ON_HOST,
+    IPC.GROUP_PROJECT.EXCLUDE_MEMBER,
+    IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP,
+  ].sort());
+});

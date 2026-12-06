@@ -745,4 +745,73 @@ describe('a wire the user draws (2026-11-09 defaults)', () => {
     expect(getConnectionDirection(A, B)?.enabledTools).toBeUndefined();
     expect(localConnectionWakeOn('a', 'b')).toBe(false);
   });
+
+  it('fences restore-branch migration writes with precondition and finishes live binding follow-through on post-commit revocation (#4664)', async () => {
+    const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
+    const membership = await import('./group-project-membership');
+
+    // N5: restore on a live agent binding with no saved direction awaits setConnectionTools under the fence
+    // and never sets atomicCommitted or live binding when revoked before rename.
+    bindingManager.bind('a', { targetId: 'b', targetKind: 'agent', label: 'beta' });
+    let authorized = true;
+    let committed = false;
+    const precondition = {
+      prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      atomicCommitted: () => { committed = true; },
+    };
+    const origOpen = fs.promises.open.bind(fs.promises);
+    const openSpy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await origSync();
+        authorized = false;
+      });
+      return handle;
+    });
+    await expect(applyConnectionTools('a', 'b', ['clear_agent'], { restore: true, precondition }))
+      .rejects.toThrow(ConnectionsAuthorizationRevokedError);
+    openSpy.mockRestore();
+    expect(committed).toBe(false);
+    expect(getConnectionDirection(A, B)).toBeUndefined();
+    expect(toolsOf('a', 'b')).toBeUndefined();
+
+    // Allowed restore awaits setConnectionTools, updates live binding, and marks committed.
+    authorized = true;
+    await applyConnectionTools('a', 'b', ['clear_agent'], { restore: true, precondition });
+    expect(committed).toBe(true);
+    expect(getConnectionDirection(A, B)?.disabledTools).toEqual(['clear_agent']);
+    expect(toolsOf('a', 'b')).toEqual(['clear_agent']);
+
+    // S3: group-project applyConnectionTools still updates live binding if authorization drops right after disk commit.
+    bindingManager.bind('a', { targetId: 'gp-1', targetKind: 'group-project', label: 'Group' });
+    authorized = true;
+    committed = false;
+    const gpSpy = vi.spyOn(membership, 'recordMemberDisabledTools').mockImplementationOnce(async (_gp, _agent, _tools, opts) => {
+      opts?.precondition?.atomicCommitted?.('');
+      authorized = false;
+    });
+    await applyConnectionTools('a', 'gp-1', ['post_message'], { precondition });
+    gpSpy.mockRestore();
+    expect(committed).toBe(true);
+    expect(toolsOf('a', 'gp-1')).toEqual(['post_message']);
+
+    // S3: removeUserLink finishes rebuildPersistedBindings even if authorization drops right after commit.
+    const { setConnectionLink } = await import('./connection-grants-store');
+    await setConnectionLink(A, B, true);
+    authorized = true;
+    committed = false;
+    const postCommitPrecondition = {
+      prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      committed: () => {
+        committed = true;
+        authorized = false;
+      },
+    };
+    await removeUserLink('a', 'b', postCommitPrecondition);
+    expect(committed).toBe(true);
+    expect(getConnectionDirection(A, B)?.link).toBeUndefined();
+  });
 });

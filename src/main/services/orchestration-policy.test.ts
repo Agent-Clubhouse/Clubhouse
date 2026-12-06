@@ -1373,3 +1373,27 @@ it('QA3686 quick recovery: refresh never relabels a quick caller as a durable ow
     expect(mcpCallerKind(agentId)).toBe('quick');
   } finally { stop(); registry.delete(agentId); }
 });
+
+it('saveWireRemoval fences connectToDispatcher write through setOrchestrationPolicy commitPrecondition during resolveFor (#4664)', async () => {
+  const { saveWireRemoval } = await import('./dispatcher-wire-source');
+  const { readProjectAgentDefaults } = await import('./agent-settings-service');
+  const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
+  setAgents(PROJECT, [agent('target', { orchestration: { connectToDispatcher: true } })]);
+  mocks.projectList.mockResolvedValue([{ id: 'p1', name: 'App', path: PROJECT }]);
+  let authorized = true;
+  let committed = false;
+  const precondition = {
+    prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    atomicCommitted: () => { committed = true; },
+  };
+  const readDefaults = vi.mocked(readProjectAgentDefaults).mockImplementationOnce(async () => {
+    authorized = false;
+    return {};
+  });
+  await expect(saveWireRemoval('target', precondition)).rejects.toThrow(ConnectionsAuthorizationRevokedError);
+  expect(readDefaults).toHaveBeenCalled();
+  expect(committed).toBe(false);
+  expect(agentConfig.setOrchestrationConfig).not.toHaveBeenCalled();
+  expect(find('target').orchestration).toEqual({ connectToDispatcher: true });
+});
