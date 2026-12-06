@@ -668,7 +668,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       // 2a. convertAgent real 403 (revoked at saveSetup commit precondition): stays unmanaged & cleans up made parts
       const plainOne = await asRemoteHuman(() => agentConfig.createDurable(realRepo, 'PlainOne', 'emerald', undefined, true, 'claude-code'));
       await fsp.writeFile(path.join(plainOne.worktreePath!, 'CLAUDE.md'), '# PlainOne instructions\n', 'utf8');
-      const partsBeforeConvert403 = (await realService.listParts()).length;
+      const partsBeforeConvert403 = (await realService.listParts('block')).length;
       let convert403Allowed = true;
       const origSaveSetup = realService.saveSetup.bind(realService);
       const saveSetupSpy = vi.spyOn(realService, 'saveSetup').mockImplementationOnce(async (pp, id, setup, opts) => {
@@ -682,7 +682,7 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
         saveSetupSpy.mockRestore();
       }
       expect((await agentConfig.getDurableConfig(realRepo, plainOne.id))?.managed).toBeUndefined();
-      expect((await realService.listParts()).length).toBe(partsBeforeConvert403);
+      expect((await realService.listParts('block')).length).toBe(partsBeforeConvert403);
 
       // 2b. convertAgent real 409 post-commit (revoked right after saveSetup commits to agents.json): finishes follow-through & returns 409 committed
       let convert409Allowed = true;
