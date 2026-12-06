@@ -64,9 +64,20 @@ export function recordActivated(startMs: number, state: LivenessView, atMs = Dat
 
 type DaemonResult = { ok: boolean; error?: string; outcome?: 'unknown' };
 
+function isAuthorizationRefusal(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === 'GoobersParityAuthorizationRevokedError'
+    || (err as { code?: unknown }).code === 'authorization_revoked'
+    || err.message === 'authorization_revoked';
+}
+
 /**
  * Daemon start/stop as a flow. `failureCode` is the service's own code for a
  * failure whose `error` is free text (it never leaves this process).
+ *
+ * Authorization refusals abort the flow signal before rethrowing so callers
+ * that refuse an unauthenticated/revoked remote request do not record a
+ * spurious daemon failure or unhandled exception.
  */
 export function daemonFlow<R extends DaemonResult>(
   action: 'start' | 'stop',
@@ -74,13 +85,21 @@ export function daemonFlow<R extends DaemonResult>(
   fn: () => Promise<R>,
 ): Promise<R> {
   const name = action === 'start' ? 'clubhouse.goobers.daemon.start' : 'clubhouse.goobers.daemon.stop';
-  return tel.flow(name, {}, async (span) => {
-    const r = await fn();
-    if (!r.ok) {
-      const code = goobersErrorCode(r.error);
-      span.set(ATTR.goobersError(code === 'other' ? failureCode : code));
+  const abort = new AbortController();
+  return tel.flow(name, { signal: abort.signal }, async (span) => {
+    try {
+      const r = await fn();
+      if (!r.ok) {
+        const code = goobersErrorCode(r.error);
+        span.set(ATTR.goobersError(code === 'other' ? failureCode : code));
+      }
+      return r;
+    } catch (err) {
+      if (isAuthorizationRefusal(err)) {
+        abort.abort();
+      }
+      throw err;
     }
-    return r;
   }, {
     classify: (r) => {
       if (r.ok) return 'ok';

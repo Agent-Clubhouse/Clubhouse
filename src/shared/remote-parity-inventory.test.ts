@@ -491,3 +491,23 @@ it('backs #4668 chat local image import and handshake retry with registered rout
     .map(([id]) => id);
   expect(remaining4668).toEqual([IPC.CHAT.STAGE_ATTACHMENT]);
 });
+
+it('backs all 7 #4685 Goobers parity channels with registered routes and telemetry templates and leaves zero unclassified goobers:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GOOBERS.GET_STATE, 'GET', '/api/v1/goobers/state', 'GET /api/v1/goobers/state'],
+    [IPC.GOOBERS.VALIDATE_ROOT, 'POST', '/api/v1/goobers/validate-root', 'POST /api/v1/goobers/validate-root'],
+    [IPC.GOOBERS.LIST_RUNS, 'GET', '/api/v1/goobers/runs', 'GET /api/v1/goobers/runs'],
+    [IPC.GOOBERS.CONNECT, 'POST', '/api/v1/goobers/connect', 'POST /api/v1/goobers/connect'],
+    [IPC.GOOBERS.DISCONNECT, 'POST', '/api/v1/goobers/disconnect', 'POST /api/v1/goobers/disconnect'],
+    [IPC.GOOBERS.DAEMON_START, 'POST', '/api/v1/goobers/daemon/start', 'POST /api/v1/goobers/daemon/start'],
+    [IPC.GOOBERS.DAEMON_STOP, 'POST', '/api/v1/goobers/daemon/stop', 'POST /api/v1/goobers/daemon/stop'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingGoobers = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('goobers:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingGoobers).toEqual([]);
+});

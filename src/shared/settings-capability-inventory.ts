@@ -371,7 +371,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/stores/keyboardShortcutsStore.ts","sha256":"ef1432550e28e65d2af480d418badbf757cf7718dcf1e6b3bc32d19c954215c3"},
     {"file":"src/renderer/plugins/plugin-hotkeys.ts","sha256":"8211356a5d5d8556c739c8b581fa77247dc306012ee2a2f1b1d48304137848ad"},
     {"file":"src/main/services/remote-clipboard-security-preferences-source.ts","sha256":"ee1383d036148c174cf081d07fda6c9922d124be50101f7e706fda2d1b80f3e1"},
-    {"file":"src/main/services/goobers-service.ts","sha256":"b3f7c0351119ee3a0afb04c5e7bc78a16229275182189a95d82072a4d80d1610"},
+    {"file":"src/main/services/goobers-service.ts","sha256":"8d97dd1d1f0c58661653c5083a490c679c14ab3ffa7863cd28b0ebc41d2835a7"},
     {"file":"src/main/services/annex-folder-setting-host.ts","sha256":"8fe4ae53876bb4b2f82ec4e3dbefb4804ddc8254fec6936e977f2ae96a7fbf42"},
     {"file":"src/main/services/log-settings.ts","sha256":"a04137fae21e22e07d2ccb1f9d361490bb692472ac27471e9900c5947a0fdfa1"},
     {"file":"src/main/telemetry/local-control.ts","sha256":"b00355834208b99226f6303170adf9b82bd633b8de94009e55e4e2bbc5c66358"},

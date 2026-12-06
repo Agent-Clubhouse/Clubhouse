@@ -13,7 +13,7 @@ import {
 import type { Classification, TelemetryRuntime } from './types';
 
 let rt: TelemetryRuntime;
-let flows: Array<{ name: string; attrs: unknown[]; outcome?: Classification }>;
+let flows: Array<{ name: string; attrs: unknown[]; outcome?: Classification; signal?: AbortSignal }>;
 beforeEach(() => {
   flows = [];
   rt = {
@@ -21,8 +21,8 @@ beforeEach(() => {
     count: vi.fn(),
     event: vi.fn(),
     replaySpan: vi.fn(),
-    flow: (name: string, _o: unknown, fn: (s: { set: (...a: unknown[]) => void }) => Promise<unknown>, extras?: { classify?: (r: unknown) => Classification }) => {
-      const f: { name: string; attrs: unknown[]; outcome?: Classification } = { name, attrs: [] };
+    flow: (name: string, opts: { signal?: AbortSignal }, fn: (s: { set: (...a: unknown[]) => void }) => Promise<unknown>, extras?: { classify?: (r: unknown) => Classification }) => {
+      const f: { name: string; attrs: unknown[]; outcome?: Classification; signal?: AbortSignal } = { name, attrs: [], signal: opts?.signal };
       flows.push(f);
       return fn({ set: (...a) => f.attrs.push(...a) }).then((r) => { f.outcome = extras?.classify?.(r) ?? 'ok'; return r; });
     },
@@ -74,10 +74,21 @@ describe('goobers telemetry', () => {
     await daemonFlow('start', 'daemon-start-failed', async () => ({ ok: false, error: 'daemon exited before becoming ready' }));
     await daemonFlow('start', 'daemon-start-failed', async () => ({ ok: false, error: 'x', outcome: 'unknown' as const }));
     await daemonFlow('stop', 'daemon-stop-failed', async () => ({ ok: false, error: 'lifecycle-busy' }));
-    expect(flows).toEqual([
+    expect(flows.map(({ name, attrs, outcome }) => ({ name, attrs, outcome }))).toEqual([
       { name: 'clubhouse.goobers.daemon.start', attrs: [ATTR.goobersError('daemon-start-failed')], outcome: { error: 'goobers_daemon_failed' } },
       { name: 'clubhouse.goobers.daemon.start', attrs: [ATTR.goobersError('daemon-start-failed')], outcome: { outcome: 'timeout' } },
       { name: 'clubhouse.goobers.daemon.stop', attrs: [ATTR.goobersError('lifecycle-busy')], outcome: { error: 'goobers_daemon_failed' } },
     ]);
+  });
+
+  it('aborts the flow signal on authorization refusal so failure telemetry is skipped, but not on genuine errors', async () => {
+    const authErr = Object.assign(new Error('authorization_revoked'), { name: 'GoobersParityAuthorizationRevokedError' });
+    await expect(daemonFlow('start', 'daemon-start-failed', async () => { throw authErr; })).rejects.toBe(authErr);
+    expect(flows[0].signal?.aborted).toBe(true);
+    expect(flows[0].attrs).toEqual([]);
+
+    const realErr = new Error('unexpected crash');
+    await expect(daemonFlow('stop', 'daemon-stop-failed', async () => { throw realErr; })).rejects.toBe(realErr);
+    expect(flows[1].signal?.aborted).toBe(false);
   });
 });
