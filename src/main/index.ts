@@ -39,7 +39,15 @@ import { createBeforeQuitHandler } from './shutdown-guard';
 import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
-import { PLUGIN_PROTOCOL_SCHEME } from '../shared/plugin-protocol-url';
+import {
+  PLUGIN_ISOLATION_PROBE_ARG,
+  PLUGIN_PROTOCOL_SCHEME,
+  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
+} from '../shared/plugin-protocol-url';
+import {
+  installPluginIsolationProbe,
+  isPluginIsolationProbeEnabled,
+} from './plugin-isolation-probe';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
@@ -149,7 +157,7 @@ if (process.platform === 'win32') {
 // secure context; `supportFetchAPI` + `corsEnabled` let the dev renderer
 // (http://localhost) import cross-origin when the handler returns ACAO. The
 // handler itself is wired after 'ready' (see below).
-protocol.registerSchemesAsPrivileged([
+const privilegedSchemes: Electron.CustomScheme[] = [
   {
     scheme: PLUGIN_PROTOCOL_SCHEME,
     privileges: {
@@ -160,7 +168,19 @@ protocol.registerSchemesAsPrivileged([
       stream: true,
     },
   },
-]);
+];
+if (isPluginIsolationProbeEnabled()) {
+  privilegedSchemes.push({
+    scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  });
+}
+protocol.registerSchemesAsPrivileged(privilegedSchemes);
 
 // Catch-all handlers for truly unexpected errors. Lines logged before the
 // recorder is ready are held and written once it is (#2301).
@@ -222,7 +242,11 @@ const createWindow = (): void => {
       webviewTag: true,
       // The chrome layout and pty backend are fixed per session; preload reads
       // them synchronously.
-      additionalArguments: [...(newChromeEnabled() ? [NEW_CHROME_ARG] : []), ...windowsPtyLaunchArgs()],
+      additionalArguments: [
+        ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
+        ...windowsPtyLaunchArgs(),
+        ...(isPluginIsolationProbeEnabled() ? [PLUGIN_ISOLATION_PROBE_ARG] : []),
+      ],
     },
   });
 
@@ -311,6 +335,8 @@ app.on('ready', async () => {
   markStartup('register_ipc_end');
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
+  // E2E only: dormant isolation container spike probe (#4939).
+  installPluginIsolationProbe();
   // In the background, never blocking startup: the settings migration (D61), and the built-in
   // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
   void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
@@ -494,12 +520,14 @@ app.on('ready', async () => {
   // This replaces the <meta> CSP tag that was removed from index.html.
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === 'mainFrame' && details.url.startsWith('file://')) {
+      const baseCsp = buildProductionCsp(getCspNonce());
+      const csp = isPluginIsolationProbeEnabled()
+        ? `${baseCsp}; frame-src 'self' ${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`
+        : baseCsp;
       callback({
         responseHeaders: {
           ...details.responseHeaders,
-          'Content-Security-Policy': [
-            buildProductionCsp(getCspNonce()),
-          ],
+          'Content-Security-Policy': [csp],
         },
       });
     } else {

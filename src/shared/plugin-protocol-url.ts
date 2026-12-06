@@ -19,6 +19,20 @@
 
 export const PLUGIN_PROTOCOL_SCHEME = 'clubhouse-plugin';
 
+/**
+ * Custom standard/secure scheme reserved for isolated community plugin frames (#4939).
+ * Each plugin receives a distinct opaque host (`clubhouse-plugin-sandbox://<opaque-id>/`)
+ * so Chromium Site Isolation places it in an out-of-process frame (OOPIF).
+ * Currently dormant outside the unpackaged E2E isolation probe.
+ */
+export const PLUGIN_SANDBOX_PROTOCOL_SCHEME = 'clubhouse-plugin-sandbox';
+
+/** Test-only launch arg enabling the one-shot MessagePort relay in preload for the isolation probe. */
+export const PLUGIN_ISOLATION_PROBE_ARG = '--clubhouse-test-plugin-isolation-probe';
+
+/** Test-only IPC / postMessage channel for the isolation probe's MessagePort relay. */
+export const PLUGIN_ISOLATION_PROBE_PORT_CHANNEL = 'clubhouse-test:plugin-isolation-probe-port';
+
 /** Fixed authority. The real plugin path lives in the URL path, not the host. */
 export const PLUGIN_PROTOCOL_HOST = 'plugin';
 

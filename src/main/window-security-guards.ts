@@ -13,6 +13,7 @@ import { BROWSER_WEBVIEW_PARTITION } from '../shared/browser-partition';
 import { BROWSER_FILE_SETTING_LOCATION, isBrowserFileAccessAllowed } from './browser-file-access';
 import { isAllowedNavigation, isOpenExternalAllowed } from './navigation-guard';
 import { attachHtmlPreview, prepareHtmlPreviewAttachment } from './services/html-preview-host';
+import { isAllowedProbeFrameUrl } from './plugin-isolation-probe';
 import { appLog } from './services/log-service';
 
 export type WebviewUrlVerdict = 'allow' | 'file-off' | 'scheme' | 'file-redirect';
@@ -191,6 +192,7 @@ export function applyWindowSecurityGuards(win: BrowserWindow, entryUrl: string):
   // App subframes must never navigate or receive an external-open action.
   win.webContents.on('will-frame-navigate', (event) => {
     if (event.isMainFrame) return;
+    if (isAllowedProbeFrameUrl(event.url)) return;
     event.preventDefault();
     appLog('core:security', 'warn', 'Blocked app subframe navigation', { meta: { protocol: protocolOf(event.url) } });
   });

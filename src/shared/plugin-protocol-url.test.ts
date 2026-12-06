@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   PLUGIN_PROTOCOL_SCHEME,
+  PLUGIN_SANDBOX_PROTOCOL_SCHEME,
   PLUGIN_PROTOCOL_HOST,
   buildPluginModuleUrl,
   parsePluginModuleUrl,
@@ -75,6 +76,7 @@ describe('plugin-protocol-url', () => {
 
     it('exposes stable scheme/host constants', () => {
       expect(PLUGIN_PROTOCOL_SCHEME).toBe('clubhouse-plugin');
+      expect(PLUGIN_SANDBOX_PROTOCOL_SCHEME).toBe('clubhouse-plugin-sandbox');
       expect(PLUGIN_PROTOCOL_HOST).toBe('plugin');
     });
   });

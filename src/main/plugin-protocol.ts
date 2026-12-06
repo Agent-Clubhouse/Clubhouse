@@ -33,6 +33,31 @@ export function pluginModuleResponseHeaders(): Record<string, string> {
 }
 
 /**
+ * Strict Content-Security-Policy response header for isolated plugin sandbox
+ * documents (`clubhouse-plugin-sandbox://<opaque-id>/`, #4939).
+ *
+ * Enforced via HTTP response header (not `<meta>`): no inline scripts, no eval,
+ * no outbound network connections (`connect-src 'none'`), no nested frames, and
+ * no object/base/form escapes.
+ */
+export const PLUGIN_SANDBOX_CSP =
+  "default-src 'self'; script-src 'self'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+export function pluginSandboxDocumentResponseHeaders(): Record<string, string> {
+  return {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': PLUGIN_SANDBOX_CSP,
+  };
+}
+
+export function pluginSandboxScriptResponseHeaders(): Record<string, string> {
+  return {
+    'content-type': 'text/javascript; charset=utf-8',
+    'content-security-policy': PLUGIN_SANDBOX_CSP,
+  };
+}
+
+/**
  * True iff `target` is the root itself or strictly underneath it. Compares
  * against `root + sep` so `/a/plugins-evil` does NOT match root `/a/plugins`.
  */
