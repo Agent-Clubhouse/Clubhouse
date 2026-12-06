@@ -252,6 +252,8 @@ export interface AgentRuntime {
   getSessionId?(): string;
   /** When the running turn started (ms), or null between turns. Chat runtimes only. */
   getTurnStartedAt?(): number | null;
+  /** Latest live activity timestamp (epoch ms) for this runtime, or null if none recorded. */
+  getLastActivity?(): number | null;
   /** What the provider reported the current session offers the model (#2855). Chat runtimes only. */
   getProviderReport?(): ProviderSessionReport;
   /** Passive bounded display facts; no transcript read or provider probe. */

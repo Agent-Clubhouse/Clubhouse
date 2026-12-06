@@ -263,6 +263,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
   private readonly routedQuestions = new Map<string, ChatEventDataMap['question']>();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private lastActivityAt: number | null = null;
   private sleptAfterMs: number | undefined;
   private ended = false;
   private stopRequested = false;
@@ -713,6 +714,10 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getTurnStartedAt(): number | null {
     return this.turnStartedAt;
+  }
+
+  getLastActivity(): number | null {
+    return this.lastActivityAt;
   }
 
   getCapabilities(): ChatCapabilities | undefined {
@@ -1649,7 +1654,14 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.emit({ type: 'session_state', data: { state } });
   }
 
+  private noteActivity(at: number): void {
+    if (Number.isFinite(at) && (this.lastActivityAt === null || at > this.lastActivityAt)) {
+      this.lastActivityAt = at;
+    }
+  }
+
   private emit(draft: ChatEventDraft): Promise<void> {
+    this.noteActivity(this.now());
     // Plumbing between agents that share an identity (#3036): never in the transcript, a window or a phone.
     if (draft.type === 'tool_call' && isConcealedTool(this.agentId, draft.data.toolName)) {
       this.concealedToolCalls.add(draft.data.toolCallId);
@@ -1679,6 +1691,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         type: draft.type,
         data: draft.data,
       } as ChatEvent;
+      this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
       try {
         await appendChatEvent(event);
