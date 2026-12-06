@@ -458,7 +458,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // Nav-pane selection — tracks the last node the user clicked in the tree
   // (file OR folder).  Distinct from selectedPath, which syncs to the active
   // editor tab.  Used so the toolbar's New File/Folder targets the folder the
-  // user picked, not the editor's parent dir.  Wave 10 #2.
+  // user picked, not the editor's parent dir.
   const [navSelectedPath, setNavSelectedPath] = useState<string | null>(null);
   const scopeRootRef = useRef(scopeRoot);
   scopeRootRef.current = scopeRoot;
@@ -773,7 +773,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // Expand directory — lazy load children
   const toggleExpand = useCallback(async (dirPath: string) => {
     setFocusedPath(dirPath);
-    // Wave 10 #2: clicking a folder selects it as the nav target so the
+    // Clicking a folder selects it as the nav target so the
     // toolbar's New File/Folder lands inside it, not in the active editor's
     // parent dir.
     setNavSelectedPath(dirPath);
@@ -899,7 +899,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
   // Resolve the directory the toolbar's New File/Folder should target.  Prefer
   // the user's last nav-pane click (folder OR file). Fall back to selectedPath
   // (the active editor's file) for the case where the user hasn't clicked
-  // anything in the tree yet.  Wave 10 #2.
+  // anything in the tree yet.
   const resolveTargetDir = useCallback((): string => {
     const candidate = navSelectedPath || selectedPath;
     if (!candidate) return rootPath === '.' ? '' : rootPath;
@@ -928,7 +928,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
     try {
       await api.files.writeFile(newPath, '');
       // Auto-expand the parent so the user can see the new file even when
-      // the target was a previously-collapsed empty folder.  Wave 10 #1.
+      // the target was a previously-collapsed empty folder.
       if (dir) {
         const absDir = `${projectPath}/${dir}`;
         setExpanded((prev) => new Set(prev).add(absDir));
@@ -973,7 +973,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
       ? getRelativePath(node.path, projectPath)
       : getRelativePath(node.path, projectPath).replace(/\/[^/]+$/, '') || '.';
 
-    // Wave 10 #1: when the target is an empty / collapsed folder, expand it
+    // When the target is an empty / collapsed folder, expand it
     // and lazy-load its children so the newly-created item is visible
     // immediately. Without this the folder still looks empty after a
     // right-click → New File, which is what users described as "right-click
@@ -1042,7 +1042,7 @@ export function FileTree({ api, scopeRoot = null, scopeKey = null }: {
 
   // Drag-and-drop handlers
   // dragSourcesRef holds *every* path included in the drag — the directly-
-  // clicked node plus any other multi-selected items.  Wave 10 #3.
+  // clicked node plus any other multi-selected items.
   const dragSourcesRef = useRef<string[]>([]);
   const handleDragStart = useCallback((e: React.DragEvent, node: FileNode) => {
     // If the dragged item is part of an active multi-selection, include the

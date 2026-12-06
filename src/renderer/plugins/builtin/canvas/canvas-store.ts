@@ -1276,15 +1276,15 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
       // stays, and so do the wires it shares with this one.
       const agentStays = wireId !== viewId && !!findAgentCard(get().views, wireId, viewId);
 
-      // LB-CV-H01: atomic update — remove view and clean up orphaned wires in a single set()
+      // Atomic update — remove view and clean up orphaned wires in a single set()
       const canvasUpdate = updateActiveCanvas(get(), (canvas) => ({
         views: recomputeZones(removeViewOp(canvas.views, viewId)),
         selectedViewId: canvas.selectedViewId === viewId ? null : canvas.selectedViewId,
-        // LB-M05: clear layoutCenterId if the removed view was the ELK layout center
+        // Clear layoutCenterId if the removed view was the ELK layout center
         layoutCenterId: canvas.layoutCenterId === viewId ? null : canvas.layoutCenterId,
       }));
 
-      // LB-M07: remove orphaned wire definitions referencing the removed view
+      // Remove orphaned wire definitions referencing the removed view
       const wires = get().wireDefinitions;
       const filtered = agentStays ? wires : wires.filter((w) => w.agentId !== wireId && w.targetId !== wireId);
 
@@ -1306,7 +1306,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
     },
 
     moveView: (viewId, position) => {
-      // LB-CV-H02: atomic update — move view and invalidate wire paths in a single set()
+      // Atomic update — move view and invalidate wire paths in a single set()
       const movedView = get().views.find((v) => v.id === viewId);
       const affectedId = (movedView?.type === 'agent' && (movedView as AgentCanvasView).agentId)
         ? (movedView as AgentCanvasView).agentId!
@@ -1398,7 +1398,7 @@ export function createCanvasStore(projectId?: string): UseBoundStore<StoreApi<Ca
         };
       });
 
-      // LB-CB-002: cascade wire cleanup — remove any wires that reference the zone
+      // Cascade wire cleanup — remove any wires that reference the zone
       // or (when removeContents=true) any views that were inside it.
       const removedWireIds = new Set<string>([zoneId]);
       if (removeContents) {

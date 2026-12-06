@@ -152,7 +152,7 @@ export function useWiring(
             onZoneWireRef.current(wireDrag.sourceView.id, resolvedTargetId, kind as 'zone' | 'agent' | 'group-project' | 'browser');
           } else if (wireDrag.sourceView.type === 'agent') {
             // Agent -> zone: create a zone wire from the zone to the agent
-            // LB-CB-008: extract agentId to a local const for a consistent null guard
+            // Extract agentId to a local const for a consistent null guard
             const sourceAgentId = (wireDrag.sourceView as AgentCanvasViewType).agentId;
             if (sourceAgentId) {
               onZoneWireRef.current(hitView.id, sourceAgentId, 'agent');
@@ -160,7 +160,7 @@ export function useWiring(
           }
         } else if (wireDrag.sourceView.type === 'agent') {
           // Standard agent wire
-          // LB-CB-008: extract agentId once so the null guard and all usages are consistent
+          // Extract agentId once so the null guard and all usages are consistent
           const agentSource = wireDrag.sourceView as AgentCanvasViewType;
           const sourceAgentId = agentSource.agentId;
           if (sourceAgentId) {
