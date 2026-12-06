@@ -56,6 +56,11 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
       });
     });
 
+    // apply() keeps both buttons disabled until the awaited onUpdate settles; the call above is
+    // observed at invocation, so wait for Pin to be enabled again before clicking it (#4596).
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Pin' }) as HTMLButtonElement).disabled).toBe(false);
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Pin' }));
     await waitFor(() => {
       expect(onUpdate).toHaveBeenCalledWith({
@@ -67,5 +72,37 @@ describe('AutoRoutingDetailsRow (#4766 PR 2)', () => {
         },
       });
     });
+  });
+
+  it('keeps Pause and Pin disabled while an update is pending and ignores clicks until it settles (#4596)', async () => {
+    let settle: () => void = () => undefined;
+    const onUpdate = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
+    render(<AutoRoutingDetailsRow config={makeConfig()} onUpdate={onUpdate} />);
+    const pin = () => screen.getByRole('button', { name: 'Pin' }) as HTMLButtonElement;
+    const pause = () => screen.getByRole('button', { name: 'Pause' }) as HTMLButtonElement;
+
+    fireEvent.click(pause());
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(pin().disabled).toBe(true));
+    expect(pause().disabled).toBe(true);
+
+    // A click while the first update is still pending lands on a disabled button and is dropped.
+    fireEvent.click(pin());
+    expect(onUpdate).toHaveBeenCalledTimes(1);
+
+    settle();
+    await waitFor(() => expect(pin().disabled).toBe(false));
+    fireEvent.click(pin());
+    await waitFor(() => {
+      expect(onUpdate).toHaveBeenLastCalledWith({
+        autoRouting: {
+          enabled: false,
+          paused: false,
+          providerOrder: ['claude-code', 'codex-cli'],
+          level: 'hard',
+        },
+      });
+    });
+    expect(onUpdate).toHaveBeenCalledTimes(2);
   });
 });
