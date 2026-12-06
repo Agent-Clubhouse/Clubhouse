@@ -134,7 +134,9 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_PAGE, satelliteId, agentId, opts ?? {}),
   /** Sends a chat command (chat.send, chat.permission, …) for a satellite's agent; answers its receipt (#2390). */
   mobileRead: (satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string, options?: { refresh?: boolean }) =>
-    ipcRenderer.invoke(IPC.ANNEX_CLIENT.MOBILE_READ, satelliteId, resource, id, options),
+    options === undefined
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.MOBILE_READ, satelliteId, resource, id)
+      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.MOBILE_READ, satelliteId, resource, id, options),
   chatAnswer: (satelliteId: string, command: Record<string, unknown>): Promise<unknown> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.CHAT_ANSWER, satelliteId, command),
   helperAnswer: (satelliteId: string, requestId: string, answer: 'approve' | 'decline', force?: boolean): Promise<unknown> =>

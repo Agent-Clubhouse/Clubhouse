@@ -71,7 +71,9 @@ export function RemoteSmartRoutingSettingsView({ satelliteId, hostName }: { sate
     setReadError(null);
     const observation = quota.begin();
     try {
-      const value = await remoteRead(satelliteId, 'helper-routing', undefined, refresh ? { refresh: true } : undefined);
+      const value = refresh
+        ? await remoteRead(satelliteId, 'helper-routing', undefined, { refresh: true })
+        : await remoteRead(satelliteId, 'helper-routing');
       observation.accept(value);
       if (attempt !== attemptRef.current) return;
       if (!validRouting(value)) {
