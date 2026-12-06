@@ -59,6 +59,8 @@ const NOT_SETTINGS = new Set([
   'welcome-tour.json',
   // Recent plan-limit readings for the Usage page's projection (#4788): measurements, not choices.
   'usage-quota-history.json',
+  // Scribe inactivity alert rules and pending waits (#4753): registered by Scribes at runtime, not a person's choices.
+  path.join('services', 'scribe', 'inactivity-alerts.ts'),
 ]);
 
 /** Per-project policy stores audit their person-facing writer, without exposing the policy map. */
