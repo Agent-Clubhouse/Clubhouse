@@ -1,6 +1,7 @@
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import * as path from 'path';
 import { launchApp } from './launch';
+import { isNewLayout } from './layout';
 import { assertRunLayout } from './smoke-helpers';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
@@ -336,24 +337,51 @@ test.describe('Command Palette – Keyboard Navigation', () => {
   });
 
   test('Enter executes the selected command', async () => {
+    const settingsShell = window.getByTestId('settings-shell');
+    await expect(settingsShell).toHaveCount(0);
+
     await openPalette();
 
-    // Type a query to get Settings results (both "Open settings" and Settings
-    // pages such as "About" match via the "settings" keyword).
+    // Type a query to get Settings results: app Settings pages match via the
+    // "settings" keyword in stable AccessoryPanel.app order ("About" at index 0,
+    // "Agents & CLIs" at index 1).
     await window.keyboard.type('>settings');
 
     await expect(paletteInput()).toHaveValue('>settings');
     await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
-    await expect(paletteOptions().filter({ hasText: /settings/i }).first()).toBeVisible({ timeout: 3_000 });
-    await expect(selectedOption()).toBeVisible({ timeout: 3_000 });
+    const options = paletteOptions();
+    await expect(options.filter({ hasText: /settings/i }).first()).toBeVisible({ timeout: 3_000 });
+    await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    const firstLabel = ((await options.nth(0).locator(':scope > span').nth(1).textContent()) ?? '').trim();
+    expect(firstLabel.length).toBeGreaterThan(0);
+
+    // Select a distinguishable non-first Settings page ("Agents & CLIs") via ArrowDown
+    // so Enter cannot pass by always executing the first result.
+    await window.keyboard.press('ArrowDown');
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    await expect(options.nth(1)).toBeVisible({ timeout: 3_000 });
+
+    const selectedLabel = ((await selectedOption().locator(':scope > span').nth(1).textContent()) ?? '').trim();
+    expect(selectedLabel.length).toBeGreaterThan(0);
+    expect(selectedLabel).not.toBe(firstLabel);
+    expect(selectedLabel).toBe('Agents & CLIs');
+    await expect(settingsShell).toHaveCount(0);
 
     // Press Enter to execute
     await window.keyboard.press('Enter');
 
-    // The palette should close after executing and open Settings
+    // The palette should close after executing and open the chosen Settings page
     const overlay = window.locator('[data-testid="command-palette-overlay"]');
     await expect(overlay).not.toBeVisible({ timeout: 3_000 });
-    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
+    await expect(settingsShell).toBeVisible({ timeout: 5_000 });
+    await expect(
+      settingsShell.getByRole('heading', { level: 2, name: selectedLabel, exact: true }),
+    ).toBeVisible({ timeout: 5_000 });
+    if (await isNewLayout(window)) {
+      await expect(window.locator('[data-testid="settings-nav"] [aria-current="page"]')).toHaveText(selectedLabel, {
+        timeout: 5_000,
+      });
+    }
   });
 });
 
