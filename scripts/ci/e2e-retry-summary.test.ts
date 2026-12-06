@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as nodeFs from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -21,7 +22,9 @@ import {
   parsePlaywrightJunitXml,
   runCli,
   utf8Bytes,
+  formatPassedOnRetryAnnotation,
 } from './e2e-retry-summary.mjs';
+import RetryOutcomesReporter from './e2e-retry-outcomes-reporter.mjs';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKFLOW = readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8').replace(/\r\n/g, '\n');
@@ -99,6 +102,19 @@ function makeTempDir(): string {
   return dir;
 }
 
+/** Run fn with PLAYWRIGHT_JUNIT_OUTPUT_NAME set (or removed), restoring the caller's value. */
+function withJunitOutputEnv<T>(value: string | undefined, fn: () => T): T {
+  const prior = process.env.PLAYWRIGHT_JUNIT_OUTPUT_NAME;
+  if (value === undefined) delete process.env.PLAYWRIGHT_JUNIT_OUTPUT_NAME;
+  else process.env.PLAYWRIGHT_JUNIT_OUTPUT_NAME = value;
+  try {
+    return fn();
+  } finally {
+    if (prior === undefined) delete process.env.PLAYWRIGHT_JUNIT_OUTPUT_NAME;
+    else process.env.PLAYWRIGHT_JUNIT_OUTPUT_NAME = prior;
+  }
+}
+
 interface SuiteSpec {
   name: string;
   tests: number;
@@ -149,7 +165,12 @@ interface SyntheticTest {
  * Run Playwright's real Suite, TestCase, and native JUnitReporter without
  * overriding outcome(), ok(), entries(), or allTests().
  */
-async function emitNativePlaywrightJunit(dir: string, tests: SyntheticTest[]) {
+async function emitNativePlaywrightJunit(
+  dir: string,
+  tests: SyntheticTest[],
+  opts: { suiteId?: string; loadReporter?: boolean } = {},
+) {
+  const { suiteId = 'test-run-1', loadReporter = false } = opts;
   const { Suite, TestCase } = playwrightTestModel;
   const projectObj = {
     outputDir: '/repo/test-results',
@@ -222,23 +243,41 @@ async function emitNativePlaywrightJunit(dir: string, tests: SyntheticTest[]) {
     metadata: {},
     workers: 1,
   };
-  const configInternal = { config: fullConfig, configDir: '/repo', configCLIOverrides: {} };
+  const configInternal = { config: fullConfig, configDir: dir, configCLIOverrides: {} };
 
   const junitRetriesPath = path.join(dir, 'native-junit-retries.xml');
   const junitLegacyPath = path.join(dir, 'native-junit-legacy.xml');
 
+  // loadReporter: also load the shipped reporter by file path through Playwright's own loader
+  // (the CLI form used in validate.yml); it then writes to its default location under configDir.
   const reporters = await runnerReporters.createReporters(configInternal, 'merge', [
     ['junit', { outputFile: junitRetriesPath, includeRetries: true }],
     ['junit', { outputFile: junitLegacyPath, includeRetries: false }],
+    ...(loadReporter ? [[path.join(__dirname, 'e2e-retry-outcomes-reporter.mjs'), {}] as [string, Record<string, unknown>]] : []),
   ]);
 
-  for (const reporter of reporters) {
-    reporter.onConfigure?.(fullConfig);
-    reporter.onBegin?.(rootSuite);
-    await reporter.onEnd?.({ status: 'passed', startTime: new Date('2026-12-06T00:00:00.000Z'), duration: 500 });
+  // PLAYWRIGHT_JUNIT_SUITE_ID is read in onEnd by both the JUnit and the outcomes reporter.
+  const priorSuiteId = process.env.PLAYWRIGHT_JUNIT_SUITE_ID;
+  process.env.PLAYWRIGHT_JUNIT_SUITE_ID = suiteId;
+  const outcomesPath = path.join(dir, 'retry-outcomes.json');
+  try {
+    for (const reporter of reporters) {
+      reporter.onConfigure?.(fullConfig);
+      reporter.onBegin?.(rootSuite);
+      await reporter.onEnd?.({ status: 'passed', startTime: new Date('2026-12-06T00:00:00.000Z'), duration: 500 });
+    }
+
+    // The shipped reporter, fed the same real Suite/TestCase objects Playwright's own reporters see.
+    const outcomesReporter = new RetryOutcomesReporter({ outputFile: outcomesPath, configDir: dir });
+    outcomesReporter.onBegin(fullConfig, rootSuite);
+    outcomesReporter.onEnd();
+  } finally {
+    if (priorSuiteId === undefined) delete process.env.PLAYWRIGHT_JUNIT_SUITE_ID;
+    else process.env.PLAYWRIGHT_JUNIT_SUITE_ID = priorSuiteId;
   }
 
-  return { junitRetriesPath, junitLegacyPath, testCases };
+  const loadedOutcomesPath = path.join(dir, 'test-results', 'retry-outcomes.json');
+  return { junitRetriesPath, junitLegacyPath, outcomesPath, loadedOutcomesPath, testCases };
 }
 
 afterEach(() => {
@@ -303,6 +342,9 @@ describe('e2e-retry-summary (#4528)', () => {
         passedOnFirstAttempt: null,
         noFailureTag: 1,
         retriedAfterFailureOutcomeUnknown: 2,
+        passedOnRetry: 0,
+        endedSkippedAfterRetry: 0,
+        endedExpectedFailureAfterRetry: 0,
         failed: 0,
         failedAfterRetry: 0,
         failedRetryUnknown: 0,
@@ -678,22 +720,383 @@ describe('e2e-retry-summary (#4528)', () => {
     });
   });
 
+  describe('final retry outcomes from Playwright result metadata (#4528)', () => {
+    const JOB = 'E2E Tests (ubuntu-latest, 1/3)';
+    const FILE = 'final-outcomes.spec.ts';
+    const longTitle = `long ${'x'.repeat(MAX_TEST_NAME_BYTES + 20)}`;
+
+    async function emit(extra: SyntheticTest[] = [], suiteId?: string) {
+      const dir = makeTempDir();
+      const emitted = await emitNativePlaywrightJunit(dir, [
+        { file: FILE, title: 'fail then pass', expectedStatus: 'passed', attempts: [{ status: 'failed', errorMessage: 'SECRET_A' }, { status: 'passed' }] },
+        { file: FILE, title: 'timeout then pass', expectedStatus: 'passed', attempts: [{ status: 'timedOut', errorMessage: 'SECRET_B' }, { status: 'passed' }] },
+        { file: FILE, title: 'fail then expected skip', expectedStatus: 'skipped', attempts: [{ status: 'failed', errorMessage: 'SECRET_C' }, { status: 'skipped' }] },
+        { file: FILE, title: 'timeout then expected failure', expectedStatus: 'failed', attempts: [{ status: 'timedOut', errorMessage: 'SECRET_D' }, { status: 'failed', errorMessage: 'SECRET_E' }] },
+        { file: FILE, title: 'unexpected pass then expected failure', expectedStatus: 'failed', attempts: [{ status: 'passed' }, { status: 'failed', errorMessage: 'SECRET_F' }] },
+        { file: FILE, title: 'fail interrupted then pass', expectedStatus: 'passed', attempts: [{ status: 'failed', errorMessage: 'SECRET_G' }, { status: 'interrupted' }, { status: 'passed' }] },
+        { file: FILE, title: 'fail then fail', expectedStatus: 'passed', attempts: [{ status: 'failed', errorMessage: 'SECRET_H' }, { status: 'failed', errorMessage: 'SECRET_I' }] },
+        { file: FILE, title: 'fail then unexpected skip', expectedStatus: 'passed', attempts: [{ status: 'failed', errorMessage: 'SECRET_J' }, { status: 'skipped' }] },
+        { file: FILE, title: 'dup title', expectedStatus: 'passed', attempts: [{ status: 'failed' }, { status: 'passed' }] },
+        { file: FILE, title: 'dup title', expectedStatus: 'passed', attempts: [{ status: 'failed' }, { status: 'passed' }] },
+        { file: FILE, title: longTitle, expectedStatus: 'passed', attempts: [{ status: 'failed' }, { status: 'passed' }] },
+        { file: FILE, title: 'clean pass', expectedStatus: 'passed', attempts: [{ status: 'passed' }] },
+        ...extra,
+      ], { suiteId });
+      return { dir, ...emitted };
+    }
+
+    const finalOf = (report: ReturnType<typeof buildRetryReport>, name: string) => (
+      report.resolvedRetryTests.find((t) => t.name === name)?.finalOutcome
+      ?? (report.retriedAfterFailureTests.some((t) => t.name === name) ? 'unknown' : 'absent')
+    );
+
+    it('resolves only genuine fail→pass, expected skip and expected failure; everything else stays unknown', async () => {
+      const { junitRetriesPath, outcomesPath } = await emit();
+      const report = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath });
+
+      expect(report.outcomeEvidence).toEqual({ status: 'ok', reason: null });
+      expect(finalOf(report, 'fail then pass')).toBe('passed');
+      expect(finalOf(report, 'timeout then pass')).toBe('passed');
+      expect(finalOf(report, 'fail then expected skip')).toBe('skipped');
+      expect(finalOf(report, 'timeout then expected failure')).toBe('expected_failure');
+      // interrupted attempt and duplicate keys never prove a pass; a long title resolves on its full identity.
+      expect(finalOf(report, 'fail interrupted then pass')).toBe('unknown');
+      expect(finalOf(report, 'dup title')).toBe('unknown');
+      expect(report.retriedAfterFailureTests.filter((t) => t.name === 'dup title')).toHaveLength(2);
+      expect(report.resolvedRetryTests.some((t) => t.name.startsWith('long ') && t.finalOutcome === 'passed')).toBe(true);
+      // No retry tag, so no claim: unexpected-pass→expected-failure and a clean single pass.
+      expect(finalOf(report, 'unexpected pass then expected failure')).toBe('absent');
+      expect(finalOf(report, 'clean pass')).toBe('absent');
+      // fail→fail and fail→unexpected skip are failures, never "passed on retry".
+      expect(finalOf(report, 'fail then fail')).toBe('absent');
+      expect(finalOf(report, 'fail then unexpected skip')).toBe('absent');
+      expect(report.failedTests.map((t) => t.name).sort()).toEqual(['fail then fail', 'fail then unexpected skip']);
+
+      expect(report.counts.passedOnRetry).toBe(3);
+      expect(report.counts.endedSkippedAfterRetry).toBe(1);
+      expect(report.counts.endedExpectedFailureAfterRetry).toBe(1);
+      expect(report.counts.retriedAfterFailureOutcomeUnknown).toBe(3);
+      expect(report.counts.finalOutcomeUnknown).toBe(3);
+
+      const md = formatMarkdownSummary(report);
+      expect(md).toContain('**3 passed on retry**');
+      expect(md).toContain('#### Passed on retry');
+      expect(md).toContain(`| \`${FILE}\` | fail then pass | 1 |`);
+      expect(md).toContain(`| \`${FILE}\` | timeout then pass | 1 |`);
+      expect(md).toContain(`| \`${FILE}\` | fail then expected skip | 1 | skipped (expected) |`);
+      expect(md).toContain(`| \`${FILE}\` | timeout then expected failure | 1 | failed (expected) |`);
+      expect(md).toContain('#### Retried after failure (final outcome unknown)');
+      expect(md).toContain(`| \`${FILE}\` | fail interrupted then pass | 2 | unknown |`);
+      // A passed-on-retry name must not also be listed as unknown.
+      expect(md.match(/fail then pass/g)).toHaveLength(1);
+
+      const passedWarning = formatPassedOnRetryAnnotation(report);
+      expect(passedWarning).toContain('::warning title=E2E passed on retry (E2E Tests (ubuntu-latest%2C 1/3))::3 tests passed on retry: ');
+      expect(passedWarning).toContain(`${FILE} :: fail then pass`);
+      expect(passedWarning).not.toContain('expected skip');
+      const unknownWarning = formatRetryWarningAnnotation(report);
+      expect(unknownWarning).toContain('3 tests retried after failure (final outcome unknown)');
+      expect(unknownWarning).not.toContain('fail then pass');
+
+      const json = JSON.parse(formatJsonReport(report));
+      expect(json.resolvedRetryTests).toHaveLength(5);
+      expect(json.outcomeEvidence.status).toBe('ok');
+    });
+
+    it('writes only schema, run id, counts, titles, expected status, outcome and attempt statuses', async () => {
+      const { outcomesPath } = await emit();
+      const raw = readFileSync(outcomesPath, 'utf8');
+      expect(raw).not.toMatch(/SECRET_|\/secret\/|\/repo|stack|attachments|stdout/i);
+      const doc = JSON.parse(raw);
+      expect(Object.keys(doc).sort()).toEqual(['retried', 'runId', 'schema', 'tests']);
+      expect(doc.runId).toBe('test-run-1');
+      expect(doc.tests).toBe(12);
+      expect(doc.retried).toHaveLength(11);
+      for (const entry of doc.retried) {
+        expect(Object.keys(entry).sort()).toEqual(['attempts', 'expected', 'file', 'name', 'outcome']);
+      }
+      const passed = doc.retried.find((e: { name: string }) => e.name === 'fail then pass');
+      expect(passed).toEqual({ file: FILE, name: 'fail then pass', expected: 'passed', outcome: 'flaky', attempts: ['failed', 'passed'] });
+      const failFail = doc.retried.find((e: { name: string }) => e.name === 'fail then fail');
+      expect(failFail.outcome).toBe('unexpected');
+    });
+
+    it('keeps explicit unknown when evidence is absent, unusable, mismatched or contradicts the JUnit tags', async () => {
+      const { dir, junitRetriesPath, outcomesPath } = await emit();
+      const good = JSON.parse(readFileSync(outcomesPath, 'utf8'));
+      const unknownAll = (report: ReturnType<typeof buildRetryReport>) => {
+        expect(report.resolvedRetryTests).toEqual([]);
+        expect(report.counts.passedOnRetry).toBe(0);
+        expect(report.counts.retriedAfterFailureOutcomeUnknown).toBe(8);
+        expect(formatMarkdownSummary(report)).not.toContain('passed on retry');
+        expect(formatPassedOnRetryAnnotation(report)).toBeNull();
+      };
+      const variant = (name: string, mutate: (doc: typeof good) => unknown) => {
+        const file = path.join(dir, `${name}.json`);
+        const mutated = mutate(structuredClone(good));
+        writeFileSync(file, typeof mutated === 'string' ? mutated : JSON.stringify(mutated));
+        return buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath: file });
+      };
+
+      // Legacy: no sidecar given or present → unchanged, silent unknown.
+      const legacy = buildRetryReport(junitRetriesPath, { job: JOB });
+      unknownAll(legacy);
+      expect(legacy.outcomeEvidence.status).toBe('none');
+      const missing = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath: path.join(dir, 'absent.json') });
+      unknownAll(missing);
+      expect(formatMarkdownSummary(missing)).not.toContain('evidence unusable');
+
+      const cases: Array<[string, (doc: typeof good) => unknown, string]> = [
+        ['not-json', () => '{not json', 'unreadable'],
+        ['bad-schema', (d) => ({ ...d, schema: 2 }), 'malformed'],
+        ['bad-entry', (d) => ({ ...d, retried: [{ ...d.retried[0], attempts: ['passed'] }, ...d.retried.slice(1)] }), 'malformed'],
+        ['bad-status', (d) => ({ ...d, retried: [{ ...d.retried[0], expected: 'banana' }, ...d.retried.slice(1)] }), 'malformed'],
+        ['count-mismatch', (d) => ({ ...d, tests: d.tests + 1 }), 'mismatched'],
+        ['other-run', (d) => ({ ...d, runId: 'another-run' }), 'mismatched'],
+        ['empty-run', (d) => ({ ...d, runId: '' }), 'mismatched'],
+        ['no-run', (d) => { delete d.runId; return d; }, 'malformed'],
+      ];
+      for (const [name, mutate, status] of cases) {
+        const report = variant(name, mutate);
+        expect(report.outcomeEvidence.status, name).toBe(status);
+        unknownAll(report);
+        expect(formatMarkdownSummary(report), name).toContain('every retried test stays unknown');
+      }
+    });
+
+    it('rejects an entry whose attempts contradict its outcome or the JUnit retry tags', async () => {
+      const { dir, junitRetriesPath, outcomesPath } = await emit();
+      const good = JSON.parse(readFileSync(outcomesPath, 'utf8'));
+      const edit = (name: string, change: (e: Record<string, unknown>) => void) => {
+        const doc = structuredClone(good);
+        change(doc.retried.find((e: { name: string }) => e.name === name));
+        const file = path.join(dir, `edit-${name.replace(/\W+/g, '-')}.json`);
+        writeFileSync(file, JSON.stringify(doc));
+        return buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath: file });
+      };
+
+      // Extra failed attempt: JUnit saw one flaky tag, the entry claims two.
+      expect(finalOf(edit('fail then pass', (e) => { e.attempts = ['failed', 'failed', 'passed']; }), 'fail then pass')).toBe('unknown');
+      // Recorded outcome disagrees with Playwright's rules for those attempts.
+      expect(finalOf(edit('fail then pass', (e) => { e.outcome = 'expected'; }), 'fail then pass')).toBe('unknown');
+      // Final attempt is not a pass.
+      expect(finalOf(edit('fail then pass', (e) => { e.attempts = ['passed', 'failed']; }), 'fail then pass')).toBe('unknown');
+      // Skip expected but the test did not end skipped.
+      expect(finalOf(edit('fail then expected skip', (e) => { e.expected = 'passed'; }), 'fail then expected skip')).toBe('unknown');
+      // Expected-failure path needs every earlier attempt to be a timeout; an earlier unexpected pass stays unknown.
+      expect(finalOf(edit('timeout then expected failure', (e) => { e.attempts = ['passed', 'timedOut', 'failed']; }), 'timeout then expected failure')).toBe('unknown');
+      // An untouched control still resolves.
+      expect(finalOf(edit('timeout then pass', () => {}), 'fail then pass')).toBe('passed');
+    });
+
+    it('rejects sidecar entries that collide on one key, and an entry for a missing test makes the whole sidecar mismatched', async () => {
+      const { dir, junitRetriesPath, outcomesPath } = await emit();
+      const good = JSON.parse(readFileSync(outcomesPath, 'utf8'));
+      const write = (name: string, mutate: (doc: typeof good) => void) => {
+        const doc = structuredClone(good);
+        // Drop the entry of the failed 'fail then fail' test so the entry count stays within the test count.
+        doc.retried = doc.retried.filter((e: { name: string }) => e.name !== 'fail then fail');
+        mutate(doc);
+        const file = path.join(dir, `${name}.json`);
+        writeFileSync(file, JSON.stringify(doc));
+        return buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath: file });
+      };
+
+      const dup = write('dup', (doc) => {
+        doc.retried.push({ ...doc.retried.find((e: { name: string }) => e.name === 'fail then pass') });
+      });
+      expect(dup.outcomeEvidence.status).toBe('ok');
+      expect(finalOf(dup, 'fail then pass')).toBe('unknown');
+      expect(finalOf(dup, 'timeout then pass')).toBe('passed');
+
+      const ghost = write('ghost', (doc) => {
+        doc.retried.push({ file: FILE, name: 'ghost', expected: 'passed', outcome: 'flaky', attempts: ['failed', 'passed'] });
+      });
+      expect(ghost.outcomeEvidence.status).toBe('mismatched');
+      expect(finalOf(ghost, 'ghost')).toBe('absent');
+      expect(finalOf(ghost, 'timeout then pass')).toBe('unknown');
+      expect(ghost.resolvedRetryTests).toEqual([]);
+    });
+
+    it('binds evidence to the same invocation: a stale pair with identical counts cannot upgrade a current case (run identity)', async () => {
+      // Current run: the test failed, then was dynamically skipped. Stale run: the same test failed, then passed.
+      const currentDir = makeTempDir();
+      const staleDir = makeTempDir();
+      const current = await emitNativePlaywrightJunit(currentDir, [
+        { file: FILE, title: 'flaky one', expectedStatus: 'skipped', attempts: [{ status: 'failed' }, { status: 'skipped' }] },
+        { file: FILE, title: 'clean', expectedStatus: 'passed', attempts: [{ status: 'passed' }] },
+      ], { suiteId: '2-1-e2e-ubuntu' });
+      const stale = await emitNativePlaywrightJunit(staleDir, [
+        { file: FILE, title: 'flaky one', expectedStatus: 'passed', attempts: [{ status: 'failed' }, { status: 'passed' }] },
+        { file: FILE, title: 'clean', expectedStatus: 'passed', attempts: [{ status: 'passed' }] },
+      ], { suiteId: '1-1-e2e-ubuntu' });
+
+      const own = buildRetryReport(current.junitRetriesPath, { job: JOB, outcomesPath: current.outcomesPath });
+      expect(finalOf(own, 'flaky one')).toBe('skipped');
+
+      // Same total, same single flaky tag, same retried count: only the run identity differs.
+      const crossed = buildRetryReport(current.junitRetriesPath, { job: JOB, outcomesPath: stale.outcomesPath });
+      expect(crossed.outcomeEvidence.status).toBe('mismatched');
+      expect(finalOf(crossed, 'flaky one')).toBe('unknown');
+      expect(crossed.counts.passedOnRetry).toBe(0);
+      expect(formatMarkdownSummary(crossed)).toContain('every retried test stays unknown');
+
+      // Control: with the identity forged equal, counts and tags alone would have accepted the stale pair.
+      const forgedPath = path.join(currentDir, 'forged.json');
+      writeFileSync(forgedPath, JSON.stringify({ ...JSON.parse(readFileSync(stale.outcomesPath, 'utf8')), runId: '2-1-e2e-ubuntu' }));
+      const forged = buildRetryReport(current.junitRetriesPath, { job: JOB, outcomesPath: forgedPath });
+      expect(finalOf(forged, 'flaky one')).toBe('passed');
+    });
+
+    it('stays unknown when the JUnit file or the sidecar carries no run identity (legacy)', async () => {
+      const { junitRetriesPath, outcomesPath } = await emit([], '');
+      expect(JSON.parse(readFileSync(outcomesPath, 'utf8')).runId).toBe('');
+      expect(readFileSync(junitRetriesPath, 'utf8')).toMatch(/<testsuites id=""/);
+      const report = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath });
+      expect(report.outcomeEvidence.status).toBe('mismatched');
+      expect(report.resolvedRetryTests).toEqual([]);
+      expect(report.counts.retriedAfterFailureOutcomeUnknown).toBe(8);
+    });
+
+    it('loads through the real Playwright reporter loader and writes under configDir by default', async () => {
+      const dir = makeTempDir();
+      const { junitRetriesPath, outcomesPath, loadedOutcomesPath } = await emitNativePlaywrightJunit(dir, [
+        { file: FILE, title: 'fail then pass', expectedStatus: 'passed', attempts: [{ status: 'failed' }, { status: 'passed' }] },
+        { file: FILE, title: 'clean pass', expectedStatus: 'passed', attempts: [{ status: 'passed' }] },
+      ], { suiteId: '9-1-e2e-ubuntu', loadReporter: true });
+      expect(JSON.parse(readFileSync(loadedOutcomesPath, 'utf8'))).toEqual(JSON.parse(readFileSync(outcomesPath, 'utf8')));
+      const report = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath: loadedOutcomesPath });
+      expect(report.outcomeEvidence.status).toBe('ok');
+      expect(finalOf(report, 'fail then pass')).toBe('passed');
+    });
+
+    it('matches and measures uniqueness on full identities, never on display-capped or whitespace-collapsed labels', async () => {
+      const passOnRetry = [{ status: 'failed' as const }, { status: 'passed' as const }];
+      const prefix = 'p'.repeat(MAX_TEST_NAME_BYTES + 50);
+      const { junitRetriesPath, outcomesPath } = await emitNativePlaywrightJunit(makeTempDir(), [
+        // Distinct titles whose display labels collide (collapsed whitespace; shared 200-byte prefix).
+        { file: FILE, title: 'ws  a', expectedStatus: 'passed', attempts: passOnRetry },
+        { file: FILE, title: 'ws a', expectedStatus: 'passed', attempts: passOnRetry },
+        { file: FILE, title: `${prefix}-A`, expectedStatus: 'passed', attempts: passOnRetry },
+        { file: FILE, title: `${prefix}-B`, expectedStatus: 'passed', attempts: passOnRetry },
+        // Playwright's JUnit reporter deletes control characters from attribute values.
+        // A lone stripped title is unrepresentable in the sidecar; two that collapse to one name collide.
+        { file: FILE, title: 'only\u0002ctl', expectedStatus: 'passed', attempts: passOnRetry },
+        { file: FILE, title: 'dupctl\u0003x', expectedStatus: 'passed', attempts: passOnRetry },
+        { file: FILE, title: 'dupctlx', expectedStatus: 'passed', attempts: passOnRetry },
+      ], { suiteId: 'ident-1' });
+      const report = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath });
+
+      expect(report.outcomeEvidence.status).toBe('ok');
+      expect(report.counts.passedOnRetry).toBe(4);
+      expect(report.resolvedRetryTests).toHaveLength(4);
+      expect(new Set(report.resolvedRetryTests.map((t) => t.name)).size).toBeLessThan(4);
+      expect(report.retriedAfterFailureTests.map((t) => t.name).sort()).toEqual(['dupctlx', 'dupctlx', 'onlyctl']);
+      expect(report.counts.retriedAfterFailureOutcomeUnknown).toBe(3);
+    });
+
+    describe('sidecar writer failure never leaves a previous target', () => {
+      const emptySuite = { allTests: () => [] };
+
+      it('removes a previous target at onBegin and leaves exactly the target after a clean run', () => {
+        withJunitOutputEnv(undefined, () => {
+          const dir = makeTempDir();
+          const target = path.join(dir, 'test-results', 'retry-outcomes.json');
+          mkdirSync(path.dirname(target), { recursive: true });
+          writeFileSync(target, '{"stale":true}');
+          const reporter = new RetryOutcomesReporter({ configDir: dir });
+          reporter.onBegin({}, emptySuite);
+          expect(existsSync(target)).toBe(false);
+          reporter.onEnd();
+          expect(readdirSync(path.dirname(target))).toEqual(['retry-outcomes.json']);
+          expect(JSON.parse(readFileSync(target, 'utf8')).tests).toBe(0);
+        });
+      });
+
+      it('follows PLAYWRIGHT_JUNIT_OUTPUT_NAME when set', () => {
+        const dir = makeTempDir();
+        withJunitOutputEnv('custom-out/junit.xml', () => {
+          const reporter = new RetryOutcomesReporter({ configDir: dir });
+          reporter.onBegin({}, emptySuite);
+          reporter.onEnd();
+        });
+        expect(existsSync(path.join(dir, 'custom-out', 'retry-outcomes.json'))).toBe(true);
+        expect(existsSync(path.join(dir, 'test-results'))).toBe(false);
+      });
+
+      const injections: Array<[string, Record<string, unknown>]> = [
+        ['rename fails after the temp file is written', { renameSync: () => { throw new Error('injected rename failure'); } }],
+        ['the write fails after part of the temp file exists', { writeFileSync: (file: string) => { nodeFs.writeFileSync(file, '{"partial"'); throw new Error('injected disk full'); } }],
+      ];
+      for (const [label, override] of injections) {
+        it(`removes the temp file and a previous valid target when ${label}, so the summary stays unknown`, async () => {
+          const { dir, junitRetriesPath, outcomesPath } = await emit();
+          const valid = readFileSync(outcomesPath, 'utf8');
+          // Control: this very sidecar (same run id, same counts) resolves.
+          expect(buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath }).counts.passedOnRetry).toBe(3);
+
+          const failing = new RetryOutcomesReporter({
+            outputFile: outcomesPath,
+            fs: { ...nodeFs, ...override } as unknown as typeof nodeFs,
+          });
+          failing.onBegin({}, emptySuite);
+          writeFileSync(outcomesPath, valid); // a previous target that the onBegin removal could not delete
+          failing.onEnd();
+
+          expect(existsSync(outcomesPath)).toBe(false);
+          expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+          const report = buildRetryReport(junitRetriesPath, { job: JOB, outcomesPath });
+          expect(report.outcomeEvidence.status).toBe('none');
+          expect(report.resolvedRetryTests).toEqual([]);
+          expect(report.counts.retriedAfterFailureOutcomeUnknown).toBe(8);
+        });
+      }
+    });
+
+    it('runCli reads retry-outcomes.json beside the JUnit file and prints one summary', async () => {
+      const { dir, junitRetriesPath, outcomesPath } = await emit();
+      const resultsDir = path.join(dir, 'test-results');
+      mkdirSync(resultsDir);
+      copyFileSync(junitRetriesPath, path.join(resultsDir, 'junit.xml'));
+      copyFileSync(outcomesPath, path.join(resultsDir, 'retry-outcomes.json'));
+      let out = '';
+      const code = runCli(['--junit', path.join(resultsDir, 'junit.xml'), '--job', JOB, '--github-annotations'], {
+        env: {},
+        writeStdout: (t) => { out += t; },
+        writeStderr: () => {},
+        appendSummary: () => {},
+      });
+      expect(code).toBe(0);
+      expect(out.match(/### E2E retry summary/g)).toHaveLength(1);
+      expect(out).toContain('**3 passed on retry**');
+      expect(out).toContain('::warning title=E2E passed on retry');
+      expect(out).toContain('::warning title=E2E retried after failure');
+      expect(out).not.toMatch(/SECRET_/);
+    });
+  });
+
   describe('Validate workflow E2E wiring (#4528)', () => {
     it('preserves all six E2E jobs test commands, policies, gates and artifacts while adding non-gating retry summaries', () => {
-      const e2eJobs: Array<[string, string, string]> = [
-        ['e2e', 'E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)', 'playwright-traces-${{ matrix.os }}-${{ matrix.shard }}'],
-        ['e2e-annex', 'Annex E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/6)', 'annex-traces-${{ matrix.os }}-${{ matrix.shard }}'],
-        ['e2e-chat', 'Chat E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)', 'chat-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}'],
-        ['e2e-stable', 'Stable-mode E2E Tests (${{ matrix.os }})', 'stable-e2e-traces-${{ matrix.os }}'],
-        ['e2e-classic', 'Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)', 'classic-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}'],
-        ['macos-build', 'macOS build + E2E smoke', 'macos-build-results'],
+      // Run, attempt, a literal job family and every matrix dimension of that job (no github.job).
+      const runId = '${{ github.run_id }}-${{ github.run_attempt }}';
+      const e2eJobs: Array<[string, string, string, string]> = [
+        ['e2e', 'E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)', 'playwright-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-\${{ matrix.os }}-\${{ matrix.shard }}`],
+        ['e2e-annex', 'Annex E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/6)', 'annex-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-annex-\${{ matrix.os }}-\${{ matrix.shard }}`],
+        ['e2e-chat', 'Chat E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/3)', 'chat-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-chat-\${{ matrix.os }}-\${{ matrix.shard }}`],
+        ['e2e-stable', 'Stable-mode E2E Tests (${{ matrix.os }})', 'stable-e2e-traces-${{ matrix.os }}', `${runId}-e2e-stable-\${{ matrix.os }}`],
+        ['e2e-classic', 'Classic layout E2E Tests (${{ matrix.os }}, ${{ matrix.shard }}/1)', 'classic-e2e-traces-${{ matrix.os }}-${{ matrix.shard }}', `${runId}-e2e-classic-\${{ matrix.os }}-\${{ matrix.shard }}`],
+        ['macos-build', 'macOS build + E2E smoke', 'macos-build-results', `${runId}-macos-build`],
       ];
 
-      for (const [jobId, expectedLabel, expectedArtifact] of e2eJobs) {
+      for (const [jobId, expectedLabel, expectedArtifact, expectedSuiteId] of e2eJobs) {
         const job = workflowJob(jobId);
         expect(job, jobId).toContain('PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml');
         expect(job, jobId).toContain("PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'");
-        expect(job, jobId).toContain('--reporter=line,junit');
+        // Same nonsecret per-invocation identity for the JUnit root id and the outcomes sidecar.
+        expect(job, jobId).toContain(`      PLAYWRIGHT_JUNIT_SUITE_ID: ${expectedSuiteId}\n`);
+        expect(job, jobId).not.toContain('github.job');
+        expect(job, jobId).toContain('PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml');
+        expect(job, jobId).toContain('--reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs');
         expect(job, jobId).toContain(`name: ${expectedArtifact}`);
         expect(job, jobId).toContain('path: test-results/');
         expect(job, jobId).toContain('node scripts/ci/e2e-retry-summary.mjs');

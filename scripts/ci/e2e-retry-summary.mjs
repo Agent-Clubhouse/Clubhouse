@@ -9,6 +9,16 @@
 //   - Missing failure/retry tags on passing or skipped testcases never prove a
 //     clean first attempt (legacy retries-disabled runs and unexpected-pass ->
 //     expected-failure retries also omit retry tags).
+// Final outcomes: an optional compact sidecar (retry-outcomes.json beside the
+// JUnit file, written by e2e-retry-outcomes-reporter.mjs from Playwright's own
+// TestCase.outcome(), expectedStatus and attempt statuses) can resolve a JUnit
+// flaky case to passed / skipped / expected-failure. It is used only for an
+// exact, unique (spec, test) match on the full uncapped identities (display caps
+// and whitespace collapsing never enter matching; names Playwright's JUnit reporter
+// alters by stripping characters stay unknown) whose attempts agree with the JUnit tags and
+// whose recorded Playwright outcome is 'flaky', from the SAME invocation: the sidecar's runId
+// must equal the nonempty <testsuites id> (PLAYWRIGHT_JUNIT_SUITE_ID) of the
+// JUnit file. Anything else stays explicitly unknown.
 // Never emits raw error messages, stack traces, or stdio logs. Enforces hard
 // UTF-8 byte caps per field and per output format with explicit truncation counts.
 
@@ -28,6 +38,9 @@ export const MAX_MARKDOWN_BYTES = 16 * 1024;
 export const MAX_ANNOTATION_BYTES = 2 * 1024;
 export const MAX_JSON_BYTES = 64 * 1024;
 export const MAX_INPUT_BYTES = 64 * 1024 * 1024;
+export const MAX_OUTCOMES_BYTES = 4 * 1024 * 1024;
+export const MAX_OUTCOME_ATTEMPTS = 32;
+export const MAX_RUN_ID_LENGTH = 200;
 
 const ELLIPSIS = '…';
 const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8');
@@ -259,6 +272,7 @@ export function parsePlaywrightJunitXml(xml) {
   let rootClosed = false;
   /** @type {{ tests: ReturnType<typeof parseOptionalNonNegInt>, failures: ReturnType<typeof parseOptionalNonNegInt>, errors: ReturnType<typeof parseOptionalNonNegInt>, skipped: ReturnType<typeof parseOptionalNonNegInt> } | null} */
   let rootDeclared = null;
+  let rootId = '';
 
   /** @type {Array<{ name: string, depth: number, declared: { tests: ReturnType<typeof parseOptionalNonNegInt>, failures: ReturnType<typeof parseOptionalNonNegInt>, errors: ReturnType<typeof parseOptionalNonNegInt>, skipped: ReturnType<typeof parseOptionalNonNegInt> }, actual: { tests: number, failures: number, errors: number, skipped: number } }>} */
   const suiteStack = [];
@@ -267,7 +281,7 @@ export function parsePlaywrightJunitXml(xml) {
   let currentCase = null;
 
   const rootActual = { tests: 0, failures: 0, errors: 0, skipped: 0 };
-  /** @type {Array<{ file: string, name: string, outcome: 'no_failure_tag' | 'retried_after_failure_outcome_unknown' | 'failed' | 'skipped_unproven', observedRetries: number | null, observedFailedAttempts: number | null }>} */
+  /** @type {Array<{ file: string, name: string, identity: string, outcome: 'no_failure_tag' | 'retried_after_failure_outcome_unknown' | 'failed' | 'skipped_unproven', observedRetries: number | null, observedFailedAttempts: number | null }>} */
   const cases = [];
   let truncatedFields = 0;
 
@@ -278,6 +292,8 @@ export function parsePlaywrightJunitXml(xml) {
     const nameCapped = capField(tc.name, MAX_TEST_NAME_BYTES);
     if (fileCapped.truncated) truncatedFields += 1;
     if (nameCapped.truncated) truncatedFields += 1;
+    // Full, uncapped identity (display caps never enter matching): JUnit's own file/name strings.
+    const identity = evidenceKey(tc.file || suiteFile, tc.rawName);
 
     if (activeSuite) activeSuite.actual.tests += 1;
     rootActual.tests += 1;
@@ -286,6 +302,7 @@ export function parsePlaywrightJunitXml(xml) {
       if (activeSuite) activeSuite.actual.skipped += 1;
       rootActual.skipped += 1;
       cases.push({
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'skipped_unproven',
@@ -307,6 +324,7 @@ export function parsePlaywrightJunitXml(xml) {
       const observedRetries = tc.rerunAttempts > 0 ? tc.rerunAttempts : null;
       const observedFailedAttempts = observedRetries !== null ? 1 + observedRetries : 1;
       cases.push({
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'failed',
@@ -321,6 +339,7 @@ export function parsePlaywrightJunitXml(xml) {
       // AND failure->skipped (expectedStatus='skipped'). It proves an observed
       // failure and retry ONLY — the final outcome is unknown.
       cases.push({
+        identity,
         file: fileCapped.text,
         name: nameCapped.text,
         outcome: 'retried_after_failure_outcome_unknown',
@@ -334,6 +353,7 @@ export function parsePlaywrightJunitXml(xml) {
     // (legacy includeRetries=false drops failure->pass; includeRetries=true
     // still drops unexpected-pass->expected-failure).
     cases.push({
+      identity,
       file: fileCapped.text,
       name: nameCapped.text,
       outcome: 'no_failure_tag',
@@ -501,6 +521,7 @@ export function parsePlaywrightJunitXml(xml) {
           return { status: 'malformed', reason: 'invalid numeric count attribute on <testsuites>', cases: [], truncatedFields: 0 };
         }
         rootDeclared = declared;
+        rootId = attrs.id ?? '';
       }
     } else if (tagName === 'testsuites') {
       return { status: 'malformed', reason: 'nested <testsuites> element is not allowed', cases: [], truncatedFields: 0 };
@@ -547,6 +568,7 @@ export function parsePlaywrightJunitXml(xml) {
       const tc = {
         file: attrs.file || attrs.classname || '',
         name: testName,
+        rawName: attrs.name,
         flakyAttempts: 0,
         rerunAttempts: 0,
         hasFailure: false,
@@ -594,7 +616,117 @@ export function parsePlaywrightJunitXml(xml) {
     }
   }
 
-  return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields };
+  return { status: cases.length === 0 ? 'empty' : 'ok', reason: null, cases, truncatedFields, suiteId: rootId };
+}
+
+const ATTEMPT_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
+const TEST_OUTCOMES = new Set(['skipped', 'expected', 'unexpected', 'flaky']);
+
+/**
+ * Code point ranges Playwright's JUnit reporter deletes from every attribute value
+ * (its discouragedXMLCharacters, same in 1.64.1 and 1.65.1:
+ * U+0000-0008, U+000B-000C, U+000E-001F, U+007F-0084, U+0086-009F). It also
+ * escapes & " ' < >, which the parser here reverses exactly. Anything else,
+ * including whitespace, reaches the file unchanged. Written as ranges, not a
+ * regex literal, because eslint's no-control-regex rejects control escapes.
+ */
+const JUNIT_STRIPPED_RANGES = [[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x84], [0x86, 0x9f]];
+
+/** @param {string} text */
+function stripJunitDiscouraged(text) {
+  let out = '';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (!JUNIT_STRIPPED_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi)) out += ch;
+  }
+  return out;
+}
+
+/** Full-identity key; never built from display-capped strings. @param {string} file @param {string} name */
+function evidenceKey(file, name) {
+  return JSON.stringify([file, name]);
+}
+
+/**
+ * Strictly load the compact retry-outcomes sidecar. Any structural doubt makes
+ * the whole sidecar unusable so every retried test stays unknown.
+ *
+ * @param {string} filePath
+ * @param {number} expectedTests total tests parsed from the JUnit file
+ * @param {string} expectedRunId <testsuites id> of that JUnit file (empty when absent)
+ * Entries are keyed by the identity JUnit would write for them (stripped characters removed);
+ * an entry whose raw strings lose characters that way is unrepresentable, so it still counts
+ * toward collisions but can never be matched.
+ * @returns {{ status: 'ok' | 'missing' | 'unreadable' | 'malformed' | 'mismatched', reason: string | null, entries: Map<string, { count: number, representable: boolean, entry: { expected: string, outcome: string, attempts: string[] } }> }}
+ */
+export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
+  const entries = new Map();
+  const fail = (status, reason) => ({ status, reason, entries: new Map() });
+  if (!existsSync(filePath)) return fail('missing', null);
+
+  let doc;
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size > MAX_OUTCOMES_BYTES) return fail('unreadable', 'not a regular file within the size limit');
+    doc = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return fail('unreadable', 'could not read or parse JSON');
+  }
+
+  if (!doc || typeof doc !== 'object' || doc.schema !== 1 || typeof doc.runId !== 'string' || !Number.isSafeInteger(doc.tests) || doc.tests < 0 || !Array.isArray(doc.retried)) {
+    return fail('malformed', 'unsupported shape');
+  }
+  if (!expectedRunId || !doc.runId || expectedRunId.length > MAX_RUN_ID_LENGTH || doc.runId !== expectedRunId) {
+    return fail('mismatched', 'run identity missing or differs from JUnit');
+  }
+  if (doc.tests !== expectedTests) return fail('mismatched', 'test count differs from JUnit');
+  if (doc.retried.length > doc.tests) return fail('malformed', 'more retried entries than tests');
+
+  for (const item of doc.retried) {
+    const attempts = item?.attempts;
+    if (
+      !item || typeof item.file !== 'string' || typeof item.name !== 'string'
+      || !ATTEMPT_STATUSES.has(item.expected) || !TEST_OUTCOMES.has(item.outcome)
+      || !Array.isArray(attempts) || attempts.length < 2 || attempts.length > MAX_OUTCOME_ATTEMPTS
+      || !attempts.every((a) => ATTEMPT_STATUSES.has(a))
+    ) {
+      return fail('malformed', 'invalid retried entry');
+    }
+    const file = stripJunitDiscouraged(item.file);
+    const name = stripJunitDiscouraged(item.name);
+    const representable = file === item.file && name === item.name;
+    const key = evidenceKey(file, name);
+    const seen = entries.get(key);
+    if (seen) {
+      seen.count += 1;
+    } else {
+      entries.set(key, { count: 1, representable, entry: { expected: item.expected, outcome: item.outcome, attempts } });
+    }
+  }
+  return { status: 'ok', reason: null, entries };
+}
+
+/**
+ * Final outcome of a JUnit flaky case from final Playwright metadata across all
+ * attempts, or null (unknown) when the attempts do not prove a clean category.
+ *
+ * @param {{ expected: string, outcome: string, attempts: string[] }} entry
+ * @param {number} observedFailedAttempts JUnit flaky tags (earlier attempts that neither passed nor skipped)
+ * @returns {'passed' | 'skipped' | 'expected_failure' | null}
+ */
+function finalOutcomeFromEvidence(entry, observedFailedAttempts) {
+  const { expected, outcome, attempts } = entry;
+  // outcome is Playwright's own TestCase.outcome() as recorded by the reporter; only 'flaky' is a retry that ended ok.
+  if (outcome !== 'flaky') return null;
+  if (attempts.includes('interrupted')) return null;
+  const last = attempts[attempts.length - 1];
+  const earlier = attempts.slice(0, -1);
+  if (earlier.filter((s) => s !== 'passed' && s !== 'skipped').length !== observedFailedAttempts) return null;
+  const earlierFailed = earlier.every((s) => s === 'failed' || s === 'timedOut');
+  if (expected === 'passed' && last === 'passed' && earlierFailed) return 'passed';
+  if (expected === 'skipped' && last === 'skipped' && earlierFailed) return 'skipped';
+  if (expected === 'failed' && last === 'failed' && earlier.every((s) => s === 'timedOut')) return 'expected_failure';
+  return null;
 }
 
 function compareTestEntries(a, b) {
@@ -605,9 +737,9 @@ function compareTestEntries(a, b) {
  * Build a structured per-job retry report from a Playwright JUnit XML file.
  *
  * @param {string} junitPath
- * @param {{ job: string }} options
+ * @param {{ job: string, outcomesPath?: string }} options outcomesPath: optional retry-outcomes sidecar
  */
-export function buildRetryReport(junitPath, { job }) {
+export function buildRetryReport(junitPath, { job, outcomesPath }) {
   let truncatedFields = 0;
   const jobCapped = capField(job || 'E2E', MAX_JOB_LABEL_BYTES);
   if (jobCapped.truncated) truncatedFields += 1;
@@ -633,6 +765,9 @@ export function buildRetryReport(junitPath, { job }) {
         passedOnFirstAttempt: /** @type {null} */ (null),
         noFailureTag: 0,
         retriedAfterFailureOutcomeUnknown: 0,
+        passedOnRetry: 0,
+        endedSkippedAfterRetry: 0,
+        endedExpectedFailureAfterRetry: 0,
         failed: 0,
         failedAfterRetry: 0,
         failedRetryUnknown: 0,
@@ -643,10 +778,13 @@ export function buildRetryReport(junitPath, { job }) {
         observedRetryAttempts: 0,
       },
       retriedAfterFailureTests: /** @type {Array<{ file: string, name: string, observedFailedAttempts: number, observedRetries: number, finalOutcome: 'unknown' }>} */ ([]),
+      resolvedRetryTests: /** @type {Array<{ file: string, name: string, observedRetries: number, finalOutcome: 'passed' | 'skipped' | 'expected_failure' }>} */ ([]),
+      outcomeEvidence: /** @type {{ status: 'none' | 'ok' | 'unreadable' | 'malformed' | 'mismatched', reason: string | null }} */ ({ status: 'none', reason: null }),
       failedTests: /** @type {Array<{ file: string, name: string, observedRetries: number | null }>} */ ([]),
       truncation: {
         truncatedFields,
         omittedRetriedAfterFailureTests: 0,
+        omittedResolvedRetryTests: 0,
         omittedFailedTests: 0,
         truncatedByByteLimit: false,
       },
@@ -679,6 +817,21 @@ export function buildRetryReport(junitPath, { job }) {
   const report = makeEmptyReport('ok', null);
   report.counts.total = parsed.cases.length;
 
+  const hasRetryCandidates = parsed.cases.some((tc) => tc.outcome === 'retried_after_failure_outcome_unknown');
+  /** @type {Map<string, number>} */
+  const junitKeyCounts = new Map();
+  for (const tc of parsed.cases) {
+    junitKeyCounts.set(tc.identity, (junitKeyCounts.get(tc.identity) ?? 0) + 1);
+  }
+  let evidence = outcomesPath && hasRetryCandidates ? loadRetryOutcomes(outcomesPath, parsed.cases.length, parsed.suiteId ?? '') : null;
+  if (evidence?.status === 'ok' && [...evidence.entries.keys()].some((key) => !junitKeyCounts.has(key))) {
+    // A sidecar entry for a test the JUnit file does not have: not this run's evidence.
+    evidence = { status: 'mismatched', reason: 'sidecar entry without a JUnit test', entries: new Map() };
+  }
+  if (evidence && evidence.status !== 'missing') {
+    report.outcomeEvidence = { status: evidence.status, reason: evidence.reason ? capField(evidence.reason, MAX_REASON_BYTES).text : null };
+  }
+
   for (const tc of parsed.cases) {
     if (tc.outcome === 'no_failure_tag') {
       report.counts.noFailureTag += 1;
@@ -688,10 +841,19 @@ export function buildRetryReport(junitPath, { job }) {
       report.counts.firstAttemptUnknown += 1;
     } else if (tc.outcome === 'retried_after_failure_outcome_unknown') {
       const retries = tc.observedRetries ?? 1;
-      report.counts.retriedAfterFailureOutcomeUnknown += 1;
-      report.counts.finalOutcomeUnknown += 1;
       report.counts.observedFirstAttemptFailures += 1;
       report.counts.observedRetryAttempts += retries;
+      const hit = evidence?.status === 'ok' && junitKeyCounts.get(tc.identity) === 1 ? evidence.entries.get(tc.identity) : undefined;
+      const final = hit && hit.count === 1 && hit.representable ? finalOutcomeFromEvidence(hit.entry, tc.observedFailedAttempts ?? retries) : null;
+      if (final) {
+        if (final === 'passed') report.counts.passedOnRetry += 1;
+        else if (final === 'skipped') report.counts.endedSkippedAfterRetry += 1;
+        else report.counts.endedExpectedFailureAfterRetry += 1;
+        report.resolvedRetryTests.push({ file: tc.file, name: tc.name, observedRetries: retries, finalOutcome: final });
+        continue;
+      }
+      report.counts.retriedAfterFailureOutcomeUnknown += 1;
+      report.counts.finalOutcomeUnknown += 1;
       report.retriedAfterFailureTests.push({
         file: tc.file,
         name: tc.name,
@@ -717,6 +879,7 @@ export function buildRetryReport(junitPath, { job }) {
   }
 
   report.retriedAfterFailureTests.sort(compareTestEntries);
+  report.resolvedRetryTests.sort(compareTestEntries);
   report.failedTests.sort(compareTestEntries);
   return report;
 }
@@ -737,6 +900,7 @@ export function formatJsonReport(report, maxBytes = MAX_JSON_BYTES) {
     ...report,
     counts: { ...report.counts },
     retriedAfterFailureTests: [...report.retriedAfterFailureTests],
+    resolvedRetryTests: [...report.resolvedRetryTests],
     failedTests: [...report.failedTests],
     truncation: { ...report.truncation },
   };
@@ -748,6 +912,7 @@ export function formatJsonReport(report, maxBytes = MAX_JSON_BYTES) {
   while (utf8Bytes(serialized) > maxBytes) {
     const lists = [
       { arr: clone.retriedAfterFailureTests, key: /** @type {const} */ ('omittedRetriedAfterFailureTests') },
+      { arr: clone.resolvedRetryTests, key: /** @type {const} */ ('omittedResolvedRetryTests') },
       { arr: clone.failedTests, key: /** @type {const} */ ('omittedFailedTests') },
     ].filter((l) => l.arr.length > 0);
     if (lists.length === 0) break;
@@ -805,10 +970,15 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
     return utf8Bytes(result) <= maxBytes ? result : `${truncateUtf8(result.trimEnd(), maxBytes - 1).text}\n`;
   }
 
-  const { counts, retriedAfterFailureTests, failedTests } = report;
-  const retriedSeg = counts.retriedAfterFailureOutcomeUnknown > 0
+  const { counts, retriedAfterFailureTests, resolvedRetryTests, failedTests } = report;
+  const otherResolved = counts.endedSkippedAfterRetry + counts.endedExpectedFailureAfterRetry;
+  const resolvedSegs = [
+    counts.passedOnRetry > 0 ? `**${counts.passedOnRetry} passed on retry**` : '',
+    otherResolved > 0 ? `${otherResolved} retried then ended skipped or as expected failure` : '',
+  ].filter(Boolean);
+  const retriedSeg = [...resolvedSegs, counts.retriedAfterFailureOutcomeUnknown > 0
     ? `**${counts.retriedAfterFailureOutcomeUnknown} retried after failure (final outcome unknown)**`
-    : '0 observed retried after failure';
+    : resolvedSegs.length > 0 ? '0 retried with unknown final outcome' : '0 observed retried after failure'].join(', ');
   const failedDetail = counts.failed > 0
     ? ` (${counts.failedAfterRetry} after retry, ${counts.failedRetryUnknown} retry unknown)`
     : '';
@@ -824,9 +994,40 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
     '_Playwright JUnit retry tags prove an observed earlier failure and retry only (final outcome could be passed or skipped); missing tags cannot prove clean first attempts (e.g. legacy retries-disabled runs or unexpected-pass→expected-failure retries)._',
     '',
   ];
+  if (report.outcomeEvidence.status === 'ok') {
+    headerLines.push('_Final outcomes come from Playwright result metadata (retry-outcomes.json), matched by exact unique spec and test name and checked against the JUnit tags; any other retried test stays unknown._', '');
+  } else if (report.outcomeEvidence.status !== 'none') {
+    const why = escapeAndCap(report.outcomeEvidence.reason || report.outcomeEvidence.status, escapeMarkdownChar, MAX_REASON_BYTES);
+    if (why.truncated) truncatedFieldCount += 1;
+    headerLines.push(`_Retry final-outcome evidence unusable (${why.text}); every retried test stays unknown._`, '');
+  }
 
   /** @type {Array<{ title: string, headerRow: string, alignRow: string, entries: Array<{ file: string, name: string, extraCols: string[] }>, kindLabel: string }>} */
   const sections = [];
+  const passedRetries = resolvedRetryTests.filter((e) => e.finalOutcome === 'passed');
+  const otherRetries = resolvedRetryTests.filter((e) => e.finalOutcome !== 'passed');
+  if (passedRetries.length > 0) {
+    sections.push({
+      title: '#### Passed on retry',
+      headerRow: '| Spec | Test | Observed retries |',
+      alignRow: '| --- | --- | ---: |',
+      entries: passedRetries.map((e) => ({ file: e.file, name: e.name, extraCols: [String(e.observedRetries)] })),
+      kindLabel: 'passed-on-retry',
+    });
+  }
+  if (otherRetries.length > 0) {
+    sections.push({
+      title: '#### Retried after failure, ended skipped or as expected failure',
+      headerRow: '| Spec | Test | Observed retries | Final outcome |',
+      alignRow: '| --- | --- | ---: | --- |',
+      entries: otherRetries.map((e) => ({
+        file: e.file,
+        name: e.name,
+        extraCols: [String(e.observedRetries), e.finalOutcome === 'skipped' ? 'skipped (expected)' : 'failed (expected)'],
+      })),
+      kindLabel: 'retried-other-final',
+    });
+  }
   if (retriedAfterFailureTests.length > 0) {
     sections.push({
       title: '#### Retried after failure (final outcome unknown)',
@@ -922,21 +1123,37 @@ export function formatMarkdownSummary(report, maxBytes = MAX_MARKDOWN_BYTES) {
  * @returns {string | null}
  */
 export function formatRetryWarningAnnotation(report, maxBytes = MAX_ANNOTATION_BYTES) {
-  if (report.status !== 'ok' || report.retriedAfterFailureTests.length === 0) {
+  return formatTestListWarning(report, report.retriedAfterFailureTests, 'E2E retried after failure', 'retried after failure (final outcome unknown)', maxBytes);
+}
+
+/**
+ * One byte-bounded warning naming tests whose final Playwright metadata proves
+ * they failed, then passed on retry. Null when none are proven.
+ *
+ * @param {ReturnType<typeof buildRetryReport>} report
+ * @param {number} [maxBytes]
+ * @returns {string | null}
+ */
+export function formatPassedOnRetryAnnotation(report, maxBytes = MAX_ANNOTATION_BYTES) {
+  return formatTestListWarning(report, report.resolvedRetryTests.filter((e) => e.finalOutcome === 'passed'), 'E2E passed on retry', 'passed on retry', maxBytes);
+}
+
+function formatTestListWarning(report, tests, titleText, phrase, maxBytes) {
+  if (report.status !== 'ok' || tests.length === 0) {
     return null;
   }
 
   let truncatedLabels = report.truncation.truncatedFields;
-  const titleCapped = escapeAndCap(`E2E retried after failure (${report.job})`, escapeCommandPropertyChar, MAX_JOB_LABEL_BYTES);
+  const titleCapped = escapeAndCap(`${titleText} (${report.job})`, escapeCommandPropertyChar, MAX_JOB_LABEL_BYTES);
   if (titleCapped.truncated) truncatedLabels += 1;
 
-  const prefix = `::warning title=${titleCapped.text}::${plural(report.retriedAfterFailureTests.length, 'test')} retried after failure (final outcome unknown): `;
+  const prefix = `::warning title=${titleCapped.text}::${plural(tests.length, 'test')} ${phrase}: `;
   const prefixBytes = utf8Bytes(prefix);
   if (prefixBytes >= maxBytes) {
     return truncateUtf8(prefix, maxBytes).text;
   }
 
-  const maxItems = Math.min(report.retriedAfterFailureTests.length, MAX_ANNOTATION_ITEMS);
+  const maxItems = Math.min(tests.length, MAX_ANNOTATION_ITEMS);
   /** @type {string[]} */
   const included = [];
   let itemsBytes = 0;
@@ -949,13 +1166,13 @@ export function formatRetryWarningAnnotation(report, maxBytes = MAX_ANNOTATION_B
   };
 
   for (let i = 0; i < maxItems; i += 1) {
-    const entry = report.retriedAfterFailureTests[i];
+    const entry = tests[i];
     const f = escapeAndCap(entry.file, escapeCommandMessageChar, MAX_SPEC_PATH_BYTES);
     const n = escapeAndCap(entry.name, escapeCommandMessageChar, MAX_TEST_NAME_BYTES);
     const nextTrunc = truncatedLabels + (f.truncated ? 1 : 0) + (n.truncated ? 1 : 0);
     const item = `${f.text} :: ${n.text}`;
     const sep = included.length > 0 ? '; ' : '';
-    const candidateOmitted = report.retriedAfterFailureTests.length - (included.length + 1);
+    const candidateOmitted = tests.length - (included.length + 1);
     const suffix = makeSuffix(candidateOmitted, nextTrunc);
     const nextTotal = prefixBytes + itemsBytes + utf8Bytes(sep) + utf8Bytes(item) + utf8Bytes(suffix);
     if (nextTotal > maxBytes) {
@@ -966,7 +1183,7 @@ export function formatRetryWarningAnnotation(report, maxBytes = MAX_ANNOTATION_B
     truncatedLabels = nextTrunc;
   }
 
-  const omitted = report.retriedAfterFailureTests.length - included.length;
+  const omitted = tests.length - included.length;
   const suffix = makeSuffix(omitted, truncatedLabels);
   const body = included.length > 0
     ? `${included.join('; ')}${suffix}`
@@ -1049,7 +1266,10 @@ export function runCli(
     return 1;
   }
 
-  const report = buildRetryReport(options.junit, { job: options.job });
+  const report = buildRetryReport(options.junit, {
+    job: options.job,
+    outcomesPath: path.join(path.dirname(options.junit), 'retry-outcomes.json'),
+  });
   const markdown = formatMarkdownSummary(report);
   const summaryTarget = options.summaryPath ?? (options.useStepSummary ? env.GITHUB_STEP_SUMMARY : undefined);
   if (summaryTarget) {
@@ -1061,9 +1281,8 @@ export function runCli(
   } else {
     writeStdout(markdown);
     if (options.githubAnnotations) {
-      const warning = formatRetryWarningAnnotation(report);
-      if (warning) {
-        writeStdout(`${warning}\n`);
+      for (const warning of [formatPassedOnRetryAnnotation(report), formatRetryWarningAnnotation(report)]) {
+        if (warning) writeStdout(`${warning}\n`);
       }
     }
   }
