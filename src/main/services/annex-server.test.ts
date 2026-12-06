@@ -159,6 +159,7 @@ vi.mock('./experimental-settings', () => {
   const savedSettingsUnreadable = vi.fn(() => false);
   return {
     getSettings,
+    getSettingsForRenderer: getSettings,
     savedSettingsUnreadable,
     isGraduatedFeatureOn: (key: string) => !savedSettingsUnreadable() && getSettings()[key] !== false,
     saveSettings: vi.fn(),
@@ -15329,6 +15330,60 @@ describe('annex-server', () => {
       }
       expect(grantsSvc.setAgentGrant).not.toHaveBeenCalled();
       expect(grantsSvc.resetAgentGrants).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remote app settings and logging parity routes (#4140, #4674)', () => {
+    it('serves logging and read-only app settings routes for paired controllers and refuses unpaired/satellite callers', async () => {
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      vi.mocked(projectStore.list).mockResolvedValue([] as never);
+      const { port } = await startAndPair();
+
+      const getRoutes = [
+        '/api/v1/app/logging/settings',
+        '/api/v1/app/logging/namespaces',
+        '/api/v1/app/theme',
+        '/api/v1/app/orchestrators',
+        '/api/v1/app/headless-settings',
+        '/api/v1/app/orchestration-settings',
+        '/api/v1/app/session-settings',
+        '/api/v1/app/experimental-settings',
+        '/api/v1/app/usage-summary?days=1',
+        '/api/v1/app/sound-packs',
+        '/api/v1/app/update-status',
+      ];
+      for (const route of getRoutes) {
+        const res = await request(port, 'GET', route);
+        expect(res.status, `paired GET ${route}`).toBe(200);
+        expect(() => JSON.parse(res.body), `json ${route}`).not.toThrow();
+      }
+
+      // Invalid usage summary query is refused at the host boundary
+      const badUsage = await request(port, 'GET', '/api/v1/app/usage-summary?days=3');
+      expect(badUsage.status).toBe(400);
+      expect(JSON.parse(badUsage.body).error).toBe('invalid_query');
+
+      // Invalid helper-routing refresh query is refused
+      const badRefresh = await request(port, 'GET', '/api/v1/mobile/helper-routing?refresh=maybe');
+      expect(badRefresh.status).toBe(400);
+      expect(JSON.parse(badRefresh.body).error).toBe('invalid_query');
+
+      // Unpaired callers are refused on all read and write routes
+      for (const route of getRoutes) {
+        asUnpaired();
+        const res = await request(port, 'GET', route);
+        expect(res.status, `unpaired GET ${route}`).toBe(401);
+      }
+      asUnpaired();
+      const unpairedWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(unpairedWrite.status).toBe(401);
+
+      // Satellite-only peers are refused on the logging write route
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      const satWrite = await request(port, 'PATCH', '/api/v1/app/logging/settings', { expectedRevision: 'a'.repeat(64), enabled: false });
+      expect(satWrite.status).toBe(403);
+      expect(JSON.parse(satWrite.body).error).toBe('peer_role_not_allowed');
     });
   });
 

@@ -213,3 +213,29 @@ it('backs the #4666 write channels with registered host routes and telemetry tem
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4140/#4674 logging and read-only app settings channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.LOG.GET_LOG_SETTINGS, 'GET', '/api/v1/app/logging/settings', 'GET /api/v1/app/logging/settings'],
+    [IPC.LOG.SAVE_LOG_SETTINGS, 'PATCH', '/api/v1/app/logging/settings', 'PATCH /api/v1/app/logging/settings'],
+    [IPC.LOG.GET_LOG_NAMESPACES, 'GET', '/api/v1/app/logging/namespaces', 'GET /api/v1/app/logging/namespaces'],
+    [IPC.APP.GET_THEME, 'GET', '/api/v1/app/theme', 'GET /api/v1/app/theme'],
+    [IPC.APP.GET_ORCHESTRATOR_SETTINGS, 'GET', '/api/v1/app/orchestrators', 'GET /api/v1/app/orchestrators'],
+    [IPC.APP.GET_HEADLESS_SETTINGS, 'GET', '/api/v1/app/headless-settings', 'GET /api/v1/app/headless-settings'],
+    [IPC.APP.GET_ORCHESTRATION_SETTINGS, 'GET', '/api/v1/app/orchestration-settings', 'GET /api/v1/app/orchestration-settings'],
+    [IPC.APP.GET_SESSION_SETTINGS, 'GET', '/api/v1/app/session-settings', 'GET /api/v1/app/session-settings'],
+    [IPC.APP.GET_EXPERIMENTAL_SETTINGS, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
+    [IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, 'GET', '/api/v1/app/experimental-settings', 'GET /api/v1/app/experimental-settings'],
+    [IPC.APP.GET_HELPER_ROUTING, 'GET', '/api/v1/mobile/helper-routing', 'GET /api/v1/mobile/helper-routing'],
+    [IPC.APP.GET_USAGE_SUMMARY, 'GET', '/api/v1/app/usage-summary', 'GET /api/v1/app/usage-summary'],
+    [IPC.APP.LIST_SOUND_PACKS, 'GET', '/api/v1/app/sound-packs', 'GET /api/v1/app/sound-packs'],
+    [IPC.APP.GET_UPDATE_STATUS, 'GET', '/api/v1/app/update-status', 'GET /api/v1/app/update-status'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  for (const hostOnlyChannel of [IPC.APP.APPLY_UPDATE, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, IPC.APP.RESOLVE_WORKING_AGENT]) {
+    expect(REMOTE_PARITY_INVENTORY[hostOnlyChannel].kind, hostOnlyChannel).toBe('host-only');
+  }
+});

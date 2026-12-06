@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   isManagedLibraryPage,
   MANAGED_LIBRARY_LIMITS,
@@ -9,10 +9,19 @@ import {
 import { isOtherAppPreferences, type OtherAppPreferences } from '../../../shared/remote-other-app-preferences';
 import type { ClipboardPreference } from '../../../shared/remote-clipboard-security-preferences';
 import type { EditorTextPreference } from '../../../shared/remote-editor-preferences';
+import {
+  VALID_LOG_LEVELS,
+  VALID_LOG_RETENTIONS,
+  type RemoteLoggingSettingsPatch,
+  type RemoteLoggingSettingsResponse,
+} from '../../../shared/remote-app-parity';
+import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention } from '../../../shared/types';
+import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { Button } from '../../components/Button';
+import { Toggle } from '../../components/Toggle';
 import { RemoteHelperRequests } from '../annex/RemoteHelperRequests';
 import { FolderSettingsPanel } from './RemoteFolderSettings';
 import { SelectedAvailability } from './RemoteHostAvailabilityPanel';
@@ -29,10 +38,13 @@ import {
   SettingsField,
   SettingsPage,
   SettingsSection,
+  settingsError,
   settingsHelp,
+  settingsInput,
 } from './SettingsLayout';
 import { RemoteAppSettingsStatus, RemoteCatalogField, useRemoteAppSettings } from './useRemoteAppSettings';
 import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
+import { roleName, usageText } from './usage-format';
 
 interface RemotePageProps {
   satelliteId: string;
@@ -643,14 +655,93 @@ export function RemoteGoobersSettingsView({ fingerprint, hostName, connected }: 
   );
 }
 
+const LOG_RETENTION_LABELS: Record<LogRetention, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  unlimited: 'Unlimited',
+};
+
+function describeLogRetention(tier: LogRetention): string {
+  const { retentionDays, maxTotalBytes } = LOG_RETENTION_TIERS[tier];
+  if (retentionDays === 0 && maxTotalBytes === 0) return 'No limits on age or size';
+  return `${retentionDays} days, up to ${Math.round(maxTotalBytes / (1024 * 1024))} MB`;
+}
+
 export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const controller = useRemoteAppSettings(fingerprint, hostName, connected, generation);
+  const [loggingData, setLoggingData] = useState<RemoteLoggingSettingsResponse | null>(null);
+  const [namespaces, setNamespaces] = useState<string[]>([]);
+  const [loadingLogging, setLoadingLogging] = useState(false);
+  const [savingLogging, setSavingLogging] = useState(false);
+  const [loggingError, setLoggingError] = useState<string | null>(null);
+  const loggingAttemptRef = useRef(0);
+
+  const loadLogging = useCallback(async () => {
+    if (!connected) return;
+    const attempt = ++loggingAttemptRef.current;
+    setLoadingLogging(true);
+    setLoggingError(null);
+    try {
+      const [settingsRes, nsRes] = await Promise.all([
+        window.clubhouse.annexClient.appGetLoggingSettings(fingerprint),
+        window.clubhouse.annexClient.appGetLoggingNamespaces(fingerprint),
+      ]);
+      if (attempt !== loggingAttemptRef.current) return;
+      setLoggingData(settingsRes);
+      setNamespaces(Array.isArray(nsRes?.namespaces) ? nsRes.namespaces : []);
+    } catch {
+      if (attempt !== loggingAttemptRef.current) return;
+      setLoggingError(`Could not read logging settings on ${hostName}.`);
+    } finally {
+      if (attempt === loggingAttemptRef.current) setLoadingLogging(false);
+    }
+  }, [fingerprint, hostName, connected]);
+
+  useEffect(() => {
+    loggingAttemptRef.current++;
+    setLoggingData(null);
+    setNamespaces([]);
+    setLoggingError(null);
+    if (connected) void loadLogging();
+    return () => { loggingAttemptRef.current++; };
+  }, [fingerprint, connected, generation, loadLogging]);
+
+  const applyLoggingPatch = async (patch: Omit<RemoteLoggingSettingsPatch, 'expectedRevision'>) => {
+    if (!loggingData || !connected || savingLogging) return;
+    setSavingLogging(true);
+    setLoggingError(null);
+    try {
+      const updated = await window.clubhouse.annexClient.appSaveLoggingSettings(fingerprint, {
+        expectedRevision: loggingData.revision,
+        ...patch,
+      });
+      setLoggingData(updated);
+    } catch {
+      setLoggingError(`Could not save logging settings on ${hostName}. Refresh and try again.`);
+    } finally {
+      setSavingLogging(false);
+    }
+  };
+
+  const busy = controller.busy || loadingLogging || savingLogging;
 
   return (
     <SettingsPage
       title="Logging"
       description="Telemetry export switches and local logging settings."
-      actions={<Button kind="ghost" disabled={!connected || controller.busy} onClick={controller.reload}>Refresh</Button>}
+      actions={(
+        <Button
+          kind="ghost"
+          disabled={!connected || busy}
+          onClick={() => {
+            controller.reload();
+            void loadLogging();
+          }}
+        >
+          Refresh
+        </Button>
+      )}
       testId="remote-logging-settings"
     >
       <RemoteAppSettingsStatus hostName={hostName} connected={connected} controller={controller} />
@@ -662,9 +753,70 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
       </SettingsSection>
 
       <SettingsSection title="Local logging">
-        <SettingsField label="Record logs locally" help={remoteControlReason('app.logging.record-locally', hostName)} disabled />
-        <SettingsField label="Minimum log level and namespaces" help={remoteControlReason('app.logging.min-level', hostName)} disabled />
-        <SettingsField label="Log folder and retention" help={remoteControlReason('app.logging.log-folder', hostName)} disabled />
+        {!connected && <p role="status" className={settingsHelp}>Reconnect to {hostName} to read or change its logging settings.</p>}
+        {connected && loadingLogging && !loggingData && <p role="status" className={settingsHelp}>Reading logging settings from {hostName}…</p>}
+        {loggingError && <p role="alert" className={settingsError}>{loggingError}</p>}
+
+        {loggingData && (
+          <>
+            <SettingsField
+              label="Record locally"
+              help={`Write the diagnostic log and local telemetry to the log folder on ${hostName}.`}
+            >
+              <Toggle
+                aria-label="Record locally"
+                checked={loggingData.settings.enabled}
+                disabled={!connected || savingLogging}
+                onChange={(v) => void applyLoggingPatch({ enabled: v })}
+              />
+            </SettingsField>
+
+            <SettingsField label="Retention" help={describeLogRetention(loggingData.settings.retention)}>
+              <select
+                aria-label="Retention"
+                value={loggingData.settings.retention}
+                disabled={!connected || savingLogging || !loggingData.settings.enabled}
+                onChange={(e) => void applyLoggingPatch({ retention: e.target.value as LogRetention })}
+                className={`${settingsInput} cursor-pointer`}
+              >
+                {VALID_LOG_RETENTIONS.map((tier) => (
+                  <option key={tier} value={tier}>{LOG_RETENTION_LABELS[tier]}</option>
+                ))}
+              </select>
+            </SettingsField>
+
+            <SettingsField label="Minimum level" help="Diagnostic lines below this level are not written.">
+              <select
+                aria-label="Minimum level"
+                value={loggingData.settings.minLogLevel}
+                disabled={!connected || savingLogging || !loggingData.settings.enabled}
+                onChange={(e) => void applyLoggingPatch({ minLogLevel: e.target.value as LogLevel })}
+                className={`${settingsInput} font-mono cursor-pointer`}
+              >
+                {VALID_LOG_LEVELS.map((level) => (
+                  <option key={level} value={level}>{level}</option>
+                ))}
+              </select>
+            </SettingsField>
+
+            {namespaces.length > 0 && (
+              <SettingsSection title="Namespaces" meta="Turn one off to stop writing its diagnostic lines.">
+                {namespaces.map((ns) => (
+                  <SettingsField key={ns} label={<span className="font-mono text-xs text-ctp-subtext1">{ns}</span>}>
+                    <Toggle
+                      aria-label={ns}
+                      checked={loggingData.settings.namespaces[ns] !== false}
+                      disabled={!connected || savingLogging || !loggingData.settings.enabled}
+                      onChange={(v) => void applyLoggingPatch({ namespaces: { [ns]: v } })}
+                    />
+                  </SettingsField>
+                ))}
+              </SettingsSection>
+            )}
+          </>
+        )}
+
+        <SettingsField label="Log folder" help={remoteControlReason('app.logging.log-folder', hostName)} disabled />
       </SettingsSection>
     </SettingsPage>
   );
@@ -692,21 +844,107 @@ export function RemoteExperimentalSettingsView({ fingerprint, hostName, connecte
   );
 }
 
-export function RemoteUsageSettingsView({ hostName }: RemotePageProps) {
+export function RemoteUsageSettingsView({ fingerprint, hostName, connected, generation }: RemotePageProps) {
   const setSettingsSubPage = useUIStore((s) => s.setSettingsSubPage);
+  const [days, setDays] = useState<UsageSummaryDays>(1);
+  const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const usageAttemptRef = useRef(0);
+
+  const loadSummary = useCallback(async (targetDays: UsageSummaryDays, refreshQuota = false) => {
+    if (!connected) return;
+    const attempt = ++usageAttemptRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await window.clubhouse.annexClient.appGetUsageSummary(
+        fingerprint,
+        targetDays,
+        refreshQuota ? { refreshQuota: true } : undefined,
+      );
+      if (attempt !== usageAttemptRef.current) return;
+      setSummary(data);
+    } catch {
+      if (attempt !== usageAttemptRef.current) return;
+      setError(`Could not read usage summary on ${hostName}.`);
+    } finally {
+      if (attempt === usageAttemptRef.current) setLoading(false);
+    }
+  }, [fingerprint, hostName, connected]);
+
+  useEffect(() => {
+    usageAttemptRef.current++;
+    setSummary(null);
+    setError(null);
+    if (connected) void loadSummary(days, false);
+    return () => { usageAttemptRef.current++; };
+  }, [fingerprint, connected, generation, days, loadSummary]);
 
   return (
     <SettingsPage
       title="Usage"
       description="Provider quota and token use."
+      actions={(
+        <Button kind="ghost" disabled={!connected || loading} onClick={() => void loadSummary(days, true)}>
+          Refresh
+        </Button>
+      )}
       testId="remote-usage-settings"
     >
       <SettingsSection title="Provider usage summary">
-        <SettingsField
-          label="App-wide usage summary"
-          help={remoteControlReason('app.usage.provider-summary', hostName)}
-          disabled
-        />
+        <SettingsField label="Window">
+          <div role="radiogroup" aria-label="Usage window" className="flex gap-1">
+            {USAGE_SUMMARY_DAYS.map((d) => (
+              <Button
+                key={d}
+                kind={days === d ? 'primary' : 'ghost'}
+                disabled={!connected}
+                onClick={() => setDays(d)}
+              >
+                {d === 1 ? 'Today' : `Last ${d} days`}
+              </Button>
+            ))}
+          </div>
+        </SettingsField>
+
+        <SettingsBlock>
+          {!connected && <p role="status" className={settingsHelp}>Reconnect to {hostName} to read its usage summary.</p>}
+          {connected && loading && !summary && <p role="status" className={settingsHelp}>Reading usage summary from {hostName}…</p>}
+          {error && <p role="alert" className={settingsError}>{error}</p>}
+          {summary && (
+            <div className="space-y-3 text-xs">
+              {!summary.linesRecorded && (
+                <p role="status" className={settingsHelp}>
+                  Usage logging is currently off on {hostName}, so new turns are not being recorded.
+                </p>
+              )}
+              {summary.noLines && (
+                <p role="status" className={settingsHelp}>
+                  No usage lines were found on {hostName} since {summary.since}.
+                </p>
+              )}
+              {summary.providers.map((provider) => (
+                <SettingsField
+                  key={provider.id}
+                  label={provider.name}
+                  help={provider.usage ? usageText(provider.usage) : 'No recorded turns in this period.'}
+                >
+                  <span className="text-xs text-ctp-subtext1">
+                    {provider.quota && provider.quota.state !== 'unknown' ? `Quota ${provider.quota.state.replace(/_/g, ' ')}` : provider.quotaKind === 'unknown' ? 'Quota unavailable' : 'No quota reading'}
+                  </span>
+                </SettingsField>
+              ))}
+              {summary.roles.length > 0 && (
+                <SettingsSection title="By role">
+                  {summary.roles.map((row) => (
+                    <SettingsField key={row.role} label={roleName(row.role)} help={usageText(row)} />
+                  ))}
+                </SettingsSection>
+              )}
+            </div>
+          )}
+        </SettingsBlock>
       </SettingsSection>
 
       <SettingsSection title="Available remotely">

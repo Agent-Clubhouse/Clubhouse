@@ -856,4 +856,162 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(window.clubhouse.agent.spawnAgent).not.toHaveBeenCalled();
     localView.unmount();
   });
+
+  it('reads and updates remote logging settings and namespaces on the selected host', async () => {
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+    window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, namespaces: { 'core:ipc': true }, retention: 'medium' as const, minLogLevel: 'info' as const },
+      revision: rev1,
+    }));
+    window.clubhouse.annexClient.appGetLoggingNamespaces = vi.fn(async () => ({
+      namespaces: ['core:ipc', 'core:annex'],
+    }));
+    window.clubhouse.annexClient.appSaveLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, namespaces: { 'core:ipc': false }, retention: 'medium' as const, minLogLevel: 'info' as const },
+      revision: rev2,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const view = render(<MainContentView />);
+
+    await screen.findByTestId('remote-logging-settings');
+    const nsToggle = await screen.findByRole('switch', { name: 'core:ipc' });
+    fireEvent.click(nsToggle);
+
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveLoggingSettings).toHaveBeenCalledWith('fp-mini', {
+      expectedRevision: rev1,
+      namespaces: { 'core:ipc': false },
+    }));
+    view.unmount();
+  });
+
+  it('loads remote usage summary for 1-day and 7-day windows on the selected host', async () => {
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn(async (_host, days) => ({
+      days,
+      since: '2026-12-05',
+      providers: [{ id: 'claude-code', name: 'Claude Code', quotaKind: 'reader' as const }],
+      roles: [],
+      otherProviders: [],
+      noLines: false,
+      linesRecorded: true,
+    }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'usage' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const view = render(<MainContentView />);
+
+    await screen.findByTestId('remote-usage-settings');
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 1, undefined));
+    expect(await screen.findByText('Claude Code')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appGetUsageSummary).toHaveBeenCalledWith('fp-mini', 7, undefined));
+    view.unmount();
+  });
+
+  it('ignores stale out-of-order responses in RemoteUsageSettingsView and RemoteLoggingSettingsView', async () => {
+    // Stale usage response from 1-day window must not overwrite newer 7-day response
+    let resolveDay1!: (value: unknown) => void;
+    let resolveDay7!: (value: unknown) => void;
+    window.clubhouse.annexClient.appGetUsageSummary = vi.fn((_host, days) => new Promise((resolve) => {
+      if (days === 1) resolveDay1 = resolve;
+      else resolveDay7 = resolve;
+    })) as typeof window.clubhouse.annexClient.appGetUsageSummary;
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'usage' });
+    useSettingsHostStore.setState({ hostId: 'mini' });
+    const usageView = render(<MainContentView />);
+    await screen.findByTestId('remote-usage-settings');
+    await waitFor(() => expect(resolveDay1).toBeTypeOf('function'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Last 7 days' }));
+    await waitFor(() => expect(resolveDay7).toBeTypeOf('function'));
+
+    // Newer 7-day resolves first, then stale 1-day resolves later
+    await act(async () => {
+      resolveDay7({
+        days: 7,
+        since: '2026-11-29',
+        providers: [{ id: 'claude-code', name: 'Newer 7d Provider', quotaKind: 'reader' as const }],
+        roles: [],
+        otherProviders: [],
+        noLines: false,
+        linesRecorded: true,
+      });
+    });
+    expect(await screen.findByText('Newer 7d Provider')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveDay1({
+        days: 1,
+        since: '2026-12-05',
+        providers: [{ id: 'codex-cli', name: 'Stale 1d Provider', quotaKind: 'reader' as const }],
+        roles: [],
+        otherProviders: [],
+        noLines: false,
+        linesRecorded: true,
+      });
+    });
+    expect(screen.getByText('Newer 7d Provider')).toBeInTheDocument();
+    expect(screen.queryByText('Stale 1d Provider')).not.toBeInTheDocument();
+    usageView.unmount();
+
+    // Stale logging load must not overwrite newer refresh load
+    let resolveLog1!: (value: unknown) => void;
+    let resolveLog2!: (value: unknown) => void;
+    let logCalls = 0;
+    window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(() => {
+      const idx = ++logCalls;
+      return new Promise((resolve) => {
+        if (idx === 1) resolveLog1 = resolve;
+        else resolveLog2 = resolve;
+      });
+    }) as typeof window.clubhouse.annexClient.appGetLoggingSettings;
+    window.clubhouse.annexClient.appGetLoggingNamespaces = vi.fn(async () => ({ namespaces: ['core:ipc'] }));
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
+    const logView = render(<MainContentView />);
+    await screen.findByTestId('remote-logging-settings');
+    await waitFor(() => expect(resolveLog1).toBeTypeOf('function'));
+
+    // Force a second load via connectionGeneration bump (same host reconnect)
+    act(() => {
+      useAnnexClientStore.setState({
+        satellites: [{
+          id: 'mini',
+          alias: 'Mac Mini',
+          icon: 'computer',
+          color: 'indigo',
+          fingerprint: 'fp-mini',
+          state: 'connected',
+          host: '127.0.0.1',
+          mainPort: 4100,
+          pairingPort: 4101,
+          snapshot: null,
+          lastError: null,
+          connectionGeneration: 2,
+        }],
+      });
+    });
+    await waitFor(() => expect(resolveLog2).toBeTypeOf('function'));
+
+    await act(async () => {
+      resolveLog2({
+        settings: { enabled: true, namespaces: { 'core:ipc': true }, retention: 'high', minLogLevel: 'debug' },
+        revision: '2'.repeat(64),
+      });
+    });
+    expect(await screen.findByLabelText('Minimum level')).toHaveValue('debug');
+
+    await act(async () => {
+      resolveLog1({
+        settings: { enabled: true, namespaces: { 'core:ipc': true }, retention: 'low', minLogLevel: 'error' },
+        revision: '1'.repeat(64),
+      });
+    });
+    expect(screen.getByLabelText('Minimum level')).toHaveValue('debug');
+    logView.unmount();
+  });
 });

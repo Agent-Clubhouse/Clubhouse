@@ -12,6 +12,8 @@ export function completedResult<T = unknown>(receipt: MobileReceipt): T {
   return receipt.result as T;
 }
 
-export async function remoteRead<T = unknown>(satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string): Promise<T> {
-  return await window.clubhouse.annexClient.mobileRead(satelliteId, resource, id) as T;
+export async function remoteRead<T = unknown>(satelliteId: string, resource: 'agent-settings' | 'create-options' | 'dispatcher-settings' | 'helper-routing', id?: string, options?: { refresh?: boolean }): Promise<T> {
+  return await (options === undefined
+    ? window.clubhouse.annexClient.mobileRead(satelliteId, resource, id)
+    : window.clubhouse.annexClient.mobileRead(satelliteId, resource, id, options)) as T;
 }

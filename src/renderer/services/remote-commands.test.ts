@@ -20,6 +20,17 @@ describe('remote command receipts', () => {
   it('delegates fixed reads and propagates read failures', async () => {
     window.clubhouse.annexClient.mobileRead = vi.fn().mockResolvedValueOnce({ settings: {} }).mockRejectedValueOnce(new Error('Host unavailable'));
     await expect(remoteRead('host', 'agent-settings', 'a')).resolves.toEqual({ settings: {} });
+    expect(window.clubhouse.annexClient.mobileRead).toHaveBeenCalledWith('host', 'agent-settings', 'a');
     await expect(remoteRead('host', 'agent-settings', 'a')).rejects.toThrow('Host unavailable');
+  });
+  it('passes mobileRead options only when defined', async () => {
+    const mobileRead = vi.fn().mockResolvedValue({ ok: true });
+    window.clubhouse.annexClient.mobileRead = mobileRead;
+    await remoteRead('host', 'create-options', 'p');
+    expect(mobileRead).toHaveBeenLastCalledWith('host', 'create-options', 'p');
+    expect(mobileRead.mock.calls[0]).toHaveLength(3);
+    await remoteRead('host', 'helper-routing', undefined, { refresh: true });
+    expect(mobileRead).toHaveBeenLastCalledWith('host', 'helper-routing', undefined, { refresh: true });
+    expect(mobileRead.mock.calls[1]).toHaveLength(4);
   });
 });
