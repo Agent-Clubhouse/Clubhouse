@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import type { BranchFilePatch } from '../../shared/git-branch';
 import type { RemoteWorktreeEntry } from '../../shared/remote-worktree';
 import * as gitService from './git-service';
+import { listConfinedWorktrees } from './annex-git-target';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -834,19 +835,40 @@ export async function readHeadSha(cwd: string, owningProjectPath?: string): Prom
   return { status: 200, body: { sha: await gitService.getHeadSha(scope.topReal) } };
 }
 
-/** The repository's worktrees, each naming the agent that owns it: the only way a controller may open one. */
-export async function readWorktrees(cwd: string, agents: ReadonlyArray<{ id: string; worktreePath?: string | null }>): Promise<GitReadReply> {
+/**
+ * The repository's confined worktrees from `git worktree list --porcelain` (#4669).
+ * Each entry is resolved and confined to the registered project's repository,
+ * carries a stable opaque `worktreeId`, redacts host home paths in display, and
+ * names any agent that owns the folder.
+ */
+export async function readWorktrees(
+  cwd: string,
+  agents: ReadonlyArray<{ id: string; worktreePath?: string | null }>,
+  options: { homeDir?: () => string; listConfined?: typeof listConfinedWorktrees } = {},
+): Promise<GitReadReply> {
   const real = (folder: string) => realpath(folder).catch((): null => null);
   const owners = new Map<string, Required<Pick<RemoteWorktreeEntry, 'agentId' | 'agentRoot'>>>();
   for (const agent of agents) {
     const folder = agent.worktreePath && await real(agent.worktreePath);
     if (folder && !owners.has(folder)) owners.set(folder, { agentId: agent.id, agentRoot: agent.worktreePath! });
   }
-  const rawEntries: RemoteWorktreeEntry[] = await gitService.listWorktrees(cwd);
-  const itemTruncated = rawEntries.length > MAX_REMOTE_WORKTREES;
-  const enriched = await Promise.all(
-    rawEntries.slice(0, MAX_REMOTE_WORKTREES).map(async (entry) => ({ ...entry, ...owners.get(await real(entry.path) ?? '') })),
-  );
+  const listFn = options.listConfined ?? listConfinedWorktrees;
+  const confined = await listFn(cwd, {
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
+    maxEntries: MAX_REMOTE_WORKTREES + 1,
+  });
+  if ('error' in confined) return refuse(confined.status, confined.error);
+  const itemTruncated = confined.entries.length > MAX_REMOTE_WORKTREES;
+  const enriched: RemoteWorktreeEntry[] = confined.entries.slice(0, MAX_REMOTE_WORKTREES).map((wt) => ({
+    path: wt.displayPath,
+    displayPath: wt.displayPath,
+    label: wt.label,
+    branch: wt.branch,
+    isBare: wt.isBare,
+    isMain: wt.isMain,
+    worktreeId: wt.worktreeId,
+    ...owners.get(wt.realPath),
+  }));
   const capped = capJsonList(enriched, MAX_REMOTE_WORKTREES, MAX_REMOTE_WORKTREES_BYTES);
   const truncated = itemTruncated || capped.truncated;
   return {

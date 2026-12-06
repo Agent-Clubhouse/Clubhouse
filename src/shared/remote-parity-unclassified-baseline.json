@@ -2,8 +2,6 @@
   "version": 1,
   "unclassified": [
     "agent:get-summary-instruction",
-    "feedback:connect",
-    "feedback:disconnect",
     "group-project:add-member",
     "group-project:confirm-unlinked-members",
     "group-project:create-hosts",

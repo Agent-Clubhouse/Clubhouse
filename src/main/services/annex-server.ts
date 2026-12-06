@@ -235,7 +235,8 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import * as fileService from './file-service';
 import * as gitService from './git-service';
 import { gitEffectFence } from './annex-git-fence';
-import { resolveGitTarget, GitTargetError, type GitTargetSelection } from './annex-git-target';
+import { resolveGitTarget, resolveConfinedWorktreeById, redactHomePath, GitTargetError, type GitTargetSelection, type WorktreeConfinementDeps } from './annex-git-target';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 import * as gitRead from './annex-git-read';
 import { shell, app } from 'electron';
 import { normalizeSessionEvents, buildSessionSummary, paginateEvents, SUMMARY_TRANSCRIPT_MAX_BYTES } from './session-reader';
@@ -438,6 +439,20 @@ let tlsServer: https.Server | null = null;
 let httpServer: http.Server | null = null;
 /** Includes sockets still waiting for a TLS handshake, HTTP headers, or a WebSocket upgrade. */
 const incomingSockets = new Set<import('stream').Duplex>();
+/**
+ * Underlying sockets executing a PATCH /api/v1/app/settings request (e.g., annex.on=false
+ * or annex.reset) that may call stop() before the 409 committed reply is written.
+ */
+const appSettingsShutdownGraceSockets = new Map<import('stream').Duplex, { count: number; deferred: boolean }>();
+const APP_SETTINGS_SHUTDOWN_GRACE_MS = 2_000;
+
+function resolveTrackedSocket(socket: import('stream').Duplex | null | undefined): import('stream').Duplex | null {
+  if (!socket) return null;
+  if (incomingSockets.has(socket)) return socket;
+  const parent = (socket as { _parent?: import('stream').Duplex })._parent;
+  if (parent && incomingSockets.has(parent)) return parent;
+  return null;
+}
 let wss: WebSocketServer | null = null;
 // Existing lifecycle observations, forwarded on the existing status transport. No starts or writes.
 onProviderRecoveryChanged(() => { if (wss) broadcastSnapshotRefresh(); });
@@ -2871,6 +2886,10 @@ async function handleReattachShellWs(ws: WebSocket, payload: Record<string, unkn
 
 async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown>): Promise<void> {
   const op = 'pty:spawn-shell';
+  // Capture pairing at entry before any await so one immutable pairing feeds every fence (#4935, #4669).
+  const peerFingerprint = wsPeerFingerprints.get(ws);
+  const pairing = peerFingerprint ? humanPairings.capture(peerFingerprint) : null;
+  const shellAuthorized = () => controlStillAllowed(ws) && (!pairing || pairing.current());
   const sessionId = payload.sessionId;
   if (typeof sessionId !== 'string' || !sessionId || sessionId.length > MAX_SHELL_SESSION_ID_LENGTH) {
     sendPtyError(ws, op, 'invalid_session_id', {});
@@ -2878,6 +2897,22 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   }
   const projectId = payload.projectId;
   const agentId = typeof payload.agentId === 'string' && payload.agentId ? payload.agentId : undefined;
+  const rawWorktreeId = payload.worktreeId;
+  if (rawWorktreeId !== undefined) {
+    if (agentId !== undefined) {
+      sendPtyError(ws, op, 'git_target_conflict', { sessionId });
+      return;
+    }
+    if (!isValidRemoteWorktreeId(rawWorktreeId)) {
+      sendPtyError(ws, op, 'invalid_worktree_id', { sessionId });
+      return;
+    }
+    if (typeof projectId === 'string' && isDispatcherProjectId(projectId)) {
+      sendPtyError(ws, op, 'not_git_repo', { sessionId });
+      return;
+    }
+  }
+  const worktreeId = typeof rawWorktreeId === 'string' ? rawWorktreeId : undefined;
   // A spawn is never a reattach (#3843): over its own device's detached shell it replaces it, as over its own
   // attached one, so a phone that doesn't reattach still gets a shell. Another device's stays in use.
   const detached = detachedShells.get(sessionId);
@@ -2896,17 +2931,59 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   }
   // The Dispatcher's folder too while it is on (#2533): a shell there, as for any agent's folder.
   const project = dispatcherShellProject(projectId) ?? (typeof projectId === 'string' ? await findProjectById(projectId) : undefined);
+  if (!shellAuthorized()) {
+    sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+    return;
+  }
   if (!project) {
     sendPtyError(ws, op, 'project_not_found', { sessionId });
     return;
   }
-  const cwd = await resolveShellCwd(project, agentId);
-  if (!cwd) {
-    sendPtyError(ws, op, 'agent_not_found', { sessionId });
-    return;
+  let cwd: string | null;
+  if (worktreeId) {
+    try {
+      cwd = await resolveConfinedWorktreeById(project.path, worktreeId, { carryPrefix: true, requireExistingPrefix: true });
+    } catch (err) {
+      if (!shellAuthorized()) {
+        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+        return;
+      }
+      if (err instanceof GitTargetError) {
+        sendPtyError(ws, op, err.message, { sessionId });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Remote worktree shell resolution failed', { meta: boundedErrorMeta(err) });
+      sendPtyError(ws, op, 'git_worktree_unavailable', { sessionId });
+      return;
+    }
+    if (!shellAuthorized()) {
+      sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+      return;
+    }
+    if (typeof projectId === 'string') {
+      const currentProject = await findProjectById(projectId);
+      if (!shellAuthorized()) {
+        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+        return;
+      }
+      if (!currentProject || currentProject.path !== project.path) {
+        sendPtyError(ws, op, 'git_target_changed', { sessionId });
+        return;
+      }
+    }
+  } else {
+    cwd = await resolveShellCwd(project, agentId);
+    if (!cwd) {
+      if (!shellAuthorized()) {
+        sendPtyError(ws, op, 'authorization_revoked', { sessionId });
+        return;
+      }
+      sendPtyError(ws, op, 'agent_not_found', { sessionId });
+      return;
+    }
   }
   // The checks above awaited: the controller may have lost its access meanwhile (#3613).
-  if (!controlStillAllowed(ws)) {
+  if (!shellAuthorized()) {
     sendPtyError(ws, op, 'authorization_revoked', { sessionId });
     return;
   }
@@ -2925,12 +3002,11 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
   shellOwners.set(sessionId, ws);
   const reservation = {};
   shellReservations.set(sessionId, reservation);
-  const authorized = controlFence(ws);
   // Checked again inside the spawn, after its cwd check and just before anything under this id is
   // replaced or started (#3613). A shell is its controller's own: unlike an agent spawn, it doesn't go on
   // once the controller has left, and never once its claim is gone (closed, or the id claimed again).
   const beforeSpawn = () => {
-    authorized();
+    if (!shellAuthorized()) throw new Error('authorization_revoked');
     if (ws.readyState !== WebSocket.OPEN || shellOwners.get(sessionId) !== ws || shellReservations.get(sessionId) !== reservation) {
       throw new Error('session_not_owned');
     }
@@ -2957,7 +3033,10 @@ async function handleSpawnShellWs(ws: WebSocket, payload: Record<string, unknown
     }
     return;
   }
-  safeSend(ws, JSON.stringify({ type: 'pty:spawn-shell:ack', payload: { sessionId, cwd } }));
+  const ackPayload = worktreeId
+    ? { sessionId, cwd: redactHomePath(cwd), worktreeId }
+    : { sessionId, cwd };
+  safeSend(ws, JSON.stringify({ type: 'pty:spawn-shell:ack', payload: ackPayload }));
 }
 
 function handleCloseShellWs(ws: WebSocket, payload: Record<string, unknown>): void {
@@ -3705,19 +3784,49 @@ async function handleAppSettingsRoute(ctx: AnnexRouteContext): Promise<void> {
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
   const server = tlsServer, generation = serverGeneration;
   const trust = () => { const peer = findPairedPeer(ctx.principal.fingerprint); return peer ? JSON.stringify(annexPeers.trustOf(peer)) : null; };
-  const check = remoteAppSettingsFence(trust, () => tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
+  const check = remoteAppSettingsFence(trust, () => !!server && tlsServer === server && serverGeneration === generation && !ctx.res.destroyed
     && !ctx.req.socket?.destroyed && reverseRequestLive(ctx.req) && ctx.reauthorize().ok);
   if (ctx.method === 'GET') { check(); sendJson(ctx.res, 200, readRemoteAppSettings()); return; }
   readJsonBody(ctx, async (body) => {
+    const reqSocket = ctx.req.socket;
+    const trackedSocket = resolveTrackedSocket(reqSocket);
+    if (trackedSocket) {
+      const existing = appSettingsShutdownGraceSockets.get(trackedSocket);
+      if (existing) existing.count++;
+      else appSettingsShutdownGraceSockets.set(trackedSocket, { count: 1, deferred: false });
+    }
     try {
       const peer = findPairedPeer(ctx.principal.fingerprint);
       const result = await withSettingsSurface(peer ? controllerSurface(peer) : 'annex_desktop', ctx.principal.fingerprint,
         () => patchRemoteAppSettings(body, check));
       const reply = remoteAppSettingsReply(result, check);
-      sendJson(ctx.res, reply.status, reply.body);
+      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
+      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJson(ctx.res, reply.status, reply.body);
     } catch (error) {
       const code = error instanceof RemoteAppSettingsError ? error.code : 'settings_write_failed';
-      sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+      const grace = trackedSocket ? appSettingsShutdownGraceSockets.get(trackedSocket) : undefined;
+      if (grace?.deferred && !ctx.res.headersSent && !ctx.res.destroyed) ctx.res.setHeader('Connection', 'close');
+      if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) {
+        sendJson(ctx.res, code === 'authorization_changed' ? 403 : code === 'settings_changed' || code === 'settings_unreadable' || code === 'setting_unavailable' ? 409 : code === 'invalid_settings' ? 400 : 500, { error: code });
+      }
+    } finally {
+      if (trackedSocket) {
+        const grace = appSettingsShutdownGraceSockets.get(trackedSocket);
+        if (grace) {
+          grace.count--;
+          const last = grace.count <= 0;
+          if (last) appSettingsShutdownGraceSockets.delete(trackedSocket);
+          if (grace.deferred && last) {
+            const finishClose = () => {
+              if (reqSocket && !reqSocket.destroyed) reqSocket.end();
+              else if (!trackedSocket.destroyed) trackedSocket.end();
+            };
+            if (ctx.res.destroyed || ctx.res.writableFinished) finishClose();
+            else ctx.res.once('finish', finishClose);
+          }
+        }
+      }
     }
   });
 }
@@ -4438,16 +4547,21 @@ async function selectedGitCwd(
   pairing: CapturedPairing | null,
   body?: GitTargetSelection,
   refuse?: (status: number, body: unknown) => void,
+  worktreeDeps?: WorktreeConfinementDeps,
 ): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
-  const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
+  const selection: GitTargetSelection = body ?? {
+    agentId: qs.get('agentId') ?? undefined,
+    expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined,
+    worktreeId: qs.get('worktreeId') ?? undefined,
+  };
   const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
       const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === project.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
       return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
-    }, () => gitService.listWorktrees(project.path));
+    }, () => gitService.listWorktrees(project.path), worktreeDeps);
     if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
     return cwd;
   } catch (err) {
@@ -4601,6 +4715,47 @@ function sendGitRead(ctx: AnnexRouteContext, reply: gitRead.GitReadReply, pairin
   sendJson(ctx.res, reply.status, reply.body);
 }
 
+const GIT_LIST_WORKTREES_QUERY_KEYS = new Set(['agentId', 'expectedWorktreePath', 'worktreeId']);
+
+/**
+ * List a registered host project's confined git worktrees for the remote selector (#4669).
+ * Requires mTLS + `controlsThisMachine`, captures pairing before the first await,
+ * enforces strict query keys, and redacts home paths & error details.
+ */
+async function handleGitListWorktreesRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) return;
+  const pairing = captureRoutePairing(ctx);
+  const peer = ctx.principal ? findPairedPeer(ctx.principal.fingerprint) : undefined;
+  if (!peer || !annexPeers.controlsThisMachine(peer)) {
+    sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+    return;
+  }
+  const projectId = decodeURIComponent(match[1]);
+  if (refuseDispatcherGit(ctx, projectId)) return;
+  const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
+  for (const key of qs.keys()) {
+    if (!GIT_LIST_WORKTREES_QUERY_KEYS.has(key)) {
+      sendJson(ctx.res, 400, { error: 'invalid_query' });
+      return;
+    }
+  }
+  await withSettingsSurface(controllerSurface(peer), ctx.principal.fingerprint, async () => {
+    const project = await findProjectById(projectId);
+    if (refuseIfGitAuthChanged(ctx, pairing)) return;
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const cwd = await selectedGitCwd(ctx, project, pairing);
+    if (!cwd) return;
+    try {
+      const agents = await agentConfig.listDurable(project.path);
+      if (refuseIfGitAuthChanged(ctx, pairing)) return;
+      sendGitRead(ctx, await gitRead.readWorktrees(project.path, agents), pairing);
+    } catch (err) {
+      sendGitFailure(ctx, err, 'git_read_failed', pairing);
+    }
+  });
+}
+
 async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
@@ -4615,7 +4770,6 @@ async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchA
     switch (match[2]) {
       case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'), project.path), pairing); return;
       case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd, project.path), pairing); return;
-      case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path)), pairing); return;
       case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd), pairing); return;
     }
   } catch (err) { sendGitFailure(ctx, err, 'git_read_failed', pairing); }
@@ -4747,7 +4901,11 @@ async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unk
       : { status: 403, body: { error: 'authorization_revoked' } };
   if (!started) { lifetime?.settle(); onSettled?.(); }
   if (ctx.res.destroyed || ctx.res.writableEnded) return;
-  if (claimed && !lifetime?.sameOwner()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  if (claimed && !lifetime?.sameOwner()) {
+    const committed = reply.status === 409 && !!(reply.body && typeof reply.body === 'object' && (reply.body as { committed?: unknown }).committed === true);
+    if (committed) { sendJson(ctx.res, 409, reply.body); return; }
+    sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return;
+  }
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (reply.notDispatched) { sendOperationRefusal(ctx, body, owner, reply.status, reply.body); return; }
   if (reply.status === 202 && started && !lifetime?.settled) lifetime?.prepareHandoff();
@@ -4793,6 +4951,11 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   const pairing = humanPairings.capture(ctx.principal.fingerprint);
   const owner = operationOwner(ctx);
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const initialPeer = findPairedPeer(principal.fingerprint);
+  if (!initialPeer || !annexPeers.controlsThisMachine(initialPeer)) {
+    sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+    return;
+  }
   const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
   const originalTrust = trust();
   const originalConfigGeneration = agentConfig.agentConfigGeneration();
@@ -4811,51 +4974,56 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   const releaseOnResponse = () => { if (!receiptActive) offProjects(); };
   ctx.res.once('close', releaseOnResponse);
   ctx.res.once('finish', releaseOnResponse);
+  const writeWorktreeDeps: WorktreeConfinementDeps = { carryPrefix: true, requireExistingPrefix: true };
   readJsonBody(ctx, async (body) => {
     receiptActive = body[OPERATION_RECEIPT_FIELD] !== undefined;
-    const cwd = await selectedGitCwd(ctx, project, pairing, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result));
+    const cwd = await selectedGitCwd(ctx, project, pairing, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result), writeWorktreeDeps);
     if (!cwd) { offProjects(); return; }
-    await replyToOperation(ctx, body, owner, async (current) => {
-      receiptCurrent = current;
-      try {
-        const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
-        const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
-          && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
-        const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
-          const currentProject = await findProjectById(projectId);
-          if (!currentProject || currentProject.path !== project.path) return null;
-          const currentCwd = await resolveGitTarget(currentProject.path, body,
-            async () => {
-              const durable = await agentConfig.listDurable(currentProject.path);
-              const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
-              return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
-            }, () => gitService.listWorktrees(currentProject.path));
-          const finalProject = await findProjectById(projectId);
-          return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
-        });
-        await beforeEffect();
-        let result;
-        switch (operation) {
-          case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
-          case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
-          case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
-          case 'stage': result = await gitService.stage(cwd, body.path as string); break;
-          case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
-          case 'stage-all': result = await gitService.stageAll(cwd); break;
-          case 'unstage-all': result = await gitService.unstageAll(cwd); break;
-          case 'commit': result = await gitService.commit(cwd, body.message as string); break;
-          case 'push': result = await gitService.push(cwd, beforeEffect); break;
-          case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
-          case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
-          case 'stash': result = await gitService.stash(cwd); break;
-          case 'stash-pop': result = await gitService.stashPop(cwd); break;
-          default: return { status: 400, body: { error: 'unknown_operation' } };
+    await withSettingsSurface(controllerSurface(initialPeer), principal.fingerprint, () =>
+      replyToOperation(ctx, body, owner, async (current) => {
+        receiptCurrent = current;
+        try {
+          const registration = typeof body.agentId === 'string' ? agentRegistry.get(body.agentId) : undefined;
+          const selectionCurrent = () => authority() && agentConfig.agentConfigGeneration() === originalConfigGeneration
+            && (typeof body.agentId !== 'string' || agentRegistry.get(body.agentId) === registration);
+          const beforeEffect = gitEffectFence({ projectPath: project.path, cwd }, selectionCurrent, async () => {
+            const currentProject = await findProjectById(projectId);
+            if (!currentProject || currentProject.path !== project.path) return null;
+            const currentCwd = await resolveGitTarget(currentProject.path, body,
+              async () => {
+                const durable = await agentConfig.listDurable(currentProject.path);
+                const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === currentProject.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
+                return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
+              }, () => gitService.listWorktrees(currentProject.path), writeWorktreeDeps);
+            const finalProject = await findProjectById(projectId);
+            return finalProject?.path === project.path ? { projectPath: finalProject.path, cwd: currentCwd } : null;
+          });
+          await beforeEffect();
+          let result;
+          switch (operation) {
+            case 'discard': result = await gitService.discardFile(cwd, body.path as string, body.isUntracked === true); break;
+            case 'push-branch': result = await gitService.pushUpstream(cwd, beforeEffect); break;
+            case 'open-pull-request': result = await gitService.openPullRequest(cwd, body.url as string, (url) => shell.openExternal(url), beforeEffect); break;
+            case 'stage': result = await gitService.stage(cwd, body.path as string); break;
+            case 'unstage': result = await gitService.unstage(cwd, body.path as string); break;
+            case 'stage-all': result = await gitService.stageAll(cwd); break;
+            case 'unstage-all': result = await gitService.unstageAll(cwd); break;
+            case 'commit': result = await gitService.commit(cwd, body.message as string); break;
+            case 'push': result = await gitService.push(cwd, beforeEffect); break;
+            case 'pull': result = await gitService.pull(cwd, beforeEffect); break;
+            case 'checkout': result = await gitService.checkout(cwd, body.branch as string); break;
+            case 'stash': result = await gitService.stash(cwd); break;
+            case 'stash-pop': result = await gitService.stashPop(cwd); break;
+            default: return { status: 400, body: { error: 'unknown_operation' } };
+          }
+          if (!authority()) {
+            return { status: 409, body: { error: 'authorization_revoked', committed: true } };
+          }
+          return { status: 200, body: result };
+        } catch (err) {
+          return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
         }
-        return { status: 200, body: result };
-      } catch (err) {
-        return { status: 500, body: { error: err instanceof Error ? err.message : 'git_operation_failed' } };
-      }
-    }, offProjects);
+      }, offProjects));
   });
 }
 
@@ -6695,6 +6863,14 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
 const handleAppFeedbackStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readFeedbackStatus(authorized),
   'feedback_status_read_failed',
+);
+const handleAppFeedbackConnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().connectFeedback(body, authorized),
+  'feedback_connect_failed',
+);
+const handleAppFeedbackDisconnectRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexAppParity().disconnectFeedback(body, authorized),
+  'feedback_disconnect_failed',
 );
 const handleAppFeedbackHeldReleaseRoute = appParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexAppParity().releaseHeldFeedback(body, authorized),
@@ -10597,7 +10773,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/show-commit(\?.*)?$/, handler: handleGitShowCommitRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/commit-diff(\?.*)?$/, handler: handleGitCommitDiffRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(branch-changes|branch-log|branch-file-patch|pull-request-info)(\?.*)?$/, handler: handleGitReviewRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(diff-numstat|head-sha|list-worktrees|github-repo)(\?.*)?$/, handler: handleGitRunReadRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/list-worktrees(\?.*)?$/, handler: handleGitListWorktreesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(diff-numstat|head-sha|github-repo)(\?.*)?$/, handler: handleGitRunReadRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/git\/(discard|push-branch|open-pull-request|stage|unstage|stage-all|unstage-all|commit|push|pull|checkout|stash|stash-pop)$/, handler: handleGitOperationRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions(\?.*)?$/, handler: handleSessionListRoute },
   { method: 'POST', pattern: /^\/api\/v1\/agents\/([^/]+)\/sessions\/([^/]+)\/resume$/, handler: handleSessionResumeRoute },
@@ -10691,6 +10868,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/feedback\/status$/, handler: handleAppFeedbackStatusGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/connect$/, handler: handleAppFeedbackConnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/disconnect$/, handler: handleAppFeedbackDisconnectRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/release$/, handler: handleAppFeedbackHeldReleaseRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/status$/, handler: handleAppTelemetryStatusGetRoute },
@@ -11846,7 +12025,14 @@ function startServer(strict = false): Promise<void> {
   let tlsOptions: tls.TlsOptions;
   try {
     tlsOptions = annexTls.createTlsServerOptions(identity);
-    tlsServer = https.createServer(tlsOptions, handleRequest);
+    const createdTlsServer = https.createServer(tlsOptions, (req, res) => {
+      if (!isCurrentServer(createdTlsServer)) {
+        req.socket.destroy();
+        return;
+      }
+      return handleRequest(req, res);
+    });
+    tlsServer = createdTlsServer;
     // Bound how long a request may take to arrive, so none can be held open indefinitely.
     tlsServer.headersTimeout = ANNEX_HEADERS_TIMEOUT_MS;
     tlsServer.requestTimeout = ANNEX_REQUEST_TIMEOUT_MS;
@@ -12599,7 +12785,19 @@ export function stop(): void {
     pairingServer = null;
   }
   // server.close() leaves active and incomplete requests alive, including TLS handshakes.
-  for (const socket of incomingSockets) socket.destroy();
+  for (const socket of incomingSockets) {
+    const grace = appSettingsShutdownGraceSockets.get(socket);
+    if (grace && !socket.destroyed) {
+      grace.deferred = true;
+      const timer = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, APP_SETTINGS_SHUTDOWN_GRACE_MS);
+      timer.unref?.();
+      socket.once('close', () => clearTimeout(timer));
+    } else {
+      socket.destroy();
+    }
+  }
   incomingSockets.clear();
 
   serverPort = 0;

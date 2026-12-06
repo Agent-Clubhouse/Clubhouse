@@ -6,6 +6,16 @@
  * standard window.clubhouse.git IPC methods are used directly.
  */
 import { isRemoteProjectId, parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { isValidRemoteWorktreeId } from '../../../../shared/remote-worktree';
+
+export { isRemoteProjectId };
+
+export function parseRemoteGitProject(projectId: string | undefined): { satelliteId: string; origProjectId: string } | null {
+  if (!projectId || !isRemoteProjectId(projectId)) return null;
+  const parsed = parseNamespacedId(projectId);
+  if (!parsed || !parsed.satelliteId || !parsed.agentId || parsed.agentId.includes('||')) return null;
+  return { satelliteId: parsed.satelliteId, origProjectId: parsed.agentId };
+}
 
 export interface RemoteGitOps {
   info(): Promise<any>;
@@ -29,15 +39,21 @@ export interface RemoteGitOps {
  * Create a git operations object that routes to the appropriate backend
  * based on whether the project is local or remote.
  */
-export function createGitOps(projectPath: string, projectId?: string, agentId?: string, blocked = false): RemoteGitOps {
+export function createGitOps(projectPath: string, projectId?: string, agentId?: string, blocked = false, worktreeId?: string): RemoteGitOps {
   if (blocked) return new Proxy({} as RemoteGitOps, { get: () => () => Promise.reject(new Error('Git selection unavailable. Select the project root or a current agent.')) });
   if (projectId && isRemoteProjectId(projectId)) {
     const parsed = parseNamespacedId(projectId);
     if (!parsed || !parsed.satelliteId || !parsed.agentId || parsed.agentId.includes('||')) throw new Error('Invalid remote project ID');
     const { satelliteId, agentId: origProjectId } = parsed;
-    const selected = agentId ? parseNamespacedId(agentId) : null;
-    if (agentId && (!selected || !selected.agentId || selected.agentId.includes('||') || selected.satelliteId !== satelliteId)) throw new Error('Git agent belongs to another host');
-    const target = selected ? { agentId: selected.agentId, expectedWorktreePath: projectPath } : {};
+    let target: Record<string, unknown>;
+    if (worktreeId !== undefined) {
+      if (!isValidRemoteWorktreeId(worktreeId)) throw new Error('Invalid remote worktree ID');
+      target = { worktreeId };
+    } else {
+      const selected = agentId ? parseNamespacedId(agentId) : null;
+      if (agentId && (!selected || !selected.agentId || selected.agentId.includes('||') || selected.satelliteId !== satelliteId)) throw new Error('Git agent belongs to another host');
+      target = selected ? { agentId: selected.agentId, expectedWorktreePath: projectPath } : {};
+    }
     const git = (operation: string, extra?: Record<string, unknown>) =>
       window.clubhouse.annexClient.gitOperation(satelliteId, origProjectId, { operation, ...target, ...extra });
 

@@ -8,6 +8,7 @@ import { useToastStore } from '../../../stores/toastStore';
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CanvasWidgetComponentProps, AnnexAPI } from '../../../../shared/plugin-types';
 import type { GitWorktreeEntry } from '../../../../shared/types';
+import { isValidRemoteWorktreeId, type RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import type { TerminalIO } from '../../../features/terminal/ShellTerminal';
 import { ShellTerminal } from '../../../features/terminal/ShellTerminal';
 import { useRemoteProject } from '../../../hooks/useRemoteProject';
@@ -15,7 +16,7 @@ import { RemoteComputerBadge } from '../../../features/annex/RemoteComputerBadge
 import { satellitePtyDataBus, satellitePtyExitBus, useAnnexClientStore } from '../../../stores/annexClientStore';
 import { windowsPtyForHost } from '../../../../shared/annex-pty';
 import { WidgetPicker, PickerBack, projectRows } from '../canvas/WidgetPicker';
-import { findRemoteWorktree, listRemoteWorktrees } from '../canvas/remote-worktrees';
+import { findRemoteWorktree, findRemoteWorktreeByRef, listRemoteWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 import { Button } from '../../../components/Button';
 import { Tooltip } from '../../../components/Tooltip';
 
@@ -92,6 +93,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   const projectId = (metadata.projectId as string) || (isAppMode ? undefined : api.context.projectId);
   const cwd = metadata.cwd as string | undefined;
   const shellAgentId = metadata.shellAgentId as string | undefined;
+  const worktreeId = metadata.worktreeId as string | undefined;
   const remoteAgents = useRemoteProjectStore((state) => state.remoteAgents);
 
   const remote = useRemoteProject(projectId);
@@ -102,6 +104,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   );
 
   const [worktrees, setWorktrees] = useState<GitWorktreeEntry[]>([]);
+  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
   const [loadingWorktrees, setLoadingWorktrees] = useState(true);
   const [status, setStatus] = useState<TerminalStatus>('starting');
   const [replayVersion, setReplayVersion] = useState(0);
@@ -133,16 +136,24 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     return createRemoteTerminalIO(satelliteIdRef, api.annex);
   }, [remote.isRemote, api.annex]);
 
-  // Fetch this computer's worktrees when a local project is selected
+  // Fetch this computer's worktrees when a local project is selected, or the host's confined worktrees remotely
   useEffect(() => {
-    if (!activeProject?.path) {
-      setWorktrees([]);
-      return;
-    }
     if (remote.isRemote) {
-      // A remote picker offers the host's project root and agents, whose worktrees the host can open
       setWorktrees([]);
       setLoadingWorktrees(false);
+      if (!remote.satelliteId || !remote.originalProjectId || cwd) {
+        setRemoteWorktrees([]);
+        return;
+      }
+      let active = true;
+      listRemoteWorktrees(remote.satelliteId, remote.originalProjectId)
+        .then((entries) => { if (active) setRemoteWorktrees(entries); })
+        .catch(() => { if (active) setRemoteWorktrees([]); });
+      return () => { active = false; };
+    }
+    setRemoteWorktrees([]);
+    if (!activeProject?.path) {
+      setWorktrees([]);
       return;
     }
     setLoadingWorktrees(true);
@@ -155,7 +166,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
         setWorktrees([]);
         setLoadingWorktrees(false);
       });
-  }, [activeProject?.path, remote.isRemote]);
+  }, [activeProject?.path, remote.isRemote, remote.satelliteId, remote.originalProjectId, cwd]);
 
   // Spawn or reconnect when cwd is set
   const spawnTerminal = useCallback(async (dir: string) => {
@@ -163,15 +174,35 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
     setExitCode(null);
     try {
       if (remote.isRemote && remote.satelliteId && remote.originalProjectId) {
-        // A card made on the host names its worktree's folder; the host opens it only as the owning agent.
-        let agentId = shellAgentId;
-        if (!agentId && dir !== '__remote__' && dir !== activeProject?.path) {
-          agentId = findRemoteWorktree(await listRemoteWorktrees(remote.satelliteId, remote.originalProjectId), dir)?.agentId;
-          if (!agentId) throw new Error('This computer can\u2019t open that worktree. Choose another folder.');
+        if (worktreeId) {
+          await api.annex.ptySpawnShell(
+            remote.satelliteId, sessionId, remote.originalProjectId, undefined, worktreeId,
+          );
+        } else {
+          // A card made on the host names its worktree's folder; resolve by owning agent or opaque worktreeId.
+          let agentId = shellAgentId;
+          let resolvedWorktreeId: string | undefined;
+          if (!agentId && dir !== '__remote__' && dir !== activeProject?.path) {
+            const entries = await listRemoteWorktrees(remote.satelliteId, remote.originalProjectId);
+            agentId = findRemoteWorktree(entries, dir)?.agentId;
+            if (!agentId) {
+              const matched = findRemoteWorktreeByRef(entries, dir);
+              if (matched && isValidRemoteWorktreeId(matched.worktreeId)) {
+                resolvedWorktreeId = matched.worktreeId;
+              }
+            }
+            if (!agentId && !resolvedWorktreeId) throw new Error('This computer can\u2019t open that worktree. Choose another folder.');
+          }
+          if (resolvedWorktreeId) {
+            await api.annex.ptySpawnShell(
+              remote.satelliteId, sessionId, remote.originalProjectId, undefined, resolvedWorktreeId,
+            );
+          } else {
+            await api.annex.ptySpawnShell(
+              remote.satelliteId, sessionId, remote.originalProjectId, agentId,
+            );
+          }
         }
-        await api.annex.ptySpawnShell(
-          remote.satelliteId, sessionId, remote.originalProjectId, agentId,
-        );
       } else {
         await window.clubhouse.pty.spawnShell(sessionId, dir);
       }
@@ -181,7 +212,7 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
       useToastStore.getState().addToast(`Could not open terminal: ${err instanceof Error ? err.message : String(err)}`, 'error');
       setStatus('exited');
     }
-  }, [sessionId, remote, api.annex, shellAgentId, activeProject?.path]);
+  }, [sessionId, remote, api.annex, shellAgentId, worktreeId, activeProject?.path]);
 
   useEffect(() => {
     if (!cwd) return;
@@ -243,9 +274,10 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
 
   const handleSelectProject = useCallback((pid: string) => {
     setWorktrees([]);
+    setRemoteWorktrees([]);
     setLoadingWorktrees(true);
-    onUpdateMetadata({ projectId: pid, cwd: null, shellAgentId: null });
-  }, [onUpdateMetadata]);
+    onUpdateMetadata({ projectId: pid, cwd: null, shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) });
+  }, [onUpdateMetadata, worktreeId]);
 
   const handleSelectCwd = useCallback((path: string) => {
     onUpdateMetadata({ cwd: path, projectId: projectId ?? null });
@@ -265,12 +297,12 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
   }, [cwd, remote.isRemote, remote.satelliteId, sessionId]);
 
   const handleBackToProjects = useCallback(async () => {
-    if (await closeTerminal()) onUpdateMetadata({ projectId: null, cwd: null, shellAgentId: null });
-  }, [closeTerminal, onUpdateMetadata]);
+    if (await closeTerminal()) onUpdateMetadata({ projectId: null, cwd: null, shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) });
+  }, [closeTerminal, onUpdateMetadata, worktreeId]);
 
   const handleBackToWorktrees = useCallback(async () => {
-    if (await closeTerminal()) onUpdateMetadata({ cwd: null, projectId: projectId ?? null, shellAgentId: null });
-  }, [closeTerminal, projectId, onUpdateMetadata]);
+    if (await closeTerminal()) onUpdateMetadata({ cwd: null, projectId: projectId ?? null, shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) });
+  }, [closeTerminal, projectId, onUpdateMetadata, worktreeId]);
 
   // Step 1: Project picker
   if (!projectId) {
@@ -289,9 +321,11 @@ export function TerminalCanvasWidget({ widgetId, api, metadata, onUpdateMetadata
 
     if (remote.isRemote) {
       const agents = Object.values(remoteAgents).filter((agent) => agent.projectId === projectId && agent.kind === 'durable');
+      const unowned = unownedWorktrees(remoteWorktrees);
       return <WidgetPicker searchPlaceholder="Find a directory" emptyText="No directories" sections={[{ id: 'remote-directories', rows: [
-        { id: 'root', label: 'Project root', onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null }) },
-        ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: parseNamespacedId(agent.id)?.agentId }) })),
+        { id: 'root', label: 'Project root', onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null, ...(worktreeId !== undefined && { worktreeId: null }) }) },
+        ...agents.map((agent) => ({ id: agent.id, label: agent.name, detail: agent.branch, onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: parseNamespacedId(agent.id)?.agentId, ...(worktreeId !== undefined && { worktreeId: null }) }) })),
+        ...unowned.map((wt) => ({ id: wt.worktreeId, label: wt.label, detail: wt.branch || wt.displayPath || wt.path, leading: <GitBranchIcon />, onSelect: () => onUpdateMetadata({ cwd: '__remote__', shellAgentId: null, worktreeId: wt.worktreeId }) })),
       ] }]} />;
     }
 

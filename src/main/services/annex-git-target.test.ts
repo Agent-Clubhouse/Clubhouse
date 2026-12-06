@@ -1,22 +1,38 @@
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, writeFile, realpath } from 'node:fs/promises';
+import { mkdir, mkdtemp, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { resolveGitTarget } from './annex-git-target';
+import {
+  computeWorktreeId,
+  listConfinedWorktrees,
+  redactHomePath,
+  resolveConfinedWorktreeById,
+  resolveGitTarget,
+} from './annex-git-target';
+import { isValidRemoteWorktreeId } from '../../shared/remote-worktree';
 
 describe('registered selected Git worktree', () => {
-  let root: string, project: string, worktree: string;
+  let root: string, project: string, worktree: string, unownedWorktree: string, otherRepo: string;
   const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   // One repository and worktree for the file: three git processes per test hit the 30s hook
   // timeout on hosted Windows (#4086). Only the first test writes, and the others read paths only.
   beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), 'annex-git-target-')));
-    project = join(root, 'repo'); worktree = join(root, 'agent');
+    project = join(root, 'repo');
+    worktree = join(root, 'agent');
+    unownedWorktree = join(root, 'unowned');
+    otherRepo = join(root, 'other-repo');
     git(root, 'init', project);
+    await mkdir(join(project, 'sub'), { recursive: true });
+    await writeFile(join(project, 'sub', 'keep.txt'), 'sub\n');
+    git(project, 'add', 'sub/keep.txt');
     git(project, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
     git(project, 'worktree', 'add', '-b', 'agent', worktree);
+    git(project, 'worktree', 'add', '-b', 'unowned', unownedWorktree);
+    git(root, 'init', otherRepo);
+    git(otherRepo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'other');
   }, 60_000);
   afterAll(async () => { await removeTestTempDir(root); });
   const agents = (path: string) => async () => [{ id: 'agent', worktreePath: path }];
@@ -43,5 +59,85 @@ describe('registered selected Git worktree', () => {
   it('refuses a registration that changes during worktree discovery', async () => {
     let path = worktree;
     await expect(resolveGitTarget(project, { agentId: 'agent', expectedWorktreePath: worktree }, async () => [{ id: 'agent', worktreePath: path }], async () => { path = project; return [{ path: worktree }]; })).rejects.toThrow('git_target_changed');
+  });
+
+  it('lists confined worktrees with stable opaque ids and home-redacted display paths (#4669)', async () => {
+    const listed = await listConfinedWorktrees(project, { homeDir: () => root });
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.entries.map((e) => e.label).sort()).toEqual(['agent', 'repo', 'unowned']);
+    const main = listed.entries.find((e) => e.label === 'repo')!;
+    const unowned = listed.entries.find((e) => e.label === 'unowned')!;
+    expect(main.isMain).toBe(true);
+    expect(unowned.isMain).toBe(false);
+    expect(isValidRemoteWorktreeId(unowned.worktreeId)).toBe(true);
+    expect(unowned.worktreeId).toBe(computeWorktreeId(listed.commonDirReal, unownedWorktree));
+    expect(unowned.displayPath).toBe('~/unowned');
+    expect(unowned.displayPath).not.toContain(root);
+  });
+
+  it('excludes missing, bare, and foreign-repository paths from confined worktree listing (#4669)', async () => {
+    const listed = await listConfinedWorktrees(project, {
+      listWorktrees: async () => [
+        { path: project, label: 'repo', branch: 'main', isBare: false },
+        { path: unownedWorktree, label: 'unowned', branch: 'unowned', isBare: false },
+        { path: otherRepo, label: 'foreign', branch: 'main', isBare: false },
+        { path: join(root, 'missing-wt'), label: 'missing', branch: 'gone', isBare: false },
+        { path: worktree, label: 'bare-entry', branch: '', isBare: true },
+      ],
+    });
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.entries.map((e) => e.label)).toEqual(['repo', 'unowned']);
+  });
+
+  it('resolves an unowned worktree by opaque worktreeId and rejects invalid, foreign, or conflicting selectors (#4669)', async () => {
+    const listed = await listConfinedWorktrees(project);
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    const unowned = listed.entries.find((e) => e.label === 'unowned')!;
+
+    const cwd = await resolveGitTarget(project, { worktreeId: unowned.worktreeId }, async () => [], async () => []);
+    expect(cwd).toBe(unownedWorktree);
+
+    // Rejects invalid format, unknown id, foreign repo id, and conflict with agentId/expectedWorktreePath.
+    await expect(resolveGitTarget(project, { worktreeId: unownedWorktree }, async () => [], async () => [])).rejects.toThrow('invalid_worktree_id');
+    await expect(resolveGitTarget(project, { worktreeId: 'wt_' + '0'.repeat(24) }, async () => [], async () => [])).rejects.toThrow('worktree_not_found');
+    await expect(resolveGitTarget(project, { worktreeId: unowned.worktreeId, agentId: 'agent' }, agents(worktree), trees(worktree))).rejects.toThrow('git_target_conflict');
+    await expect(resolveGitTarget(project, { worktreeId: unowned.worktreeId, expectedWorktreePath: unownedWorktree }, agents(worktree), trees(worktree))).rejects.toThrow('git_target_conflict');
+
+    // A worktreeId from project cannot resolve against another registered repository.
+    await expect(resolveConfinedWorktreeById(otherRepo, unowned.worktreeId)).rejects.toThrow('worktree_not_found');
+  });
+
+  it('carries subfolder project prefix onto linked worktrees and refuses symlink escapes (#4669)', async () => {
+    const subProject = join(project, 'sub');
+    const listed = await listConfinedWorktrees(subProject);
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    const unowned = listed.entries.find((e) => e.label === 'unowned')!;
+    const carried = await resolveConfinedWorktreeById(subProject, unowned.worktreeId, { carryPrefix: true, requireExistingPrefix: true });
+    expect(carried).toBe(join(unownedWorktree, 'sub'));
+
+    // A symlinked prefix inside a worktree must be refused.
+    const linkWt = join(root, 'link-wt');
+    git(project, 'worktree', 'add', '-b', 'link-wt', linkWt);
+    const linkSub = join(linkWt, 'sub');
+    await removeTestTempDir(linkSub);
+    await symlink(otherRepo, linkSub, 'junction');
+    const listedWithLink = await listConfinedWorktrees(subProject);
+    expect(listedWithLink.ok).toBe(true);
+    if (!listedWithLink.ok) return;
+    const linkEntry = listedWithLink.entries.find((e) => e.label === 'link-wt')!;
+    await expect(resolveConfinedWorktreeById(subProject, linkEntry.worktreeId, { carryPrefix: true, requireExistingPrefix: true }))
+      .rejects.toThrow('path_traversal');
+  });
+
+  it('redacts host home directory prefixes at path boundaries only (#4669)', () => {
+    expect(redactHomePath('/Users/placeholder/projects/app', '/Users/placeholder')).toBe('~/projects/app');
+    expect(redactHomePath('/Users/placeholder', '/Users/placeholder')).toBe('~');
+    expect(redactHomePath('/Users/placeholder2/projects/app', '/Users/placeholder')).toBe('/Users/placeholder2/projects/app');
+    expect(redactHomePath('C:\\Users\\Placeholder\\repo', 'C:\\Users\\placeholder')).toBe('~/repo');
+    expect(redactHomePath('/var/tmp/repo', '/Users/placeholder')).toBe('/var/tmp/repo');
   });
 });

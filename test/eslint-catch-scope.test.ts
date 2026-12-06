@@ -26,6 +26,9 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/dispatcher/__catch_scope_probe.ts', 2],
     ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 2],
     ['src/renderer/features/dispatcher/inspector/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 2],
+    ['src/renderer/features/welcome-tour/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/welcome-tour/nested/__catch_scope_probe.tsx', 2],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 2],
     ['src/main/services/framebriar/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/scribe/__catch_scope_probe.ts', 2],
@@ -56,6 +59,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/panels/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { queueMicrotask(() => { throw error; }); } }'],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: */ } }'],
+    ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
   ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([
@@ -78,6 +82,7 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/panels/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
     ['src/renderer/features/dispatcher/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { reportMainProcessError("probe", error); } }'],
+    ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
   ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([]);
@@ -89,6 +94,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/chrome/__catch_scope_probe.test.tsx',
     'src/renderer/panels/__catch_scope_probe.test.tsx',
     'src/renderer/features/dispatcher/__catch_scope_probe.test.tsx',
+    'src/renderer/features/welcome-tour/__catch_scope_probe.test.ts',
+    'src/renderer/features/welcome-tour/nested/__catch_scope_probe.test.tsx',
     'src/main/services/__catch_scope_probe.test.ts',
     'src/main/services/framebriar/__catch_scope_probe.test.ts',
     'src/main/services/scribe/__catch_scope_probe.test.ts',
@@ -115,6 +122,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/dispatcher/ClearChat.tsx',
     'src/main/services/framebriar/feedback-service.ts',
     'src/main/services/scribe/scribe-store.ts',
+    'src/renderer/features/welcome-tour/scene-engine.ts',
+    'src/renderer/features/welcome-tour/welcomeTourStore.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);
