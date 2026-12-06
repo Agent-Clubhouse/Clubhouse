@@ -8,7 +8,7 @@ import type {
   GroupProjectOperations,
   GroupProjectRolesView,
 } from '../../shared/group-project-types';
-import { withGroupWriteScope, assertGroupWriteCurrent } from './group-project-write-authority';
+import { withGroupWriteScope, assertGroupWriteCurrent, beforeGroupWriteEffect } from './group-project-write-authority';
 import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
 
 const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
@@ -89,6 +89,7 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
       members: [{ agentId: 'a1', name: `Builder ${FAKE_TOKEN}`, kind: 'durable', via: 'auto' }],
       excluded: [],
     })),
+    reconcileMembership: vi.fn(async () => undefined),
     setOwnGrant: vi.fn(async () => undefined),
     describeRoles: vi.fn(async (): Promise<GroupProjectRolesView> => ({
       groupProjectId: 'gp_1',
@@ -103,6 +104,7 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
     }),
     getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
     injectPtyText: vi.fn(async (_agentId, _message, _timing, beforeInput) => { beforeInput?.(); }),
+    exclusive: async (_id, fn) => fn(),
     withGroupWriteScope,
     ...overrides,
   };
@@ -232,7 +234,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
       status: 200,
       body: { saved: true, trimmed: 7 },
     });
-    expect(deps.setRetention).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000);
+    expect(deps.setRetention).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000, { withinExclusive: true });
     expect(deps.touchRegistry).toHaveBeenCalledTimes(1);
     expect((await host.saveRetention('gp_1', { maxPerTopic: 0, maxTotal: 10 }, () => true)).status).toBe(400);
     expect((await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 10, extra: true }, () => true)).status).toBe(400);
@@ -250,7 +252,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
       }),
     });
 
-    expect(await host.injectMessage({ agentId: 'a1', message: 'hello pty' }, () => true)).toEqual({ status: 200, body: { injected: true } });
+    expect(await host.injectMessage({ agentId: 'a1', message: 'hello pty' }, () => true)).toEqual({ status: 200, body: { injected: true }, committed: true });
     expect(deps.injectPtyText).toHaveBeenCalledWith(
       'a1',
       'hello pty',
@@ -258,7 +260,7 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
       expect.any(Function),
     );
 
-    expect(await host.injectMessage({ agentId: 'a2', message: 'hello structured' }, () => true)).toEqual({ status: 200, body: { injected: true } });
+    expect(await host.injectMessage({ agentId: 'a2', message: 'hello structured' }, () => true)).toEqual({ status: 200, body: { injected: true }, committed: true });
     expect(sendMessage).toHaveBeenCalledWith('hello structured', { source: 'group_project', beforeInput: expect.any(Function) });
 
     expect((await host.injectMessage({ agentId: 'a1', message: '' }, () => true)).status).toBe(400);
@@ -353,17 +355,48 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     expect(committed).toBe(false);
   });
 
+  it('reports 409 group_write_outcome_unknown (not 403) when revoked after a partial commit (setRetention at trim, dismissRefusals after write)', async () => {
+    let ok = true;
+    const { host } = makeDeps({
+      setRetention: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'sequence');
+        ok = false; // revoked after sequence/metadata commit, before trim finishes
+        assertGroupWriteCurrent(id);
+        return 1;
+      }),
+      dismissRefusals: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'refusals');
+        ok = false; // revoked after refusals file commit
+      }),
+    });
+
+    ok = true;
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+
+    ok = true;
+    expect(await host.dismissRefusals('gp_1', {}, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+  });
+
   it('answers auto-join offers and sets own grants with sanitized responses and strict validation', async () => {
     const { host, deps } = makeDeps();
     const offer = await host.answerAutoJoinOffer('gp_1', { accept: true }, () => true);
     expect(offer.status).toBe(200);
-    expect(deps.answerAutoJoinOffer).toHaveBeenCalledWith('gp_1', true);
+    expect(deps.answerAutoJoinOffer).toHaveBeenCalledWith('gp_1', true, { withinExclusive: true, skipReconcile: true });
+    expect(deps.reconcileMembership).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(offer.body)).not.toContain(FAKE_TOKEN);
     expect((await host.answerAutoJoinOffer('gp_1', { accept: 'yes' }, () => true)).status).toBe(400);
 
     const grant = await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => true);
     expect(grant.status).toBe(200);
-    expect(deps.setOwnGrant).toHaveBeenCalledWith('gp_1', 'deliver', 'allow', { author: { label: 'user' } });
+    expect(deps.setOwnGrant).toHaveBeenCalledWith('gp_1', 'deliver', 'allow', { author: { label: 'user' }, withinExclusive: true });
     expect(deps.describeRoles).toHaveBeenCalledWith('gp_1');
     expect((await host.setOwnGrant('gp_1', { grant: 'admin', mode: 'allow' }, { label: 'user' }, () => true)).status).toBe(400);
     expect((await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'ask' }, { label: 'user' }, () => true)).status).toBe(400);

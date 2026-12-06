@@ -7,16 +7,22 @@ beforeEach(() => { vi.useFakeTimers(); terminal.write.mockReset(); });
 afterEach(() => { vi.useRealTimers(); });
 
 it.each([
-  { stopAfter: '\x1b[200~', expected: ['\x1b[200~'] },
-  { stopAfter: 'abcd', expected: ['\x1b[200~', 'abcd'] },
-  { stopAfter: 'efgh', expected: ['\x1b[200~', 'abcd', 'efgh'] },
-])('checks scoped authority before every delayed paste write after $stopAfter', async ({ stopAfter, expected }) => {
+  { stopAfter: '\x1b[200~', expected: ['\x1b[200~', '\x1b[201~'] },
+  { stopAfter: 'abcd', expected: ['\x1b[200~', 'abcd', '\x1b[201~'] },
+  { stopAfter: 'efgh', expected: ['\x1b[200~', 'abcd', 'efgh', '\x1b[201~'] },
+])('checks scoped authority before every delayed paste write after $stopAfter and closes bracketed paste', async ({ stopAfter, expected }) => {
   let live = true;
   terminal.write.mockImplementation((_id, text) => { if (text === stopAfter) live = false; });
   const pending = writeChunkedBracketedPaste('agent', 'abcdefgh', 4, 1, 1, () => { if (!live) throw new Error('input authority retired'); });
   const refused = expect(pending).rejects.toThrow('input authority retired');
   await vi.runAllTimersAsync(); await refused;
   expect(terminal.write.mock.calls.map(call => call[1])).toEqual(expected);
+});
+
+it('writes nothing and no end marker if beforeInput throws before bracketed paste starts', async () => {
+  const pending = writeChunkedBracketedPaste('agent', 'abcdefgh', 4, 1, 1, () => { throw new Error('input authority retired'); });
+  await expect(pending).rejects.toThrow('input authority retired');
+  expect(terminal.write).not.toHaveBeenCalled();
 });
 
 it.each([0, 1])('checks authority before delayed Enter %s', async allowedEnters => {
@@ -39,7 +45,7 @@ it('keeps unscoped local paste and Enter bytes unchanged', async () => {
   expect(terminal.write.mock.calls.map(call => call[1])).toEqual(['\x1b[200~', 'abcd', 'efgh', '\x1b[201~', '\r', '\r']);
 });
 
-it('injectPtyText stops multi-line paste chunks and Enter when beforeInput revokes mid-paste', async () => {
+it('injectPtyText stops multi-line paste chunks on chunk 2, closes bracketed paste, and never sends Enter', async () => {
   let live = true;
   terminal.write.mockImplementation((_id, text) => { if (text === 'line1\n') live = false; });
   const pending = injectPtyText(
@@ -50,7 +56,7 @@ it('injectPtyText stops multi-line paste chunks and Enter when beforeInput revok
   );
   const refused = expect(pending).rejects.toThrow('input authority retired');
   await vi.runAllTimersAsync(); await refused;
-  expect(terminal.write.mock.calls.map(call => call[1])).toEqual(['\x1b[200~', 'line1\n']);
+  expect(terminal.write.mock.calls.map(call => call[1])).toEqual(['\x1b[200~', 'line1\n', '\x1b[201~']);
 });
 
 it('injectPtyText checks beforeInput before single-line text and before Enter, while keeping unscoped calls unchanged', async () => {

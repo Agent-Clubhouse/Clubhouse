@@ -36,7 +36,7 @@ import {
 } from '../../shared/remote-group-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 
-export interface GroupParityReply { status: number; body: unknown }
+export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
 
 const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
 const EMBEDDED_POSIX_PATH_RE = /(^|[\s('"`])((?:\/[A-Za-z0-9._@-]+){2,}\/?)/g;
@@ -81,14 +81,16 @@ export interface AnnexGroupParityDeps {
   listCoverage: (groupProjectId?: string) => Promise<GroupProjectCoverage[]>;
   describeRoster: (id: string) => Promise<GroupProjectRosterView>;
   dismissRefusals: (id: string) => Promise<void>;
-  setRetention: (id: string, maxPerTopic: number, maxTotal: number) => Promise<number>;
-  answerAutoJoinOffer: (id: string, accept: boolean) => Promise<GroupProjectMembershipView>;
-  setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor }) => Promise<void>;
+  setRetention: (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => Promise<number>;
+  answerAutoJoinOffer: (id: string, accept: boolean, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  reconcileMembership: () => Promise<void>;
+  setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => Promise<void>;
   describeRoles: (id: string) => Promise<GroupProjectRolesView>;
   getAgentRegistration: (agentId: string) => Promise<{ orchestrator: string; runtime: string } | null>;
   getAgentRuntime: (agentId: string) => Promise<GroupParityRuntimeHandle | null>;
   getPasteSubmitTiming: (orchestrator: string) => Promise<PasteSubmitTiming | undefined>;
   injectPtyText: (agentId: string, message: string, timing: PasteSubmitTiming, beforeInput?: () => void) => Promise<void>;
+  exclusive: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
   withGroupWriteScope: <T>(scope: GroupWriteScope, run: () => Promise<T>) => Promise<T>;
   maxResponseBytes?: number;
 }
@@ -113,8 +115,15 @@ function getDefaultDeps(): AnnexGroupParityDeps {
     },
     describeRoster: async (id) => (await import('./group-project-roster')).groupProjectRoster.describe(id),
     dismissRefusals: async (id) => (await import('./group-project-host')).groupProjectHost.dismissRefusals(id),
-    setRetention: async (id, maxPerTopic, maxTotal) => (await import('./group-project-host')).groupProjectHost.setRetention(id, maxPerTopic, maxTotal),
-    answerAutoJoinOffer: async (id, accept) => (await import('./group-project-membership')).answerAutoJoinOffer(id, accept),
+    setRetention: async (id, maxPerTopic, maxTotal, options) => {
+      const host = (await import('./group-project-host')).groupProjectHost;
+      return options !== undefined ? host.setRetention(id, maxPerTopic, maxTotal, options) : host.setRetention(id, maxPerTopic, maxTotal);
+    },
+    answerAutoJoinOffer: async (id, accept, options) => {
+      const mod = await import('./group-project-membership');
+      return options !== undefined ? mod.answerAutoJoinOffer(id, accept, options) : mod.answerAutoJoinOffer(id, accept);
+    },
+    reconcileMembership: async () => (await import('./group-project-membership')).reconcileAutoJoinMembership(),
     setOwnGrant: async (id, grant, mode, options) => {
       await (await import('./group-project-roles')).setOwnGrant(id, grant, mode, options);
     },
@@ -129,6 +138,7 @@ function getDefaultDeps(): AnnexGroupParityDeps {
       const mod = await import('./agent-runtime/pty-input');
       return beforeInput ? mod.injectPtyText(agentId, message, timing, beforeInput) : mod.injectPtyText(agentId, message, timing);
     },
+    exclusive: async (id, fn) => (await import('./group-project-host')).groupProjectHost.exclusive(id, () => fn()),
     withGroupWriteScope: async (scope, run) => (await import('./group-project-write-authority')).withGroupWriteScope(scope, run),
   };
 }
@@ -136,6 +146,7 @@ function getDefaultDeps(): AnnexGroupParityDeps {
 const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const refuse = (status: number, error: string): GroupParityReply => ({ status, body: { error } });
 const revoked = (): GroupParityReply => refuse(403, 'authorization_revoked');
+const outcomeUnknown = (): GroupParityReply => ({ status: 409, body: { error: 'group_write_outcome_unknown', committed: true }, committed: true });
 
 function decodeSegment(raw: string): string | null {
   try { return decodeURIComponent(raw); } catch {
@@ -428,10 +439,12 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
     try {
       await deps.withGroupWriteScope(scope, () => deps.dismissRefusals(id));
-      if (!authorized()) return revoked();
-      return cappedOk({ dismissed: true });
+      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ dismissed: true });
+      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
     } catch (err) {
-      // telemetry-exempt: revoked authorization and domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (scope.effects.size > 0) return outcomeUnknown();
       if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
       return mapGroupError(err) ?? (() => { throw err; })();
     }
@@ -450,17 +463,22 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     const assertAuthorized = makeAssertAuthorized(authorized);
     const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
     try {
-      const trimmed = await deps.withGroupWriteScope(scope, () => deps.setRetention(id, maxPerTopic, maxTotal));
+      const trimmed = await deps.exclusive(id, () =>
+        deps.withGroupWriteScope(scope, () => deps.setRetention(id, maxPerTopic, maxTotal, { withinExclusive: true })),
+      );
       await deps.touchRegistry();
-      if (!authorized()) return revoked();
-      return cappedOk({ saved: true, trimmed });
+      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ saved: true, trimmed });
+      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
     } catch (err) {
-      // telemetry-exempt: revoked authorization and domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (scope.effects.size > 0) return outcomeUnknown();
       if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
       return mapGroupError(err) ?? (() => { throw err; })();
     }
   }
 
+  // Note: PTY injection does not verify PTY process identity, matching local group-project:inject-message.
   async function injectMessage(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
     if (!authorized()) return revoked();
     if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId' && k !== 'message')) return refuse(400, 'invalid_body');
@@ -488,8 +506,8 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
       if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
       throw err;
     }
-    if (!authorized()) return revoked();
-    return cappedOk({ injected: true });
+    if (!authorized()) return outcomeUnknown();
+    return { ...cappedOk({ injected: true }), committed: true };
   }
 
   async function answerAutoJoinOffer(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
@@ -501,11 +519,19 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     const assertAuthorized = makeAssertAuthorized(authorized);
     const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
     try {
-      const membership = await deps.withGroupWriteScope(scope, () => deps.answerAutoJoinOffer(id, accept));
-      if (!authorized()) return revoked();
-      return cappedOk({ membership: sanitizeMembership(membership) });
+      await deps.exclusive(id, () =>
+        deps.withGroupWriteScope(scope, () => deps.answerAutoJoinOffer(id, accept, { withinExclusive: true, skipReconcile: true })),
+      );
+      // Run global membership reconcile outside BOTH exclusive() and withGroupWriteScope()
+      // so it cannot trip run()'s re-entrancy guard or another group's GroupWriteScope check.
+      await deps.reconcileMembership();
+      const membership = await deps.describeMembership(id);
+      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ membership: sanitizeMembership(membership) });
+      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
     } catch (err) {
-      // telemetry-exempt: revoked authorization and domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (scope.effects.size > 0) return outcomeUnknown();
       if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
       return mapGroupError(err) ?? (() => { throw err; })();
     }
@@ -522,15 +548,21 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
     if (!isRecord(body) || Object.keys(body).some((k) => k !== 'grant' && k !== 'mode')) return refuse(400, 'invalid_body');
     if (!isGroupParityOwnGrant(body.grant) || !isGroupParityOwnGrantMode(body.mode)) return refuse(400, 'invalid_body');
+    const grant = body.grant;
+    const mode = body.mode;
     const assertAuthorized = makeAssertAuthorized(authorized);
     const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
     try {
-      await deps.withGroupWriteScope(scope, () => deps.setOwnGrant(id, body.grant as GroupParityOwnGrant, body.mode as GroupParityOwnGrantMode, { author }));
+      await deps.exclusive(id, () =>
+        deps.withGroupWriteScope(scope, () => deps.setOwnGrant(id, grant, mode, { author, withinExclusive: true })),
+      );
       const roles = await deps.describeRoles(id);
-      if (!authorized()) return revoked();
-      return cappedOk({ roles });
+      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ roles });
+      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
     } catch (err) {
-      // telemetry-exempt: revoked authorization and domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (scope.effects.size > 0) return outcomeUnknown();
       if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
       return mapGroupError(err) ?? (() => { throw err; })();
     }

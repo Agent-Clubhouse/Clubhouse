@@ -6163,15 +6163,31 @@ function groupParityWriteRoute(
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     const peer = findPairedPeer(principal.fingerprint);
     if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(ctx, match, body, authorized),
       );
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+        committed = true;
+      }
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
       // telemetry-exempt: never log raw host paths or group content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       appLog('core:annex', 'warn', 'Annex group parity write failed', { meta: boundedErrorMeta(err) });
       sendJson(ctx.res, 500, { error: errorCode });
     }
@@ -6225,15 +6241,31 @@ async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: Re
   if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
   const peer = findPairedPeer(principal.fingerprint);
   if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  let committed = false;
   try {
     const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, async () =>
       (await getAnnexGroupParity()).setOwnGrant(match[1], body, { label: 'user' }, authorized),
     );
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+      committed = true;
+    }
+    if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+      sendJson(ctx.res, 409, reply.body);
+      return;
+    }
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
     sendPrivateJson(ctx.res, reply.status, reply.body, current);
   } catch (err) {
     // telemetry-exempt: never log raw host paths or group content.
-    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
     appLog('core:annex', 'warn', 'Annex group own grant write failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'group_own_grant_failed' });
   }

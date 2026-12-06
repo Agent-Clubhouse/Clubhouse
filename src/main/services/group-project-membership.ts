@@ -880,15 +880,27 @@ export async function excludeMember(groupProjectId: string, agentId: string, opt
   return describeMembership(gp.id);
 }
 
+/** Reconcile global membership outside any single-group write scope or exclusive lock. */
+export function reconcileAutoJoinMembership(): Promise<void> {
+  return withoutGroupWriteScope(() => runReconcile());
+}
+
 /** Answer the one-time offer: accepting turns auto-join on, so everyone in scope joins. */
-export async function answerAutoJoinOffer(groupProjectId: string, accept: boolean, options: { author?: WriteAuthor } = {}): Promise<GroupProjectMembershipView> {
+export async function answerAutoJoinOffer(
+  groupProjectId: string,
+  accept: boolean,
+  options: { author?: WriteAuthor; withinExclusive?: boolean; skipReconcile?: boolean } = {},
+): Promise<GroupProjectMembershipView> {
   await requireGroupProject(groupProjectId);
   await groupProjectHost.updateMembership(groupProjectId, (draft) => {
     if (draft.autoJoinOffer !== 'pending') return;
     draft.autoJoinOffer = accept ? 'accepted' : 'dismissed';
     if (accept) draft.autoJoin = true;
-  }, options);
-  await runReconcile();
+  }, {
+    ...(options.author !== undefined && { author: options.author }),
+    ...(options.withinExclusive !== undefined && { withinExclusive: options.withinExclusive }),
+  });
+  if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
   return describeMembership(groupProjectId);
 }
 

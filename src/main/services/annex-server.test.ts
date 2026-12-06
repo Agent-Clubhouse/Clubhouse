@@ -15709,8 +15709,13 @@ describe('annex-server', () => {
       const runtimeMod = await import('./agent-runtime');
       const sendMessage = vi.fn(async () => undefined);
       const dismissSpy = vi.spyOn(hostMod.groupProjectHost, 'dismissRefusals').mockResolvedValue(undefined);
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn({ project: {} as never, seq: 1 }));
       const retentionSpy = vi.spyOn(hostMod.groupProjectHost, 'setRetention').mockResolvedValue(3);
       const offerSpy = vi.spyOn(membershipMod, 'answerAutoJoinOffer').mockResolvedValue({
+        groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
+      });
+      const reconcileSpy = vi.spyOn(membershipMod, 'reconcileAutoJoinMembership').mockResolvedValue(undefined);
+      const descMemSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
         groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
       });
       const grantSpy = vi.spyOn(rolesMod, 'setOwnGrant').mockResolvedValue({ deliver: 'allow', wake: 'off', actions: 'off' });
@@ -15737,12 +15742,24 @@ describe('annex-server', () => {
           expect(res.status, `paired POST ${route}`).toBe(200);
         }
         expect(sendMessage).toHaveBeenCalledWith('ping', { source: 'group_project', beforeInput: expect.any(Function) });
-        expect(grantSpy).toHaveBeenCalledWith('gp_w1', 'deliver', 'allow', { author: { label: 'user' } });
+        expect(grantSpy).toHaveBeenCalledWith('gp_w1', 'deliver', 'allow', { author: { label: 'user' }, withinExclusive: true });
+        expect(exclusiveSpy).toHaveBeenCalledTimes(3);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
         expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '' })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '\n'.repeat(128 * 1024) })).status).toBe(200);
         expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x'.repeat(128 * 1024 + 1) })).status).toBe(413);
         expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x', source: 'user' })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/group-projects/gp_w1/own-grants', { grant: 'admin', mode: 'allow' })).status).toBe(400);
+
+        // Post-commit revocation returns 409 group_write_outcome_unknown rather than 403 authorization_revoked.
+        const { beforeGroupWriteEffect } = await import('./group-project-write-authority');
+        dismissSpy.mockImplementationOnce(async (id) => {
+          beforeGroupWriteEffect(id, 'refusals');
+          asUnpaired();
+        });
+        const postCommitRes = await request(port, 'POST', '/api/v1/group-projects/gp_w1/dismiss-refusals', {});
+        expect(postCommitRes.status).toBe(409);
+        expect(JSON.parse(postCommitRes.body)).toEqual({ error: 'group_write_outcome_unknown', committed: true });
 
         for (const [route, body] of writes) {
           asUnpaired();
@@ -15756,7 +15773,7 @@ describe('annex-server', () => {
           expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
         }
       } finally {
-        dismissSpy.mockRestore(); retentionSpy.mockRestore(); offerSpy.mockRestore();
+        dismissSpy.mockRestore(); exclusiveSpy.mockRestore(); retentionSpy.mockRestore(); offerSpy.mockRestore(); reconcileSpy.mockRestore(); descMemSpy.mockRestore();
         grantSpy.mockRestore(); rolesSpy.mockRestore(); regSpy.mockRestore(); rtSpy.mockRestore();
       }
     });
