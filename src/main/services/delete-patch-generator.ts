@@ -192,7 +192,7 @@ async function sourceSnapshot(root: string, current: () => void, retainMetadata 
           if (filtered.kind === 'omit') {
             if (cleanHead && isEmptySessionConfigSkeleton(key, cleanHead.text)) exportedContent = cleanHead.bytes;
             else continue;
-          } else {
+          } else if (filtered.kind === 'replace') {
             const headCanon = cleanHead ? canonicalJsonText(cleanHead.text) : null;
             const nextCanon = canonicalJsonText(filtered.content);
             exportedContent = cleanHead && headCanon !== null && headCanon === nextCanon

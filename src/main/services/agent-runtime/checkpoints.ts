@@ -65,8 +65,10 @@ const COMMIT_ENV = {
 };
 /** Paths passed to these commands are file names, never patterns. */
 const LITERAL = { GIT_LITERAL_PATHSPECS: '1' };
-const SESSION_CONFIG_EXCLUDE_SPECS = SESSION_CONFIG_FILES.flatMap((file) => [`:(exclude,glob,icase)${file}`, `:(exclude,glob,icase)**/${file}`]);
-const SESSION_CONFIG_LIST_SPECS = SESSION_CONFIG_FILES.flatMap((file) => [`:(glob,icase)${file}`, `:(glob,icase)**/${file}`]);
+// `:(glob,icase)**/<file>` matches both root and nested paths case-insensitively
+// without triggering git add's literal-pathspec error when a file is gitignored.
+const SESSION_CONFIG_EXCLUDE_SPECS = SESSION_CONFIG_FILES.map((file) => `:(exclude,glob,icase)**/${file}`);
+const SESSION_CONFIG_LIST_SPECS = SESSION_CONFIG_FILES.map((file) => `:(glob,icase)**/${file}`);
 const MISSING_GIT_PATH_RE = /unknown revision|bad revision 'HEAD'|Needed a single revision|exists on disk, but not in|does not exist in|Not a valid object name HEAD/i;
 
 type SanitizedIndexOp =

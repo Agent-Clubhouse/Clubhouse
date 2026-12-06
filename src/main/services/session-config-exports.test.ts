@@ -227,7 +227,7 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     });
     expect(delSnapshot.manifest.deletions).toEqual(['.mcp.json']);
     const verifiedDel = await verifyHandoffSnapshot(delSnapshot.root, delSnapshot.manifest, {
-      fileCount: delSnapshot.manifest.files.length,
+      fileCount: delSnapshot.manifest.files.length + delSnapshot.manifest.deletions.length,
       totalBytes: delSnapshot.manifest.total_bytes,
       sha256: delSnapshot.manifest.manifest_sha256,
     });
