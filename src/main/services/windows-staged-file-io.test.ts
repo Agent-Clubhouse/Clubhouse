@@ -169,4 +169,22 @@ describe('Windows native IO and shared journal with a portable handle fake', () 
     expect(await saves.operation(target, { op: 'saveCheck' }, owner, current)).toMatchObject({ supported: false, reason: 'unsupported_windows_named_streams' });
     expect([...sys.nodes.keys()].sort()).toEqual(['C:\\', 'C:\\project', target].sort());
   });
+  it('commits without a false changed_since_read when a 64-bit NTFS nodeIno exceeds MAX_SAFE_INTEGER (#4596)', async () => {
+    const highNtfsIno = ((33n << 48n) | 12345n).toString();
+    expect(String(Number(highNtfsIno))).not.toBe(highNtfsIno);
+    sys.nodes.get(target)!.id = highNtfsIno;
+    const session = await begin(); await upload(session);
+    expect(await call({ op: 'saveCommit', session })).toMatchObject({ state: 'committed' });
+    expect(sys.publications).toBe(1);
+    expect(sys.nodes.get(target)!.bytes).toEqual(draft);
+  });
+  it('still refuses real drift on a high-nodeIno file via exact native witness (#4596)', async () => {
+    const highNtfsIno = ((33n << 48n) | 12345n).toString();
+    sys.nodes.get(target)!.id = highNtfsIno;
+    const session = await begin(); await upload(session);
+    sys.nodes.get(target)!.revision++;
+    await expect(call({ op: 'saveCommit', session })).rejects.toThrow('changed_since_read');
+    expect(sys.publications).toBe(0);
+    expect(sys.nodes.get(target)!.bytes).toEqual(original);
+  });
 });
