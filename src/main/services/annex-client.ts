@@ -130,30 +130,44 @@ import {
 } from '../../shared/remote-managed-reads';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import {
+  GROUP_PARITY_INJECT_MESSAGE_PATH,
   GROUP_PARITY_MAX_LIST_LIMIT,
+  GROUP_PARITY_MAX_MESSAGE_BYTES,
   GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH,
   GROUP_PARITY_SCOPE_OPTIONS_PATH,
+  groupParityAutoJoinOfferPath,
   groupParityCoveragePath,
+  groupParityDismissRefusalsPath,
   groupParityEstimateTrimPath,
   groupParityHostViewPath,
   groupParityListPath,
   groupParityMembersPath,
   groupParityOperationsPath,
+  groupParityOwnGrantsPath,
   groupParityRetentionPath,
   groupParityRosterPath,
+  isGroupParityOwnGrant,
+  isGroupParityOwnGrantMode,
   isValidGroupMembershipOptionsInput,
   isValidGroupParityId,
   isValidGroupScopeInput,
+  type GroupParityOwnGrant,
+  type GroupParityOwnGrantMode,
+  type RemoteGroupAnswerAutoJoinOfferResponse,
   type RemoteGroupCoverageResponse,
+  type RemoteGroupDismissRefusalsResponse,
   type RemoteGroupEstimateTrimResponse,
   type RemoteGroupHostViewResponse,
+  type RemoteGroupInjectMessageResponse,
   type RemoteGroupListResponse,
   type RemoteGroupMembersResponse,
   type RemoteGroupOperationsResponse,
   type RemoteGroupPreviewAutoJoinResponse,
   type RemoteGroupRetentionConfigResponse,
   type RemoteGroupRosterResponse,
+  type RemoteGroupSaveRetentionResponse,
   type RemoteGroupScopeOptionsResponse,
+  type RemoteGroupSetOwnGrantResponse,
 } from '../../shared/remote-group-parity';
 import type { GroupProjectMembershipOptions } from '../../shared/group-project-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
@@ -5157,6 +5171,54 @@ export async function requestGroupParityCoverage(
 export async function requestGroupParityRoster(fingerprint: string, groupProjectId: string): Promise<RemoteGroupRosterResponse> {
   if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
   return await satelliteHttpsRequest(fingerprint, 'GET', groupParityRosterPath(groupProjectId)) as RemoteGroupRosterResponse;
+}
+
+export async function requestGroupParityDismissRefusals(fingerprint: string, groupProjectId: string): Promise<RemoteGroupDismissRefusalsResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityDismissRefusalsPath(groupProjectId), {}) as RemoteGroupDismissRefusalsResponse;
+}
+
+export async function requestGroupParitySaveRetentionConfig(
+  fingerprint: string,
+  groupProjectId: string,
+  maxPerTopic: number,
+  maxTotal: number,
+): Promise<RemoteGroupSaveRetentionResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!Number.isSafeInteger(maxPerTopic) || maxPerTopic < 1 || !Number.isSafeInteger(maxTotal) || maxTotal < 1) throw new Error('Invalid retention limits');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityRetentionPath(groupProjectId), { maxPerTopic, maxTotal }) as RemoteGroupSaveRetentionResponse;
+}
+
+export async function requestGroupParityInjectMessage(
+  fingerprint: string,
+  agentId: string,
+  message: string,
+): Promise<RemoteGroupInjectMessageResponse> {
+  if (!isValidGroupParityId(agentId)) throw new Error('Invalid agentId');
+  if (typeof message !== 'string' || message.length === 0 || Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) throw new Error('Invalid message');
+  return await satelliteHttpsRequest(fingerprint, 'POST', GROUP_PARITY_INJECT_MESSAGE_PATH, { agentId, message }) as RemoteGroupInjectMessageResponse;
+}
+
+export async function requestGroupParityAnswerAutoJoinOffer(
+  fingerprint: string,
+  groupProjectId: string,
+  accept: boolean,
+): Promise<RemoteGroupAnswerAutoJoinOfferResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (typeof accept !== 'boolean') throw new Error('Invalid accept');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityAutoJoinOfferPath(groupProjectId), { accept }) as RemoteGroupAnswerAutoJoinOfferResponse;
+}
+
+export async function requestGroupParitySetOwnGrant(
+  fingerprint: string,
+  groupProjectId: string,
+  grant: GroupParityOwnGrant,
+  mode: GroupParityOwnGrantMode,
+): Promise<RemoteGroupSetOwnGrantResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isGroupParityOwnGrant(grant)) throw new Error('Invalid grant');
+  if (!isGroupParityOwnGrantMode(mode)) throw new Error('Invalid mode');
+  return await satelliteHttpsRequest(fingerprint, 'POST', groupParityOwnGrantsPath(groupProjectId), { grant, mode }) as RemoteGroupSetOwnGrantResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

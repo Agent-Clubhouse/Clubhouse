@@ -9,6 +9,7 @@ import type {
   GroupProjectMembershipOptions,
   GroupProjectMembershipView,
   GroupProjectOperations,
+  GroupProjectRolesView,
   GroupProjectScope,
   GroupProjectScopeOptions,
 } from './group-project-types';
@@ -17,6 +18,20 @@ import type { GroupProjectRosterView } from './group-project-roster';
 export const GROUP_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const GROUP_PARITY_MAX_LIST_LIMIT = 200;
 export const GROUP_PARITY_MAX_EXCLUDED = 500;
+export const GROUP_PARITY_MAX_MESSAGE_BYTES = 128 * 1024;
+/** Body cap for inject-message covering worst-case 6x JSON escaping of GROUP_PARITY_MAX_MESSAGE_BYTES plus envelope headroom. */
+export const GROUP_PARITY_INJECT_BODY_MAX_BYTES = 1024 * 1024;
+
+export type GroupParityOwnGrant = 'deliver' | 'wake' | 'actions';
+export type GroupParityOwnGrantMode = 'allow' | 'off';
+
+export function isGroupParityOwnGrant(value: unknown): value is GroupParityOwnGrant {
+  return value === 'deliver' || value === 'wake' || value === 'actions';
+}
+
+export function isGroupParityOwnGrantMode(value: unknown): value is GroupParityOwnGrantMode {
+  return value === 'allow' || value === 'off';
+}
 
 const GROUP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -68,9 +83,15 @@ export interface RemoteGroupCoverageResponse {
   next: number | null;
 }
 export interface RemoteGroupRosterResponse { roster: GroupProjectRosterView }
+export interface RemoteGroupDismissRefusalsResponse { dismissed: true }
+export interface RemoteGroupSaveRetentionResponse { saved: true; trimmed: number }
+export interface RemoteGroupInjectMessageResponse { injected: true }
+export interface RemoteGroupAnswerAutoJoinOfferResponse { membership: GroupProjectMembershipView }
+export interface RemoteGroupSetOwnGrantResponse { roles: GroupProjectRolesView }
 
 export const GROUP_PARITY_SCOPE_OPTIONS_PATH = '/api/v1/group-projects/scope-options';
 export const GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH = '/api/v1/group-projects/preview-auto-join';
+export const GROUP_PARITY_INJECT_MESSAGE_PATH = '/api/v1/group-projects/inject-message';
 
 export function groupParityListPath(options?: { offset?: number; limit?: number }): string {
   const qs = new URLSearchParams();
@@ -104,4 +125,13 @@ export function groupParityCoveragePath(options?: { groupProjectId?: string; off
 }
 export function groupParityRosterPath(id: string): string {
   return `/api/v1/group-projects/${encodeURIComponent(id)}/roster`;
+}
+export function groupParityDismissRefusalsPath(id: string): string {
+  return `/api/v1/group-projects/${encodeURIComponent(id)}/dismiss-refusals`;
+}
+export function groupParityAutoJoinOfferPath(id: string): string {
+  return `/api/v1/group-projects/${encodeURIComponent(id)}/auto-join-offer`;
+}
+export function groupParityOwnGrantsPath(id: string): string {
+  return `/api/v1/group-projects/${encodeURIComponent(id)}/own-grants`;
 }

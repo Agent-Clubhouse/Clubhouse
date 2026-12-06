@@ -1685,10 +1685,15 @@ class GroupProjectHostService {
   async dismissRefusals(id: string): Promise<void> {
     await this.serial(this.fileChains, 'refusals', async () => {
       const items = (await this.loadRefusals()).filter((r) => r.groupProjectId !== id);
-      await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>);
+      assertGroupWriteCurrent(id);
+      const precondition = groupWritePrecondition(id, 'refusals');
+      if (precondition) await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>, { precondition });
+      else await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>);
       this.refusals = items;
     });
-    // The refusals are seen; their statuses go with them. Applied and waiting ones stay.
+    // Runs after the refusals commit: clearing matching refused settled entries is best-effort
+    // cleanup on a separate file chain (the statuses age out on their own) and must not abort or
+    // claim rollback of the already-committed refusals dismissal.
     await this.serial(this.fileChains, 'operations', async () => {
       const current = await this.loadSettled();
       const items = current.filter((op) => !(op.groupProjectId === id && op.outcome.status === 'refused'));

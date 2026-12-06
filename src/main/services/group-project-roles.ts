@@ -52,7 +52,12 @@ export function groupProjectMay(gp: Pick<GroupProject, 'metadata'>, grant: Group
 }
 
 /** Change the group project's own grants. */
-export async function setOwnGrant(groupProjectId: string, grant: GroupProjectOwnGrant, mode: 'allow' | 'off', options: { author?: WriteAuthor } = {}): Promise<GroupProjectOwnGrants> {
+export async function setOwnGrant(
+  groupProjectId: string,
+  grant: GroupProjectOwnGrant,
+  mode: 'allow' | 'off',
+  options: { author?: WriteAuthor; withinExclusive?: boolean } = {},
+): Promise<GroupProjectOwnGrants> {
   const gp = await groupProjectHost.get(groupProjectId);
   if (!gp) throw new Error(`Group project ${groupProjectId} does not exist.`);
   const next = { ...ownGrantsOf(gp), [grant]: mode };
