@@ -1133,10 +1133,13 @@ describe('Auto (#2671)', () => {
     W.enabled = ['claude-code', 'antigravity-cli'];
     W.copilotAuto = false;
     W.budget = defaultAutoBudgetPolicy();
-    W.lists.set('antigravity-cli', live([
-      m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' }),
-      m('gemini-3-pro'),
-    ]));
+    W.lists.set('antigravity-cli', {
+      ...live([
+        m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' }),
+        m('gemini-3-pro'),
+      ]),
+      fetchedAt: now,
+    });
     W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 50, resetsAt: weeklyReset } });
     // Partner Models 5h is exhausted/null/expired, while Gemini Models is healthy (weekly 11%, 5h 20%).
     W.quota.set('antigravity-cli', {
@@ -1198,7 +1201,7 @@ describe('Auto (#2671)', () => {
     W.enabled = ['claude-code', 'antigravity-cli'];
     W.copilotAuto = false;
     W.budget = defaultAutoBudgetPolicy();
-    W.lists.set('antigravity-cli', live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]));
+    W.lists.set('antigravity-cli', { ...live([m('default', [], { isDefault: true, resolvedId: 'gemini-3-pro' })]), fetchedAt: now });
     W.quota.set('claude-code', { ...known, asOf: new Date(now).toISOString(), weekly: { usedPercent: 60, resetsAt: weeklyReset } });
     W.quota.set('antigravity-cli', rawQuota);
     const chosen = await decided();
