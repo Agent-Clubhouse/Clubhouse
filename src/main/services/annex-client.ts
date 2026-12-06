@@ -4772,13 +4772,22 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export async function requestProjectRepoKeys(fingerprint: string): Promise<Record<string, string>> {
+export async function requestProjectRepoKeys(
+  fingerprint: string,
+): Promise<{ repoKeys: Record<string, string>; truncated?: boolean }> {
   const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/projects/repo-keys');
-  if (!isRecordObject(res) || !isRecordObject(res.repoKeys)
-    || Object.values(res.repoKeys).some((v) => typeof v !== 'string')) {
+  if (
+    !isRecordObject(res)
+    || !isRecordObject(res.repoKeys)
+    || Object.values(res.repoKeys).some((v) => typeof v !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
     throw new Error('Invalid project repo-keys response');
   }
-  return res.repoKeys as Record<string, string>;
+  return {
+    repoKeys: res.repoKeys as Record<string, string>,
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectCheckGit(fingerprint: string, projectId: string): Promise<boolean> {
@@ -4799,14 +4808,24 @@ export async function requestProjectGitInit(fingerprint: string, projectId: stri
   return res.ok;
 }
 
-export async function requestProjectReorder(fingerprint: string, orderedIds: string[]): Promise<import('../../shared/types').Project[]> {
+export async function requestProjectReorder(
+  fingerprint: string,
+  orderedIds: string[],
+): Promise<{ projects: import('../../shared/types').Project[]; truncated?: boolean }> {
   for (const id of orderedIds) assertParityId(id, 'projectId');
   const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/reorder', { orderedIds });
-  if (!isRecordObject(res) || !Array.isArray(res.projects)
-    || res.projects.some((p) => !isRecordObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || typeof p.path !== 'string')) {
+  if (
+    !isRecordObject(res)
+    || !Array.isArray(res.projects)
+    || res.projects.some((p) => !isRecordObject(p) || typeof p.id !== 'string' || typeof p.name !== 'string' || typeof p.path !== 'string')
+    || (res.truncated !== undefined && typeof res.truncated !== 'boolean')
+  ) {
     throw new Error('Invalid project reorder response');
   }
-  return res.projects as import('../../shared/types').Project[];
+  return {
+    projects: res.projects as import('../../shared/types').Project[],
+    ...(res.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function requestProjectClubhouseFiles(fingerprint: string, projectId: string): Promise<string[]> {

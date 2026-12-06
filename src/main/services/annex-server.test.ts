@@ -15496,6 +15496,37 @@ describe('annex-server', () => {
         error: 'authorization_revoked_after_commit',
         committed: true,
       });
+
+      // S2: when revocation lands after the handler commits and returns a committed 200,
+      // the route wrapper maps it to 409 committed rather than 403.
+      const stateStore = await import('./project-state-store');
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      vi.mocked(stateStore.isProjectStateReady).mockReturnValue(true);
+      vi.mocked(stateStore.applyProjectStateChange).mockReturnValueOnce(true);
+      vi.spyOn(stateStore, 'getProjectState').mockImplementationOnce(() => {
+        asUnpaired();
+        return { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 21 };
+      });
+      const wrapperCommittedRes = await request(port, 'POST', '/api/v1/projects/state', {
+        op: { type: 'setIdleDays', days: 21 },
+      });
+      expect(wrapperCommittedRes.status).toBe(409);
+      expect(JSON.parse(wrapperCommittedRes.body)).toEqual({
+        error: 'authorization_revoked_after_commit',
+        committed: true,
+      });
+
+      // S1: oversized POST bodies return 413 payload_too_large on project parity and app parity routes.
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      const oversizedProjectBody = { orderedIds: ['a'.repeat(1700 * 1024)] };
+      const project413 = await request(port, 'POST', '/api/v1/projects/reorder', oversizedProjectBody);
+      expect(project413.status).toBe(413);
+      expect(JSON.parse(project413.body)).toEqual({ error: 'payload_too_large' });
+
+      const oversizedAppBody = { fingerprint: 'aa:bb', name: 'x'.repeat(140 * 1024) };
+      const app413 = await request(port, 'POST', '/api/v1/annex/devices/rename', oversizedAppBody);
+      expect(app413.status).toBe(413);
+      expect(JSON.parse(app413.body)).toEqual({ error: 'payload_too_large' });
     });
   });
 

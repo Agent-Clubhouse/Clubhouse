@@ -599,10 +599,16 @@ async function writeStoreInner(
     beforeCommit?.();
     if (retirement) await fsp.writeFile(tmpPath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     else await fsp.writeFile(tmpPath, body, 'utf-8');
-    // Guarded callers retain their exact evidence through every native rename attempt.
-    const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
-    if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
-    await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
+    try {
+      // Guarded callers retain their exact evidence through every native rename attempt.
+      const staged = retirement ? retirementFileWitness(tmpPath, RETIREMENT_REGISTRY_MAX_BYTES) : undefined;
+      if (staged && !staged.bytes.equals(Buffer.from(body, 'utf8'))) throw new Error('Retirement registry staging changed.');
+      await renameStore(tmpPath, storePath, beforeCommit && (() => { staged?.check(); beforeCommit(); }));
+    } catch (err) {
+      // telemetry-exempt: best-effort cleanup of staged temp file before rethrowing the commit failure
+      try { await fsp.unlink(tmpPath); } catch { /* telemetry-exempt: staged temp file may already be gone */ }
+      throw err;
+    }
   });
 
   appLog('core:project-store', 'info', `Wrote ${store.projects.length} project(s) to disk`, {

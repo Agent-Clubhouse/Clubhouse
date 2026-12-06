@@ -544,10 +544,10 @@ describe('annex-client', () => {
         }
         return {};
       }, async (asked) => {
-        await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({ p1: 'github.com/org/repo' });
+        await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({ repoKeys: { p1: 'github.com/org/repo' } });
         await expect(annexClient.requestProjectCheckGit(fingerprint, 'p1')).resolves.toBe(true);
         await expect(annexClient.requestProjectGitInit(fingerprint, 'p1')).resolves.toBe(true);
-        await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual([{ id: 'p1', name: 'P1', path: '/p1' }]);
+        await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual({ projects: [{ id: 'p1', name: 'P1', path: '/p1' }] });
         await expect(annexClient.requestProjectClubhouseFiles(fingerprint, 'p1')).resolves.toEqual(['agents.json']);
         await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setIdleDays', days: 14 })).resolves.toMatchObject({ idleDays: 14 });
         expect(stateBody).toEqual({ op: { type: 'setIdleDays', days: 14 } });
@@ -564,6 +564,22 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setPinned', projectId: '../bad', pinned: true })).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'forget', projectIds: ['../bad'] })).rejects.toThrow(/invalid/i);
         expect(asked).toHaveLength(6);
+      });
+
+      // Preserves truncated flag on repo-keys and reorder replies.
+      await host((route) => {
+        if (route === '/api/v1/projects/repo-keys') return { repoKeys: { p1: 'github.com/org/repo' }, truncated: true };
+        if (route === '/api/v1/projects/reorder') return { projects: [{ id: 'p1', name: 'P1', path: '/p1' }], truncated: true };
+        return {};
+      }, async () => {
+        await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({
+          repoKeys: { p1: 'github.com/org/repo' },
+          truncated: true,
+        });
+        await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual({
+          projects: [{ id: 'p1', name: 'P1', path: '/p1' }],
+          truncated: true,
+        });
       });
 
       // Malformed server response shapes are rejected on all 6 #4675 client helpers.

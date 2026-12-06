@@ -944,6 +944,8 @@ describe('reorder', () => {
       ).rejects.toThrow('authorization_revoked');
       expect(fsp.writeFile).toHaveBeenCalledTimes(1);
       expect(fsp.rename).not.toHaveBeenCalled();
+      expect(fsp.unlink).toHaveBeenCalledTimes(1);
+      expect(fsp.unlink).toHaveBeenCalledWith(vi.mocked(fsp.writeFile).mock.calls[0][0]);
       expect(listener).not.toHaveBeenCalled();
     } finally {
       unsub();

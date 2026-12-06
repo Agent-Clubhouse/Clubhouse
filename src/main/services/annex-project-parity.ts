@@ -3,7 +3,14 @@
  * project reorder, confined .clubhouse file listing, and project state apply.
  *
  * Every handler delegates to the same host services and validation as the
- * local IPC handlers in src/main/ipc/project-handlers.ts.
+ * local IPC handlers in src/main/ipc/project-handlers.ts, with deliberate
+ * remote hardening differences:
+ * - `check-git` and `git-init` additionally enforce `assertAllowedPath` on the
+ *   registered project path (local IPC handlers do not call `assertAllowedPath`).
+ * - `clubhouse-files` (`listClubhouseFilesConfined`) skips symlinks, sorts
+ *   entries deterministically, enforces entry-count and UTF-8 byte caps with a
+ *   `truncated` flag, and fails closed on unexpected read errors instead of
+ *   swallowing them to `[]` as local `project:list-clubhouse-files` does.
  */
 import { execFile } from 'child_process';
 import * as fsp from 'fs/promises';
@@ -23,6 +30,11 @@ import { repoKeysFor } from './project-repo-keys';
 import * as projectStateStore from './project-state-store';
 import * as projectStore from './project-store';
 
+export interface ConfinedClubhouseFilesResult {
+  files: string[];
+  truncated: boolean;
+}
+
 export interface AnnexProjectParityDeps {
   listProjects: () => Promise<Project[]>;
   reorderProjects: (orderedIds: string[], precondition?: () => void) => Promise<Project[]>;
@@ -30,7 +42,7 @@ export interface AnnexProjectParityDeps {
   isInsideGitRepo: (dirPath: string) => Promise<boolean>;
   gitInit: (dirPath: string) => Promise<boolean>;
   assertAllowedPath: (dirPath: string) => Promise<void>;
-  listClubhouseFiles: (projectPath: string) => Promise<string[]>;
+  listClubhouseFiles: (projectPath: string) => Promise<string[] | ConfinedClubhouseFilesResult>;
   isProjectStateReady: () => boolean;
   applyProjectStateChange: (op: ProjectStateOp) => boolean;
   getProjectState: () => ProjectState;
@@ -184,31 +196,40 @@ function capProjectState(state: ProjectState): { state: ProjectState; truncated:
 }
 
 /** Recursively lists entries under `<projectPath>/.clubhouse` without following symlinks. */
-export async function listClubhouseFilesConfined(projectPath: string): Promise<string[]> {
+export async function listClubhouseFilesConfined(
+  projectPath: string,
+  limits?: { maxFiles?: number; maxBytes?: number },
+): Promise<ConfinedClubhouseFilesResult> {
+  const maxFiles = limits?.maxFiles ?? MAX_CLUBHOUSE_FILES;
+  const maxBytes = limits?.maxBytes ?? MAX_CLUBHOUSE_FILES_BYTES;
   const clubhouseDir = path.join(projectPath, '.clubhouse');
   let rootStat: Awaited<ReturnType<typeof fsp.lstat>>;
   try {
     rootStat = await fsp.lstat(clubhouseDir);
   } catch {
     // telemetry-exempt: missing .clubhouse directory is an expected empty result
-    return [];
+    return { files: [], truncated: false };
   }
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return { files: [], truncated: false };
 
-  const results: string[] = [];
+  const files: string[] = [];
   let bytes = 2; // []
+  let truncated = false;
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    if (results.length >= MAX_CLUBHOUSE_FILES || bytes >= MAX_CLUBHOUSE_FILES_BYTES) return;
+    if (truncated) return;
     const entries = await fsp.readdir(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (results.length >= MAX_CLUBHOUSE_FILES || bytes >= MAX_CLUBHOUSE_FILES_BYTES) break;
+      if (truncated) break;
       if (entry.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const item = entry.isDirectory() ? `${rel}/` : rel;
       const entryBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1;
-      if (bytes + entryBytes > MAX_CLUBHOUSE_FILES_BYTES) break;
-      results.push(item);
+      if (files.length >= maxFiles || bytes + entryBytes > maxBytes) {
+        truncated = true;
+        break;
+      }
+      files.push(item);
       bytes += entryBytes;
       if (entry.isDirectory()) {
         await walk(path.join(dir, entry.name), rel);
@@ -216,7 +237,7 @@ export async function listClubhouseFilesConfined(projectPath: string): Promise<s
     }
   };
   await walk(clubhouseDir, '');
-  return results;
+  return { files, truncated };
 }
 
 export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
@@ -273,9 +294,10 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!project) return refuse(404, 'project_not_found');
     const pathRefusal = await checkPathAllowed(project.path, authorized);
     if (pathRefusal) return pathRefusal;
+    if (!authorized()) return revoked();
     const ok = await deps.gitInit(project.path);
     if (!authorized()) return ok ? committedAfterRevoke() : revoked();
-    return { status: 200, body: { ok } };
+    return { status: 200, body: { ok }, ...(ok ? { committed: true } : {}) };
   }
 
   async function reorderProjects(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
@@ -304,7 +326,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     deps.broadcastSnapshotRefresh();
     if (!authorized()) return committedAfterRevoke();
     const { projects: bounded, truncated } = capProjectsReply(projects);
-    return { status: 200, body: truncated ? { projects: bounded, truncated: true } : { projects: bounded } };
+    return { status: 200, body: truncated ? { projects: bounded, truncated: true } : { projects: bounded }, committed: true };
   }
 
   async function listClubhouseFiles(projectIdRaw: string, authorized: () => boolean): Promise<AppParityReply> {
@@ -316,9 +338,12 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!project) return refuse(404, 'project_not_found');
     const pathRefusal = await checkPathAllowed(project.path, authorized);
     if (pathRefusal) return pathRefusal;
-    const rawFiles = await deps.listClubhouseFiles(project.path);
+    const rawResult = await deps.listClubhouseFiles(project.path);
     if (!authorized()) return revoked();
-    const { files, truncated } = capClubhouseFiles(rawFiles);
+    const rawFiles = Array.isArray(rawResult) ? rawResult : rawResult.files;
+    const walkerTruncated = !Array.isArray(rawResult) && rawResult.truncated === true;
+    const { files, truncated: capTruncated } = capClubhouseFiles(rawFiles);
+    const truncated = walkerTruncated || capTruncated;
     return { status: 200, body: truncated ? { files, truncated: true } : { files } };
   }
 
@@ -349,7 +374,7 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     deps.broadcastSnapshotRefresh();
     if (!authorized()) return changed ? committedAfterRevoke() : revoked();
     const { state, truncated } = capProjectState(deps.getProjectState());
-    return { status: 200, body: truncated ? { state, truncated: true } : { state } };
+    return { status: 200, body: truncated ? { state, truncated: true } : { state }, ...(changed ? { committed: true } : {}) };
   }
 
   return {

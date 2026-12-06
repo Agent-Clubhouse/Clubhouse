@@ -74,6 +74,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(await host.gitInit('proj_a', {}, () => true)).toEqual({
       status: 200,
       body: { ok: true },
+      committed: true,
     });
     expect(deps.gitInit).toHaveBeenCalledWith(PROJECT_A.path);
 
@@ -106,7 +107,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     const host = createAnnexProjectParityHost(deps);
 
     const res = await host.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, () => true);
-    expect(res).toEqual({ status: 200, body: { projects: [PROJECT_B, PROJECT_A] } });
+    expect(res).toEqual({ status: 200, body: { projects: [PROJECT_B, PROJECT_A] }, committed: true });
     expect((res.body as { projects: Project[] }).projects[1].displayName).toBe('Alpha 🚀 (main)');
     expect((res.body as { projects: Project[] }).projects[1].emoji).toBe('🔥');
     expect(deps.reorderProjects).toHaveBeenCalledWith(['proj_b', 'proj_a'], expect.any(Function));
@@ -135,18 +136,28 @@ describe('annex-project-parity host handlers (#4675)', () => {
     fs.symlinkSync(outside, path.join(root, '.clubhouse', 'agents', 'linked-sub'));
     fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, '.clubhouse', 'agents', 'linked-file'));
 
-    const files = await listClubhouseFilesConfined(root);
+    const { files, truncated } = await listClubhouseFilesConfined(root);
+    expect(truncated).toBe(false);
     expect(files).toContain('agents.json');
     expect(files).toContain('agents/');
     expect(files).toContain('agents/a1.json');
     expect(files.some((entry) => entry.includes('secret.txt'))).toBe(false);
     expect(files.some((entry) => entry.includes('escape') || entry.includes('linked-sub') || entry.includes('linked-file'))).toBe(false);
 
+    // Walker reports truncation visibly when hitting file-count or byte caps.
+    const countCapped = await listClubhouseFilesConfined(root, { maxFiles: 2 });
+    expect(countCapped.files).toHaveLength(2);
+    expect(countCapped.truncated).toBe(true);
+
+    const byteCapped = await listClubhouseFilesConfined(root, { maxBytes: 24 });
+    expect(byteCapped.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(byteCapped.files), 'utf8')).toBeLessThanOrEqual(24);
+
     // Third escape route: .clubhouse itself is a symlink to an outside folder.
     const symlinkedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-parity-rootlink-'));
     tempDirs.push(symlinkedRoot);
     fs.symlinkSync(outside, path.join(symlinkedRoot, '.clubhouse'));
-    expect(await listClubhouseFilesConfined(symlinkedRoot)).toEqual([]);
+    expect(await listClubhouseFilesConfined(symlinkedRoot)).toEqual({ files: [], truncated: false });
 
     const host = createAnnexProjectParityHost(makeDeps({
       listProjects: vi.fn(async () => [{ id: 'proj_a', name: 'Alpha', path: root }]),
@@ -154,7 +165,17 @@ describe('annex-project-parity host handlers (#4675)', () => {
     }));
     const res = await host.listClubhouseFiles('proj_a', () => true);
     expect(res.status).toBe(200);
-    expect((res.body as { files: string[] }).files).toContain('agents.json');
+    expect((res.body as { files: string[]; truncated?: boolean }).files).toContain('agents.json');
+    expect((res.body as { truncated?: boolean }).truncated).toBeUndefined();
+
+    // Host surfaces walker-level truncation directly in the reply.
+    const truncatedHost = createAnnexProjectParityHost(makeDeps({
+      listProjects: vi.fn(async () => [{ id: 'proj_a', name: 'Alpha', path: root }]),
+      listClubhouseFiles: (p) => listClubhouseFilesConfined(p, { maxFiles: 2 }),
+    }));
+    const truncRes = await truncatedHost.listClubhouseFiles('proj_a', () => true);
+    expect(truncRes.status).toBe(200);
+    expect(truncRes.body).toEqual({ files: countCapped.files, truncated: true });
   });
 
   it('caps oversized repoKeys and clubhouse-files replies by UTF-8 bytes and reports truncated', async () => {
@@ -190,6 +211,7 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(res).toEqual({
       status: 200,
       body: { state: { ...DEFAULT_PROJECT_STATE, idleDays: 14 } },
+      committed: true,
     });
     expect(deps.applyProjectStateChange).toHaveBeenCalledWith({ type: 'setIdleDays', days: 14 });
     expect(vi.mocked(deps.applyProjectStateChange).mock.calls[0]).toHaveLength(1);

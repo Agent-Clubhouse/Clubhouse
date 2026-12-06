@@ -5493,7 +5493,7 @@ function projectParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
+      if (isBodyTooLarge(err)) {
         sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
@@ -5501,19 +5501,35 @@ function projectParityWriteRoute(
       return;
     }
     if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(ctx, match, body, authorized),
       );
+      committed = reply.committed === true;
       if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
         sendJson(ctx.res, 409, reply.body);
         return;
       }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
       // telemetry-exempt: never log raw host paths or project settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       appLog('core:annex', 'warn', 'Annex project parity write failed', { meta: boundedErrorMeta(err) });
       sendJson(ctx.res, 500, { error: errorCode });
     }
@@ -5602,8 +5618,8 @@ function agentParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
-        sendJson(ctx.res, 413, { error: 'payload_too_large' });
+      if (isBodyTooLarge(err)) {
+        sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
       sendJson(ctx.res, 400, { error: 'invalid_body' });
@@ -5716,7 +5732,7 @@ function appParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw write payload.
-      if (err instanceof Error && err.message === 'body_too_large') {
+      if (isBodyTooLarge(err)) {
         sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' });
         return;
       }
@@ -5729,19 +5745,35 @@ function appParityWriteRoute(
       sendJson(ctx.res, 403, { error: 'authorization_revoked' });
       return;
     }
+    let committed = false;
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
         run(ctx, match, body, authorized),
       );
+      committed = reply.committed === true;
       if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
         sendJson(ctx.res, 409, reply.body);
         return;
       }
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       sendPrivateJson(ctx.res, reply.status, reply.body, current);
     } catch (err) {
       // telemetry-exempt: never log raw host paths or settings content.
-      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!authorized()) {
+        if (committed) {
+          sendJson(ctx.res, 409, { error: 'authorization_revoked_after_commit', committed: true });
+          return;
+        }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
       appLog('core:annex', 'warn', 'Annex app parity write failed', { meta: boundedErrorMeta(err) });
       sendJson(ctx.res, 500, { error: errorCode });
     }
@@ -6083,7 +6115,7 @@ function managedReadRoute(
         if (raw.length > 0) body = JSON.parse(raw);
       } catch (err) {
         // telemetry-exempt: never log raw preview setup or settings payloads.
-        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
         sendJson(ctx.res, 400, { error: 'invalid_body' });
         return;
       }
