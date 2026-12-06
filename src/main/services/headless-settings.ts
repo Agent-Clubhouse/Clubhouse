@@ -39,6 +39,7 @@ const store = createSettingsStore<HeadlessSettings>('headless-settings.json', {
 
 export const getSettings = store.get;
 export const saveSettings = store.save;
+export const updateSettings = store.update;
 
 /** Resolve the effective default mode, migrating legacy `enabled` boolean. */
 function resolveDefaultMode(settings: HeadlessSettings): SpawnMode {

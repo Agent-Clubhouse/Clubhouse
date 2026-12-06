@@ -699,6 +699,75 @@ export function registerAnnexClientHandlers(): void {
     (_event, satelliteId) => annexClient.requestAppUpdateStatus(satelliteId),
   ));
 
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_THEME, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteThemeSaveRequest>()],
+    async (event, satelliteId, input) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSaveAppTheme(satelliteId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATOR_SETTINGS, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestratorSettingsPatch>()],
+    async (event, satelliteId, patch) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSaveAppOrchestratorSettings(satelliteId, patch);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SET_ORCHESTRATOR_HOOK_SERVER, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestratorHookServerRequest>()],
+    async (event, satelliteId, input) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSetAppOrchestratorHookServer(satelliteId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_HEADLESS_SETTINGS, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteHeadlessSettingsPatch>()],
+    async (event, satelliteId, patch) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSaveAppHeadlessSettings(satelliteId, patch);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_DEFAULT_ACCESS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAppDefaultAccess(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SET_DEFAULT_ACCESS, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteDefaultAccessRequest>()],
+    async (event, satelliteId, input) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSetAppDefaultAccess(satelliteId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_ORCHESTRATION_SETTINGS, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteOrchestrationSettingsPatch>()],
+    async (event, satelliteId, patch) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSaveAppOrchestrationSettings(satelliteId, patch);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_SESSION_SETTINGS, withValidatedArgs(
+    [stringArg(), objectArg<import('../../shared/remote-app-parity').RemoteSessionSettingsPatch>()],
+    async (event, satelliteId, patch) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestSaveAppSessionSettings(satelliteId, patch);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DELETE_SOUND_PACK, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 100 })],
+    async (event, satelliteId, packId) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestDeleteAppSoundPack(satelliteId, packId);
+    },
+  ));
+
   // Proxy IPC: reorder durable agents on a satellite
   ipcMain.handle(IPC.ANNEX_CLIENT.AGENT_REORDER, withValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg())],

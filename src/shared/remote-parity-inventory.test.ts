@@ -239,3 +239,37 @@ it('backs the #4140/#4674 logging and read-only app settings channels with regis
     expect(REMOTE_PARITY_INVENTORY[hostOnlyChannel].kind, hostOnlyChannel).toBe('host-only');
   }
 });
+
+it('backs the #4140/#4674 app settings write channels and leaves zero unclassified app:* or log:* channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.APP.SAVE_THEME, 'POST', '/api/v1/app/theme', 'POST /api/v1/app/theme'],
+    [IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, 'PATCH', '/api/v1/app/orchestrators', 'PATCH /api/v1/app/orchestrators'],
+    [IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER, 'POST', '/api/v1/app/orchestrators/hook-server', 'POST /api/v1/app/orchestrators/hook-server'],
+    [IPC.APP.SAVE_HEADLESS_SETTINGS, 'PATCH', '/api/v1/app/headless-settings', 'PATCH /api/v1/app/headless-settings'],
+    [IPC.APP.SET_DEFAULT_ACCESS, 'POST', '/api/v1/app/default-access', 'POST /api/v1/app/default-access'],
+    [IPC.APP.SAVE_ORCHESTRATION_SETTINGS, 'PATCH', '/api/v1/app/orchestration-settings', 'PATCH /api/v1/app/orchestration-settings'],
+    [IPC.APP.SAVE_SESSION_SETTINGS, 'PATCH', '/api/v1/app/session-settings', 'PATCH /api/v1/app/session-settings'],
+    [IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, 'PATCH', '/api/v1/app/settings', 'PATCH /api/v1/app/settings'],
+    [IPC.APP.DELETE_SOUND_PACK, 'DELETE', '/api/v1/app/sound-packs/pack', 'DELETE /api/v1/app/sound-packs/:id'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  expect(ATTR.annexRoute('GET /api/v1/app/default-access').value).toBe('GET /api/v1/app/default-access');
+  for (const key of [
+    'experimental.chat',
+    'experimental.richChatContent',
+    'experimental.themeGradients',
+    'experimental.newChrome',
+    'experimental.goobers',
+    'experimental.dispatcherDebug',
+    'experimental.antigravityProvider',
+  ]) {
+    expect(REMOTE_APP_SETTING_DEFINITIONS.find((row) => row.key === key)?.kind, key).toBe('boolean');
+  }
+  const remainingAppOrLog = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('app:') || id.startsWith('log:')) && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingAppOrLog).toEqual([]);
+});

@@ -13,3 +13,4 @@ const store = createSettingsStore<SessionSettings>('session-settings.json', {
 
 export const getSettings = store.get;
 export const saveSettings = store.save;
+export const updateSettings = store.update;

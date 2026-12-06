@@ -1,11 +1,14 @@
 import { createHash } from 'crypto';
 import { describe, expect, it, vi } from 'vitest';
+import type { AccessLevel } from '../../shared/agent-access';
 import { APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { canonical } from '../../shared/canonical';
 import type { LoggingSettings, Project, SoundPackInfo, UpdateSettings, UpdateStatus } from '../../shared/types';
 import type { UsageSummary } from '../../shared/usage-summary';
 import { createAnnexAppParityHost, type AnnexAppParityDeps } from './annex-app-parity';
+import { LastAvailableCliError } from './orchestrator-settings';
 import type { PeekedSettings, SettingsCommitPrecondition } from './settings-store';
+import { SoundPackNotPublishedError } from './sound-pack-import-model';
 
 const rev = (raw: unknown) => createHash('sha256').update(canonical(raw)).digest('hex');
 
@@ -24,6 +27,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     'theme-settings.json': { themeId: 'catppuccin-mocha' },
     'orchestrator-settings.json': { enabled: ['claude-code'], hookServerEnabled: { 'claude-code': true }, autoDetected: true },
     'headless-settings.json': { enabled: true, defaultMode: 'headless', projectOverrides: { '/abs/proj-1': 'interactive', '/abs/unregistered': 'headless' } },
+    'free-agent-settings.json': { defaultMode: 'skip-all', defaultAccess: 'ask', projectOverrides: { '/abs/legacy': 'auto' } },
     'orchestration-settings.json': { globalHelperCap: 6, controllerHelperCap: 2, autoHelpers: true, copilotAuto: true },
     'session-settings.json': { promptForName: true, projectOverrides: { '/abs/proj-1': false, '/abs/unregistered': true } },
     'experimental-settings.json': { chat: true, goobers: true, unknownArbitraryFlag: true },
@@ -36,6 +40,28 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     telemetryRecording: true,
     telemetryLevel: 'detailed',
     telemetryLevelMigrated: true,
+  };
+  let themeState: { themeId: string; legacyThemeKey?: string } = { themeId: 'catppuccin-mocha', legacyThemeKey: 'keep' };
+  let orchestratorState: { enabled: string[]; hookServerEnabled?: Partial<Record<string, boolean>>; autoDetected?: boolean } = {
+    enabled: ['claude-code'],
+    hookServerEnabled: { 'claude-code': true },
+    autoDetected: true,
+  };
+  let headlessState: { enabled?: boolean; defaultMode?: 'headless' | 'interactive'; projectOverrides?: Record<string, 'headless' | 'interactive'> } = {
+    enabled: true,
+    defaultMode: 'headless',
+    projectOverrides: { '/abs/proj-1': 'interactive', '/abs/unregistered': 'headless' },
+  };
+  let defaultAccessState: AccessLevel = 'ask';
+  let orchestrationState: { globalHelperCap: number; controllerHelperCap?: number; autoHelpers?: boolean; copilotAuto?: boolean } = {
+    globalHelperCap: 6,
+    controllerHelperCap: 2,
+    autoHelpers: true,
+    copilotAuto: true,
+  };
+  let sessionState: { promptForName: boolean; projectOverrides?: Record<string, boolean> } = {
+    promptForName: true,
+    projectOverrides: { '/abs/proj-1': false, '/abs/unregistered': true },
   };
   const projects: Project[] = [
     { id: 'proj-1', name: 'Project One', path: '/abs/proj-1' },
@@ -52,17 +78,80 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     }),
     syncLocalRecording: vi.fn(async () => {}),
     getLogNamespaces: vi.fn(() => ['core:ipc', 'core:annex', 'core:usage']),
-    getThemeSettings: vi.fn(() => ({ themeId: 'catppuccin-mocha' })),
-    getBuiltinThemes: vi.fn(() => [{ id: 'catppuccin-mocha', name: 'Catppuccin Mocha', type: 'dark' as const }]),
+    getThemeSettings: vi.fn(() => ({ themeId: themeState.themeId })),
+    updateThemeSettings: vi.fn(async (fn, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      themeState = fn(themeState);
+      files['theme-settings.json'] = { ...(files['theme-settings.json'] as Record<string, unknown>), ...themeState };
+      return themeState;
+    }),
+    recordThemeChanged: vi.fn(),
+    broadcastThemeChangedToWindows: vi.fn(),
+    broadcastThemeChangedToAnnex: vi.fn(),
+    getBuiltinThemes: vi.fn(() => [
+      { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', type: 'dark' as const },
+      { id: 'dracula', name: 'Dracula', type: 'dark' as const },
+    ]),
     getPluginThemes: vi.fn(() => [{ id: 'plugin:solar', name: 'Solar token=sk-secret1234567890123456', type: 'light' as const }]),
-    getOrchestratorSettings: vi.fn(() => ({ enabled: ['claude-code'], hookServerEnabled: { 'claude-code': true }, autoDetected: true })),
-    getHeadlessSettings: vi.fn(() => ({
-      enabled: true,
-      defaultMode: 'headless' as const,
-      projectOverrides: { '/abs/proj-1': 'interactive' as const, '/abs/unregistered': 'headless' as const },
+    getOrchestratorSettings: vi.fn(() => ({
+      enabled: [...orchestratorState.enabled],
+      hookServerEnabled: { ...orchestratorState.hookServerEnabled },
+      autoDetected: orchestratorState.autoDetected,
     })),
-    getOrchestrationSettings: vi.fn(() => ({ globalHelperCap: 6, controllerHelperCap: 2, autoHelpers: true, copilotAuto: true })),
-    getSessionSettings: vi.fn(() => ({ promptForName: true, projectOverrides: { '/abs/proj-1': false, '/abs/unregistered': true } })),
+    updateOrchestratorSettingsChecked: vi.fn(async (partial, _isAvailable, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      orchestratorState = { ...orchestratorState, ...partial };
+      files['orchestrator-settings.json'] = { ...(files['orchestrator-settings.json'] as Record<string, unknown>), ...orchestratorState };
+      return orchestratorState;
+    }),
+    isOrchestratorAvailable: vi.fn(async () => true),
+    setOrchestratorHookServerEnabled: vi.fn(async (orchestratorId, enabled, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      orchestratorState = {
+        ...orchestratorState,
+        hookServerEnabled: { ...orchestratorState.hookServerEnabled, [orchestratorId]: enabled },
+      };
+      files['orchestrator-settings.json'] = { ...(files['orchestrator-settings.json'] as Record<string, unknown>), ...orchestratorState };
+      return orchestratorState;
+    }),
+    onOrchestratorHookServerChanged: vi.fn(async () => {}),
+    getHeadlessSettings: vi.fn(() => ({
+      ...headlessState,
+      projectOverrides: headlessState.projectOverrides ? { ...headlessState.projectOverrides } : undefined,
+    })),
+    updateHeadlessSettings: vi.fn(async (fn, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      headlessState = fn(headlessState);
+      files['headless-settings.json'] = { ...(files['headless-settings.json'] as Record<string, unknown>), ...headlessState };
+      return headlessState;
+    }),
+    getDefaultAccess: vi.fn(() => defaultAccessState),
+    setDefaultAccess: vi.fn(async (level, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      defaultAccessState = level;
+      files['free-agent-settings.json'] = { ...(files['free-agent-settings.json'] as Record<string, unknown>), defaultAccess: level };
+    }),
+    getOrchestrationSettings: vi.fn(() => ({ ...orchestrationState })),
+    saveOrchestrationSettings: vi.fn(async (settings, options) => {
+      options?.precondition?.check();
+      orchestrationState = {
+        ...orchestrationState,
+        globalHelperCap: settings.globalHelperCap,
+        ...(settings.controllerHelperCap !== undefined && { controllerHelperCap: settings.controllerHelperCap }),
+      };
+      files['orchestration-settings.json'] = { ...(files['orchestration-settings.json'] as Record<string, unknown>), ...orchestrationState };
+    }),
+    broadcastOrchestrationSettingsChanged: vi.fn(),
+    getSessionSettings: vi.fn(() => ({
+      ...sessionState,
+      projectOverrides: sessionState.projectOverrides ? { ...sessionState.projectOverrides } : undefined,
+    })),
+    updateSessionSettings: vi.fn(async (fn, precondition?: SettingsCommitPrecondition) => {
+      precondition?.check();
+      sessionState = fn(sessionState);
+      files['session-settings.json'] = { ...(files['session-settings.json'] as Record<string, unknown>), ...sessionState };
+      return sessionState;
+    }),
     getExperimentalSettingsForRenderer: vi.fn(() => ({ chat: true, goobers: true, unknownArbitraryFlag: true })),
     isExperimentalSettingsUnreadable: vi.fn(() => false),
     isPreviewEligible: vi.fn(() => true),
@@ -86,6 +175,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       { id: 'retro', name: 'Retro', description: 'Auth Bearer sk-1234567890abcdef123456', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' },
       { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin', pluginId: 'chime' },
     ]),
+    deleteSoundPack: vi.fn(async (packId: string) => packId === 'retro'),
     getUpdateStatus: vi.fn((): UpdateStatus => ({
       state: 'error',
       availableVersion: '1.2.3',
@@ -109,6 +199,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
     getAppVersion: vi.fn(() => '1.2.2'),
     getSelfUpdateUnsupportedReason: vi.fn(() => null),
     recordSettingsChanged: vi.fn(),
+    broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
   };
 }
@@ -252,6 +343,7 @@ describe('annex-app-parity host handlers', () => {
       settings: { themeId: 'catppuccin-mocha' },
       availableThemes: [
         { id: 'catppuccin-mocha', name: 'Catppuccin Mocha', type: 'dark', source: 'builtin' },
+        { id: 'dracula', name: 'Dracula', type: 'dark', source: 'builtin' },
         { id: 'plugin:solar', type: 'light', source: 'plugin' },
       ],
     });
@@ -374,5 +466,173 @@ describe('annex-app-parity host handlers', () => {
     const host = createAnnexAppParityHost(makeDeps({ peekSettings: () => raw }));
     const reply = await host.readTheme(() => true);
     expect((reply.body as { revision: string }).revision).toBe(rev(raw));
+  });
+
+  it('saves installed theme with revision fence and broadcasts changes, refusing unknown themes and stale revisions', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readTheme(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    expect(await host.saveTheme({ expectedRevision, themeId: 'does-not-exist' }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_theme', message: 'Theme is not installed on this computer.' },
+    });
+    expect(await host.saveTheme({ expectedRevision: 'f'.repeat(64), themeId: 'dracula' }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'settings_changed' },
+    });
+
+    const saved = await host.saveTheme({ expectedRevision, themeId: 'dracula' }, () => true);
+    expect(saved.status).toBe(200);
+    expect((saved.body as { settings: { themeId: string } }).settings.themeId).toBe('dracula');
+    expect(deps.recordThemeChanged).toHaveBeenCalledWith('dracula');
+    expect(deps.broadcastThemeChangedToWindows).toHaveBeenCalledOnce();
+    expect(deps.broadcastThemeChangedToAnnex).toHaveBeenCalledOnce();
+  });
+
+  it('saves orchestrator settings with revision fence and maps LastAvailableCliError to 409', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readOrchestratorSettings(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const ok = await host.saveOrchestratorSettings(
+      { expectedRevision, enabled: ['claude-code', 'codex-cli'] },
+      () => true,
+    );
+    expect(ok.status).toBe(200);
+    expect((ok.body as { settings: { enabled: string[]; autoDetected?: boolean } }).settings).toMatchObject({
+      enabled: ['claude-code', 'codex-cli'],
+      autoDetected: true,
+    });
+    expect(deps.recordSettingsChanged).toHaveBeenCalledWith('orchestrators');
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledOnce();
+
+    const refusingHost = createAnnexAppParityHost(makeDeps({
+      updateOrchestratorSettingsChecked: vi.fn(async () => { throw new LastAvailableCliError(); }),
+    }));
+    const read2 = await refusingHost.readOrchestratorSettings(() => true);
+    const refused = await refusingHost.saveOrchestratorSettings(
+      { expectedRevision: (read2.body as { revision: string }).revision, enabled: [] },
+      () => true,
+    );
+    expect(refused).toEqual({
+      status: 409,
+      body: { error: 'last_available_cli', message: 'At least one installed CLI must stay turned on.' },
+    });
+  });
+
+  it('toggles orchestrator hook server with revision fence and handles post-commit side-effect errors', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readOrchestratorSettings(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const ok = await host.setOrchestratorHookServer(
+      { expectedRevision, orchestratorId: 'claude-code', enabled: false },
+      () => true,
+    );
+    expect(ok.status).toBe(200);
+    expect(deps.onOrchestratorHookServerChanged).toHaveBeenCalledWith('claude-code', false);
+
+    const failingSideEffectHost = createAnnexAppParityHost(makeDeps({
+      onOrchestratorHookServerChanged: vi.fn(async () => { throw new Error('hook_strip_failed'); }),
+    }));
+    const read2 = await failingSideEffectHost.readOrchestratorSettings(() => true);
+    const reply = await failingSideEffectHost.setOrchestratorHookServer(
+      { expectedRevision: (read2.body as { revision: string }).revision, orchestratorId: 'claude-code', enabled: false },
+      () => true,
+    );
+    expect(reply).toEqual({
+      status: 409,
+      body: { error: 'settings_committed_side_effect_failed', committed: true },
+    });
+  });
+
+  it('saves headless and session settings by projectId without clobbering unmapped legacy paths', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+
+    const hRead = await host.readHeadlessSettings(() => true);
+    const hRev = (hRead.body as { revision: string }).revision;
+    expect(await host.saveHeadlessSettings(
+      { expectedRevision: hRev, projectOverridesById: { 'unknown-proj': 'interactive' } },
+      () => true,
+    )).toEqual({ status: 404, body: { error: 'project_not_found' } });
+
+    const hSaved = await host.saveHeadlessSettings(
+      { expectedRevision: hRev, defaultMode: 'interactive', projectOverridesById: { 'proj-1': null } },
+      () => true,
+    );
+    expect(hSaved.status).toBe(200);
+    expect(hSaved.body).toMatchObject({ defaultMode: 'interactive', projectOverridesById: {} });
+    // Legacy unregistered override remains untouched on disk
+    expect(deps.getHeadlessSettings().projectOverrides).toEqual({ '/abs/unregistered': 'headless' });
+    expect(deps.getHeadlessSettings().enabled).toBe(true);
+
+    const sRead = await host.readSessionSettings(() => true);
+    const sRev = (sRead.body as { revision: string }).revision;
+    const sSaved = await host.saveSessionSettings(
+      { expectedRevision: sRev, promptForName: false, projectOverridesById: { 'proj-1': true } },
+      () => true,
+    );
+    expect(sSaved.status).toBe(200);
+    expect(sSaved.body).toMatchObject({ promptForName: false, projectOverridesById: { 'proj-1': true } });
+    expect(deps.getSessionSettings().projectOverrides).toEqual({ '/abs/proj-1': true, '/abs/unregistered': true });
+  });
+
+  it('reads and writes default access and orchestration caps with revision fencing', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+
+    const accessRead = await host.readDefaultAccess(() => true);
+    expect(accessRead.status).toBe(200);
+    const accessRev = (accessRead.body as { revision: string }).revision;
+    expect((await host.setDefaultAccess({ expectedRevision: accessRev, level: 'bogus' }, () => true)).status).toBe(400);
+
+    const accessSaved = await host.setDefaultAccess({ expectedRevision: accessRev, level: 'auto' }, () => true);
+    expect(accessSaved.status).toBe(200);
+    expect((accessSaved.body as { level: string }).level).toBe('auto');
+    expect(deps.recordSettingsChanged).toHaveBeenCalledWith('free_agent');
+
+    const orchRead = await host.readOrchestrationSettings(() => true);
+    const orchRev = (orchRead.body as { revision: string }).revision;
+    expect((await host.saveOrchestrationSettings({ expectedRevision: orchRev, globalHelperCap: 0 }, () => true)).status).toBe(400);
+
+    const orchSaved = await host.saveOrchestrationSettings(
+      { expectedRevision: orchRev, globalHelperCap: 8, controllerHelperCap: 3 },
+      () => true,
+    );
+    expect(orchSaved.status).toBe(200);
+    expect((orchSaved.body as { settings: { globalHelperCap: number; controllerHelperCap?: number; autoHelpers?: boolean } }).settings).toMatchObject({
+      globalHelperCap: 8,
+      controllerHelperCap: 3,
+      autoHelpers: true,
+    });
+    expect(deps.broadcastOrchestrationSettingsChanged).toHaveBeenCalledOnce();
+  });
+
+  it('deletes user sound packs safely while refusing traversal, plugin packs, missing packs and busy imports', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+
+    expect(await host.deleteSoundPack('..%2Fetc', undefined, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.deleteSoundPack('plugin%3Achime', undefined, () => true)).toEqual({
+      status: 400,
+      body: { error: 'plugin_pack_not_deletable', message: 'Plugin sound packs cannot be deleted here.' },
+    });
+    expect(await host.deleteSoundPack('missing', undefined, () => true)).toEqual({ status: 404, body: { error: 'sound_pack_not_found' } });
+
+    const deleted = await host.deleteSoundPack('retro', undefined, () => true);
+    expect(deleted).toEqual({ status: 200, body: { deleted: true, packId: 'retro' } });
+
+    const busyHost = createAnnexAppParityHost(makeDeps({
+      deleteSoundPack: vi.fn(async () => { throw new SoundPackNotPublishedError('sound_pack_import_busy'); }),
+    }));
+    expect(await busyHost.deleteSoundPack('retro', undefined, () => true)).toEqual({
+      status: 409,
+      body: { error: 'sound_pack_busy', message: 'Wait for the active sound pack import to finish before deleting.' },
+    });
   });
 });

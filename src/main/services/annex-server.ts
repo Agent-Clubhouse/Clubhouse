@@ -6,7 +6,7 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
-import { annexAppParity, type AppParityReply } from './annex-app-parity';
+import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
   DurableConfigRouteError,
@@ -5270,6 +5270,11 @@ function appParityWriteRoute(
   }, { privateRead: true as const });
 }
 
+const annexAppParity = createDefaultAnnexAppParityHost({
+  broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
+  broadcastThemeChanged: () => broadcastThemeChanged(),
+});
+
 const handleAppLoggingSettingsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readLoggingSettings(authorized),
   'logging_settings_read_failed',
@@ -5286,21 +5291,53 @@ const handleAppThemeGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readTheme(authorized),
   'theme_read_failed',
 );
+const handleAppThemeSaveRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.saveTheme(body, authorized),
+  'theme_write_failed',
+);
 const handleAppOrchestratorsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readOrchestratorSettings(authorized),
   'orchestrator_settings_read_failed',
+);
+const handleAppOrchestratorsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.saveOrchestratorSettings(body, authorized),
+  'orchestrator_settings_write_failed',
+);
+const handleAppOrchestratorHookServerRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.setOrchestratorHookServer(body, authorized),
+  'orchestrator_hook_server_failed',
 );
 const handleAppHeadlessSettingsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readHeadlessSettings(authorized),
   'headless_settings_read_failed',
 );
+const handleAppHeadlessSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.saveHeadlessSettings(body, authorized),
+  'headless_settings_write_failed',
+);
+const handleAppDefaultAccessGetRoute = appParityReadRoute(
+  (_ctx, _match, authorized) => annexAppParity.readDefaultAccess(authorized),
+  'default_access_read_failed',
+);
+const handleAppDefaultAccessSetRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.setDefaultAccess(body, authorized),
+  'default_access_write_failed',
+);
 const handleAppOrchestrationSettingsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readOrchestrationSettings(authorized),
   'orchestration_settings_read_failed',
 );
+const handleAppOrchestrationSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.saveOrchestrationSettings(body, authorized),
+  'orchestration_settings_write_failed',
+);
 const handleAppSessionSettingsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readSessionSettings(authorized),
   'session_settings_read_failed',
+);
+const handleAppSessionSettingsPatchRoute = appParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexAppParity.saveSessionSettings(body, authorized),
+  'session_settings_write_failed',
 );
 const handleAppExperimentalSettingsGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readExperimentalSettings(authorized),
@@ -5313,6 +5350,10 @@ const handleAppUsageSummaryGetRoute = appParityReadRoute(
 const handleAppSoundPacksGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readSoundPacks(authorized),
   'sound_packs_read_failed',
+);
+const handleAppSoundPackDeleteRoute = appParityWriteRoute(
+  (_ctx, match, body, authorized) => annexAppParity.deleteSoundPack(match[1], body, authorized),
+  'sound_pack_delete_failed',
 );
 const handleAppUpdateStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => annexAppParity.readUpdateStatus(authorized),
@@ -8189,13 +8230,22 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/theme$/, handler: handleAppThemeGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/theme$/, handler: handleAppThemeSaveRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/orchestrators$/, handler: handleAppOrchestratorsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/orchestrators$/, handler: handleAppOrchestratorsPatchRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/orchestrators\/hook-server$/, handler: handleAppOrchestratorHookServerRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/headless-settings$/, handler: handleAppHeadlessSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/headless-settings$/, handler: handleAppHeadlessSettingsPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/default-access$/, handler: handleAppDefaultAccessGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/default-access$/, handler: handleAppDefaultAccessSetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/orchestration-settings$/, handler: handleAppOrchestrationSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/orchestration-settings$/, handler: handleAppOrchestrationSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/session-settings$/, handler: handleAppSessionSettingsGetRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/app\/session-settings$/, handler: handleAppSessionSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/experimental-settings$/, handler: handleAppExperimentalSettingsGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/usage-summary(\?.*)?$/, handler: handleAppUsageSummaryGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },

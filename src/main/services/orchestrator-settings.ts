@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import { isExperimentalProvider } from '../../shared/providers/descriptors';
 import * as path from 'path';
 import { app } from 'electron';
-import { createSettingsStore } from './settings-store';
+import { createSettingsStore, type SettingsCommitPrecondition } from './settings-store';
 
 export interface OrchestratorSettings {
   enabled: string[];
@@ -57,6 +57,7 @@ export function isHookServerEnabled(orchestratorId: string): boolean {
 export function setHookServerEnabled(
   orchestratorId: string,
   enabled: boolean,
+  precondition?: SettingsCommitPrecondition,
 ): Promise<OrchestratorSettings> {
   return store.update((current) => ({
     ...current,
@@ -64,7 +65,7 @@ export function setHookServerEnabled(
       ...current.hookServerEnabled,
       [orchestratorId]: enabled,
     },
-  }));
+  }), precondition);
 }
 
 /** Refusal when a save would turn off the last installed CLI. Nothing is saved or rewritten. */
@@ -84,8 +85,10 @@ let checkedSaves: Promise<unknown> = Promise.resolve();
 export function updateSettingsChecked(
   partial: Partial<OrchestratorSettings>,
   isAvailable: (id: string) => Promise<boolean>,
+  precondition?: SettingsCommitPrecondition,
 ): Promise<OrchestratorSettings> {
   const run = checkedSaves.catch((): void => undefined).then(async () => {
+    precondition?.check();
     const next = partial.enabled;
     if (next !== undefined) {
       if (!Array.isArray(next) || !next.every((id) => typeof id === 'string')) throw new Error('enabled must be a list of CLI ids');
@@ -103,7 +106,7 @@ export function updateSettingsChecked(
         if (!keepsOne) for (const id of removed) if (await available(id)) throw new LastAvailableCliError();
       }
     }
-    return store.update((current) => ({ ...current, ...partial }));
+    return store.update((current) => ({ ...current, ...partial }), precondition);
   });
   checkedSaves = run;
   return run;

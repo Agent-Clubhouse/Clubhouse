@@ -8,15 +8,26 @@
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { app } from 'electron';
+import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { APP_UPDATE_FAILURE_MESSAGES } from '../../shared/app-update';
 import { canonical } from '../../shared/canonical';
+import { IPC } from '../../shared/ipc-channels';
 import { listLogNamespaces } from '../../shared/log-namespaces';
+import { MAX_HELPER_LIMIT } from '../../shared/orchestration-policy';
+import { isValidParityId } from '../../shared/remote-agent-parity';
 import {
   isValidAppParityRevision,
   isValidLogLevel,
   isValidLogNamespace,
   isValidLogRetention,
+  isValidOrchestratorId,
+  isValidSoundPackId,
+  isValidThemeIdInput,
   MAX_LOG_NAMESPACES_PATCH,
+  MAX_ORCHESTRATOR_ENTRIES,
+  MAX_PROJECT_OVERRIDES_PATCH,
+  type RemoteDefaultAccessResponse,
+  type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
@@ -45,13 +56,17 @@ import {
 } from '../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import { BUILTIN_THEMES } from '../../renderer/themes';
+import { getProvider } from '../orchestrators';
 import { getDiagNamespaces } from '../telemetry/diag';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import { settingsChanged } from '../telemetry/feature-events';
+import { settingsChanged, themeChanged } from '../telemetry/feature-events';
 import { syncLocalRecording } from '../telemetry/local-control';
+import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import * as autoUpdateService from './auto-update-service';
 import * as experimentalSettings from './experimental-settings';
+import * as freeAgentSettings from './free-agent-settings';
 import * as headlessSettings from './headless-settings';
+import { onOrchestratorHookServerChanged } from './hook-server-toggle';
 import * as logSettings from './log-settings';
 import * as orchestrationSettings from './orchestration-settings';
 import * as orchestratorSettings from './orchestrator-settings';
@@ -61,6 +76,7 @@ import { isPreviewEligible } from './preview-eligible';
 import { maskSyntheticQuotaView } from './provider-quota';
 import * as sessionSettings from './session-settings';
 import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecondition } from './settings-store';
+import { SoundPackNotPublishedError } from './sound-pack-import-model';
 import * as soundService from './sound-service';
 import * as themeService from './theme-service';
 import { readUsageSummary } from './usage-summary';
@@ -86,12 +102,46 @@ export interface AnnexAppParityDeps {
   syncLocalRecording: () => Promise<void>;
   getLogNamespaces: () => string[];
   getThemeSettings: () => { themeId: ThemeId };
+  updateThemeSettings: (
+    fn: (current: { themeId: ThemeId }) => { themeId: ThemeId },
+    precondition?: SettingsCommitPrecondition,
+  ) => Promise<{ themeId: ThemeId }>;
+  recordThemeChanged: (themeId: ThemeId) => void;
+  broadcastThemeChangedToWindows: () => void;
+  broadcastThemeChangedToAnnex: () => void;
   getBuiltinThemes: () => ReadonlyArray<{ id: string; name: string; type: 'dark' | 'light' }>;
   getPluginThemes: () => PluginThemeSummary[];
   getOrchestratorSettings: () => orchestratorSettings.OrchestratorSettings;
+  updateOrchestratorSettingsChecked: (
+    partial: Partial<orchestratorSettings.OrchestratorSettings>,
+    isAvailable: (id: string) => Promise<boolean>,
+    precondition?: SettingsCommitPrecondition,
+  ) => Promise<orchestratorSettings.OrchestratorSettings>;
+  isOrchestratorAvailable: (id: string) => Promise<boolean>;
+  setOrchestratorHookServerEnabled: (
+    orchestratorId: string,
+    enabled: boolean,
+    precondition?: SettingsCommitPrecondition,
+  ) => Promise<orchestratorSettings.OrchestratorSettings>;
+  onOrchestratorHookServerChanged: (orchestratorId: string, enabled: boolean) => Promise<void>;
   getHeadlessSettings: () => headlessSettings.HeadlessSettings;
+  updateHeadlessSettings: (
+    fn: (current: headlessSettings.HeadlessSettings) => headlessSettings.HeadlessSettings,
+    precondition?: SettingsCommitPrecondition,
+  ) => Promise<headlessSettings.HeadlessSettings>;
+  getDefaultAccess: () => AccessLevel;
+  setDefaultAccess: (level: AccessLevel, precondition?: SettingsCommitPrecondition) => Promise<void>;
   getOrchestrationSettings: () => orchestrationSettings.OrchestrationSettings;
+  saveOrchestrationSettings: (
+    settings: orchestrationSettings.OrchestrationSettings,
+    options?: { expectedCap?: number; precondition?: SettingsCommitPrecondition },
+  ) => Promise<void>;
+  broadcastOrchestrationSettingsChanged: (settings: orchestrationSettings.OrchestrationSettings) => void;
   getSessionSettings: () => sessionSettings.SessionSettings;
+  updateSessionSettings: (
+    fn: (current: sessionSettings.SessionSettings) => sessionSettings.SessionSettings,
+    precondition?: SettingsCommitPrecondition,
+  ) => Promise<sessionSettings.SessionSettings>;
   getExperimentalSettingsForRenderer: () => ExperimentalSettings;
   isExperimentalSettingsUnreadable: () => boolean;
   isPreviewEligible: () => boolean;
@@ -99,11 +149,13 @@ export interface AnnexAppParityDeps {
   readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => Promise<UsageSummary>;
   maskSyntheticQuotaView: typeof maskSyntheticQuotaView;
   getAllSoundPacks: () => Promise<SoundPackInfo[]>;
+  deleteSoundPack: (packId: string) => Promise<boolean>;
   getUpdateStatus: () => UpdateStatus;
   getUpdateSettings: () => UpdateSettings;
   getAppVersion: () => string;
   getSelfUpdateUnsupportedReason: () => string | null;
   recordSettingsChanged: (section: Parameters<typeof settingsChanged>[0]) => void;
+  broadcastSnapshotRefresh: () => void;
 }
 
 const DEFAULT_DEPS: AnnexAppParityDeps = {
@@ -113,12 +165,28 @@ const DEFAULT_DEPS: AnnexAppParityDeps = {
   syncLocalRecording: () => syncLocalRecording(),
   getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
   getThemeSettings: () => themeService.getSettings(),
+  updateThemeSettings: (fn, precondition) => themeService.updateSettings(fn, precondition),
+  recordThemeChanged: (themeId) => themeChanged(themeId),
+  broadcastThemeChangedToWindows: () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
+  broadcastThemeChangedToAnnex: () => {},
   getBuiltinThemes: () => Object.values(BUILTIN_THEMES).map((t) => ({ id: t.id, name: t.name, type: t.type })),
   getPluginThemes: () => getPluginThemes(),
   getOrchestratorSettings: () => orchestratorSettings.getSettings(),
+  updateOrchestratorSettingsChecked: (partial, isAvailable, precondition) =>
+    orchestratorSettings.updateSettingsChecked(partial, isAvailable, precondition),
+  isOrchestratorAvailable: async (id) => (await getProvider(id)?.checkAvailability())?.available === true,
+  setOrchestratorHookServerEnabled: (orchestratorId, enabled, precondition) =>
+    orchestratorSettings.setHookServerEnabled(orchestratorId, enabled, precondition),
+  onOrchestratorHookServerChanged: (orchestratorId, enabled) => onOrchestratorHookServerChanged(orchestratorId, enabled),
   getHeadlessSettings: () => headlessSettings.getSettings(),
+  updateHeadlessSettings: (fn, precondition) => headlessSettings.updateSettings(fn, precondition),
+  getDefaultAccess: () => freeAgentSettings.getDefaultAccess(),
+  setDefaultAccess: (level, precondition) => freeAgentSettings.setDefaultAccess(level, precondition),
   getOrchestrationSettings: () => orchestrationSettings.getSettings(),
+  saveOrchestrationSettings: (settings, options) => orchestrationSettings.saveSettings(settings, options),
+  broadcastOrchestrationSettingsChanged: (settings) => broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, settings),
   getSessionSettings: () => sessionSettings.getSettings(),
+  updateSessionSettings: (fn, precondition) => sessionSettings.updateSettings(fn, precondition),
   getExperimentalSettingsForRenderer: () => experimentalSettings.getSettingsForRenderer(),
   isExperimentalSettingsUnreadable: () => experimentalSettings.savedSettingsUnreadable(),
   isPreviewEligible: () => isPreviewEligible(),
@@ -126,11 +194,13 @@ const DEFAULT_DEPS: AnnexAppParityDeps = {
   readUsageSummary: (days, options) => readUsageSummary(days, options),
   maskSyntheticQuotaView,
   getAllSoundPacks: () => soundService.getAllSoundPacks(),
+  deleteSoundPack: (packId) => soundService.deleteSoundPack(packId),
   getUpdateStatus: () => autoUpdateService.getStatus(),
   getUpdateSettings: () => autoUpdateService.getSettings(),
   getAppVersion: () => app.getVersion(),
   getSelfUpdateUnsupportedReason: () => autoUpdateService.getSelfUpdateUnsupportedReason(),
   recordSettingsChanged: (section) => settingsChanged(section),
+  broadcastSnapshotRefresh: () => {},
 };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -357,18 +427,7 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     const revision = settingsFileRevision(raw);
     if (revision === null) return refuse(409, 'settings_unreadable');
     const settings = deps.getThemeSettings();
-    const seen = new Set<string>();
-    const availableThemes: RemoteThemeSummary[] = [];
-    for (const t of deps.getBuiltinThemes()) {
-      if (seen.has(t.id)) continue;
-      seen.add(t.id);
-      availableThemes.push({ id: t.id, name: t.name, type: t.type, source: 'builtin' });
-    }
-    for (const t of deps.getPluginThemes()) {
-      if (seen.has(t.id)) continue;
-      seen.add(t.id);
-      availableThemes.push({ id: t.id, name: redactSecretValues(t.name), type: t.type, source: 'plugin' });
-    }
+    const availableThemes = buildAvailableThemes();
     if (!authorized()) return revoked();
     const body: RemoteThemeResponse = {
       settings: { themeId: settings.themeId },
@@ -554,20 +613,452 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     return { status: 200, body };
   }
 
+  function buildAvailableThemes(): RemoteThemeSummary[] {
+    const seen = new Set<string>();
+    const availableThemes: RemoteThemeSummary[] = [];
+    for (const t of deps.getBuiltinThemes()) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      availableThemes.push({ id: t.id, name: t.name, type: t.type, source: 'builtin' });
+    }
+    for (const t of deps.getPluginThemes()) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      availableThemes.push({ id: t.id, name: redactSecretValues(t.name), type: t.type, source: 'plugin' });
+    }
+    return availableThemes;
+  }
+
+  function makeRevisionPrecondition(filename: string, expectedRevision: string, authorized: () => boolean): SettingsCommitPrecondition {
+    const check = () => {
+      if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      const raw = deps.peekSettings(filename);
+      const rev = settingsFileRevision(raw);
+      if (rev === null) throw new AppParityRefusal(409, 'settings_unreadable');
+      if (rev !== expectedRevision) throw new AppParityRefusal(409, 'settings_changed');
+    };
+    return { prepare: async () => {}, check };
+  }
+
+  async function saveTheme(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'themeId']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision) || !isValidThemeIdInput(rawBody.themeId)) {
+      return refuse(400, 'invalid_body');
+    }
+    const { expectedRevision, themeId } = rawBody;
+    const availableThemes = buildAvailableThemes();
+    if (!availableThemes.some((t) => t.id === themeId)) {
+      return refuse(400, 'invalid_theme', 'Theme is not installed on this computer.');
+    }
+
+    const precondition = makeRevisionPrecondition('theme-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.updateThemeSettings((current) => ({ ...current, themeId }), precondition);
+      deps.recordThemeChanged(themeId);
+      deps.broadcastThemeChangedToWindows();
+      deps.broadcastThemeChangedToAnnex();
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code, err.message !== err.code ? err.message : undefined);
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readTheme(authorized);
+  }
+
+  async function saveOrchestratorSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'enabled', 'hookServerEnabled']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision)) return refuse(400, 'invalid_body');
+    const expectedRevision = rawBody.expectedRevision;
+
+    const partial: Partial<orchestratorSettings.OrchestratorSettings> = {};
+    let hasChange = false;
+    if ('enabled' in rawBody) {
+      if (!Array.isArray(rawBody.enabled) || rawBody.enabled.length > MAX_ORCHESTRATOR_ENTRIES) {
+        return refuse(400, 'invalid_body');
+      }
+      const enabledList: string[] = [];
+      const seen = new Set<string>();
+      for (const item of rawBody.enabled) {
+        if (!isValidOrchestratorId(item)) return refuse(400, 'invalid_body');
+        if (!seen.has(item)) {
+          seen.add(item);
+          enabledList.push(item);
+        }
+      }
+      partial.enabled = enabledList;
+      hasChange = true;
+    }
+    if ('hookServerEnabled' in rawBody) {
+      if (!isPlainRecord(rawBody.hookServerEnabled)) return refuse(400, 'invalid_body');
+      const entries = Object.entries(rawBody.hookServerEnabled);
+      if (entries.length > MAX_ORCHESTRATOR_ENTRIES) return refuse(400, 'invalid_body');
+      const hooks: Record<string, boolean> = {};
+      for (const [id, val] of entries) {
+        if (FORBIDDEN_KEYS.has(id) || !isValidOrchestratorId(id) || typeof val !== 'boolean') {
+          return refuse(400, 'invalid_body');
+        }
+        hooks[id] = val;
+      }
+      partial.hookServerEnabled = hooks;
+      hasChange = true;
+    }
+    if (!hasChange) return refuse(400, 'invalid_body');
+
+    const precondition = makeRevisionPrecondition('orchestrator-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.updateOrchestratorSettingsChecked(partial, deps.isOrchestratorAvailable, precondition);
+      deps.recordSettingsChanged('orchestrators');
+      deps.broadcastSnapshotRefresh();
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      if (err instanceof orchestratorSettings.LastAvailableCliError) {
+        return refuse(409, 'last_available_cli', 'At least one installed CLI must stay turned on.');
+      }
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readOrchestratorSettings(authorized);
+  }
+
+  async function setOrchestratorHookServer(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'orchestratorId', 'enabled']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision)
+      || !isValidOrchestratorId(rawBody.orchestratorId)
+      || typeof rawBody.enabled !== 'boolean') {
+      return refuse(400, 'invalid_body');
+    }
+    const { expectedRevision, orchestratorId, enabled } = rawBody;
+    const precondition = makeRevisionPrecondition('orchestrator-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.setOrchestratorHookServerEnabled(orchestratorId, enabled, precondition);
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      throw err;
+    }
+
+    try {
+      await deps.onOrchestratorHookServerChanged(orchestratorId, enabled);
+    } catch {
+      // telemetry-exempt: preference already committed to disk; report committed state rather than 500.
+      return { status: 409, body: { error: 'settings_committed_side_effect_failed', committed: true } };
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readOrchestratorSettings(authorized);
+  }
+
+  async function saveHeadlessSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'defaultMode', 'projectOverridesById']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision)) return refuse(400, 'invalid_body');
+    const expectedRevision = rawBody.expectedRevision;
+
+    let hasChange = false;
+    let defaultMode: SpawnMode | undefined;
+    if ('defaultMode' in rawBody) {
+      if (rawBody.defaultMode !== 'headless' && rawBody.defaultMode !== 'interactive') {
+        return refuse(400, 'invalid_body');
+      }
+      defaultMode = rawBody.defaultMode;
+      hasChange = true;
+    }
+    let overrideEntries: Array<[string, SpawnMode | null]> | undefined;
+    if ('projectOverridesById' in rawBody) {
+      if (!isPlainRecord(rawBody.projectOverridesById)) return refuse(400, 'invalid_body');
+      const entries = Object.entries(rawBody.projectOverridesById);
+      if (entries.length > MAX_PROJECT_OVERRIDES_PATCH) return refuse(400, 'invalid_body');
+      const validated: Array<[string, SpawnMode | null]> = [];
+      for (const [projectId, mode] of entries) {
+        if (FORBIDDEN_KEYS.has(projectId) || !isValidParityId(projectId)) return refuse(400, 'invalid_id');
+        if (mode !== null && mode !== 'headless' && mode !== 'interactive') return refuse(400, 'invalid_body');
+        validated.push([projectId, mode as SpawnMode | null]);
+      }
+      overrideEntries = validated;
+      hasChange = true;
+    }
+    if (!hasChange) return refuse(400, 'invalid_body');
+
+    const resolvedOverrides = new Map<string, SpawnMode | null>();
+    if (overrideEntries && overrideEntries.length > 0) {
+      const projects = await deps.listProjects();
+      if (!authorized()) return revoked();
+      const byId = new Map(projects.map((p) => [p.id, p.path] as const));
+      for (const [projectId, mode] of overrideEntries) {
+        const projectPath = byId.get(projectId);
+        if (!projectPath) return refuse(404, 'project_not_found');
+        resolvedOverrides.set(projectPath, mode);
+      }
+    }
+
+    const precondition = makeRevisionPrecondition('headless-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.updateHeadlessSettings((current) => {
+        const nextOverrides = current.projectOverrides ? { ...current.projectOverrides } : {};
+        for (const [projectPath, mode] of resolvedOverrides) {
+          if (mode === null) delete nextOverrides[projectPath];
+          else nextOverrides[projectPath] = mode;
+        }
+        return {
+          ...current,
+          ...(defaultMode !== undefined && { defaultMode }),
+          ...(resolvedOverrides.size > 0 && { projectOverrides: nextOverrides }),
+        };
+      }, precondition);
+      deps.recordSettingsChanged('headless');
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readHeadlessSettings(authorized);
+  }
+
+  async function readDefaultAccess(authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    const raw = deps.peekSettings('free-agent-settings.json');
+    const revision = settingsFileRevision(raw);
+    if (revision === null) return refuse(409, 'settings_unreadable');
+    const level = deps.getDefaultAccess();
+    if (!authorized()) return revoked();
+    const body: RemoteDefaultAccessResponse = { level, revision };
+    return { status: 200, body };
+  }
+
+  async function setDefaultAccess(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'level']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision) || !isAccessLevel(rawBody.level)) {
+      return refuse(400, 'invalid_body');
+    }
+    const { expectedRevision, level } = rawBody;
+    const precondition = makeRevisionPrecondition('free-agent-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.setDefaultAccess(level, precondition);
+      deps.recordSettingsChanged('free_agent');
+      deps.broadcastSnapshotRefresh();
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readDefaultAccess(authorized);
+  }
+
+  async function saveOrchestrationSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'globalHelperCap', 'controllerHelperCap']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision)) return refuse(400, 'invalid_body');
+    const cap = rawBody.globalHelperCap;
+    if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1 || cap > MAX_HELPER_LIMIT) {
+      return refuse(400, 'invalid_body');
+    }
+    let controllerCap: number | undefined;
+    if ('controllerHelperCap' in rawBody) {
+      if (typeof rawBody.controllerHelperCap !== 'number'
+        || !Number.isInteger(rawBody.controllerHelperCap)
+        || rawBody.controllerHelperCap < 1
+        || rawBody.controllerHelperCap > MAX_HELPER_LIMIT) {
+        return refuse(400, 'invalid_body');
+      }
+      controllerCap = rawBody.controllerHelperCap;
+    }
+
+    const precondition = makeRevisionPrecondition('orchestration-settings.json', rawBody.expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.saveOrchestrationSettings(
+        { globalHelperCap: cap, ...(controllerCap !== undefined && { controllerHelperCap: controllerCap }) },
+        { precondition },
+      );
+      deps.recordSettingsChanged('orchestration');
+      deps.broadcastOrchestrationSettingsChanged(deps.getOrchestrationSettings());
+      deps.broadcastSnapshotRefresh();
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readOrchestrationSettings(authorized);
+  }
+
+  async function saveSessionSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'promptForName', 'projectOverridesById']))) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidAppParityRevision(rawBody.expectedRevision)) return refuse(400, 'invalid_body');
+    const expectedRevision = rawBody.expectedRevision;
+
+    let hasChange = false;
+    let promptForName: boolean | undefined;
+    if ('promptForName' in rawBody) {
+      if (typeof rawBody.promptForName !== 'boolean') return refuse(400, 'invalid_body');
+      promptForName = rawBody.promptForName;
+      hasChange = true;
+    }
+    let overrideEntries: Array<[string, boolean | null]> | undefined;
+    if ('projectOverridesById' in rawBody) {
+      if (!isPlainRecord(rawBody.projectOverridesById)) return refuse(400, 'invalid_body');
+      const entries = Object.entries(rawBody.projectOverridesById);
+      if (entries.length > MAX_PROJECT_OVERRIDES_PATCH) return refuse(400, 'invalid_body');
+      const validated: Array<[string, boolean | null]> = [];
+      for (const [projectId, val] of entries) {
+        if (FORBIDDEN_KEYS.has(projectId) || !isValidParityId(projectId)) return refuse(400, 'invalid_id');
+        if (val !== null && typeof val !== 'boolean') return refuse(400, 'invalid_body');
+        validated.push([projectId, val as boolean | null]);
+      }
+      overrideEntries = validated;
+      hasChange = true;
+    }
+    if (!hasChange) return refuse(400, 'invalid_body');
+
+    const resolvedOverrides = new Map<string, boolean | null>();
+    if (overrideEntries && overrideEntries.length > 0) {
+      const projects = await deps.listProjects();
+      if (!authorized()) return revoked();
+      const byId = new Map(projects.map((p) => [p.id, p.path] as const));
+      for (const [projectId, val] of overrideEntries) {
+        const projectPath = byId.get(projectId);
+        if (!projectPath) return refuse(404, 'project_not_found');
+        resolvedOverrides.set(projectPath, val);
+      }
+    }
+
+    const precondition = makeRevisionPrecondition('session-settings.json', expectedRevision, authorized);
+    try {
+      precondition.check();
+      await deps.updateSessionSettings((current) => {
+        const nextOverrides = current.projectOverrides ? { ...current.projectOverrides } : {};
+        for (const [projectPath, val] of resolvedOverrides) {
+          if (val === null) delete nextOverrides[projectPath];
+          else nextOverrides[projectPath] = val;
+        }
+        return {
+          ...current,
+          ...(promptForName !== undefined && { promptForName }),
+          ...(resolvedOverrides.size > 0 && { projectOverrides: nextOverrides }),
+        };
+      }, precondition);
+      deps.recordSettingsChanged('session');
+    } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
+      throw err;
+    }
+
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    return readSessionSettings(authorized);
+  }
+
+  async function deleteSoundPack(packIdRaw: string, rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
+    if (!authorized()) return revoked();
+    let packId: string;
+    try {
+      packId = decodeURIComponent(packIdRaw);
+    } catch {
+      return refuse(400, 'invalid_id');
+    }
+    if (!isValidSoundPackId(packId)) return refuse(400, 'invalid_id');
+    if (packId.startsWith('plugin:')) {
+      return refuse(400, 'plugin_pack_not_deletable', 'Plugin sound packs cannot be deleted here.');
+    }
+    if (rawBody !== undefined && (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0)) {
+      return refuse(400, 'invalid_body');
+    }
+
+    let deleted: boolean;
+    try {
+      deleted = await deps.deleteSoundPack(packId);
+    } catch (err) {
+      if (err instanceof SoundPackNotPublishedError) {
+        return refuse(409, 'sound_pack_busy', 'Wait for the active sound pack import to finish before deleting.');
+      }
+      throw err;
+    }
+
+    if (!deleted) {
+      if (!authorized()) return revoked();
+      return refuse(404, 'sound_pack_not_found');
+    }
+    if (!authorized()) {
+      return { status: 409, body: { error: 'settings_committed_connection_changed', committed: true } };
+    }
+    const body: RemoteDeleteSoundPackResponse = { deleted: true, packId };
+    return { status: 200, body };
+  }
+
   return {
     readLoggingSettings,
     readLoggingNamespaces,
     saveLoggingSettings,
     readTheme,
+    saveTheme,
     readOrchestratorSettings,
+    saveOrchestratorSettings,
+    setOrchestratorHookServer,
     readHeadlessSettings,
+    saveHeadlessSettings,
+    readDefaultAccess,
+    setDefaultAccess,
     readOrchestrationSettings,
+    saveOrchestrationSettings,
     readSessionSettings,
+    saveSessionSettings,
     readExperimentalSettings,
     readUsageSummary: readUsageSummaryRoute,
     readSoundPacks,
+    deleteSoundPack,
     readUpdateStatus,
   };
+}
+
+export function createDefaultAnnexAppParityHost(callbacks: {
+  broadcastSnapshotRefresh: () => void;
+  broadcastThemeChanged: () => void;
+}) {
+  return createAnnexAppParityHost({
+    ...DEFAULT_DEPS,
+    broadcastSnapshotRefresh: callbacks.broadcastSnapshotRefresh,
+    broadcastThemeChangedToAnnex: callbacks.broadcastThemeChanged,
+  });
 }
 
 export const annexAppParity = createAnnexAppParityHost();

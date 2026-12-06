@@ -60,28 +60,41 @@ import {
 } from '../../shared/remote-agent-parity';
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
 import {
+  APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
   APP_HEADLESS_SETTINGS_PATH,
   APP_LOGGING_NAMESPACES_PATH,
   APP_LOGGING_SETTINGS_PATH,
   APP_ORCHESTRATION_SETTINGS_PATH,
+  APP_ORCHESTRATORS_HOOK_SERVER_PATH,
   APP_ORCHESTRATORS_PATH,
   APP_SESSION_SETTINGS_PATH,
   APP_SOUND_PACKS_PATH,
   APP_THEME_PATH,
   APP_UPDATE_STATUS_PATH,
+  appSoundPackDeletePath,
   appUsageSummaryPath,
   isValidAppParityRevision,
+  isValidSoundPackId,
+  type RemoteDefaultAccessRequest,
+  type RemoteDefaultAccessResponse,
+  type RemoteDeleteSoundPackResponse,
   type RemoteExperimentalSettingsResponse,
+  type RemoteHeadlessSettingsPatch,
   type RemoteHeadlessSettingsResponse,
   type RemoteLoggingNamespacesResponse,
   type RemoteLoggingSettingsPatch,
   type RemoteLoggingSettingsResponse,
+  type RemoteOrchestrationSettingsPatch,
   type RemoteOrchestrationSettingsResponse,
+  type RemoteOrchestratorHookServerRequest,
+  type RemoteOrchestratorSettingsPatch,
   type RemoteOrchestratorSettingsResponse,
+  type RemoteSessionSettingsPatch,
   type RemoteSessionSettingsResponse,
   type RemoteSoundPacksResponse,
   type RemoteThemeResponse,
+  type RemoteThemeSaveRequest,
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
@@ -4711,6 +4724,109 @@ export async function requestAppSoundPacks(fingerprint: string): Promise<RemoteS
 
 export async function requestAppUpdateStatus(fingerprint: string): Promise<RemoteUpdateStatusResponse> {
   return await satelliteHttpsRequest(fingerprint, 'GET', APP_UPDATE_STATUS_PATH) as RemoteUpdateStatusResponse;
+}
+
+export async function requestSaveAppTheme(
+  fingerprint: string,
+  input: RemoteThemeSaveRequest,
+): Promise<RemoteThemeResponse> {
+  if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    APP_THEME_PATH,
+    input as unknown as Record<string, unknown>,
+  ) as RemoteThemeResponse;
+}
+
+export async function requestSaveAppOrchestratorSettings(
+  fingerprint: string,
+  patch: RemoteOrchestratorSettingsPatch,
+): Promise<RemoteOrchestratorSettingsResponse> {
+  if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'PATCH',
+    APP_ORCHESTRATORS_PATH,
+    patch as unknown as Record<string, unknown>,
+  ) as RemoteOrchestratorSettingsResponse;
+}
+
+export async function requestSetAppOrchestratorHookServer(
+  fingerprint: string,
+  input: RemoteOrchestratorHookServerRequest,
+): Promise<RemoteOrchestratorSettingsResponse> {
+  if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    APP_ORCHESTRATORS_HOOK_SERVER_PATH,
+    input as unknown as Record<string, unknown>,
+  ) as RemoteOrchestratorSettingsResponse;
+}
+
+export async function requestSaveAppHeadlessSettings(
+  fingerprint: string,
+  patch: RemoteHeadlessSettingsPatch,
+): Promise<RemoteHeadlessSettingsResponse> {
+  if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'PATCH',
+    APP_HEADLESS_SETTINGS_PATH,
+    patch as unknown as Record<string, unknown>,
+  ) as RemoteHeadlessSettingsResponse;
+}
+
+export async function requestAppDefaultAccess(fingerprint: string): Promise<RemoteDefaultAccessResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', APP_DEFAULT_ACCESS_PATH) as RemoteDefaultAccessResponse;
+}
+
+export async function requestSetAppDefaultAccess(
+  fingerprint: string,
+  input: RemoteDefaultAccessRequest,
+): Promise<RemoteDefaultAccessResponse> {
+  if (!isValidAppParityRevision(input.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    APP_DEFAULT_ACCESS_PATH,
+    input as unknown as Record<string, unknown>,
+  ) as RemoteDefaultAccessResponse;
+}
+
+export async function requestSaveAppOrchestrationSettings(
+  fingerprint: string,
+  patch: RemoteOrchestrationSettingsPatch,
+): Promise<RemoteOrchestrationSettingsResponse> {
+  if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'PATCH',
+    APP_ORCHESTRATION_SETTINGS_PATH,
+    patch as unknown as Record<string, unknown>,
+  ) as RemoteOrchestrationSettingsResponse;
+}
+
+export async function requestSaveAppSessionSettings(
+  fingerprint: string,
+  patch: RemoteSessionSettingsPatch,
+): Promise<RemoteSessionSettingsResponse> {
+  if (!isValidAppParityRevision(patch.expectedRevision)) throw new Error('Invalid expectedRevision');
+  return await satelliteHttpsRequest(
+    fingerprint,
+    'PATCH',
+    APP_SESSION_SETTINGS_PATH,
+    patch as unknown as Record<string, unknown>,
+  ) as RemoteSessionSettingsResponse;
+}
+
+export async function requestDeleteAppSoundPack(
+  fingerprint: string,
+  packId: string,
+): Promise<RemoteDeleteSoundPackResponse> {
+  if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
+  return await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId)) as RemoteDeleteSoundPackResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
