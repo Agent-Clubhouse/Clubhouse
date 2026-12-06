@@ -1081,8 +1081,9 @@ export class GoobersService {
 
   /** Idempotent — spec §6.1. Ensures activation and re-runs the full §7.1
    *  connection sequence against the currently configured root. */
-  async connect(): Promise<GoobersConnectionState | GoobersErrorEnvelope> {
+  async connect(beforeConnect?: () => void): Promise<GoobersConnectionState | GoobersErrorEnvelope> {
     if (!this.isSupportedPlatform) return this.unsupportedPlatform();
+    beforeConnect?.();
     this.subscribeInternal(false); // reconcile() below is the authoritative refresh
     this.lastKnownSettings = this.settings.getSettings();
     await this.reconcile(this.lastKnownSettings);
@@ -1157,11 +1158,11 @@ export class GoobersService {
    * `goobers-daemon.ts`; this just wires the service's known root/binary
    * and folds the observed result back into `state`.
    */
-  daemonStart(): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
-    return daemonFlow('start', 'daemon-start-failed', () => this.daemonStartImpl());
+  daemonStart(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
+    return daemonFlow('start', 'daemon-start-failed', () => (beforeSpawn ? this.daemonStartImpl(beforeSpawn) : this.daemonStartImpl()));
   }
 
-  private async daemonStartImpl(): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
+  private async daemonStartImpl(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; holderKind?: 'daemon' | 'manual'; outcome?: 'unknown' }> {
     if (!this.isSupportedPlatform) return { ok: false, error: 'unsupported-platform' };
     if (isLifecycleBusy()) return { ok: false, error: 'lifecycle-busy' };
 
@@ -1170,6 +1171,7 @@ export class GoobersService {
     if (!settings.instanceRoot) return { ok: false, error: 'not-configured' };
     if (!this.resolvedBinaryPath) return { ok: false, error: 'binary-not-found' };
 
+    beforeSpawn?.();
     this.draining = false;
     this.state = { ...this.state, daemon: { ...this.state.daemon, state: 'starting' }, connection: 'connecting' };
     broadcastToAllWindows(IPC.GOOBERS.STATE_CHANGED, this.state);
@@ -1225,11 +1227,11 @@ export class GoobersService {
    * stopped — enters `stopping`/`draining: true` and keeps polling liveness
    * (reusing the normal poll loop) until the API actually stops responding.
    */
-  daemonStop(): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
-    return daemonFlow('stop', 'daemon-stop-failed', () => this.daemonStopImpl());
+  daemonStop(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
+    return daemonFlow('stop', 'daemon-stop-failed', () => (beforeSpawn ? this.daemonStopImpl(beforeSpawn) : this.daemonStopImpl()));
   }
 
-  private async daemonStopImpl(): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
+  private async daemonStopImpl(beforeSpawn?: () => void): Promise<{ ok: boolean; error?: string; alreadyStopped?: boolean }> {
     if (!this.isSupportedPlatform) return { ok: false, error: 'unsupported-platform' };
     if (isLifecycleBusy()) return { ok: false, error: 'lifecycle-busy' };
 
@@ -1238,6 +1240,7 @@ export class GoobersService {
     if (!settings.instanceRoot) return { ok: false, error: 'not-configured' };
     if (!this.resolvedBinaryPath) return { ok: false, error: 'binary-not-found' };
 
+    beforeSpawn?.();
     const result: StopResult = await stopDaemon(settings.instanceRoot, this.resolvedBinaryPath);
 
     if (result.alreadyStopped) {

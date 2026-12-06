@@ -348,6 +348,8 @@ import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
 import type { GroupParityReply } from './annex-group-parity';
 import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
+import type { GoobersParityReply } from './annex-goobers-parity';
+import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES } from '../../shared/remote-goobers-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -6721,6 +6723,118 @@ const handleGroupParityRosterRoute = groupParityReadRoute(
   'group_roster_read_failed',
 );
 
+let annexGoobersParityHost: ReturnType<typeof import('./annex-goobers-parity').createDefaultAnnexGoobersParityHost> | null = null;
+async function getAnnexGoobersParity() {
+  if (!annexGoobersParityHost) {
+    const mod = await import('./annex-goobers-parity');
+    annexGoobersParityHost = mod.createDefaultAnnexGoobersParityHost();
+  }
+  return annexGoobersParityHost;
+}
+
+function goobersParityRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GoobersParityReply>,
+  errorCode: string,
+  options: { withBody?: boolean; maxBodyBytes?: number } = {},
+) {
+  const withBody = options.withBody ?? false;
+  const maxBodyBytes = options.maxBodyBytes ?? GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES;
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('goobers_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw Goobers paths or control payloads.
+        if (err instanceof MobileUploadError && err.statusCode === 413) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+        committed = true;
+      }
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or Goobers state/stderr.
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'goobers_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex Goobers parity route failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGoobersStateRoute = goobersParityRoute(
+  async (_ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).getState(authorized),
+  'goobers_state_failed',
+);
+const handleGoobersValidateRootRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).validateRoot(body, authorized),
+  'goobers_validate_root_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES },
+);
+const handleGoobersListRunsRoute = goobersParityRoute(
+  async (ctx, _match, _body, authorized) => (await getAnnexGoobersParity()).listRuns(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'goobers_list_runs_failed',
+);
+const handleGoobersConnectRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).connect(body, authorized),
+  'goobers_connect_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDisconnectRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).disconnect(body, authorized),
+  'goobers_disconnect_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDaemonStartRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStart(body, authorized),
+  'goobers_daemon_start_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+const handleGoobersDaemonStopRoute = goobersParityRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGoobersParity()).daemonStop(body, authorized),
+  'goobers_daemon_stop_failed',
+  { withBody: true, maxBodyBytes: GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES },
+);
+
 function groupParityWriteRoute(
   run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GroupParityReply>,
   errorCode: string,
@@ -9838,6 +9952,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionSaveRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/auto-join-offer$/, handler: handleGroupParityAutoJoinOfferRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
+  { method: 'GET', pattern: /^\/api\/v1\/goobers\/state$/, handler: handleGoobersStateRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/validate-root$/, handler: handleGoobersValidateRootRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/goobers\/runs(?:\?[^#]*)?$/, handler: handleGoobersListRunsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/connect$/, handler: handleGoobersConnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/disconnect$/, handler: handleGoobersDisconnectRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/start$/, handler: handleGoobersDaemonStartRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/goobers\/daemon\/stop$/, handler: handleGoobersDaemonStopRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

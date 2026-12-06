@@ -171,6 +171,31 @@ import {
   type RemoteGroupSetOwnGrantResponse,
 } from '../../shared/remote-group-parity';
 import type { GroupProjectMembershipOptions } from '../../shared/group-project-types';
+import {
+  GOOBERS_PARITY_CONNECT_PATH,
+  GOOBERS_PARITY_DAEMON_START_PATH,
+  GOOBERS_PARITY_DAEMON_STOP_PATH,
+  GOOBERS_PARITY_DISCONNECT_PATH,
+  GOOBERS_PARITY_STATE_PATH,
+  GOOBERS_PARITY_VALIDATE_ROOT_PATH,
+  goobersParityRunsPath,
+  isRemoteGoobersDaemonStartResponse,
+  isRemoteGoobersDaemonStopResponse,
+  isRemoteGoobersDisconnectResponse,
+  isRemoteGoobersListRunsResponse,
+  isRemoteGoobersStateResponse,
+  isRemoteGoobersValidateRootResponse,
+  isValidGoobersRootPathInput,
+  isValidGoobersRunListQuery,
+  type RemoteGoobersConnectResponse,
+  type RemoteGoobersDaemonStartResponse,
+  type RemoteGoobersDaemonStopResponse,
+  type RemoteGoobersDisconnectResponse,
+  type RemoteGoobersListRunsResponse,
+  type RemoteGoobersStateResponse,
+  type RemoteGoobersValidateRootResponse,
+} from '../../shared/remote-goobers-parity';
+import type { RunListQuery } from '../../shared/goobers-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
@@ -5780,6 +5805,59 @@ export async function requestGroupParitySetOwnGrant(
   if (!isGroupParityOwnGrant(grant)) throw new Error('Invalid grant');
   if (!isGroupParityOwnGrantMode(mode)) throw new Error('Invalid mode');
   return await satelliteHttpsRequest(fingerprint, 'POST', groupParityOwnGrantsPath(groupProjectId), { grant, mode }) as RemoteGroupSetOwnGrantResponse;
+}
+
+// Goobers instance remote parity (#4685)
+
+export async function requestGoobersState(fingerprint: string): Promise<RemoteGoobersStateResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', GOOBERS_PARITY_STATE_PATH);
+  if (!isRemoteGoobersStateResponse(res)) throw new Error('Invalid Goobers state response');
+  return res;
+}
+
+export async function requestGoobersValidateRoot(
+  fingerprint: string,
+  rootPath: string,
+): Promise<RemoteGoobersValidateRootResponse> {
+  if (!isValidGoobersRootPathInput(rootPath)) throw new Error('Invalid Goobers root path');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GOOBERS_PARITY_VALIDATE_ROOT_PATH, { path: rootPath });
+  if (!isRemoteGoobersValidateRootResponse(res)) throw new Error('Invalid Goobers root validation response');
+  return res;
+}
+
+export async function requestGoobersListRuns(
+  fingerprint: string,
+  query?: RunListQuery,
+): Promise<RemoteGoobersListRunsResponse> {
+  if (query !== undefined && !isValidGoobersRunListQuery(query)) throw new Error('Invalid Goobers run list query');
+  const route = query !== undefined ? goobersParityRunsPath(query) : goobersParityRunsPath();
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', route);
+  if (!isRemoteGoobersListRunsResponse(res)) throw new Error('Invalid Goobers run list response');
+  return res;
+}
+
+export async function requestGoobersConnect(fingerprint: string): Promise<RemoteGoobersConnectResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GOOBERS_PARITY_CONNECT_PATH, {});
+  if (!isRemoteGoobersStateResponse(res)) throw new Error('Invalid Goobers connect response');
+  return res;
+}
+
+export async function requestGoobersDisconnect(fingerprint: string): Promise<RemoteGoobersDisconnectResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GOOBERS_PARITY_DISCONNECT_PATH, {});
+  if (!isRemoteGoobersDisconnectResponse(res)) throw new Error('Invalid Goobers disconnect response');
+  return res;
+}
+
+export async function requestGoobersDaemonStart(fingerprint: string): Promise<RemoteGoobersDaemonStartResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GOOBERS_PARITY_DAEMON_START_PATH, {});
+  if (!isRemoteGoobersDaemonStartResponse(res)) throw new Error('Invalid Goobers daemon start response');
+  return res;
+}
+
+export async function requestGoobersDaemonStop(fingerprint: string): Promise<RemoteGoobersDaemonStopResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GOOBERS_PARITY_DAEMON_STOP_PATH, {});
+  if (!isRemoteGoobersDaemonStopResponse(res)) throw new Error('Invalid Goobers daemon stop response');
+  return res;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

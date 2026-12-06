@@ -16005,6 +16005,127 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote Goobers parity routes (#4685)', () => {
+    it('serves all 7 Goobers parity routes with redaction, strict validation, post-commit 409, and role/auth checks', async () => {
+      const goobersMod = await import('./goobers-service');
+      const rawState = {
+        configured: true,
+        instanceRoot: '/Users/secret/goobers-data',
+        rootIdentity: 'inst-1234',
+        daemon: { state: 'running' as const, address: '/Users/secret/goobers-data/run.sock', draining: false },
+        connection: 'connected' as const,
+        stream: 'live' as const,
+        apiCompatible: true,
+        instance: {
+          instanceId: 'inst-1234',
+          instanceRoot: '/Users/secret/goobers-data',
+          apiVersion: 1,
+          warnings: [{ code: 'warn_1', severity: 'warn', explanation: 'check /Users/secret/goobers-data/cfg.yaml' }],
+          storageHealth: { ok: true, path: '/Users/secret/goobers-data/state.db' },
+        },
+        lastError: {
+          code: 'probe_failed',
+          message: 'failed reading /Users/secret/goobers-data/secret.yaml',
+          stderr: 'token=ghp_1234567890abcdefghij123456',
+          logPathHint: '/Users/secret/goobers-data/daemon.log',
+        },
+        lastUpdatedAt: '2026-12-06T00:00:00.000Z',
+      };
+      const subSpy = vi.spyOn(goobersMod.goobersService, 'subscribe').mockImplementation(() => () => {});
+      const stateSpy = vi.spyOn(goobersMod.goobersService, 'getState').mockReturnValue(rawState as never);
+      const validateSpy = vi.spyOn(goobersMod, 'validateInstanceRoot').mockResolvedValue({ ok: true, instanceId: 'inst-1234' });
+      const runsSpy = vi.spyOn(goobersMod.goobersService, 'listRuns').mockResolvedValue({
+        runs: [{
+          runId: 'run-1',
+          workflow: 'nightly',
+          gaggle: 'core',
+          phase: 'failed',
+          trigger: 'manual',
+          startedAt: '2026-12-06T00:00:00.000Z',
+          prUrl: 'https://github.com/org/repo/pull/42',
+          terminalReason: 'failed at /Users/secret/goobers-data/run.log with ghp_1234567890abcdefghij123456',
+          operator: {
+            latestError: { message: 'err at /Users/secret/goobers-data/x' },
+            potentialBlockers: ['blocked by /Users/secret/goobers-data/lock'],
+          },
+        }],
+      } as never);
+      const connectSpy = vi.spyOn(goobersMod.goobersService, 'connect').mockImplementation(async (beforeConnect) => {
+        beforeConnect?.();
+        return rawState as never;
+      });
+      const disconnectSpy = vi.spyOn(goobersMod.goobersService, 'disconnect').mockImplementation(() => {});
+      const startSpy = vi.spyOn(goobersMod.goobersService, 'daemonStart').mockImplementation(async (beforeSpawn) => {
+        beforeSpawn?.();
+        return { ok: true };
+      });
+      const stopSpy = vi.spyOn(goobersMod.goobersService, 'daemonStop').mockImplementation(async (beforeSpawn) => {
+        beforeSpawn?.();
+        return { ok: true };
+      });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/goobers/state', undefined],
+          ['POST', '/api/v1/goobers/validate-root', { path: '/srv/goobers' }],
+          ['GET', '/api/v1/goobers/runs?limit=10&phase=failed', undefined],
+          ['POST', '/api/v1/goobers/connect', {}],
+          ['POST', '/api/v1/goobers/disconnect', {}],
+          ['POST', '/api/v1/goobers/daemon/start', {}],
+          ['POST', '/api/v1/goobers/daemon/stop', {}],
+        ];
+
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+          expect(res.body).not.toContain('/Users/secret/goobers-data');
+          expect(res.body).not.toContain('ghp_1234567890abcdefghij123456');
+        }
+        // PR URL in runs response stays intact while paths/secrets are redacted.
+        const runsRes = await request(port, 'GET', '/api/v1/goobers/runs?limit=10');
+        expect(runsRes.status).toBe(200);
+        expect(JSON.parse(runsRes.body).runs[0].prUrl).toBe('https://github.com/org/repo/pull/42');
+
+        // Strict validation and UTF-8 / body caps (including JSON-escaped 4096-byte root path).
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: 'relative/path' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + '"'.repeat(4095) })).status).toBe(200);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + 'a'.repeat(4096) })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/validate-root', { path: '/' + 'a'.repeat(33 * 1024) })).status).toBe(413);
+        expect((await request(port, 'GET', '/api/v1/goobers/runs?limit=0')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/daemon/start', { author: 'spoof' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/goobers/connect', { extra: true })).status).toBe(400);
+
+        // Post-commit revocation returns 409 goobers_write_outcome_unknown with committed: true.
+        startSpy.mockImplementationOnce(async (beforeSpawn) => {
+          beforeSpawn?.();
+          asUnpaired();
+          return { ok: true };
+        });
+        const postCommitRes = await request(port, 'POST', '/api/v1/goobers/daemon/start', {});
+        expect(postCommitRes.status).toBe(409);
+        expect(JSON.parse(postCommitRes.body)).toEqual({ error: 'goobers_write_outcome_unknown', committed: true });
+
+        // Unpaired callers are refused on all 7 routes.
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite-only peers are refused with 403 peer_role_not_allowed on all 7 routes.
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `satellite ${method} ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        subSpy.mockRestore(); stateSpy.mockRestore(); validateSpy.mockRestore(); runsSpy.mockRestore();
+        connectSpy.mockRestore(); disconnectSpy.mockRestore(); startSpy.mockRestore(); stopSpy.mockRestore();
+      }
+    });
+  });
+
   describe('remote durable config routes (#4667)', () => {
     it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
       const saved = {
