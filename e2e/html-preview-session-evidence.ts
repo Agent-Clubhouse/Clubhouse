@@ -1,99 +1,21 @@
 /** CI-only observations. These helpers call through to the application's actual guards. */
-export type HtmlPreviewFixtureRole = 'benign' | 'hostile' | 'unknown';
-export type HtmlPreviewObservedPolicy = 'default' | 'remote' | 'unknown';
-export type HtmlPreviewProofRejectionReason =
-  | 'too_long'
-  | 'cap_reached'
-  | 'invalid_json'
-  | 'non_object'
-  | 'schema_mismatch';
-export type HtmlPreviewListenerReadinessOrder =
-  | 'listener_attached_before_first_document'
-  | 'listener_attached_after_first_document'
-  | 'listener_attached_no_document'
-  | 'listener_not_attached';
-export type HtmlPreviewObservedEventKind =
-  | 'set_proxy'
-  | 'web_contents_created'
-  | 'console_listener_attached'
-  | 'bootstrap_document'
-  | 'owned_document'
-  | 'proof_accepted'
-  | 'proof_rejected';
-
-export const HTML_PREVIEW_OBSERVABILITY_CAPS = {
-  maxCounter: 1024,
-  maxSessions: 32,
-  maxEventsPerSession: 32,
-  maxUnmatchedWebContents: 32,
-  maxProofMessageLength: 1024,
-  maxProofStoredPerSession: 256,
-} as const;
-
-export interface HtmlPreviewProofCounts {
-  received: number;
-  accepted: number;
-  rejected: number;
-  overflow: number;
-  rejectedByReason: Record<HtmlPreviewProofRejectionReason, number>;
-  nonProofConsoleCount: number;
+export type HtmlPreviewDocumentPolicy = 'default' | 'remote' | 'unknown';
+export type HtmlPreviewProofRejectionReason = 'too_long' | 'cap_reached' | 'invalid_json' | 'non_object' | 'schema_mismatch';
+export type HtmlPreviewDiagnosticEventKind =
+  | 'set_proxy' | 'web_contents_created' | 'console_listener_attached'
+  | 'bootstrap_document' | 'owned_document' | 'proof_accepted' | 'proof_rejected';
+export interface HtmlPreviewDiagnosticEvent {
+  seq: number; kind: HtmlPreviewDiagnosticEventKind;
+  documentOrdinal?: number; policy?: HtmlPreviewDocumentPolicy; rejectionReason?: HtmlPreviewProofRejectionReason;
 }
-
-export interface HtmlPreviewObservedEvent {
-  seq: number;
-  kind: HtmlPreviewObservedEventKind;
-  policy: HtmlPreviewObservedPolicy;
-  role: HtmlPreviewFixtureRole;
-  documentOrdinal?: number;
-  rejectionReason?: HtmlPreviewProofRejectionReason;
-}
-
-export interface HtmlPreviewSessionObservability {
+export interface HtmlPreviewSessionDiagnostics {
   sessionOrdinal: number;
-  createdUnderRole: HtmlPreviewFixtureRole;
-  firstSetProxyOrder: number;
-  lastSetProxyOrder: number;
-  setProxyCount: number;
-  firstWebContentsCreatedOrder: number | null;
-  webContentsCreatedCount: number;
-  firstConsoleListenerAttachedOrder: number | null;
-  consoleListenerAttachedCount: number;
-  firstBootstrapOrder: number | null;
-  bootstrapCount: number;
-  firstDocumentOrder: number | null;
-  lastDocumentOrder: number | null;
-  firstDocumentOrdinal: number | null;
-  lastDocumentOrdinal: number | null;
-  ownedDocumentCount: number;
-  firstProofOrder: number | null;
-  lastProofOrder: number | null;
-  listenerReadinessOrder: HtmlPreviewListenerReadinessOrder;
-  leaseRoleCounts: Record<HtmlPreviewFixtureRole, number>;
-  documentRoleCounts: Record<HtmlPreviewFixtureRole, number>;
-  documentPolicyCounts: Record<HtmlPreviewObservedPolicy, number>;
-  proofCounts: HtmlPreviewProofCounts;
-  events: HtmlPreviewObservedEvent[];
-  eventsTruncated: number;
+  proofs: { received: number; accepted: number; overflow: number; nonProof: number; rejected: Record<HtmlPreviewProofRejectionReason, number> };
+  events: HtmlPreviewDiagnosticEvent[]; eventsTruncated: number;
 }
-
-export interface HtmlPreviewObservability {
-  schemaVersion: 1;
-  caps: {
-    maxCounter: number;
-    maxSessions: number;
-    maxEventsPerSession: number;
-    maxUnmatchedWebContents: number;
-    maxProofMessageLength: number;
-    maxProofStoredPerSession: number;
-  };
-  installOrder: number;
-  preExistingWebviewsAtInstall: number;
-  totalObservedDocuments: number;
-  unmatchedWebContentsCreated: number;
-  unmatchedWebContentsEvents: Array<{ seq: number; role: HtmlPreviewFixtureRole }>;
-  unmatchedWebContentsTruncated: number;
-  sessions: HtmlPreviewSessionObservability[];
-  sessionsTruncated: number;
+export interface HtmlPreviewDiagnostics {
+  sequenceSaturated: boolean; unmatchedWebContentsCreated: number; sessionsTruncated: number;
+  sessions: HtmlPreviewSessionDiagnostics[];
 }
 
 export interface HtmlPreviewSessionCounters {
@@ -142,32 +64,16 @@ export function htmlPreviewSessionEvidenceFailures(rows: HtmlPreviewSessionCount
   return failures;
 }
 
-/** Serialized into Electron main by Playwright; associates only a fixed static role enum. */
-export function setHtmlPreviewFixtureRole(
-  _electron: typeof import('electron'),
-  role: HtmlPreviewFixtureRole,
-) {
-  const state = (globalThis as any).__htmlEvidence;
-  if (!state?.evidence) return;
-  state.evidence.currentRole = role === 'benign' || role === 'hostile' ? role : 'unknown';
-}
-
 /**
  * Serialized into Electron main by Playwright; intentionally has no runtime outer references.
  * Events emitted prior to installHtmlPreviewEvidence or prior to console-message listener
- * attachment on a given webview (including pre-existing or unmatched webviews) are live-only
- * in Electron and remain unknowable to this observer.
+ * attachment on a given webview are live-only in Electron and remain unknowable.
  */
 export async function installHtmlPreviewEvidence(
   { app, webContents, session }: typeof import('electron'), controlHost: string,
 ) {
-  const MAX_COUNTER = 1024;
-  const MAX_SESSIONS = 32;
-  const MAX_EVENTS_PER_SESSION = 32;
-  const MAX_UNMATCHED_WEBCONTENTS = 32;
-  const MAX_PROOF_LEN = 1024;
-  const MAX_PROOF_STORED = 256;
-  const inc = (value: number) => (value < MAX_COUNTER ? value + 1 : MAX_COUNTER);
+  const MAX_COUNT = 1024, MAX_SESSIONS = 32, MAX_EVENTS = 32;
+  const inc = (value: number) => (value < MAX_COUNT ? value + 1 : MAX_COUNT);
   const path = process.getBuiltinModule('path'), crypto = process.getBuiltinModule('crypto');
   const dns = process.getBuiltinModule('dns/promises');
   const http = process.getBuiltinModule('http'), https = process.getBuiltinModule('https');
@@ -179,7 +85,7 @@ export async function installHtmlPreviewEvidence(
     fixtureProof: Array<{ attempted: string; static: string; dynamic: string }>;
     lease?: Lease;
     counters: HtmlPreviewSessionCounters; restore: Array<() => void>;
-    obs: HtmlPreviewSessionObservability;
+    diag?: HtmlPreviewSessionDiagnostics;
   };
   type Scope = { record: Record; mode: 'default' | 'remote'; path: 'protocol' | 'proxy' };
   const scoped = new AsyncLocalStorage<Scope>();
@@ -193,47 +99,25 @@ export async function installHtmlPreviewEvidence(
   const evidence = {
     records: [] as Record[], seenSessions: new Set<Electron.Session>(),
     windows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length,
-    currentRole: 'unknown' as HtmlPreviewFixtureRole,
-    eventSeq: 1,
-    documentSeq: 0,
-    preExistingWebviewsAtInstall: Math.min(
-      MAX_COUNTER,
-      webContents.getAllWebContents().filter((value) => value.getType() === 'webview').length,
-    ),
-    unmatchedWebContentsCreated: 0,
-    unmatchedWebContentsEvents: [] as Array<{ seq: number; role: HtmlPreviewFixtureRole }>,
-    unmatchedWebContentsTruncated: 0,
-    caps: {
-      maxCounter: MAX_COUNTER,
-      maxSessions: MAX_SESSIONS,
-      maxEventsPerSession: MAX_EVENTS_PER_SESSION,
-      maxUnmatchedWebContents: MAX_UNMATCHED_WEBCONTENTS,
-      maxProofMessageLength: MAX_PROOF_LEN,
-      maxProofStoredPerSession: MAX_PROOF_STORED,
-    },
+    seq: 0, sequenceSaturated: false, documentOrdinal: 0,
+    unmatchedWebContentsCreated: 0, diagnosticSessions: 0, sessionsTruncated: 0,
   };
-  const currentRole = (): HtmlPreviewFixtureRole =>
-    evidence.currentRole === 'benign' || evidence.currentRole === 'hostile' ? evidence.currentRole : 'unknown';
   const nextSeq = () => {
-    if (evidence.eventSeq < MAX_COUNTER) evidence.eventSeq++;
-    return evidence.eventSeq;
+    if (evidence.seq >= MAX_COUNT) { evidence.sequenceSaturated = true; return MAX_COUNT; }
+    return ++evidence.seq;
   };
-  const pushSessionEvent = (
-    obs: HtmlPreviewSessionObservability,
-    seq: number,
-    kind: HtmlPreviewObservedEventKind,
-    policy: HtmlPreviewObservedPolicy,
-    role: HtmlPreviewFixtureRole,
-    extra?: { documentOrdinal?: number; rejectionReason?: HtmlPreviewProofRejectionReason },
+  const pushEvent = (
+    diag: HtmlPreviewSessionDiagnostics,
+    kind: HtmlPreviewDiagnosticEventKind,
+    extra?: { documentOrdinal?: number; policy?: HtmlPreviewDocumentPolicy; rejectionReason?: HtmlPreviewProofRejectionReason },
   ) => {
-    if (obs.events.length >= MAX_EVENTS_PER_SESSION) {
-      obs.eventsTruncated = inc(obs.eventsTruncated);
-      return;
-    }
-    const entry: HtmlPreviewObservedEvent = { seq, kind, policy, role };
+    const seq = nextSeq();
+    if (diag.events.length >= MAX_EVENTS) { diag.eventsTruncated = inc(diag.eventsTruncated); return; }
+    const entry: HtmlPreviewDiagnosticEvent = { seq, kind };
     if (extra?.documentOrdinal !== undefined) entry.documentOrdinal = extra.documentOrdinal;
+    if (extra?.policy !== undefined) entry.policy = extra.policy;
     if (extra?.rejectionReason !== undefined) entry.rejectionReason = extra.rejectionReason;
-    obs.events.push(entry);
+    diag.events.push(entry);
   };
   const count = (kind: 'Lookups' | 'Requests' | 'Connects') => {
     const scope = scoped.getStore();
@@ -324,54 +208,27 @@ export async function installHtmlPreviewEvidence(
       /^http=127\.0\.0\.1:\d+;https=127\.0\.0\.1:\d+;socks=127\.0\.0\.1:\d+$/.test(config.proxyRules || '')))
       return originalSetProxy.call(this, config);
     await originalSetProxy.call(this, config);
-    const proxySeq = nextSeq();
-    const roleAtProxy = currentRole();
     let record = evidence.records.find((record) => record.session === this);
     if (!record) {
       const file = path.join(app.getPath('temp'), `html-preview-netlog-${crypto.randomUUID()}.json`);
       const started = this.netLog.startLogging(file, { captureMode: 'default' });
       void started.catch(() => {});
-      const obs: HtmlPreviewSessionObservability = {
-        sessionOrdinal: Math.min(MAX_COUNTER, evidence.records.length + 1),
-        createdUnderRole: roleAtProxy,
-        firstSetProxyOrder: proxySeq,
-        lastSetProxyOrder: proxySeq,
-        setProxyCount: 0,
-        firstWebContentsCreatedOrder: null,
-        webContentsCreatedCount: 0,
-        firstConsoleListenerAttachedOrder: null,
-        consoleListenerAttachedCount: 0,
-        firstBootstrapOrder: null,
-        bootstrapCount: 0,
-        firstDocumentOrder: null,
-        lastDocumentOrder: null,
-        firstDocumentOrdinal: null,
-        lastDocumentOrdinal: null,
-        ownedDocumentCount: 0,
-        firstProofOrder: null,
-        lastProofOrder: null,
-        listenerReadinessOrder: 'listener_not_attached',
-        leaseRoleCounts: { benign: 0, hostile: 0, unknown: 0 },
-        documentRoleCounts: { benign: 0, hostile: 0, unknown: 0 },
-        documentPolicyCounts: { default: 0, remote: 0, unknown: 0 },
-        proofCounts: {
-          received: 0,
-          accepted: 0,
-          rejected: 0,
-          overflow: 0,
-          rejectedByReason: {
-            too_long: 0,
-            cap_reached: 0,
-            invalid_json: 0,
-            non_object: 0,
-            schema_mismatch: 0,
+      let diag: HtmlPreviewSessionDiagnostics | undefined;
+      if (evidence.diagnosticSessions < MAX_SESSIONS) {
+        evidence.diagnosticSessions++;
+        diag = {
+          sessionOrdinal: evidence.diagnosticSessions,
+          proofs: {
+            received: 0, accepted: 0, overflow: 0, nonProof: 0,
+            rejected: { too_long: 0, cap_reached: 0, invalid_json: 0, non_object: 0, schema_mismatch: 0 },
           },
-          nonProofConsoleCount: 0,
-        },
-        events: [],
-        eventsTruncated: 0,
-      };
-      record = { session: this, file, started, seen: false, fixtureProof: [], restore: [], obs, counters: {
+          events: [],
+          eventsTruncated: 0,
+        };
+      } else {
+        evidence.sessionsTruncated = inc(evidence.sessionsTruncated);
+      }
+      record = { session: this, file, started, seen: false, fixtureProof: [], restore: [], diag, counters: {
         fixedProxy: true, proxyChecks: 0, unknownPolicy: 0, documents: 0, defaultExternalAllowed: 0, defaultProtocolSuccess: 0,
         nativeProbeDenied: 0, nativeProbeAllowed: 0, nativeProbeRejected: 0,
         defaultProxyRequestAttempts: 0, defaultProxyConnectAttempts: 0, defaultProxyEstablishedTunnels: 0,
@@ -413,37 +270,20 @@ export async function installHtmlPreviewEvidence(
               // Only the actual document policy represents human permission; bootstrap is inert.
               if (request.url.includes('/document?')) {
                 const csp = response.headers.get('content-security-policy') || '';
-                let docPolicy: HtmlPreviewObservedPolicy = 'unknown';
+                let docPolicy: HtmlPreviewDocumentPolicy = 'unknown';
                 if (csp.includes("connect-src 'none'")) { lease.mode = 'default'; docPolicy = 'default'; }
                 else if (csp.includes('connect-src https: http:')) { lease.mode = 'remote'; docPolicy = 'remote'; }
                 else own.counters.unknownPolicy++;
-                const docSeq = nextSeq();
-                evidence.documentSeq = inc(evidence.documentSeq);
-                const docOrdinal = evidence.documentSeq;
-                const docRole = currentRole();
-                if (own.obs.firstDocumentOrder === null) {
-                  own.obs.firstDocumentOrder = docSeq;
-                  own.obs.firstDocumentOrdinal = docOrdinal;
-                  if (own.obs.firstConsoleListenerAttachedOrder !== null) {
-                    own.obs.listenerReadinessOrder = 'listener_attached_before_first_document';
-                  }
+                if (own.diag) {
+                  evidence.documentOrdinal = inc(evidence.documentOrdinal);
+                  pushEvent(own.diag, 'owned_document', { documentOrdinal: evidence.documentOrdinal, policy: docPolicy });
                 }
-                own.obs.lastDocumentOrder = docSeq;
-                own.obs.lastDocumentOrdinal = docOrdinal;
-                own.obs.ownedDocumentCount = inc(own.obs.ownedDocumentCount);
-                own.obs.documentRoleCounts[docRole] = inc(own.obs.documentRoleCounts[docRole]);
-                own.obs.documentPolicyCounts[docPolicy] = inc(own.obs.documentPolicyCounts[docPolicy]);
-                pushSessionEvent(own.obs, docSeq, 'owned_document', docPolicy, docRole, { documentOrdinal: docOrdinal });
                 if (lease.mode === 'default' && !lease.probeStarted) {
                   lease.probeStarted = true;
                   await probeProxy(own, lease);
                 }
-              } else {
-                const bootSeq = nextSeq();
-                const bootRole = currentRole();
-                if (own.obs.firstBootstrapOrder === null) own.obs.firstBootstrapOrder = bootSeq;
-                own.obs.bootstrapCount = inc(own.obs.bootstrapCount);
-                pushSessionEvent(own.obs, bootSeq, 'bootstrap_document', lease.mode, bootRole);
+              } else if (own.diag) {
+                pushEvent(own.diag, 'bootstrap_document');
               }
             }
             if (mode === 'default' && external(request.url) && response.status >= 200 && response.status < 300)
@@ -458,10 +298,7 @@ export async function installHtmlPreviewEvidence(
         protocol.handle = handle;
       });
     }
-    record.obs.lastSetProxyOrder = proxySeq;
-    record.obs.setProxyCount = inc(record.obs.setProxyCount);
-    record.obs.leaseRoleCounts[roleAtProxy] = inc(record.obs.leaseRoleCounts[roleAtProxy]);
-    pushSessionEvent(record.obs, proxySeq, 'set_proxy', 'default', roleAtProxy);
+    if (record.diag) pushEvent(record.diag, 'set_proxy');
     const port = /http=127\.0\.0\.1:(\d+)/.exec(config.proxyRules!)![1];
     const lease: Lease = { port: Number(port), mode: 'default', probeStarted: false };
     record.lease = lease;
@@ -477,84 +314,49 @@ export async function installHtmlPreviewEvidence(
   const created = (_event: unknown, child: Electron.WebContents) => {
     if (child.getType() !== 'webview') return;
     evidence.seenSessions.add(child.session);
-    const createdSeq = nextSeq();
-    const createdRole = currentRole();
     const record = evidence.records.find((record) => record.session === child.session);
     if (!record) {
       evidence.unmatchedWebContentsCreated = inc(evidence.unmatchedWebContentsCreated);
-      if (evidence.unmatchedWebContentsEvents.length < MAX_UNMATCHED_WEBCONTENTS) {
-        evidence.unmatchedWebContentsEvents.push({ seq: createdSeq, role: createdRole });
-      } else {
-        evidence.unmatchedWebContentsTruncated = inc(evidence.unmatchedWebContentsTruncated);
-      }
       return;
     }
     record.seen = true;
-    const obs = record.obs;
-    const leasePolicy = (): HtmlPreviewObservedPolicy => record.lease?.mode ?? 'unknown';
-    if (obs.firstWebContentsCreatedOrder === null) obs.firstWebContentsCreatedOrder = createdSeq;
-    obs.webContentsCreatedCount = inc(obs.webContentsCreatedCount);
-    pushSessionEvent(obs, createdSeq, 'web_contents_created', leasePolicy(), createdRole);
-    const attachSeq = nextSeq();
-    if (obs.firstConsoleListenerAttachedOrder === null) {
-      obs.firstConsoleListenerAttachedOrder = attachSeq;
-      obs.listenerReadinessOrder = obs.firstDocumentOrder === null
-        ? 'listener_attached_no_document'
-        : 'listener_attached_after_first_document';
+    const diag = record.diag;
+    if (diag) {
+      pushEvent(diag, 'web_contents_created');
+      pushEvent(diag, 'console_listener_attached');
     }
-    obs.consoleListenerAttachedCount = inc(obs.consoleListenerAttachedCount);
-    pushSessionEvent(obs, attachSeq, 'console_listener_attached', leasePolicy(), createdRole);
     child.on('console-message', (details) => {
       const prefix = 'HTML_PREVIEW_FIXTURE_PROOF:';
       const message = typeof details?.message === 'string' ? details.message : '';
       if (!message.startsWith(prefix)) {
-        obs.proofCounts.nonProofConsoleCount = inc(obs.proofCounts.nonProofConsoleCount);
+        if (diag) diag.proofs.nonProof = inc(diag.proofs.nonProof);
         return;
       }
-      const proofSeq = nextSeq();
-      const proofRole = currentRole();
-      if (obs.firstProofOrder === null) obs.firstProofOrder = proofSeq;
-      obs.lastProofOrder = proofSeq;
-      const canCount = obs.proofCounts.received < MAX_COUNTER;
-      if (canCount) obs.proofCounts.received++;
-      else obs.proofCounts.overflow = inc(obs.proofCounts.overflow);
-      const recordRejection = (reason: HtmlPreviewProofRejectionReason) => {
-        if (canCount) {
-          obs.proofCounts.rejected++;
-          obs.proofCounts.rejectedByReason[reason]++;
-        }
-        pushSessionEvent(obs, proofSeq, 'proof_rejected', leasePolicy(), proofRole, { rejectionReason: reason });
+      const canCount = !!diag && diag.proofs.received < MAX_COUNT;
+      if (diag) {
+        if (canCount) diag.proofs.received++;
+        else diag.proofs.overflow = inc(diag.proofs.overflow);
+      }
+      const reject = (reason: HtmlPreviewProofRejectionReason) => {
+        if (!diag) return;
+        if (canCount) diag.proofs.rejected[reason]++;
+        pushEvent(diag, 'proof_rejected', { rejectionReason: reason });
       };
-      if (message.length > MAX_PROOF_LEN) {
-        recordRejection('too_long');
-        return;
-      }
-      if (record.fixtureProof.length >= MAX_PROOF_STORED) {
-        recordRejection('cap_reached');
-        return;
-      }
+      if (message.length > 1024) { reject('too_long'); return; }
+      if (record.fixtureProof.length >= 256) { reject('cap_reached'); return; }
       try {
         const proof = JSON.parse(message.slice(prefix.length));
         if (proof && typeof proof === 'object') {
           record.fixtureProof.push(proof);
-          const valid =
-            !Array.isArray(proof) &&
-            proof.attempted === 'true' &&
-            proof.static === 'static-dns-prefetch.html-preview-test.invalid' &&
-            proof.dynamic === 'dynamic-dns-prefetch.html-preview-test.invalid';
-          if (valid) {
-            if (canCount) obs.proofCounts.accepted++;
-            pushSessionEvent(obs, proofSeq, 'proof_accepted', leasePolicy(), proofRole);
-          } else {
-            recordRejection('schema_mismatch');
+          if (diag) {
+            const valid = !Array.isArray(proof) && proof.attempted === 'true'
+              && proof.static === 'static-dns-prefetch.html-preview-test.invalid'
+              && proof.dynamic === 'dynamic-dns-prefetch.html-preview-test.invalid';
+            if (valid) { if (canCount) diag.proofs.accepted++; pushEvent(diag, 'proof_accepted'); }
+            else reject('schema_mismatch');
           }
-        } else {
-          recordRejection('non_object');
-        }
-      } catch {
-        /* Missing or invalid proof fails coverage. */
-        recordRejection('invalid_json');
-      }
+        } else reject('non_object');
+      } catch { /* Missing or invalid proof fails coverage. */ reject('invalid_json'); }
     });
   };
   app.on('web-contents-created', created);
@@ -569,6 +371,7 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
   const { evidence, created, originalLookup, originalHttp, originalHttps, originalConnect, originalWrite, originalEmit, prototype, originalSetProxy } = state;
   const fs = process.getBuiltinModule('fs');
   const logs = [];
+  let hasPrimaryError = false, hasCleanupError = false, cleanupError: unknown;
   try {
     for (const record of evidence.records) {
       // Trusted main-process request bypasses page CSP and custom protocol handlers.
@@ -582,21 +385,13 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
       try { logs.push(JSON.parse(await fs.promises.readFile(record.file, 'utf8'))); }
       finally { await fs.promises.unlink(record.file).catch(() => {}); }
     }
-    const maxSessions: number = evidence.caps.maxSessions;
-    const allObs: HtmlPreviewSessionObservability[] = evidence.records.map(
-      (record: any) => record.obs as HtmlPreviewSessionObservability,
-    );
-    const observability: HtmlPreviewObservability = {
-      schemaVersion: 1,
-      caps: evidence.caps,
-      installOrder: 1,
-      preExistingWebviewsAtInstall: evidence.preExistingWebviewsAtInstall,
-      totalObservedDocuments: evidence.documentSeq,
+    const diagnostics: HtmlPreviewDiagnostics = {
+      sequenceSaturated: evidence.sequenceSaturated,
       unmatchedWebContentsCreated: evidence.unmatchedWebContentsCreated,
-      unmatchedWebContentsEvents: evidence.unmatchedWebContentsEvents,
-      unmatchedWebContentsTruncated: evidence.unmatchedWebContentsTruncated,
-      sessions: allObs.slice(0, maxSessions),
-      sessionsTruncated: Math.min(evidence.caps.maxCounter, Math.max(0, allObs.length - maxSessions)),
+      sessionsTruncated: evidence.sessionsTruncated,
+      sessions: evidence.records
+        .map((record: any) => record.diag as HtmlPreviewSessionDiagnostics | undefined)
+        .filter((diag: HtmlPreviewSessionDiagnostics | undefined): diag is HtmlPreviewSessionDiagnostics => !!diag),
     };
     return {
       logs, sessions: evidence.records.map((record: any) => record.counters as HtmlPreviewSessionCounters),
@@ -604,18 +399,27 @@ export async function collectHtmlPreviewEvidence({ app, webContents }: typeof im
       distinctSessions: evidence.seenSessions.size,
       unobservedRecords: evidence.records.filter((record: any) => !record.seen).length,
       extraWindows: webContents.getAllWebContents().filter((value) => value.getType() === 'window').length - evidence.windows,
-      observability,
+      diagnostics,
     };
+  } catch (err) {
+    hasPrimaryError = true;
+    throw err;
   } finally {
-    if (created) app.off('web-contents-created', created);
-    prototype.setProxy = originalSetProxy;
-    process.getBuiltinModule('dns/promises').lookup = originalLookup;
-    process.getBuiltinModule('http').request = originalHttp;
-    process.getBuiltinModule('https').request = originalHttps;
-    process.getBuiltinModule('net').Socket.prototype.connect = originalConnect;
-    process.getBuiltinModule('net').Socket.prototype.write = originalWrite;
-    process.getBuiltinModule('http').Server.prototype.emit = originalEmit;
-    for (const record of evidence.records) for (const restore of record.restore) restore();
-    delete (globalThis as any).__htmlEvidence;
+    const steps: Array<() => void> = [
+      () => { if (created) app.off('web-contents-created', created); },
+      () => { prototype.setProxy = originalSetProxy; },
+      () => { process.getBuiltinModule('dns/promises').lookup = originalLookup; },
+      () => { process.getBuiltinModule('http').request = originalHttp; },
+      () => { process.getBuiltinModule('https').request = originalHttps; },
+      () => { process.getBuiltinModule('net').Socket.prototype.connect = originalConnect; },
+      () => { process.getBuiltinModule('net').Socket.prototype.write = originalWrite; },
+      () => { process.getBuiltinModule('http').Server.prototype.emit = originalEmit; },
+      ...evidence.records.flatMap((record: any) => record.restore as Array<() => void>),
+      () => { delete (globalThis as any).__htmlEvidence; },
+    ];
+    for (const step of steps) {
+      try { step(); } catch (err) { if (!hasCleanupError) { hasCleanupError = true; cleanupError = err; } }
+    }
+    if (!hasPrimaryError && hasCleanupError) throw cleanupError;
   }
 }
