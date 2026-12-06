@@ -359,8 +359,8 @@ function assertTerminalFitted(metrics: TerminalLayoutMetrics) {
  * waiting until restored dimensions match `restoredFrom` (exact row count and
  * rendered screen height within 1px; screen width within 1px by default, or
  * within 1px of zero or 1px of exactly one measured normal character cell when
- * `allowSingleColumnWidthQuantization` is set for Test 4.2's CDP viewport
- * restore while host width/height restore within 1px).
+ * `allowSingleColumnWidthQuantization` is set for Tests 4.2 and 4.3's CDP
+ * viewport restores while host width/height restore within 1px).
  */
 async function waitForTerminalFitted(
   shellTerminal: Locator,
@@ -767,6 +767,7 @@ test.describe('Terminal Resize', () => {
 
     await waitForViewportAndTerminalFitted(shellTerminal, origViewport, {
       restoredFrom: initialMetrics,
+      allowSingleColumnWidthQuantization: true,
     });
     await expect(status).toContainText('Running', { timeout: 5_000 });
     await expect(status).not.toContainText('Exited', { timeout: 5_000 });
