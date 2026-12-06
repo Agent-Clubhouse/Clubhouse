@@ -1304,14 +1304,18 @@ describe('annex-server', () => {
 
     it('keeps only the newest refresh, with its own cursor, and no rewind', async () => {
       const ws = openDuringBuild();
+      // The connect build is the one held read. A refresh during it only queues a follow-up, and a
+      // second read would be admitted (projectStore.list called) synchronously, so none is here.
+      vi.mocked(projectStore.list).mockClear();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
       publish();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
+      expect(projectStore.list).not.toHaveBeenCalled();
 
       finishList([]);
-      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      // The one follow-up build is the final refresh: wait for its snapshot, not just the first frame.
+      await vi.waitFor(() => expect(sent(ws).filter((f) => f.type === 'snapshot')).toHaveLength(2));
+      expect(projectStore.list).toHaveBeenCalledTimes(1);
 
       const frames = sent(ws);
       const snapshots = frames.filter((f) => f.type === 'snapshot');
