@@ -124,7 +124,7 @@ export function versionAttr(key: string) {
 
 // --- Closed enums -----------------------------------------------------------
 
-/** Union of every flow's closed `error.type` enum (spec §4). Phase 1 subset. */
+/** Union of every flow's closed `error.type` enum (spec §4). */
 export const ERROR_TYPES = [
   'exporter_failed',
   'init_failed',
@@ -137,7 +137,7 @@ export const ERROR_TYPES = [
   'ipc_register_failed',
   // Agents (§4.4)
   'binary_not_found',
-  // Renderer and crash handling (§4.2, Phase 3)
+  // Renderer and crash handling (§4.2)
   'render_error',
   // Persistence (§12 H1)
   'write_failed',
@@ -166,10 +166,10 @@ export const ERROR_TYPES = [
   'context_overflow',
   'empty_response',
   'tool_failed',
-  // Agents (§4.4, Phase 4)
+  // Agents (§4.4)
   'mcp_tool_error',
   'mcp_tool_threw',
-  // Agents: create, spawn, delete, shoulder taps (§4.4, Phase 4b)
+  // Agents: create, spawn, delete, shoulder taps (§4.4)
   'orchestrator_unknown',
   'preflight_failed',
   'cwd_invalid',
@@ -179,7 +179,7 @@ export const ERROR_TYPES = [
   'materialize_failed',
   'worktree_failed',
   'delete_failed',
-  // Workspace (§4.7–4.10, Phase 5)
+  // Workspace (§4.7–4.10)
   'not_a_repo',
   'validation',
   'nonzero_exit',
@@ -212,7 +212,7 @@ export const ERROR_TYPES = [
   'invalid_id',
   'install_failed',
   'no_update_available',
-  // Annex (§4.12, Phase 6)
+  // Annex (§4.12)
   'identity_unreachable',
   'identity_invalid',
   'pair_rejected',
@@ -224,7 +224,7 @@ export const ERROR_TYPES = [
   'handshake_timeout',
   'not_connected',
   'send_failed',
-  // Goobers (§4.13, Phase 6b)
+  // Goobers (§4.13)
   'goobers_daemon_failed',
 ] as const;
 
@@ -324,7 +324,7 @@ export const ATTR = {
   /** A destination kind. Add new kinds here too (settings-types.ts TelemetryDestinationKind). */
   telemetryDestination: enumAttr('clubhouse.telemetry.destination', ['azure', 'otlp', 'framebriar']),
 
-  // Agents (§5.1 examples; instrumented from Phase 3)
+  // Agents (§5.1 examples)
   agentKind: enumAttr('clubhouse.agent.kind', ['durable', 'quick', 'companion']),
   orchestrator: enumAttr('clubhouse.orchestrator', [...PROVIDER_TELEMETRY_CODES, 'other']),
   agentRuntime: enumAttr('clubhouse.agent.runtime', ['pty', 'headless', 'chat']),
@@ -339,7 +339,7 @@ export const ATTR = {
   // Versions (§4.3)
   updateFromVersion: versionAttr('clubhouse.update.from_version'),
 
-  // Renderer foundation and crash handling (§4.2, §4.15; Phase 3)
+  // Renderer foundation and crash handling (§4.2, §4.15)
   windowKind: enumAttr('clubhouse.window.kind', ['main', 'popout']),
   /**
    * The active main view (spec §4.15), a coarse bounded enum. The chrome
@@ -420,7 +420,7 @@ export const ATTR = {
     'managed_template_save', 'managed_template_push', 'managed_template_copy', 'managed_template_delete',
     'managed_setup_save', 'managed_part_fork', 'managed_part_back_to_shared',
   ]),
-  // App lifecycle (§4.1, Phase 3b)
+  // App lifecycle (§4.1)
   shutdownStep: enumAttr('clubhouse.shutdown.step', [
     'pty_kill_all', 'agent_config_flush', 'group_project_flush', 'bulletin_flush', 'update_apply_on_quit',
     // The lifecycle coordinator's runtime stops and drains (#2053).
@@ -452,7 +452,7 @@ export const ATTR = {
   // Process health (§4.15)
   processType: enumAttr('clubhouse.process.type', ['browser', 'renderer', 'gpu', 'utility', 'other']),
 
-  // Persistence integrity (§12 H1, Phase 3c)
+  // Persistence integrity (§12 H1)
   persistStore: enumAttr('clubhouse.persist.store', [
     'settings', 'agents', 'projects', 'plugin_kv', 'canvas', 'group_registry', 'bulletin', 'asset_catalog',
   ]),
@@ -522,7 +522,7 @@ export const ATTR = {
   /** The same load, request to its first replayed update, in milliseconds. */
   chatResumeFirstReplyMs: intAttr('clubhouse.chat.resume.first_reply_ms'),
 
-  // Agents (§4.4, Phase 4)
+  // Agents (§4.4)
   agentExitClass: enumAttr('clubhouse.agent.exit.class', [
     'completed', 'failed', 'early_failure', 'killed_user', 'killed_escalated', 'stale_swept', 'replaced',
   ]),
@@ -629,7 +629,7 @@ export const ATTR = {
    */
   mcpRefusalReason: enumAttr('clubhouse.mcp.refusal.reason', ['group_off', 'unparseable', 'no_binding', 'unknown_tool', 'invalid_args', 'tool_denied', 'caller_unknown', 'no_grant', 'ask_first', 'other_machine']),
   binaryLookupTier: enumAttr('clubhouse.binary.lookup_tier', ['cache', 'well_known', 'path_scan', 'login_shell', 'not_found']),
-  // Phase 4b: spawn, create, delete, kill, shoulder taps
+  // Spawn, create, delete, kill, shoulder taps
   agentResume: boolAttr('clubhouse.agent.resume'),
   usesWorktree: boolAttr('clubhouse.agent.uses_worktree'),
   hooksEnabled: boolAttr('clubhouse.hooks.enabled'),
@@ -865,7 +865,7 @@ export const ATTR = {
   ]),
   targetsCount: intAttr('clubhouse.targets.count'),
   deliveryResult: enumAttr('clubhouse.delivery.result', ['delivered', 'woken', 'not_running', 'unsupported_runtime']),
-  // Workspace (§4.7–4.10, Phase 5). Counts are bucketed with countBucket().
+  // Workspace (§4.7–4.10). Counts are bucketed with countBucket().
   gitOp: enumAttr('clubhouse.git.op', GIT_OPS),
   gitTimedOut: boolAttr('clubhouse.git.timed_out'),
   gitStatusFileCount: enumAttr('clubhouse.git.status.file_count_bucket', COUNT_BUCKETS),
@@ -930,7 +930,7 @@ export const ATTR = {
   mcpToolsCount: enumAttr('clubhouse.mcp.tools.count_bucket', COUNT_BUCKETS),
   mcpToolsEmpty: boolAttr('clubhouse.mcp.tools.empty'),
 
-  // Annex (§4.12, §7, Phase 6). Peer identity is never an attribute: no
+  // Annex (§4.12, §7). Peer identity is never an attribute: no
   // fingerprints, aliases, hosts, addresses or ports.
   annexPeerInstanceId: uuidAttr('clubhouse.annex.peer.instance_id'),
   annexConnectionId: uuidAttr('clubhouse.annex.connection_id'),
@@ -977,7 +977,7 @@ export const ATTR = {
    * Satellite REST route template, from ANNEX_HTTP_ROUTE_TABLE (a test keeps
    * them in sync); never a concrete path or query.
    */
-  // Goobers (§4.13, §12 H12, Phase 6b). Codes only, never messages: most
+  // Goobers (§4.13, §12 H12). Codes only, never messages: most
   // messages interpolate the instance root, address or instance ids.
   goobersDaemonState: enumAttr('clubhouse.goobers.state', ['running', 'not-running', 'starting', 'stopping', 'unknown']),
   goobersConnection: enumAttr('clubhouse.goobers.connection', ['idle', 'connecting', 'connected', 'degraded', 'error']),
@@ -1471,7 +1471,7 @@ export const ATTR = {
     'GET /api/v1/group-board/operations/:id',
   ]),
 
-  // appLog bridge (§6.6, Phase 7)
+  // appLog bridge (§6.6)
   configFormat: enumAttr('clubhouse.config.format', ['json', 'toml']),
 
   // Actions (#2918, #2956). Closed codes and counts only: never an action's name, steps' text, prompts or
@@ -1623,14 +1623,14 @@ export const SPANS = {
   // Chat (§4.4 chat turns)
   /** One chat turn, turn_started to turn_ended on the chat bus. */
   'clubhouse.agent.turn': { level: 'standard', root: true },
-  // Agents (§4.4, Phase 4)
+  // Agents (§4.4)
   /** One agent process, spawn to exit (PTY or headless). Exported when it ends. */
   'clubhouse.agent.run': { level: 'standard', root: true },
   /** A permission request on the hook path, request to decision. */
   'clubhouse.agent.permission': { level: 'standard', root: true },
   /** One Clubhouse MCP tool call served to an agent. */
   'clubhouse.mcp.tool_call': { level: 'standard', root: true },
-  // Goobers (§4.13, Phase 6b)
+  // Goobers (§4.13)
   /** subscribe() → the first reconcile (liveness) result. */
   'clubhouse.goobers.activate': { level: 'standard', root: true },
   'clubhouse.goobers.daemon.start': { level: 'standard', root: true },
@@ -1656,7 +1656,7 @@ export const SPANS = {
   'clubhouse.headless.spawn': { level: 'standard', root: false },
   /** Chat driver start inside a spawn; only when a chat start really began. */
   'clubhouse.chat.start': { level: 'standard', root: false },
-  // Annex (§4.12, Phase 6)
+  // Annex (§4.12)
   /** Satellite start → both listeners up. */
   'clubhouse.annex.server.start': { level: 'standard', root: true },
   /** Pairing: client pairWithService, or the satellite's POST /pair. */
@@ -1673,7 +1673,7 @@ export const SPANS = {
   'clubhouse.annex.rest': { level: 'standard', root: true },
   /** killAgent → exit. Replayed at exit; carries the trigger and the stage reached. */
   'clubhouse.agent.kill': { level: 'standard', root: true },
-  // Workspace (§4.7–4.10, Phase 5)
+  // Workspace (§4.7–4.10)
   'clubhouse.project.add': { level: 'standard', root: true },
   'clubhouse.project.add.ensure_gitignore': { level: 'standard', root: false },
   'clubhouse.project.remove': { level: 'standard', root: true },
@@ -1694,7 +1694,7 @@ export const SPANS = {
   'clubhouse.git.diff': { level: 'standard', root: true },
   'clubhouse.git.show_commit': { level: 'standard', root: true },
   'clubhouse.git.worktree_list': { level: 'standard', root: true },
-  /** Children of the agent create/delete flows (Phase 4). */
+  /** Children of the agent create/delete flows. */
   'clubhouse.git.worktree_add': { level: 'standard', root: false },
   'clubhouse.git.worktree_remove': { level: 'standard', root: false },
   /** Exemplar for a status poll slower than 2 s; polls themselves never get spans. */
@@ -1958,7 +1958,7 @@ export const METRICS = {
     description: 'spawnAgent entry to process launched',
     attributes: ['clubhouse.agent.kind', 'clubhouse.orchestrator', 'clubhouse.agent.runtime'],
   },
-  // Annex (§4.12, Phase 6)
+  // Annex (§4.12)
   'clubhouse.annex.reconnects': {
     kind: 'counter', unit: '{reconnect}', level: 'standard',
     description: 'Controller reconnect attempts scheduled, by attempt',
@@ -2059,7 +2059,7 @@ export const METRICS = {
     description: 'Event replays requested by reconnecting clients, by result',
     attributes: ['clubhouse.annex.replay.result'],
   },
-  // Goobers (§4.13, Phase 6b)
+  // Goobers (§4.13)
   'clubhouse.goobers.polls': {
     kind: 'counter', unit: '{poll}', level: 'detailed',
     description: 'Goobers liveness poll ticks that ran',
@@ -2097,7 +2097,7 @@ export const METRICS = {
     description: 'Failed exporter batches, by signal, HTTP class and destination kind',
     attributes: ['clubhouse.telemetry.signal', 'clubhouse.http.class', 'clubhouse.telemetry.destination'],
   },
-  // Workspace (§4.7–4.10, Phase 5)
+  // Workspace (§4.7–4.10)
   'clubhouse.projects.count': {
     kind: 'gauge', unit: '{project}', level: 'standard',
     description: 'Projects in the project list, sampled once a minute',
@@ -2225,7 +2225,7 @@ export const EVENTS = {
   'clubhouse.persist.recovery': { level: 'errors' },
   /** A data-loss guard blocked saves. Sent once per store and reason per session. */
   'clubhouse.persist.guard_blocked': { level: 'errors' },
-  // Workspace (§4.7–4.10, Phase 5)
+  // Workspace (§4.7–4.10)
   /** A file changed on disk while its editor tab had unsaved edits. */
   'clubhouse.editor.save_conflict': { level: 'errors' },
   // Workspace 5b: settings and feature usage (§4.14), main-process call sites only.
@@ -2270,7 +2270,7 @@ export const EVENTS = {
   'clubhouse.popout.opened': { level: 'standard' },
   /** An agent listed its MCP tools (§12 H8). Attributes: tool-count bucket, empty flag. */
   'clubhouse.mcp.tools_list': { level: 'standard' },
-  // appLog bridge (§6.6, Phase 7): opt-in log sites, exported as these events
+  // appLog bridge (§6.6): opt-in log sites, exported as these events
   // with their declared attributes only, never the message or meta.
   /**
    * Annex controller: a satellite stopped answering heartbeats. The Errors-level
