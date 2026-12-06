@@ -2,9 +2,10 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, realpath, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { removeTestTempDir } from '../../../../../test/temp-dir';
 vi.mock('../chat/ToolBlocks', () => ({ DiffCard: () => null }));
 vi.mock('../details/ChangesCard', () => ({ totals: () => ({ added: 0, removed: 0 }) }));
 import * as gitService from '../../../../main/services/git-service';
@@ -13,11 +14,17 @@ import { ChangesReview } from './ChangesReview';
 
 describe('first porcelain row retains columns and full path', () => {
   it('normal stage/unstage row actions affect conflict.txt, never its same-suffix sibling or root worktree', async () => {
-    const temp = await realpath(await mkdtemp(join(tmpdir(), 'git-status-columns-')));
-    const root = join(temp, 'root'), selected = join(temp, 'selected');
-    const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    const paths: Array<{ operation: string; path: unknown }> = [];
+    const rawTemp = await mkdtemp(join(tmpdir(), 'git-status-columns-'));
+    let cleanupDir = rawTemp;
+    let view: ReturnType<typeof render> | undefined;
+    let closing = false;
+    const pendingGitOps = new Set<Promise<unknown>>();
     try {
+      const temp = await realpath(rawTemp);
+      cleanupDir = temp;
+      const root = join(temp, 'root'), selected = join(temp, 'selected');
+      const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const paths: Array<{ operation: string; path: unknown }> = [];
       git(temp, 'init', '-b', 'main', root);
       git(root, 'config', '--local', 'core.autocrlf', 'false');
       git(root, 'config', 'user.name', 'Status Fixture'); git(root, 'config', 'user.email', 'fixture@example.invalid');
@@ -30,23 +37,28 @@ describe('first porcelain row retains columns and full path', () => {
       await writeFile(join(root, 'conflict.txt'), 'root sentinel\n');
       const rootStatus = git(root, 'status', '--porcelain'), rootHead = git(root, 'rev-parse', 'HEAD'), rootIndex = git(root, 'write-tree');
       window.clubhouse.annexClient.gitOperation = vi.fn(async (host, project, p) => {
-        expect([host, project]).toEqual(['fixture-host', 'fixture-project']);
-        const cwd = await resolveGitTarget(root, p, async () => [{ id: 'selected', worktreePath: selected }], () => gitService.listWorktrees(root));
-        expect(cwd).toBe(selected);
-        if (p.operation === 'info') return gitService.getGitInfo(cwd);
-        if (p.operation === 'branch-log') return [];
-        if (p.operation === 'pull-request-info') return { available: false, hasRemote: false };
-        if (p.operation === 'stage' || p.operation === 'unstage') {
-          paths.push({ operation: p.operation, path: p.path });
-          return gitService[p.operation](cwd, p.path as string);
-        }
-        throw Error(`Unexpected operation ${p.operation}`);
+        if (closing) return undefined;
+        const op = (async () => {
+          expect([host, project]).toEqual(['fixture-host', 'fixture-project']);
+          const cwd = await resolveGitTarget(root, p, async () => [{ id: 'selected', worktreePath: selected }], () => gitService.listWorktrees(root));
+          expect(cwd).toBe(selected);
+          if (p.operation === 'info') return gitService.getGitInfo(cwd);
+          if (p.operation === 'branch-log') return [];
+          if (p.operation === 'pull-request-info') return { available: false, hasRemote: false };
+          if (p.operation === 'stage' || p.operation === 'unstage') {
+            paths.push({ operation: p.operation, path: p.path });
+            return gitService[p.operation](cwd, p.path as string);
+          }
+          throw Error(`Unexpected operation ${p.operation}`);
+        })();
+        pendingGitOps.add(op);
+        try { return await op; } finally { pendingGitOps.delete(op); }
       });
       const initial = await gitService.getGitInfo(selected);
       expect(initial.status).toEqual([{ path: 'conflict.txt', status: 'M', staged: false }]);
       // Scalar results retain their established trimming behavior.
       expect(initial.branch).toBe('selected'); expect(initial.branches).toContain('selected');
-      const view = render(<ChangesReview agentName="Fixture" cwd={selected} projectId="remote||fixture-host||fixture-project" agentId="remote||fixture-host||selected" branch={null} onChanged={() => {}} />);
+      view = render(<ChangesReview agentName="Fixture" cwd={selected} projectId="remote||fixture-host||fixture-project" agentId="remote||fixture-host||selected" branch={null} onChanged={() => {}} />);
       fireEvent.click(await screen.findByRole('checkbox', { name: 'Stage conflict.txt' }));
       await screen.findByRole('checkbox', { name: 'Unstage conflict.txt' });
       expect(git(selected, 'diff', '--cached', '--name-only')).toBe('conflict.txt');
@@ -63,8 +75,17 @@ describe('first porcelain row retains columns and full path', () => {
       expect(git(root, 'rev-parse', 'HEAD')).toBe(rootHead);
       expect(git(root, 'write-tree')).toBe(rootIndex);
       expect(git(root, 'remote')).toBe('');
-      view.unmount(); await act(async () => {});
+      view.unmount(); view = undefined; await act(async () => {});
       process.stdout.write(JSON.stringify({ fixture: 'same-suffix status row', paths, rootUnchanged: true, scalarBranch: initial.branch, selectedIndexAfterUnstage: 'clean', siblingUnchanged: true }) + '\n');
-    } finally { await rm(temp, { recursive: true, force: true }); }
+    } finally {
+      closing = true;
+      if (view) {
+        view.unmount();
+        view = undefined;
+        await act(async () => {});
+      }
+      while (pendingGitOps.size > 0) await Promise.allSettled([...pendingGitOps]);
+      await removeTestTempDir(cleanupDir);
+    }
   });
 });
