@@ -81,11 +81,24 @@ describe('remote image composer', () => {
     expect(stage.mock.calls.every(([, f]) => f.name !== 'overflow.png')).toBe(true);
   });
   it('shows refusal without discarding text, sending or publishing a local-path fallback', async () => {
-    stage.mockRejectedValueOnce(new Error('Remote chats take PNG, JPEG, GIF or WebP images only'));
+    stage.mockRejectedValueOnce(new Error('This file type cannot be attached remotely'));
     render(<Harness text="keep my draft" />);
-    paste([new File(['private'], 'private.txt', { type: 'text/plain' })]);
-    expect(await screen.findByTestId('chat-attach-error')).toHaveTextContent('PNG, JPEG, GIF or WebP');
+    paste([new File([new Uint8Array([0x7f, 0x45, 0x4c, 0x46])], 'tool.bin', { type: 'application/octet-stream' })]);
+    expect(await screen.findByTestId('chat-attach-error')).toHaveTextContent('cannot be attached remotely');
     expect(screen.getByLabelText('Message')).toHaveTextContent('keep my draft');
     expect(changed).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
+  });
+
+  it('stages non-image files on remote agents even when images capability is false (#4668)', async () => {
+    stage.mockResolvedValueOnce({ id: 'remote-file-1', name: 'notes.md', kind: 'file', mimeType: 'text/plain', size: 7, pasted: false });
+    const { container } = render(<Harness images={false} />);
+    const notes = new File(['# notes'], 'notes.md', { type: 'text/markdown' });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [notes] } });
+    const chip = await screen.findByTestId('chat-attachment');
+    expect(chip).toHaveTextContent('notes.md');
+    expect(chip.querySelector('img')).toBeNull();
+    expect(stage).toHaveBeenCalledWith(id, expect.any(File), { imagesAllowed: false });
+    fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith('', 'send', ['remote-file-1']);
   });
 });

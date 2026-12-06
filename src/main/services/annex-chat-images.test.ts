@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
-import { readRemoteChatMedia, uploadRemoteChatImage, type ChatImageTransport } from './annex-chat-images';
+import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage, type ChatImageTransport } from './annex-chat-images';
 
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const ref = `${'a'.repeat(64)}.png`;
@@ -84,5 +84,57 @@ describe('remote chat ref/byte-only transport', () => {
   });
   it.each([{ version: 1, attachmentId: '/private', mimeType: 'image/png', bytes: png.length }, { version: 1, attachmentId: 'id', mimeType: 'image/jpeg', bytes: png.length }, { version: 1, attachmentId: 'id', mimeType: 'image/png', bytes: 0 }])('refuses malformed upload receipt', async (body) => {
     await expect(uploadRemoteChatImage(transport(body), 'host', 'agent', png)).rejects.toThrow();
+  });
+
+  it('uploads sniffed non-image files to /file-attachments with sanitized name header and strict reply checks (#4668)', async () => {
+    const notes = Buffer.from('# Design notes\n');
+    const request = vi.fn<ChatImageTransport>(async () => reply({
+      version: 1, attachmentId: 'file-uuid', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length,
+    }));
+    expect(await uploadRemoteChatFile(request, 'host', 'agent/a', new Uint8Array(notes), '../../evil/notes.md')).toEqual({
+      attachmentId: 'file-uuid', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length,
+    });
+    expect(request).toHaveBeenCalledWith('host', {
+      method: 'POST',
+      path: '/api/v1/mobile/agents/agent%2Fa/file-attachments',
+      headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'notes.md' },
+      body: notes,
+      timeoutMs: 60_000,
+      maxResponseBytes: 64 * 1024,
+    });
+  });
+
+  it.each([
+    new Uint8Array(),
+    new Uint8Array(CHAT_FILE_MAX_BYTES + 1),
+    new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0]),
+    new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0]),
+    new Uint8Array([0x4d, 0x5a, 0x90, 0x00]),
+    new TextEncoder().encode('#!/bin/sh\necho hi\n'),
+    new Uint8Array(png),
+  ])('refuses invalid or executable non-image file before networking (#4668)', async (bytes) => {
+    const request = vi.fn<ChatImageTransport>();
+    await expect(uploadRemoteChatFile(request, 'host', 'agent', bytes, 'notes.txt')).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { version: 1, attachmentId: 'id', kind: 'image', name: 'a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: '../bad', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: '../a.txt', mimeType: 'text/plain', bytes: 5 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 4 },
+    { version: 1, attachmentId: 'id', kind: 'file', name: 'a.txt', mimeType: 'text/plain', bytes: 5, extra: true },
+  ])('rejects malformed non-image upload receipt (#4668)', async (body) => {
+    const request = vi.fn<ChatImageTransport>(async () => reply(body));
+    await expect(uploadRemoteChatFile(request, 'host', 'agent', new TextEncoder().encode('hello'), 'a.txt')).rejects.toThrow('Invalid attachment response');
+  });
+
+  it('maps 409 committed and bounded error codes without echoing raw remote paths (#4668)', async () => {
+    const notes = new TextEncoder().encode('hello');
+    const committedReq = vi.fn<ChatImageTransport>(async () => reply({ version: 1, error: 'authorization_revoked', committed: true }, 409));
+    await expect(uploadRemoteChatFile(committedReq, 'host', 'agent', notes)).rejects.toThrow(/saved on the other computer/);
+    const leakReq = vi.fn<ChatImageTransport>(async () => reply({ error: 'unknown', detail: '/Users/secret/path' }, 500));
+    await expect(uploadRemoteChatFile(leakReq, 'host', 'agent', notes)).rejects.toThrow('HTTP 500');
+    await expect(uploadRemoteChatFile(leakReq, 'host', 'agent', notes)).rejects.not.toThrow('/Users/secret');
   });
 });

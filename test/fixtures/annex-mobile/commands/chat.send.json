@@ -153,7 +153,7 @@
       }
     },
     {
-      "name": "images_not_supported",
+      "name": "attachment_unavailable (non-image/unknown id on no-images agent)",
       "request": {
         "agentId": "durable_basic",
         "attachmentIds": [
@@ -171,8 +171,8 @@
           "commandId": "cmd_007",
           "epoch": "00000000-0000-4000-8000-000000000001",
           "error": {
-            "code": "images_not_supported",
-            "message": "images_not_supported"
+            "code": "attachment_unavailable",
+            "message": "attachment_unavailable"
           },
           "status": "rejected",
           "version": 1

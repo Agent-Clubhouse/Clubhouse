@@ -30,12 +30,13 @@ vi.mock('electron', () => ({
   ClipboardItem: class { constructor(public data: Record<string, Blob>) {} },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, toPNG: () => Buffer.from('encoded-png') }) },
 }));
-const remoteImages = vi.hoisted(() => ({ read: vi.fn(), upload: vi.fn() }));
+const remoteImages = vi.hoisted(() => ({ read: vi.fn(), upload: vi.fn(), uploadFile: vi.fn() }));
 const remoteFiles = vi.hoisted(() => ({ stat: vi.fn(), preview: vi.fn(), link: vi.fn(), importLocalImage: vi.fn() }));
 const remoteHandshake = vi.hoisted(() => vi.fn());
 vi.mock('../services/annex-client', () => ({
   requestChatMedia: remoteImages.read,
   requestChatImageUpload: remoteImages.upload,
+  requestChatFileUpload: remoteImages.uploadFile,
   remoteChatFiles: remoteFiles,
   retryRemoteAgentHandshake: remoteHandshake,
 }));
@@ -351,12 +352,21 @@ describe('remote image IPC never resolves a controller-local path', () => {
     richContent.on = true;
     remoteImages.read.mockResolvedValue({ data: new Uint8Array(PNG), mimeType: 'image/png' });
     remoteImages.upload.mockResolvedValue({ attachmentId: 'satellite-id', mimeType: 'image/png', bytes: PNG.length });
+    remoteImages.uploadFile.mockResolvedValue({ attachmentId: 'satellite-file-id', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: 7 });
   });
-  it('dispatches refs and image bytes to the exact host and returns an opaque ID', async () => {
+  it('dispatches refs, image bytes and non-image file bytes to the exact host and returns opaque IDs (#4668)', async () => {
     await expect(call(IPC.CHAT.READ_MEDIA, id, ref)).resolves.toMatchObject({ mimeType: 'image/png' });
     expect(remoteImages.read).toHaveBeenCalledWith('host-a', 'agent', ref);
     await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), name: 'shot.png', imagesAllowed: true })).resolves.toEqual({ id: 'satellite-id', name: 'shot.png', kind: 'image', mimeType: 'image/png', size: PNG.length, pasted: true });
     expect(remoteImages.upload).toHaveBeenCalledWith('host-a', 'agent', new Uint8Array(PNG));
+    const notes = new TextEncoder().encode('# notes');
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: notes, name: 'notes.md', imagesAllowed: false })).resolves.toEqual({
+      id: 'satellite-file-id', name: 'notes.md', kind: 'file', mimeType: 'text/plain', size: 7, pasted: false,
+    });
+    expect(remoteImages.uploadFile).toHaveBeenCalledWith('host-a', 'agent', notes, 'notes.md');
+    remoteImages.uploadFile.mockClear();
+    await call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: notes });
+    expect(remoteImages.uploadFile).toHaveBeenCalledWith('host-a', 'agent', notes);
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
     await call(IPC.CHAT.READ_MEDIA, 'remote||host-b||agent', ref);
     expect(remoteImages.read).toHaveBeenLastCalledWith('host-b', 'agent', ref);
@@ -367,11 +377,17 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(remoteImages.read).not.toHaveBeenCalled(); expect(remoteImages.upload).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
-  it('refuses paths/both forms/capability-off before upload or local staging', async () => {
-    for (const input of [{ path: '/controller/image.png' }, { path: '/controller/image.png', data: new Uint8Array(PNG), imagesAllowed: true }, { data: new Uint8Array(PNG), imagesAllowed: false }]) {
+  it('refuses paths/both forms/capability-off images/unknown keys before upload or local staging', async () => {
+    for (const input of [
+      { path: '/controller/image.png' },
+      { path: '/controller/image.png', data: new Uint8Array(PNG), imagesAllowed: true },
+      { data: new Uint8Array(PNG), imagesAllowed: false },
+      { data: new TextEncoder().encode('hi'), extra: true },
+    ]) {
       await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, input)).rejects.toThrow();
     }
     expect(remoteImages.upload).not.toHaveBeenCalled();
+    expect(remoteImages.uploadFile).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
   it('refuses every remote path-only API and reveal even when renderer attempts them directly', async () => {

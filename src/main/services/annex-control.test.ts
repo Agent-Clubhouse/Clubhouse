@@ -2307,6 +2307,38 @@ describe('P6 bulk negative controls', () => {
     expect(answer.status).toBe(413); expect(JSON.parse(answer.body.toString())).toEqual({ version: 1, error: 'too_large' });
     expect(sentOfType(requesterWs, 'binary')).toHaveLength(0); expect(dispatch).not.toHaveBeenCalled();
   });
+  it('non-image file attachment accepts > 3.75 MB up to 20 MB over bulk and refuses 20 MB+1 with direct 413 (#4668)', async () => {
+    const { requesterWs } = await connected();
+    const oversized = await control.request(TARGET, {
+      method: 'POST',
+      path: '/api/v1/mobile/agents/a/file-attachments',
+      headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'big.txt' },
+      body: Buffer.alloc(20 * 1024 * 1024 + 1),
+    });
+    expect(oversized.status).toBe(413);
+    expect(JSON.parse(oversized.body.toString())).toEqual({ version: 1, error: 'too_large' });
+    expect(sentOfType(requesterWs, 'binary')).toHaveLength(0);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    const fourMb = Buffer.alloc(4 * 1024 * 1024, 0x61);
+    let receivedHeader: string | undefined;
+    let receivedBytes = 0;
+    handler = async (_p, req) => {
+      receivedHeader = req.headers?.['x-clubhouse-attachment-name'];
+      receivedBytes = Buffer.from(req.body ?? '', req.encoding === 'base64' ? 'base64' : 'utf8').byteLength;
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify({ version: 1, attachmentId: 'f1', kind: 'file', name: 'large.txt', mimeType: 'text/plain', bytes: receivedBytes })) };
+    };
+    const ok = await control.request(TARGET, {
+      method: 'POST',
+      path: '/api/v1/mobile/agents/a/file-attachments',
+      headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'large.txt' },
+      body: fourMb,
+    });
+    expect(ok.status).toBe(200);
+    expect(receivedHeader).toBe('large.txt');
+    expect(receivedBytes).toBe(fourMb.byteLength);
+    expect(JSON.parse(ok.body.toString())).toMatchObject({ attachmentId: 'f1', bytes: fourMb.byteLength });
+  });
   it.each(['clipboard-owner', 'clipboard-size', 'request-size', 'direction', 'feature'])('refuses forged bulk %s before credit or dispatch', async (guard) => {
     const { requesterWs, targetWs } = await connected(guard === 'feature' ? ['request'] : undefined);
     const sub = guard.startsWith('clipboard') ? control.subscribe(TARGET, { onFrame: () => {}, onEnd: () => {} }) : null;

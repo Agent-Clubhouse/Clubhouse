@@ -36,7 +36,7 @@ import type { HelperSettingsAdmission, HelperSettingsIntent, HelperSettingsRecei
 import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackImportCatalog, isSoundPackImportReceipt, type SoundPackImportInput, type SoundPackImportCommit } from '../../shared/remote-sound-pack-import';
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
-import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
+import { readRemoteChatMedia, uploadRemoteChatFile, uploadRemoteChatImage } from './annex-chat-images';
 import { importRemoteChatImage, previewRemoteChatFile, resolveRemoteChatLink, retryRemoteChatHandshake, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
 import {
@@ -4187,6 +4187,11 @@ export function requestChatMedia(machine: string, agentId: string, mediaRef: str
 }
 export function requestChatImageUpload(machine: string, agentId: string, data: Uint8Array) {
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
+}
+export function requestChatFileUpload(machine: string, agentId: string, data: Uint8Array, name?: string) {
+  return name === undefined
+    ? uploadRemoteChatFile(requestSatelliteRaw, machine, agentId, data)
+    : uploadRemoteChatFile(requestSatelliteRaw, machine, agentId, data, name);
 }
 
 /** File chips, previews, links and local image imports in a remote chat (#4668). */

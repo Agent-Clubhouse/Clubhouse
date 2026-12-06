@@ -3,7 +3,7 @@ import { ipcRenderer, webUtils } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { CheckpointTurn, ChangesResult, RevertResult } from '../shared/chat-checkpoints';
 import type { ChatAgentRuntimeInfo, ChatEvent, ChatQuestionAnswers, ChatRuntimeSettings, MessageDelivery, PermissionLevel, PermissionResponseExtras, RuntimeSendResult, StagedChatAttachment } from '../shared/chat';
-import { CHAT_IMAGE_MAX_BYTES } from '../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, isChatImageType, sniffMediaType } from '../shared/chat';
 import type { ChatFileInfo, ChatFilePreview, ChatLocalImageResult, ChatSessionSummary } from '../shared/chat';
 import type { ResolvedProtocolAction } from '../shared/types';
 
@@ -26,11 +26,18 @@ export const chat = {
       if (agentId.startsWith('remote||')) {
         const target = addressFromNamespacedId(agentId);
         if (!target?.machine || !target.agentId) throw new Error('Invalid remote image target');
-        if (opts?.imagesAllowed !== true) throw new Error("This agent's chat can't take images");
-        if (!file.size || file.size > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be nonempty and 3.75 MB or smaller');
+        if (!file.size || file.size > CHAT_FILE_MAX_BYTES) throw new Error('Files must be nonempty and 20 MB or smaller');
         // Even a genuine disk File travels as bytes; never publish its controller path.
+        const data = new Uint8Array(await file.arrayBuffer());
+        const imageMime = sniffMediaType(data);
+        if (imageMime && isChatImageType(imageMime)) {
+          if (opts?.imagesAllowed !== true) throw new Error("This agent's chat can't take images");
+          if (data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be nonempty and 3.75 MB or smaller');
+        }
         return ipcRenderer.invoke(IPC.CHAT.STAGE_ATTACHMENT, agentId, {
-          data: new Uint8Array(await file.arrayBuffer()), name: file.name, imagesAllowed: true,
+          data,
+          name: file.name,
+          ...(opts?.imagesAllowed !== undefined ? { imagesAllowed: opts.imagesAllowed } : {}),
         });
       }
       const filePath = webUtils.getPathForFile(file);

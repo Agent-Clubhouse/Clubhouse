@@ -529,8 +529,9 @@ it('backs the #4677 group-project write parity channels and leaves only the 6 wa
   ].sort());
 });
 
-it('backs #4668 chat local image import and handshake retry with registered routes and telemetry templates, leaving only chat:stage-attachment for product review', () => {
+it('backs #4668 chat attachment staging, local image import and handshake retry with registered routes and telemetry templates, leaving zero unclassified #4668 channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.CHAT.STAGE_ATTACHMENT, 'POST', '/api/v1/mobile/agents/agent/file-attachments', 'POST /api/v1/mobile/agents/:id/file-attachments'],
     [IPC.CHAT.IMPORT_LOCAL_IMAGE, 'POST', '/api/v1/mobile/agents/agent/import-local-image', 'POST /api/v1/mobile/agents/:id/import-local-image'],
     [IPC.CHAT.RETRY_HANDSHAKE, 'POST', '/api/v1/mobile/agents/agent/retry-handshake', 'POST /api/v1/mobile/agents/:id/retry-handshake'],
   ];
@@ -541,7 +542,7 @@ it('backs #4668 chat local image import and handshake retry with registered rout
   const remaining4668 = Object.entries(REMOTE_PARITY_INVENTORY)
     .filter(([, row]) => row.kind === 'legacy-unclassified' && row.reason.includes('#4668'))
     .map(([id]) => id);
-  expect(remaining4668).toEqual([IPC.CHAT.STAGE_ATTACHMENT]);
+  expect(remaining4668).toEqual([]);
 });
 
 it('backs all 7 #4685 Goobers parity channels with registered routes and telemetry templates and leaves zero unclassified goobers:* channels', () => {

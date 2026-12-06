@@ -15,8 +15,17 @@
 
 import type * as http from 'http';
 import type { ChatCapabilities, ContentBlock } from '../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, mediaDimensions } from '../../shared/chat';
-import { discardStagedAttachment, resolveAttachments, stageAttachmentData, STAGED_TTL_MS } from './agent-runtime/chat-attachments';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, mediaDimensions } from '../../shared/chat';
+import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
+import {
+  discardStagedAttachment,
+  resolveAttachments,
+  stageAttachmentData,
+  stageAttachmentFileData,
+  STAGED_TTL_MS,
+  type StagedFileCommitFence,
+} from './agent-runtime/chat-attachments';
+import { MobileControlError } from './mobile-control';
 
 export const MOBILE_UPLOAD_RATE = { max: 20, windowMs: 60 * 1000 };
 export const MOBILE_UPLOAD_QUOTA = { maxUploads: 200, maxBytes: 256 * 1024 * 1024, windowMs: STAGED_TTL_MS };
@@ -39,6 +48,15 @@ export interface MobileUploadResult {
   bytes: number;
   width?: number;
   height?: number;
+}
+
+export interface MobileFileUploadResult {
+  version: 1;
+  attachmentId: string;
+  kind: 'file';
+  name: string;
+  mimeType: string;
+  bytes: number;
 }
 
 /**
@@ -69,7 +87,7 @@ export function readCappedBody(req: http.IncomingMessage, max: number): Promise<
 }
 
 interface Upload { at: number; bytes: number }
-interface Owned { principal: string; agentId: string; at: number }
+interface Owned { principal: string; agentId: string; kind: 'image' | 'file'; at: number }
 
 /** Per-peer limits and ownership of uploaded ids. In memory: staged ids don't survive a restart either. */
 export class MobileAttachmentService {
@@ -77,9 +95,10 @@ export class MobileAttachmentService {
   private readonly owned = new Map<string, Owned>();
 
   constructor(
-    private readonly now = Date.now,
+    private readonly now: () => number = () => Date.now(),
     private readonly stage: typeof stageAttachmentData = stageAttachmentData,
     private readonly resolve: typeof resolveAttachments = resolveAttachments,
+    private readonly stageFile: typeof stageAttachmentFileData = stageAttachmentFileData,
   ) {}
 
   reset(): void { this.uploads.clear(); this.owned.clear(); }
@@ -114,9 +133,48 @@ export class MobileAttachmentService {
     try { beforeWrite?.(); } catch (error) { await discardStagedAttachment(agentId, staged.id); throw error; }
     const now = this.now();
     for (const [id, o] of this.owned) if (now - o.at > STAGED_TTL_MS) this.owned.delete(id);
-    this.owned.set(staged.id, { principal, agentId, at: now });
+    this.owned.set(staged.id, { principal, agentId, kind: 'image', at: now });
     const size = staged.mimeType ? mediaDimensions(data, staged.mimeType) : undefined;
     return { version: 1, attachmentId: staged.id, mimeType: staged.mimeType!, bytes: staged.size, ...(size && { width: size.width, height: size.height }) };
+  }
+
+  /**
+   * Stage an uploaded non-image file for `agentId` on behalf of `principal` (#4668).
+   * Shares the per-peer rate limit and 256 MB/day quota with image uploads.
+   */
+  async uploadFile(
+    principal: string,
+    agentId: string,
+    data: Uint8Array,
+    opts?: { name?: string; commit?: StagedFileCommitFence },
+  ): Promise<MobileFileUploadResult> {
+    this.checkLimits(principal, data.byteLength);
+    if (!data.byteLength) throw new MobileUploadError('empty_body', 400);
+    if (data.byteLength > CHAT_FILE_MAX_BYTES) throw new MobileUploadError('too_large', 413);
+    // Counted before staging: a refused body still uses the peer's shared daily allowance.
+    this.uploads.get(principal)!.push({ at: this.now(), bytes: data.byteLength });
+    let staged;
+    try {
+      staged = opts?.commit !== undefined
+        ? await this.stageFile(agentId, data, opts.name, opts.commit)
+        : opts?.name !== undefined
+          ? await this.stageFile(agentId, data, opts.name)
+          : await this.stageFile(agentId, data);
+    } catch (error) { // telemetry-exempt: bounded refusal only; never log file paths or bytes.
+      if (error instanceof MobileUploadError) throw error;
+      throw new MobileUploadError('unsupported_file_type', 415);
+    }
+    const now = this.now();
+    for (const [id, o] of this.owned) if (now - o.at > STAGED_TTL_MS) this.owned.delete(id);
+    this.owned.set(staged.id, { principal, agentId, kind: 'file', at: now });
+    return {
+      version: 1,
+      attachmentId: staged.id,
+      kind: 'file',
+      name: staged.name,
+      mimeType: staged.mimeType ?? 'application/octet-stream',
+      bytes: staged.size,
+    };
   }
 
   /** A caller lost access before its upload reply could be published. */
@@ -128,9 +186,14 @@ export class MobileAttachmentService {
 
   /** Content blocks for ids `principal` uploaded for `agentId`; anything else throws. */
   async resolveFor(principal: string, agentId: string, ids: string[], caps: ChatCapabilities | undefined): Promise<ContentBlock[]> {
+    let hasImage = false;
     for (const id of ids) {
       const o = this.owned.get(id);
       if (!o || o.principal !== principal || o.agentId !== agentId) throw new Error('Unknown attachment');
+      if (o.kind === 'image') hasImage = true;
+    }
+    if (hasImage && !isFeatureOffered(resolveEffectiveFeature({ declarations: undefined, runtime: 'chat', feature: 'images', session: caps }))) {
+      throw new MobileControlError('images_not_supported');
     }
     return this.resolve(agentId, ids, caps);
   }
@@ -140,4 +203,10 @@ export class MobileAttachmentService {
 export function isUploadContentType(header: string | undefined): boolean {
   const type = header?.split(';')[0].trim().toLowerCase();
   return !!type && UPLOAD_CONTENT_TYPES.includes(type);
+}
+
+/** Non-image file uploads take raw bytes only; the host sniffs the content, never the header. */
+export function isFileUploadContentType(header: string | undefined): boolean {
+  const type = header?.split(';')[0].trim().toLowerCase();
+  return type === 'application/octet-stream';
 }

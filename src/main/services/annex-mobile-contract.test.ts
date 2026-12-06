@@ -1786,7 +1786,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.revert.add('durable_chat');
     await command('revert_in_progress', { type: 'chat.send', ...chat, text: 'hi' });
     W.revert.clear();
-    await command('images_not_supported', { type: 'chat.send', agentId: 'durable_basic', sessionId: 'sess_basic', text: '', attachmentIds: ['att_x'] });
+    await command('attachment_unavailable (non-image/unknown id on no-images agent)', { type: 'chat.send', agentId: 'durable_basic', sessionId: 'sess_basic', text: '', attachmentIds: ['att_x'] });
     await command('attachment_unavailable', { type: 'chat.send', ...chat, text: '', attachmentIds: ['not-uploaded'] });
     await command('invalid_command (empty text without images)', { type: 'chat.send', ...chat, text: '' });
 
@@ -5131,6 +5131,48 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     }
   });
 
+  it('accepts non-image file attachments without image capability while preserving images_not_supported for images (#4668)', async () => {
+    resetWorld();
+    // Advance past the 1-minute rate window exhausted by the earlier `attachments` rate-limit test.
+    const realNow = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow + 120_000);
+    try {
+      const epoch = (await send('GET', '/api/v1/mobile/capabilities')).body.epoch;
+      // 1. Non-image file upload & chat.send succeed on durable_basic (capabilities.images === false)
+      const fileRes = await send('POST', '/api/v1/mobile/agents/durable_basic/file-attachments', Buffer.from('# notes\n'), {
+        headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'notes.md' },
+      });
+      expect(fileRes).toMatchObject({
+        status: 200,
+        body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: 8 },
+      });
+      const fileSend = await send('POST', '/api/v1/mobile/commands', {
+        version: 1, epoch, commandId: 'cmd_non_image_basic', type: 'chat.send',
+        agentId: 'durable_basic', sessionId: 'sess_basic', text: '', attachmentIds: [fileRes.body.attachmentId],
+      });
+      expect(fileSend).toMatchObject({ status: 200, body: { status: 'completed' } });
 
-
+      // 2. Image attachmentId STILL fails with images_not_supported when capabilities.images is false
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+      const imgRes = await send('POST', '/api/v1/mobile/agents/durable_chat/attachments', png, {
+        headers: { 'Content-Type': 'image/png' },
+      });
+      expect(imgRes.status).toBe(200);
+      // Flip durable_chat capabilities to images: false and verify chat.send refuses the image id
+      const liveChat = getAgentRuntime('durable_chat')!;
+      const origCaps = liveChat.getCapabilities;
+      liveChat.getCapabilities = () => ({ ...origCaps!(), images: false });
+      try {
+        const imgSend = await send('POST', '/api/v1/mobile/commands', {
+          version: 1, epoch, commandId: 'cmd_image_when_disabled', type: 'chat.send',
+          agentId: 'durable_chat', sessionId: 'sess_live', text: '', attachmentIds: [imgRes.body.attachmentId],
+        });
+        expect(imgSend).toMatchObject({ status: 409, body: { status: 'rejected', error: { code: 'images_not_supported' } } });
+      } finally {
+        liveChat.getCapabilities = origCaps;
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
