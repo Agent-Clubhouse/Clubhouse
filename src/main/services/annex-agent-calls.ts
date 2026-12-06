@@ -961,7 +961,8 @@ const dispatcherReadPairings = new HumanPairingLifetimes(fingerprint => {
 type DispatcherReadArgRule =
   | readonly string[]
   | { kind: 'local_id'; required?: boolean; maxLength: number }
-  | { kind: 'integer'; min: number; max: number };
+  | { kind: 'integer'; min: number; max: number }
+  | { kind: 'number_enum'; values: readonly number[] };
 
 /** Each read's exact arguments. Nothing else reaches the receiving Dispatcher's registry or its Ask request. */
 const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, DispatcherReadArgRule>>>> = {
@@ -973,6 +974,9 @@ const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, Disp
     helper: { kind: 'local_id', required: true, maxLength: 200 },
     lines: { kind: 'integer', min: 1, max: 200 },
   },
+  read_provider_usage: {
+    days: { kind: 'number_enum', values: [1, 7] },
+  },
 };
 
 function matchesDispatcherReadArg(rule: DispatcherReadArgRule, value: unknown): boolean {
@@ -981,6 +985,9 @@ function matchesDispatcherReadArg(rule: DispatcherReadArgRule, value: unknown): 
   if (typedRule.kind === 'local_id') {
     // eslint-disable-next-line no-control-regex
     return typeof value === 'string' && value.trim().length > 0 && value.length <= typedRule.maxLength && !value.includes('@') && !/[\\/]/.test(value) && !/[\x00-\x1f\x7f]/.test(value);
+  }
+  if (typedRule.kind === 'number_enum') {
+    return typeof value === 'number' && Number.isInteger(value) && typedRule.values.includes(value);
   }
   return typeof value === 'number' && Number.isInteger(value) && value >= typedRule.min && value <= typedRule.max;
 }
