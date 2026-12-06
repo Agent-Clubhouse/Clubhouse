@@ -271,7 +271,11 @@ describe('no agent can change the lead (#3351)', () => {
     walk(root);
     const callers = sources.filter((f) => /\bchooseLead\(/.test(fs.readFileSync(f, 'utf8')))
       .map((f) => path.relative(root, f).split(path.sep).join('/')).sort();
-    expect(callers).toEqual(['ipc/dispatcher-handlers.ts', 'services/dispatcher-federation-lead.ts']);
+    expect(callers).toEqual([
+      'ipc/dispatcher-handlers.ts',
+      'services/annex-dispatcher-parity.ts',
+      'services/dispatcher-federation-lead.ts',
+    ]);
     const tools = sources.filter((f) => f.split(path.sep).join('/').includes('/clubhouse-mcp/')
       && fs.readFileSync(f, 'utf8').includes('dispatcher-federation-lead'));
     expect(tools).toEqual([]);

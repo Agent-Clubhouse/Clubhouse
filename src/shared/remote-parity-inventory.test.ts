@@ -348,7 +348,7 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
   }
 });
 
-it('backs the #4663 Slice 1 dispatcher cards, connectable-agents and teaching channels with registered routes and telemetry templates', () => {
+it('backs all 13 #4663 dispatcher parity channels with registered routes and telemetry templates and leaves zero unclassified dispatcher:* channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, 'GET', '/api/v1/dispatcher/connectable-agents', 'GET /api/v1/dispatcher/connectable-agents'],
     [IPC.DISPATCHER.GET_AGENT_CARD, 'GET', '/api/v1/dispatcher/agent-cards/agent', 'GET /api/v1/dispatcher/agent-cards/:id'],
@@ -358,9 +358,18 @@ it('backs the #4663 Slice 1 dispatcher cards, connectable-agents and teaching ch
     [IPC.DISPATCHER.SET_SETUP_STATUS, 'POST', '/api/v1/dispatcher/setup/status', 'POST /api/v1/dispatcher/setup/status'],
     [IPC.DISPATCHER.COMPLETE_SETUP, 'POST', '/api/v1/dispatcher/setup/complete', 'POST /api/v1/dispatcher/setup/complete'],
     [IPC.DISPATCHER.TRY_PERSONALITY, 'POST', '/api/v1/dispatcher/setup/try-personality', 'POST /api/v1/dispatcher/setup/try-personality'],
+    [IPC.DISPATCHER.GET_LEAD, 'GET', '/api/v1/dispatcher/lead', 'GET /api/v1/dispatcher/lead'],
+    [IPC.DISPATCHER.SET_LEAD, 'POST', '/api/v1/dispatcher/lead', 'POST /api/v1/dispatcher/lead'],
+    [IPC.DISPATCHER.TAKE_BACK, 'POST', '/api/v1/dispatcher/lead/take-back', 'POST /api/v1/dispatcher/lead/take-back'],
+    [IPC.DISPATCHER.FOLLOW_AGAIN, 'POST', '/api/v1/dispatcher/lead/follow-again', 'POST /api/v1/dispatcher/lead/follow-again'],
+    [IPC.DISPATCHER.QUEUE_FOR_LEAD, 'POST', '/api/v1/dispatcher/lead/outbox', 'POST /api/v1/dispatcher/lead/outbox'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
+  const remainingDispatcher = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('dispatcher:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingDispatcher).toEqual([]);
 });

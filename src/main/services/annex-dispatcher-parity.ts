@@ -8,6 +8,11 @@
  * - POST /api/v1/dispatcher/setup/status
  * - POST /api/v1/dispatcher/setup/complete
  * - POST /api/v1/dispatcher/setup/try-personality
+ * - GET /api/v1/dispatcher/lead
+ * - POST /api/v1/dispatcher/lead
+ * - POST /api/v1/dispatcher/lead/take-back
+ * - POST /api/v1/dispatcher/lead/follow-again
+ * - POST /api/v1/dispatcher/lead/outbox
  *
  * Delegates to the same host services as src/main/ipc/dispatcher-handlers.ts
  * with lazy service wrappers, strict input validation, secret redaction, and
@@ -15,6 +20,7 @@
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
 import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
+import type { DispatcherLeadState, LeadOutboxState } from '../../shared/dispatcher-lead';
 import type { ConnectableAgent } from '../../shared/dispatcher-settings-page';
 import {
   cleanSetupInput,
@@ -28,10 +34,13 @@ import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
 import type { DispatcherState } from '../../shared/dispatcher-types';
 import {
   isSafeRemoteDispatcherId,
+  isSafeRemoteDispatcherMachineId,
   type RemoteAgentCardResponse,
   type RemoteConnectableAgent,
   type RemoteConnectableAgentsResponse,
   type RemoteDispatcherCheckBehaviorResponse,
+  type RemoteDispatcherLeadResponse,
+  type RemoteDispatcherQueueLeadResponse,
   type RemoteDispatcherSetupState,
   type RemoteDispatcherSetupStateResponse,
   type RemoteDispatcherTeachingResponse,
@@ -47,6 +56,9 @@ import { listConnectableAgents } from './dispatcher/dispatcher-connected-agents'
 import * as dispatcherService from './dispatcher/dispatcher-service';
 import { checkDispatcherBehavior, tryDispatcherPersonality } from './dispatcher/dispatcher-setup';
 import { readDispatcherTeaching } from './dispatcher/dispatcher-teaching';
+import { chooseLead, followLeadAgain, getLeadState, takeBackFromLead } from './dispatcher-federation-lead';
+import { localNewsState } from './dispatcher-follower-news';
+import { leadOutboxState, queueForLead } from './dispatcher-lead-outbox';
 
 export interface DispatcherParityReply {
   status: number;
@@ -62,6 +74,13 @@ export interface AnnexDispatcherParityHostDeps {
   setDispatcherSetupStatus: (status: Exclude<DispatcherSetupStatus, 'pending'>) => Promise<DispatcherState>;
   completeDispatcherSetup: (input: DispatcherSetupInput) => Promise<DispatcherState>;
   tryDispatcherPersonality: (req: TryItOutRequest) => Promise<TryItOutResult>;
+  getLeadState: () => DispatcherLeadState;
+  leadOutboxState: (machine: string | null) => LeadOutboxState;
+  localNewsState: () => { count: number; needsUser: boolean };
+  chooseLead: (machine: string | null) => Promise<unknown>;
+  takeBackFromLead: () => Promise<void>;
+  followLeadAgain: () => Promise<void>;
+  queueForLead: (machine: string, text: string) => Promise<{ id: string }>;
 }
 
 function getDefaultDeps(): AnnexDispatcherParityHostDeps {
@@ -74,6 +93,13 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
     setDispatcherSetupStatus: (status) => dispatcherService.setDispatcherSetupStatus(status),
     completeDispatcherSetup: (input) => dispatcherService.completeDispatcherSetup(input),
     tryDispatcherPersonality: (req) => tryDispatcherPersonality(req),
+    getLeadState: () => getLeadState(),
+    leadOutboxState: (machine) => leadOutboxState(machine),
+    localNewsState: () => localNewsState(),
+    chooseLead: (machine) => chooseLead(machine),
+    takeBackFromLead: () => takeBackFromLead(),
+    followLeadAgain: () => followLeadAgain(),
+    queueForLead: (machine, text) => queueForLead(machine, text),
   };
 }
 
@@ -160,6 +186,24 @@ export function sanitizeDispatcherStateForRemote(state: DispatcherState): Remote
 export function sanitizeTryItOutResultForRemote(result: TryItOutResult): TryItOutResult {
   if (result.ok === true) return { ok: true, text: redactSecretValues(result.text) };
   return { ok: false, error: redactSecretValues(result.error) };
+}
+
+export function sanitizeLeadStateForRemote(state: DispatcherLeadState): DispatcherLeadState {
+  const outbox: LeadOutboxState = {
+    waiting: state.outbox.waiting,
+    oldestAt: state.outbox.oldestAt,
+    expired: state.outbox.expired,
+    failed: state.outbox.failed === null ? null : redactSecretValues(state.outbox.failed),
+    ...(state.outbox.held !== undefined && {
+      held: state.outbox.held.map((item) => ({
+        id: item.id,
+        machine: item.machine,
+        text: redactSecretValues(item.text),
+        queuedAt: item.queuedAt,
+      })),
+    }),
+  };
+  return { ...state, outbox };
 }
 
 const ALLOWED_SETUP_COMPLETE_KEYS = new Set(['name', 'color', 'image', 'provider', 'behavior', 'personality']);
@@ -326,6 +370,105 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     return { status: 200, body };
   }
 
+  function readLeadView(): DispatcherLeadState {
+    const state = deps.getLeadState();
+    return sanitizeLeadStateForRemote({
+      ...state,
+      outbox: deps.leadOutboxState(state.lead?.machine ?? null),
+      localNews: deps.localNewsState(),
+    });
+  }
+
+  async function readLeadForRemote(authorized: () => boolean): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    const lead = readLeadView();
+    if (!authorized()) return revoked();
+    const body: RemoteDispatcherLeadResponse = { lead };
+    return { status: 200, body };
+  }
+
+  async function setLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('machine' in rawBody)) {
+      return refuse(400, 'invalid_body');
+    }
+    const rawMachine = rawBody.machine;
+    let machine: string | null;
+    if (rawMachine === null) {
+      machine = null;
+    } else if (isSafeRemoteDispatcherMachineId(rawMachine)) {
+      machine = rawMachine;
+    } else {
+      return refuse(400, 'invalid_machine');
+    }
+    if (!authorized()) return revoked();
+    try {
+      await deps.chooseLead(machine);
+    } catch (err) {
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? err.message : '';
+      if (message) return refuse(409, 'lead_choice_refused', { message: redactSecretValues(message) });
+      throw err;
+    }
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    return { status: 200, body };
+  }
+
+  async function takeBackFromLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
+    if (!authorized()) return revoked();
+    try {
+      await deps.takeBackFromLead();
+    } catch (err) {
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? err.message : '';
+      if (message) return refuse(409, 'not_following_lead', { message: redactSecretValues(message) });
+      throw err;
+    }
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    return { status: 200, body };
+  }
+
+  async function followLeadAgainForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length > 0) return refuse(400, 'invalid_body');
+    if (!authorized()) return revoked();
+    await deps.followLeadAgain();
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    return { status: 200, body };
+  }
+
+  async function queueForLeadForRemote(rawBody: unknown, authorized: () => boolean): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || typeof rawBody.text !== 'string') {
+      return refuse(400, 'invalid_body');
+    }
+    const text = rawBody.text;
+    if (text.length > 64_000) return refuse(400, 'invalid_body');
+    const state = deps.getLeadState();
+    const lead = state.lead;
+    if (!lead || !state.following) {
+      return refuse(409, 'not_following_lead', { message: 'This computer isn\u2019t following another computer\u2019s Dispatcher.' });
+    }
+    if (!authorized()) return revoked();
+    let queued: { id: string };
+    try {
+      queued = await deps.queueForLead(lead.machine, text);
+    } catch (err) {
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? err.message : '';
+      if (message) return refuse(409, 'lead_outbox_refused', { message: redactSecretValues(message) });
+      throw err;
+    }
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherQueueLeadResponse = { id: queued.id };
+    return { status: 200, body };
+  }
+
   return {
     listConnectableAgentsForRemote,
     readAgentCardForRemote,
@@ -335,6 +478,11 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     setSetupStatusForRemote,
     completeSetupForRemote,
     tryPersonalityForRemote,
+    readLeadForRemote,
+    setLeadForRemote,
+    takeBackFromLeadForRemote,
+    followLeadAgainForRemote,
+    queueForLeadForRemote,
   };
 }
 
