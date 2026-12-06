@@ -1,6 +1,7 @@
 {
   "version": 1,
   "unclassified": [
+    "agent:get-summary-instruction",
     "chat:stage-attachment",
     "feedback:clear-held",
     "feedback:connect",

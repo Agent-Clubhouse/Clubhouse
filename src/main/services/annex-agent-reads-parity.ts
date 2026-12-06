@@ -1,11 +1,10 @@
 /**
- * Host read handlers for the #4013 remote parity tail:
- * - `agent:get-summary-instruction` (`GET /api/v1/agents/:id/summary-instruction`)
+ * Host read handler for the #4013 remote parity tail:
  * - `agent:read-cli-config-scopes` (`GET /api/v1/projects/:id/agents/:id/cli-config-scopes`)
  *
- * Both reads are credential-free, strictly validate route segments (never taking
- * caller-supplied paths or providers), recheck authorization across every async
- * boundary, redact tokens/env values/home paths, and cap UTF-8 response size.
+ * Strictly validates route segments (never taking caller-supplied paths or
+ * providers), rechecks authorization across every async boundary, redacts
+ * tokens/env values/home paths, and caps UTF-8 response size.
  */
 import * as os from 'os';
 import * as path from 'path';
@@ -15,7 +14,6 @@ import { isValidParityId } from '../../shared/remote-agent-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 
 export const ANNEX_AGENT_READS_LIMITS = {
-  summaryInstructionMaxResponseBytes: 8 * 1024,
   cliConfigScopesMaxResponseBytes: 256 * 1024,
   legacySettingsMaxBytes: 256 * 1024,
   maxValueBytes: 256,
@@ -35,7 +33,6 @@ export interface CliConfigEnvRoots {
 }
 
 export interface AnnexAgentReadsParityDeps {
-  buildSummaryInstruction: (agentId: string) => Promise<string> | string;
   projectRegistryMutationState: () => Promise<{ generation: number; pending: boolean }> | { generation: number; pending: boolean };
   peekProjectsChecked: (options: { strict: true }) => Promise<{ readable: boolean; projects: readonly Project[] }>;
   peekDurableConfigsChecked: (projectPath: string, options: { strict: true }) => Promise<{ readable: boolean; agents: readonly DurableAgentConfig[] }>;
@@ -226,20 +223,6 @@ export function sanitizeCliConfigScopesForRemote(
 }
 
 export function createAnnexAgentReadsParityHost(deps: AnnexAgentReadsParityDeps) {
-  async function getSummaryInstruction(
-    rawAgentId: string,
-    authorized: () => boolean,
-  ): Promise<AgentReadsParityReply> {
-    if (!authorized()) return revoked();
-    const agentId = decodeStrictParityId(rawAgentId);
-    if (!agentId) return refuse(400, 'invalid_id');
-    const raw = await deps.buildSummaryInstruction(agentId);
-    if (!authorized()) return revoked();
-    const homeDir = deps.homeDir();
-    const instruction = redactSecretValues(redactHomePathForRemote(raw, homeDir));
-    return boundedReply(200, { instruction }, ANNEX_AGENT_READS_LIMITS.summaryInstructionMaxResponseBytes);
-  }
-
   async function readCliConfigScopesForAgent(
     rawProjectId: string,
     rawAgentId: string,
@@ -340,7 +323,6 @@ export function createAnnexAgentReadsParityHost(deps: AnnexAgentReadsParityDeps)
   }
 
   return {
-    getSummaryInstruction,
     readCliConfigScopes: readCliConfigScopesForAgent,
   };
 }
@@ -348,7 +330,6 @@ export function createAnnexAgentReadsParityHost(deps: AnnexAgentReadsParityDeps)
 /** Lazy production wiring: imports underlying modules only when a parity read executes. */
 export function createDefaultAnnexAgentReadsParityHost() {
   return createAnnexAgentReadsParityHost({
-    buildSummaryInstruction: async (agentId) => (await import('../orchestrators/shared')).buildSummaryInstruction(agentId),
     projectRegistryMutationState: async () => (await import('./project-store')).projectRegistryMutationState(),
     peekProjectsChecked: async (options) => (await import('./project-store')).peekProjectsChecked(options),
     peekDurableConfigsChecked: async (projectPath, options) =>

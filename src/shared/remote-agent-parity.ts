@@ -87,10 +87,6 @@ export function agentBackupPath(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agent-backup`;
 }
 
-export function agentSummaryInstructionPath(agentId: string): string {
-  return `/api/v1/agents/${encodeURIComponent(agentId)}/summary-instruction`;
-}
-
 export function agentCliConfigScopesPath(projectId: string, agentId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/cli-config-scopes`;
 }

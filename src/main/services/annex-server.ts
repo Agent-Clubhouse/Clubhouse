@@ -5739,10 +5739,6 @@ function agentReadsParityRoute(
   }, { privateRead: true as const });
 }
 
-const handleAgentSummaryInstructionRoute = agentReadsParityRoute(
-  (match, authorized) => getAnnexAgentReadsParity().getSummaryInstruction(match[1], authorized),
-  'summary_instruction_failed',
-);
 const handleAgentCliConfigScopesRoute = agentReadsParityRoute(
   (match, authorized) => getAnnexAgentReadsParity().readCliConfigScopes(match[1], match[2], authorized),
   'cli_config_scopes_failed',
@@ -9941,7 +9937,6 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helper-access(\?.*)?$/, handler: handleAgentHelperAccessRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentGrantsReadRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/cli-config-scopes(\?.*)?$/, handler: handleAgentCliConfigScopesRoute },
-  { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/summary-instruction(\?.*)?$/, handler: handleAgentSummaryInstructionRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/grant-tools$/, handler: handleGrantToolsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup$/, handler: handleProjectAgentBackupRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/remove-disposed$/, handler: handleAgentRemoveDisposedRoute },

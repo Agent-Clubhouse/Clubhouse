@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CliConfigProvider, CliConfigScopes } from '../../shared/cli-config-scopes';
 import type { DurableAgentConfig, Project } from '../../shared/types';
 import {
-  ANNEX_AGENT_READS_LIMITS,
   createAnnexAgentReadsParityHost,
   redactHomePathForRemote,
   sanitizeCliConfigScopesForRemote,
@@ -34,8 +33,6 @@ function makeDeps(overrides: Partial<AnnexAgentReadsParityDeps> = {}): AnnexAgen
   const project = makeProject();
   const agent = makeAgent();
   return {
-    buildSummaryInstruction: vi.fn((agentId: string) =>
-      `When you have completed the task, before exiting write a file to /tmp/clubhouse-summary-${agentId}.json`),
     projectRegistryMutationState: vi.fn(() => ({ generation: 1, pending: false })),
     peekProjectsChecked: vi.fn(async () => ({ readable: true, projects: [project] })),
     peekDurableConfigsChecked: vi.fn(async () => ({ readable: true, agents: [agent] })),
@@ -72,68 +69,6 @@ function makeDeps(overrides: Partial<AnnexAgentReadsParityDeps> = {}): AnnexAgen
 }
 
 describe('annex-agent-reads-parity (#4013)', () => {
-  describe('getSummaryInstruction', () => {
-    it('returns the summary instruction for a valid agent id and redacts home paths and tokens', async () => {
-      const deps = makeDeps({
-        homeDir: () => 'C:\\Users\\alice',
-        buildSummaryInstruction: (id) =>
-          `Write summary to C:/Users/alice/AppData/Local/Temp/clubhouse-summary-${id}.json token=sk-ant-1234567890abcdef1234`,
-      });
-      const host = createAnnexAgentReadsParityHost(deps);
-
-      const reply = await host.getSummaryInstruction('quick_123', () => true);
-      expect(reply.status).toBe(200);
-      const body = reply.body as { instruction: string };
-      expect(body.instruction).toContain('~/AppData/Local/Temp/clubhouse-summary-quick_123.json');
-      expect(body.instruction).not.toContain('alice');
-      expect(body.instruction).not.toContain('sk-ant-1234567890abcdef1234');
-      expect(body.instruction).toContain('<redacted>');
-    });
-
-    it('rejects malformed, traversal, and oversized agent ids', async () => {
-      const deps = makeDeps();
-      const host = createAnnexAgentReadsParityHost(deps);
-
-      for (const bad of ['', '.', '..', 'a..b', '%2e%2e', 'a%2Fb', '%E0%A4%A', 'x'.repeat(241)]) {
-        const reply = await host.getSummaryInstruction(bad, () => true);
-        expect(reply, `bad=${bad}`).toEqual({ status: 400, body: { error: 'invalid_id' } });
-      }
-      expect(deps.buildSummaryInstruction).not.toHaveBeenCalled();
-    });
-
-    it('returns 403 when authorization is revoked before or during the read', async () => {
-      const deps = makeDeps();
-      const host = createAnnexAgentReadsParityHost(deps);
-
-      expect(await host.getSummaryInstruction('quick_1', () => false)).toEqual({
-        status: 403,
-        body: { error: 'authorization_revoked' },
-      });
-
-      let auth = true;
-      const revokingHost = createAnnexAgentReadsParityHost(makeDeps({
-        buildSummaryInstruction: () => {
-          auth = false;
-          return 'Write summary';
-        },
-      }));
-      expect(await revokingHost.getSummaryInstruction('quick_1', () => auth)).toEqual({
-        status: 403,
-        body: { error: 'authorization_revoked' },
-      });
-    });
-
-    it('caps summary instruction UTF-8 response bytes', async () => {
-      const host = createAnnexAgentReadsParityHost(makeDeps({
-        buildSummaryInstruction: () => 'x'.repeat(ANNEX_AGENT_READS_LIMITS.summaryInstructionMaxResponseBytes + 1),
-      }));
-      expect(await host.getSummaryInstruction('quick_1', () => true)).toEqual({
-        status: 500,
-        body: { error: 'response_too_large' },
-      });
-    });
-  });
-
   describe('readCliConfigScopes', () => {
     it('returns sanitized CliConfigScopes with home paths, env roots, non-allowlisted keys and tokens scrubbed', async () => {
       const deps = makeDeps({

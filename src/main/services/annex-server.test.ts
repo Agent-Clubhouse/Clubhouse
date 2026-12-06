@@ -17524,14 +17524,11 @@ describe('annex-server', () => {
       }
     });
 
-    it('serves #4013 summary-instruction and cli-config-scopes reads behind mTLS, controlsThisMachine, withSettingsSurface and strict validation', async () => {
+    it('serves #4013 cli-config-scopes read behind mTLS, controlsThisMachine, withSettingsSurface and strict validation', async () => {
       const { port } = await startAndPair();
-      const summaryPath = '/api/v1/agents/quick_parity_1/summary-instruction';
       const scopesPath = '/api/v1/projects/proj-scopes/agents/agent-scopes/cli-config-scopes';
 
       // 1. Unpaired refused (mTLS required)
-      asUnpaired();
-      expect((await request(port, 'GET', summaryPath)).status).toBe(401);
       asUnpaired();
       expect((await request(port, 'GET', scopesPath)).status).toBe(401);
 
@@ -17541,29 +17538,17 @@ describe('annex-server', () => {
         { ...TEST_CONTROLLER, role: 'controller', networkPending: true },
       ]) {
         vi.mocked(annexPeers.getPeer).mockReturnValue(badPeer as never);
-        const r1 = await request(port, 'GET', summaryPath);
-        const r2 = await request(port, 'GET', scopesPath);
-        expect(r1.status).toBe(403);
-        expect(JSON.parse(r1.body)).toMatchObject({ error: 'peer_role_not_allowed' });
-        expect(r2.status).toBe(403);
-        expect(JSON.parse(r2.body)).toMatchObject({ error: 'peer_role_not_allowed' });
+        const res = await request(port, 'GET', scopesPath);
+        expect(res.status).toBe(403);
+        expect(JSON.parse(res.body)).toMatchObject({ error: 'peer_role_not_allowed' });
       }
       vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
 
       // 3. Unexpected query params and invalid/traversal IDs refused with 400
-      expect((await request(port, 'GET', `${summaryPath}?extra=1`)).status).toBe(400);
       expect((await request(port, 'GET', `${scopesPath}?provider=codex-cli`)).status).toBe(400);
-      expect((await request(port, 'GET', '/api/v1/agents/..%2Fetc/summary-instruction')).status).toBe(400);
       expect((await request(port, 'GET', '/api/v1/projects/a..b/agents/agent-scopes/cli-config-scopes')).status).toBe(400);
 
-      // 4. Summary instruction succeeds for authorized controller without leaking os.homedir()
-      const summaryRes = await request(port, 'GET', summaryPath);
-      expect(summaryRes.status).toBe(200);
-      const summaryBody = JSON.parse(summaryRes.body) as { instruction: string };
-      expect(summaryBody.instruction).toContain('clubhouse-summary-quick_parity_1.json');
-      expect(summaryBody.instruction).not.toContain(os.homedir());
-
-      // 5. CLI config scopes returns sanitized CliConfigScopes under withSettingsSurface and honors mid-read revocation
+      // 4. CLI config scopes returns sanitized CliConfigScopes under withSettingsSurface and honors mid-read revocation
       const settingsAuditMod = await import('./settings-audit');
       const scopeRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-cli-scopes-'));
       const scopeProjectDir = path.join(scopeRoot, 'project');

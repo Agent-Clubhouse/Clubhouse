@@ -1,6 +1,5 @@
 /**
- * Controller side of #4013 agent parity reads:
- * - readRemoteSummaryInstruction (`agent:get-summary-instruction`)
+ * Controller side of #4013 agent parity read:
  * - readRemoteCliConfigScopes (`agent:read-cli-config-scopes`)
  *
  * Strictly validates IDs and response shapes, enforces UTF-8 byte caps,
@@ -9,7 +8,6 @@
 import type { CliConfigScope, CliConfigScopes, CliConfigState } from '../../shared/cli-config-scopes';
 import {
   agentCliConfigScopesPath,
-  agentSummaryInstructionPath,
   isValidParityId,
 } from '../../shared/remote-agent-parity';
 
@@ -25,7 +23,6 @@ export type AgentReadsTransport = (
   input: AgentReadsRequest,
 ) => Promise<{ status: number; body: Buffer }>;
 
-const MAX_SUMMARY_RESPONSE_BYTES = 8 * 1024 + 1024;
 const MAX_CLI_SCOPES_RESPONSE_BYTES = 256 * 1024 + 1024;
 const VALID_STATUSES = new Set<CliConfigScopes['status']>(['ok', 'unavailable', 'unsupported']);
 const VALID_SCOPE_STATES = new Set<CliConfigState>([
@@ -38,7 +35,6 @@ const VALID_SCOPE_STATES = new Set<CliConfigState>([
   'invalid',
   'unavailable',
 ]);
-const SUMMARY_KEYS = new Set(['instruction']);
 const SCOPES_KEYS = new Set(['status', 'scopes']);
 const SCOPE_KEYS = new Set(['scope', 'owner', 'readOnly', 'label', 'file', 'state', 'values']);
 const VALUE_KEYS = new Set(['key', 'value']);
@@ -94,29 +90,6 @@ function isValidCliConfigScopes(value: unknown): value is CliConfigScopes {
   if (!Array.isArray(value.scopes)) return false;
   if (value.status !== 'ok' && value.scopes.length > 0) return false;
   return value.scopes.every(isValidCliConfigScope);
-}
-
-export async function readRemoteSummaryInstruction(
-  request: AgentReadsTransport,
-  machine: string,
-  agentId: string,
-): Promise<string> {
-  assertMachine(machine);
-  assertStrictId(agentId, 'remote agent');
-  const response = await request(machine, {
-    method: 'GET',
-    path: agentSummaryInstructionPath(agentId),
-    timeoutMs: 15_000,
-    maxResponseBytes: MAX_SUMMARY_RESPONSE_BYTES,
-  });
-  if (response.status !== 200 || response.body.byteLength > MAX_SUMMARY_RESPONSE_BYTES) {
-    throw new Error(`The other computer refused the summary instruction read (HTTP ${response.status})`);
-  }
-  const parsed = parseJson(response.body, 'summary instruction');
-  if (!isPlainRecord(parsed) || !hasExactKeys(parsed, SUMMARY_KEYS) || typeof parsed.instruction !== 'string' || !parsed.instruction) {
-    throw new Error('Invalid summary instruction from the other computer');
-  }
-  return parsed.instruction;
 }
 
 export async function readRemoteCliConfigScopes(

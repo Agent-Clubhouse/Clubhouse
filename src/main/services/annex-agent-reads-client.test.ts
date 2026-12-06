@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   readRemoteCliConfigScopes,
-  readRemoteSummaryInstruction,
   type AgentReadsTransport,
 } from './annex-agent-reads-client';
 
@@ -11,41 +10,6 @@ function reply(status: number, body: unknown): AgentReadsTransport {
 }
 
 describe('annex-agent-reads-client (#4013)', () => {
-  describe('readRemoteSummaryInstruction', () => {
-    it('requests the host route and unwraps the instruction string', async () => {
-      const transport = reply(200, { instruction: 'Write summary to /tmp/clubhouse-summary-quick_1.json' });
-      const result = await readRemoteSummaryInstruction(transport, 'sat-fp', 'quick_1');
-      expect(result).toBe('Write summary to /tmp/clubhouse-summary-quick_1.json');
-      expect(transport).toHaveBeenCalledWith('sat-fp', expect.objectContaining({
-        method: 'GET',
-        path: '/api/v1/agents/quick_1/summary-instruction',
-      }));
-    });
-
-    it('rejects invalid host or agent id before calling transport', async () => {
-      const transport = reply(200, { instruction: 'ok' });
-      await expect(readRemoteSummaryInstruction(transport, '', 'quick_1')).rejects.toThrow('Invalid remote host');
-      await expect(readRemoteSummaryInstruction(transport, 'sat-fp', '../etc')).rejects.toThrow('Invalid remote agent');
-      await expect(readRemoteSummaryInstruction(transport, 'sat-fp', 'a..b')).rejects.toThrow('Invalid remote agent');
-      expect(transport).not.toHaveBeenCalled();
-    });
-
-    it('rejects non-200 without echoing host error text and rejects malformed responses', async () => {
-      const err403 = await readRemoteSummaryInstruction(
-        reply(403, { error: 'SECRET_HOST_DETAIL' }),
-        'sat-fp',
-        'quick_1',
-      ).catch((e: Error) => e);
-      expect(err403).toBeInstanceOf(Error);
-      expect((err403 as Error).message).toContain('HTTP 403');
-      expect((err403 as Error).message).not.toContain('SECRET_HOST_DETAIL');
-
-      await expect(readRemoteSummaryInstruction(reply(200, 'not-json'), 'sat-fp', 'quick_1')).rejects.toThrow('Invalid summary instruction');
-      await expect(readRemoteSummaryInstruction(reply(200, { instruction: '' }), 'sat-fp', 'quick_1')).rejects.toThrow('Invalid summary instruction');
-      await expect(readRemoteSummaryInstruction(reply(200, { instruction: 'ok', extra: true }), 'sat-fp', 'quick_1')).rejects.toThrow('Invalid summary instruction');
-    });
-  });
-
   describe('readRemoteCliConfigScopes', () => {
     const validScopes = {
       status: 'ok' as const,

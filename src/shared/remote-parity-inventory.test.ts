@@ -469,18 +469,16 @@ it('backs #4668 chat local image import and handshake retry with registered rout
   expect(remaining4668).toEqual([IPC.CHAT.STAGE_ATTACHMENT]);
 });
 
-it('backs #4013 agent parity reads, marks process:exec host-only, and leaves zero unclassified agent:* or process:* channels', () => {
-  const expected: ReadonlyArray<[string, string, string, string]> = [
-    [IPC.AGENT.GET_SUMMARY_INSTRUCTION, 'GET', '/api/v1/agents/agent/summary-instruction', 'GET /api/v1/agents/:id/summary-instruction'],
-    [IPC.AGENT.READ_CLI_CONFIG_SCOPES, 'GET', '/api/v1/projects/project/agents/agent/cli-config-scopes', 'GET /api/v1/projects/:id/agents/:id/cli-config-scopes'],
-  ];
-  for (const [channel, method, routePath, template] of expected) {
-    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
-    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
-  }
+it('backs #4013 cli-config-scopes read, marks process:exec host-only, and leaves only agent:get-summary-instruction unclassified under agent:/process:', () => {
+  expect(REMOTE_PARITY_INVENTORY[IPC.AGENT.READ_CLI_CONFIG_SCOPES]).toMatchObject({
+    kind: 'remote',
+    equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/cli-config-scopes' } },
+  });
+  expect(ATTR.annexRoute('GET /api/v1/projects/:id/agents/:id/cli-config-scopes').value)
+    .toBe('GET /api/v1/projects/:id/agents/:id/cli-config-scopes');
   expect(REMOTE_PARITY_INVENTORY[IPC.PROCESS.EXEC].kind).toBe('host-only');
   const remainingAgentOrProcess = Object.entries(REMOTE_PARITY_INVENTORY)
     .filter(([id, row]) => (id.startsWith('agent:') || id.startsWith('process:')) && row.kind === 'legacy-unclassified')
     .map(([id]) => id);
-  expect(remainingAgentOrProcess).toEqual([]);
+  expect(remainingAgentOrProcess).toEqual([IPC.AGENT.GET_SUMMARY_INSTRUCTION]);
 });
