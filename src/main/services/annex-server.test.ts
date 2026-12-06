@@ -13257,6 +13257,47 @@ describe('annex-server', () => {
         }
       });
 
+      it('passes through the refusal status when the peer is removed before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        const { port, token } = await startAndPair();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = undefined;
+          throw new Error('fatal: private-removed-peer-detail');
+        });
+        try {
+          const reply = await request(
+            port,
+            'GET',
+            route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`),
+            undefined,
+            authHeaders(token),
+          );
+          expect(reply.status).toBe(401);
+          expect(JSON.parse(reply.body)).toEqual({ error: 'peer_not_paired' });
+          expect(reply.body).not.toContain('private-removed-peer-detail');
+        } finally {
+          current = MEMBER;
+        }
+      });
+
+      it('refuses with 403 authorization_revoked when re-paired during a successful selectedGitCwd resolution (#4669)', async () => {
+        const { ask } = await link();
+        const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat');
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-during-success' };
+          return [{ id: 'owner', worktreePath: folder }] as any;
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(numstatSpy).not.toHaveBeenCalled();
+        } finally {
+          numstatSpy.mockRestore();
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+          current = MEMBER;
+        }
+      });
+
       it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
         await startAndPair();
         const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });

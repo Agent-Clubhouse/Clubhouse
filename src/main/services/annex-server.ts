@@ -4397,7 +4397,8 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
 async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
-  const initialPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
+  const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
+  const pairing = ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
@@ -4405,21 +4406,22 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
       return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
     }, () => gitService.listWorktrees(project.path));
     const authorization = ctx.reauthorize();
-    const currentPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
     if (isRefusal(authorization)) {
-      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(authorization.status, { error: authorization.error });
+      send(authorization.status, { error: authorization.error });
       return null;
     }
-    if (currentPairing !== initialPairing) {
-      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(403, { error: 'authorization_revoked' });
+    if (pairing && !pairing.current()) {
+      send(403, { error: 'authorization_revoked' });
       return null;
     }
     return cwd;
   } catch (err) {
-    const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
     const authorization = ctx.reauthorize();
-    const currentPairing = ctx.principal ? findPairedPeer(ctx.principal.fingerprint)?.pairingId : undefined;
-    if (isRefusal(authorization) || currentPairing !== initialPairing) {
+    if (isRefusal(authorization)) {
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (pairing && !pairing.current()) {
       send(403, { error: 'authorization_revoked' });
       return null;
     }
