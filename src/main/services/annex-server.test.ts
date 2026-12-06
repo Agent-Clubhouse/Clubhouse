@@ -13311,6 +13311,58 @@ describe('annex-server', () => {
         }
       });
 
+      it('refuses a git read with 403 authorization_revoked without calling git when re-paired during projectStore.list (#4669)', async () => {
+        const { ask } = await link();
+        const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat');
+        vi.mocked(projectStore.list).mockImplementationOnce(() => {
+          current = { ...MEMBER, pairingId: 'repaired-during-project-lookup' };
+          return [{ ...PROJECT, path: folder }] as any;
+        });
+        try {
+          const reply = await ask('GET', route('diff-numstat'));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(numstatSpy).not.toHaveBeenCalled();
+        } finally {
+          numstatSpy.mockRestore();
+          vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+          current = MEMBER;
+        }
+      });
+
+      it('refuses a git write with 403 authorization_revoked without calling git when re-paired during projectStore.list (#4669)', async () => {
+        const { ask } = await link();
+        const stageSpy = vi.spyOn(gitService, 'stage').mockResolvedValue({ success: true } as any);
+        vi.mocked(projectStore.list).mockImplementationOnce(() => {
+          current = { ...MEMBER, pairingId: 'repaired-during-write-lookup' };
+          return [{ ...PROJECT, path: folder }] as any;
+        });
+        try {
+          const reply = await ask('POST', route('stage'), { path: 'a.txt' });
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(stageSpy).not.toHaveBeenCalled();
+        } finally {
+          stageSpy.mockRestore();
+          vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+          current = MEMBER;
+        }
+      });
+
+      it('refuses a git read reply with 403 authorization_revoked when re-paired while git is reading (#4669)', async () => {
+        const { ask } = await link();
+        const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat').mockImplementationOnce(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-mid-git-read' };
+          return [{ path: 'private-after-repair.txt', added: 1, removed: 0, binary: false }];
+        });
+        try {
+          const reply = await ask('GET', route('diff-numstat'));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(JSON.stringify(reply)).not.toContain('private-after-repair.txt');
+        } finally {
+          numstatSpy.mockRestore();
+          current = MEMBER;
+        }
+      });
+
       it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
         await startAndPair();
         const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
