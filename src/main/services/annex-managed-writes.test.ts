@@ -813,13 +813,13 @@ describe('annex-managed-writes host & client (PR 1: library & template writes, #
       expect(await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, {
         settings: {
           grants: [
-            { action: 'project.read', target: { kind: 'own_project' }, mode: 'allow' },
+            { action: 'project.read', target: { kind: 'project', project: 'own' }, mode: 'allow' },
             { action: 'agent.read', target: { kind: 'connected' }, mode: null },
           ],
         },
       }, () => true))).toEqual({ status: 200, body: { applied: true } });
       expect(templateLayerGrants(nova.id)).toEqual([
-        expect.objectContaining({ action: 'project.read', target: { kind: 'own_project' }, mode: 'allow' }),
+        expect.objectContaining({ action: 'project.read', target: { kind: 'project', project: 'own' }, mode: 'allow' }),
       ]);
       expect((await asRemoteHuman(() => pr2Host.applySettings('proj-real', nova.id, {
         settings: { grants: [{ action: 'project.read', target: 'own_project', mode: 'allow' }] },

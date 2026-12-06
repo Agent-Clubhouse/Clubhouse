@@ -1668,7 +1668,7 @@ describe('annex-client-handlers', () => {
       creationRequestId: 'req-123',
       settings: {
         access: 'auto' as const,
-        grants: [{ action: 'agent.read' as const, target: { kind: 'own_project' as const }, mode: 'allow' as const }],
+        grants: [{ action: 'agent.read' as const, target: { kind: 'project' as const, project: 'own' as const }, mode: 'allow' as const }],
       },
     };
     await handlers.get(IPC.ANNEX_CLIENT.MANAGED_CREATE_AGENT)!(event, 'host', 'p1', createAgentInput);
