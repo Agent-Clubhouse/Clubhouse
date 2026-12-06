@@ -29,8 +29,8 @@ afterEach(() => {
 describe('UsageSettingsView', () => {
   it('lists each provider’s limit and tokens, with unknown shown as unknown', async () => {
     mount(async () => base);
-    await screen.findByText('40% used');
-    expect(screen.getByTestId('usage-quota-codex-cli').textContent).toContain('Weekly40% used');
+    await screen.findByText('60% remaining');
+    expect(screen.getByTestId('usage-quota-codex-cli').textContent).toContain('Weekly60% remaining');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).toContain('unknown');
     expect(screen.getByTestId('usage-quota-copilot-cli').textContent).not.toMatch(/%/);
     expect(screen.getByTestId('usage-tokens-codex-cli').textContent).toContain('3 turns, 100 input (90 cached), 5 output, unknown reasoning');
@@ -40,7 +40,7 @@ describe('UsageSettingsView', () => {
 
   it('asks again for the last 7 days', async () => {
     const get = mount(async (days) => ({ ...base, days: days as 1 | 7 }));
-    await screen.findByText('40% used');
+    await screen.findByText('60% remaining');
     fireEvent.change(screen.getByTestId('usage-period'), { target: { value: '7' } });
     await waitFor(() => expect(get).toHaveBeenLastCalledWith(7));
     // Opening asks each CLI again once; changing the period doesn't.
@@ -73,18 +73,19 @@ describe('UsageSettingsView', () => {
     it('draws a bar with a pace marker, its reset and text for both', async () => {
       mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '24h', newestAt: Date.now(), outcome: 'left', leftPercent: 20 }] } }));
       const meter = await screen.findByRole('meter', { name: 'Codex weekly limit' });
-      expect(meter).toHaveAttribute('aria-valuenow', '40');
-      expect(meter).toHaveAttribute('aria-valuetext', '40% used');
-      expect(screen.getByTestId('usage-bar-fill')).toHaveStyle({ width: '40%' });
-      expect(parseFloat(screen.getByTestId('usage-bar-pace').style.left)).toBeCloseTo((5 / 7) * 100, 0);
-      expect(row().textContent).toContain('Even pace would be 71% used by now');
+      expect(meter).toHaveAttribute('aria-valuenow', '60');
+      expect(meter).toHaveAttribute('aria-valuetext', '60% remaining');
+      expect(screen.getByTestId('usage-bar-fill')).toHaveStyle({ width: '60%' });
+      expect(parseFloat(screen.getByTestId('usage-bar-pace').style.left)).toBeCloseTo((2 / 7) * 100, 0);
+      expect(row().textContent).toContain('Even pace would be 29% remaining by now');
       expect(row().textContent).toMatch(/Resets \w{3}/);
       expect(row().textContent).toContain('At the last 24 hours’ rate, ~20% left at reset');
+      expect(row().textContent).not.toContain('5-hour');
     });
 
     it('has no pace marker for a window of unknown length', async () => {
       mount(async () => codex(0, { weekly: null, otherWindows: [{ usedPercent: 12, resetsAt: iso(86_400_000) }] }));
-      await screen.findByText('12% used');
+      await screen.findByText('88% remaining');
       expect(screen.queryByTestId('usage-bar-pace')).toBeNull();
       expect(row().textContent).not.toContain('Even pace');
     });
@@ -101,11 +102,11 @@ describe('UsageSettingsView', () => {
       seed(25, 2 * MIN + 5_000);
       let answer!: (summary: UsageSummary) => void;
       mount((_days, options) => options ? new Promise<UsageSummary>((resolve) => { answer = resolve; }) : new Promise<UsageSummary>(() => {}));
-      expect(row().textContent).toContain('25% used');
+      expect(row().textContent).toContain('75% remaining');
       expect(row().textContent).toContain('as of 2m ago');
       expect(screen.getByRole('status').textContent).toBe('Refreshing…');
       await act(async () => { answer(codex(31)); });
-      expect(row().textContent).toContain('31% used');
+      expect(row().textContent).toContain('69% remaining');
       expect(row().textContent).toContain('as of just now');
       expect(screen.queryByRole('status')).toBeNull();
       expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toContain('"usedPercent":31');
@@ -115,7 +116,7 @@ describe('UsageSettingsView', () => {
       seed(25, 3 * 60 * MIN);
       mount(async () => failed());
       await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
-      expect(row().textContent).toContain('25% used');
+      expect(row().textContent).toContain('75% remaining');
       expect(row().textContent).toContain('as of 3h ago');
     });
 
@@ -123,7 +124,7 @@ describe('UsageSettingsView', () => {
       seed(25, 3 * 60 * MIN);
       mount(async () => { throw new Error('gone'); });
       await waitFor(() => expect(row().textContent).toContain('couldn’t refresh'));
-      expect(row().textContent).toContain('25% used');
+      expect(row().textContent).toContain('75% remaining');
     });
 
     it('forgets the last readings for a login that has no plan limits', async () => {
@@ -135,7 +136,7 @@ describe('UsageSettingsView', () => {
 
     it('saves window numbers and times only', async () => {
       mount(async () => codex(31, { source: 'session_event' }, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now(), outcome: 'left', leftPercent: 60 }] } }));
-      await screen.findByText('31% used');
+      await screen.findByText('69% remaining');
       await waitFor(() => expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toContain('"usedPercent":31'));
       const saved = JSON.parse(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)!) as Record<string, { bars: object[] }>;
       expect(Object.keys(saved)).toEqual(['codex-cli']);
@@ -151,7 +152,7 @@ describe('UsageSettingsView', () => {
       mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
       await act(async () => { answers[0](codex(31)); });
       await act(async () => { answers[1](older()); });
-      expect(row().textContent).toContain('31% used');
+      expect(row().textContent).toContain('69% remaining');
       expect(row().textContent).toContain('as of just now');
     });
 
@@ -164,8 +165,8 @@ describe('UsageSettingsView', () => {
       mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
       await act(async () => { answers[0](both(31, 20, [10 * MIN, 0])); });
       await act(async () => { answers[1](both(32, 10, [3.5 * MIN, 3.5 * MIN])); });
-      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '20');
-      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '32');
+      expect(screen.getByRole('meter', { name: 'Codex 5-hour limit' })).toHaveAttribute('aria-valuenow', '80');
+      expect(screen.getByRole('meter', { name: 'Codex weekly limit' })).toHaveAttribute('aria-valuenow', '68');
       expect(row().textContent).toContain('as of 3m ago');
     });
 
@@ -180,7 +181,7 @@ describe('UsageSettingsView', () => {
         expect(row().textContent).toContain('~20% left at reset');
         await act(async () => { await vi.advanceTimersByTimeAsync(2 * MIN); });
         expect(row().textContent).not.toContain('left at reset');
-        expect(row().textContent).toContain('40% used');
+        expect(row().textContent).toContain('60% remaining');
         // The page's own clock does it: nothing is read again.
         expect(get).toHaveBeenCalledTimes(asked);
       } finally {
@@ -193,10 +194,36 @@ describe('UsageSettingsView', () => {
         { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: iso(86_400_000) },
         { group: 'Gemini Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 2, resetsAt: iso(3_600_000) },
       ] } }] }));
-      await screen.findByText('4% used');
+      await screen.findByText('96% remaining');
       expect(screen.getAllByText('Gemini Models')).toHaveLength(1);
-      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).not.toMatch(/remaining/i);
-      expect(screen.getByRole('meter', { name: 'Antigravity CLI Gemini Models 5-hour limit' })).toHaveAttribute('aria-valuenow', '2');
+      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).not.toContain('Weekly Limit Remaining');
+      expect(screen.getByTestId('usage-quota-antigravity-cli').textContent).not.toContain('Five Hour Limit Remaining');
+      expect(screen.getByRole('meter', { name: 'Antigravity CLI Gemini Models 5-hour limit' })).toHaveAttribute('aria-valuenow', '98');
+      expect(screen.queryByRole('button', { name: /other model group/i })).toBeNull();
+    });
+
+    it('shows only the limiting model group by default and reveals other groups on click', async () => {
+      mount(async () => ({ ...base, providers: [{ id: 'antigravity-cli', name: 'Antigravity CLI', quotaKind: 'reader', quota: { state: 'known', source: 'cli_query', asOf: iso(0), buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 4, resetsAt: iso(86_400_000) },
+        { group: 'Claude Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 70, resetsAt: iso(86_400_000) },
+        { group: 'Claude Models', bucket: 'Five Hour Limit Remaining', window: '5h', usedPercent: 20, resetsAt: iso(3_600_000) },
+        { group: 'Flash Models', bucket: 'Weekly Limit Remaining', window: 'weekly', usedPercent: 15, resetsAt: iso(86_400_000) },
+      ] } }] }));
+      await screen.findByText('30% remaining');
+      const agy = screen.getByTestId('usage-quota-antigravity-cli');
+      expect(agy.textContent).toContain('Claude Models');
+      expect(agy.textContent).not.toContain('Gemini Models');
+      expect(agy.textContent).not.toContain('Flash Models');
+
+      const toggle = screen.getByRole('button', { name: 'Show 2 other model groups' });
+      expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      expect(toggle).toHaveTextContent('Hide 2 other model groups');
+      expect(agy.textContent).toContain('Gemini Models');
+      expect(agy.textContent).toContain('96% remaining');
+      expect(agy.textContent).toContain('Flash Models');
+      expect(agy.textContent).toContain('85% remaining');
     });
   });
 });
