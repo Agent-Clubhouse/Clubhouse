@@ -93,4 +93,31 @@ describe('annex-legacy-defaults client', () => {
     }));
     await expect(previewRemoteLegacyDefaultsCopy(mismatchTransport, 'fp-1', 'p1', 'a1')).rejects.toThrow('Invalid legacy defaults copy preview');
   });
+
+  it('maps 409 committed:true and agent_transition_busy to distinct errors instead of generic refusal', async () => {
+    const committedTransport = vi.fn<LegacyDefaultsParityTransport>(async () => jsonReply(409, {
+      error: 'legacy_defaults_committed_connection_changed',
+      committed: true,
+    }));
+    await expect(importRemoteLegacyDefaults(committedTransport, 'fp-1', 'p1')).rejects.toThrow('legacy_defaults_committed_connection_changed');
+    await expect(copyRemoteLegacyDefaultsIntoAgent(committedTransport, 'fp-1', 'p1', 'a1')).rejects.toThrow('legacy_defaults_committed_connection_changed');
+
+    const busyTransport = vi.fn<LegacyDefaultsParityTransport>(async () => jsonReply(409, {
+      error: 'agent_transition_busy',
+    }));
+    await expect(copyRemoteLegacyDefaultsIntoAgent(busyTransport, 'fp-1', 'p1', 'a1')).rejects.toThrow('The agent is changing state. Refresh before trying again.');
+  });
+
+  it('uses folder-name validation matching local validateAgentGitName (_helper allowed; . and Windows-reserved refused)', async () => {
+    const transport = vi.fn<LegacyDefaultsParityTransport>(async () => jsonReply(200, {
+      projectId: 'p1',
+      preview: { agentName: '_helper', cli: 'Claude Code', changes: [], blocked: null },
+    }));
+    await expect(previewRemoteLegacyDefaultsCopyNew(transport, 'fp-1', 'p1', '.')).rejects.toThrow('Invalid agent name');
+    await expect(previewRemoteLegacyDefaultsCopyNew(transport, 'fp-1', 'p1', 'CON')).rejects.toThrow('Invalid agent name');
+    await expect(previewRemoteLegacyDefaultsCopyNew(transport, 'fp-1', 'p1', 'lpt1')).rejects.toThrow('Invalid agent name');
+    expect(transport).not.toHaveBeenCalled();
+
+    await expect(previewRemoteLegacyDefaultsCopyNew(transport, 'fp-1', 'p1', '_helper')).resolves.toMatchObject({ agentName: '_helper' });
+  });
 });

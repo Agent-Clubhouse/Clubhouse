@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DurableAgentConfig } from '../../shared/types';
+import { AgentTransitionError } from './agent-transition';
 import {
   createAnnexLegacyDefaultsHost,
   type AnnexLegacyDefaultsHostDeps,
@@ -191,13 +192,37 @@ describe('annex-legacy-defaults host handlers', () => {
     expect(ok.status).toBe(200);
     expect(okDeps.withAgentTransition).toHaveBeenCalledWith('durable-1', expect.any(Function));
     expect(okDeps.copyIntoAgent).toHaveBeenCalledWith('/abs/proj-1', 'durable-1');
+
+    const busyDeps = makeDeps({
+      withAgentTransition: vi.fn(async () => { throw new AgentTransitionError(); }),
+    });
+    expect(await createAnnexLegacyDefaultsHost(busyDeps).copyForRemote(PROJECT, 'durable-1', () => true)).toEqual({
+      status: 409,
+      body: { error: 'agent_transition_busy' },
+    });
   });
 
-  it('validates new-agent copy preview names and registered orchestrators without trailing undefined', async () => {
+  it('validates new-agent copy preview names with validateAgentGitName and registered orchestrators without trailing undefined', async () => {
     const deps = makeDeps();
     const host = createAnnexLegacyDefaultsHost(deps);
 
     expect(await host.previewCopyNewForRemote(PROJECT, '../evil', undefined, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_name' },
+    });
+    expect(await host.previewCopyNewForRemote(PROJECT, '.', undefined, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_name' },
+    });
+    expect(await host.previewCopyNewForRemote(PROJECT, 'CON', undefined, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_name' },
+    });
+    expect(await host.previewCopyNewForRemote(PROJECT, 'nul', undefined, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_name' },
+    });
+    expect(await host.previewCopyNewForRemote(PROJECT, 'com1', undefined, () => true)).toEqual({
       status: 400,
       body: { error: 'invalid_name' },
     });
@@ -218,6 +243,10 @@ describe('annex-legacy-defaults host handlers', () => {
       body: { error: 'unknown_orchestrator' },
     });
     expect(deps.previewCopyIntoNewAgent).not.toHaveBeenCalled();
+
+    const okUnderscore = await host.previewCopyNewForRemote(PROJECT, '_helper', undefined, () => true);
+    expect(okUnderscore.status).toBe(200);
+    expect(deps.previewCopyIntoNewAgent).toHaveBeenLastCalledWith('/abs/proj-1', '_helper');
 
     const okDefault = await host.previewCopyNewForRemote(PROJECT, 'keen-heron', undefined, () => true);
     expect(okDefault.status).toBe(200);

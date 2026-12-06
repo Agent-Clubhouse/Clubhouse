@@ -35,7 +35,7 @@ import { getAllProviders } from '../orchestrators';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { redactMcpServerValueJson } from './annex-agent-config-parity';
 import { getDurableConfig } from './agent-config';
-import { withAgentTransition } from './agent-transition';
+import { AgentTransitionError, withAgentTransition } from './agent-transition';
 import {
   copyIntoAgent,
   describeLegacyDefaults,
@@ -260,6 +260,9 @@ export function createAnnexLegacyDefaultsHost(deps: AnnexLegacyDefaultsHostDeps 
     } catch (err) {
       if (err instanceof LegacyDefaultsParityError) {
         return refuse(err.statusCode, err.code);
+      }
+      if (err instanceof AgentTransitionError || (err as { code?: unknown } | null)?.code === 'agent_transition_busy') {
+        return refuse(409, 'agent_transition_busy');
       }
       if (committed && !authorized()) {
         return { status: 409, body: { error: 'legacy_defaults_committed_connection_changed', committed: true } };

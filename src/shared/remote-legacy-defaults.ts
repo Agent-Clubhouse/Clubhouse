@@ -8,6 +8,7 @@
  * - POST /api/v1/projects/:id/agents/:agentId/legacy-defaults/copy
  * - GET  /api/v1/projects/:id/legacy-defaults/new-agent-copy-preview
  */
+import { validateAgentGitName } from './agent-name';
 import type {
   LegacyChange,
   LegacyCopyPreview,
@@ -24,7 +25,6 @@ export const LEGACY_DEFAULTS_PARITY_LIMITS = {
   maxResponseBytes: 512 * 1024,
 } as const;
 
-const NEW_AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ORCHESTRATOR_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const VALID_CHANGE_ITEMS = new Set<LegacyChange['item']>([
   'instructions',
@@ -44,11 +44,7 @@ const VALID_CHANGE_ACTIONS = new Set<LegacyChange['action']>([
 ]);
 
 export function isValidLegacyDefaultsNewAgentName(value: unknown): value is string {
-  return typeof value === 'string'
-    && NEW_AGENT_NAME_PATTERN.test(value)
-    && !value.includes('..')
-    && !value.endsWith('.')
-    && !value.endsWith('.lock');
+  return typeof value === 'string' && validateAgentGitName(value, 'folder') === null;
 }
 
 export function isValidLegacyDefaultsOrchestratorId(value: unknown): value is string {

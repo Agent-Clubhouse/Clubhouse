@@ -59,6 +59,27 @@ function parseJson(body: Buffer, label: string): unknown {
   }
 }
 
+function throwWriteRefusal(response: { status: number; body: Buffer }, defaultMessage: string): never {
+  if (response.status === 409 && response.body.byteLength <= MAX_RESPONSE) {
+    let parsed: { error?: unknown; committed?: unknown } | null = null;
+    try {
+      const raw: unknown = JSON.parse(response.body.toString('utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsed = raw as { error?: unknown; committed?: unknown };
+      }
+    } catch {
+      // telemetry-exempt: malformed refusal body falls back to generic status error
+    }
+    if (parsed?.committed === true) {
+      throw new Error('legacy_defaults_committed_connection_changed');
+    }
+    if (parsed?.error === 'agent_transition_busy') {
+      throw new Error('The agent is changing state. Refresh before trying again.');
+    }
+  }
+  throw new Error(`${defaultMessage} (HTTP ${response.status})`);
+}
+
 export async function describeRemoteLegacyDefaults(
   request: LegacyDefaultsParityTransport,
   machine: string,
@@ -121,7 +142,7 @@ export async function importRemoteLegacyDefaults(
     maxResponseBytes: MAX_RESPONSE,
   });
   if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused importing legacy defaults (HTTP ${response.status})`);
+    throwWriteRefusal(response, 'The other computer refused importing legacy defaults');
   }
   const parsed = parseJson(response.body, 'legacy defaults import result');
   if (!isRemoteLegacyDefaultsImportResponse(parsed, projectId)) {
@@ -173,7 +194,7 @@ export async function copyRemoteLegacyDefaultsIntoAgent(
     maxResponseBytes: MAX_RESPONSE,
   });
   if (response.status !== 200 || response.body.byteLength > MAX_RESPONSE) {
-    throw new Error(`The other computer refused copying legacy defaults into the agent (HTTP ${response.status})`);
+    throwWriteRefusal(response, 'The other computer refused copying legacy defaults into the agent');
   }
   const parsed = parseJson(response.body, 'legacy defaults copy result');
   if (!isRemoteLegacyDefaultsCopyResponse(parsed, projectId, agentId)) {
