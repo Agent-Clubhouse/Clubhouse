@@ -60,24 +60,28 @@ export interface PendingPermissionSummary {
   truncated?: boolean;
 }
 
-const SECRET_ASSIGNMENT_NAME = String.raw`(?:(?:access|refresh|id|auth|session|bearer)[_-]?)?token|(?:client[_-]?)?secret|password|passwd|passphrase|api[_-]?key|authorization|cookie|account[_-]?key|shared[_-]?access[_-]?key|pwd`;
+const SECRET_ASSIGNMENT_NAME = String.raw`(?:(?:access|refresh|id|auth|session|bearer)[_-]?)?token|(?:client[_-]?)?secret(?:[_-]?key)?|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization|cookie|account[_-]?key|shared[_-]?access[_-]?key|pwd`;
 
 /**
  * High-confidence secret patterns safe for agent-authored natural language:
- * scrubs tokens, credentials, private keys, Bearer/Basic auth, URL userinfo,
- * CLI secret flags, `KEY=value` assignments, and quoted JSON secret fields
- * without mangling ordinary prose such as "Auth: Choose authentication flow".
+ * scrubs tokens, credentials, private keys, Bearer/Basic/Token/api_key auth,
+ * URL userinfo, CLI secret flags, prefixed `KEY=value` assignments, and
+ * prefixed/camelCase quoted JSON secret fields without mangling ordinary prose
+ * such as "Auth: Choose authentication flow" or "Token: standard OAuth flow".
  */
 const PROSE_SECRET_RES: Array<[RegExp, string]> = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   [/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, `$1 ${REDACTED}`],
+  [/\b(authorization\s*:\s*(?:token|api[_-]?key)\s+)(["'])(?:(?!\2)[^\n])*\2/gi, `$1$2${REDACTED}$2`],
+  [/\b(authorization\s*:\s*(?:token|api[_-]?key)\s+)(?![<"'])[^\s"'&,;}]+/gi, `$1${REDACTED}`],
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:"']+:[^\s/@"']+@/gi, `$1${REDACTED}@`],
   [/(--(?:api[_-]?key|token|password|secret|auth[_-]?token))(\s+|=)(?!<)\S+/gi, `$1$2${REDACTED}`],
-  // Quoted JSON / structured key-value: `"apiKey": "secret"`, `"token": "abc"`
-  [new RegExp(`(["'](?:${SECRET_ASSIGNMENT_NAME})["']\\s*:\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
-  // Explicit `KEY=value` assignments (env vars, query params, connection strings)
-  [new RegExp(`\\b((?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
-  [new RegExp(`\\b((?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(?![<"'])[^\\s"'&,;}]+`, 'gi'), `$1${REDACTED}`],
+  // Quoted JSON / structured key-value (including prefixed and camelCase keys):
+  // `"db_password": "secret"`, `"githubToken": "abc"`, `"openaiApiKey": "xyz"`
+  [new RegExp(`(["'][A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})["']\\s*:\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
+  // Explicit `KEY=value` assignments (including prefixed env vars like DB_PASSWORD=, GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=)
+  [new RegExp(`([A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
+  [new RegExp(`([A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(?![<"'])[^\\s"'&,;}]+`, 'gi'), `$1${REDACTED}`],
   // Well-known token and key formats (diag-redaction + handoff-secrets)
   [/\bsk-(?:(?:proj|svcacct|ant-api\d{2})-)?[A-Za-z0-9_-]{16,}/g, REDACTED],
   [/\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g, REDACTED],
@@ -97,6 +101,11 @@ export function scrubInteractionText(input: string): string {
   let out = input;
   for (const [re, sub] of PROSE_SECRET_RES) out = out.replace(re, sub);
   return out;
+}
+
+/** Scrub and bound a routedTo agent display name for rendered transcripts and summaries. */
+export function formatRoutedToName(name: string): string {
+  return boundText(scrubInteractionText(name), MAX_HEADER_CHARS).text;
 }
 
 /** Scrub secrets from structured tool/permission details (commands, headers, rawInput). */
@@ -276,9 +285,49 @@ export function formatPermissionRequestLines(data: ChatEventDataMap['permission_
   return lines;
 }
 
-/** Summarize one question event into a bounded, secret-scrubbed, strictly read-only structure. */
+const TRUNCATED_SUFFIX = '…[truncated]';
+
+function jsonBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
+}
+
+/** Trim a string so its JSON-encoded UTF-8 byte length stays within `maxJsonBytes`, without splitting surrogate pairs. */
+function boundStringToJsonBytes(input: string, maxJsonBytes: number): { text: string; truncated: boolean } {
+  if (jsonBytes(input) <= maxJsonBytes) return { text: input, truncated: false };
+  const suffixBytes = jsonBytes(TRUNCATED_SUFFIX) - 2; // exclude outer quotes
+  if (maxJsonBytes <= suffixBytes + 2) return { text: '', truncated: true };
+  let lo = 0;
+  let hi = input.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    let end = mid;
+    if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
+    if (jsonBytes(`${input.slice(0, end)}${TRUNCATED_SUFFIX}`) <= maxJsonBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  let end = lo;
+  if (end > 0 && input.charCodeAt(end - 1) >= 0xd800 && input.charCodeAt(end - 1) <= 0xdbff) end--;
+  return { text: `${input.slice(0, end)}${TRUNCATED_SUFFIX}`, truncated: true };
+}
+
+function buildSummaryEnvelope(
+  questions: PendingQuestionItemSummary[],
+  routedName: string | undefined,
+  questionsTruncated: number | undefined,
+  truncated: boolean,
+): PendingQuestionSummary {
+  return {
+    questions,
+    ...(routedName && { routedTo: routedName }),
+    ...(questionsTruncated !== undefined && questionsTruncated > 0 && { questionsTruncated }),
+    ...((truncated || (questionsTruncated !== undefined && questionsTruncated > 0)) && { truncated: true }),
+  };
+}
+
+/** Summarize one question event into a bounded (<= maxBytes UTF-8), secret-scrubbed, strictly read-only structure. */
 export function summarizeQuestionEvent(
   event: Extract<ChatEvent, { type: 'question' }>,
+  maxBytes = MAX_SUMMARY_BYTES,
 ): PendingQuestionSummary | undefined {
   const rawQuestions = event.data?.questions;
   if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) return undefined;
@@ -286,63 +335,133 @@ export function summarizeQuestionEvent(
   const keptQuestions = rawQuestions.slice(0, MAX_QUESTIONS_PER_EVENT);
   if (rawQuestions.length > keptQuestions.length) truncated = true;
 
-  const questions: PendingQuestionItemSummary[] = keptQuestions.map((q) => {
+  let routedName: string | undefined;
+  if (typeof event.data.routedTo?.name === 'string' && event.data.routedTo.name) {
+    const charBounded = boundText(scrubInteractionText(event.data.routedTo.name), MAX_HEADER_CHARS);
+    const byteBounded = boundStringToJsonBytes(charBounded.text, Math.min(512, Math.max(64, Math.floor(maxBytes / 8))));
+    if (charBounded.truncated || byteBounded.truncated) truncated = true;
+    routedName = byteBounded.text || undefined;
+  }
+
+  const questions: PendingQuestionItemSummary[] = [];
+  for (let qi = 0; qi < keptQuestions.length; qi++) {
+    const q = keptQuestions[qi];
+    const remainingAfterThis = rawQuestions.length - (qi + 1);
     const promptRes = boundText(scrubInteractionText(String(q.prompt ?? '')), MAX_PROMPT_CHARS);
-    if (promptRes.truncated) truncated = true;
+    let itemTruncated = promptRes.truncated;
 
     let header: string | undefined;
     if (typeof q.header === 'string' && q.header) {
       const headerRes = boundText(scrubInteractionText(q.header), MAX_HEADER_CHARS);
-      if (headerRes.truncated) truncated = true;
+      if (headerRes.truncated) itemTruncated = true;
       header = headerRes.text;
     }
 
+    const totalOptions = Array.isArray(q.options) ? q.options.length : 0;
+    const baseItem: PendingQuestionItemSummary = {
+      ...(header !== undefined && { header }),
+      prompt: promptRes.text,
+      multiSelect: q.multiSelect === true,
+      allowFreeText: q.allowFreeText !== false,
+    };
+
+    // Reserve worst-case marker overhead when checking whether this question fits.
+    const reserveTruncated = truncated || itemTruncated || remainingAfterThis > 0 || totalOptions > 0;
+    const baseCandidate = buildSummaryEnvelope(
+      [...questions, totalOptions > 0 ? { ...baseItem, optionsTruncated: totalOptions } : baseItem],
+      routedName,
+      remainingAfterThis > 0 ? remainingAfterThis : undefined,
+      reserveTruncated,
+    );
+
+    if (jsonBytes(baseCandidate) > maxBytes) {
+      if (questions.length > 0) {
+        truncated = true;
+        break;
+      }
+      // First question alone exceeded maxBytes (e.g. multi-byte UTF-8): shrink header/prompt to fit.
+      truncated = true;
+      const shell: PendingQuestionItemSummary = {
+        prompt: '',
+        multiSelect: baseItem.multiSelect,
+        allowFreeText: baseItem.allowFreeText,
+        ...(totalOptions > 0 && { optionsTruncated: totalOptions }),
+      };
+      const shellBytes = jsonBytes(buildSummaryEnvelope(
+        [shell],
+        routedName,
+        remainingAfterThis > 0 ? remainingAfterThis : undefined,
+        true,
+      ));
+      const roomForPrompt = Math.max(2, maxBytes - shellBytes + 2);
+      const fittedPrompt = boundStringToJsonBytes(baseItem.prompt, roomForPrompt);
+      questions.push({ ...shell, prompt: fittedPrompt.text });
+      break;
+    }
+
+    // Fit as many options as the remaining UTF-8 byte budget allows.
     let options: PendingQuestionOptionSummary[] | undefined;
     let optionsTruncated: number | undefined;
-    if (Array.isArray(q.options) && q.options.length > 0) {
-      const keptOpts = q.options.slice(0, MAX_OPTIONS_PER_QUESTION);
-      if (q.options.length > keptOpts.length) {
-        optionsTruncated = q.options.length - keptOpts.length;
-        truncated = true;
-      }
-      options = keptOpts.map((o) => {
+    if (totalOptions > 0) {
+      const keptOpts = q.options!.slice(0, MAX_OPTIONS_PER_QUESTION);
+      if (totalOptions > keptOpts.length) itemTruncated = true;
+      const fittedOptions: PendingQuestionOptionSummary[] = [];
+      for (let oi = 0; oi < keptOpts.length; oi++) {
+        const o = keptOpts[oi];
         const labelRes = boundText(scrubInteractionText(String(o.label ?? '')), MAX_OPTION_LABEL_CHARS);
-        if (labelRes.truncated) truncated = true;
+        let optTruncated = labelRes.truncated;
         let description: string | undefined;
         if (typeof o.description === 'string' && o.description) {
           const descRes = boundText(scrubInteractionText(o.description), MAX_OPTION_DESC_CHARS);
-          if (descRes.truncated) truncated = true;
+          if (descRes.truncated) optTruncated = true;
           description = descRes.text;
         }
-        return { label: labelRes.text, ...(description !== undefined && { description }) };
-      });
+        const nextOpt: PendingQuestionOptionSummary = {
+          label: labelRes.text,
+          ...(description !== undefined && { description }),
+        };
+        const remainingOpts = totalOptions - (fittedOptions.length + 1);
+        const testItem: PendingQuestionItemSummary = {
+          ...baseItem,
+          options: [...fittedOptions, nextOpt],
+          ...(remainingOpts > 0 && { optionsTruncated: remainingOpts }),
+        };
+        const testEnvelope = buildSummaryEnvelope(
+          [...questions, testItem],
+          routedName,
+          remainingAfterThis > 0 ? remainingAfterThis : undefined,
+          truncated || itemTruncated || optTruncated || remainingOpts > 0,
+        );
+        if (jsonBytes(testEnvelope) > maxBytes) {
+          itemTruncated = true;
+          break;
+        }
+        if (optTruncated) itemTruncated = true;
+        fittedOptions.push(nextOpt);
+      }
+      if (fittedOptions.length > 0) options = fittedOptions;
+      if (fittedOptions.length < totalOptions) {
+        optionsTruncated = totalOptions - fittedOptions.length;
+        itemTruncated = true;
+      }
     }
 
-    return {
-      ...(header !== undefined && { header }),
-      prompt: promptRes.text,
+    if (itemTruncated) truncated = true;
+    questions.push({
+      ...baseItem,
       ...(options !== undefined && { options }),
-      multiSelect: q.multiSelect === true,
-      allowFreeText: q.allowFreeText !== false,
       ...(optionsTruncated !== undefined && { optionsTruncated }),
-    };
-  });
+    });
+  }
 
-  const routedName = typeof event.data.routedTo?.name === 'string' && event.data.routedTo.name
-    ? boundText(scrubInteractionText(event.data.routedTo.name), MAX_HEADER_CHARS).text
-    : undefined;
-
-  return {
-    questions,
-    ...(routedName && { routedTo: routedName }),
-    ...(rawQuestions.length > keptQuestions.length && { questionsTruncated: rawQuestions.length - keptQuestions.length }),
-    ...(truncated && { truncated: true }),
-  };
+  const questionsTruncated = rawQuestions.length > questions.length ? rawQuestions.length - questions.length : undefined;
+  return buildSummaryEnvelope(questions, routedName, questionsTruncated, truncated);
 }
 
-/** Summarize one permission_request event into a bounded, secret-scrubbed, strictly read-only structure. */
+/** Summarize one permission_request event into a bounded (<= maxBytes UTF-8), secret-scrubbed, strictly read-only structure. */
 export function summarizePermissionRequest(
   event: Extract<ChatEvent, { type: 'permission_request' }>,
+  maxBytes = MAX_SUMMARY_BYTES,
 ): PendingPermissionSummary | undefined {
   const data = event.data;
   if (!data || typeof data.title !== 'string' || !data.title) return undefined;
@@ -371,7 +490,7 @@ export function summarizePermissionRequest(
     ? boundText(scrubStructuredDetail(data.toolName), MAX_HEADER_CHARS).text
     : undefined;
 
-  return {
+  const summary: PendingPermissionSummary = {
     title: titleRes.text,
     ...(toolName && { toolName }),
     ...(description && { description }),
@@ -379,36 +498,63 @@ export function summarizePermissionRequest(
     ...(detailRes.detail && { detail: detailRes.detail }),
     ...(truncated && { truncated: true }),
   };
+
+  if (jsonBytes(summary) <= maxBytes) return summary;
+
+  // Enforce strict UTF-8 byte ceiling even for multi-byte / heavily escaped payloads.
+  summary.truncated = true;
+  for (const field of ['detail', 'description', 'reason'] as const) {
+    if (jsonBytes(summary) <= maxBytes) return summary;
+    if (summary[field]) {
+      const current = summary[field]!;
+      delete summary[field];
+      const baseBytes = jsonBytes(summary);
+      const room = maxBytes - baseBytes - Buffer.byteLength(`,"${field}":`, 'utf8');
+      if (room > 32) {
+        const fitted = boundStringToJsonBytes(current, room);
+        if (fitted.text) summary[field] = fitted.text;
+      }
+    }
+  }
+  if (jsonBytes(summary) > maxBytes) {
+    const titleOrig = summary.title;
+    summary.title = '';
+    const room = Math.max(2, maxBytes - jsonBytes(summary) + 2);
+    summary.title = boundStringToJsonBytes(titleOrig, room).text;
+  }
+  return summary;
 }
 
-function capSummariesByBytes<T>(items: readonly T[]): T[] {
-  const out: T[] = [];
-  let used = 2;
-  for (const item of items.slice(0, MAX_PENDING_ITEMS)) {
-    const size = Buffer.byteLength(JSON.stringify(item), 'utf8') + (out.length > 0 ? 1 : 0);
-    if (out.length > 0 && used + size > MAX_SUMMARY_BYTES) break;
-    out.push(item);
-    used += size;
+/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
+export function summarizePendingQuestions(
+  events: readonly Extract<ChatEvent, { type: 'question' }>[],
+): PendingQuestionSummary[] {
+  const out: PendingQuestionSummary[] = [];
+  for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
+    const currentBytes = jsonBytes(out);
+    const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
+    if (remaining < 128) break;
+    const summary = summarizeQuestionEvent(event, remaining);
+    if (!summary) continue;
+    if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
+    out.push(summary);
   }
   return out;
 }
 
-/** Build a bounded, secret-scrubbed pendingQuestions summary list for read-only MCP/Annex consumers. */
-export function summarizePendingQuestions(
-  events: readonly Extract<ChatEvent, { type: 'question' }>[],
-): PendingQuestionSummary[] {
-  const summaries = events
-    .map((e) => summarizeQuestionEvent(e))
-    .filter((s): s is PendingQuestionSummary => s !== undefined);
-  return capSummariesByBytes(summaries);
-}
-
-/** Build a bounded, secret-scrubbed pendingPermissions summary list for read-only MCP/Annex consumers. */
+/** Build a bounded (<= 16 KiB UTF-8), secret-scrubbed pendingPermissions summary list for read-only MCP/Annex consumers. */
 export function summarizePendingPermissions(
   events: readonly Extract<ChatEvent, { type: 'permission_request' }>[],
 ): PendingPermissionSummary[] {
-  const summaries = events
-    .map((e) => summarizePermissionRequest(e))
-    .filter((s): s is PendingPermissionSummary => s !== undefined);
-  return capSummariesByBytes(summaries);
+  const out: PendingPermissionSummary[] = [];
+  for (const event of events.slice(0, MAX_PENDING_ITEMS)) {
+    const currentBytes = jsonBytes(out);
+    const remaining = MAX_SUMMARY_BYTES - currentBytes - (out.length > 0 ? 1 : 0);
+    if (remaining < 128) break;
+    const summary = summarizePermissionRequest(event, remaining);
+    if (!summary) continue;
+    if (jsonBytes([...out, summary]) > MAX_SUMMARY_BYTES) break;
+    out.push(summary);
+  }
+  return out;
 }

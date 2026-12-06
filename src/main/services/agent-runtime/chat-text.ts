@@ -8,7 +8,7 @@ import {
   formatPermissionRequestLines,
   formatQuestionLines,
   formatQuestionResolvedLines,
-  scrubInteractionText,
+  formatRoutedToName,
 } from './pending-interaction-summary';
 
 function pushLines(target: string[], entries: readonly string[]): void {
@@ -52,7 +52,7 @@ export function chatEventsToText(events: ChatEvent[], maxLines: number): string 
         break;
       case 'question': {
         questionsByRequest.set(e.data.requestId, e.data.questions);
-        const routeNote = e.data.routedTo?.name ? ` (routed to ${scrubInteractionText(e.data.routedTo.name)})` : '';
+        const routeNote = e.data.routedTo?.name ? ` (routed to ${formatRoutedToName(e.data.routedTo.name)})` : '';
         lines.push(`[question]${routeNote}`);
         pushLines(lines, formatQuestionLines(e.data.questions, {
           scrub: true,
