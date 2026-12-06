@@ -107,7 +107,7 @@ export function SwitchAgentsSettingsView() {
   const n = ticked.length;
   return (
     <SettingsPage
-      title="Switch agents"
+      title="Move to managed"
       description="Agents that Clubhouse doesn't manage. Agents that used Clubhouse Mode or a persona switch on their own at their next start, so most agents here are plain ones, plus any that couldn't switch. Switching keeps what each one has now: its instructions file becomes a block for that agent only, and its skills and MCP servers become parts."
       actions={
         <Button kind="primary" disabled={busy || n === 0} onClick={() => void switchTicked()} data-testid="managed-switch-run">

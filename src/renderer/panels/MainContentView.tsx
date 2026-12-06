@@ -114,9 +114,9 @@ function RemoteSettingsContent({
   if (settingsSubPage === 'managed-switch') {
     return (
       <RemoteReadOnlySettingsPage
-        title="Switch agents"
+        title="Move to managed"
         description="Switch durable agents between Clubhouse-managed and plain."
-        fieldLabel="Switch agents"
+        fieldLabel="Move to managed"
         reason={remoteControlReason('app.managed-switch.select', props.hostName)}
         testId="remote-managed-switch-settings"
       />

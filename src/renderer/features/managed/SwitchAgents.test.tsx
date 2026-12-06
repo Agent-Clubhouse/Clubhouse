@@ -88,7 +88,7 @@ describe('Help without Clubhouse Mode and personas (#2901)', () => {
   });
 });
 
-describe('Settings, Switch agents', () => {
+describe('Settings, Move to managed', () => {
   const lists: Record<string, DurableAgentConfig[]> = {
     alpha: [
       config('ada', { persona: 'researcher' }),
