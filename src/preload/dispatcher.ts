@@ -12,7 +12,8 @@ import type { DispatcherUsageSplit } from '../shared/dispatcher-usage';
 import type { DispatcherLeadState } from '../shared/dispatcher-lead';
 import type { DispatcherPresenceSnapshot } from '../shared/dispatcher-presence';
 import type {
-  InspectorFile, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex, InspectorMemoryPage, InspectorSkills,
+  InspectorFile, InspectorHelpersAndScribes, InspectorInstructions, InspectorMemoryAccess, InspectorMemoryIndex,
+  InspectorMemoryPage, InspectorScribeDetail, InspectorSkills,
 } from '../shared/dispatcher-inspector';
 import type { DispatcherRole } from '../shared/dispatcher-behavior';
 
@@ -116,6 +117,8 @@ export const dispatcher = {
       memoryIndex: (): Promise<InspectorMemoryIndex> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_INDEX),
       memoryPage: (page: string): Promise<InspectorMemoryPage> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, page),
       memoryAccess: (): Promise<InspectorMemoryAccess> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS),
+      helpers: (): Promise<InspectorHelpersAndScribes> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_HELPERS),
+      scribeDetail: (scribeId: string): Promise<InspectorScribeDetail> => ipcRenderer.invoke(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, scribeId),
     },
   },
 };

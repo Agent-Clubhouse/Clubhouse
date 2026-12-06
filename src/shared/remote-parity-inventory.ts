@@ -716,6 +716,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "dispatcher:inspect-memory-index": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-page": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-access": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
+  "dispatcher:inspect-helpers": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of controller generic helpers and scribes (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
+  "dispatcher:inspect-scribe-detail": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of one scribe’s brief, cursor, working notes, episodes and spend (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
   // HOOK_SERVER
   // TELEMETRY_SETTINGS
   "telemetry-settings:get-status": { kind: 'legacy-unclassified', reason: 'Partial: GET /api/v1/app/settings returns each destination’s switch only, not masked configuration, filters, advanced settings or queue state (#4665).' },

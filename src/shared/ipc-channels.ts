@@ -909,6 +909,10 @@ export const IPC = {
     INSPECT_MEMORY_PAGE: 'dispatcher:inspect-memory-page',
     /** Inspector: the memory access record, most recent first. */
     INSPECT_MEMORY_ACCESS: 'dispatcher:inspect-memory-access',
+    /** Inspector (#4757): controller generic helpers and scribes, read-only and debug-gated. */
+    INSPECT_HELPERS: 'dispatcher:inspect-helpers',
+    /** Inspector (#4757): one scribe's read-only debug detail (brief, cursor, working notes, episodes, spend). */
+    INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
   },
   HOOK_SERVER: {
   },

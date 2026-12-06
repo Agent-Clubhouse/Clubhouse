@@ -151,3 +151,101 @@ export interface InspectorMemoryAccess {
   truncated?: boolean;
   error?: InspectorFileError | 'invalid';
 }
+
+export type InspectorHelperStatus = 'running' | 'sleeping' | 'disposed';
+
+/** One generic controller helper run by the Dispatcher controller (#4757). */
+export interface InspectorControllerHelper {
+  agentId: string;
+  name: string;
+  status: InspectorHelperStatus;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  /** Target repository path when this controller helper was created for a project. */
+  targetProjectPath?: string;
+  createdAt: string;
+  disposedAt?: string;
+  startedAt: number | null;
+}
+
+export type InspectorScribeStatus = 'active' | 'paused' | 'stopped' | 'expired';
+
+/** Direct spend accounting for a scribe; absent provider figures stay null, never 0. */
+export interface InspectorScribeSpend {
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  cacheWriteTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+  turns: number;
+}
+
+/** One scribe pass helper record under the controller-helper store. */
+export interface InspectorScribePassHelper {
+  agentId: string;
+  name: string;
+  pass: number | null;
+  status: InspectorHelperStatus;
+  createdAt: string;
+  disposedAt?: string;
+  startedAt: number | null;
+}
+
+/** Read-only summary of one scribe run by the Dispatcher controller (#4757). */
+export interface InspectorScribeSummary {
+  scribeId: string;
+  title: string;
+  status: InspectorScribeStatus;
+  /** True when a pass helper is currently running. */
+  running: boolean;
+  /** Running pass helper agent id, if a pass is active right now. */
+  activeHelperAgentId: string | null;
+  /** Running or most recent pass helper agent id, for read-only transcript inspection. */
+  latestHelperAgentId: string | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  expiresAt: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastPass: number;
+  lastPassAt: number | null;
+  cursor: number;
+  brief: string | null;
+  goals: string[];
+  workingNotes: string | null;
+  rawEventCount: number;
+  episodeCount: number;
+  openFindingsCount: number;
+  spend: InspectorScribeSpend;
+}
+
+/** Read-only episode summary shown inside the scribe debug view (#4757). */
+export interface InspectorScribeEpisode {
+  id: string;
+  pass: number;
+  ts: number;
+  cursorFrom: number;
+  cursorTo: number;
+  summary: string;
+  observedCounts: Record<string, number>;
+  openThreads: string[];
+  findingIds: string[];
+  spend: InspectorScribeSpend;
+}
+
+/** Full read-only debug detail for one scribe (#4757). */
+export interface InspectorScribeDetail {
+  scribe: InspectorScribeSummary;
+  recentEpisodes: InspectorScribeEpisode[];
+  passHelpers: InspectorScribePassHelper[];
+}
+
+/** Read-only listing of controller generic helpers and scribes (#4757). */
+export interface InspectorHelpersAndScribes {
+  helpers: InspectorControllerHelper[];
+  scribes: InspectorScribeSummary[];
+  helpersTruncated?: boolean;
+  scribesTruncated?: boolean;
+}

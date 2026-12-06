@@ -859,6 +859,8 @@ export function createBridgeMock() {
         memoryIndex: async () => ({ exists: false, indexExists: false, text: '', pages: [] }),
         memoryPage: async () => { throw new Error('dispatcher_inspector:missing'); },
         memoryAccess: async () => ({ sessions: { work: { saved: null, running: null, startedAt: null }, chat: { saved: null, running: null, startedAt: null } }, entries: [], total: 0 }),
+        helpers: async () => ({ helpers: [], scribes: [] }),
+        scribeDetail: async () => { throw new Error('dispatcher_inspector:missing'); },
       },
       answerRemoteApproval: async () => undefined,
       sendHeldLeadMessage: async () => undefined,

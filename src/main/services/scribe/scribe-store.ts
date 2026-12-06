@@ -1803,6 +1803,52 @@ export class ScribeStore {
 
   // ── Storage Stats ──────────────────────────────────────────────────────────
 
+  /** Read-only record counts for one scribe, used by Dispatcher debug inspection (#4757). */
+  getScribeRecordCounts(scribeId: string): Promise<{ rawEventCount: number; episodeCount: number; openFindingsCount: number }> {
+    return this.serialize(async () => {
+      await this.ensureLoaded();
+      const safeId = validateScribeId(scribeId, 'scribeId');
+      const root = this.getRootPath();
+
+      const rawSegments = await listTierSegments(root, 'raw', { scribeId: safeId });
+      let rawEventCount = 0;
+      for (const seg of rawSegments) {
+        try {
+          const content = await fsp.readFile(seg.filePath, 'utf8');
+          for (const rec of parseJsonlTolerant<ScribeRawRecord>(content)) {
+            if (rec && typeof rec === 'object' && rec.kind === 'event' && rec.scribeId === safeId) {
+              rawEventCount++;
+            }
+          }
+        } catch {
+          // telemetry-exempt: skip segment removed or unreadable during read-only count
+        }
+      }
+
+      const epSegments = await listTierSegments(root, 'episodes', { scribeId: safeId });
+      let episodeCount = 0;
+      for (const seg of epSegments) {
+        try {
+          const content = await fsp.readFile(seg.filePath, 'utf8');
+          for (const ep of parseJsonlTolerant<ScribeEpisode>(content)) {
+            if (ep && typeof ep === 'object' && ep.scribeId === safeId) {
+              episodeCount++;
+            }
+          }
+        } catch {
+          // telemetry-exempt: skip segment removed or unreadable during read-only count
+        }
+      }
+
+      let openFindingsCount = 0;
+      for (const f of this.findings.values()) {
+        if (f.scribeId === safeId && f.status === 'open') openFindingsCount++;
+      }
+
+      return { rawEventCount, episodeCount, openFindingsCount };
+    });
+  }
+
   getStorageStats(): Promise<ScribeStorageStats> {
     return this.serialize(async () => {
       await this.ensureLoaded();
