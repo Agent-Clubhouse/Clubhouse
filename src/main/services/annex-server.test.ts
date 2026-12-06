@@ -1,4 +1,5 @@
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
 // Real child processes. A test may hold one `git show` answer while it changes the files underneath.
 vi.mock('child_process', async (importOriginal) => {
@@ -15137,7 +15138,7 @@ describe('annex-server', () => {
         const body = { version: 1, target: { projectId: project.id, root: project.path }, glob: '**/*', connection, window: nodeCrypto.randomUUID() };
         const begin = () => sub.ask('POST', `/api/v1/projects/${project.id}/files/watches`, body);
         const credential = (ticket: object, window = body.window) => ({ [REMOTE_FILE_WATCH_HEADER]: JSON.stringify({ ...ticket, window }) });
-        return { folder, project, port, sub, body, begin, credential, closes, targets, async close() { await annexServer.stop(); targets.mockRestore(); base.mockRestore(); await fsp.rm(folder, { recursive: true, force: true }); } };
+        return { folder, project, port, sub, body, begin, credential, closes, targets, async close() { await annexServer.stop(); targets.mockRestore(); base.mockRestore(); await removeTestTempDir(folder); } };
       }
       it('watch route opens only on the exact negotiated scope and immediately closes native delivery on stream retirement', async () => {
         const f = await privateWatchFixture();
