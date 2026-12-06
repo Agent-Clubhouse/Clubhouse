@@ -180,7 +180,7 @@ describe('ProjectAgentDefaultsSection', () => {
       expect(screen.getByText('foo')).toBeInTheDocument();
       fireEvent.click(screen.getByLabelText('Remove this item'));
       fireEvent.click(await screen.findByText('Remove'));
-      await waitFor(() => expect(window.clubhouse.agentSettings.removePluginInjectionItem).toHaveBeenCalledWith('/project', 'allow-rule:1'));
+      await waitFor(() => expect(window.clubhouse.agentSettings.removePluginInjectionItem).toHaveBeenCalledWith('/project', 'allow-rule:1', 'Bash(plugin-cmd) /* plugin:foo */'));
       await waitFor(() => expect(window.clubhouse.legacyDefaults.describe).toHaveBeenCalledTimes(2));
     });
 

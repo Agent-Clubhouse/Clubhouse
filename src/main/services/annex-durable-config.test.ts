@@ -172,7 +172,7 @@ describe('annex durable config host service (#4667)', () => {
     try {
       const deps: DurableConfigHostDeps = {
         getDurableConfig,
-        updateDurableConfig,
+        updateDurableConfig: (p, id, u, precondition) => updateDurableConfig(p, id, u, undefined, precondition),
         withSavedAccess: (config) => ({ ...config, access: config.access ?? 'ask' }),
       };
 
@@ -217,5 +217,24 @@ describe('annex durable config host service (#4667)', () => {
       clearAgentConfigCache();
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('refuses a stale remote durable config merge when a concurrent local edit changes the target record', async () => {
+    const initial = makeAgent({ buildCommand: 'npm run build' });
+    const concurrentlyEdited = makeAgent({
+      buildCommand: 'npm run build',
+      quickAgentDefaults: { systemPrompt: 'Changed locally mid-flight', freeAgentMode: true },
+    });
+    const deps: DurableConfigHostDeps = {
+      getDurableConfig: vi.fn(async () => initial),
+      updateDurableConfig: vi.fn(async (_p, _id, _u, precondition) => {
+        if (precondition) precondition.check(concurrentlyEdited);
+      }),
+      withSavedAccess: (config) => config,
+    };
+
+    await expect(updateDurableConfigForRemote(deps, { id: 'p1', path: '/project' }, 'agent-1', {
+      quickAgentDefaults: { defaultModel: 'haiku' },
+    })).rejects.toMatchObject({ code: 'durable_config_stale', statusCode: 409 });
   });
 });

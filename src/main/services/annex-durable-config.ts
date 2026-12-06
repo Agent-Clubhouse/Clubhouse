@@ -7,6 +7,7 @@
  * are redacted on read, and partial writes preserve unset fields and saved
  * legacy values.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { isAccessLevel, isLegacyFreeAgent } from '../../shared/agent-access';
 import { isDisposedAgent, isEffortValue } from '../../shared/agent-helpers';
 import {
@@ -19,6 +20,7 @@ import {
 } from '../../shared/remote-durable-config';
 import type { DurableAgentConfig, DurableConfigUpdates, QuickAgentDefaults, SourceControlProvider } from '../../shared/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
+import type { ManagedSetupCommitPrecondition } from './agent-config';
 import { isSecretEnvName } from './asset-catalog/validation';
 
 const ALLOWED_PATCH_KEYS = new Set<string>(REMOTE_DURABLE_CONFIG_PATCH_KEYS);
@@ -34,7 +36,12 @@ export class DurableConfigRouteError extends Error {
 
 export interface DurableConfigHostDeps {
   getDurableConfig: (projectPath: string, agentId: string, options?: { forLaunch: boolean }) => Promise<DurableAgentConfig | null>;
-  updateDurableConfig: (projectPath: string, agentId: string, updates: DurableConfigUpdates) => Promise<void>;
+  updateDurableConfig: (
+    projectPath: string,
+    agentId: string,
+    updates: DurableConfigUpdates,
+    precondition?: ManagedSetupCommitPrecondition,
+  ) => Promise<void>;
   withSavedAccess: <T extends DurableAgentConfig>(record: T, projectPath?: string) => T;
 }
 
@@ -359,7 +366,22 @@ export async function updateDurableConfigForRemote(
   const existing = await deps.getDurableConfig(project.path, agentId);
   if (!existing || isDisposedAgent(existing)) throw new DurableConfigRouteError('agent_not_found', 404);
   const updates = mergeDurableConfigPatch(existing, patch);
-  await deps.updateDurableConfig(project.path, agentId, updates);
+  const needsMergePrecondition = patch.quickAgentDefaults !== undefined || patch.mcpConfigs !== undefined;
+  const precondition: ManagedSetupCommitPrecondition | undefined = needsMergePrecondition
+    ? {
+      prepare: async () => undefined,
+      check: (latest) => {
+        if (
+          latest.createdAt !== existing.createdAt
+          || (patch.quickAgentDefaults !== undefined && !isDeepStrictEqual(latest.quickAgentDefaults, existing.quickAgentDefaults))
+          || (patch.mcpConfigs !== undefined && !isDeepStrictEqual(latest.mcpConfigs, existing.mcpConfigs))
+        ) {
+          throw new DurableConfigRouteError('durable_config_stale', 409);
+        }
+      },
+    }
+    : undefined;
+  await deps.updateDurableConfig(project.path, agentId, updates, precondition);
   const saved = await deps.getDurableConfig(project.path, agentId);
   if (!saved || isDisposedAgent(saved)) throw new DurableConfigRouteError('agent_not_found', 404);
   const withAccess = deps.withSavedAccess(saved, project.path);

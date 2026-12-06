@@ -203,6 +203,19 @@ describe('plugin-handlers', () => {
     await expect(handlers.get(IPC.PLUGIN.STORAGE_READ)!({}, req)).rejects.toThrow('Plugin data access refused');
   });
 
+  it('allows global remote-prefixed agent-config bookkeeping only for plugins with agent-config permission (#4862 finding 1)', async () => {
+    vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((id) => id === 'p1'
+      ? { id, permissions: ['agent-config'] } as PluginManifest : undefined);
+    const remoteReq = { pluginId: '_agentconfig:p1', scope: 'global', key: 'remote-injected-skills', value: {} };
+    await handlers.get(IPC.PLUGIN.STORAGE_WRITE)!({}, remoteReq);
+    expect(pluginStorage.writeKey).toHaveBeenCalledWith(remoteReq);
+
+    // Non-remote keys in global scope are refused.
+    await expect(handlers.get(IPC.PLUGIN.STORAGE_READ)!({}, { ...remoteReq, key: 'injected-skills' })).rejects.toThrow('Plugin data access refused');
+    // Unregistered plugin is refused.
+    await expect(handlers.get(IPC.PLUGIN.STORAGE_READ)!({}, { ...remoteReq, pluginId: '_agentconfig:unknown' })).rejects.toThrow('Plugin data access refused');
+  });
+
   it('DISCOVER_COMMUNITY delegates to pluginDiscovery', async () => {
     const handler = handlers.get(IPC.PLUGIN.DISCOVER_COMMUNITY)!;
     await handler({});

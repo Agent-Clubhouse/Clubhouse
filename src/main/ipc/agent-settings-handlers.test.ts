@@ -51,6 +51,31 @@ const pluginParts = vi.hoisted(() => ({
   setPluginManagedParts: vi.fn(async () => ({ notes: [] })),
   readPluginManagedParts: vi.fn(async () => ({ instructions: null, mcpServers: [] })),
 }));
+const remoteSettings = vi.hoisted(() => ({
+  readMcpConfig: vi.fn(async () => [{ name: 'remote-mcp', command: 'npx', scope: 'project' as const }]),
+  deleteSkill: vi.fn(async () => undefined),
+  getProjectConfigBreakdown: vi.fn(async () => ({
+    userInstructions: '',
+    pluginInstructionBlocks: [],
+    allowRules: [],
+    denyRules: [],
+    skills: [],
+    agentTemplates: [],
+    mcpServers: [],
+    orphanedPluginIds: [],
+  })),
+  removePluginInjectionItem: vi.fn(async () => true),
+}));
+const remotePluginConfig = vi.hoisted(() => ({
+  updatePluginAgentDefaults: vi.fn(async () => undefined),
+  setPluginManagedParts: vi.fn(async () => ({ notes: ['remote-note'] })),
+  readPluginManagedParts: vi.fn(async () => ({ instructions: 'remote-part', mcpServers: ['srv'] })),
+  writeSourceSkillContent: vi.fn(async () => undefined),
+  deleteSourceSkill: vi.fn(async () => undefined),
+  writeSourceAgentTemplateContent: vi.fn(async () => undefined),
+  deleteSourceAgentTemplate: vi.fn(async () => undefined),
+}));
+vi.mock('../services/annex-client', () => ({ remoteAgentSettings: remoteSettings, remotePluginAgentConfig: remotePluginConfig }));
 vi.mock('../services/plugin-parts', () => pluginParts);
 vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
@@ -219,6 +244,73 @@ describe('agent-settings-handlers', () => {
     const result = await handler({}, '/worktree');
     expect(agentSettings.readMcpConfig).toHaveBeenCalled();
     expect(result).toEqual([{ name: 'server-1' }]);
+  });
+
+  it('forwards remote READ_MCP_CONFIG, DELETE_SKILL, GET_PROJECT_CONFIG_BREAKDOWN and REMOVE_PLUGIN_INJECTION_ITEM to the paired host (#4667)', async () => {
+    const mcp = await handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
+    expect(remoteSettings.readMcpConfig).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1');
+    expect(mcp).toEqual([{ name: 'remote-mcp', command: 'npx', scope: 'project' }]);
+    expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
+
+    await handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', 'review', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
+    expect(remoteSettings.deleteSkill).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1', 'review');
+    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
+
+    const breakdown = await handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||proj-1', ['p-one']);
+    expect(remoteSettings.getProjectConfigBreakdown).toHaveBeenCalledWith('aa:bb', 'proj-1', ['p-one']);
+    expect(breakdown.orphanedPluginIds).toEqual([]);
+
+    const removed = await handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:plugin-p-one-lint', 'plugin-p-one-lint');
+    expect(remoteSettings.removePluginInjectionItem).toHaveBeenCalledWith('aa:bb', 'proj-1', 'skill:plugin-p-one-lint', 'plugin-p-one-lint');
+    expect(removed).toBe(true);
+
+    // Malformed, mismatched, or traversal remote targets are refused before any local filesystem call.
+    await expect(handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||cc:dd||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow('Invalid remote');
+    await expect(handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', '../evil', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||../bad', [])).rejects.toThrow('Invalid remote');
+    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:../evil', 'evil')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'allow-rule:0')).rejects.toThrow('Invalid expected');
+    expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
+    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
+  });
+
+  it('forwards all 7 remote plugin agentConfig channels to the paired host and refuses traversal names (#4667 PR 3)', async () => {
+    await handlers.get(IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS)!({}, 'remote||aa:bb||proj-1', 'demo', { allow: null });
+    expect(remotePluginConfig.updatePluginAgentDefaults).toHaveBeenCalledWith('aa:bb', 'proj-1', 'demo', { allow: null });
+
+    const setRes = await handlers.get(IPC.AGENT.SET_PLUGIN_MANAGED_PARTS)!({}, 'remote||aa:bb||proj-1', 'demo', { instructions: 'hello' });
+    expect(remotePluginConfig.setPluginManagedParts).toHaveBeenCalledWith('aa:bb', 'proj-1', 'demo', { instructions: 'hello' });
+    expect(setRes).toEqual({ notes: ['remote-note'] });
+
+    const readRes = await handlers.get(IPC.AGENT.READ_PLUGIN_MANAGED_PARTS)!({}, 'remote||aa:bb||proj-1', 'demo');
+    expect(remotePluginConfig.readPluginManagedParts).toHaveBeenCalledWith('aa:bb', 'proj-1', 'demo');
+    expect(readRes).toEqual({ instructions: 'remote-part', mcpServers: ['srv'] });
+
+    await handlers.get(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT)!({}, 'remote||aa:bb||proj-1', 'plugin-demo-lint', '# lint');
+    expect(remotePluginConfig.writeSourceSkillContent).toHaveBeenCalledWith('aa:bb', 'proj-1', 'plugin-demo-lint', '# lint');
+
+    await handlers.get(IPC.AGENT.DELETE_SOURCE_SKILL)!({}, 'remote||aa:bb||proj-1', 'plugin-demo-lint');
+    expect(remotePluginConfig.deleteSourceSkill).toHaveBeenCalledWith('aa:bb', 'proj-1', 'plugin-demo-lint');
+
+    await handlers.get(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT)!({}, 'remote||aa:bb||proj-1', 'plugin-demo-bot', '# bot');
+    expect(remotePluginConfig.writeSourceAgentTemplateContent).toHaveBeenCalledWith('aa:bb', 'proj-1', 'plugin-demo-bot', '# bot');
+
+    await handlers.get(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE)!({}, 'remote||aa:bb||proj-1', 'plugin-demo-bot');
+    expect(remotePluginConfig.deleteSourceAgentTemplate).toHaveBeenCalledWith('aa:bb', 'proj-1', 'plugin-demo-bot');
+
+    // Local filesystem services were never called.
+    expect(agentSettings.writeSourceSkillContent).not.toHaveBeenCalled();
+    expect(agentSettings.deleteSourceSkill).not.toHaveBeenCalled();
+    expect(agentSettings.writeSourceAgentTemplateContent).not.toHaveBeenCalled();
+    expect(agentSettings.deleteSourceAgentTemplate).not.toHaveBeenCalled();
+    expect(pluginParts.setPluginManagedParts).not.toHaveBeenCalled();
+    expect(pluginParts.readPluginManagedParts).not.toHaveBeenCalled();
+
+    // Traversal names and invalid plugin/project IDs are refused before transport.
+    await expect(handlers.get(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT)!({}, 'remote||aa:bb||proj-1', '../evil', '# x')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.DELETE_SOURCE_SKILL)!({}, 'remote||aa:bb||proj-1', 'a/b')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT)!({}, 'remote||aa:bb||proj-1', '../evil', '# x')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE)!({}, 'remote||aa:bb||proj-1', '..')).rejects.toThrow();
   });
 
   it('READ_MCP_RAW_JSON delegates to agentSettings.readMcpRawJson', async () => {

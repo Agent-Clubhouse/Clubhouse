@@ -62,6 +62,23 @@ import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDelet
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
+import {
+  deleteRemoteSkill,
+  readRemoteMcpServers,
+  readRemoteProjectConfigBreakdown,
+  removeRemotePluginInjectionItem,
+} from './annex-agent-config-parity-client';
+import {
+  deleteRemoteSourceAgentTemplate,
+  deleteRemoteSourceSkill,
+  readRemotePluginManagedParts,
+  setRemotePluginManagedParts,
+  updateRemotePluginAgentDefaults,
+  writeRemoteSourceAgentTemplate,
+  writeRemoteSourceSkill,
+} from './annex-plugin-agent-config-client';
+import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
+import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
@@ -3917,6 +3934,36 @@ export const remoteDurableConfig = {
     readRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, forLaunch),
   update: (machine: string, projectId: string, agentId: string, patch: RemoteDurableConfigPatch) =>
     updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
+};
+
+/** Parsed MCP server list, skill deletion, and project config breakdown over Annex (#4667). */
+export const remoteAgentSettings = {
+  readMcpConfig: (machine: string, projectId: string, agentId: string) =>
+    readRemoteMcpServers(requestSatelliteRaw, machine, projectId, agentId),
+  deleteSkill: (machine: string, projectId: string, agentId: string, skillName: string) =>
+    deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
+  getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>
+    readRemoteProjectConfigBreakdown(requestSatelliteRaw, machine, projectId, knownPluginIds),
+  removePluginInjectionItem: (machine: string, projectId: string, itemId: string, expectedValue: string) =>
+    removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId, expectedValue),
+};
+
+/** Plugin agentConfig API remote operations over Annex (#4667 PR 3). */
+export const remotePluginAgentConfig = {
+  updatePluginAgentDefaults: (machine: string, projectId: string, pluginId: string, parts: PluginAgentDefaultsParts) =>
+    updateRemotePluginAgentDefaults(requestSatelliteRaw, machine, projectId, pluginId, parts),
+  setPluginManagedParts: (machine: string, projectId: string, pluginId: string, update: PluginManagedPartsUpdate) =>
+    setRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId, update),
+  readPluginManagedParts: (machine: string, projectId: string, pluginId: string) =>
+    readRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId),
+  writeSourceSkillContent: (machine: string, projectId: string, skillName: string, content: string) =>
+    writeRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName, content),
+  deleteSourceSkill: (machine: string, projectId: string, skillName: string) =>
+    deleteRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName),
+  writeSourceAgentTemplateContent: (machine: string, projectId: string, agentName: string, content: string) =>
+    writeRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName, content),
+  deleteSourceAgentTemplate: (machine: string, projectId: string, agentName: string) =>
+    deleteRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
