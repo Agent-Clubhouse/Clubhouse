@@ -896,10 +896,7 @@ export async function answerAutoJoinOffer(
     if (draft.autoJoinOffer !== 'pending') return;
     draft.autoJoinOffer = accept ? 'accepted' : 'dismissed';
     if (accept) draft.autoJoin = true;
-  }, {
-    ...(options.author !== undefined && { author: options.author }),
-    ...(options.withinExclusive !== undefined && { withinExclusive: options.withinExclusive }),
-  });
+  }, options);
   if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
   return describeMembership(groupProjectId);
 }
