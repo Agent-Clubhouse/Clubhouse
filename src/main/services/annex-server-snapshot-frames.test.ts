@@ -1233,6 +1233,16 @@ describe('annex-server', () => {
     const sequenced = (seq: number) => expect.objectContaining({ type: 'chat:event', seq });
     const liveEvent = () => _eventReplay.getLastSeq() + 1;
 
+    // Holds the next plugin-storage read open, and records that the read was actually admitted.
+    function holdNextStorageRead() {
+      const read = { admitted: false, finish: (_value: unknown) => {} };
+      vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => {
+        read.admitted = true;
+        read.finish = resolve;
+      }) as never);
+      return read;
+    }
+
     beforeEach(async () => {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
       const { groupProjectRegistry } = await import('./group-project-registry');
@@ -1926,14 +1936,13 @@ describe('annex-server', () => {
       live.send.mockClear();
 
       // The agent starts while the refresh is reading disk, after the catalog would have been read.
-      let finishRead: (value: unknown) => void = () => {};
-      vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+      const read = holdNextStorageRead();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(read.admitted).toBe(true));
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
       publish();
       const seqOfEvent = _eventReplay.getLastSeq();
-      finishRead(null);
+      read.finish(null);
 
       await vi.waitFor(() => expect(sent(live).some((f) => f.type === 'snapshot')).toBe(true));
       const refresh = sent(live).find((f) => f.type === 'snapshot');
@@ -1952,12 +1961,11 @@ describe('annex-server', () => {
       const before = _eventReplay.getLastSeq();
 
       // A quick agent spawns during the reads. A phone applies it at this seq, and replay won't repeat it.
-      let finishRead: (value: unknown) => void = () => {};
-      vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+      const read = holdNextStorageRead();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(read.admitted).toBe(true));
       const spawned = _eventReplay.pushEvent('agent:spawned', { id: 'q5' });
-      finishRead(null);
+      read.finish(null);
 
       await vi.waitFor(() => expect(sent(live).filter((f) => f.type === 'snapshot').length).toBe(2), { timeout: 3000 });
       const [raced, fresh] = sent(live).filter((f) => f.type === 'snapshot');
@@ -2007,12 +2015,11 @@ describe('annex-server', () => {
       await vi.waitFor(() => expect(live.send).toHaveBeenCalled());
       live.send.mockClear();
 
-      let finishRead: (value: unknown) => void = () => {};
-      vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+      const read = holdNextStorageRead();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(read.admitted).toBe(true));
       _eventReplay.pushEvent('some:future-event', {});
-      finishRead(null);
+      read.finish(null);
 
       await vi.waitFor(() => expect(sent(live).some((f) => f.type === 'snapshot')).toBe(true));
       expect(sent(live).find((f) => f.type === 'snapshot').payload.lastSeq).toBe(before);
@@ -2028,14 +2035,13 @@ describe('annex-server', () => {
 
       // Every build overlaps output, and each refresh must still reach a phone already past its start.
       for (let round = 0; round < 3; round++) {
-        let finishRead: (value: unknown) => void = () => {};
-        vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+        const read = holdNextStorageRead();
         annexServer.broadcastSnapshotRefresh();
-        await new Promise((r) => setTimeout(r, 10));
+        await vi.waitFor(() => expect(read.admitted).toBe(true));
         publish();
         publish();
         const newest = _eventReplay.getLastSeq();
-        finishRead(null);
+        read.finish(null);
         await vi.waitFor(() => expect(sent(live).filter((f) => f.type === 'snapshot').length).toBe(round + 1));
         // A phone drops a snapshot behind its cursor, and its cursor is here by now.
         expect(sent(live).filter((f) => f.type === 'snapshot')[round].payload.lastSeq).toBe(newest);
@@ -2048,13 +2054,12 @@ describe('annex-server', () => {
 
     it('does not count output as a race, or every refresh would be dropped while an agent streams', async () => {
       vi.mocked(projectStore.list).mockClear();
-      let finishRead: (value: unknown) => void = () => {};
-      vi.mocked(pluginStorage.readKey).mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }) as never);
+      const read = holdNextStorageRead();
       annexServer.broadcastSnapshotRefresh();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(read.admitted).toBe(true));
       publish();
       _eventReplay.pushEvent('pty:data', { agentId: 'a', data: 'x' });
-      finishRead(null);
+      read.finish(null);
       await new Promise((r) => setTimeout(r, 400));
       expect(projectStore.list).toHaveBeenCalledTimes(1);
     });
