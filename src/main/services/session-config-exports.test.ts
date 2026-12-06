@@ -238,7 +238,7 @@ describe('worktree exports exclude app-managed session config', { timeout: 30_00
     write('.github/mcp.json', { mcpServers: { clubhouse: currentBridgeEntry() } });
     const tightCheck = await checkHandoffSnapshot({
       worktreeRoot: repo,
-      bounds: { maxFiles: 10, perFileBytes: 1024, totalBytes: 64 },
+      bounds: { maxFiles: 10, perFileBytes: 64, totalBytes: 64 },
     });
     expect(tightCheck.ready).toBe(true);
 
