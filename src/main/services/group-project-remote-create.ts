@@ -30,6 +30,7 @@ import type {
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
 import { readJsonFile, writeJsonFile } from './group-project-json-file';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { networkCreateAnswersPath, networkCreateRequestsPath } from './group-project-paths';
 import { groupProjectHost } from './group-project-host';
 import { linkedProjectCopies } from './group-project-linked-agents';
@@ -66,6 +67,12 @@ export interface RemoteCreateHostDeps {
   approvalPlace(): { agentId: string; agentName: string; projectPath: string } | null;
   /** After a create here: start membership and tell the app, as a create made here does. */
   afterCreate?(project: GroupProject): Promise<void>;
+}
+
+/** Optional commit-time authorization fence for remote controller create-on-host (#4677). */
+export interface RemoteCreateCommitGuard {
+  assertAuthorized: () => void;
+  onCommitted: () => void;
 }
 
 /** What Allow will create: resolved on the host. */
@@ -482,12 +489,21 @@ class GroupProjectRemoteCreate {
     return this.sent;
   }
 
-  private saveSent(next: SentRequest): Promise<void> {
+  private saveSent(next: SentRequest, commitGuard?: RemoteCreateCommitGuard): Promise<void> {
     return this.serial('requests-file', async () => {
       const now = Date.now();
       const items = [...(await this.loadSent()).filter((s) => s.request.requestId !== next.request.requestId && now - Date.parse(s.savedAt) < REQUESTS_TTL_MS), next]
         .slice(-REQUESTS_MAX);
-      await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>);
+      if (commitGuard) {
+        const precondition: SettingsCommitPrecondition = {
+          prepare: async () => { commitGuard.assertAuthorized(); },
+          check: () => { commitGuard.assertAuthorized(); },
+          atomicCommitted: () => { commitGuard.onCommitted(); },
+        };
+        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>, { precondition });
+      } else {
+        await writeJsonFile(networkCreateRequestsPath(), { version: 1, items } satisfies StoredList<SentRequest>);
+      }
       this.sent = items;
     });
   }
@@ -530,22 +546,33 @@ class GroupProjectRemoteCreate {
    * sent; `retryOf` sends a saved one again exactly as it was, whatever the
    * form says now.
    */
-  async createOn(host: string, name: string, options: GroupProjectCreateOptions | undefined, retryOf?: string, author?: RemoteCreateAuthor): Promise<RemoteCreateOutcome> {
+  async createOn(
+    host: string,
+    name: string,
+    options: GroupProjectCreateOptions | undefined,
+    retryOf?: string,
+    author?: RemoteCreateAuthor,
+    commitGuard?: RemoteCreateCommitGuard,
+  ): Promise<RemoteCreateOutcome> {
+    commitGuard?.assertAuthorized();
     const machine = host.toLowerCase();
     const hostName = this.nameOf(machine);
     let saved: SentRequest | undefined;
     if (retryOf) {
       saved = (await this.loadSent()).find((s) => s.request.requestId === retryOf);
+      commitGuard?.assertAuthorized();
       if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error('That create request is no longer saved here. Start a new one.');
     } else {
       saved = { host: machine, request: this.buildRequest(name, options, author), savedAt: new Date().toISOString() };
-      await this.saveSent(saved);
+      await this.saveSent(saved, commitGuard);
     }
     const { request } = saved;
     const base = { requestId: request.requestId, host: machine, hostName };
     const unreachable = (reason: string): RemoteCreateOutcome => ({ ...base, status: 'unreachable', reason });
     if (!this.link?.isMember(machine)) return { ...base, status: 'refused', reason: `${hostName} isn't in your Annex Network. Nothing was created.` };
     if (!this.link.connected(machine)) return unreachable(`${hostName} is offline. Nothing was created and nothing is queued.`);
+    commitGuard?.assertAuthorized();
+    commitGuard?.onCommitted();
     let response: { status: number; body: unknown };
     try {
       response = await this.link.post(machine, GROUP_PROJECT_CREATE_PATH, request as unknown as Record<string, unknown>);

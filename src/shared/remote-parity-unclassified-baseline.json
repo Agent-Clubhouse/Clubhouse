@@ -2,12 +2,6 @@
   "version": 1,
   "unclassified": [
     "agent:get-summary-instruction",
-    "group-project:add-member",
-    "group-project:confirm-unlinked-members",
-    "group-project:create-hosts",
-    "group-project:create-on-host",
-    "group-project:exclude-member",
-    "group-project:set-automatic-membership",
     "marketplace:add-custom",
     "marketplace:fetch-custom-registries",
     "marketplace:fetch-registry",

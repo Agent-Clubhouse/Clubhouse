@@ -360,7 +360,7 @@ import type { ManagedReadsReply } from './annex-managed-reads';
 import type { ManagedWritesReply } from './annex-managed-writes';
 import { MANAGED_WRITES_LIMITS } from '../../shared/remote-managed-writes';
 import type { GroupParityReply } from './annex-group-parity';
-import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
+import { GROUP_PARITY_INJECT_BODY_MAX_BYTES, GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import type { GoobersParityReply } from './annex-goobers-parity';
 import { GOOBERS_PARITY_CONTROL_BODY_MAX_BYTES, GOOBERS_PARITY_VALIDATE_BODY_MAX_BYTES } from '../../shared/remote-goobers-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
@@ -7375,15 +7375,20 @@ function groupParityReadRoute(
   run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<GroupParityReply>,
   errorCode: string,
   withBody = false,
+  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
 ) {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
     if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
     const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
     const pairing = humanPairings.capture(principal.fingerprint);
-    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
-      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
-      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
     const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
       if (!authorized()) throw new Error('group_parity_authorization_revoked');
     });
@@ -7391,16 +7396,18 @@ function groupParityReadRoute(
     let body: unknown;
     if (withBody) {
       try {
-        const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+        const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
         if (raw.length > 0) body = JSON.parse(raw);
       } catch (err) {
         // telemetry-exempt: never log raw preview payloads.
-        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
         sendJson(ctx.res, 400, { error: 'invalid_body' });
         return;
       }
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
     try {
       const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
       if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
@@ -7446,6 +7453,7 @@ const handleGroupParityPreviewAutoJoinRoute = groupParityReadRoute(
   async (_ctx, _match, authorized, body) => (await getAnnexGroupParity()).previewAutoJoin(body, authorized),
   'group_preview_auto_join_failed',
   true,
+  GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES,
 );
 const handleGroupParityCoverageRoute = groupParityReadRoute(
   async (ctx, _match, authorized) => (await getAnnexGroupParity()).getCoverage(new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -7454,6 +7462,10 @@ const handleGroupParityCoverageRoute = groupParityReadRoute(
 const handleGroupParityRosterRoute = groupParityReadRoute(
   async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRoster(match[1], authorized),
   'group_roster_read_failed',
+);
+const handleGroupParityCreateHostsRoute = groupParityReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexGroupParity()).listCreateHosts(authorized),
+  'group_create_hosts_failed',
 );
 
 let annexGoobersParityHost: ReturnType<typeof import('./annex-goobers-parity').createDefaultAnnexGoobersParityHost> | null = null;
@@ -7595,7 +7607,7 @@ function groupParityWriteRoute(
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw group write payloads.
-      if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+      if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
       sendJson(ctx.res, 400, { error: 'invalid_body' });
       return;
     }
@@ -7650,6 +7662,28 @@ const handleGroupParityAutoJoinOfferRoute = groupParityWriteRoute(
   async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).answerAutoJoinOffer(match[1], body, authorized),
   'group_auto_join_offer_failed',
 );
+const handleGroupParityAddMemberRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).addMember(match[1], body, authorized),
+  'group_add_member_failed',
+);
+const handleGroupParityExcludeMemberRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).excludeMember(match[1], body, authorized),
+  'group_exclude_member_failed',
+);
+const handleGroupParityConfirmUnlinkedMembersRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).confirmUnlinkedMembers(match[1], body, authorized),
+  'group_confirm_unlinked_members_failed',
+  GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES,
+);
+const handleGroupParitySetAutomaticMembershipRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).setAutomaticMembership(match[1], body, authorized),
+  'group_set_automatic_membership_failed',
+);
+const handleGroupParityCreateOnHostRoute = groupParityWriteRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGroupParity()).createOnHost(body, authorized),
+  'group_create_on_host_failed',
+  GROUP_PARITY_MEMBERSHIP_BODY_MAX_BYTES,
+);
 
 async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   ctx.res.setHeader('Cache-Control', 'no-store');
@@ -7673,7 +7707,7 @@ async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: Re
     if (raw.length > 0) body = JSON.parse(raw);
   } catch (err) {
     // telemetry-exempt: never log raw group grant payloads.
-    if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+    if (isBodyTooLarge(err)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
     sendJson(ctx.res, 400, { error: 'invalid_body' });
     return;
   }
@@ -10961,6 +10995,8 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: handleGroupParityListRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: handleGroupParityScopeOptionsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: handleGroupParityCoverageRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/create-hosts$/, handler: handleGroupParityCreateHostsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/create-on-host$/, handler: handleGroupParityCreateOnHostRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/preview-auto-join$/, handler: handleGroupParityPreviewAutoJoinRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/host-view$/, handler: handleGroupParityHostViewRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/operations$/, handler: handleGroupParityOperationsRoute },
@@ -10972,6 +11008,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/dismiss-refusals$/, handler: handleGroupParityDismissRefusalsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionSaveRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/auto-join-offer$/, handler: handleGroupParityAutoJoinOfferRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/add$/, handler: handleGroupParityAddMemberRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/exclude$/, handler: handleGroupParityExcludeMemberRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/members\/confirm-unlinked$/, handler: handleGroupParityConfirmUnlinkedMembersRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/automatic-membership$/, handler: handleGroupParitySetAutomaticMembershipRoute },
   { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/goobers\/state$/, handler: handleGoobersStateRoute },
   { method: 'POST', pattern: /^\/api\/v1\/goobers\/validate-root$/, handler: handleGoobersValidateRootRoute },

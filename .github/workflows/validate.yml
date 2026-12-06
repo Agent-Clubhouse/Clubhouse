@@ -580,6 +580,7 @@ jobs:
       # e2e/chat-rich runs in the e2e-chat job (Linux and Windows only).
       PLAYWRIGHT_IGNORE_CHAT_RICH: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -610,11 +611,11 @@ jobs:
       - id: run-e2e-non-linux
         name: Run E2E tests (shard ${{ matrix.shard }}/3)
         if: runner.os != 'Linux'
-        run: npx playwright test --config=playwright.config.ts --reporter=line,junit
+        run: npx playwright test --config=playwright.config.ts --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
       - id: run-e2e-linux
         name: Run E2E tests (shard ${{ matrix.shard }}/3, Linux — requires virtual display)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test --config=playwright.config.ts --reporter=line,junit
+        run: xvfb-run --auto-servernum npx playwright test --config=playwright.config.ts --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
         env:
           # chrome-sandbox is not SUID root on GitHub runners
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -643,6 +644,7 @@ jobs:
     env:
       PLAYWRIGHT_ANNEX_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-annex-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -673,11 +675,11 @@ jobs:
       - id: run-e2e-non-linux
         name: Run Annex E2E tests
         if: runner.os != 'Linux'
-        run: npx playwright test --reporter=line,junit
+        run: npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
       - id: run-e2e-linux
         name: Run Annex E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
+        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
         env:
           # chrome-sandbox is not SUID root on GitHub runners
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -713,6 +715,7 @@ jobs:
     env:
       PLAYWRIGHT_CHAT_SHARD: ${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-chat-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -743,11 +746,11 @@ jobs:
       - id: run-e2e-non-linux
         name: Run chat E2E tests
         if: runner.os != 'Linux'
-        run: npx playwright test --reporter=line,junit
+        run: npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
       - id: run-e2e-linux
         name: Run chat E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
+        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
         env:
           # chrome-sandbox is not SUID root on GitHub runners
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -778,6 +781,7 @@ jobs:
         os: ${{ fromJSON(needs.changes.outputs.os_lw) }}
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-stable-${{ matrix.os }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -808,11 +812,11 @@ jobs:
       - id: run-e2e-non-linux
         name: Run stable-mode E2E tests
         if: runner.os != 'Linux'
-        run: npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit
+        run: npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
       - id: run-e2e-linux
         name: Run stable-mode E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit
+        run: xvfb-run --auto-servernum npx playwright test e2e/stable-mode.spec.ts e2e/layout-default.spec.ts --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
         env:
           # chrome-sandbox is not SUID root on GitHub runners
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -845,6 +849,7 @@ jobs:
         shard: [1]
     env:
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-e2e-classic-${{ matrix.os }}-${{ matrix.shard }}
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
       CLUBHOUSE_E2E_LAYOUT: classic
       PLAYWRIGHT_CLASSIC_SHARD: ${{ matrix.shard }}
@@ -877,11 +882,11 @@ jobs:
       - id: run-e2e-non-linux
         name: Run classic layout E2E tests
         if: runner.os != 'Linux'
-        run: npx playwright test --reporter=line,junit
+        run: npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
       - id: run-e2e-linux
         name: Run classic layout E2E tests (Linux — requires virtual display)
         if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit
+        run: xvfb-run --auto-servernum npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
         env:
           # chrome-sandbox is not SUID root on GitHub runners
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -1004,6 +1009,7 @@ jobs:
     env:
       PLAYWRIGHT_IGNORE_ANNEX: '1'
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: test-results/junit.xml
+      PLAYWRIGHT_JUNIT_SUITE_ID: ${{ github.run_id }}-${{ github.run_attempt }}-macos-build
       PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: '1'
     steps:
       - uses: actions/checkout@v7
@@ -1027,7 +1033,7 @@ jobs:
       - id: run-e2e
         name: E2E smoke (window chrome, Cmd shortcuts, terminal)
         run: >-
-          npx playwright test --reporter=line,junit
+          npx playwright test --reporter=line,junit,scripts/ci/e2e-retry-outcomes-reporter.mjs
           e2e/default-shell-macos.spec.ts
           e2e/smoke-blank-screen.spec.ts
           e2e/popout-window.spec.ts

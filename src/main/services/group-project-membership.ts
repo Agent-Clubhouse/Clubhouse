@@ -456,9 +456,15 @@ async function readCanvasWiresStrictly(): Promise<PersistedBinding[]> {
 async function adopt(
   gp: GroupProject,
   inventory: Inventory,
-  options?: { canvasWires?: PersistedBinding[]; precondition?: SettingsCommitPrecondition },
+  options?: { canvasWires?: PersistedBinding[]; precondition?: SettingsCommitPrecondition; withinExclusive?: boolean },
 ): Promise<void> {
-  const membershipOptions = options?.precondition ? { precondition: options.precondition } : undefined;
+  const membershipOptions: { precondition?: SettingsCommitPrecondition; withinExclusive?: boolean } | undefined =
+    options?.precondition || options?.withinExclusive
+      ? {
+          ...(options.precondition ? { precondition: options.precondition } : {}),
+          ...(options.withinExclusive ? { withinExclusive: true } : {}),
+        }
+      : undefined;
   if (isNewGroupProject(gp)) {
     const init = (draft: GroupProjectMembership) => {
       draft.autoJoin = gp.scope?.level === 'project';
@@ -710,27 +716,40 @@ function coverageLeaving(gp: GroupProject, membership: GroupProjectMembership): 
     .map((entry) => ({ agentId: entry.address, name: entry.name ?? entry.address, kind: entry.kind, via: 'auto', projectId: entry.projectId, projectName: entry.projectName }));
 }
 
-export async function confirmUnlinkedMembers(groupProjectId: string, confirmLeaving: string[]): Promise<GroupProjectMembershipView> {
+export async function confirmUnlinkedMembers(
+  groupProjectId: string,
+  confirmLeaving: string[],
+  options: { withinExclusive?: boolean; skipReconcile?: boolean } = {},
+): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can review linked membership.');
-  await groupProjectHost.updateMembership(groupProjectId, (draft) => {
+  const update = (draft: GroupProjectMembership) => {
     const leaving = coverageLeaving(gp, draft), confirmed = new Set(confirmLeaving);
     requireExactLeavingReview(leaving.map((member) => member.agentId), confirmLeaving);
     draft.explicit = draft.explicit.filter((entry) => !confirmed.has(entry.address));
-  });
-  await runReconcile();
-  notify(groupProjectId);
+  };
+  if (options.withinExclusive) await groupProjectHost.updateMembership(groupProjectId, update, { withinExclusive: true });
+  else await groupProjectHost.updateMembership(groupProjectId, update);
+  if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
+  withoutGroupWriteScope(() => notify(groupProjectId));
   return describeMembership(groupProjectId);
 }
 
 /** Host-only toggles. Turning either off first materialises everyone it currently includes. */
-export async function setAutomaticMembership(groupProjectId: string, options: GroupProjectMembershipOptions): Promise<GroupProjectMembershipView> {
+export async function setAutomaticMembership(
+  groupProjectId: string,
+  options: GroupProjectMembershipOptions,
+  runOptions: { withinExclusive?: boolean; skipReconcile?: boolean } = {},
+): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   if (isReplica(gp)) throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can change automatic membership.');
   if (gp.scope?.level !== 'project') throw new GroupProjectHostError('invalid', 'Automatic membership controls require a project group.');
   if (!options || typeof options.autoJoin !== 'boolean' || typeof options.includeLinkedComputers !== 'boolean') throw new Error('Invalid automatic membership options.');
-  if (!(await isMembershipManaged(gp.id))) await adopt(gp, await readInventory());
-  await groupProjectHost.updateMembership(groupProjectId, async (draft) => {
+  if (!(await isMembershipManaged(gp.id))) {
+    if (runOptions.withinExclusive) await adopt(gp, await readInventory(), { withinExclusive: true });
+    else await adopt(gp, await readInventory());
+  }
+  const update = async (draft: GroupProjectMembership) => {
     if (coverageLeaving(gp, draft).length > 0) {
       throw new Error('Review who leaves the unlinked project copy before changing automatic membership.');
     }
@@ -765,9 +784,11 @@ export async function setAutomaticMembership(groupProjectId: string, options: Gr
     draft.includeLinkedComputers = gp.scope?.reach === 'network' && options.includeLinkedComputers;
     // Opting into the new controls is deliberate; no existing record is migrated automatically.
     draft.membershipPolicy = 'project-3546';
-  });
-  await runReconcile();
-  notify(groupProjectId);
+  };
+  if (runOptions.withinExclusive) await groupProjectHost.updateMembership(groupProjectId, update, { withinExclusive: true });
+  else await groupProjectHost.updateMembership(groupProjectId, update);
+  if (!runOptions.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
+  withoutGroupWriteScope(() => notify(groupProjectId));
   return describeMembership(groupProjectId);
 }
 
@@ -805,19 +826,24 @@ export async function beginAutoJoin(groupProjectId: string): Promise<void> {
 export async function addMember(
   groupProjectId: string,
   agentId: string,
-  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition; withinExclusive?: boolean; skipReconcile?: boolean } = {},
 ): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
   const replica = isReplica(gp);
+  const adoptOpts = options.precondition || options.withinExclusive
+    ? {
+        ...(options.precondition ? { precondition: options.precondition } : {}),
+        ...(options.withinExclusive ? { withinExclusive: true } : {}),
+      }
+    : undefined;
   if (!replica && !(await isMembershipManaged(gp.id))) {
     if (options.precondition) {
       await options.precondition.prepare();
       options.precondition.check();
-      await adopt(gp, inventory, { precondition: options.precondition });
-    } else {
-      await adopt(gp, inventory);
     }
+    if (adoptOpts) await adopt(gp, inventory, adoptOpts);
+    else await adopt(gp, inventory);
   }
   if (!replica && groupProjectHost.localAgentId(gp, agentId) === null) {
     const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
@@ -839,8 +865,8 @@ export async function addMember(
         ...(remote.kind === 'durable' && draft.autoJoin && draft.includeLinkedComputers && { autoProject: { machine: remote.machine, projectId: remote.projectId! } }),
       });
     }, options);
-    await runReconcile();
-    notify(gp.id);
+    if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
+    withoutGroupWriteScope(() => notify(gp.id));
     return describeMembership(gp.id);
   }
   const agent = inventory.agents.get(agentId);
@@ -873,7 +899,7 @@ export async function addMember(
   }, options);
   // A wire the user deleted earlier this session is theirs to bring back: this is that.
   clearBindingRemovedByUser(agentId, gp.id);
-  await runReconcile();
+  if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
   return describeMembership(gp.id);
 }
 
@@ -884,18 +910,23 @@ export async function addMember(
 export async function excludeMember(
   groupProjectId: string,
   agentId: string,
-  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition; withinExclusive?: boolean; skipReconcile?: boolean } = {},
 ): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   const inventory = await readInventory();
+  const adoptOpts = options.precondition || options.withinExclusive
+    ? {
+        ...(options.precondition ? { precondition: options.precondition } : {}),
+        ...(options.withinExclusive ? { withinExclusive: true } : {}),
+      }
+    : undefined;
   if (!isReplica(gp) && !(await isMembershipManaged(gp.id))) {
     if (options.precondition) {
       await options.precondition.prepare();
       options.precondition.check();
-      await adopt(gp, inventory, { precondition: options.precondition });
-    } else {
-      await adopt(gp, inventory);
     }
+    if (adoptOpts) await adopt(gp, inventory, adoptOpts);
+    else await adopt(gp, inventory);
   }
   const agent = inventory.agents.get(agentId);
   const quick = await liveQuickAgents();
@@ -911,7 +942,7 @@ export async function excludeMember(
       draft.excluded.push({ address, excludedAt: now, name: agent?.name ?? entry?.name });
     }
   }, options);
-  await runReconcile();
+  if (!options.skipReconcile) await withoutGroupWriteScope(() => runReconcile());
   return describeMembership(gp.id);
 }
 
