@@ -832,6 +832,139 @@ export function registerAnnexClientHandlers(): void {
     },
   ));
 
+  // Remote telemetry settings & backfill parity (#4665)
+  const telemetryDestinationArg = (value: unknown, argName: string): import('../../shared/telemetry/settings-types').TelemetryDestinationKind => {
+    if (value !== 'azure' && value !== 'otlp' && value !== 'framebriar') {
+      throw new Error(`Invalid argument ${argName}: must be a telemetry destination`);
+    }
+    return value;
+  };
+  const telemetryBackfillRangeArg = (value: unknown, argName: string): import('../../shared/telemetry/settings-types').BackfillRange => {
+    if (value !== 'all' && value !== 1 && value !== 7 && value !== 30) {
+      throw new Error(`Invalid argument ${argName}: must be 1, 7, 30 or all`);
+    }
+    return value;
+  };
+  const telemetrySaveAckArg = objectArg<import('../../shared/remote-telemetry-parity').RemoteTelemetrySaveAcknowledgements>({
+    optional: true,
+    validate: (v, argName) => {
+      for (const [key, val] of Object.entries(v)) {
+        if (key === 'host') {
+          if (typeof val !== 'string' || val.length === 0 || Buffer.byteLength(val, 'utf8') > 300) {
+            throw new Error(`Invalid argument ${argName}.host`);
+          }
+        } else if (key === 'weakStorage') {
+          if (typeof val !== 'boolean') throw new Error(`Invalid argument ${argName}.weakStorage`);
+        } else {
+          throw new Error(`Invalid argument ${argName}: unrecognized field`);
+        }
+      }
+    },
+  });
+  const telemetryOtlpConfigArg = objectArg<import('../../shared/remote-telemetry-parity').RemoteTelemetryOtlpConfigInput>({
+    validate: (v, argName) => {
+      if (Object.keys(v).some((k) => k !== 'endpoint' && k !== 'headers')) {
+        throw new Error(`Invalid argument ${argName}: unrecognized field`);
+      }
+      if (typeof v.endpoint !== 'string' || v.endpoint.trim().length === 0 || Buffer.byteLength(v.endpoint, 'utf8') > 2048) {
+        throw new Error(`Invalid argument ${argName}.endpoint`);
+      }
+      if (!Array.isArray(v.headers) || v.headers.length > 20) {
+        throw new Error(`Invalid argument ${argName}.headers`);
+      }
+      v.headers.forEach((h, i) => {
+        if (
+          !h
+          || typeof h !== 'object'
+          || Array.isArray(h)
+          || Object.keys(h).some((k) => k !== 'name' && k !== 'value')
+          || typeof (h as { name?: unknown }).name !== 'string'
+          || Buffer.byteLength((h as { name: string }).name, 'utf8') > 128
+          || typeof (h as { value?: unknown }).value !== 'string'
+          || Buffer.byteLength((h as { value: string }).value, 'utf8') > 8192
+        ) {
+          throw new Error(`Invalid argument ${argName}.headers[${i}]`);
+        }
+      });
+    },
+  });
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_STATUS, withValidatedArgs(
+    [stringArg()],
+    (_event, satelliteId) => annexClient.requestAppTelemetryStatus(satelliteId),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_AZURE, withValidatedArgs(
+    [stringArg(), stringArg({ minLength: 1, maxLength: 4096 }), telemetrySaveAckArg],
+    async (event, satelliteId, connectionString, ack) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      if (Buffer.byteLength(connectionString, 'utf8') > 4096) throw new Error('Invalid argument connectionString');
+      return ack !== undefined
+        ? annexClient.requestAppTelemetrySaveAzure(satelliteId, connectionString, ack)
+        : annexClient.requestAppTelemetrySaveAzure(satelliteId, connectionString);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_AZURE, withValidatedArgs(
+    [stringArg()],
+    async (event, satelliteId) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestAppTelemetryClearAzure(satelliteId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_SAVE_TELEMETRY_OTLP, withValidatedArgs(
+    [stringArg(), telemetryOtlpConfigArg, telemetrySaveAckArg],
+    async (event, satelliteId, input, ack) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return ack !== undefined
+        ? annexClient.requestAppTelemetrySaveOtlp(satelliteId, input, ack)
+        : annexClient.requestAppTelemetrySaveOtlp(satelliteId, input);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CLEAR_TELEMETRY_OTLP, withValidatedArgs(
+    [stringArg()],
+    async (event, satelliteId) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestAppTelemetryClearOtlp(satelliteId);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_OFFER, withValidatedArgs(
+    [stringArg(), telemetryDestinationArg],
+    (_event, satelliteId, destination) => annexClient.requestAppTelemetryBackfillOffer(satelliteId, destination),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_GET_TELEMETRY_BACKFILL_STATUS, withValidatedArgs(
+    [stringArg(), telemetryDestinationArg],
+    (_event, satelliteId, destination) => annexClient.requestAppTelemetryBackfillStatus(satelliteId, destination),
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_START_TELEMETRY_BACKFILL, withValidatedArgs(
+    [stringArg(), telemetryDestinationArg, telemetryBackfillRangeArg],
+    async (event, satelliteId, destination, range) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestAppTelemetryBackfillStart(satelliteId, destination, range);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_CANCEL_TELEMETRY_BACKFILL, withValidatedArgs(
+    [stringArg(), telemetryDestinationArg],
+    async (event, satelliteId, destination) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestAppTelemetryBackfillCancel(satelliteId, destination);
+    },
+  ));
+
+  ipcMain.handle(IPC.ANNEX_CLIENT.APP_DISMISS_TELEMETRY_BACKFILL, withValidatedArgs(
+    [stringArg(), telemetryDestinationArg],
+    async (event, satelliteId, destination) => {
+      assertParityHumanWindow(event, 'app_parity_human_window_required');
+      return annexClient.requestAppTelemetryBackfillDismiss(satelliteId, destination);
+    },
+  ));
+
   // Remote Annex settings and network-member parity (#4676)
   ipcMain.handle(IPC.ANNEX_CLIENT.ANNEX_GET_SETTINGS, withValidatedArgs(
     [stringArg()],

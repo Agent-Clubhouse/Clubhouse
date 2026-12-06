@@ -13,6 +13,8 @@ import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-ap
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
 import {
   createDefaultAnnexTelemetryParityHost,
+  TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES,
+  TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES,
   TELEMETRY_PARITY_WRITE_MAX_BYTES,
   type TelemetryParityReply,
 } from './annex-telemetry-parity';
@@ -6975,6 +6977,7 @@ function telemetryParityReadRoute(
 function telemetryParityWriteRoute(
   run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<TelemetryParityReply>,
   errorCode: string,
+  maxBodyBytes = TELEMETRY_PARITY_WRITE_MAX_BYTES,
 ) {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
@@ -6999,7 +7002,7 @@ function telemetryParityWriteRoute(
     ctx.assertRecoveryCurrent = current;
     let body: unknown = {};
     try {
-      const raw = (await readCappedBody(ctx.req, TELEMETRY_PARITY_WRITE_MAX_BYTES)).toString('utf8').trim();
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw telemetry write payload.
@@ -7054,6 +7057,24 @@ const handleAppTelemetryPreviewGetRoute = telemetryParityReadRoute(
   (_ctx, _match, authorized) => getAnnexTelemetryParity().readPreview(authorized),
   'telemetry_preview_read_failed',
 );
+const handleAppTelemetrySaveAzureRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().saveAzure(body, authorized),
+  'telemetry_save_azure_failed',
+  TELEMETRY_PARITY_SAVE_AZURE_MAX_BYTES,
+);
+const handleAppTelemetryClearAzureRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().clearAzure(body, authorized),
+  'telemetry_clear_azure_failed',
+);
+const handleAppTelemetrySaveOtlpRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().saveOtlp(body, authorized),
+  'telemetry_save_otlp_failed',
+  TELEMETRY_PARITY_SAVE_OTLP_MAX_BYTES,
+);
+const handleAppTelemetryClearOtlpRoute = telemetryParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexTelemetryParity().clearOtlp(body, authorized),
+  'telemetry_clear_otlp_failed',
+);
 const handleAppTelemetrySetFilterRoute = telemetryParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexTelemetryParity().setFilter(body, authorized),
   'telemetry_set_filter_failed',
@@ -7085,6 +7106,10 @@ const handleAppTelemetryResumeRoute = telemetryParityWriteRoute(
 const handleAppTelemetryBackfillOfferRoute = telemetryParityReadRoute(
   (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillOffer(match[1], authorized),
   'telemetry_backfill_offer_failed',
+);
+const handleAppTelemetryBackfillStartRoute = telemetryParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexTelemetryParity().startBackfill(match[1], body, authorized),
+  'telemetry_backfill_start_failed',
 );
 const handleAppTelemetryBackfillStatusRoute = telemetryParityReadRoute(
   (_ctx, match, authorized) => getAnnexTelemetryParity().readBackfillStatus(match[1], authorized),
@@ -10775,6 +10800,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/feedback\/held\/clear$/, handler: handleAppFeedbackHeldClearRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/status$/, handler: handleAppTelemetryStatusGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/preview$/, handler: handleAppTelemetryPreviewGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/azure$/, handler: handleAppTelemetrySaveAzureRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/azure\/clear$/, handler: handleAppTelemetryClearAzureRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/otlp$/, handler: handleAppTelemetrySaveOtlpRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/otlp\/clear$/, handler: handleAppTelemetryClearOtlpRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/filter$/, handler: handleAppTelemetrySetFilterRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/advanced$/, handler: handleAppTelemetrySetAdvancedRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/test$/, handler: handleAppTelemetrySendTestRoute },
@@ -10783,6 +10812,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/delete-local-data$/, handler: handleAppTelemetryDeleteLocalDataRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/resume$/, handler: handleAppTelemetryResumeRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/offer$/, handler: handleAppTelemetryBackfillOfferRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/start$/, handler: handleAppTelemetryBackfillStartRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/status$/, handler: handleAppTelemetryBackfillStatusRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/cancel$/, handler: handleAppTelemetryBackfillCancelRoute },
   { method: 'POST', pattern: /^\/api\/v1\/app\/telemetry\/destinations\/([^/?]+)\/backfill\/dismiss$/, handler: handleAppTelemetryBackfillDismissRoute },

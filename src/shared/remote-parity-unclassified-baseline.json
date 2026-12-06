@@ -26,11 +26,6 @@
     "plugin:storage-list",
     "plugin:storage-read",
     "plugin:storage-write",
-    "plugin:uninstall",
-    "telemetry-settings:backfill-start",
-    "telemetry-settings:clear-azure",
-    "telemetry-settings:clear-otlp",
-    "telemetry-settings:save-azure",
-    "telemetry-settings:save-otlp"
+    "plugin:uninstall"
   ]
 }

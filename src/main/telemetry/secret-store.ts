@@ -17,7 +17,13 @@ export interface TelemetrySecrets {
   otlpHeaders?: Record<string, string>;
 }
 
+export interface SecretCommitPrecondition {
+  check(): void;
+  committed?(): void;
+}
+
 const FILE_MODE = 0o600;
+let tempCounter = 0;
 
 export function getSecretPath(): string {
   return path.join(app.getPath('userData'), 'telemetry-secret.bin');
@@ -133,21 +139,41 @@ export async function readSecrets(): Promise<TelemetrySecrets> {
   return secrets;
 }
 
-export async function writeSecrets(secrets: TelemetrySecrets): Promise<void> {
+export async function writeSecrets(secrets: TelemetrySecrets, precondition?: SecretCommitPrecondition): Promise<void> {
   const cleaned = clean(secrets);
   const file = getSecretPath();
   if (!cleaned.connectionString && !cleaned.otlpHeaders) {
+    let existed = false;
+    try {
+      await fs.promises.stat(file);
+      existed = true;
+    } catch {
+      existed = false;
+    }
+    precondition?.check();
     await deleteSecrets();
+    if (existed) precondition?.committed?.();
     return;
   }
   const api = safeStorageApi();
   if (!api || (await storageState(api)) === 'unavailable') {
     throw new Error('Secure storage is unavailable on this system');
   }
+  precondition?.check();
   const encrypted = await encrypt(api, JSON.stringify(cleaned));
+  precondition?.check();
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
-  await fs.promises.writeFile(file, encrypted, { mode: FILE_MODE });
-  if (process.platform !== 'win32') await fs.promises.chmod(file, FILE_MODE);
+  const tmp = `${file}.tmp.${process.pid}.${++tempCounter}`;
+  try {
+    await fs.promises.writeFile(tmp, encrypted, { mode: FILE_MODE });
+    if (process.platform !== 'win32') await fs.promises.chmod(tmp, FILE_MODE);
+    precondition?.check();
+    await fs.promises.rename(tmp, file);
+    precondition?.committed?.();
+  } catch (err) {
+    await fs.promises.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 let lock: Promise<unknown> = Promise.resolve();
@@ -159,11 +185,15 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Serialized read-modify-write, so concurrent settings saves can't drop a secret. */
-export function updateSecrets(fn: (current: TelemetrySecrets) => TelemetrySecrets): Promise<TelemetrySecrets> {
+export function updateSecrets(
+  fn: (current: TelemetrySecrets) => TelemetrySecrets,
+  precondition?: SecretCommitPrecondition,
+): Promise<TelemetrySecrets> {
   return serialized(async () => {
+    precondition?.check();
     // Writing always re-encrypts, so a rotated key needs nothing extra here.
     const next = clean(fn((await load()).secrets));
-    await writeSecrets(next);
+    await (precondition ? writeSecrets(next, precondition) : writeSecrets(next));
     return next;
   });
 }

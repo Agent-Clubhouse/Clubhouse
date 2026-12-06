@@ -8,6 +8,9 @@ import type {
   TelemetryTestReport,
 } from '../../shared/telemetry/settings-types';
 import {
+  extractAzureConnectionStringHost,
+} from '../../shared/remote-telemetry-parity';
+import {
   createAnnexTelemetryParityHost,
   MAX_TELEMETRY_PREVIEW_BYTES,
   projectTelemetryStatus,
@@ -113,6 +116,32 @@ const okAction = (status: TelemetryStatus = SAMPLE_STATUS): TelemetryActionResul
 function makeDeps(overrides: Partial<AnnexTelemetryParityDeps> = {}): AnnexTelemetryParityDeps {
   return {
     getStatus: vi.fn(async () => SAMPLE_STATUS),
+    saveAzure: vi.fn(async (_cs, _ack, preconditions) => {
+      preconditions?.secret.check();
+      preconditions?.secret.committed?.();
+      return okAction({ ...SAMPLE_STATUS, azure: { configured: true, ikeyLast4: 'FAKE', host: 'dc.services.visualstudio.com' } });
+    }),
+    clearAzure: vi.fn(async (preconditions) => {
+      preconditions?.settings.check();
+      preconditions?.settings.atomicCommitted?.('{}');
+      preconditions?.secret.check();
+      preconditions?.secret.committed?.();
+      return okAction({ ...SAMPLE_STATUS, azure: { configured: false } });
+    }),
+    saveOtlp: vi.fn(async (_input, _ack, preconditions) => {
+      preconditions?.secret.check();
+      preconditions?.secret.committed?.();
+      preconditions?.settings.check();
+      preconditions?.settings.atomicCommitted?.('{}');
+      return okAction({ ...SAMPLE_STATUS, otlp: { ...SAMPLE_STATUS.otlp, configured: true } });
+    }),
+    clearOtlp: vi.fn(async (preconditions) => {
+      preconditions?.secret.check();
+      preconditions?.secret.committed?.();
+      preconditions?.settings.check();
+      preconditions?.settings.atomicCommitted?.('{}');
+      return okAction({ ...SAMPLE_STATUS, otlp: { ...SAMPLE_STATUS.otlp, configured: false, endpoint: '', headers: [] } });
+    }),
     setFilter: vi.fn(async (_dest, _level, _preset, precondition) => {
       precondition?.check();
       precondition?.atomicCommitted?.('{}');
@@ -159,6 +188,11 @@ function makeDeps(overrides: Partial<AnnexTelemetryParityDeps> = {}): AnnexTelem
       return okAction({ ...SAMPLE_STATUS, exportPaused: false });
     }),
     getBackfillOffer: vi.fn(async () => SAMPLE_OFFER),
+    startBackfill: vi.fn(async (_dest, _range, precondition) => {
+      precondition?.check();
+      precondition?.committed?.();
+      return { ok: true };
+    }),
     getBackfillStatus: vi.fn(() => SAMPLE_BACKFILL_STATUS),
     cancelBackfill: vi.fn(),
     dismissBackfill: vi.fn(),
@@ -468,5 +502,221 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(out).not.toContain('collector.example');
     expect(out).not.toContain('abc123');
     expect(out).not.toContain('/Users/bob');
+  });
+
+  it('extractAzureConnectionStringHost lets the last IngestionEndpoint win, matching parseConnectionString', () => {
+    const cs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://first.applicationinsights.azure.com/;IngestionEndpoint=https://last.applicationinsights.azure.com/';
+    expect(extractAzureConnectionStringHost(cs)).toBe('last.applicationinsights.azure.com');
+  });
+
+  it('stores and clears Azure and OTLP credentials without echoing secrets, endpoints, hosts, or header names', async () => {
+    const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+    const placeholderEndpoint = 'https://collector.example.test:4318/otlp';
+    const placeholderHeaderValue = 'PLACEHOLDER_OTLP_HEADER_VAL';
+    const deps = makeDeps();
+    const host = createAnnexTelemetryParityHost(deps);
+
+    const azureSave = await host.saveAzure({ connectionString: placeholderCs }, () => true);
+    expect(azureSave.status).toBe(200);
+    expect(azureSave.committed).toBe(true);
+    const azureJson = JSON.stringify(azureSave.body);
+    expect(azureJson).not.toContain('00000000-0000-4000-8000-000000000000');
+    expect(azureJson).not.toContain('example.applicationinsights.azure.com');
+    expect(azureJson).not.toContain('dc.services.visualstudio.com');
+    expect(azureJson).not.toContain('ikeyLast4');
+    expect((azureSave.body as { ok: true; status: { azure: unknown } }).status.azure).toEqual({ configured: true });
+
+    const otlpSave = await host.saveOtlp(
+      {
+        endpoint: placeholderEndpoint,
+        headers: [{ name: 'x-placeholder-auth', value: placeholderHeaderValue }],
+        ack: { host: 'collector.example.test:4318', weakStorage: true },
+      },
+      () => true,
+    );
+    expect(otlpSave.status).toBe(200);
+    expect(otlpSave.committed).toBe(true);
+    const otlpJson = JSON.stringify(otlpSave.body);
+    expect(otlpJson).not.toContain(placeholderEndpoint);
+    expect(otlpJson).not.toContain('collector.example.test');
+    expect(otlpJson).not.toContain('x-placeholder-auth');
+    expect(otlpJson).not.toContain(placeholderHeaderValue);
+    expect(otlpJson).not.toContain('last4');
+    expect((otlpSave.body as { ok: true; status: { otlp: unknown } }).status.otlp).toEqual({ configured: true, temporality: 'delta' });
+
+    // needs_confirmation never echoes host, hosts, or followHost.
+    const confirmHost = createAnnexTelemetryParityHost(makeDeps({
+      saveOtlp: vi.fn(async () => ({
+        ok: false as const,
+        reason: 'needs_confirmation' as const,
+        needs: ['destination' as const],
+        host: 'collector.example.test:4318',
+        hosts: ['collector.example.test:4318'],
+        status: SAMPLE_STATUS,
+      })),
+    }));
+    const confirmReply = await confirmHost.saveOtlp(
+      { endpoint: placeholderEndpoint, headers: [] },
+      () => true,
+    );
+    expect(confirmReply.status).toBe(200);
+    expect(confirmReply.committed).toBeUndefined();
+    const confirmBody = confirmReply.body as Record<string, unknown>;
+    expect(confirmBody).toMatchObject({ ok: false, reason: 'needs_confirmation', needs: ['destination'] });
+    expect('host' in confirmBody).toBe(false);
+    expect('hosts' in confirmBody).toBe(false);
+    expect('followHost' in confirmBody).toBe(false);
+    expect(JSON.stringify(confirmBody)).not.toContain('collector.example.test');
+
+    // Dynamic local header-name error messages collapse to static allowlisted strings (never echoing input).
+    const badHeaderHost = createAnnexTelemetryParityHost(makeDeps({
+      saveOtlp: vi.fn(async () => ({
+        ok: false as const,
+        reason: 'invalid_header_name',
+        message: '"SECRET_TYPED_INTO_NAME" is not a valid header name.',
+        status: SAMPLE_STATUS,
+      })),
+    }));
+    const badHeaderReply = await badHeaderHost.saveOtlp(
+      { endpoint: placeholderEndpoint, headers: [{ name: 'SECRET_TYPED_INTO_NAME', value: 'v' }] },
+      () => true,
+    );
+    expect(badHeaderReply.status).toBe(200);
+    expect(JSON.stringify(badHeaderReply.body)).not.toContain('SECRET_TYPED_INTO_NAME');
+    expect((badHeaderReply.body as { message: string }).message).toBe('A header name is not a valid HTTP token.');
+
+    // Clear routes succeed with empty bodies and presence-only status.
+    const azureClear = await host.clearAzure({}, () => true);
+    expect(azureClear).toMatchObject({ status: 200, committed: true, body: { ok: true } });
+    const otlpClear = await host.clearOtlp({}, () => true);
+    expect(otlpClear).toMatchObject({ status: 200, committed: true, body: { ok: true } });
+
+    // Strict body validation: reject extra keys, missing header value (prevents header-name existence oracle), oversized UTF-8.
+    expect(await host.saveAzure({ connectionString: placeholderCs, extra: 1 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.saveAzure({ connectionString: '   ' }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.saveAzure({ connectionString: 'a'.repeat(4097) }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.saveOtlp({ endpoint: placeholderEndpoint, headers: [{ name: 'x-api-key' }] }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.saveOtlp({ endpoint: placeholderEndpoint, headers: [], ack: { consent: true } }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.clearAzure({ extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.clearOtlp({ extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+  });
+
+  it('enforces pre-commit 403 and post-commit 409 revocation on credential saves, clears, and backfill start', async () => {
+    const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+    const activeStatus: TelemetryStatus = {
+      ...SAMPLE_STATUS,
+      exportPaused: false,
+      consentAccepted: true,
+      enabled: true,
+      running: true,
+      destinations: SAMPLE_STATUS.destinations.map((d) => (d.id === 'azure' ? { ...d, enabled: true, active: true } : d)),
+    };
+
+    // Mid-await pre-commit revocation -> 403, zero broadcast.
+    let allowed = true;
+    const preDeps = makeDeps({
+      getStatus: vi.fn(async () => activeStatus),
+      saveAzure: vi.fn(async (_cs, _ack, preconditions) => {
+        await Promise.resolve();
+        allowed = false;
+        preconditions?.secret.check();
+        return okAction(activeStatus);
+      }),
+      startBackfill: vi.fn(async (_dest, _range, precondition) => {
+        await Promise.resolve();
+        allowed = false;
+        precondition?.check();
+        return { ok: true };
+      }),
+    });
+    const preHost = createAnnexTelemetryParityHost(preDeps);
+    expect(await preHost.saveAzure({ connectionString: placeholderCs }, () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(preDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    allowed = true;
+    expect(await preHost.startBackfill('azure', { range: 7 }, () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+
+    // Post-commit revocation -> finishes follow-through and returns 409 { committed: true }.
+    let postAllowed = true;
+    let settingsFollowThroughRan = false;
+    const postDeps = makeDeps({
+      getStatus: vi.fn(async () => activeStatus),
+      saveOtlp: vi.fn(async (_input, _ack, preconditions) => {
+        preconditions?.secret.check();
+        preconditions?.secret.committed?.();
+        postAllowed = false;
+        // Post-commit settings follow-through must not abort once secret committed.
+        preconditions?.settings.check();
+        settingsFollowThroughRan = true;
+        return okAction(activeStatus);
+      }),
+      startBackfill: vi.fn(async (_dest, _range, precondition) => {
+        precondition?.check();
+        precondition?.committed?.();
+        postAllowed = false;
+        return { ok: true };
+      }),
+    });
+    const postHost = createAnnexTelemetryParityHost(postDeps);
+    expect(await postHost.saveOtlp({ endpoint: 'https://collector.example.test', headers: [] }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
+    });
+    expect(settingsFollowThroughRan).toBe(true);
+    expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    postAllowed = true;
+    expect(await postHost.startBackfill('azure', { range: 'all' }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+      committed: true,
+    });
+  });
+
+  it('enforces local consent, active destination, and strict range validation on backfill-start', async () => {
+    const startMock = vi.fn(async () => ({ ok: true }));
+    // Unconsented / paused / inactive -> returns { ok: false, reason: 'no_offer' } without invoking backfill.startBackfill.
+    const gatedHost = createAnnexTelemetryParityHost(makeDeps({ startBackfill: startMock }));
+    expect(await gatedHost.startBackfill('azure', { range: 7 }, () => true)).toEqual({
+      status: 200,
+      body: { ok: false, reason: 'no_offer' },
+    });
+    expect(startMock).not.toHaveBeenCalled();
+
+    // Framebriar is never offered.
+    expect(await gatedHost.startBackfill('framebriar', { range: 7 }, () => true)).toEqual({
+      status: 200,
+      body: { ok: false, reason: 'no_offer' },
+    });
+
+    // Invalid destination or range -> 400.
+    expect(await gatedHost.startBackfill('bad-dest', { range: 7 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await gatedHost.startBackfill('azure', { range: 99 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await gatedHost.startBackfill('azure', { range: 7, extra: true }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+
+    // Active consented destination -> delegates to startBackfill and preserves safe reason codes.
+    const activeStatus: TelemetryStatus = {
+      ...SAMPLE_STATUS,
+      exportPaused: false,
+      consentAccepted: true,
+      enabled: true,
+      running: true,
+      destinations: SAMPLE_STATUS.destinations.map((d) => (d.id === 'otlp' ? { ...d, enabled: true, active: true } : d)),
+    };
+    const activeHost = createAnnexTelemetryParityHost(makeDeps({
+      getStatus: vi.fn(async () => activeStatus),
+      startBackfill: vi.fn(async () => ({ ok: false, reason: 'not_reachable' })),
+    }));
+    expect(await activeHost.startBackfill('otlp', { range: 30 }, () => true)).toEqual({
+      status: 200,
+      body: { ok: false, reason: 'not_reachable' },
+    });
   });
 });
