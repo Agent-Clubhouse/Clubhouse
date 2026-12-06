@@ -1,12 +1,12 @@
 // A typecheck held to a committed baseline of errors per file (#4508).
 //
-//   node scripts/ci/tsc-baseline.mjs <tsconfig> <baseline.json> [--update]
+//   node scripts/ci/tsc-baseline.mjs <tsconfig> <baseline.json> [--update] [--tsbuildinfo <file>]
 //
 // Fails when a file has more errors than its baseline entry, or has errors and
 // no entry. The codes in IGNORED aren't counted. `--update` writes the current counts, and refuses to raise or add
 // one. A renamed file with errors is the one case to move by hand in the JSON.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,9 +68,53 @@ export function formatBaseline(counts) {
 
 const sum = (counts) => Object.values(counts).reduce((total, n) => total + n, 0);
 
-export function runTsc(project, cwd) {
+const USAGE = 'usage: tsc-baseline.mjs <tsconfig> <baseline.json> [--update] [--tsbuildinfo <file>]';
+
+export function parseCliArgs(argv) {
+  const positional = [];
+  let update = false;
+  let tsBuildInfoFile;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--update') {
+      update = true;
+    } else if (arg === '--tsbuildinfo') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) throw new Error(USAGE);
+      if (tsBuildInfoFile !== undefined) throw new Error(USAGE);
+      tsBuildInfoFile = value;
+      i += 1;
+    } else if (arg.startsWith('--tsbuildinfo=')) {
+      const value = arg.slice('--tsbuildinfo='.length);
+      if (!value || tsBuildInfoFile !== undefined) throw new Error(USAGE);
+      tsBuildInfoFile = value;
+    } else if (arg.startsWith('--')) {
+      throw new Error(USAGE);
+    } else {
+      positional.push(arg);
+    }
+  }
+
+  if (positional.length !== 2) throw new Error(USAGE);
+  const [project, baselinePath] = positional;
+  return { project, baselinePath, update, tsBuildInfoFile };
+}
+
+export function buildTscArgs(project, cwd, { tsBuildInfoFile } = {}) {
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
-  const result = spawnSync(process.execPath, [`--max-old-space-size=${HEAP_MB}`, tsc, '--noEmit', '-p', project, '--pretty', 'false'], {
+  const args = [`--max-old-space-size=${HEAP_MB}`, tsc, '--noEmit', '-p', project, '--pretty', 'false'];
+  if (tsBuildInfoFile) {
+    args.push('--incremental', '--tsBuildInfoFile', path.resolve(cwd, tsBuildInfoFile));
+  }
+  return args;
+}
+
+export function runTsc(project, cwd, options = {}) {
+  if (options.tsBuildInfoFile) {
+    mkdirSync(path.dirname(path.resolve(cwd, options.tsBuildInfoFile)), { recursive: true });
+  }
+  const result = spawnSync(process.execPath, buildTscArgs(project, cwd, options), {
     cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
   });
   if (result.error) throw result.error;
@@ -78,8 +122,8 @@ export function runTsc(project, cwd) {
 }
 
 /** Returns the process exit code. */
-export function checkBaseline({ project, baselinePath, update = false, cwd = process.cwd(), tsc = runTsc, log = console.log }) {
-  const { status, output } = tsc(project, cwd);
+export function checkBaseline({ project, baselinePath, update = false, tsBuildInfoFile, cwd = process.cwd(), tsc = runTsc, log = console.log }) {
+  const { status, output } = tsc(project, cwd, { tsBuildInfoFile });
   const { byFile: reported, global } = parseDiagnostics(output);
   // A crashed or killed tsc prints part of its errors or none, which would read as progress.
   const finished = status === 0 || ((status === 1 || status === 2) && reported.size > 0);
@@ -125,12 +169,10 @@ export function checkBaseline({ project, baselinePath, update = false, cwd = pro
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const [project, baselinePath] = args.filter((arg) => !arg.startsWith('--'));
-  if (!project || !baselinePath) {
-    console.error('usage: tsc-baseline.mjs <tsconfig> <baseline.json> [--update]');
+  try {
+    process.exitCode = checkBaseline(parseCliArgs(process.argv.slice(2)));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
-  } else {
-    process.exitCode = checkBaseline({ project, baselinePath, update: args.includes('--update') });
   }
 }
