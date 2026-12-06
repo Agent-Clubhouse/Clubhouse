@@ -10,6 +10,7 @@ import {
   listRepoTestFiles,
   selectProjectFiles,
 } from './check-unit-suite-coverage.mjs';
+import { classifyVitestProject, PROJECT_ORDER } from './unit-slow-files-report.mjs';
 
 interface ProjectEntry {
   test: {
@@ -283,6 +284,23 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     const matrix = /\n\s+suite: \[([^\]]*)\]/.exec(heavyJob)?.[1];
     expect(matrix?.split(',').map((s) => s.trim())).toEqual(Object.keys(expectedHeavy));
     expect(heavyJob).toContain('--config vitest.windows-unit.config.ts --mode unit-heavy-${{ matrix.suite }}');
+  });
+
+  it('keeps npm run test:unit covering main, io, and shared and keeps nightly reporter project attribution in sync', () => {
+    const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { scripts?: Record<string, string> };
+    const testUnit = pkg.scripts?.['test:unit'] ?? '';
+    const selectedProjects = [...testUnit.matchAll(/--project\s+([a-z0-9_-]+)/g)].map((m) => m[1]);
+    const configuredProjects = new Set(projectMap(defaultConfig).keys());
+    expect(selectedProjects).toEqual(['main', 'io', 'shared']);
+    for (const name of selectedProjects) {
+      expect(configuredProjects.has(name), `test:unit references unknown project ${name}`).toBe(true);
+    }
+
+    expect(PROJECT_ORDER).toEqual([...projectMap(defaultConfig).keys(), 'unknown']);
+    const repoTestFiles = listRepoTestFiles(ROOT);
+    const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
+    const reporterKeys = repoTestFiles.map((file) => `${classifyVitestProject(file)}:${file}`).sort();
+    expect(reporterKeys).toEqual(defaultKeys);
   });
 
   it('assertPartition accepts an exact partition and rejects overlaps or omissions', () => {
