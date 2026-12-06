@@ -86,6 +86,90 @@ describe('from chat events', () => {
     expect(turnOutcomeFromStopReason('error')).toBe('failed');
     expect(turnOutcomeFromStopReason('cancelled')).toBe('interrupted');
   });
+
+  it('attaches bounded, secret-scrubbed pendingQuestion and pendingPermission summaries to agent.waiting (#4751)', () => {
+    const events = collect();
+    const token = 'ghp_1234567890abcdefghijklmnop';
+    publishFromChatEvent(chat('question', {
+      requestId: 'q-1',
+      routedTo: { agentId: 'orch', name: 'Lead' },
+      questions: [{
+        id: 'q1',
+        header: 'Auth',
+        prompt: `Auth: Should we use ${token}?`,
+        options: [{ id: 'a', label: 'Option A', description: 'Token: fresh token' }],
+        multiSelect: true,
+        allowFreeText: false,
+      }],
+    }));
+    publishFromChatEvent(chat('permission_request', {
+      requestId: 'p-1',
+      title: 'Run Bash',
+      toolName: 'Bash',
+      description: `curl -H "Authorization: Bearer verysecrettoken123" https://example.com`,
+      reason: { summary: 'Needs permission' },
+      options: [{ optionId: 'allow_1', kind: 'allow_once', label: 'Allow' }],
+    }));
+
+    expect(events).toHaveLength(2);
+    const qWait = events[0] as Extract<AppEvent, { type: 'agent.waiting' }> & { pendingQuestion?: Record<string, unknown> };
+    expect(qWait.reason).toBe('question');
+    expect(qWait.pendingQuestion).toMatchObject({
+      routedTo: 'Lead',
+      questions: [{
+        header: 'Auth',
+        options: [{ label: 'Option A', description: 'Token: fresh token' }],
+        multiSelect: true,
+        allowFreeText: false,
+      }],
+    });
+    expect(JSON.stringify(qWait.pendingQuestion)).toContain('Auth: Should we use');
+    expect(JSON.stringify(qWait.pendingQuestion)).not.toContain(token);
+    expect(JSON.stringify(qWait.pendingQuestion)).not.toContain('q-1');
+
+    const pWait = events[1] as Extract<AppEvent, { type: 'agent.waiting' }> & { pendingPermission?: Record<string, unknown> };
+    expect(pWait.reason).toBe('permission');
+    expect(pWait.pendingPermission).toMatchObject({
+      title: 'Run Bash',
+      toolName: 'Bash',
+      reason: 'Needs permission',
+    });
+    expect(JSON.stringify(pWait.pendingPermission)).not.toContain('verysecrettoken123');
+    expect(JSON.stringify(pWait.pendingPermission)).not.toContain('allow_1');
+  });
+
+  it('caps agent.waiting.pendingQuestion to <= 16 KiB UTF-8 even for a 10x20 multi-byte question event (#4751 M1)', () => {
+    const events = collect();
+    const bigQuestions = Array.from({ length: 10 }, (_, qi) => ({
+      id: `q-${qi}`,
+      header: `見出し${qi}-${'漢'.repeat(60)}`,
+      prompt: `質問${qi}-${'漢'.repeat(300)}`,
+      options: Array.from({ length: 20 }, (__, oi) => ({
+        id: `opt-${qi}-${oi}`,
+        label: `選択肢${oi}-${'字'.repeat(60)}`,
+        description: `説明${oi}-${'語'.repeat(120)}`,
+      })),
+      multiSelect: false,
+      allowFreeText: true,
+    }));
+
+    publishFromChatEvent(chat('question', {
+      requestId: 'q-huge',
+      questions: bigQuestions,
+    }));
+
+    expect(events).toHaveLength(1);
+    const qWait = events[0] as Extract<AppEvent, { type: 'agent.waiting' }>;
+    expect(qWait.pendingQuestion).toBeDefined();
+    const bytes = Buffer.byteLength(JSON.stringify(qWait.pendingQuestion), 'utf8');
+    expect(bytes).toBeLessThanOrEqual(16 * 1024);
+    expect(qWait.pendingQuestion!.truncated).toBe(true);
+    expect(qWait.pendingQuestion!.questions.length).toBeGreaterThanOrEqual(1);
+    expect(
+      (qWait.pendingQuestion!.questionsTruncated ?? 0) > 0
+      || qWait.pendingQuestion!.questions.some((q) => (q.optionsTruncated ?? 0) > 0),
+    ).toBe(true);
+  });
 });
 
 describe('terminal turn state (#4647)', () => {

@@ -958,23 +958,45 @@ const dispatcherReadPairings = new HumanPairingLifetimes(fingerprint => {
   return peer ? { peer, session: false } : undefined;
 }, annexPeers.trustOf);
 
+type DispatcherReadArgRule =
+  | readonly string[]
+  | { kind: 'local_id'; required?: boolean; maxLength: number }
+  | { kind: 'integer'; min: number; max: number };
+
 /** Each read's exact arguments. Nothing else reaches the receiving Dispatcher's registry or its Ask request. */
-const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+const DISPATCHER_READ_ARGS: Readonly<Record<string, Readonly<Record<string, DispatcherReadArgRule>>>> = {
   list_agents: {},
   list_pending_approvals: {},
   list_projects: {},
   list_handoffs: { direction: ['sent', 'received'], state: HANDOFF_STATES },
+  inspect_helper: {
+    helper: { kind: 'local_id', required: true, maxLength: 200 },
+    lines: { kind: 'integer', min: 1, max: 200 },
+  },
 };
+
+function matchesDispatcherReadArg(rule: DispatcherReadArgRule, value: unknown): boolean {
+  if (Array.isArray(rule)) return typeof value === 'string' && rule.includes(value);
+  const typedRule = rule as Exclude<DispatcherReadArgRule, readonly string[]>;
+  if (typedRule.kind === 'local_id') {
+    // eslint-disable-next-line no-control-regex
+    return typeof value === 'string' && value.trim().length > 0 && value.length <= typedRule.maxLength && !value.includes('@') && !/[\\/]/.test(value) && !/[\x00-\x1f\x7f]/.test(value);
+  }
+  return typeof value === 'number' && Number.isInteger(value) && value >= typedRule.min && value <= typedRule.max;
+}
 
 /** Plain, bounded arguments from each tool's exact allowlist. No machine, reason or other key. */
 export function validDispatcherReadArgs(tool: unknown, args: unknown): args is Record<string, unknown> {
   if (typeof tool !== 'string' || !FEDERATION_READ_TOOLS.has(tool) || !Object.prototype.hasOwnProperty.call(DISPATCHER_READ_ARGS, tool)) return false;
   if (!args || typeof args !== 'object' || Array.isArray(args) || Object.getPrototypeOf(args) !== Object.prototype) return false;
   const allowed = DISPATCHER_READ_ARGS[tool];
-  for (const key of Object.keys(args)) {
+  const record = args as Record<string, unknown>;
+  for (const [key, rule] of Object.entries(allowed)) {
+    if (!Array.isArray(rule) && 'required' in rule && rule.required && record[key] === undefined) return false;
+  }
+  for (const key of Object.keys(record)) {
     if (!Object.prototype.hasOwnProperty.call(allowed, key)) return false;
-    const value = (args as Record<string, unknown>)[key];
-    if (typeof value !== 'string' || !allowed[key].includes(value)) return false;
+    if (!matchesDispatcherReadArg(allowed[key], record[key])) return false;
   }
   try { return Buffer.byteLength(JSON.stringify(args), 'utf8') <= DISPATCHER_READ_ARGS_MAX_BYTES; }
   catch { /* telemetry-exempt: unserializable arguments are refused before any read. */ return false; }

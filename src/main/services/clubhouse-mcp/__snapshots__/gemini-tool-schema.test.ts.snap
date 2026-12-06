@@ -4,6 +4,10 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
 {
   "agent:change_provider": [
     "$.additionalProperties: unsupported keyword",
+    "$.model.anyOf: unsupported keyword",
+    "$.model.type: needs one concrete type",
+    "$.effort.anyOf: unsupported keyword",
+    "$.effort.type: needs one concrete type",
   ],
   "agent:check_connectivity": [
     "$.properties: empty object",
@@ -19,6 +23,10 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   ],
   "agent:preview_provider": [
     "$.additionalProperties: unsupported keyword",
+    "$.model.anyOf: unsupported keyword",
+    "$.model.type: needs one concrete type",
+    "$.effort.anyOf: unsupported keyword",
+    "$.effort.type: needs one concrete type",
   ],
   "browser:screenshot": [
     "$.properties: empty object",
@@ -34,6 +42,12 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
   ],
   "global:call_wire_tool": [
     "$.arguments.properties: empty object",
+  ],
+  "global:change_remote_agent_provider": [
+    "$.model.anyOf: unsupported keyword",
+    "$.model.type: needs one concrete type",
+    "$.effort.anyOf: unsupported keyword",
+    "$.effort.type: needs one concrete type",
   ],
   "global:check_handoff": [
     "$.include.additionalProperties: unsupported keyword",
@@ -187,6 +201,12 @@ exports[`entire registered Clubhouse MCP schema inventory (#4537) > checks every
     "$.scope.level.enum: needs nonempty strings",
     "$.scope.reach.type: needs one concrete type",
     "$.scope.reach.enum: needs nonempty strings",
+  ],
+  "global:preview_remote_agent_provider": [
+    "$.model.anyOf: unsupported keyword",
+    "$.model.type: needs one concrete type",
+    "$.effort.anyOf: unsupported keyword",
+    "$.effort.type: needs one concrete type",
   ],
   "global:push_agent_template": [
     "$.settings.properties: empty object",

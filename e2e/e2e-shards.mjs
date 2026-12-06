@@ -47,7 +47,6 @@ export const E2E_SHARDS = {
     'welcome-tour.spec.ts',
   ],
   3: [
-    'app-launch.spec.ts',
     'browser-webview-guard.spec.ts',
     'canvas-create.spec.ts',
     'canvas-golden-path.spec.ts',

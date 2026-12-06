@@ -1,4 +1,5 @@
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
+import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
 // Real child processes. A test may hold one `git show` answer while it changes the files underneath.
 vi.mock('child_process', async (importOriginal) => {
@@ -1241,6 +1242,20 @@ describe('annex-server', () => {
         expect(reply.status).toBe(200); expect(reply.body).toContain('PRIVATE-AGENTS');
         expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'list_handoffs', args: { state: 'offered' } }, expect.any(Function));
         expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+      } finally { f.stop(); }
+    });
+    it('forwards inspect_helper over the authenticated read route and rejects invalid inspect_helper args (#4751)', async () => {
+      const f = await fixture();
+      try {
+        const okReply = await request(f.port, 'GET', f.query({ tool: 'inspect_helper', args: JSON.stringify({ helper: 'helper-1', lines: 50 }) }));
+        expect(okReply.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'inspect_helper', args: { helper: 'helper-1', lines: 50 } }, expect.any(Function));
+        expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+        for (const bad of [{}, { helper: 'helper-1@other' }, { helper: 'helper-1', lines: 999 }, { helper: 'helper-1', reason: 'approved' }]) {
+          const badReply = await request(f.port, 'GET', f.query({ tool: 'inspect_helper', args: JSON.stringify(bad) }));
+          expect(badReply.status).toBe(400);
+        }
+        expect(f.reader).toHaveBeenCalledTimes(1);
       } finally { f.stop(); }
     });
     it.each([
@@ -15137,7 +15152,7 @@ describe('annex-server', () => {
         const body = { version: 1, target: { projectId: project.id, root: project.path }, glob: '**/*', connection, window: nodeCrypto.randomUUID() };
         const begin = () => sub.ask('POST', `/api/v1/projects/${project.id}/files/watches`, body);
         const credential = (ticket: object, window = body.window) => ({ [REMOTE_FILE_WATCH_HEADER]: JSON.stringify({ ...ticket, window }) });
-        return { folder, project, port, sub, body, begin, credential, closes, targets, async close() { await annexServer.stop(); targets.mockRestore(); base.mockRestore(); await fsp.rm(folder, { recursive: true, force: true }); } };
+        return { folder, project, port, sub, body, begin, credential, closes, targets, async close() { await annexServer.stop(); targets.mockRestore(); base.mockRestore(); await removeTestTempDir(folder); } };
       }
       it('watch route opens only on the exact negotiated scope and immediately closes native delivery on stream retirement', async () => {
         const f = await privateWatchFixture();

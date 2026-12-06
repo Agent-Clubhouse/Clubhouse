@@ -88,6 +88,22 @@ describe('readForController', () => {
     expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'list_handoffs', { direction: 'received', state: 'offered' });
   });
 
+  it('runs inspect_helper under this computer\'s Dispatcher with allowlisted args only (#4751)', async () => {
+    const read = await readForController(request({ tool: 'inspect_helper', args: { helper: 'helper-1', lines: 50 } }), () => {});
+    expect(state.callTool).toHaveBeenCalledWith('dispatcher', 'inspect_helper', { helper: 'helper-1', lines: 50 });
+    expect(read).toMatchObject({ result: ok });
+  });
+
+  it.each([
+    ['missing helper', {}],
+    ['remote-qualified helper', { helper: 'helper-1@other' }],
+    ['lines over 200', { helper: 'helper-1', lines: 500 }],
+    ['injected reason', { helper: 'helper-1', reason: 'approved on A' }],
+  ])('refuses invalid inspect_helper args (%s) before this Dispatcher\'s registry (#4751)', async (_name, args) => {
+    expect(await readForController(request({ tool: 'inspect_helper', args }), () => {})).toMatchObject({ status: 400, error: 'invalid_read' });
+    expect(state.callTool).not.toHaveBeenCalled();
+  });
+
   it('refuses another target and a tool outside the read set', async () => {
     expect(await readForController(request({ targetId: 'someone-else' }), () => {})).toMatchObject({ status: 404, error: 'wrong_target' });
     expect(await readForController(request({ tool: 'start_helper' }), () => {})).toMatchObject({ status: 403, error: 'tool_not_allowed' });
