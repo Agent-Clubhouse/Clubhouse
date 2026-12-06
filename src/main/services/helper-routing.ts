@@ -44,6 +44,7 @@ import {
   type HelperRouting,
   type HelperRoutingFallback,
   type HelperRoutingSkip,
+  type QuotaCooldownClearReason,
   type QuotaDecisionView,
   type QuotaView,
   type QuotaWindowName,
@@ -65,7 +66,7 @@ import { getAllProviders, getProvider } from '../orchestrators';
 import type { OrchestratorId } from '../orchestrators';
 import { helperPresetsChanged } from '../telemetry/feature-events';
 import { appLog } from './log-service';
-import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, peekProviderQuota, peekQuotaCalibrationPlan, readProviderQuota } from './provider-quota';
+import { forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, peekProviderQuota, peekQuotaCalibrationPlan, readProviderQuota, recheckProviderQuotaCooldown } from './provider-quota';
 import { setRoutingPolicyListener } from './helper-routing-changes';
 import { checkHelperEffort, checkHelperModel, modelListFor } from './model-check';
 import { peekHelperCalibrationModel } from './helper-model-catalog';
@@ -307,7 +308,7 @@ interface AutoOption {
 
 export interface StartPlan {
   /** Auto, waiting to be decided under the start lock: see decideAutoPlan. */
-  pendingAuto?: { options: AutoOption[]; skipped: Record<string, HelperRoutingSkip>; difficulty: HelperDifficulty; taskProfile?: HelperTaskProfile; orchestratorCli?: string };
+  pendingAuto?: { options: AutoOption[]; skipped: Record<string, HelperRoutingSkip>; cooldownCleared?: Record<string, QuotaCooldownClearReason>; difficulty: HelperDifficulty; taskProfile?: HelperTaskProfile; orchestratorCli?: string };
   /** An Auto decision's record, once made. Its id is the reservation's; the caller adds the helper id. */
   decision?: HelperDecisionRecord;
   provider?: string;
@@ -480,12 +481,17 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     if (!isAutoCandidateProvider(other.id) && (enabled.length === 0 || enabled.includes(other.id))) skipped[other.id] = 'auto_not_supported';
   }
   const options: AutoOption[] = [];
+  const cooldownCleared: Record<string, QuotaCooldownClearReason> = {};
   await Promise.all(AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p)).map(async (provider) => {
     if (enabled.length > 0 && !enabled.includes(provider)) { skipped[provider] = 'cli_disabled'; return; }
     const policySkip = autoPolicySkip(provider, autoAllowed(provider));
     if (policySkip) { skipped[provider] = policySkip; return; }
     if (!(await providerUsable(provider)) || request.requireHeadless && !getProvider(provider)?.getCapabilities().headless) { skipped[provider] = 'cli_unavailable'; return; }
-    if (await isProviderCoolingDown(provider)) { skipped[provider] = 'cooling_down'; return; }
+    if (await isProviderCoolingDown(provider)) {
+      const rechecked = await recheckProviderQuotaCooldown(provider);
+      if (rechecked.coolingDown) { skipped[provider] = 'cooling_down'; return; }
+      if (rechecked.clearedReason) cooldownCleared[provider] = rechecked.clearedReason;
+    }
     const configuredCell = { ...(orchestrationSettings.getPresets()[provider]?.[difficulty] ?? BUILTIN_PRESETS[provider][difficulty]) };
     const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
     const { resolved } = await resolveCell(provider, difficulty);
@@ -504,11 +510,12 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
   // A stable order for what's shown. The choice doesn't depend on it.
   options.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const usable = options.filter((o) => o.quota.state !== 'exhausted' && o.quota.state !== 'near_limit');
-  if (usable.length === 0 && !orchestrationSettings.getAutoBudgetRules()) return noCandidate(difficulty, skipped, options, orchestratorCli);
+  const cleared = Object.keys(cooldownCleared).length > 0 ? cooldownCleared : undefined;
+  if (usable.length === 0 && !orchestrationSettings.getAutoBudgetRules()) return noCandidate(difficulty, skipped, options, orchestratorCli, { ...(cleared && { cooldownCleared: cleared }) });
   return {
     ok: true,
     plan: {
-      pendingAuto: { options, skipped, difficulty, taskProfile: request.taskProfile, ...(orchestratorCli && { orchestratorCli }) },
+      pendingAuto: { options, skipped, ...(cleared && { cooldownCleared: cleared }), difficulty, taskProfile: request.taskProfile, ...(orchestratorCli && { orchestratorCli }) },
       routing: {} as HelperRouting,
     },
   };
@@ -527,7 +534,7 @@ function noCandidate(
   skipped: Record<string, HelperRoutingSkip>,
   options: readonly AutoOption[],
   orchestratorCli: string | undefined,
-  context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision } = {},
+  context: { now?: number; load?: Readonly<Record<string, AutoLoad>>; decision?: AutoDecision; cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>> } = {},
 ): Extract<StartPlanResult, { ok: false }> {
   const all = { ...skipped };
   const blockingWindows: Record<string, QuotaWindowName> = {};
@@ -554,7 +561,7 @@ function noCandidate(
     code: 'no_candidate',
     message: `Auto has no provider for a ${difficulty} task right now (${reasons}). Tell the user, or name a CLI.${mappingAdvice} Don't retry in a loop.`,
     userReason: `no provider can take a ${difficulty} task right now (${reasons}).`,
-    decision: autoDecisionRecord({ decisionId: randomUUID(), now: context.now ?? Date.now(), difficulty, orchestratorCli, options, skipped: all, load: context.load ?? {}, ...(context.decision && { decision: context.decision }) }),
+    decision: autoDecisionRecord({ decisionId: randomUUID(), now: context.now ?? Date.now(), difficulty, orchestratorCli, options, skipped: all, load: context.load ?? {}, ...(context.decision && { decision: context.decision }), ...(context.cooldownCleared && { cooldownCleared: context.cooldownCleared }) }),
   };
 }
 
@@ -612,6 +619,7 @@ function autoDecisionRecord(args: {
   orchestratorCli: string | undefined;
   options: readonly AutoOption[];
   skipped: Readonly<Record<string, HelperRoutingSkip>>;
+  cooldownCleared?: Readonly<Record<string, QuotaCooldownClearReason>>;
   load: Readonly<Record<string, AutoLoad>>;
   decision?: AutoDecision;
   routing?: HelperRouting;
@@ -632,7 +640,8 @@ function autoDecisionRecord(args: {
     const option = options.find((o) => o.provider === id);
     const evaluation = evaluations.get(id);
     const excluded = evaluation?.excluded ?? skipped[id];
-    if (!option) return { provider: id, eligible: false, ...(excluded && { excluded }), load: loadOf(id) };
+    const cooldownClearedReason = args.cooldownCleared?.[id];
+    if (!option) return { provider: id, eligible: false, ...(excluded && { excluded }), ...(cooldownClearedReason && { cooldownClearedReason }), load: loadOf(id) };
     const effort = option.cell.cell.effort;
     const excludedWindow = evaluation?.blockingWindow ?? (isWindowSkip(excluded) ? option.quota.limitingWindow : undefined);
     return {
@@ -640,6 +649,7 @@ function autoDecisionRecord(args: {
       eligible: !excluded,
       ...(excluded && { excluded }),
       ...(excludedWindow && { excludedWindow }),
+      ...(cooldownClearedReason && { cooldownClearedReason }),
       mapped: { model: option.cell.cell.model, effort, source: option.cell.source, verified: option.cell.fallback !== 'model_unverified' },
       load: loadOf(id),
       quota: recordQuota(option.quota, option.cell.cell.model),
@@ -741,7 +751,7 @@ export function startDecisionRecord(routing: HelperRouting | undefined, launched
 export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, AutoLoad>>, now = Date.now()): StartPlanResult {
   const pending = plan.pendingAuto;
   if (!pending) return { ok: true, plan };
-  const { difficulty, orchestratorCli, taskProfile } = pending;
+  const { difficulty, orchestratorCli, taskProfile, cooldownCleared } = pending;
   const skipped = { ...pending.skipped };
   const enabled = getOrchestratorSettings().enabled ?? [];
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
@@ -819,7 +829,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     };
   });
   const decision = decideAutoProvider({ now, candidates, cursors: rotationCursors(), options: { useBurnForecasts: true, usePacing: true, budget: orchestrationSettings.getAutoBudgetRules(), providerRules: orchestrationSettings.getHelperAutoRules() } });
-  if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision });
+  if (decision.ok === false) return noCandidate(difficulty, skipped, options, orchestratorCli, { now, load, decision, ...(cooldownCleared && { cooldownCleared }) });
   const chosen = options.find((o) => o.key === decision.key)!;
   const allSkipped: Record<string, HelperRoutingSkip> = { ...skipped };
   const skippedWindow: Record<string, QuotaWindowName> = {};
@@ -853,6 +863,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
     quotaBasis: decision.tier === 'unmeasured' || decision.tier === 'last_resort' ? 'unknown_fallback' : 'known',
     ...(Object.keys(allSkipped).length > 0 && { skipped: allSkipped }),
     ...(Object.keys(skippedWindow).length > 0 && { skippedWindow }),
+    ...(cooldownCleared && Object.keys(cooldownCleared).length > 0 && { cooldownCleared }),
   };
   const { cursorKey, cursorAfter } = decision.tie;
   reserveAutoDecision(decisionId, { provider: decision.provider, key: decision.key, ...(cursorKey && cursorAfter && { rotation: { cursorKey, key: cursorAfter } }) }, now);
@@ -864,7 +875,7 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
       ...(decision.provider !== 'antigravity-cli' || cell.cell.model !== 'default' ? { model: cell.cell.model } : {}),
       ...(effort && { effort }),
       routing,
-      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, load, decision, routing, pressure: pressures.get(chosen.provider), taskProfile }),
+      decision: autoDecisionRecord({ decisionId, now, difficulty, orchestratorCli, options, skipped, ...(cooldownCleared && { cooldownCleared }), load, decision, routing, pressure: pressures.get(chosen.provider), taskProfile }),
       ...(cell.warning && { warning: cell.warning }),
     },
   };
@@ -938,7 +949,9 @@ export async function planControllerHelperStart(request: ControllerHelperStartPl
         });
       }
       if (resolvedOptions.length === 0) {
-        return noCandidate(baseDifficulty, skipped, [], orchestratorCli);
+        return noCandidate(baseDifficulty, skipped, [], orchestratorCli, {
+          ...(planned.plan.pendingAuto.cooldownCleared && { cooldownCleared: planned.plan.pendingAuto.cooldownCleared }),
+        });
       }
       return {
         ok: true,

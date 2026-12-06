@@ -48,6 +48,7 @@ vi.mock('./provider-quota', () => {
     peekProviderQuota: (provider: string) => provider === 'claude-code' && W.budgetTest
       ? sampledQuota() : quota,
     isProviderCoolingDown: async () => false, isProviderCoolingDownNow: () => false,
+    recheckProviderQuotaCooldown: async () => ({ coolingDown: false }),
   };
 });
 

@@ -22,6 +22,7 @@ import {
   QUOTA_STALE_MS,
   type HelperStartWarning,
   type PlanQuotaReading,
+  type QuotaCooldownClearReason,
   type QuotaSource,
   type QuotaView,
   type QuotaWindow,
@@ -46,6 +47,8 @@ import { quotaWindowKey } from '../../shared/quota-pace';
 /** These are tunable starting proposals, not measured values. */
 export const QUOTA_CACHE_MS = 5 * 60_000;
 export const QUOTA_FAILURE_BACKOFF_MS = 60_000;
+/** Minimum interval between Auto's forced quota-cooldown recheck reads per provider. */
+export const QUOTA_COOLDOWN_RECHECK_MS = QUOTA_FAILURE_BACKOFF_MS;
 export const QUOTA_READ_BUDGET_MS = 3_000;
 /** A person pressed a button and is waiting on the answer. Past a handshake's own 10 second deadline, so it's only a backstop. */
 export const QUOTA_FORCED_READ_BUDGET_MS = 12_000;
@@ -54,12 +57,19 @@ interface SettledRead {
   /** A cooldown noted after this isn't answered by this read. */
   startedAt: number;
   outcome: PlanQuotaReading['kind'] | 'failed';
+  clearedQuotaCooldownReason?: QuotaCooldownClearReason;
 }
 
 interface Cooldown {
   until: number;
   /** When it began, for saying how old a warning is. */
   at: number;
+  /** Quota cooldown only: non-synthetic reset timestamp the cooldown was anchored to, if known. */
+  anchoredReset?: number;
+  /** Quota cooldown only: limiting window wire name at cooldown time, if known. */
+  limitingWindow?: QuotaWindowName;
+  /** Quota cooldown only: limiting window usedPercent at cooldown time, if known. */
+  usedPercent?: number;
 }
 
 interface QuotaEntry {
@@ -71,7 +81,11 @@ interface QuotaEntry {
   source: QuotaSource;
   /** When the last whole read came back. */
   readAt?: number;
+  /** When the last completed whole read started, for ordering against cooldowns. */
+  readStartedAt?: number;
   failedAt?: number;
+  /** When Auto last started a cooldown-recheck quota read for this provider. */
+  cooldownRecheckAt?: number;
   inFlight?: Promise<SettledRead>;
   /**
    * Auto leaves this provider alone until the last of these ends.
@@ -194,6 +208,47 @@ function quotaPlanSignature(entry: QuotaEntry): string {
   });
 }
 
+function windowForWireName(projected: QuotaView, name: QuotaWindowName | undefined): QuotaWindowView | undefined {
+  if (!name) return undefined;
+  if (name === 'weekly') return projected.weekly ?? undefined;
+  if (name === 'fiveHour') return projected.fiveHour ?? undefined;
+  if (name.startsWith('model:')) {
+    const target = name.slice('model:'.length).toLowerCase();
+    return projected.modelWindows?.find((w) => w.name.toLowerCase() === target);
+  }
+  return projected.otherWindows?.[0];
+}
+
+function countedWindowsAtLimit(projected: QuotaView): boolean {
+  const views: Array<QuotaWindowView | null | undefined> = [
+    projected.weekly,
+    projected.fiveHour,
+    ...(projected.otherWindows ?? []),
+  ];
+  return views.some((w) =>
+    w && (w.limitReached === true || (typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent) && w.usedPercent >= 100)));
+}
+
+/**
+ * Whether a fresh authoritative reading shows the limiting window has room again
+ * and can clear an active quota cooldown. Returns the clear reason or undefined.
+ */
+function quotaCooldownClearReason(cooldown: Cooldown, projected: QuotaView): QuotaCooldownClearReason | undefined {
+  if (projected.state === 'unknown' || projected.state === 'exhausted') return undefined;
+  if (countedWindowsAtLimit(projected)) return undefined;
+  const limiting = cooldown.limitingWindow ? windowForWireName(projected, cooldown.limitingWindow) : undefined;
+  if (cooldown.anchoredReset !== undefined && limiting?.resetsAt) {
+    const resetMs = Date.parse(limiting.resetsAt);
+    if (Number.isFinite(resetMs) && resetMs > cooldown.anchoredReset) return 'later_reset';
+  }
+  if (projected.state === 'known' || projected.state === 'low') return 'below_ceiling';
+  if (cooldown.usedPercent !== undefined && limiting && typeof limiting.usedPercent === 'number'
+    && Number.isFinite(limiting.usedPercent) && limiting.usedPercent < cooldown.usedPercent) {
+    return 'lower_usage';
+  }
+  return undefined;
+}
+
 function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> {
   if (entry.inFlight) return entry.inFlight;
   const provider = getProvider(providerId as OrchestratorId);
@@ -205,6 +260,7 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       const hadPrior = entry.readAt !== undefined || entry.failedAt !== undefined;
       const prevSignature = hadPrior ? quotaPlanSignature(entry) : undefined;
       entry.readAt = now;
+      entry.readStartedAt = startedAt;
       entry.failedAt = undefined;
       entry.source = 'cli_query';
       entry.notApplicable = reading.kind === 'not_applicable';
@@ -217,12 +273,25 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       }
       const view = viewOf(entry, now);
       const projected = antigravityAutoQuota(providerId, view, now);
-      // A fresh authoritative read started strictly after a quota cooldown was set clears it
-      // once the limiting window is back below its limit.
+      // Prune an already-expired quota cooldown without logging a clear; otherwise
+      // a fresh authoritative read started strictly after an active quota cooldown
+      // clears it once the limiting window has room again.
       const quotaCooldown = entry.cooldowns.quota;
-      if (reading.kind === 'windows' && quotaCooldown && quotaCooldown.at < startedAt
-        && (projected.state === 'known' || projected.state === 'low')) {
+      if (quotaCooldown && quotaCooldown.until <= now) {
         delete entry.cooldowns.quota;
+      }
+      const activeQuotaCooldown = entry.cooldowns.quota;
+      const clearedQuotaCooldownReason = reading.kind === 'windows'
+        && activeQuotaCooldown
+        && activeQuotaCooldown.until > now
+        && activeQuotaCooldown.at < startedAt
+        ? quotaCooldownClearReason(activeQuotaCooldown, projected)
+        : undefined;
+      if (clearedQuotaCooldownReason) {
+        delete entry.cooldowns.quota;
+        appLog('core:orchestrator', 'info', 'Cleared provider quota cooldown from fresh reading', {
+          meta: { provider: providerId, reason: clearedQuotaCooldownReason },
+        });
       }
       helperQuotaRead(providerId, projected.state, true);
       observeQuotaPacingSample(providerId, projected, entry.calibrationPlan, now);
@@ -231,7 +300,11 @@ function startRead(providerId: string, entry: QuotaEntry): Promise<SettledRead> 
       if (reading.kind === 'windows') {
         emitQuotaSignal({ kind: 'quota_updated', providerId, source: 'cli_query', now });
       }
-      return { startedAt, outcome: reading.kind };
+      return {
+        startedAt,
+        outcome: reading.kind,
+        ...(clearedQuotaCooldownReason && { clearedQuotaCooldownReason }),
+      };
     })
     .catch((err: unknown): SettledRead => {
       // telemetry-exempt: helperQuotaRead below records it. Only the error's type is logged: a CLI's message could hold anything.
@@ -431,7 +504,6 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
       : undefined;
     const isSynthetic = !(knownReset && knownReset > now);
     const until = knownReset && knownReset > now ? knownReset : now + COOLDOWN_MS[kind];
-    entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     if (kind === 'quota') {
       const activeWindows = entry.windows.filter((w) =>
         (w.resetsAt === undefined || w.resetsAt > now)
@@ -440,6 +512,38 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
         Number(!!b.limitReached) - Number(!!a.limitReached)
         || (b.usedPercent ?? -1) - (a.usedPercent ?? -1)
         || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0];
+      const prev = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
+      const nextUntil = Math.max(prev?.until ?? 0, until);
+      const targetIsFresh = target !== undefined
+        && !target.syntheticReset
+        && Number.isFinite(target.asOf)
+        && now - target.asOf <= QUOTA_STALE_MS;
+      const resetsMatch = target !== undefined
+        && (resetsAt === undefined || target.resetsAt === undefined || target.resetsAt === resetsAt);
+      const targetReset = targetIsFresh && resetsMatch
+        && target.resetsAt !== undefined
+        && target.resetsAt > now
+        ? target.resetsAt
+        : undefined;
+      const targetUsed = targetIsFresh && resetsMatch
+        && typeof target.usedPercent === 'number'
+        && Number.isFinite(target.usedPercent)
+        ? target.usedPercent
+        : undefined;
+      // Take (limitingWindow, anchoredReset, usedPercent) solely from the current
+      // matching fresh window; never inherit prev's anchor or attach on a mismatched reset.
+      const anchor = targetIsFresh && resetsMatch && (targetReset !== undefined || targetUsed !== undefined)
+        ? {
+          limitingWindow: windowWireName(target),
+          ...(targetReset !== undefined && { anchoredReset: targetReset }),
+          ...(targetUsed !== undefined && { usedPercent: targetUsed }),
+        }
+        : undefined;
+      entry.cooldowns.quota = {
+        until: nextUntil,
+        at: now,
+        ...(anchor ?? {}),
+      };
       if (target) {
         const { syntheticReset: _prevSynthetic, ...rest } = target;
         entry.windows = [
@@ -454,6 +558,8 @@ export async function noteProviderFailure(providerId: string, kind: StartFailure
       }
       entry.source = 'session_event';
       entry.notApplicable = false;
+    } else {
+      entry.cooldowns[kind] = { until: Math.max(entry.cooldowns[kind]?.until ?? 0, until), at: now };
     }
     helperAutoCooldown(providerId, kind);
   } catch (err) {
@@ -473,6 +579,79 @@ export async function isProviderCoolingDown(providerId: string): Promise<boolean
 /** Synchronous with the reservation/load pass under the helper start lock. */
 export function isProviderCoolingDownNow(providerId: string, now = Date.now()): boolean {
   return activeCooldowns(entryFor(providerId), now).length > 0;
+}
+
+export interface QuotaCooldownRecheckResult {
+  coolingDown: boolean;
+  clearedReason?: QuotaCooldownClearReason;
+}
+
+/**
+ * For Auto candidate evaluation: when a provider is cooling down for quota only
+ * (never login or availability), take or force a rate-limited fresh quota read
+ * through the existing provider-quota path when the cached read is older than
+ * the cooldown, the cache has expired, or a newer session reading shows room.
+ * Never throws.
+ */
+export async function recheckProviderQuotaCooldown(
+  providerId: string,
+  options: { budgetMs?: number } = {},
+): Promise<QuotaCooldownRecheckResult> {
+  try {
+    const entry = entryFor(providerId);
+    const now = Date.now();
+    const authCooling = Boolean(entry.cooldowns.auth && entry.cooldowns.auth.until > now);
+    const availCooling = Boolean(entry.cooldowns.availability && entry.cooldowns.availability.until > now);
+    const quotaCooldown = entry.cooldowns.quota && entry.cooldowns.quota.until > now ? entry.cooldowns.quota : undefined;
+    if (!quotaCooldown) return { coolingDown: authCooling || availCooling };
+    if (authCooling || availCooling) return { coolingDown: true };
+
+    const provider = getProvider(providerId as OrchestratorId);
+    if (!provider?.readPlanQuota) return { coolingDown: true };
+
+    const waitForRead = async (read: Promise<SettledRead>): Promise<QuotaCooldownRecheckResult> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([
+        read,
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), options.budgetMs ?? QUOTA_READ_BUDGET_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      const coolingDown = isProviderCoolingDownNow(providerId);
+      return {
+        coolingDown,
+        ...(!coolingDown && settled?.clearedQuotaCooldownReason && { clearedReason: settled.clearedQuotaCooldownReason }),
+      };
+    };
+
+    if (entry.inFlight) return waitForRead(entry.inFlight);
+    if (now <= quotaCooldown.at) return { coolingDown: true };
+    if (entry.failedAt !== undefined && now - entry.failedAt < QUOTA_FAILURE_BACKOFF_MS) return { coolingDown: true };
+
+    const cacheExpired = entry.readAt === undefined || now - entry.readAt >= QUOTA_CACHE_MS;
+    const readingOlderThanCooldown = entry.readStartedAt === undefined || entry.readStartedAt <= quotaCooldown.at;
+    const newestWindowAsOf = entry.windows.length > 0 ? Math.max(...entry.windows.map((w) => w.asOf)) : undefined;
+    const sessionNewerThanRead = newestWindowAsOf !== undefined
+      && (entry.readAt === undefined || newestWindowAsOf > entry.readAt)
+      && newestWindowAsOf > quotaCooldown.at;
+    const sessionShowsRoom = sessionNewerThanRead
+      && quotaCooldownClearReason(quotaCooldown, antigravityAutoQuota(providerId, viewOf(entry, now), now)) !== undefined;
+    const recheckBackingOff = entry.cooldownRecheckAt !== undefined && now - entry.cooldownRecheckAt < QUOTA_COOLDOWN_RECHECK_MS;
+
+    if (!cacheExpired && (recheckBackingOff || (!readingOlderThanCooldown && !sessionShowsRoom))) {
+      return { coolingDown: true };
+    }
+
+    entry.cooldownRecheckAt = now;
+    return waitForRead(startRead(providerId, entry));
+  } catch (err) {
+    // telemetry-exempt: logged; worst case the cooldown stays until expiry.
+    appLog('core:orchestrator', 'warn', 'Could not recheck quota cooldown', {
+      meta: { provider: providerId, error: err instanceof Error ? err.name : 'unknown' },
+    });
+    return { coolingDown: isProviderCoolingDownNow(providerId) };
+  }
 }
 
 /**

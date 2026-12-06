@@ -51,6 +51,7 @@ vi.mock('../provider-quota', () => ({
   forceProviderQuota: vi.fn(),
   isProviderCoolingDown: vi.fn(async () => false),
   isProviderCoolingDownNow: vi.fn(() => false),
+  recheckProviderQuotaCooldown: vi.fn(async () => ({ coolingDown: false })),
 }));
 vi.mock('../model-check', () => ({
   checkHelperModel: vi.fn(async () => ({ ok: true })),
