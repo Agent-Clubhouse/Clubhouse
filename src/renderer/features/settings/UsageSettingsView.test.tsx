@@ -130,12 +130,13 @@ describe('UsageSettingsView', () => {
       seed(25, 3 * 60 * MIN);
       mount(async () => codex(0, { state: 'unknown', unknownReason: 'not_applicable', weekly: undefined }));
       await waitFor(() => expect(row().textContent).toBe('Codexunknown'));
-      expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toBe('{}');
+      await waitFor(() => expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toBe('{}'));
     });
 
     it('saves window numbers and times only', async () => {
       mount(async () => codex(31, { source: 'session_event' }, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now(), outcome: 'left', leftPercent: 60 }] } }));
       await screen.findByText('31% used');
+      await waitFor(() => expect(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)).toContain('"usedPercent":31'));
       const saved = JSON.parse(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)!) as Record<string, { bars: object[] }>;
       expect(Object.keys(saved)).toEqual(['codex-cli']);
       expect(Object.keys(saved['codex-cli']).sort()).toEqual(['asOf', 'bars', 'latest']);

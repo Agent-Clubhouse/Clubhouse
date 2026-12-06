@@ -1,13 +1,27 @@
-import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import fs, { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkBaseline, parseDiagnostics } from './tsc-baseline.mjs';
+import { removeTestTempDirSync } from '../../test/temp-dir';
+import { buildTscArgs, checkBaseline, counted, countsOf, parseCliArgs, parseDiagnostics, runTsc } from './tsc-baseline.mjs';
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const WORKFLOW = readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8').replace(/\r\n/g, '\n');
+
+function workflowJob(id: string): string {
+  const start = WORKFLOW.indexOf(`\n  ${id}:\n`);
+  expect(start, id).toBeGreaterThan(-1);
+  const header = /\n {2}[a-z0-9-]+:\n/g;
+  header.lastIndex = start + 1;
+  return WORKFLOW.slice(start, header.exec(WORKFLOW)?.index);
+}
 
 let cwd: string;
 let printed: string[];
 beforeEach(() => { cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tsc-baseline-')); printed = []; });
-afterEach(() => { fs.rmSync(cwd, { recursive: true, force: true }); });
+afterEach(() => { removeTestTempDirSync(cwd); });
 
 const errors = (counts: Record<string, number>) => Object.entries(counts)
   .flatMap(([file, n]) => Array.from({ length: n }, (_, i) => `${file}(${i + 1},1): error TS2322: Type 'string' is not assignable to type 'number'.\n  Detail on a second line.`))
@@ -122,5 +136,225 @@ describe('typecheck baseline (#4508)', () => {
     fs.writeFileSync(path.join(cwd, 'a.ts'), 'const n: number = "one";\nconst s: string = 2;\nexport { n, s };\nexport const quiet = { error: null, none: () => undefined };\n');
     expect(checkBaseline({ project: 'tsconfig.json', baselinePath: 'baseline.json', update: true, cwd, log: () => {} })).toBe(0);
     expect(baseline()).toEqual({ 'a.ts': 2 });
+  });
+
+  describe('incremental tsBuildInfo support (#4714)', () => {
+    it('parses optional --tsbuildinfo flags and rejects malformed CLI invocations', () => {
+      expect(parseCliArgs(['tsconfig.tests.json', 'tsconfig.tests.baseline.json'])).toEqual({
+        project: 'tsconfig.tests.json',
+        baselinePath: 'tsconfig.tests.baseline.json',
+        update: false,
+        tsBuildInfoFile: undefined,
+      });
+      expect(parseCliArgs(['tsconfig.tests.json', 'tsconfig.tests.baseline.json', '--tsbuildinfo', '.cache/tsc/tests.tsbuildinfo'])).toEqual({
+        project: 'tsconfig.tests.json',
+        baselinePath: 'tsconfig.tests.baseline.json',
+        update: false,
+        tsBuildInfoFile: '.cache/tsc/tests.tsbuildinfo',
+      });
+      expect(parseCliArgs(['tsconfig.tests.json', 'tsconfig.tests.baseline.json', '--update', '--tsbuildinfo=.cache/tsc/tests.tsbuildinfo'])).toEqual({
+        project: 'tsconfig.tests.json',
+        baselinePath: 'tsconfig.tests.baseline.json',
+        update: true,
+        tsBuildInfoFile: '.cache/tsc/tests.tsbuildinfo',
+      });
+
+      for (const badArgs of [
+        [],
+        ['tsconfig.tests.json'],
+        ['a', 'b', 'c'],
+        ['a', 'b', '--unknown'],
+        ['a', 'b', '--tsbuildinfo'],
+        ['a', 'b', '--tsbuildinfo', '--update'],
+        ['a', 'b', '--tsbuildinfo='],
+        ['a', 'b', '--tsbuildinfo', 'one.tsbuildinfo', '--tsbuildinfo', 'two.tsbuildinfo'],
+      ]) {
+        expect(() => parseCliArgs(badArgs), badArgs.join(' ')).toThrow('usage:');
+      }
+    });
+
+    it('adds --incremental and --tsBuildInfoFile only when tsBuildInfoFile is requested', () => {
+      const withoutCache = buildTscArgs('tsconfig.tests.json', cwd);
+      expect(withoutCache).not.toContain('--incremental');
+      expect(withoutCache).not.toContain('--tsBuildInfoFile');
+
+      const withCache = buildTscArgs('tsconfig.tests.json', cwd, { tsBuildInfoFile: '.cache/tsc/tests.tsbuildinfo' });
+      expect(withCache).toContain('--incremental');
+      expect(withCache).toContain('--tsBuildInfoFile');
+      expect(withCache[withCache.indexOf('--tsBuildInfoFile') + 1]).toBe(path.resolve(cwd, '.cache/tsc/tests.tsbuildinfo'));
+    });
+
+    it('keeps real-compiler cold and warm baseline parity across transitive errors, ambient errors, fixes, and corrupt build info', { timeout: 60_000 }, () => {
+      const write = (rel: string, content: string) => fs.writeFileSync(path.join(cwd, rel), content);
+      const buildInfoRel = '.cache/tsc/tests.tsbuildinfo';
+      const buildInfoAbs = path.join(cwd, buildInfoRel);
+
+      write('tsconfig.json', JSON.stringify({
+        compilerOptions: {
+          target: 'ES2020',
+          module: 'commonjs',
+          types: [],
+          skipLibCheck: true,
+          noImplicitAny: true,
+          strictNullChecks: false,
+          outDir: 'dist',
+        },
+        include: ['**/*.ts'],
+      }));
+      write('dep.ts', 'export interface Config { count: number; }\nexport function makeConfig(): Config { return { count: 1 }; }\n');
+      write('consumer.ts', "import { makeConfig } from './dep';\nexport const n: number = makeConfig().count;\n");
+      write('globals.d.ts', 'declare const GLOBAL_FLAG: string;\n');
+      write('ambient-user.ts', 'export const flag: string = GLOBAL_FLAG;\n');
+      // 1 counted error + ignored TS7018/TS7011 so tsc exits 2 just like tsconfig.tests.json.
+      write('baseline-err.ts', 'export const existing: number = "still-broken";\nexport const quiet = { error: null, none: () => undefined };\n');
+      hold({ 'baseline-err.ts': 1 });
+
+      const nonIncrementalCounts = () => countsOf(counted(parseDiagnostics(runTsc('tsconfig.json', cwd).output).byFile));
+      const runIncremental = () => {
+        const logs: string[] = [];
+        const code = checkBaseline({
+          project: 'tsconfig.json',
+          baselinePath: 'baseline.json',
+          tsBuildInfoFile: buildInfoRel,
+          cwd,
+          log: (line: string) => logs.push(line),
+        });
+        return { code, output: logs.join('\n') };
+      };
+
+      // 1. Cold incremental run creates buildinfo (even on exit 2), emits no dist/ JS, and matches cold non-incremental counts.
+      const cold = runIncremental();
+      expect(cold.code).toBe(0);
+      expect(cold.output).toContain('1 errors in 1 files');
+      expect(fs.existsSync(buildInfoAbs)).toBe(true);
+      expect(fs.existsSync(path.join(cwd, 'dist'))).toBe(false);
+      expect(nonIncrementalCounts()).toEqual({ 'baseline-err.ts': 1 });
+
+      // 2. Warm unchanged run re-emits cached baseline diagnostics identically.
+      const warm = runIncremental();
+      expect(warm.code).toBe(0);
+      expect(warm.output).toContain('1 errors in 1 files');
+
+      // 3. Newly introduced transitive error (dep.ts changes, consumer.ts untouched) fails warm check with cold parity.
+      write('dep.ts', 'export interface Config { count: string; }\nexport function makeConfig(): Config { return { count: "bad" }; }\n');
+      const warmTransitiveFail = runIncremental();
+      expect(warmTransitiveFail.code).toBe(1);
+      expect(warmTransitiveFail.output).toContain('consumer.ts: 1 type errors, 0 allowed');
+      expect(nonIncrementalCounts()).toEqual({ 'baseline-err.ts': 1, 'consumer.ts': 1 });
+
+      // 4. Fixing dep.ts resolves the transitive error cleanly on the next warm run.
+      write('dep.ts', 'export interface Config { count: number; }\nexport function makeConfig(): Config { return { count: 1 }; }\n');
+      const warmTransitiveFixed = runIncremental();
+      expect(warmTransitiveFixed.code).toBe(0);
+      expect(warmTransitiveFixed.output).toContain('1 errors in 1 files');
+
+      // 5. Newly introduced ambient error (globals.d.ts changes, ambient-user.ts untouched) fails warm check with cold parity.
+      write('globals.d.ts', 'declare const GLOBAL_FLAG: number;\n');
+      const warmAmbientFail = runIncremental();
+      expect(warmAmbientFail.code).toBe(1);
+      expect(warmAmbientFail.output).toContain('ambient-user.ts: 1 type errors, 0 allowed');
+      expect(nonIncrementalCounts()).toEqual({ 'ambient-user.ts': 1, 'baseline-err.ts': 1 });
+
+      // 6. Fixing globals.d.ts resolves the ambient error cleanly on the next warm run.
+      write('globals.d.ts', 'declare const GLOBAL_FLAG: string;\n');
+      const warmAmbientFixed = runIncremental();
+      expect(warmAmbientFixed.code).toBe(0);
+      expect(warmAmbientFixed.output).toContain('1 errors in 1 files');
+
+      // 7. Corrupt buildinfo falls back cleanly without breaking the baseline check.
+      write(buildInfoRel, '{not-valid-json');
+      const recovered = runIncremental();
+      expect(recovered.code).toBe(0);
+      expect(recovered.output).toContain('1 errors in 1 files');
+    });
+
+    it('keeps real-compiler cold and warm parity for root tsc --noEmit --incremental', { timeout: 60_000 }, () => {
+      const write = (rel: string, content: string) => fs.writeFileSync(path.join(cwd, rel), content);
+      const tscBin = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+      const buildInfoRel = '.cache/tsc/root.tsbuildinfo';
+
+      write('tsconfig.json', JSON.stringify({
+        compilerOptions: {
+          target: 'ES2020',
+          module: 'commonjs',
+          types: [],
+          skipLibCheck: true,
+          noImplicitAny: true,
+          outDir: 'dist',
+        },
+        include: ['**/*.ts'],
+      }));
+      write('dep.ts', 'export function answer(): number { return 42; }\n');
+      write('consumer.ts', "import { answer } from './dep';\nexport const value: number = answer();\n");
+      write('globals.d.ts', 'declare const APP_VERSION: string;\n');
+      write('ambient-user.ts', 'export const ver: string = APP_VERSION;\n');
+
+      const invokeRootTsc = (incremental: boolean) => {
+        const args = [tscBin, '--noEmit', '--pretty', 'false'];
+        if (incremental) args.push('--incremental', '--tsBuildInfoFile', buildInfoRel);
+        const res = spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
+        if (res.error) throw res.error;
+        return { status: res.status, output: `${res.stdout}${res.stderr}` };
+      };
+
+      // Cold run creates nested .cache/tsc/root.tsbuildinfo directly without emitting dist/.
+      expect(invokeRootTsc(true).status).toBe(0);
+      expect(fs.existsSync(path.join(cwd, buildInfoRel))).toBe(true);
+      expect(fs.existsSync(path.join(cwd, 'dist'))).toBe(false);
+
+      // Warm unchanged run passes.
+      expect(invokeRootTsc(true).status).toBe(0);
+
+      // Transitive error in untouched consumer.ts matches cold tsc.
+      write('dep.ts', 'export function answer(): string { return "42"; }\n');
+      const warmTransitive = invokeRootTsc(true);
+      const coldTransitive = invokeRootTsc(false);
+      expect(warmTransitive.status).toBe(coldTransitive.status);
+      expect(countsOf(parseDiagnostics(warmTransitive.output).byFile)).toEqual({ 'consumer.ts': 1 });
+      expect(countsOf(parseDiagnostics(warmTransitive.output).byFile)).toEqual(countsOf(parseDiagnostics(coldTransitive.output).byFile));
+
+      // Ambient error in untouched ambient-user.ts matches cold tsc.
+      write('globals.d.ts', 'declare const APP_VERSION: number;\n');
+      const warmAmbient = invokeRootTsc(true);
+      const coldAmbient = invokeRootTsc(false);
+      expect(warmAmbient.status).toBe(coldAmbient.status);
+      expect(countsOf(parseDiagnostics(warmAmbient.output).byFile)).toEqual({ 'ambient-user.ts': 1, 'consumer.ts': 1 });
+      expect(countsOf(parseDiagnostics(warmAmbient.output).byFile)).toEqual(countsOf(parseDiagnostics(coldAmbient.output).byFile));
+
+      // Fixing both restores clean exit 0 on warm run.
+      write('dep.ts', 'export function answer(): number { return 42; }\n');
+      write('globals.d.ts', 'declare const APP_VERSION: string;\n');
+      expect(invokeRootTsc(true).status).toBe(0);
+    });
+
+    it('keeps Validate typecheck caches separate, config-keyed, main-only save, and preserves every gate', () => {
+      const job = workflowJob('typecheck');
+
+      // Separate restore caches with dependency + config hashes.
+      expect(job).toContain('uses: actions/cache/restore@v6');
+      expect(job).toContain('path: .cache/tsc/root.tsbuildinfo');
+      expect(job).toContain("key: tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}");
+      expect(job).toContain('path: .cache/tsc/tests.tsbuildinfo');
+      expect(job).toContain("key: tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-${{ github.sha }}");
+
+      // Incremental flags wired to the separate files.
+      expect(job).toContain('npx tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/root.tsbuildinfo');
+      expect(job).toContain('npm run typecheck:tests -- --tsbuildinfo .cache/tsc/tests.tsbuildinfo');
+
+      // Every existing typecheck / API-surface gate remains intact.
+      expect(job).toContain('npm run typecheck:test-matchers');
+      expect(job).toContain('npm run typecheck:test-setup');
+      expect(job).toContain('npm run check:test-coverage-ratchet');
+      expect(job).toContain('npx vitest run --project renderer plugin-api-version-contracts');
+      expect(job).toContain('Check plugin-types changes');
+
+      // Save steps run ONLY after all gates succeed, strictly on trusted main pushes.
+      const saveIdx = job.indexOf('uses: actions/cache/save@v6');
+      const contractsIdx = job.indexOf('plugin-api-version-contracts');
+      expect(saveIdx).toBeGreaterThan(contractsIdx);
+      expect(job).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-root-cache.outputs.cache-hit != 'true'");
+      expect(job).toContain("github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-tests-cache.outputs.cache-hit != 'true'");
+      expect(job).not.toMatch(/Save (root|tests) tsc incremental cache[\s\S]{0,200}always\(\)/);
+    });
   });
 });

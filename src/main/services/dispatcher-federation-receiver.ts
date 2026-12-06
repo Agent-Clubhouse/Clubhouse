@@ -15,6 +15,7 @@ import { buildToolName, callTool, preflightDispatcherTool, refusalReasonOf, runA
 import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { observeAskOutcomes } from './clubhouse-mcp/ask-outcome-observer';
 import { runOwnDispatcherControl, type OwnControlTool } from './federation-own-control';
+import { isValidDispatcherProviderArgs } from './dispatcher-provider-control';
 import { agentRegistry } from './agent-registry';
 import { runForRemoteOrigin } from './clubhouse-mcp/ask-origin';
 import { assertRemoteManagementAuthority, RemoteManagementAuthorityError, withRemoteManagementAuthority } from './remote-management-authority';
@@ -176,8 +177,7 @@ async function runManagement(targetId: string, tool: string, args: Record<string
         const { agent: _agent, ...toolArgs } = local;
         // Mirrors runOwnControl's denied set: provider controls also require sleep_agent to be enabled.
         if (ref && matches.length === 1 && !matches[0].disabledTools?.includes('sleep_agent')
-          && !Object.entries(toolArgs).some(([key, value]) => !Object.prototype.hasOwnProperty.call(own.args, key) || typeof value !== own.args[key] || (typeof value === 'string' && !value))
-          && !own.required.some(key => toolArgs[key] === undefined)) {
+          && own.validArgs(toolArgs)) {
           allowed = await preflightDispatcherTool(targetId, own.tool, toolArgs, matches[0]);
         }
       } else allowed = await preflightDispatcherTool(targetId, tool, local);
@@ -247,10 +247,22 @@ function stoppedAtAsk(tool: string, result: AgentToolRunResult, outcomes: Readon
  * Dispatcher controls across computers (#4011): each remote tool runs exactly one of this Dispatcher's OWN
  * bound wire tools, with exactly the local tool's arguments plus `agent`. Nothing else is reachable this way.
  */
-const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; args: Readonly<Record<string, 'string' | 'boolean'>>; required: readonly string[] }>> = {
-  sleep_remote_agent: { tool: 'sleep_agent', args: { force: 'boolean' }, required: [] },
-  preview_remote_agent_provider: { tool: 'preview_provider', args: { provider: 'string' }, required: ['provider'] },
-  change_remote_agent_provider: { tool: 'change_provider', args: { provider: 'string', expectedState: 'string' }, required: ['provider', 'expectedState'] },
+const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; argNames: readonly string[]; validArgs: (toolArgs: Record<string, unknown>) => boolean }>> = {
+  sleep_remote_agent: {
+    tool: 'sleep_agent',
+    argNames: ['force'],
+    validArgs: (toolArgs) => Object.entries(toolArgs).every(([key, value]) => key === 'force' && typeof value === 'boolean'),
+  },
+  preview_remote_agent_provider: {
+    tool: 'preview_provider',
+    argNames: ['provider', 'contractVersion', 'model', 'effort'],
+    validArgs: (toolArgs) => isValidDispatcherProviderArgs(false, toolArgs),
+  },
+  change_remote_agent_provider: {
+    tool: 'change_provider',
+    argNames: ['provider', 'expectedState', 'contractVersion', 'model', 'effort'],
+    validArgs: (toolArgs) => isValidDispatcherProviderArgs(true, toolArgs),
+  },
 };
 
 /**
@@ -261,10 +273,8 @@ const OWN_CONTROLS: Readonly<Record<string, { tool: OwnControlTool; args: Readon
 async function runOwnControl(dispatcherId: string, own: (typeof OWN_CONTROLS)[string], args: Record<string, unknown>, caller: { agentId: string; machineId: string }): Promise<AgentToolRunResult> {
   const refused = (reason: string, text: string): AgentToolRunResult => ({ content: [{ type: 'text', text }], isError: true, annexDelivery: { state: 'refused', reason } });
   const { agent, ...toolArgs } = args;
-  if (typeof agent !== 'string' || !agent.trim()
-    || Object.entries(toolArgs).some(([key, value]) => !Object.prototype.hasOwnProperty.call(own.args, key) || typeof value !== own.args[key] || (typeof value === 'string' && !value))
-    || own.required.some((key) => toolArgs[key] === undefined)) {
-    return refused('invalid_args', `Give agent${Object.keys(own.args).length ? ` and ${Object.keys(own.args).join(', ')}` : ''} only.`);
+  if (typeof agent !== 'string' || !agent.trim() || !own.validArgs(toolArgs)) {
+    return refused('invalid_args', `Give agent${own.argNames.length ? ` and ${own.argNames.join(', ')}` : ''} only.`);
   }
   const ref = agent.trim();
   const wires = bindingManager.getBindingsForAgent(dispatcherId).filter((b) => b.targetKind === 'agent' && !remoteMachineOf(b.targetId));

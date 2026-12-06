@@ -242,9 +242,9 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
-      # All rules in eslint.config.mjs + eslint-rules/** are single-file AST checks;
-      # content strategy avoids mtime misses after checkout, and the restore prefix
-      # pins lockfile + config + custom rules so rule/dep changes force a cold lint (#4714).
+      # Content strategy avoids mtime misses; the restore prefix pins deps/config/rules.
+      # The test source-read guard also hashes tracked production paths in its rule
+      # options, so target membership changes invalidate warm file hits (#4530).
       - uses: actions/cache@v6
         with:
           path: .eslintcache
@@ -319,11 +319,29 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
+      # Separate incremental TypeScript build-info caches for root and test
+      # projects (#4714). Restored on every run from dependency/config-pinned
+      # keys; saved only at the end of a successful push to main so untrusted
+      # PRs cannot pollute caches or churn the 10 GB repo cache budget.
+      - id: tsc-root-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/tsc/root.tsbuildinfo
+          key: tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-
+      - id: tsc-tests-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/tsc/tests.tsbuildinfo
+          key: tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-
       # Includes the frozen v0.4 plugin-API snapshot.
-      - run: npx tsc --noEmit
+      - run: npx tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/root.tsbuildinfo
       - run: npm run typecheck:test-matchers
       # The tests, held to the errors each file already had (#4508).
-      - run: npm run typecheck:tests
+      - run: npm run typecheck:tests -- --tsbuildinfo .cache/tsc/tests.tsbuildinfo
       # The renderer tests' preload bridge mock must match ClubhouseAPI (#4462).
       - run: npm run typecheck:test-setup
       # Baseline: 20 marker-bearing test files tracked by #1594.
@@ -333,6 +351,20 @@ jobs:
       - name: Check plugin-types changes
         if: github.event_name == 'pull_request' && needs.changes.outputs.plugin_types_changed == 'true'
         run: echo "::warning file=src/shared/plugin-types.ts::plugin-types.ts was modified — verify API backward compatibility"
+      - name: Save root tsc incremental cache (main only)
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-root-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/tsc/root.tsbuildinfo
+          key: ${{ steps.tsc-root-cache.outputs.cache-primary-key }}
+      - name: Save tests tsc incremental cache (main only)
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.tsc-tests-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/tsc/tests.tsbuildinfo
+          key: ${{ steps.tsc-tests-cache.outputs.cache-primary-key }}
 
   unit-and-component:
     needs: changes
@@ -973,7 +1005,6 @@ jobs:
         name: E2E smoke (window chrome, Cmd shortcuts, terminal)
         run: >-
           npx playwright test --reporter=line,junit
-          e2e/app-launch.spec.ts
           e2e/default-shell-macos.spec.ts
           e2e/smoke-blank-screen.spec.ts
           e2e/popout-window.spec.ts

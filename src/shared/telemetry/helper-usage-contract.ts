@@ -1,4 +1,5 @@
 import type { AutoBudgetReceipt, AutoBudgetRules } from '../helper-auto-budget';
+import type { AutoPacingReceipt } from '../helper-quota-pacing';
 import type { PressureDecision } from '../helper-burn-pressure';
 /**
  * The contract between helper routing and helper usage telemetry (#2747,
@@ -131,6 +132,8 @@ export interface DecisionCandidate {
   chosen?: boolean;
   /** Device-local configured reserve and calendar urgency; never inferred burn rate. */
   autoBudget?: AutoBudgetReceipt;
+  /** Decision-time pacing snapshot from 5-hour/weekly quota ratio or weekly-only schedule. */
+  pacing?: AutoPacingReceipt;
 }
 
 export const DECISION_TIE_REASONS = ['none', 'lower_load', 'rotation', 'registration_order', 'sticky', 'other'] as const;

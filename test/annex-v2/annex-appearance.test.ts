@@ -510,8 +510,9 @@ describe('every appearance change reaches a phone as a snapshot', () => {
     };
 
     /**
-     * Once the watchers have said all they will, saves a record's file again unchanged, so a report
-     * of its earlier write is the last one heard, as a late one is.
+     * Once the watchers have said all they will, rewrites a record's file with the same JSON data
+     * but different bytes (an external edit the store cannot match to its own flush, #4781), so the
+     * watcher drops the cache and reports the older record last, exercising the drop-and-reload race.
      */
     const reportedLast = async (dir: string) => {
       const reports = followReports();
@@ -520,7 +521,8 @@ describe('every appearance change reaches a phone as a snapshot', () => {
       try {
         await reports.over();
         const text = await fsp.readFile(file, 'utf8');
-        const save = () => fs.writeFileSync(file, text);
+        const externalText = text.endsWith('\n') ? text.trimEnd() : `${text}\n`;
+        const save = () => fs.writeFileSync(file, externalText);
         reports.last.dir = '';
         save();
         again = setInterval(save, 2000);

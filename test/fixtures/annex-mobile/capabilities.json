@@ -368,7 +368,8 @@
           "sticky",
           "default_order",
           "reset_urgency",
-          "scheduled_provider"
+          "scheduled_provider",
+          "pacing_end_of_week"
         ],
         "resetAwareBudget": 1,
         "scopes": [

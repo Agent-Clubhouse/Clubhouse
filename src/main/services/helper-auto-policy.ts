@@ -17,6 +17,8 @@ import { activeHelperAutoRule, type HelperAutoRule } from '../../shared/helper-a
 
 import { QUOTA_LOW_PERCENT, QUOTA_NEAR_LIMIT_PERCENT, QUOTA_STALE_MS, isLastResortProvider, type HelperRoutingReason, type QuotaState, type QuotaUnknownReason, type QuotaWindowName } from '../../shared/helper-routing';
 import { autoReserve, isRetainedPercent, AUTO_RESERVE_PROVIDERS, type AutoBudgetQuota, type AutoBudgetReceipt, type AutoBudgetRules } from '../../shared/helper-auto-budget';
+import type { AutoPacingReceipt, QuotaPacingRatioEstimate } from '../../shared/helper-quota-pacing';
+import { computePacingAssessment } from './helper-quota-pacing';
 
 export const AUTO_COOLDOWN_AUTH_MS = 10 * 60_000;
 export const AUTO_COOLDOWN_QUOTA_MS = 30 * 60_000;
@@ -49,6 +51,8 @@ export interface AutoPolicyOptions {
   basis?: AutoScoreBasis;
   tieBandBp?: number;
   useBurnForecasts?: boolean;
+  /** Enable 5-hour-to-weekly ratio pacing and end-of-week spend-down within reserves (#4770). */
+  usePacing?: boolean;
   /** Absent is byte-for-byte legacy behavior. Pending restrictions can enforce admission without enabling urgency. */
   budget?: AutoBudgetRules;
 }
@@ -81,6 +85,10 @@ export interface AutoCandidate {
   quotaLimitingWindow?: QuotaWindowName;
   /** The provider's weekly window, as read. Absent when there is none. */
   weekly?: { usedPercent: number | null; resetsAtMs: number | null };
+  /** The provider's 5-hour window, when the plan reports one. Absent on weekly-only plans. */
+  fiveHour?: { usedPercent: number | null; resetsAtMs: number | null; unreadable?: boolean };
+  /** Learned or default 5-hour windows per weekly allowance for this provider/plan/model-group cohort. */
+  pacingRatio?: QuotaPacingRatioEstimate;
   /** False when the model list may be out of date, so the mapping couldn't be checked. Ranks behind one that could. */
   verified: boolean;
   /** Helpers on this provider now: live ones and reservations. Load, not consumption. */
@@ -116,6 +124,7 @@ export interface AutoEvaluation {
   /** Which quota window held this candidate back when excluded for quota or reserve limits. */
   blockingWindow?: QuotaWindowName;
   budget?: AutoBudgetReceipt;
+  pacing?: AutoPacingReceipt;
   tier?: AutoTier;
   verified: boolean;
   load: number;
@@ -137,7 +146,7 @@ export interface AutoTie {
 }
 
 export type AutoDecision =
-  | { ok: true; appliedRule?: HelperAutoRule; key: string; provider: string; reason: HelperRoutingReason; basis: AutoScoreBasis; tier: AutoTier; evaluations: AutoEvaluation[]; tie: AutoTie }
+  | { ok: true; appliedRule?: HelperAutoRule; pacing?: AutoPacingReceipt; key: string; provider: string; reason: HelperRoutingReason; basis: AutoScoreBasis; tier: AutoTier; evaluations: AutoEvaluation[]; tie: AutoTie }
   | { ok: false; basis: AutoScoreBasis; evaluations: AutoEvaluation[] };
 
 /** The rotation state's key for a set of tied candidates: the same set always gets the same key. */
@@ -196,9 +205,16 @@ export function decideAutoProvider(input: AutoPolicyInput): AutoDecision {
   const keys = new Set(eligible.map((e) => e.key));
   const preferred = decideLegacyAutoProvider({ ...input, candidates: input.candidates.filter((c) => keys.has(c.key)).map((c) => ({ ...c,
     quotaState: eligible.find((e) => e.key === c.key)!.tier === 'low' ? 'low' : c.quotaState === 'near_limit' ? 'known' : c.quotaState })),
-    options: { ...input.options, useBurnForecasts: false } });
+    options: { ...input.options, useBurnForecasts: false, usePacing: false } });
   if (!preferred.ok) return decision;
-  return { ...preferred, evaluations: decision.evaluations, reason: 'scheduled_provider', appliedRule: { ...rule } };
+  const preferredPacing = decision.evaluations.find((e) => e.key === preferred.key)?.pacing;
+  return {
+    ...preferred,
+    evaluations: decision.evaluations,
+    reason: 'scheduled_provider',
+    appliedRule: { ...rule },
+    ...(preferredPacing && { pacing: { ...preferredPacing, promoted: false } }),
+  };
 }
 
 function budgetWindowToQuotaName(
@@ -215,9 +231,38 @@ function tightestWindow<T extends { pressure: number; resetsAtMs?: number }>(ite
   return [...items].sort((a, b) => b.pressure - a.pressure || (b.resetsAtMs ?? 0) - (a.resetsAtMs ?? 0))[0];
 }
 
+function pacingUrgencyRank(pacing: AutoPacingReceipt | undefined): number {
+  return pacing?.urgency === 'high' ? 2 : pacing?.urgency === 'medium' ? 1 : 0;
+}
+
+function assessCandidatePacing(c: AutoCandidate, now: number, ceilingBp: number): AutoPacingReceipt | undefined {
+  if (!c.verified) return undefined;
+  const used = weeklyUsed(c);
+  const resetsAtMs = c.weekly?.resetsAtMs;
+  if (used === undefined || typeof resetsAtMs !== 'number' || !Number.isFinite(resetsAtMs)) return undefined;
+  if (c.fiveHour?.unreadable) {
+    return computePacingAssessment({ now, ceilingBp, weekly: { usedBp: Math.round(used * 100), resetsAtMs }, fiveHourUnreadable: true });
+  }
+  const fiveUsed = c.fiveHour?.usedPercent;
+  const fiveHour = typeof fiveUsed === 'number' && Number.isFinite(fiveUsed)
+    ? {
+      usedBp: Math.round(fiveUsed * 100),
+      ...(typeof c.fiveHour?.resetsAtMs === 'number' && Number.isFinite(c.fiveHour.resetsAtMs) && { resetsAtMs: c.fiveHour.resetsAtMs }),
+    }
+    : undefined;
+  return computePacingAssessment({
+    now,
+    ceilingBp,
+    weekly: { usedBp: Math.round(used * 100), resetsAtMs },
+    fiveHour,
+    ratio: c.pacingRatio,
+  });
+}
+
 function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
   const { now, candidates, cursors } = input;
   const useForecasts = input.options?.useBurnForecasts ?? AUTO_USE_BURN_FORECASTS;
+  const usePacing = input.options?.usePacing === true;
   const bandBp = Math.max(0, input.options?.tieBandBp ?? AUTO_TIE_BAND_BP);
   const measured = candidates.filter((c) => tierOf(c) !== 'unmeasured' && tierOf(c) !== 'last_resort');
   // Missing mean coverage cannot be treated as zero burn against another provider's qualified mean.
@@ -225,6 +270,7 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     .every((c) => typeof c.expectedBurnBp === 'number' && Number.isFinite(c.expectedBurnBp) && c.expectedBurnBp >= 0 && c.expectedBurnBp <= 10_000);
   const wanted = input.options?.basis ?? 'weekly_used';
   const basis: AutoScoreBasis = wanted === 'reset_schedule' && measured.every((c) => cyclePhaseBp(c, now) !== undefined) ? 'reset_schedule' : 'weekly_used';
+  const resetByKey = new Map(candidates.map((c) => [c.key, c.weekly?.resetsAtMs ?? Infinity]));
 
   const evaluations: AutoEvaluation[] = candidates.map((c) => {
     const base = { key: c.key, provider: c.provider, verified: c.verified, load: c.load, score: scoreOf(c, now, basis, comparableForecasts) };
@@ -241,13 +287,32 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
         return { ...base, excluded: 'quota_near_limit' as const, ...(blockingWindow && { blockingWindow }) };
       }
     }
-    return { ...base, tier: tierOf(c) };
+    const tier = tierOf(c);
+    const pacing = usePacing && (tier === 'headroom' || tier === 'low')
+      ? assessCandidatePacing(c, now, QUOTA_NEAR_LIMIT_PERCENT * 100)
+      : undefined;
+    return { ...base, tier, ...(pacing && { pacing }) };
   });
   const usable = evaluations.filter((e) => !e.excluded);
   if (usable.length === 0) return { ok: false, basis, evaluations };
 
+  let pool = usable;
+  let pacingPromoted = false;
+  if (usePacing) {
+    const maxUrgency = Math.max(0, ...usable.map((e) => pacingUrgencyRank(e.pacing)));
+    if (maxUrgency > 0) {
+      const urgent = usable.filter((e) => pacingUrgencyRank(e.pacing) === maxUrgency);
+      const earliestReset = Math.min(...urgent.map((e) => resetByKey.get(e.key) ?? Infinity));
+      const narrowed = urgent.filter((e) => (resetByKey.get(e.key) ?? Infinity) === earliestReset);
+      if (narrowed.length > 0 && narrowed.length < usable.length) {
+        pool = narrowed;
+        pacingPromoted = true;
+      }
+    }
+  }
+
   const order = (e: AutoEvaluation) => AUTO_TIERS.indexOf(e.tier!) * 2 + (e.verified ? 0 : 1);
-  const ranked = [...usable].sort((a, b) => order(a) - order(b) || (a.score.pressureBp ?? 0) - (b.score.pressureBp ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const ranked = [...pool].sort((a, b) => order(a) - order(b) || (a.score.pressureBp ?? 0) - (b.score.pressureBp ?? 0) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   ranked.forEach((e, i) => { e.rank = i; });
   const best = ranked[0];
   const group = ranked.filter((e) => order(e) === order(best));
@@ -270,14 +335,28 @@ function decideLegacyAutoProvider(input: AutoPolicyInput): AutoDecision {
     Object.assign(tie, { cursorKey, ...(before !== undefined && { cursorBefore: before }), cursorAfter: next });
   }
 
-  const reason: HelperRoutingReason = best.tier === 'last_resort' ? 'last_resort_unmeasured'
-    : candidates.length === 1 ? 'only_candidate'
-    : best.tier === 'unmeasured' && measured.some((c) => c.quotaState !== 'exhausted' && c.quotaState !== 'near_limit') ? 'unknown_fallback'
-      : tie.cursorKey ? 'fair_rotation'
-        : tie.byLoad ? 'lower_load'
-          : group.length > tied.length ? 'lower_pressure'
-            : 'better_quota_tier';
-  return { ok: true, key: chosen.key, provider: chosen.provider, reason, basis, tier: chosen.tier!, evaluations, tie };
+  const chosenPacing = chosen.pacing ? { ...chosen.pacing, ...(pacingPromoted && { promoted: true }) } : undefined;
+  if (chosenPacing) chosen.pacing = chosenPacing;
+
+  const reason: HelperRoutingReason = pacingPromoted ? 'pacing_end_of_week'
+    : best.tier === 'last_resort' ? 'last_resort_unmeasured'
+      : candidates.length === 1 ? 'only_candidate'
+        : best.tier === 'unmeasured' && measured.some((c) => c.quotaState !== 'exhausted' && c.quotaState !== 'near_limit') ? 'unknown_fallback'
+          : tie.cursorKey ? 'fair_rotation'
+            : tie.byLoad ? 'lower_load'
+              : group.length > tied.length ? 'lower_pressure'
+                : 'better_quota_tier';
+  return {
+    ok: true,
+    key: chosen.key,
+    provider: chosen.provider,
+    reason,
+    basis,
+    tier: chosen.tier!,
+    evaluations,
+    tie,
+    ...(chosenPacing && { pacing: chosenPacing }),
+  };
 }
 
 /** Calendar-based opt-in. No historical rate collection, fabricated forecast or extra provider read. */
@@ -357,6 +436,10 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
         e.budget.urgency = left <= 24 * 60 * 60_000 ? 'within_24h' : left <= 48 * 60 * 60_000 ? 'within_48h' : 'none';
       }
     }
+    if (input.options?.usePacing === true && rules.mode === 'reset_aware') {
+      const pacing = assessCandidatePacing(c, input.now, ceiling);
+      if (pacing) e.pacing = pacing;
+    }
     const low = quota.windows.some((w) => w.usedBp! >= QUOTA_LOW_PERCENT * 100);
     const measured = weekly !== undefined && weeklyUsed(c) !== undefined;
     e.tier = low ? 'low' : measured ? 'headroom' : 'unmeasured';
@@ -365,24 +448,39 @@ function decideBudgetAutoProvider(input: AutoPolicyInput, rules: AutoBudgetRules
       remainingPressure: undefined, expectedBurnBp: qualified ? c.expectedBurnBp : undefined });
   }
 
-  const urgency = (e: AutoEvaluation) => e.budget?.urgency === 'within_24h' ? 2 : e.budget?.urgency === 'within_48h' ? 1 : 0;
+  const urgency = (e: AutoEvaluation) => Math.max(
+    e.budget?.urgency === 'within_24h' ? 2 : e.budget?.urgency === 'within_48h' ? 1 : 0,
+    pacingUrgencyRank(e.pacing),
+  );
   const eligible = evaluations.filter((e) => !e.excluded);
   const band = Math.max(0, ...eligible.map(urgency));
   let peers = admitted;
+  let narrowedByUrgency = false;
   if (band > 0) {
     const urgent = eligible.filter((e) => urgency(e) === band);
     const reset = Math.min(...urgent.map((e) => e.budget!.resetsAtMs!));
     const keys = new Set(urgent.filter((e) => e.budget!.resetsAtMs === reset).map((e) => e.key));
     peers = admitted.filter((c) => keys.has(c.key)).map((c) => ({ ...c, quotaState: 'known' }));
+    narrowedByUrgency = peers.length < admitted.length;
   }
   const decision = decideLegacyAutoProvider({ ...input, candidates: peers,
-    options: { ...input.options, basis: 'weekly_used' } });
+    options: { ...input.options, basis: 'weekly_used', usePacing: false } });
   for (const comparison of decision.evaluations) {
     const original = evaluations.find((e) => e.key === comparison.key)!;
     original.score = comparison.score;
     if (comparison.rank !== undefined) original.rank = comparison.rank;
   }
   if (!decision.ok) return { ...decision, evaluations };
-  return { ...decision, evaluations, tier: evaluations.find((e) => e.key === decision.key)!.tier!,
-    reason: band > 0 ? 'reset_urgency' : decision.reason };
+  const chosenEval = evaluations.find((e) => e.key === decision.key)!;
+  const chosenPacing = chosenEval.pacing
+    ? { ...chosenEval.pacing, ...(narrowedByUrgency && pacingUrgencyRank(chosenEval.pacing) === band && { promoted: true }) }
+    : undefined;
+  if (chosenPacing) chosenEval.pacing = chosenPacing;
+  return {
+    ...decision,
+    evaluations,
+    tier: chosenEval.tier!,
+    reason: band > 0 ? 'reset_urgency' : decision.reason,
+    ...(chosenPacing && { pacing: chosenPacing }),
+  };
 }

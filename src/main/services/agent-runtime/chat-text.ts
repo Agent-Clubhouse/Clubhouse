@@ -3,11 +3,22 @@
  * output (MCP read_output, which other agents poll for TASK_RESULT markers).
  */
 
-import type { ChatEvent } from '../../../shared/chat';
+import type { ChatEvent, ChatQuestion } from '../../../shared/chat';
+import {
+  formatPermissionRequestLines,
+  formatQuestionLines,
+  formatQuestionResolvedLines,
+  formatRoutedToName,
+} from './pending-interaction-summary';
+
+function pushLines(target: string[], entries: readonly string[]): void {
+  for (const entry of entries) target.push(...entry.split('\n'));
+}
 
 export function chatEventsToText(events: ChatEvent[], maxLines: number): string {
   const lines: string[] = [];
   const partial = new Map<string, string>();
+  const questionsByRequest = new Map<string, readonly ChatQuestion[]>();
   for (const e of events) {
     switch (e.type) {
       case 'user_message': {
@@ -34,7 +45,25 @@ export function chatEventsToText(events: ChatEvent[], maxLines: number): string 
         }
         break;
       case 'permission_request':
-        lines.push(`[needs permission] ${e.data.title}`);
+        pushLines(lines, formatPermissionRequestLines(e.data));
+        break;
+      case 'permission_resolved':
+        lines.push(`[permission resolved] ${e.data.decision}`);
+        break;
+      case 'question': {
+        questionsByRequest.set(e.data.requestId, e.data.questions);
+        const routeNote = e.data.routedTo?.name ? ` (routed to ${formatRoutedToName(e.data.routedTo.name)})` : '';
+        lines.push(`[question]${routeNote}`);
+        pushLines(lines, formatQuestionLines(e.data.questions, {
+          scrub: true,
+          bounded: true,
+          showFreeTextWithoutOptions: true,
+        }));
+        break;
+      }
+      case 'question_resolved':
+        pushLines(lines, formatQuestionResolvedLines(e.data, questionsByRequest.get(e.data.requestId)));
+        questionsByRequest.delete(e.data.requestId);
         break;
       case 'error':
         lines.push(`[error] ${e.data.message}`);
