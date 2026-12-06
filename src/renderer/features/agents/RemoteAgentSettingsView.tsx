@@ -24,6 +24,7 @@ import { RemoteAgentPermissions } from './RemoteAgentPermissions';
 import { AgentConfigRecoveryNotice } from './AgentConfigRecoveryNotice';
 import { AgentGrantsSettings } from './AgentGrantsSettings';
 import { TurnOffOrchestrationDialog } from './helpers/TurnOffOrchestrationDialog';
+import { HandshakeRetry } from './HandshakeRetry';
 
 type Editable = 'always' | 'sleeping' | 'never';
 type Setting = { value: string | number | null; editable: Editable; resolved?: string; choices?: Array<{ id: string; label: string }> };
@@ -257,6 +258,14 @@ export function RemoteAgentSettingsView({ agent }: { agent: Agent }) {
         <RemoteAgentHelperTemplate agent={agent} disabled={sharedBusy || dirty || providerDirty || skillsDirty || mcpDirty || permissionsDirty} />
       </>}
       <div className="mt-3"><Button disabled={sharedBusy} onClick={() => { void save(); }}>Save settings</Button></div>
+      {(baseline.settings.runtime.resolved || baseline.settings.runtime.value) === 'chat' && (
+        <HandshakeRetry
+          projectPath={agent.projectId}
+          agentId={agent.id}
+          provider={baseline.settings.orchestrator.resolved || String(baseline.settings.orchestrator.value || '')}
+          runtime={String(baseline.settings.runtime.resolved || baseline.settings.runtime.value || 'chat')}
+        />
+      )}
       <SectionHeading title="CLI" />
       <Field label="CLI ID" htmlFor="remote-provider" help={`Saved CLI: ${baseline.settings.orchestrator.resolved || baseline.settings.orchestrator.value}. Preview checks availability and session effects on the host.`}>
         <input id="remote-provider" className={inputClass} disabled={sharedBusy || instructionsDirty || skillsDirty || mcpDirty || permissionsDirty || !editable('orchestrator')} value={provider} onChange={(event) => { setProvider(event.target.value); setPreview(null); }} />

@@ -12,11 +12,16 @@ const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
 /**
  * Bounded real-I/O family currently classified into the named `io` project (#4526):
  * cohesive `*.git.test.ts` suites under `src/main/` (including the real-Git
- * `handoff-*` family) that spawn real `git` and share `main`'s exact aliases
- * (`ws` mocked) and `setupFiles`.
+ * `handoff-*` and `agent-runtime/checkpoint*` families) that spawn real `git`
+ * and share `main`'s exact aliases (`ws` mocked) and `setupFiles`.
  */
 export const COVERED_IO_FAMILY_PATTERN = /\.git\.test\.ts$/;
 export const COVERED_HANDOFF_FAMILY_PATTERN = /^src\/main\/services\/handoff-.*\.test\.ts$/;
+export const COVERED_CHECKPOINT_FAMILY_PATTERN = /^src\/main\/services\/agent-runtime\/checkpoint.*\.test\.ts$/;
+const COVERED_REAL_GIT_FAMILIES = [
+  { name: 'handoff', pattern: COVERED_HANDOFF_FAMILY_PATTERN },
+  { name: 'checkpoint', pattern: COVERED_CHECKPOINT_FAMILY_PATTERN },
+];
 export const REAL_GIT_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*)['"](?:node:)?child_process['"]|from\s+['"][^'"]*test\/git-fixture['"]/;
 export const REAL_GIT_EXEC_PATTERN = /(?:(?:execFile|spawn)(?:Sync)?|promisify\s*\(\s*execFile\s*\))\s*\(\s*['"]git['"]|\b(?:exec|execute)(?:Sync)?\s*\(\s*['"`]git(?:\b|['"`])|from\s+['"][^'"]*test\/git-fixture['"]/;
 
@@ -34,11 +39,11 @@ export function hasRealGitEvidence(source) {
 
 export const expectedHeavy = {
   transfer: [
+    'io:src/main/services/agent-runtime/checkpoints.git.test.ts',
     'io:src/main/services/handoff-apply.git.test.ts',
     'io:src/main/services/handoff-host-transfer.git.test.ts',
     'io:src/main/services/handoff-preparations.git.test.ts',
     'io:src/main/services/handoff-snapshot.git.test.ts',
-    'main:src/main/services/agent-runtime/checkpoints.test.ts',
     'main:src/main/services/annex-agent-calls.test.ts',
     'main:src/main/services/framebriar/feedback-service.sdk.test.ts',
     'main:src/main/services/group-project-network.sim.test.ts',
@@ -200,13 +205,17 @@ export function assertIoFamilyInventory(entries, options = {}) {
       );
     }
     for (const [file, projectName] of byFile) {
-      if (projectName === 'io' || !COVERED_HANDOFF_FAMILY_PATTERN.test(file)) {
+      if (projectName === 'io') {
+        continue;
+      }
+      const family = COVERED_REAL_GIT_FAMILIES.find(({ pattern }) => pattern.test(file));
+      if (!family) {
         continue;
       }
       const source = options.readSource(file);
       assert.ok(
         !hasRealGitEvidence(source),
-        `Real-git handoff suite ${file} must be classified as *.git.test.ts in project io, found in ${projectName}`,
+        `Real-git ${family.name} suite ${file} must be classified as *.git.test.ts in project io, found in ${projectName}`,
       );
     }
   }

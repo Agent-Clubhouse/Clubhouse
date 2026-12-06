@@ -59,13 +59,13 @@ const integrationAliases = {
 export const ioProjectInclude = ['src/main/**/*.git.test.ts'];
 
 const heavyTransferMainFiles = [
-  'src/main/services/agent-runtime/checkpoints.test.ts',
   'src/main/services/annex-agent-calls.test.ts',
   'src/main/services/framebriar/feedback-service.sdk.test.ts',
   'src/main/services/group-project-network.sim.test.ts',
   'src/main/services/read-only-repository-changes.test.ts',
 ];
 const heavyTransferIoFiles = [
+  'src/main/services/agent-runtime/checkpoints.git.test.ts',
   'src/main/services/handoff-apply.git.test.ts',
   'src/main/services/handoff-host-transfer.git.test.ts',
   'src/main/services/handoff-preparations.git.test.ts',
@@ -90,13 +90,21 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
   test: {
     ...sharedTestConfig,
     globalSetup: ['./test/global-setup.ts'],
+    // Coverage runs only when `--coverage` is passed (nightly Linux Validate, #4530).
+    // No thresholds are declared until real merged floors are observed from scheduled runs.
     coverage: {
-      thresholds: {
-        lines: 60,
-        branches: 50,
-        functions: 60,
-        statements: 60,
-      },
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: [
+        'src/**/*.test.{ts,tsx}',
+        'src/**/*.spec.{ts,tsx}',
+        'src/**/*.qa.ts',
+        'src/**/*.d.ts',
+        'src/**/__mocks__/**',
+        'src/**/__fixtures__/**',
+        'src/**/__test-utils__/**',
+        'src/**/__tests__/**',
+      ],
     },
     projects: [
       {

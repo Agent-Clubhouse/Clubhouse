@@ -37,7 +37,7 @@ import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackI
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
-import { previewRemoteChatFile, resolveRemoteChatLink, statRemoteChatPaths } from './annex-chat-files';
+import { importRemoteChatImage, previewRemoteChatFile, resolveRemoteChatLink, retryRemoteChatHandshake, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
 import {
   GRANT_TOOLS_PATH,
@@ -4136,12 +4136,18 @@ export function requestChatImageUpload(machine: string, agentId: string, data: U
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
 
-/** File chips, previews and links in a remote chat (#4668), from the host's /stat, /content and /link routes. */
+/** File chips, previews, links and local image imports in a remote chat (#4668). */
 export const remoteChatFiles = {
   stat: (machine: string, agentId: string, paths: string[]) => statRemoteChatPaths(requestSatelliteRaw, machine, agentId, paths),
   preview: (machine: string, agentId: string, filePath: string) => previewRemoteChatFile(requestSatelliteRaw, machine, agentId, filePath),
   link: (machine: string, agentId: string, href: string) => resolveRemoteChatLink(requestSatelliteRaw, machine, agentId, href),
+  importLocalImage: (machine: string, agentId: string, src: string) => importRemoteChatImage(requestSatelliteRaw, machine, agentId, src),
 };
+
+/** Explicit chat CLI handshake retry for a durable agent on its paired host (#4668). */
+export function retryRemoteAgentHandshake(machine: string, agentId: string) {
+  return retryRemoteChatHandshake(requestSatelliteRaw, machine, agentId);
+}
 
 /** A remote headless run's transcript (#4668), from the host's run records. */
 export const remoteRunTranscript = {
@@ -4945,6 +4951,56 @@ export async function requestAppSettings(fingerprint: string, patch?: RemoteAppS
   return body;
 }
 
+function isValidGitNumstatEntry(value: unknown): value is import('../../shared/types').GitNumstatEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.path === 'string'
+    && typeof e.added === 'number'
+    && Number.isSafeInteger(e.added)
+    && e.added >= 0
+    && typeof e.removed === 'number'
+    && Number.isSafeInteger(e.removed)
+    && e.removed >= 0
+    && typeof e.binary === 'boolean'
+  );
+}
+
+function isValidRemoteWorktreeEntry(value: unknown): value is import('../../shared/remote-worktree').RemoteWorktreeEntry {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const e = value as Record<string, unknown>;
+  return (
+    typeof e.path === 'string'
+    && typeof e.label === 'string'
+    && typeof e.branch === 'string'
+    && typeof e.isBare === 'boolean'
+    && (e.agentId === undefined || typeof e.agentId === 'string')
+    && (e.agentRoot === undefined || typeof e.agentRoot === 'string')
+  );
+}
+
+function parseRemoteGitList<T>(
+  result: unknown,
+  isValidItem: (value: unknown) => value is T,
+  errorMessage: string,
+): import('../../shared/remote-worktree').RemoteGitListResult<T> {
+  // Backward-compatible with older hosts that returned a bare array.
+  if (Array.isArray(result)) {
+    if (!result.every(isValidItem)) throw new Error(errorMessage);
+    return { entries: result, truncated: false };
+  }
+  if (!result || typeof result !== 'object') throw new Error(errorMessage);
+  const { entries, truncated } = result as { entries?: unknown; truncated?: unknown };
+  if (
+    !Array.isArray(entries)
+    || !entries.every(isValidItem)
+    || (truncated !== undefined && typeof truncated !== 'boolean')
+  ) {
+    throw new Error(errorMessage);
+  }
+  return { entries, truncated: truncated === true };
+}
+
 export async function requestGitOperation(
   fingerprint: string,
   projectId: string,
@@ -4968,6 +5024,12 @@ export async function requestGitOperation(
       // Used to build links, so only the "owner/repo" shape is accepted from the host.
       const repo = (result as { repo?: unknown } | null)?.repo;
       return typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : null;
+    }
+    if (operation === 'diff-numstat') {
+      return parseRemoteGitList(result, isValidGitNumstatEntry, 'Invalid git diff-numstat response');
+    }
+    if (operation === 'list-worktrees') {
+      return parseRemoteGitList(result, isValidRemoteWorktreeEntry, 'Invalid git worktrees response');
     }
     // An older host ignores `base` and answers against HEAD: never pass that off as the run's changes.
     if (operation === 'diff' && params.base !== undefined) {

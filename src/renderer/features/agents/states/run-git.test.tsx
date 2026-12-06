@@ -58,9 +58,9 @@ describe('git for a run in a remote project (#4669)', () => {
     expect(gitOperation).not.toHaveBeenCalled();
   });
 
-  it('shows the host’s line counts', async () => {
+  it('shows the host’s line counts (both bounded { entries, truncated } and legacy array shapes)', async () => {
     vi.useFakeTimers();
-    gitOperation.mockResolvedValue([{ path: 'a.ts', added: 3, removed: 1, binary: false }]);
+    gitOperation.mockResolvedValue({ entries: [{ path: 'a.ts', added: 3, removed: 1, binary: false }], truncated: true });
     const { result } = renderHook(() => useDiffStats('/host/repo', sha, 0, { projectId, agentId: parent }));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(result.current).toEqual([{ path: 'a.ts', added: 3, removed: 1, binary: false }]);

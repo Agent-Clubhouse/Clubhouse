@@ -32,10 +32,22 @@ export function createReviewGit(cwd: string, projectId?: string, agentId?: strin
       default: return {};
     }
   };
-  return Object.fromEntries(Object.entries(operations).map(([key, operation]) => [key, (...args: unknown[]) => project
-    ? window.clubhouse.annexClient.gitOperation(project.satelliteId, project.agentId, { operation, ...(agent && { agentId: agent.agentId, expectedWorktreePath: cwd }), ...params(key as keyof ReviewGit, args) })
-    : key === 'diff' && diffPathScope && args[2] === undefined
-      ? (window.clubhouse.git.diff as (...a: unknown[]) => unknown)(cwd, args[0], args[1], undefined, diffPathScope)
-      : (window.clubhouse.git[key as keyof ReviewGit] as (...a: unknown[]) => unknown)(cwd, ...args),
-  ])) as ReviewGit;
+  return Object.fromEntries(Object.entries(operations).map(([key, operation]) => [key, (...args: unknown[]) => {
+    if (!project) {
+      return key === 'diff' && diffPathScope && args[2] === undefined
+        ? (window.clubhouse.git.diff as (...a: unknown[]) => unknown)(cwd, args[0], args[1], undefined, diffPathScope)
+        : (window.clubhouse.git[key as keyof ReviewGit] as (...a: unknown[]) => unknown)(cwd, ...args);
+    }
+    const req = window.clubhouse.annexClient.gitOperation(project.satelliteId, project.agentId, { operation, ...(agent && { agentId: agent.agentId, expectedWorktreePath: cwd }), ...params(key as keyof ReviewGit, args) });
+    if (key === 'diffNumstat') {
+      return req.then((res) => {
+        if (Array.isArray(res)) return res;
+        if (res && typeof res === 'object' && Array.isArray((res as { entries?: unknown }).entries)) {
+          return (res as { entries: unknown[] }).entries;
+        }
+        return [];
+      });
+    }
+    return req;
+  }])) as ReviewGit;
 }

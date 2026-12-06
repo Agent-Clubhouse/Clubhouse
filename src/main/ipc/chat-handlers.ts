@@ -308,11 +308,17 @@ export function registerChatHandlers(): void {
 
   // Local images in agent markdown (#2422): stored as media when they're images, so
   // the renderer shows them by reference and never loads the path itself.
+  // Remote chats import on their host (#4668), never from this computer.
   handleRich(IPC.CHAT.IMPORT_LOCAL_IMAGE, withValidatedArgs(
     [stringArg(), stringArg({ maxLength: 1024 })],
     async (event, agentId, src) => {
       assertRichMedia(event);
-      localPathOnly(agentId);
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        const imported = await (await remoteChatFiles()).importLocalImage(remote.machine, remote.agentId, src);
+        assertRichMedia(event);
+        return imported;
+      }
       return importChatImage(agentId, src);
     },
   ));
@@ -430,6 +436,10 @@ export function registerChatHandlers(): void {
     [stringArg(), stringArg()],
     async (event, projectPath, agentId) => {
       assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
+      const remote = remoteImageTarget(agentId);
+      if (remote) {
+        return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
+      }
       return retryAgentHandshake(projectPath, agentId);
     },
   ));

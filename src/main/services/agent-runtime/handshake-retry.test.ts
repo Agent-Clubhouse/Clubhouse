@@ -236,6 +236,35 @@ describe('explicit scoped handshake retry', () => {
     expect((await retryAgentHandshake(dir, 'a')).status).toBe('cannot_probe'); expect(driver.probe).not.toHaveBeenCalled();
     expect(resolveOrchestrator).toHaveBeenCalled();
   });
+  it('enforces beforeDispatch, beforeCommit and onCommitted fences for remote parity (#4668)', async () => {
+    pause();
+    fs.writeFileSync(script, 'repaired');
+    // 1. beforeDispatch abort stops before probeDriver runs
+    await expect(retryAgentHandshake(dir, 'a', {
+      beforeDispatch: () => { throw new Error('revoked_dispatch'); },
+    })).rejects.toThrow('revoked_dispatch');
+    expect(driver.probe).not.toHaveBeenCalled();
+    expect(driverPausedReason(key())).toBeTruthy();
+
+    // 2. beforeCommit abort stops after probeDriver and BEFORE recordDriverSuccess clears the pause
+    await expect(retryAgentHandshake(dir, 'a', {
+      beforeCommit: () => { throw new Error('revoked_commit'); },
+    })).rejects.toThrow('revoked_commit');
+    expect(driver.probe).toHaveBeenCalledTimes(1);
+    expect(driverPausedReason(key())).toBeTruthy();
+
+    // 3. Passing run clears pause and invokes onCommitted after recordDriverSuccess
+    const onCommitted = vi.fn();
+    expect(await retryAgentHandshake(dir, 'a', { onCommitted })).toMatchObject({ status: 'passed' });
+    expect(onCommitted).toHaveBeenCalledOnce();
+    expect(driverPausedReason(key())).toBeUndefined();
+
+    // 4. Failed probe records a driver failure and invokes onCommitted so a later revocation returns 409
+    fs.writeFileSync(script, 'broken');
+    const onFailedCommitted = vi.fn();
+    expect(await retryAgentHandshake(dir, 'a', { onCommitted: onFailedCommitted })).toMatchObject({ status: 'failed' });
+    expect(onFailedCommitted).toHaveBeenCalledOnce();
+  });
 });
 const policy = vi.hoisted(() => ({ blocked: false }));
 vi.mock('./chat-version-policy', () => ({ evaluateCliVersion: () => policy.blocked ? { status: 'known_bad', message: 'Synthetic policy block' } : { status: 'supported' } }));

@@ -387,17 +387,39 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       - run: npm ci
+      # Scheduled Linux shards run with V8 coverage instrumentation (#4530); their
+      # nightly slow-file durations are therefore noncomparable to uncovered PR/main
+      # or Windows benchmarks.
       - id: unit
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-results-${{ matrix.os }}-${{ matrix.shard }}
           path: test-results.xml
+      # Note: on Linux schedule runs, JUnit durations include V8 coverage overhead
+      # and are not comparable to uncovered benchmarks.
       - name: Summarize slowest unit test files (nightly)
         if: ${{ (success() || failure()) && github.event_name == 'schedule' && steps.unit.outcome != 'skipped' }}
         continue-on-error: true
         run: node scripts/ci/unit-slow-files-report.mjs --junit test-results.xml --os ${{ matrix.os }} --job unit-shard-${{ matrix.shard }} --artifact-name test-results-${{ matrix.os }}-${{ matrix.shard }} --scope partial --step-summary
+      - name: Upload coverage blob (nightly Linux)
+        uses: actions/upload-artifact@v7
+        if: ${{ (success() || failure()) && github.event_name == 'schedule' && runner.os == 'Linux' && steps.unit.outcome != 'skipped' }}
+        with:
+          name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}
+          path: .vitest/blob/blob-${{ matrix.shard }}-2.json
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload coverage shard summary (nightly Linux)
+        uses: actions/upload-artifact@v7
+        if: ${{ (success() || failure()) && github.event_name == 'schedule' && runner.os == 'Linux' && steps.unit.outcome != 'skipped' }}
+        with:
+          name: coverage-shard-summary-${{ matrix.os }}-${{ matrix.shard }}
+          path: coverage-shard/coverage-summary.json
+          retention-days: 7
+          if-no-files-found: warn
 
   unit-heavy-windows:
     needs: changes
@@ -1070,6 +1092,54 @@ jobs:
           done
       - name: Check the glibc floor of native modules
         run: scripts/ci/check-linux-glibc.sh 2.36
+
+  # Nightly Linux V8 coverage merge (#4530). Runs only on schedule after the two
+  # Linux unit shards finish, merging their Vitest blob reports with built-in
+  # `--merge-reports` (reporter-only, no tests rerun) without new caches or
+  # expanded token permissions.
+  coverage-summary:
+    needs: [changes, unit-and-component]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.changes.result == 'success' && (needs.unit-and-component.result == 'success' || needs.unit-and-component.result == 'failure') }}
+    name: Coverage Summary (ubuntu-latest, nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.4'
+          cache: npm
+      - run: npm ci
+      - name: Download Linux coverage blobs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-blob-ubuntu-latest-*
+          path: .vitest/blob
+          merge-multiple: true
+      - name: Verify both Linux shard blobs are present
+        run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary
+      - name: Download Linux coverage shard summaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-shard-summary-ubuntu-latest-*
+          path: coverage-shard-summaries
+      # Evidence that each shard ran with active V8 instrumentation (not a
+      # coverage quality floor or independent validation of serialized blobs).
+      - name: Verify both Linux shard summaries show active instrumentation
+        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary
+      # Built-in Vitest merge replays shard results (preserving non-zero exit if
+      # either Linux shard failed) and merges V8 coverage maps without rerunning tests.
+      - name: Merge Linux coverage blobs with Vitest
+        run: npx vitest run --merge-reports=.vitest/blob --reporter=default --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-merged
+      - name: Publish merged coverage summary
+        env:
+          REPO_ROOT: ${{ github.workspace }}
+          RUN_SHA: ${{ github.sha }}
+        run: node scripts/ci/coverage-summary.mjs --summary coverage-merged/coverage-summary.json --repo-root "$REPO_ROOT" --sha "$RUN_SHA" --step-summary
 
   # Windows and macOS don't gate ordinary PRs, so pushes to main and the daily
   # run are where they're checked. Any failed job there is reported on one open
