@@ -116,7 +116,9 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
   const reviewSection = view.kind === 'all' ? directory.sections.find((s) => s.key === 'review') : undefined;
   const visibleSections = reviewSection ? directory.sections.filter((s) => s.key !== 'review') : directory.sections;
   const legacyCount = reviewSection?.groups.length ?? 0;
-  const legacyLabel = legacyCount === 1 ? '1 group needs a scope' : `${legacyCount} groups need a scope`;
+  const legacyLabel = searching
+    ? (legacyCount === 1 ? '1 matching group needs a scope' : `${legacyCount} matching groups need a scope`)
+    : (legacyCount === 1 ? '1 group needs a scope' : `${legacyCount} groups need a scope`);
 
   const title = view.kind === 'review'
     ? NEEDS_REVIEW_HEADING
@@ -201,8 +203,8 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
             className="mt-4 flex h-9 items-center justify-between gap-3 border-t border-surface-0 px-2.5 pt-2"
             data-testid="group-projects-legacy-row"
           >
-            <span className="min-w-0 truncate text-xs text-ctp-subtext1">{legacyLabel}</span>
-            <Button onClick={() => onViewChange({ kind: 'review' })}>Review</Button>
+            <span id="group-projects-legacy-summary" className="min-w-0 truncate text-xs text-ctp-subtext1">{legacyLabel}</span>
+            <Button aria-describedby="group-projects-legacy-summary" onClick={() => onViewChange({ kind: 'review' })}>Review</Button>
           </div>
         )}
       </div>

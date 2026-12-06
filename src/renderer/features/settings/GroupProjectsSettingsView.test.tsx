@@ -31,16 +31,15 @@ function openCreate() {
 function select(name = 'Alpha', section: string | null = 'Details') {
   const back = screen.queryByRole('button', { name: /^Back to/ });
   if (back) fireEvent.click(back);
-  if (!screen.queryByRole('button', { name })) {
-    const legacyRow = screen.queryByTestId('group-projects-legacy-row');
-    if (legacyRow) fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
-    else {
-      const allBtn = screen.queryByRole('button', { name: 'All groups' });
-      if (allBtn) fireEvent.click(allBtn);
-    }
-  }
   fireEvent.click(screen.getByRole('button', { name }));
   if (section) fireEvent.click(screen.getByRole('button', { name: section }));
+}
+
+/** Navigate from the main hub into the legacy scope review list. */
+function openLegacyReview() {
+  const back = screen.queryByRole('button', { name: /^Back to/ });
+  if (back) fireEvent.click(back);
+  fireEvent.click(within(screen.getByTestId('group-projects-legacy-row')).getByRole('button', { name: 'Review' }));
 }
 
 describe('GroupProjectsSettingsView', () => {
@@ -54,6 +53,7 @@ describe('GroupProjectsSettingsView', () => {
   it('opens a group project from a row in its workspace, in place, on Details when asked', async () => {
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta');
     expect(await screen.findByLabelText('Name')).toHaveValue('Beta');
     // Settings keeps the group in the page: the main pane's route is untouched.
@@ -75,6 +75,7 @@ describe('GroupProjectsSettingsView', () => {
   it('shows notification configuration without a manual migration action', async () => {
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta', 'Permissions');
     expect(await screen.findByRole('status', { name: 'Post notifications' })).toHaveTextContent('Post notifications: On');
     expect(screen.queryByRole('button', { name: 'Use post notifications' })).not.toBeInTheDocument();
@@ -84,6 +85,7 @@ describe('GroupProjectsSettingsView', () => {
     const setOwnGrant = vi.spyOn(window.clubhouse.groupProject, 'setOwnGrant');
     render(<GroupProjectsSettingsView />);
     await screen.findByRole('button', { name: 'Alpha' });
+    openLegacyReview();
     select('Beta', 'Permissions');
     const wake = await screen.findByLabelText('Wake sleeping members');
     fireEvent.change(wake, { target: { value: 'allow' } });
@@ -219,7 +221,10 @@ describe('GroupProjectsSettingsView', () => {
     });
     expect(result.current.project).toEqual(next);
     expect(useGroupProjectStore.getState().projects[0].metadata).toEqual(alpha.metadata);
+    openLegacyReview();
     select('Beta');
+    fireEvent.click(screen.getByRole('button', { name: /^Back to/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'All groups' }));
     select('Renamed');
     expect(screen.getByLabelText('Instructions')).toHaveValue(next.instructions);
   });
@@ -277,6 +282,7 @@ describe('GroupProjectsSettingsView', () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(screen.getByRole('button', { name: 'Saving...' })).toBeDisabled();
+    openLegacyReview();
     select('Beta');
     fireEvent.change(screen.getByLabelText('Instructions'), { target: { value: 'Beta unsaved draft' } });
     await act(async () => {
@@ -351,6 +357,7 @@ describe('GroupProjectsSettingsView', () => {
       vi.spyOn(window.clubhouse.groupProject, 'setScope').mockRejectedValue(new Error('The members who would leave have changed.'));
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
+      openLegacyReview();
       select('Beta');
       const editor = screen.getByRole('region', { name: 'Scope' });
       fireEvent.click(within(editor).getByRole('button', { name: 'Review change' }));

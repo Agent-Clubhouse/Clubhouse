@@ -115,7 +115,9 @@ describe('GroupProjectsHub list', () => {
 
     const legacyRow = screen.getByTestId('group-projects-legacy-row');
     expect(legacyRow).toHaveTextContent('3 groups need a scope');
-    fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
+    const reviewButton = within(legacyRow).getByRole('button', { name: 'Review' });
+    expect(reviewButton).toHaveAccessibleDescription('3 groups need a scope');
+    fireEvent.click(reviewButton);
 
     expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Needs scope review');
     expect(screen.queryByTestId('group-projects-legacy-row')).not.toBeInTheDocument();
@@ -157,6 +159,11 @@ describe('GroupProjectsHub list', () => {
     expect(screen.queryByRole('button', { name: 'Daily coordination' })).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: 'atlas' } });
     expect(screen.getByRole('button', { name: 'Release checks' })).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'legacy' } });
+    expect(screen.getByText('1 group project')).toBeInTheDocument();
+    expect(screen.getByTestId('group-projects-legacy-row')).toHaveTextContent('1 matching group needs a scope');
+    expect(within(screen.getByTestId('group-projects-legacy-row')).getByRole('button', { name: 'Review' }))
+      .toHaveAccessibleDescription('1 matching group needs a scope');
     fireEvent.change(search, { target: { value: 'zzz' } });
     expect(screen.getByText('No matches.')).toBeInTheDocument();
     expect(screen.queryByText('No group projects yet.')).not.toBeInTheDocument();
