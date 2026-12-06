@@ -700,4 +700,46 @@ describe('ScribeStore bounded storage, retention, schemas, search, and isolation
     const openFindings = await store.listFindings({ scribeId: 'scribe-iso', status: 'open' });
     expect(openFindings.items.map((f) => f.id)).toContain(emitted.finding.id);
   });
+
+  it('getScribeRecordCounts caches unchanged segments by (size, mtimeMs) and invalidates when new events append (#4757)', async () => {
+    const now = 1_765_000_000_000;
+    const store = new ScribeStore({ baseDir: env.baseDir, now: () => now });
+    await store.registerScribe({ id: 'scribe-cache', status: 'active' });
+    await store.appendRawEvent('scribe-cache', makeEvent({ seq: 1, ts: now, matchedRegistrationIds: ['scribe-cache'] }));
+    await store.recordEpisode({
+      schemaVersion: 1,
+      scribeId: 'scribe-cache',
+      pass: 1,
+      cursorFrom: 0,
+      cursorTo: 1,
+      summary: 'Pass one.',
+      observedCounts: { turns: 1 },
+      openThreads: [],
+      evidenceRefs: [{ eventSeq: 1 }],
+      findingIds: [],
+    });
+
+    const rawDir = path.join(env.baseDir, 'scribe', 'raw', 'scribe-cache');
+    const rawFile = path.join(rawDir, fs.readdirSync(rawDir)[0]);
+    const fixedTime = new Date(now);
+    fs.utimesSync(rawFile, fixedTime, fixedTime);
+
+    const first = await store.getScribeRecordCounts('scribe-cache');
+    expect(first).toEqual({ rawEventCount: 1, episodeCount: 1, openFindingsCount: 0 });
+
+    // Prove (size, mtimeMs) cache hit: overwrite raw segment with same byte length and identical mtime;
+    // a cached read must not re-parse disk content and keeps returning rawEventCount = 1.
+    const origContent = fs.readFileSync(rawFile, 'utf8');
+    fs.writeFileSync(rawFile, ' '.repeat(Buffer.byteLength(origContent, 'utf8')));
+    fs.utimesSync(rawFile, fixedTime, fixedTime);
+
+    const cached = await store.getScribeRecordCounts('scribe-cache');
+    expect(cached).toEqual({ rawEventCount: 1, episodeCount: 1, openFindingsCount: 0 });
+
+    // Restore content and append a second event: size changes, invalidating the cache entry.
+    fs.writeFileSync(rawFile, origContent);
+    await store.appendRawEvent('scribe-cache', makeEvent({ seq: 2, ts: now + 10, matchedRegistrationIds: ['scribe-cache'] }));
+    const refreshed = await store.getScribeRecordCounts('scribe-cache');
+    expect(refreshed).toEqual({ rawEventCount: 2, episodeCount: 1, openFindingsCount: 0 });
+  });
 });

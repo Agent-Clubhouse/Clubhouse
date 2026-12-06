@@ -1559,13 +1559,20 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
   });
 
   describe('debug view (#3188)', () => {
-    afterEach(() => { cleanup(); useDispatcherDebugStore.setState({ on: false, workOpen: false }); });
+    afterEach(() => {
+      cleanup();
+      vi.restoreAllMocks();
+      useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
+    });
 
     it('shows no controller row while the debug view is off', async () => {
+      const helpersSpy = vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers');
       turnOn();
       await renderSidebar(<ChromeSidebar />);
       expect(screen.getByTestId('dispatcher-row')).toBeTruthy();
       expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
+      expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
+      expect(helpersSpy).not.toHaveBeenCalled();
     });
 
     it('shows the controller row under the Dispatcher\'s, which opens its chat in the Dispatcher\'s view', async () => {
@@ -1589,6 +1596,81 @@ describe('ChromeSidebar Dispatcher (#2538)', () => {
       expect(useDispatcherDebugStore.getState().workOpen).toBe(false);
       expect(chat.getAttribute('data-active')).toBe('true');
       expect(item.getAttribute('aria-selected')).toBe('false');
+    });
+
+    it('nests controller helpers and scribes under Dispatcher controller when debug is on, and hides them when debug turns off (#4757)', async () => {
+      turnOn();
+      vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({
+        helpers: [{
+          agentId: 'ctrl_h1',
+          name: 'ci-triage',
+          status: 'running',
+          provider: 'claude-code',
+          model: 'sonnet',
+          effort: 'high',
+          createdAt: '2026-12-05T10:00:00.000Z',
+          startedAt: 1000,
+        }],
+        scribes: [{
+          scribeId: 'watch-1',
+          title: 'Overnight watch',
+          status: 'active',
+          running: true,
+          activeHelperAgentId: 'scribe_p2',
+          latestHelperAgentId: 'scribe_p2',
+          provider: 'codex-cli',
+          model: 'gpt-5-mini',
+          effort: 'low',
+          expiresAt: new Date(Date.now() + 2 * 3_600_000 + 15 * 60_000).toISOString(),
+          createdAt: 1000,
+          updatedAt: 2000,
+          lastPass: 2,
+          lastPassAt: 1900,
+          cursor: 14,
+          brief: 'Watch agents.',
+          goals: [],
+          workingNotes: null,
+          rawEventCount: 12,
+          episodeCount: 2,
+          openFindingsCount: 0,
+          spend: { inputTokens: 500, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 100, reasoningTokens: null, turns: 2 },
+        }],
+      });
+
+      act(() => { useDispatcherDebugStore.setState({ on: true }); });
+      await renderSidebar(<ChromeSidebar />);
+
+      const children = await screen.findByTestId('dispatcher-debug-children');
+      const work = screen.getByTestId('dispatcher-work-row');
+      expect(!!(work.compareDocumentPosition(children) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+      const helperRow = within(children).getByTestId('dispatcher-debug-helper-ctrl_h1');
+      expect(within(helperRow).getByTestId('debug-row-kind').textContent).toBe('Helper');
+      expect(within(helperRow).getByTestId('debug-row-model-badge').textContent).toContain('sonnet');
+      expect(within(helperRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
+
+      const scribeRow = within(children).getByTestId('dispatcher-debug-scribe-watch-1');
+      expect(within(scribeRow).getByTestId('debug-row-kind').textContent).toBe('Scribe');
+      expect(within(scribeRow).getByTestId('debug-row-model-badge').textContent).toContain('gpt-5-mini');
+      expect(within(scribeRow).getByTestId('debug-row-expiry').textContent).toMatch(/left$/);
+      expect(within(scribeRow).getByRole('treeitem')).toHaveAttribute('aria-level', '3');
+
+      // Clicking a helper selects it in Dispatcher view without touching agentStore.
+      await act(async () => { fireEvent.click(helperRow); });
+      expect(useUIStore.getState().dispatcherOpen).toBe(true);
+      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'helper', agentId: 'ctrl_h1' });
+      expect(useAgentStore.getState().agents['ctrl_h1']).toBeUndefined();
+      expect(useAgentStore.getState().agents['scribe_p2']).toBeUndefined();
+
+      // Clicking a scribe selects it in Dispatcher view.
+      await act(async () => { fireEvent.click(scribeRow); });
+      expect(useDispatcherDebugStore.getState().debugTarget).toEqual({ kind: 'scribe', scribeId: 'watch-1', agentId: 'scribe_p2' });
+
+      // Turning debug off immediately removes nested rows and clears cached debug state.
+      act(() => { useDispatcherDebugStore.getState().setOn(false); });
+      expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
+      expect(useDispatcherDebugStore.getState().helpers).toEqual([]);
+      expect(useDispatcherDebugStore.getState().scribes).toEqual([]);
     });
   });
 

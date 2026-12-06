@@ -533,6 +533,8 @@ export class ScribeStore {
   private readonly activeEpisodeSegments = new Map<string, ActiveSegmentState>();
   private readonly knownRawSegmentMaxSeq = new Map<string, { maxEventSeq: number | null; hasUnknownSeq: boolean }>();
   private readonly backpressureState = new Map<string, BackpressureTracker>();
+  /** Per-segment parsed record counts keyed by segment path + (size, mtimeMs), read outside `serialize` (#4757). */
+  private readonly segmentCountCache = new Map<string, { size: number; mtimeMs: number; count: number }>();
   private segmentCounter = 0;
 
   // Serializes all disk mutations and reloads so concurrent writes/rotations/prunes cannot race.
@@ -1802,6 +1804,75 @@ export class ScribeStore {
   }
 
   // ── Storage Stats ──────────────────────────────────────────────────────────
+
+  /** Fast in-memory open-findings count for one scribe; does not read JSONL tiers or contend on writes (#4757). */
+  async getOpenFindingsCount(scribeId: string): Promise<number> {
+    const safeId = validateScribeId(scribeId, 'scribeId');
+    if (!this.loaded) {
+      await this.serialize(() => this.ensureLoaded());
+    }
+    let openFindingsCount = 0;
+    for (const f of this.findings.values()) {
+      if (f.scribeId === safeId && f.status === 'open') openFindingsCount++;
+    }
+    return openFindingsCount;
+  }
+
+  private async countCachedTierRecords<T>(
+    segments: ReadonlyArray<{ filePath: string; size: number; mtimeMs: number }>,
+    matches: (record: T) => boolean,
+  ): Promise<number> {
+    let total = 0;
+    for (const seg of segments) {
+      const cached = this.segmentCountCache.get(seg.filePath);
+      if (cached && cached.size === seg.size && cached.mtimeMs === seg.mtimeMs) {
+        total += cached.count;
+        continue;
+      }
+      try {
+        const content = await fsp.readFile(seg.filePath, 'utf8');
+        let count = 0;
+        for (const rec of parseJsonlTolerant<T>(content)) {
+          if (matches(rec)) count++;
+        }
+        if (this.segmentCountCache.size >= 2000) this.segmentCountCache.clear();
+        this.segmentCountCache.set(seg.filePath, { size: seg.size, mtimeMs: seg.mtimeMs, count });
+        total += count;
+      } catch {
+        // telemetry-exempt: skip segment removed or unreadable during read-only count
+      }
+    }
+    return total;
+  }
+
+  /**
+   * Read-only record counts for one scribe, used on demand by Dispatcher debug detail (#4757).
+   * Runs JSONL segment scans outside `this.serialize` with (size, mtimeMs) caching so debug reads
+   * never block collector appends or episode writes.
+   */
+  async getScribeRecordCounts(scribeId: string): Promise<{ rawEventCount: number; episodeCount: number; openFindingsCount: number }> {
+    const safeId = validateScribeId(scribeId, 'scribeId');
+    const openFindingsCount = await this.getOpenFindingsCount(safeId);
+    const root = this.getRootPath();
+
+    const [rawSegments, epSegments] = await Promise.all([
+      listTierSegments(root, 'raw', { scribeId: safeId }),
+      listTierSegments(root, 'episodes', { scribeId: safeId }),
+    ]);
+
+    const [rawEventCount, episodeCount] = await Promise.all([
+      this.countCachedTierRecords<ScribeRawRecord>(
+        rawSegments,
+        (rec) => !!rec && typeof rec === 'object' && rec.kind === 'event' && rec.scribeId === safeId,
+      ),
+      this.countCachedTierRecords<ScribeEpisode>(
+        epSegments,
+        (ep) => !!ep && typeof ep === 'object' && ep.scribeId === safeId,
+      ),
+    ]);
+
+    return { rawEventCount, episodeCount, openFindingsCount };
+  }
 
   getStorageStats(): Promise<ScribeStorageStats> {
     return this.serialize(async () => {

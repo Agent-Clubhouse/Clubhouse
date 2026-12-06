@@ -68,21 +68,69 @@ describe('DispatcherView debug view (#3188)', () => {
     expect(screen.queryByTestId('dispatcher-work-view')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
   });
+
+  it('shows a read-only helper or scribe stream when selected in debug mode, and returns to chat when debug turns off (#4757)', async () => {
+    vi.spyOn(window.clubhouse.dispatcher.inspector, 'scribeDetail').mockResolvedValue({
+      scribe: {
+        scribeId: 'sc-1',
+        title: 'Wave watch',
+        status: 'active',
+        running: false,
+        activeHelperAgentId: null,
+        latestHelperAgentId: null,
+        provider: 'codex-cli',
+        model: 'gpt-5-mini',
+        effort: null,
+        expiresAt: null,
+        createdAt: 1,
+        updatedAt: 1,
+        lastPass: 0,
+        lastPassAt: null,
+        cursor: 0,
+        brief: 'Watch agents.',
+        goals: [],
+        workingNotes: null,
+        rawEventCount: 0,
+        episodeCount: 0,
+        openFindingsCount: 0,
+        spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 0 },
+      },
+      recentEpisodes: [],
+      passHelpers: [],
+    });
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });
+    await act(async () => {
+      useDispatcherDebugStore.setState({ on: true, debugTarget: { kind: 'helper', agentId: 'ctrl_h1' } });
+    });
+    await renderSettled(<DispatcherView />);
+    expect(screen.getByTestId('dispatcher-helper-debug-view').getAttribute('data-agent-id')).toBe('ctrl_h1');
+    expect(screen.queryByTestId('runtime-pane')).toBeNull();
+
+    await act(async () => {
+      useDispatcherDebugStore.setState({ debugTarget: { kind: 'scribe', scribeId: 'sc-1', agentId: null } });
+    });
+    expect(await screen.findByTestId('dispatcher-scribe-debug-view')).toBeInTheDocument();
+
+    await act(async () => { useDispatcherDebugStore.getState().setOn(false); });
+    expect(screen.queryByTestId('dispatcher-scribe-debug-view')).toBeNull();
+    expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
+    vi.restoreAllMocks();
+  });
 });
 
 describe('DispatcherView Inspect tab (#3912)', () => {
   const inspector = () => window.clubhouse.dispatcher.inspector;
-  const calls = () => [inspector().instructions, inspector().skills, inspector().memoryIndex, inspector().memoryAccess]
+  const calls = () => [inspector().instructions, inspector().skills, inspector().memoryIndex, inspector().memoryAccess, inspector().helpers]
     .map((fn) => vi.mocked(fn).mock.calls.length);
 
   beforeEach(() => {
-    for (const name of ['instructions', 'skills', 'memoryIndex', 'memoryAccess'] as const) vi.spyOn(inspector(), name);
+    for (const name of ['instructions', 'skills', 'memoryIndex', 'memoryAccess', 'helpers'] as const) vi.spyOn(inspector(), name);
     useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } });
   });
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-    useDispatcherDebugStore.setState({ on: false, workOpen: false });
+    useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
   });
 
   it('has no tabs and fetches nothing with debug off', async () => {
@@ -91,7 +139,7 @@ describe('DispatcherView Inspect tab (#3912)', () => {
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByTestId('dispatcher-tab-inspect')).toBeNull();
     expect(screen.getByTestId('runtime-pane').textContent).toBe('disp');
-    expect(calls()).toEqual([0, 0, 0, 0]);
+    expect(calls()).toEqual([0, 0, 0, 0, 0]);
   });
 
   it('offers Chat and Inspect with debug on, fetching only once Inspect is chosen, with the chat kept mounted', async () => {
@@ -100,11 +148,11 @@ describe('DispatcherView Inspect tab (#3912)', () => {
     const tabs = screen.getByRole('tablist', { name: 'Dispatcher view' });
     expect(within(tabs).getAllByRole('tab').map((t) => t.textContent)).toEqual(['Chat', 'Inspect']);
     expect(screen.getByTestId('dispatcher-tab-chat').getAttribute('aria-selected')).toBe('true');
-    expect(calls()).toEqual([0, 0, 0, 0]);
+    expect(calls()).toEqual([0, 0, 0, 0, 0]);
 
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-inspect')); });
     expect(await screen.findByTestId('dispatcher-inspector')).toBeTruthy();
-    await waitFor(() => expect(calls()).toEqual([1, 1, 1, 1]));
+    await waitFor(() => expect(calls()).toEqual([1, 1, 1, 1, 1]));
     // Hidden, not unmounted: the chat keeps its state.
     expect(screen.getByTestId('runtime-pane')).toBeTruthy();
     expect(screen.getByTestId('dispatcher-chat-panel').className).toContain('hidden');

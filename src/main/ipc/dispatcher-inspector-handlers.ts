@@ -16,10 +16,15 @@ import { getAllProviders } from '../orchestrators';
 import { appLog } from '../services/log-service';
 import { getDispatcherRoleAgent } from '../services/dispatcher/dispatcher-service';
 import { agentRegistry } from '../services/agent-registry';
+import { listHelpersEverywhere } from '../services/helper-index';
+import { isTrackedScribePassHelper } from '../services/scribe/scribe-helper-tracker';
+import { getScribeStore } from '../services/scribe/scribe-store';
 import { getDispatcherChatPath, getDispatcherMemoryPath, getDispatcherPath } from '../services/dispatcher/dispatcher-paths';
 import {
-  assertDispatcherDebugOn, inspectInstructions, inspectMemoryAccess, inspectMemoryIndex, inspectMemoryPage,
-  inspectSkill, inspectSkills, InspectorError, type InspectorContext,
+  assertDispatcherDebugOn, inspectHelpers, inspectInstructions, inspectMemoryAccess, inspectMemoryIndex,
+  inspectMemoryPage, inspectScribeDetail, inspectSkill, inspectSkills, InspectorError,
+  MAX_PASS_HELPERS_LISTED, RECENT_DISPOSED_HELPER_WINDOW_MS,
+  type InspectorContext, type InspectorHelperSourceEntry, type InspectorScribeDataSource,
 } from '../services/dispatcher/dispatcher-inspector';
 
 const NS = 'core:dispatcher';
@@ -42,12 +47,86 @@ export function roleSession(role: DispatcherRole): InspectorRoleSession {
   };
 }
 
+const SCRIBE_PASS_PREFIX_RE = /^scribe-(.+)-p\d+$/;
+
+function createdTimeMs(iso: string | undefined): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function listControllerHelpersForInspector(): Promise<InspectorHelperSourceEntry[]> {
+  const controller = getDispatcherRoleAgent('work');
+  if (!controller) return [];
+  const entries = await listHelpersEverywhere(getDispatcherPath(), controller.agentId, { includeDisposed: true });
+  const nowMs = Date.now();
+  const mapped: InspectorHelperSourceEntry[] = entries
+    .filter((entry) => entry.controllerHelper === true || entry.config.controllerHelper === true)
+    .map((entry) => {
+      const registration = agentRegistry.get(entry.config.id);
+      return {
+        config: entry.config,
+        controllerHelper: true as const,
+        running: !!registration,
+        runningProvider: registration?.orchestrator ?? null,
+        startedAt: registration ? agentRegistry.conversationStartedAt(entry.config.id) : null,
+      };
+    });
+
+  // Sort newest first (live before disposed) and cap accumulated disposed pass helpers per scribe
+  // plus prune stale disposed generic helpers early so long-running sessions stay bounded.
+  mapped.sort((a, b) =>
+    Number(b.running) - Number(a.running)
+    || Number(!b.config.disposedAt) - Number(!a.config.disposedAt)
+    || createdTimeMs(b.config.createdAt) - createdTimeMs(a.config.createdAt)
+    || a.config.id.localeCompare(b.config.id));
+
+  const disposedPassesPerScribe = new Map<string, number>();
+  const bounded: InspectorHelperSourceEntry[] = [];
+  for (const entry of mapped) {
+    if (entry.running || !entry.config.disposedAt) {
+      bounded.push(entry);
+      continue;
+    }
+    const passMatch = SCRIBE_PASS_PREFIX_RE.exec(entry.config.name);
+    if (entry.config.scribe === true || passMatch) {
+      const key = passMatch?.[1] ?? '__other_scribe__';
+      const seen = disposedPassesPerScribe.get(key) ?? 0;
+      // Keep one extra entry over MAX_PASS_HELPERS_LISTED so inspectScribeDetail accurately reports truncation.
+      if (seen > MAX_PASS_HELPERS_LISTED) continue;
+      disposedPassesPerScribe.set(key, seen + 1);
+      bounded.push(entry);
+      continue;
+    }
+    const disposedMs = createdTimeMs(entry.config.disposedAt);
+    if (disposedMs > 0 && nowMs - disposedMs <= RECENT_DISPOSED_HELPER_WINDOW_MS) {
+      bounded.push(entry);
+    }
+  }
+  return bounded;
+}
+
+function scribeDataForInspector(): InspectorScribeDataSource {
+  const store = getScribeStore();
+  return {
+    listScribes: () => store.listScribes(),
+    getScribe: (scribeId) => store.getScribe(scribeId),
+    getOpenFindingsCount: (scribeId) => store.getOpenFindingsCount(scribeId),
+    getCounts: (scribeId) => store.getScribeRecordCounts(scribeId),
+    readRecentEpisodes: async (scribeId, limit) => (await store.readEpisodes({ scribeId, limit, order: 'desc' })).items,
+    isAgentRunning: (agentId) => !!agentRegistry.get(agentId),
+    isTrackedScribePassHelper,
+  };
+}
+
 export function inspectorContext(): InspectorContext {
   return {
     folders: { work: getDispatcherPath(), chat: getDispatcherChatPath() },
     memoryRoot: getDispatcherMemoryPath(),
     providers: getAllProviders(),
     session: roleSession,
+    listControllerHelpers: listControllerHelpersForInspector,
+    scribeData: scribeDataForInspector(),
   };
 }
 
@@ -77,5 +156,8 @@ export function registerDispatcherInspectorHandlers(): void {
   ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, (_event, page: unknown) =>
     guarded('memory_page', (ctx) => inspectMemoryPage(ctx, page as string)));
   ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS, () => guarded('memory_access', inspectMemoryAccess));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_HELPERS, () => guarded('helpers', inspectHelpers));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, (_event, scribeId: unknown) =>
+    guarded('scribe_detail', (ctx) => inspectScribeDetail(ctx, scribeId as string)));
 }
 
