@@ -414,4 +414,29 @@ describe('Scribe MCP tools and agent.observe grant gating (#4754)', () => {
       Date.parse(JSON.parse(started.content[0].text).expiresAt),
     );
   });
+
+  it('exposes zero-token scribe_calibration_summary exclusively to the Dispatcher controller (#4758 PR A)', async () => {
+    const dispNames = new Set(getScopedToolList('dispatcher').map((t) => t.name));
+    expect(dispNames.has('scribe_calibration_summary')).toBe(true);
+    // Token-spending synthesis/shadow tools are NOT shipped in PR A.
+    expect(dispNames.has('scribe_run_synthesis')).toBe(false);
+    expect(dispNames.has('scribe_run_shadow')).toBe(false);
+
+    for (const nonController of ['chat', 'plain', 'scribe-helper'] as const) {
+      const names = new Set(getScopedToolList(nonController).map((t) => t.name));
+      expect(names.has('scribe_calibration_summary'), `${nonController} must not see scribe_calibration_summary`).toBe(false);
+      const refused = await callTool(nonController, 'scribe_calibration_summary', {});
+      expect(refused.isError).toBe(true);
+    }
+
+    // Zero-token calibration summary succeeds cleanly for Dispatcher.
+    const calRes = await callTool('dispatcher', 'scribe_calibration_summary', {});
+    expect(calRes.isError, calRes.content[0]?.text).toBeFalsy();
+    const calBody = JSON.parse(calRes.content[0].text);
+    expect(calBody).toMatchObject({
+      applyMode: 'proposal_only',
+      autoApplied: false,
+      memoryMutated: false,
+    });
+  });
 });
