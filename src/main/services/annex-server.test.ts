@@ -13347,6 +13347,50 @@ describe('annex-server', () => {
         }
       });
 
+      it('refuses a session-mode git write with 403 authorization_revoked without calling git when renewed with the same PIN during projectStore.list (#4669)', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        const { port, token } = await startAndPair();
+        const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+        vi.mocked(annexIdentity.computeFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
+        vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(Buffer.from('git-write-session-renew-cert'));
+        const pair = () => request(port, 'POST', '/pair', { pin: annexServer.getStatus().pin, publicKey, pairingMode: 'session' });
+        expect((await pair()).status).toBe(200);
+        const original = annexServer.sessionOnlyPeers().find((peer) => peer.fingerprint === TEST_CONTROLLER.fingerprint);
+        expect(original).toBeDefined();
+        const originalTrust = annexPeers.trustOf(original!);
+        const stageSpy = vi.spyOn(gitService, 'stage').mockResolvedValue({ success: true } as any);
+        try {
+          // Baseline: an active session-mode peer can run the git write before renewal.
+          const baseline = await request(port, 'POST', route('stage'), { path: 'a.txt' }, authHeaders(token));
+          expect(baseline.status).toBe(200);
+          expect(stageSpy).toHaveBeenCalledTimes(1);
+          stageSpy.mockClear();
+
+          let renewedDuringLookup = false;
+          vi.mocked(projectStore.list).mockImplementationOnce((async () => {
+            expect((await pair()).status).toBe(200);
+            const renewed = annexServer.sessionOnlyPeers().find((peer) => peer.fingerprint === TEST_CONTROLLER.fingerprint);
+            expect(renewed).toBeDefined();
+            expect(renewed).not.toBe(original);
+            // Reproduce a same-millisecond renewal invisible to trustOf/operationOwner scalar comparisons.
+            renewed!.pairedAt = original!.pairedAt;
+            expect(annexPeers.trustOf(renewed!)).toEqual(originalTrust);
+            renewedDuringLookup = true;
+            return [{ ...PROJECT, path: folder }];
+          }) as any);
+
+          const reply = await request(port, 'POST', route('stage'), { path: 'a.txt' }, authHeaders(token));
+          expect(renewedDuringLookup).toBe(true);
+          expect(reply.status).toBe(403);
+          expect(JSON.parse(reply.body)).toEqual({ error: 'authorization_revoked' });
+          expect(stageSpy).not.toHaveBeenCalled();
+        } finally {
+          stageSpy.mockRestore();
+          vi.mocked(annexTls.extractPeerCertificateDer).mockReturnValue(undefined);
+          vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        }
+      }, 10_000);
+
       it('refuses a git read reply with 403 authorization_revoked when re-paired while git is reading (#4669)', async () => {
         const { ask } = await link();
         const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat').mockImplementationOnce(async () => {
