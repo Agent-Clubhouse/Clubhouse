@@ -203,6 +203,21 @@ export interface PermissionOption {
 }
 
 /**
+ * Why a provider asked for permission (#4791). `summary` is a short line in
+ * Clubhouse's words; `detail` is the provider's own text; `type`, `code` and
+ * `classifierApprovable` are the provider's raw values, kept for logs.
+ */
+export interface PermissionReason {
+  summary: string;
+  detail?: string;
+  type?: string;
+  code?: string;
+  classifierApprovable?: boolean;
+  /** The provider asks even when the agent runs with full access (a check its bypass mode keeps). */
+  keptInFullAccess?: boolean;
+}
+
+/**
  * Token counts with one convention for every driver: `input` is the total
  * input, cache reads and cache writes included; `cachedInput` is the part of
  * it served from cache and `cacheWrite` the part written to it. (Anthropic
@@ -527,6 +542,8 @@ export interface ChatEventDataMap {
     rawInput?: unknown;
     options: PermissionOption[];
     subagentId?: string;
+    /** Why the CLI asked, when it says so (#4791). */
+    reason?: PermissionReason;
   };
   permission_resolved: {
     requestId: string;

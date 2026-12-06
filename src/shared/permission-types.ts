@@ -4,6 +4,8 @@
  * Copilot CLI / Codex CLI agents.
  */
 
+import type { PermissionReason } from './chat';
+
 /** A permission request awaiting an allow/deny decision. */
 export interface PendingPermissionInfo {
   requestId: string;
@@ -13,6 +15,8 @@ export interface PendingPermissionInfo {
   /** Remote preview marker; the host queue retains the original input. */
   toolInputTruncated?: { originalBytes: number };
   message?: string;
+  /** Why the provider asked, when it said (#4791). */
+  reason?: PermissionReason;
   /** Epoch ms when the request entered the queue. */
   createdAt: number;
   /** How long the queue will wait before falling back to 'ask'. */

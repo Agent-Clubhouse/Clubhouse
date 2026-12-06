@@ -424,6 +424,9 @@ export function permissionRequestFromWire(requestId: string, req: Obj): ClaudeCh
     displayName: str(req.display_name),
     blockedPath: str(req.blocked_path),
     decisionReason: str(req.decision_reason),
+    decisionReasonType: str(req.decision_reason_type),
+    decisionReasonCode: str(req.decision_reason_code),
+    classifierApprovable: typeof req.classifier_approvable === 'boolean' ? req.classifier_approvable : undefined,
     agentId: str(req.agent_id),
   };
 }

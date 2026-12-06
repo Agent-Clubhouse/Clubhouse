@@ -1886,6 +1886,8 @@ export interface AgentHookEvent {
   toolVerb?: string;
   /** Pairs a pre_tool event with its post_tool event (the tool_use block id). */
   toolUseId?: string;
+  /** permission_request only: why the CLI asked, in plain words, when it is a check every mode keeps (#4791). */
+  permissionReason?: string;
   timestamp: number;
 }
 

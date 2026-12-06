@@ -21,6 +21,7 @@ import { randomUUID } from 'crypto';
 import { appLog } from './log-service';
 import { PERMISSION_HOOK_TIMEOUT_SEC } from '../orchestrators/types';
 import type { PendingPermissionInfo, PermissionQueueRejection, PermissionResolveOutcome } from '../../shared/permission-types';
+import type { PermissionReason } from '../../shared/chat';
 
 export type PermissionDecision = 'allow' | 'deny';
 
@@ -72,6 +73,7 @@ export function createPermission(
   toolInput?: Record<string, unknown>,
   message?: string,
   timeoutMs: number = PERMISSION_QUEUE_TIMEOUT_MS,
+  reason?: PermissionReason,
 ): { requestId: string; decision: Promise<PermissionDecision | 'timeout'> } {
   const requestId = randomUUID();
   const createdAt = Date.now();
@@ -92,6 +94,7 @@ export function createPermission(
       toolName,
       toolInput,
       message,
+      ...(reason && { reason }),
       createdAt,
       timeoutMs,
       resolve,
@@ -109,11 +112,19 @@ export function createPermission(
       deadline: createdAt + timeoutMs,
       hasInput: toolInput !== undefined,
       hasMessage: message !== undefined,
+      // Why the provider asked (#4791): its category, code and own words, bounded by the driver.
+      ...(reason && {
+        reasonType: reason.type,
+        reasonCode: reason.code,
+        classifierApprovable: reason.classifierApprovable,
+        keptInFullAccess: reason.keptInFullAccess,
+        reason: reason.detail ?? reason.summary,
+      }),
     },
   });
 
   // Notify listeners
-  const info: PendingPermission = { requestId, agentId, toolName, toolInput, message, createdAt, timeoutMs };
+  const info: PendingPermission = { requestId, agentId, toolName, toolInput, message, ...(reason && { reason }), createdAt, timeoutMs };
   for (const fn of listeners) fn(info);
   changed();
 

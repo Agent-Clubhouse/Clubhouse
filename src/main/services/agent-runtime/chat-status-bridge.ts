@@ -32,7 +32,11 @@ export function chatEventToHookEvent(event: ChatEvent, toolNames: Map<string, st
       return null;
     }
     case 'permission_request':
-      return { kind: 'permission_request', toolName: event.data.toolName, message: event.data.title, timestamp };
+      // A check the CLI keeps in every mode: the row says why it stopped, not just which tool (#4791).
+      return {
+        kind: 'permission_request', toolName: event.data.toolName, message: event.data.title, timestamp,
+        ...(event.data.reason?.keptInFullAccess && { permissionReason: event.data.reason.summary }),
+      };
     case 'permission_resolved':
       // As the hook server reports it: the decision rides in `message`, which
       // picks the granted or denied sound. A cancelled turn counts as denied.

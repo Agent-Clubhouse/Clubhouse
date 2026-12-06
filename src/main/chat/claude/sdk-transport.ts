@@ -100,6 +100,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
       additionalDirectories: opts.additionalDirectories,
       canUseTool: async (toolName, input, o) => {
         const requestId = (o as { requestId?: string }).requestId ?? o.toolUseID;
+        // The SDK passes these at run time but leaves them out of its public types.
+        const extra = o as { decisionReasonType?: unknown; decisionReasonCode?: unknown };
         const result = await this.awaitPermission({
           kind: 'permission_request',
           requestId,
@@ -112,6 +114,8 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
           displayName: o.displayName,
           blockedPath: o.blockedPath,
           decisionReason: o.decisionReason,
+          decisionReasonType: typeof extra.decisionReasonType === 'string' ? extra.decisionReasonType : undefined,
+          decisionReasonCode: typeof extra.decisionReasonCode === 'string' ? extra.decisionReasonCode : undefined,
           agentId: o.agentID,
         }, o.signal);
         // Cancelled by the CLI: the SDK drops this answer, but canUseTool must return one.

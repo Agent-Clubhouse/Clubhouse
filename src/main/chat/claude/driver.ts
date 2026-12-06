@@ -37,6 +37,7 @@ import { throwIfStartAborted, untilStartAborted } from '../../orchestrators/adap
 import type { ClaudeChatEvent, ClaudeCommand, ClaudePermissionMode, ClaudePermissionUpdate, ClaudeUsage } from './events';
 import { lookupClaudeCliVersion, type ClaudeVersionLookup } from './cli-version';
 import { ClaudeSdkTransport } from './sdk-transport';
+import { claudePermissionReason, permissionReasonText } from './permission-reason';
 import { ClaudeStreamTransport } from './stream-transport';
 import { CLAUDE_EFFORTS, ClaudeStartupTimeoutError, type ClaudeEffort, type ClaudeImageInput, type ClaudeTransport, type ClaudeTransportLog, type ClaudeTransportOptions } from './transport';
 import { safeMcpErrorLine } from '../../services/mcp-error-text';
@@ -1131,6 +1132,9 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
         }
         this.pendingPermissions.set(ev.requestId, ev.suggestions);
         if (ev.toolCallId) this.permissionTools.set(ev.requestId, ev.toolCallId);
+        // For a check Claude Code keeps in every mode, why it asked matters more than what the tool does (#4791).
+        const reason = claudePermissionReason(ev);
+        const reasonText = reason && permissionReasonText(reason);
         this.push({
           type: 'permission_request',
           data: {
@@ -1138,12 +1142,13 @@ export class ClaudeChatDriverSession implements ChatDriverSession {
             title: ev.title ?? (ev.toolCallId && this.tools.has(ev.toolCallId)
               ? claudeToolTitle(ev.toolName, ev.input, this.opts.cwd)
               : ev.displayName ?? ev.toolName),
-            description: ev.description ?? ev.decisionReason,
+            description: (reason?.keptInFullAccess ? reasonText : undefined) ?? ev.description ?? reasonText,
             toolCallId: ev.toolCallId,
             toolName: ev.toolName,
             rawInput: ev.input,
             options: claudePermissionOptions(ev.suggestions),
             subagentId: this.subagentOf(ev.toolCallId),
+            ...(reason && { reason }),
           },
         }, true);
         return;

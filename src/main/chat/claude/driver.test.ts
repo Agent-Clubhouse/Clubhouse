@@ -299,6 +299,24 @@ describe.each<ClaudeChatDriverId>(['claude_agent_sdk', 'claude_stream_json'])('C
     expect(drafts.of('tool_call').find((d) => d.data.toolCallId === 'toolu_sub_read')?.data.subagentId).toBe('toolu_task');
   });
 
+  it('shows why a safety check asked, ahead of the tool description (#4791)', async () => {
+    const s = await start();
+    await s.send([{ type: 'text', text: 'safety' }], 'prompt');
+    const req = await drafts.waitFor('permission_request');
+    expect(req.data.reason).toMatchObject({
+      summary: "Claude Code's safety check asks about this in every permission mode, Full access included",
+      detail: expect.stringContaining("can't rule out a dangerous removal"),
+      type: 'safetyCheck',
+      keptInFullAccess: true,
+    });
+    // classifier_approvable reaches Clubhouse on the wire only; the SDK does not pass it on.
+    expect(req.data.reason?.classifierApprovable).toBe(id === 'claude_stream_json' ? false : undefined);
+    expect(req.data.description).toMatch(/^Claude Code's safety check asks about this.*can't rule out a dangerous removal/);
+    expect(req.data.description).not.toBe('Write a.js');
+    await s.respondPermission(req.data.requestId, 'deny', { message: 'no' });
+    await drafts.waitFor('agent_message', (d) => d.data.text === 'safety:denied:no');
+  });
+
   it('passes a denial message and an edited input through', async () => {
     const s = await start();
     await s.send([{ type: 'text', text: 'tool' }], 'prompt');

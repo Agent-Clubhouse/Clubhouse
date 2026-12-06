@@ -643,7 +643,7 @@ function hookEventToDetailedStatus(event: AgentHookEvent): AgentDetailedStatus {
       message = event.message || 'Notification';
       break;
     case 'permission_request':
-      message = 'Needs permission';
+      message = event.permissionReason || 'Needs permission';
       break;
     case 'permission_resolved':
       message = 'Thinking';

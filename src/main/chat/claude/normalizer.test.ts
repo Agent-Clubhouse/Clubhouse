@@ -414,6 +414,15 @@ describe('control protocol mapping', () => {
     });
   });
 
+  it('maps the reason fields Claude Code sends in bypass mode (#4791)', () => {
+    const body = permissionRequestFromWire('r2', {
+      tool_name: 'Bash', input: { command: 'x' },
+      decision_reason: 'why', decision_reason_type: 'safetyCheck', decision_reason_code: 'wide_removal', classifier_approvable: false,
+    });
+    expect(body).toMatchObject({ decisionReason: 'why', decisionReasonType: 'safetyCheck', decisionReasonCode: 'wide_removal', classifierApprovable: false });
+    expect(permissionRequestFromWire('r3', { tool_name: 'Bash', classifier_approvable: 'no' })).toMatchObject({ classifierApprovable: undefined });
+  });
+
   it('maps the initialize response', () => {
     const body = initializedFromWire({ commands: [{ name: 'compact' }, 'junk'], models: [{ value: 'opus', displayName: 'Opus' }] });
     expect(body).toMatchObject({ kind: 'initialized', commands: [{ name: 'compact' }], models: [{ value: 'opus', displayName: 'Opus' }] });
