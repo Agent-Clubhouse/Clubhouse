@@ -18,7 +18,8 @@ vi.mock('../dispatcher/dispatcher-settings', async (original) => ({
   isDispatcherEnabled: () => true,
 }));
 
-import { listToolGrants, _resetForTesting, type RegisteredToolGrant } from './tool-registry';
+import { buildToolName, callTool, getScopedToolList, listToolGrants, _resetForTesting, type RegisteredToolGrant } from './tool-registry';
+import { agentRegistry } from '../agent-registry';
 import { mcpAdapter } from './mcp-adapter';
 import { registerClubhouseMcpTools } from './tools/register-all';
 import { bindingManager } from './binding-manager';
@@ -651,4 +652,102 @@ it('keeps remote Dispatcher default parity when the locally connected controller
     bindings.mockReturnValue([]);
     expect(checkToolGrant('connected-agent', { actions: ['agent.message'], target: 'remote_dispatcher' }, {})).toMatchObject({ ok: false, reason: 'no_grant' });
   } finally { bindings.mockRestore(); setDispatcherIdLookup(null); }
+});
+
+describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', () => {
+  beforeEach(setupCallers);
+
+  it('allows the Dispatcher controller to capToHolder scoped agent.observe targets while ordinary agents cap to off', () => {
+    const targets = [
+      { kind: 'app' as const },
+      { kind: 'connected' as const },
+      { kind: 'my_helpers' as const },
+      { kind: 'project' as const, project: 'own' as const },
+      { kind: 'project' as const, project: 'any' as const },
+      { kind: 'project' as const, project: { path: '/work/repo' } },
+      { kind: 'any' as const },
+    ];
+    const requested = targets.map((target) => ({ action: 'agent.observe' as never, target, mode: 'allow' as const }));
+    expect(capToHolder('dispatcher', requested).map((g) => g.mode)).toEqual(targets.map(() => 'allow'));
+    expect(capToHolder('orchestrator', requested).map((g) => g.mode)).toEqual(targets.map(() => 'off'));
+    expect(capToHolder('plain', requested).map((g) => g.mode)).toEqual(targets.map(() => 'off'));
+  });
+
+  it('lists only read-only tools for a scribe caller and fails closed on every mutating tool, even with widest target or misconfigured policy', async () => {
+    const registered = registerAll();
+    const annotationsByName = new Map(registered.map((t) => [`${t.kind}:${t.name}`, t.annotations]));
+    bindingManager._resetForTesting();
+    for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
+    try {
+      agentRegistry.register('scribe', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('peer', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+      agentRegistry.register('dispatcher', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
+      // Even with parentAgentId, scribeTargets: [any], orchestration on, and bindings to peer/parent/browser/group,
+      // a scribe must see and invoke ONLY read-only tools.
+      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true, scribeTargets: [{ kind: 'any' }] } as never);
+      setOrchestrationEnabled('scribe', true, { crossProject: true });
+      bindingManager.bind('scribe', { targetId: 'peer', targetKind: 'agent', label: 'Peer' });
+      bindingManager.bind('scribe', { targetId: 'dispatcher', targetKind: 'agent', label: 'Dispatcher' });
+      bindingManager.bind('scribe', { targetId: 'b1', targetKind: 'browser', label: 'Browser' });
+      bindingManager.bind('scribe', { targetId: 'gp1', targetKind: 'group-project', label: 'Group' });
+
+      const listed = getScopedToolList('scribe');
+      const listedNames = listed.map((t) => t.name);
+      expect(listed.length).toBeGreaterThan(0);
+      // Read-only wire tools for peer are listed.
+      const peerBinding = bindingManager.getBindingsForAgent('scribe').find((b) => b.targetId === 'peer')!;
+      expect(listedNames).toContain(buildToolName(peerBinding, 'get_status'));
+      expect(listedNames).toContain(buildToolName(peerBinding, 'read_output'));
+      expect(listedNames).toContain(buildToolName(peerBinding, 'check_connectivity'));
+      // Every listed tool must be read-only (no write, destructive, send, start, stop, answer, or approve tools).
+      for (const def of listed) {
+        const suffix = def.name.includes('__') ? def.name.split('__').pop()! : def.name;
+        const kind = def.name.startsWith('clubhouse__') ? 'agent'
+          : def.name.startsWith('browser__') ? 'browser'
+            : def.name.startsWith('group__') ? 'group-project'
+              : 'global';
+        const ann = annotationsByName.get(`${kind}:${suffix}`);
+        expect(ann?.readOnlyHint, `listed tool ${def.name} must be readOnlyHint: true`).toBe(true);
+        expect(ann?.destructiveHint, `listed tool ${def.name} must not be destructive`).toBe(false);
+      }
+
+      // Mutating global tools (including cancel_delivery which checks agent.read on self, and message_parent) fail closed.
+      const mutatingGlobalCalls: Array<[string, Record<string, unknown>]> = [
+        ['message_parent', { text: 'hello' }],
+        ['cancel_delivery', { delivery_id: 'd1' }],
+        ['request_grant', { action: 'agent.message', target: 'parent', reason: 'test' }],
+        ['notify_user', { message: 'hi' }],
+        ['create_action', { trigger: { kind: 'schedule' }, steps: [{ kind: 'notify', text: 'x' }] }],
+        ['subscribe', { event: 'agent.woke' }],
+        ['start_helper', { prompt: 'x' }],
+        ['dispose_helper', { helper: 'peer' }],
+        ['answer_helper_question', { helper: 'peer', answers: [] }],
+        ['connect_agents', { from: 'scribe', to: 'peer' }],
+        ['send_file_to_computer', { machine: 'm', path: '/tmp/a' }],
+        ['offer_handoff', { to: 'peer', task: 't', brief: 'b', mode: 'worktree' }],
+        ['write_memory', { file: 'x.md', content: 'x' }],
+        ['update_agent', { color: 'rose' }],
+        ['update_my_card', { purpose: 'x' }],
+      ];
+      for (const [toolName, args] of mutatingGlobalCalls) {
+        const res = await callTool('scribe', toolName, args);
+        expect(res.isError, `global mutating tool ${toolName} must fail closed`).toBe(true);
+      }
+
+      // Mutating wire tools on peer and parent fail closed.
+      for (const binding of [peerBinding, bindingManager.getBindingsForAgent('scribe').find((b) => b.targetId === 'dispatcher')!]) {
+        for (const suffix of ['send_message', 'send_file', 'clear_agent', 'compact_agent', 'wake_agent', 'sleep_agent', 'change_provider']) {
+          const res = await callTool('scribe', buildToolName(binding, suffix), suffix === 'send_message' ? { message: 'hi' } : {});
+          expect(res.isError, `wire mutating tool ${binding.targetId}:${suffix} must fail closed`).toBe(true);
+        }
+      }
+
+      // Read-only wire tool check_connectivity passes the grant/group gate for scribe.
+      const checkRes = await callTool('scribe', buildToolName(peerBinding, 'check_connectivity'), {});
+      expect(checkRes.isError).toBeFalsy();
+    } finally {
+      bindingManager._resetForTesting();
+      for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
+    }
+  });
 });

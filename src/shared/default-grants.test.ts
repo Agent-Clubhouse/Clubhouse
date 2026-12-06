@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { grantKey } from './agent-grant-changes';
-import { controlFromGrantModes, controlGrantModes, defaultGrants } from './default-grants';
-import { evaluateGrant, type Grant, type GrantCallTarget } from './agent-grants';
+import { controlFromGrantModes, controlGrantModes, defaultGrants, type GrantCallerFacts } from './default-grants';
+import { evaluateGrant, GRANT_ACTIONS, type Grant, type GrantAction, type GrantCallTarget } from './agent-grants';
 import { ORCHESTRATION_CONTROLS } from './orchestration-policy';
 import { applyGrantChanges, grantRows, normalizeGrantChanges } from './agent-grant-changes';
 
@@ -258,5 +258,89 @@ describe('single-file artifact send', () => {
   });
   it('does not give Dispatcher chat a send grant', () => {
     expect(defaultGrants({ dispatcherChat: true, dispatcher: false, helper: false, orchestrates: false, crossProject: false }).some(g => g.action === 'handoff.send_file')).toBe(false);
+  });
+});
+
+describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', () => {
+  const observe = 'agent.observe' as GrantAction;
+
+  it('gives only the Dispatcher controller structural agent.observe on any; defaults Off for ordinary, helper, orchestrator and dispatcherChat', () => {
+    const dispatcher = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
+    expect(dispatcher.filter((g) => g.action === observe)).toEqual([
+      { action: observe, target: { kind: 'any' }, mode: 'allow', source: 'structural' },
+    ]);
+    // agent.watch remains intact for backward compatibility.
+    expect(dispatcher.filter((g) => g.action === 'agent.watch')).toEqual([
+      { action: 'agent.watch', target: { kind: 'app' }, mode: 'allow', source: 'structural' },
+    ]);
+    for (const facts of [
+      { dispatcher: false, helper: false, orchestrates: false, crossProject: false },
+      { dispatcher: false, dispatcherConnected: true, helper: false, orchestrates: false, crossProject: false },
+      { dispatcher: false, helper: true, orchestrates: false, crossProject: false },
+      { dispatcher: false, helper: false, orchestrates: true, crossProject: false },
+      { dispatcher: false, helper: false, orchestrates: true, crossProject: true },
+      { dispatcherChat: true, dispatcher: false, helper: false, orchestrates: false, crossProject: false },
+    ]) {
+      expect(defaultGrants(facts).some((g) => g.action === observe), JSON.stringify(facts)).toBe(false);
+    }
+  });
+
+  it('gives facts.scribe only agent.observe and agent.read scoped to its targets, with zero acting grants or fixed parent message', () => {
+    const scribeFacts = { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true } as GrantCallerFacts;
+    const grants = defaultGrants(scribeFacts);
+    expect(grants).toEqual([
+      { action: observe, target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
+      { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
+      { action: observe, target: { kind: 'app' }, mode: 'allow', source: 'structural' },
+    ]);
+    // Scoped targets override default targets; empty target list yields zero grants (fail closed).
+    const projectScope = defaultGrants({
+      ...scribeFacts,
+      scribeTargets: [{ kind: 'project', project: { path: '/work/repo' } }],
+    } as GrantCallerFacts);
+    expect(projectScope).toEqual([
+      { action: observe, target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
+      { action: 'agent.read', target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
+    ]);
+    expect(defaultGrants({ ...scribeFacts, scribeTargets: [] } as GrantCallerFacts)).toEqual([]);
+  });
+
+  it('structurally proves no action that mutates, answers, approves, starts, stops or sends is reachable under facts.scribe', () => {
+    const allowedObserveRead = new Set<string>(['agent.observe', 'agent.read']);
+    const caller = { kind: 'agent' as const, agentId: 'scribe-1', projectPath: '/work/repo', access: 'full_access' as const };
+    const everyTarget: GrantCallTarget[] = [
+      { kind: 'agent', agentId: 'scribe-1', relations: ['self'] },
+      { kind: 'agent', agentId: 'parent-1', relations: ['parent'] },
+      { kind: 'agent', agentId: 'helper-1', relations: ['my_helper'] },
+      { kind: 'agent', agentId: 'peer-1', relations: ['connected'], wakeOn: true },
+      { kind: 'agent', agentId: 'disp-1', relations: ['connected'], isDispatcher: true },
+      { kind: 'agent', agentId: 'remote-disp', remoteDispatcher: true, isDispatcher: true },
+      { kind: 'agent', agentId: 'member-1', relations: ['group_member'] },
+      { kind: 'agent', agentId: 'new-1', relations: ['created_by_me'] },
+      { kind: 'agent', agentId: 'any-1', projectPath: '/work/repo', relations: [] },
+      { kind: 'browser', relations: ['connected'] },
+      { kind: 'group_project', groupRole: 'admin', groupProjectId: 'gp-1' },
+      { kind: 'project', projectPath: '/work/repo' },
+      { kind: 'app' },
+      { kind: 'library' },
+      { kind: 'action', actionId: 'a-1', relations: ['self'] },
+    ];
+    // Even if every other fact flag is turned on alongside scribe: true and widest scribeTargets: [any],
+    // only agent.observe and agent.read are ever reachable.
+    const combos: GrantCallerFacts[] = [
+      { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true } as GrantCallerFacts,
+      { dispatcher: false, dispatcherConnected: true, helper: true, orchestrates: true, crossProject: true, scribe: true } as GrantCallerFacts,
+      { dispatcher: true, dispatcherChat: true, helper: true, orchestrates: true, crossProject: true, scribe: true, scribeTargets: [{ kind: 'any' }] } as GrantCallerFacts,
+    ];
+    for (const facts of combos) {
+      const grants = defaultGrants(facts);
+      expect(grants.every((g) => allowedObserveRead.has(g.action))).toBe(true);
+      for (const action of GRANT_ACTIONS) {
+        if (allowedObserveRead.has(action)) continue;
+        for (const target of everyTarget) {
+          expect(evaluateGrant({ caller, action, target }, grants), `${action} on ${JSON.stringify(target)}`).toEqual({ outcome: 'refuse', reason: 'no_grant' });
+        }
+      }
+    }
   });
 });

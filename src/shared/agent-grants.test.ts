@@ -197,3 +197,44 @@ describe('grants on one group project (#3360)', () => {
     expect(widerOrSame({ kind: 'group_project', role: 'member' }, { kind: 'group_project', id: 'gp1' })).toBe(false);
   });
 });
+
+describe('agent.observe grant action and Fixed Rule 2 (#4750)', () => {
+  it('registers agent.observe as a valid GRANT_ACTIONS entry', () => {
+    expect(isGrantAction('agent.observe')).toBe(true);
+    expect(GRANT_ACTIONS).toContain('agent.observe');
+  });
+
+  it('allows holding agent.observe on any to grant scoped targets under Fixed Rule 2, while app does not cover non-app targets', () => {
+    const target: GrantCallTarget = { kind: 'agent', relations: ['my_helper'] };
+    const heldAny: Grant[] = [
+      allow('agent.grant', { kind: 'any' }),
+      allow('agent.observe' as Grant['action'], { kind: 'any' }),
+    ];
+    const scopedTargets: Grant['target'][] = [
+      { kind: 'app' },
+      { kind: 'connected' },
+      { kind: 'my_helpers' },
+      { kind: 'project', project: 'own' },
+      { kind: 'project', project: 'any' },
+      { kind: 'project', project: { path: '/work/repo' } },
+      { kind: 'any' },
+    ];
+    for (const given of scopedTargets) {
+      expect(
+        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], given)] } }), heldAny).outcome,
+        JSON.stringify(given),
+      ).toBe('allow');
+    }
+    const heldApp: Grant[] = [
+      allow('agent.grant', { kind: 'any' }),
+      allow('agent.observe' as Grant['action'], { kind: 'app' }),
+    ];
+    expect(evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], { kind: 'app' })] } }), heldApp).outcome).toBe('allow');
+    for (const nonApp of scopedTargets.filter((t) => t.kind !== 'app')) {
+      expect(
+        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], nonApp)] } }), heldApp).outcome,
+        JSON.stringify(nonApp),
+      ).toBe('refuse');
+    }
+  });
+});
