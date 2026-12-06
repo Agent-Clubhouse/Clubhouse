@@ -113,6 +113,21 @@ describe('guided provider control', () => {
     expect(p).toMatchObject({ blocked: 'instructions_not_equivalent', instructionScope: 'native_primary_only' });
     expect(p).not.toHaveProperty('contract');
   });
+  it('notifies actor.onCommitted with the acknowledged snapshot before post-commit nextWake verification (#4765)', async () => {
+    const events: string[] = [];
+    const selection = { contractVersion: 2 as const, model: { kind: 'selected' as const, id: 'fixture-model' }, effort: 'high' };
+    const observedActor = {
+      ...actor,
+      onCommitted: (committed: { model?: string; effort?: string }) => { events.push(`committed:${committed.model}:${committed.effort}`); },
+      assertAuthorized: () => { events.push('authorized'); },
+    };
+    const p = await previewAgentProvider('/fixture', 'a', 'claude-code', observedActor, undefined, selection);
+    events.length = 0;
+    await changeAgentProvider('/fixture', 'a', 'claude-code', p.expectedState, observedActor, selection);
+    const committedIdx = events.indexOf('committed:fixture-model:high');
+    expect(committedIdx).toBeGreaterThan(-1);
+    expect(events.slice(committedIdx + 1)).toContain('authorized');
+  });
   it('previews explicit next-wake resets and persists chosen model/effort on the same provider', async () => {
     const selection = { contractVersion: 2 as const, model: { kind: 'selected' as const, id: 'fixture-model' }, effort: 'high' };
     const p = await previewAgentProvider('/fixture', 'a', 'claude-code', actor, undefined, selection);

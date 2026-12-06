@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as os from 'node:os';
+import { existsSync } from 'node:fs';
+import { managedProviderPlatformCapability } from './managed-provider-platform';
+import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
+import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
+import type { DurableAgentConfig } from '../../shared/types';
+import { resolveOrchestrationPolicy } from '../../shared/orchestration-policy';
+
+const state = vi.hoisted(() => ({
+  project: '',
+  config: {} as DurableAgentConfig,
+  disabled: [] as string[],
+}));
+
+vi.mock('./managed-agents', () => ({
+  managedAgents: () => ({
+    headContent: async (id: string) => ({
+      entry: { name: id, source: { kind: 'library' }, headRevision: 1 },
+      content: id === 'text' ? { kind: 'block', content: 'managed body' } : { kind: 'mcp', serverKey: 'clubhouse' },
+      droppedEnvValues: [],
+    }),
+  }),
+}));
+
+vi.mock('./agent-config', () => ({
+  getDurableConfig: async () => structuredClone(state.config),
+  peekCachedDurableConfig: () => structuredClone(state.config),
+  peekDurableConfigsChecked: async () => ({ readable: true, agents: [structuredClone(state.config)] }),
+  flushAgentConfig: vi.fn(async () => {}),
+  updateDurableConfig: vi.fn(async (_p, _id, update, check, precondition, onPersisted) => {
+    await check?.();
+    await precondition?.prepare();
+    precondition?.check(state.config);
+    const changed = (state.config.orchestrator || 'claude-code') !== update.orchestrator;
+    if (changed) {
+      for (const session of state.config.sessionHistory ?? []) session.orchestrator ??= state.config.orchestrator || 'claude-code';
+      delete state.config.lastSessionId;
+      delete state.config.model;
+      delete state.config.effort;
+      delete state.config.routing;
+      delete state.config.contextWindow;
+    }
+    if (update.model !== undefined) {
+      if ((update.model === 'default' ? undefined : update.model) !== state.config.model) {
+        delete state.config.effort;
+        delete state.config.routing;
+      }
+      if (update.model === 'default') delete state.config.model;
+      else state.config.model = update.model;
+    }
+    if (update.effort !== undefined) {
+      if (update.effort === null) delete state.config.effort;
+      else state.config.effort = update.effort;
+    }
+    if (update.providerTransition) state.config.providerTransition = update.providerTransition;
+    state.config.orchestrator = update.orchestrator;
+    await fsp.writeFile(path.join(state.project, '.clubhouse', 'agents.json'), JSON.stringify([state.config]));
+    onPersisted?.(structuredClone(state.config));
+  }),
+}));
+
+vi.mock('./agent-system', () => ({
+  resolveOrchestrator: async (_p: string, id = 'claude-code') => ({
+    id,
+    conventions: { settingsFormat: id === 'codex-cli' ? 'toml' : 'json', legacyInstructionsFile: id === 'codex-cli' ? 'AGENTS.md' : 'CLAUDE.md' },
+    buildMcpArgs: () => [],
+    acceptsModel: (model: string, list: import('../orchestrators/types').ModelList) => (
+      id === 'codex-cli' ? CodexCliProvider.prototype.acceptsModel(model, list) : ClaudeCodeProvider.prototype.acceptsModel(model, list)
+    ),
+    peekModels: () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'gpt-5.4', label: 'GPT-5.4', isDefault: true, efforts: ['low', 'high'] }] }),
+    listModels: async () => ({ source: 'live', via: 'handshake', fetchedAt: Date.now(), models: [{ id: 'gpt-5.4', label: 'GPT-5.4', isDefault: true, efforts: ['low', 'high'] }] }),
+    getCapabilities: () => ({ permissions: true }),
+    inspectInstructions: async (cwd: string) => {
+      try { return await fsp.readFile(path.join(cwd, id === 'codex-cli' ? 'AGENTS.md' : 'CLAUDE.md'), 'utf8'); }
+      catch { return ''; }
+    },
+  }),
+  checkAvailability: async () => ({ available: true }),
+  isAgentRunning: () => false,
+  isAgentStopping: () => false,
+  waitForAgentStopped: async () => true,
+}));
+
+vi.mock('./mobile-agents', () => ({ effectiveOrchestrators: () => [{ id: 'claude-code' }, { id: 'codex-cli' }] }));
+vi.mock('./agent-settings-service', () => ({ readProjectAgentDefaults: async () => ({}), readLaunchWrapper: async () => undefined }));
+vi.mock('./free-agent-settings', () => ({ agentAccess: () => 'ask' }));
+vi.mock('./chat-runtime-settings', () => ({ isChatEnabled: () => true, resolveRuntimeMode: () => ({ mode: 'terminal' }) }));
+vi.mock('./agent-runtime/chat-drivers', () => ({ resolveChatDriver: () => ({}) }));
+vi.mock('./agent-registry', () => ({ agentRegistry: { get: (id: string) => (id === 'dispatcher' ? { projectPath: '/dispatcher' } : undefined), getAllRegistrations: () => new Map() } }));
+vi.mock('./session-capture-barrier', () => ({ sessionCaptureFor: () => undefined, hasSessionCaptureFailure: () => false, noteSessionCaptureFailure: () => {} }));
+vi.mock('./dispatcher/dispatcher-paths', () => ({ isDispatcherPath: (p: string) => p === '/dispatcher' }));
+vi.mock('./dispatcher/dispatcher-models', () => ({ modelsChosenByHand: () => false }));
+vi.mock('./clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherAgent: () => true }));
+vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({ mcpCallAccess: () => 'open' }));
+vi.mock('./clubhouse-mcp/binding-manager', () => ({
+  bindingManager: { getBindingsForAgent: () => [{ targetId: 'worker-1', targetKind: 'agent', disabledTools: state.disabled }] },
+}));
+vi.mock('./persisted-bindings', () => ({ isBindingRemovedByUser: () => false }));
+vi.mock('./dispatcher-connections', async (original) => ({
+  ...await original<typeof import('./dispatcher-connections')>(),
+  readAgentCensus: async () => ({
+    registered: new Set([state.project]),
+    unreadable: new Set<string>(),
+    agents: new Map([[state.config.id, {
+      projectPath: state.project,
+      projectName: 'proj',
+      agent: structuredClone(state.config),
+      policy: resolveOrchestrationPolicy(state.config.orchestration),
+    }]]),
+  }),
+}));
+vi.mock('../telemetry/dispatcher-telemetry', () => ({ recordDispatcherControl: vi.fn(() => true), auditString: (s: string) => s }));
+vi.mock('./project-store', () => ({ list: async () => [{ path: state.project, id: 'proj' }] }));
+vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
+
+import { dispatcherProviderControl } from './dispatcher-provider-control';
+
+describe.skipIf(!managedProviderPlatformCapability().supported)('Dispatcher v2 managed provider transition end-to-end (#4765)', () => {
+  let root: string;
+  let cwd: string;
+
+  beforeEach(async () => {
+    root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dispatcher-provider-v2-'));
+    state.project = path.join(root, 'project');
+    cwd = path.join(root, 'work');
+    state.disabled = [];
+    await fsp.mkdir(path.join(state.project, '.clubhouse'), { recursive: true });
+    await fsp.mkdir(cwd, { recursive: true });
+    await fsp.writeFile(path.join(cwd, 'CLAUDE.md'), 'managed body');
+    state.config = {
+      id: 'worker-1',
+      name: 'Worker',
+      color: 'indigo',
+      createdAt: '2026-12-01T00:00:00Z',
+      orchestrator: 'claude-code',
+      runtimeMode: 'terminal',
+      worktreePath: cwd,
+      lastSessionId: 'claude-sess-1',
+      sessionHistory: [{ sessionId: 'claude-sess-1', startedAt: '2026-12-01T00:00:00Z', lastActiveAt: '2026-12-01T00:00:00Z', orchestrator: 'claude-code' }],
+      orchestration: { orchestrate: false, connectToDispatcher: true },
+      managed: { version: 1, blocks: ['text'], skills: [], mcps: [] },
+    };
+    await fsp.writeFile(path.join(state.project, '.clubhouse', 'agents.json'), JSON.stringify([state.config]));
+  });
+
+  afterEach(async () => {
+    await fsp.rm(root, { recursive: true, force: true });
+  });
+
+  it.each([false, true])('prepares missing AGENTS.md and saves model/effort for a non-orchestrator managed agent (remote=%s)', async (remote) => {
+    const recipient = remote ? { key: 'own:peer:worker-1', assertAuthorized: () => {}, ownDispatcher: true as const } : undefined;
+    const preview = await dispatcherProviderControl(
+      'dispatcher',
+      'worker-1',
+      false,
+      { provider: 'codex-cli', contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+      recipient,
+    );
+    expect(preview).toMatchObject({
+      canSave: true,
+      blocked: null,
+      instructions: 'equivalent',
+      instructionScope: 'managed_composition',
+      managedPreparation: 'create',
+      contract: {
+        proposed: {
+          provider: 'codex-cli',
+          model: { value: 'gpt-5.4', source: 'agent' },
+          effort: { value: 'high', source: 'agent' },
+        },
+      },
+    });
+    expect(existsSync(path.join(cwd, 'AGENTS.md'))).toBe(false);
+
+    const changed = await dispatcherProviderControl(
+      'dispatcher',
+      'worker-1',
+      true,
+      { provider: 'codex-cli', expectedState: preview.expectedState, contractVersion: 2, model: 'gpt-5.4', effort: 'high' },
+      recipient,
+    );
+    expect(changed).toMatchObject({
+      status: 'changed',
+      savedProvider: 'codex-cli',
+      nextStart: 'new_session',
+      contract: {
+        saved: {
+          provider: 'codex-cli',
+          model: { value: 'gpt-5.4', source: 'agent' },
+          effort: { value: 'high', source: 'agent' },
+        },
+        result: { status: 'changed', persisted: true, started: false },
+      },
+      nextWake: { state: 'ready', expectedState: expect.any(String) },
+    });
+    expect(await fsp.readFile(path.join(cwd, 'AGENTS.md'), 'utf8')).toBe('managed body');
+    expect(state.config.orchestrator).toBe('codex-cli');
+    expect(state.config.model).toBe('gpt-5.4');
+    expect(state.config.effort).toBe('high');
+    expect(state.config.sessionHistory).toHaveLength(1);
+    expect(state.config.providerTransition).toMatchObject({ version: 2, agentId: 'worker-1', provider: 'codex-cli', delivery: 'read_only_managed' });
+  });
+});

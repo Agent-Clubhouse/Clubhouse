@@ -132,10 +132,26 @@ it('a sleep token never admits a provider change', async () => {
   expect(provider).toBeUndefined();
 });
 
+it.each(PROVIDER)('%s forwards optional v2 contractVersion, model and effort inside the one-use token (#4765)', async (remote, local, args) => {
+  for (const extra of [
+    { contractVersion: 2 },
+    { model: 'gpt-5.4', effort: 'high' },
+    { contractVersion: 2, model: null, effort: null },
+  ]) {
+    state.call.mockClear();
+    const result = await receive(remote, { agent: 'Builder', ...args, ...extra, machine: 'third', idempotency_key: 'k' });
+    expect(state.call).toHaveBeenCalledWith('receiving-controller', `clubhouse__agent-1__${local}`, { ...args, ...extra });
+    expect(result).toEqual(ok);
+  }
+});
+
 it.each(PROVIDER)('%s takes exactly the local arguments plus agent', async (remote, _local, args) => {
   const bad: Array<Record<string, unknown>> = [
     { ...args }, { agent: 'agent-1' }, { agent: 'agent-1', ...args, force: true }, { agent: 'agent-1', ...args, tool: 'wake_agent' },
     { agent: 'agent-1', ...args, provider: 7 }, { agent: 'agent-1', ...args, provider: '' }, { agent: ' ', ...args },
+    { agent: 'agent-1', ...args, contractVersion: 1 }, { agent: 'agent-1', ...args, contractVersion: 3 }, { agent: 'agent-1', ...args, contractVersion: '2' },
+    { agent: 'agent-1', ...args, model: '' }, { agent: 'agent-1', ...args, model: 'default' }, { agent: 'agent-1', ...args, model: 123 }, { agent: 'agent-1', ...args, model: 'bad\nmodel' },
+    { agent: 'agent-1', ...args, effort: '' }, { agent: 'agent-1', ...args, effort: 123 }, { agent: 'agent-1', ...args, effort: 'bad\neffort' },
   ];
   if (remote === 'change_remote_agent_provider') bad.push({ agent: 'agent-1', provider: 'codex' }, { agent: 'agent-1', ...args, expectedState: {} });
   else bad.push({ agent: 'agent-1', ...args, expectedState: 's' });
