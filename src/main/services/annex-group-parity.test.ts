@@ -1,0 +1,431 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { GroupProjectRosterView } from '../../shared/group-project-roster';
+import type {
+  AutoJoinPreview,
+  GroupProject,
+  GroupProjectCoverage,
+  GroupProjectMembershipView,
+  GroupProjectOperations,
+  GroupProjectRolesView,
+} from '../../shared/group-project-types';
+import { withGroupWriteScope, assertGroupWriteCurrent, beforeGroupWriteEffect } from './group-project-write-authority';
+import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
+
+const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
+
+function makeProject(overrides: Partial<GroupProject> = {}): GroupProject {
+  return {
+    id: 'gp_1',
+    name: 'Squad /opt/team',
+    description: 'Coord in /Users/alice/private/repo',
+    instructions: `Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`,
+    createdAt: '2026-12-06T00:00:00.000Z',
+    host: { machine: 'fp_host' },
+    hostName: `Studio /Users/alice/host ${FAKE_TOKEN}`,
+    seq: 7,
+    network: {
+      role: 'host',
+      state: 'online',
+      waitingWrites: 0,
+      refusals: [{ id: 'r1', groupProjectId: 'gp_1', op: 'update', reason: `Denied at /opt/secret/file.json ${FAKE_TOKEN}`, at: '2026-12-06T00:00:00.000Z', author: { label: 'user' } }],
+    },
+    metadata: { maxPerTopic: 2_500_000, maxTotal: 5_000_000, legacyCustom: 'keep-me' },
+    ...overrides,
+  };
+}
+
+function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
+  const gp = makeProject();
+  const deps: AnnexGroupParityDeps = {
+    listGroups: vi.fn(async () => [gp, makeProject({ id: 'gp_2', name: 'Ops' })]),
+    getGroup: vi.fn(async (id) => (id === 'gp_1' ? gp : null)),
+    getRegistryGroup: vi.fn(async (id) => (id === 'gp_1' ? gp : null)),
+    touchRegistry: vi.fn(async () => undefined),
+    scopeOptions: vi.fn(async () => ({ network: { available: true } })),
+    operations: vi.fn(async (): Promise<GroupProjectOperations> => ({
+      operations: [{ id: 'op1', groupProjectId: 'gp_1', op: 'update', section: 'details', author: { label: 'user' }, since: '2026-12-06T00:00:00.000Z', outcome: { status: 'refused', reason: `Failed ${FAKE_TOKEN} in /etc/private/cfg` } }],
+      omittedQueued: 0,
+    })),
+    estimateTrim: vi.fn(async () => 42),
+    describeMembership: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: false,
+      members: [{ agentId: 'a1', name: `Builder ${FAKE_TOKEN}`, kind: 'durable', via: 'auto', projectId: 'p1', projectName: 'Repo' }],
+      excluded: [{ agentId: 'a2', name: 'Old', excludedAt: '2026-12-06T00:00:00.000Z' }],
+    })),
+    previewAutoJoin: vi.fn(async (): Promise<AutoJoinPreview> => ({
+      coverage: { groupProjectId: 'preview', scoped: true, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+      lastSeen: [],
+      wouldJoin: [{ agentId: 'a1', name: 'Builder', kind: 'durable', via: 'auto', projectId: 'p1', projectName: 'Repo' }],
+      unreadableProjects: [{ projectId: 'p2', name: 'Broken', reason: `Unreadable /Users/alice/secret/repo ${FAKE_TOKEN}` }],
+    })),
+    listCoverage: vi.fn(async (): Promise<GroupProjectCoverage[]> => ([
+      { groupProjectId: 'gp_1', scoped: true, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+      { groupProjectId: 'gp_2', scoped: false, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+    ])),
+    describeRoster: vi.fn(async (): Promise<GroupProjectRosterView> => ({
+      groupProjectId: 'gp_1',
+      status: 'available',
+      source: 'host',
+      hostName: 'Studio',
+      fetchedAt: '2026-12-06T00:00:00.000Z',
+      members: [],
+      copies: [],
+      hostInventory: 'complete',
+      truncated: false,
+      copiesCut: false,
+      complete: true,
+    })),
+    dismissRefusals: vi.fn(async () => undefined),
+    setRetention: vi.fn(async () => 7),
+    answerAutoJoinOffer: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: false,
+      autoJoinOffer: { state: 'accepted', wouldJoin: [] },
+      members: [{ agentId: 'a1', name: `Builder ${FAKE_TOKEN}`, kind: 'durable', via: 'auto' }],
+      excluded: [],
+    })),
+    reconcileMembership: vi.fn(async () => undefined),
+    setOwnGrant: vi.fn(async () => undefined),
+    describeRoles: vi.fn(async (): Promise<GroupProjectRolesView> => ({
+      groupProjectId: 'gp_1',
+      own: { deliver: 'allow', wake: 'off', actions: 'off' },
+      holders: [],
+    })),
+    getAgentRegistration: vi.fn(async (agentId) => (agentId === 'a1' || agentId === 'a2' ? { orchestrator: 'claude-code', runtime: 'pty' } : null)),
+    getAgentRuntime: vi.fn(async (agentId) => {
+      if (agentId === 'a1') return { kind: 'pty', sendMessage: vi.fn(async () => undefined) };
+      if (agentId === 'a2') return { kind: 'structured', sendMessage: vi.fn(async () => undefined) };
+      return null;
+    }),
+    getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
+    injectPtyText: vi.fn(async (_agentId, _message, _timing, beforeInput) => { beforeInput?.(); }),
+    exclusive: async (_id, fn) => fn(),
+    withGroupWriteScope,
+    ...overrides,
+  };
+  return { deps, host: createAnnexGroupParityHost(deps) };
+}
+
+describe('annex-group-parity (PR 1: read-only group-project routes)', () => {
+  it('constructs default host lazily without invoking groupProjectHost until a read runs', async () => {
+    const hostMod = await import('./group-project-host');
+    const listSpy = vi.spyOn(hostMod.groupProjectHost, 'list');
+    try {
+      const defaultHost = createDefaultAnnexGroupParityHost();
+      expect(listSpy).not.toHaveBeenCalled();
+      expect((await defaultHost.listGroups(new URLSearchParams('limit=0'), () => true)).status).toBe(400);
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
+
+  it('preserves user-authored fields verbatim while sanitizing host-derived hostName and refusal reasons', async () => {
+    const { host } = makeDeps();
+    const listed = await host.listGroups(new URLSearchParams('offset=0&limit=1'), () => true);
+    expect(listed.status).toBe(200);
+    const listBody = listed.body as { projects: GroupProject[]; total: number; offset: number; next: number | null };
+    expect(listBody).toMatchObject({ total: 2, offset: 0, next: 1 });
+    expect(listBody.projects[0]).toMatchObject({
+      id: 'gp_1',
+      name: 'Squad /opt/team',
+      description: 'Coord in /Users/alice/private/repo',
+      instructions: `Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`,
+      seq: 7,
+    });
+    expect(listBody.projects[0].metadata).toEqual({ maxPerTopic: 2_500_000, maxTotal: 5_000_000, legacyCustom: 'keep-me' });
+    expect(listBody.projects[0].hostName).not.toContain('/Users/alice/host');
+    expect(listBody.projects[0].hostName).not.toContain(FAKE_TOKEN);
+    expect(listBody.projects[0].network?.refusals[0].reason).not.toContain('/opt/secret');
+    expect(listBody.projects[0].network?.refusals[0].reason).not.toContain(FAKE_TOKEN);
+
+    const one = await host.getGroup('gp_1', () => true);
+    expect(one.status).toBe(200);
+    expect((one.body as { project: GroupProject }).project.instructions).toBe(`Keep /usr/local/bin/tool and ${FAKE_TOKEN} verbatim`);
+    expect((await host.getGroup('missing', () => true)).status).toBe(404);
+    expect((await host.getGroup('__proto__', () => true)).status).toBe(400);
+
+    // Offset accepts safe integers beyond 8 digits (matching annex-client).
+    const bigOffset = await host.listGroups(new URLSearchParams('offset=100000000&limit=10'), () => true);
+    expect(bigOffset).toEqual({ status: 200, body: { projects: [], total: 2, offset: 100_000_000, next: null } });
+  });
+
+  it('returns unclamped saved retention limits, local defaults for missing projects, and estimates trim for arbitrary positive limits', async () => {
+    const { host, deps } = makeDeps();
+    expect(await host.getRetention('gp_1', () => true)).toEqual({
+      status: 200,
+      body: { maxPerTopic: 2_500_000, maxTotal: 5_000_000 },
+    });
+    expect(await host.getRetention('missing', () => true)).toEqual({
+      status: 200,
+      body: { maxPerTopic: 500, maxTotal: 2500 },
+    });
+    expect(await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=2500000&maxTotal=5000000'), () => true)).toEqual({
+      status: 200,
+      body: { wouldRemove: 42 },
+    });
+    expect(deps.estimateTrim).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000);
+    expect((await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=0&maxTotal=10'), () => true)).status).toBe(400);
+
+    // Maps domain errors by err.name (not constructor name).
+    const hostErr = Object.assign(new Error('not found'), { name: 'GroupProjectHostError', code: 'not_found' });
+    vi.mocked(deps.estimateTrim).mockRejectedValueOnce(hostErr);
+    expect(await host.estimateTrim('gp_1', new URLSearchParams('maxPerTopic=10&maxTotal=20'), () => true)).toEqual({
+      status: 404,
+      body: { error: 'not_found' },
+    });
+  });
+
+  it('reads scope-options, operations, members, preview-auto-join, coverage and roster with sanitization and size caps', async () => {
+    const { host, deps } = makeDeps();
+    expect(await host.scopeOptions(() => true)).toEqual({ status: 200, body: { options: { network: { available: true } } } });
+
+    const ops = await host.operations('gp_1', () => true);
+    expect(ops.status).toBe(200);
+    expect(JSON.stringify(ops.body)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(ops.body)).not.toContain('/etc/private');
+
+    const members = await host.listMembers('gp_1', () => true);
+    expect(members.status).toBe(200);
+    expect(JSON.stringify(members.body)).not.toContain(FAKE_TOKEN);
+
+    const preview = await host.previewAutoJoin({ scope: { level: 'project', projectId: 'p1', reach: 'local' } }, () => true);
+    expect(preview.status).toBe(200);
+    expect(deps.previewAutoJoin).toHaveBeenCalledWith({ level: 'project', projectId: 'p1', reach: 'local' });
+    expect(JSON.stringify(preview.body)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(preview.body)).not.toContain('/Users/alice/secret');
+    expect((await host.previewAutoJoin({ scope: { level: 'project', projectId: '__proto__', reach: 'local' } }, () => true)).status).toBe(400);
+
+    const cov = await host.getCoverage(new URLSearchParams('offset=0&limit=1'), () => true);
+    expect(cov.status).toBe(200);
+    expect(cov.body).toMatchObject({ total: 2, offset: 0, next: 1 });
+    expect(deps.listCoverage).toHaveBeenCalledWith();
+
+    const roster = await host.getRoster('gp_1', () => true);
+    expect(roster.status).toBe(200);
+
+    const capped = createAnnexGroupParityHost({ ...deps, maxResponseBytes: 32 });
+    expect(await capped.getGroup('gp_1', () => true)).toEqual({ status: 413, body: { error: 'response_too_large' } });
+  });
+
+  it('fails closed with 403 when authorization is revoked before or during async reads', async () => {
+    let ok = false;
+    const { host, deps } = makeDeps();
+    expect((await host.listGroups(new URLSearchParams(), () => ok)).status).toBe(403);
+    ok = true;
+    vi.mocked(deps.getGroup).mockImplementationOnce(async () => { ok = false; return makeProject(); });
+    expect(await host.getGroup('gp_1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+  });
+});
+
+describe('annex-group-parity (PR 2: guarded write routes)', () => {
+  it('dismisses refusals and saves arbitrary positive integer retention limits without clamping', async () => {
+    const { host, deps } = makeDeps();
+    expect(await host.dismissRefusals('gp_1', {}, () => true)).toEqual({ status: 200, body: { dismissed: true } });
+    expect(deps.dismissRefusals).toHaveBeenCalledWith('gp_1');
+    expect((await host.dismissRefusals('gp_1', { author: 'spoof' }, () => true)).status).toBe(400);
+
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 2_500_000, maxTotal: 5_000_000 }, () => true)).toEqual({
+      status: 200,
+      body: { saved: true, trimmed: 7 },
+    });
+    expect(deps.setRetention).toHaveBeenCalledWith('gp_1', 2_500_000, 5_000_000, { withinExclusive: true });
+    expect(deps.touchRegistry).toHaveBeenCalledTimes(1);
+    expect((await host.saveRetention('gp_1', { maxPerTopic: 0, maxTotal: 10 }, () => true)).status).toBe(400);
+    expect((await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 10, extra: true }, () => true)).status).toBe(400);
+  });
+
+  it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects empty/spoofed inputs', async () => {
+    const sendMessage = vi.fn(async (_msg: string, opts?: { source?: string; beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+    });
+    const { host, deps } = makeDeps({
+      getAgentRuntime: vi.fn(async (agentId) => {
+        if (agentId === 'a1') return { kind: 'pty', sendMessage };
+        if (agentId === 'a2') return { kind: 'structured', sendMessage };
+        return null;
+      }),
+    });
+
+    expect(await host.injectMessage({ agentId: 'a1', message: 'hello pty' }, () => true)).toEqual({ status: 200, body: { injected: true }, committed: true });
+    expect(deps.injectPtyText).toHaveBeenCalledWith(
+      'a1',
+      'hello pty',
+      { initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 },
+      expect.any(Function),
+    );
+
+    expect(await host.injectMessage({ agentId: 'a2', message: 'hello structured' }, () => true)).toEqual({ status: 200, body: { injected: true }, committed: true });
+    expect(sendMessage).toHaveBeenCalledWith('hello structured', { source: 'group_project', beforeInput: expect.any(Function) });
+
+    expect((await host.injectMessage({ agentId: 'a1', message: '' }, () => true)).status).toBe(400);
+    expect((await host.injectMessage({ agentId: 'a2', message: 'spoof', source: 'user' }, () => true)).status).toBe(400);
+    expect((await host.injectMessage({ agentId: 'missing', message: 'hi' }, () => true)).status).toBe(404);
+  });
+
+  it('aborts mid-paste PTY injection and chat sendMessage when authorization is revoked inside beforeInput', async () => {
+    let ok = true;
+    const written: string[] = [];
+    const { host } = makeDeps({
+      injectPtyText: vi.fn(async (_agentId, message, _timing, beforeInput) => {
+        for (const chunk of message.split('\n')) {
+          beforeInput?.();
+          written.push(chunk);
+          ok = false; // revoke after first chunk
+        }
+        beforeInput?.();
+        written.push('\r');
+      }),
+    });
+    expect(await host.injectMessage({ agentId: 'a1', message: 'first\nsecond' }, () => ok)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(written).toEqual(['first']);
+
+    let chatOk = true;
+    const chatSent: string[] = [];
+    const { host: chatHost } = makeDeps({
+      getAgentRuntime: vi.fn(async () => ({
+        kind: 'structured',
+        sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
+          chatOk = false;
+          opts?.beforeInput?.();
+          chatSent.push(msg);
+        }),
+      })),
+    });
+    expect(await chatHost.injectMessage({ agentId: 'a2', message: 'blocked chat' }, () => chatOk)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(chatSent).toEqual([]);
+  });
+
+  it('aborts retention, own-grant, auto-join-offer and dismiss-refusals with no commit when revoked during awaited host I/O', async () => {
+    let committed = false;
+    let ok = true;
+    const { host, deps } = makeDeps({
+      setRetention: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+        return 1;
+      }),
+      setOwnGrant: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+      }),
+      answerAutoJoinOffer: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+        return { groupProjectId: id, managed: true, autoJoin: true, includeLinkedComputers: false, members: [], excluded: [] };
+      }),
+      dismissRefusals: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+      }),
+    });
+
+    ok = true;
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.touchRegistry).not.toHaveBeenCalled();
+
+    ok = true;
+    expect(await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.describeRoles).not.toHaveBeenCalled();
+
+    ok = true;
+    expect(await host.answerAutoJoinOffer('gp_1', { accept: true }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    ok = true;
+    expect(await host.dismissRefusals('gp_1', {}, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(committed).toBe(false);
+  });
+
+  it('reports 409 group_write_outcome_unknown (not 403) when revoked after a partial commit (setRetention at trim, dismissRefusals after write)', async () => {
+    let ok = true;
+    const { host } = makeDeps({
+      setRetention: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'sequence');
+        ok = false; // revoked after sequence/metadata commit, before trim finishes
+        assertGroupWriteCurrent(id);
+        return 1;
+      }),
+      dismissRefusals: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'refusals');
+        ok = false; // revoked after refusals file commit
+      }),
+    });
+
+    ok = true;
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+
+    ok = true;
+    expect(await host.dismissRefusals('gp_1', {}, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+  });
+
+  it('answers auto-join offers and sets own grants with sanitized responses and strict validation', async () => {
+    const { host, deps } = makeDeps();
+    const offer = await host.answerAutoJoinOffer('gp_1', { accept: true }, () => true);
+    expect(offer.status).toBe(200);
+    expect(deps.answerAutoJoinOffer).toHaveBeenCalledWith('gp_1', true, { withinExclusive: true, skipReconcile: true });
+    expect(deps.reconcileMembership).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(offer.body)).not.toContain(FAKE_TOKEN);
+    expect((await host.answerAutoJoinOffer('gp_1', { accept: 'yes' }, () => true)).status).toBe(400);
+
+    const grant = await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => true);
+    expect(grant.status).toBe(200);
+    expect(deps.setOwnGrant).toHaveBeenCalledWith('gp_1', 'deliver', 'allow', { author: { label: 'user' }, withinExclusive: true });
+    expect(deps.describeRoles).toHaveBeenCalledWith('gp_1');
+    expect((await host.setOwnGrant('gp_1', { grant: 'admin', mode: 'allow' }, { label: 'user' }, () => true)).status).toBe(400);
+    expect((await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'ask' }, { label: 'user' }, () => true)).status).toBe(400);
+  });
+
+  it('rechecks authorization immediately before every write side effect', async () => {
+    let ok = true;
+    const { host, deps } = makeDeps({
+      getAgentRegistration: vi.fn(async () => { ok = false; return { orchestrator: 'claude-code', runtime: 'pty' }; }),
+    });
+    expect(await host.injectMessage({ agentId: 'a1', message: 'blocked' }, () => ok)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.injectPtyText).not.toHaveBeenCalled();
+
+    expect(await host.dismissRefusals('gp_1', {}, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.dismissRefusals).not.toHaveBeenCalled();
+
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.setRetention).not.toHaveBeenCalled();
+
+    expect(await host.answerAutoJoinOffer('gp_1', { accept: true }, () => false)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.answerAutoJoinOffer).not.toHaveBeenCalled();
+
+    expect(await host.setOwnGrant('gp_1', { grant: 'wake', mode: 'allow' }, { label: 'user' }, () => false)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(deps.setOwnGrant).not.toHaveBeenCalled();
+  });
+});

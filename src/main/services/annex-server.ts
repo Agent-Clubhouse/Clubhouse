@@ -344,6 +344,8 @@ import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } f
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
+import type { GroupParityReply } from './annex-group-parity';
+import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -6245,6 +6247,243 @@ const handleManagedPersonaCopiesRoute = managedReadRoute(
   'managed_persona_copies_failed',
 );
 
+const GROUP_PARITY_BODY_MAX_BYTES = 128 * 1024;
+let annexGroupParityHost: ReturnType<typeof import('./annex-group-parity').createDefaultAnnexGroupParityHost> | null = null;
+async function getAnnexGroupParity() {
+  if (!annexGroupParityHost) {
+    const mod = await import('./annex-group-parity');
+    annexGroupParityHost = mod.createDefaultAnnexGroupParityHost();
+  }
+  return annexGroupParityHost;
+}
+
+function groupParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<GroupParityReply>,
+  errorCode: string,
+  withBody = false,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('group_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw preview payloads.
+        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    try {
+      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or group content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex group parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGroupParityListRoute = groupParityReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexGroupParity()).listGroups(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_list_failed',
+);
+const handleGroupParityHostViewRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getGroup(match[1], authorized),
+  'group_get_failed',
+);
+const handleGroupParityScopeOptionsRoute = groupParityReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexGroupParity()).scopeOptions(authorized),
+  'group_scope_options_failed',
+);
+const handleGroupParityOperationsRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).operations(match[1], authorized),
+  'group_operations_failed',
+);
+const handleGroupParityRetentionGetRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRetention(match[1], authorized),
+  'group_retention_read_failed',
+);
+const handleGroupParityEstimateTrimRoute = groupParityReadRoute(
+  async (ctx, match, authorized) => (await getAnnexGroupParity()).estimateTrim(match[1], new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_estimate_trim_failed',
+);
+const handleGroupParityMembersRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).listMembers(match[1], authorized),
+  'group_members_read_failed',
+);
+const handleGroupParityPreviewAutoJoinRoute = groupParityReadRoute(
+  async (_ctx, _match, authorized, body) => (await getAnnexGroupParity()).previewAutoJoin(body, authorized),
+  'group_preview_auto_join_failed',
+  true,
+);
+const handleGroupParityCoverageRoute = groupParityReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexGroupParity()).getCoverage(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'group_coverage_read_failed',
+);
+const handleGroupParityRosterRoute = groupParityReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexGroupParity()).getRoster(match[1], authorized),
+  'group_roster_read_failed',
+);
+
+function groupParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GroupParityReply>,
+  errorCode: string,
+  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('group_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
+      if (raw.length > 0) body = JSON.parse(raw);
+    } catch (err) {
+      // telemetry-exempt: never log raw group write payloads.
+      if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+      sendJson(ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let committed = false;
+    try {
+      const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+        run(ctx, match, body, authorized),
+      );
+      if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+        committed = true;
+      }
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or group content.
+      if (!authorized()) {
+        if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+        sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+        return;
+      }
+      appLog('core:annex', 'warn', 'Annex group parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleGroupParityDismissRefusalsRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).dismissRefusals(match[1], body, authorized),
+  'group_dismiss_refusals_failed',
+);
+const handleGroupParityRetentionSaveRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).saveRetention(match[1], body, authorized),
+  'group_retention_save_failed',
+);
+const handleGroupParityInjectMessageRoute = groupParityWriteRoute(
+  async (_ctx, _match, body, authorized) => (await getAnnexGroupParity()).injectMessage(body, authorized),
+  'group_inject_message_failed',
+  GROUP_PARITY_INJECT_BODY_MAX_BYTES,
+);
+const handleGroupParityAutoJoinOfferRoute = groupParityWriteRoute(
+  async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).answerAutoJoinOffer(match[1], body, authorized),
+  'group_auto_join_offer_failed',
+);
+
+async function handleGroupProjectOwnGrantRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(principal.fingerprint);
+  const authorized = () => {
+    const currentPeer = findPairedPeer(principal.fingerprint);
+    return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  };
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+    if (!authorized()) throw new Error('group_parity_authorization_revoked');
+  });
+  ctx.assertRecoveryCurrent = current;
+  let body: unknown;
+  try {
+    const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+    if (raw.length > 0) body = JSON.parse(raw);
+  } catch (err) {
+    // telemetry-exempt: never log raw group grant payloads.
+    if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+    sendJson(ctx.res, 400, { error: 'invalid_body' });
+    return;
+  }
+  if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  const peer = findPairedPeer(principal.fingerprint);
+  if (!peer || !annexPeers.controlsThisMachine(peer)) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+  let committed = false;
+  try {
+    const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, async () =>
+      (await getAnnexGroupParity()).setOwnGrant(match[1], body, { label: 'user' }, authorized),
+    );
+    if (reply.committed || (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true)) {
+      committed = true;
+    }
+    if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+      sendJson(ctx.res, 409, reply.body);
+      return;
+    }
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    sendPrivateJson(ctx.res, reply.status, reply.body, current);
+  } catch (err) {
+    // telemetry-exempt: never log raw host paths or group content.
+    if (!authorized()) {
+      if (committed) { sendJson(ctx.res, 409, { error: 'group_write_outcome_unknown', committed: true }); return; }
+      sendJson(ctx.res, 403, { error: 'authorization_revoked' });
+      return;
+    }
+    appLog('core:annex', 'warn', 'Annex group own grant write failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'group_own_grant_failed' });
+  }
+}
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -9183,6 +9422,21 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/host-views(?:\?[^#]*)?$/, handler: handleGroupParityListRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/scope-options$/, handler: handleGroupParityScopeOptionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/coverage(?:\?[^#]*)?$/, handler: handleGroupParityCoverageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/preview-auto-join$/, handler: handleGroupParityPreviewAutoJoinRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/host-view$/, handler: handleGroupParityHostViewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/operations$/, handler: handleGroupParityOperationsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/estimate-trim(?:\?[^#]*)?$/, handler: handleGroupParityEstimateTrimRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/membership$/, handler: handleGroupParityMembersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/roster$/, handler: handleGroupParityRosterRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/inject-message$/, handler: handleGroupParityInjectMessageRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/dismiss-refusals$/, handler: handleGroupParityDismissRefusalsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/retention$/, handler: handleGroupParityRetentionSaveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/auto-join-offer$/, handler: handleGroupParityAutoJoinOfferRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/group-projects\/([^/?]+)\/own-grants$/, handler: Object.assign(handleGroupProjectOwnGrantRoute, { privateRead: true as const }) },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

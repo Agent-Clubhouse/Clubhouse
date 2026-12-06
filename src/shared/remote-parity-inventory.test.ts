@@ -373,3 +373,48 @@ it('backs all 13 #4663 dispatcher parity channels with registered routes and tel
     .map(([id]) => id);
   expect(remainingDispatcher).toEqual([]);
 });
+
+it('backs the #4677 read-only group-project parity channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GROUP_PROJECT.LIST, 'GET', '/api/v1/group-projects/host-views', 'GET /api/v1/group-projects/host-views'],
+    [IPC.GROUP_PROJECT.GET, 'GET', '/api/v1/group-projects/gp/host-view', 'GET /api/v1/group-projects/:id/host-view'],
+    [IPC.GROUP_PROJECT.SCOPE_OPTIONS, 'GET', '/api/v1/group-projects/scope-options', 'GET /api/v1/group-projects/scope-options'],
+    [IPC.GROUP_PROJECT.GET_OPERATIONS, 'GET', '/api/v1/group-projects/gp/operations', 'GET /api/v1/group-projects/:id/operations'],
+    [IPC.GROUP_PROJECT.GET_RETENTION_CONFIG, 'GET', '/api/v1/group-projects/gp/retention', 'GET /api/v1/group-projects/:id/retention'],
+    [IPC.GROUP_PROJECT.ESTIMATE_TRIM, 'GET', '/api/v1/group-projects/gp/estimate-trim', 'GET /api/v1/group-projects/:id/estimate-trim'],
+    [IPC.GROUP_PROJECT.LIST_MEMBERS, 'GET', '/api/v1/group-projects/gp/membership', 'GET /api/v1/group-projects/:id/membership'],
+    [IPC.GROUP_PROJECT.PREVIEW_AUTO_JOIN, 'POST', '/api/v1/group-projects/preview-auto-join', 'POST /api/v1/group-projects/preview-auto-join'],
+    [IPC.GROUP_PROJECT.GET_COVERAGE, 'GET', '/api/v1/group-projects/coverage', 'GET /api/v1/group-projects/coverage'],
+    [IPC.GROUP_PROJECT.GET_ROSTER, 'GET', '/api/v1/group-projects/gp/roster', 'GET /api/v1/group-projects/:id/roster'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});
+
+it('backs the #4677 group-project write parity channels and leaves only the 6 waiver-gated channels unclassified', () => {
+  const remoteWrites: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals', 'POST /api/v1/group-projects/:id/dismiss-refusals'],
+    [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention', 'POST /api/v1/group-projects/:id/retention'],
+    [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message', 'POST /api/v1/group-projects/inject-message'],
+    [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer', 'POST /api/v1/group-projects/:id/auto-join-offer'],
+    [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants', 'POST /api/v1/group-projects/:id/own-grants'],
+  ];
+  for (const [channel, method, routePath, template] of remoteWrites) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remaining = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => id.startsWith('group-project:') && row.kind === 'legacy-unclassified')
+    .map(([id]) => id)
+    .sort();
+  expect(remaining).toEqual([
+    IPC.GROUP_PROJECT.ADD_MEMBER,
+    IPC.GROUP_PROJECT.CONFIRM_UNLINKED_MEMBERS,
+    IPC.GROUP_PROJECT.CREATE_HOSTS,
+    IPC.GROUP_PROJECT.CREATE_ON_HOST,
+    IPC.GROUP_PROJECT.EXCLUDE_MEMBER,
+    IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP,
+  ].sort());
+});

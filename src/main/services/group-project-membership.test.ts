@@ -1390,3 +1390,138 @@ describe('members on another computer added under a pairing that has since ended
     expect(await memberIds()).not.toContain(remoteAddress('remote'));
   });
 });
+
+describe('annex-group-parity host concurrency, multi-group reconcile and partial-commit revocation (#4677)', () => {
+  it('serializes saveRetention, setOwnGrant and answerAutoJoinOffer against interleaved local commits with unique seqs and no lost updates', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    // 1. saveRetention interleaved with local update
+    const rGroup = await createManagedGroupProject('Retain', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const rSeqs: number[] = [];
+    const offR = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === rGroup.id) rSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.update(rGroup.id, { description: 'local-desc' }),
+        parity.saveRetention(rGroup.id, { maxPerTopic: 1234, maxTotal: 5678 }, () => true),
+      ]);
+      expect(localRes).toBeTruthy();
+      expect(remoteRes).toMatchObject({ status: 200, body: { saved: true } });
+      expect(new Set(rSeqs).size).toBe(rSeqs.length);
+      expect(rSeqs.length).toBe(2);
+      const after = await groupProjectHost.get(rGroup.id);
+      expect(after?.description).toBe('local-desc');
+      expect(after?.metadata.maxPerTopic).toBe(1234);
+      expect(after?.metadata.maxTotal).toBe(5678);
+    } finally { offR(); }
+
+    // 2. setOwnGrant interleaved with local update
+    const gGroup = await createManagedGroupProject('Grants', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const gSeqs: number[] = [];
+    const offG = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === gGroup.id) gSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.update(gGroup.id, { instructions: 'local-rules' }),
+        parity.setOwnGrant(gGroup.id, { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => true),
+      ]);
+      expect(localRes).toBeTruthy();
+      expect(remoteRes).toMatchObject({ status: 200 });
+      expect(new Set(gSeqs).size).toBe(gSeqs.length);
+      expect(gSeqs.length).toBe(2);
+      const after = await groupProjectHost.get(gGroup.id);
+      expect(after?.instructions).toBe('local-rules');
+      expect((after?.metadata.grants as Record<string, string>)?.deliver).toBe('allow');
+    } finally { offG(); }
+
+    // 3. answerAutoJoinOffer interleaved with local updateMembership
+    const mGroup = await createManagedGroupProject('Offer', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    await groupProjectHost.updateMembership(mGroup.id, (draft) => {
+      draft.autoJoin = false;
+      draft.autoJoinOffer = 'pending';
+    });
+    const mSeqs: number[] = [];
+    const offM = groupProjectHost.onChange((ev) => { if (ev.groupProjectId === mGroup.id) mSeqs.push(ev.seq); });
+    try {
+      const [localRes, remoteRes] = await Promise.all([
+        groupProjectHost.updateMembership(mGroup.id, (draft) => {
+          draft.excluded = [{ address: 'dev', excludedAt: '2026-12-06T00:00:00.000Z', name: 'dev' }];
+        }),
+        parity.answerAutoJoinOffer(mGroup.id, { accept: true }, () => true),
+      ]);
+      expect(localRes.seq).toBeGreaterThan(0);
+      expect(remoteRes).toMatchObject({ status: 200 });
+      expect(new Set(mSeqs).size).toBe(mSeqs.length);
+      expect(mSeqs.length).toBe(2);
+      const after = await getMembership(mGroup.id);
+      expect(after.autoJoin).toBe(true);
+      expect(after.autoJoinOffer).toBe('accepted');
+      expect(after.excluded.map((e) => e.address)).toContain('dev');
+    } finally { offM(); }
+  });
+
+  it('reconciles a second group cleanly outside exclusive+scope during remote answerAutoJoinOffer', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    await start();
+    const gpOne = await createManagedGroupProject('Group One', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    await groupProjectHost.updateMembership(gpOne.id, (draft) => {
+      draft.autoJoin = false;
+      draft.autoJoinOffer = 'pending';
+    });
+    const gpTwo = await createManagedGroupProject('Group Two', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+    // Add a new agent to PROJ_B that needs binding during the global reconcile pass.
+    fx.configs.set(PROJ_B.path, [agent('other'), agent('new_b')]);
+    vi.mocked(appLog).mockClear();
+
+    const reply = await parity.answerAutoJoinOffer(gpOne.id, { accept: true }, () => true);
+    expect(reply.status).toBe(200);
+    expect(membersOf(gpOne.id)).toEqual(['dev', 'lead']);
+    expect(membersOf(gpTwo.id)).toEqual(['new_b', 'other']);
+    const errorLogs = vi.mocked(appLog).mock.calls.filter(([, level]) => level === 'error');
+    expect(errorLogs).toEqual([]);
+  });
+
+  it('returns 409 group_write_outcome_unknown when setRetention is revoked at trim or dismissRefusals is revoked after file write', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const { getBulletinBoard } = await import('./group-project-bulletin');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    // 1. setRetention revoked right when trimToLimits runs (after reserveSeq + registry update committed)
+    const gp1 = await createManagedGroupProject('TrimRevoke', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const board = getBulletinBoard(gp1.id);
+    await board.postMessage('lead', 'general', 'm1');
+    await board.postMessage('lead', 'general', 'm2');
+    await board.postMessage('lead', 'general', 'm3');
+    let ok = true;
+    const origTrim = board.trimToLimits.bind(board);
+    const trimSpy = vi.spyOn(board, 'trimToLimits').mockImplementation(async () => {
+      ok = false;
+      return origTrim();
+    });
+    try {
+      const reply = await parity.saveRetention(gp1.id, { maxPerTopic: 1, maxTotal: 2 }, () => ok);
+      expect(reply).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+      // Metadata was already committed before trim revocation.
+      expect((await groupProjectHost.get(gp1.id))?.metadata).toMatchObject({ maxPerTopic: 1, maxTotal: 2 });
+    } finally { trimSpy.mockRestore(); }
+
+    // 2. dismissRefusals revoked right after the refusals file write completes
+    let dismissOk = true;
+    const touchSpy = vi.spyOn(groupProjectRegistry, 'touch').mockImplementation(() => {
+      dismissOk = false;
+    });
+    try {
+      const reply = await parity.dismissRefusals(gp1.id, {}, () => dismissOk);
+      expect(reply).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+    } finally { touchSpy.mockRestore(); }
+  });
+});

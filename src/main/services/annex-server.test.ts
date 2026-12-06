@@ -453,6 +453,7 @@ vi.mock('./group-project-registry', () => ({
     list: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
     update: vi.fn().mockResolvedValue(null),
+    touch: vi.fn(),
     onChange: vi.fn().mockReturnValue(() => {}),
   },
 }));
@@ -15772,6 +15773,142 @@ describe('annex-server', () => {
         runningSpy.mockRestore();
         plainSpy.mockRestore();
         convertSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('remote group-project read parity routes (#4677)', () => {
+    it('serves all 10 read-only group-project parity routes for paired controllers and refuses unpaired callers', async () => {
+      const hostMod = await import('./group-project-host');
+      const registryMod = await import('./group-project-registry');
+      const membershipMod = await import('./group-project-membership');
+      const coverageMod = await import('./group-project-coverage');
+      const rosterMod = await import('./group-project-roster');
+      const gp = {
+        id: 'gp_parity_1', name: 'Squad', description: 'Desc', instructions: 'Rules',
+        createdAt: '2026-12-06T00:00:00.000Z', host: { machine: null }, hostName: 'This computer', seq: 3,
+        metadata: { maxPerTopic: 2_000_000, maxTotal: 4_000_000 },
+      };
+      const regGetSpy = vi.spyOn(registryMod.groupProjectRegistry, 'get').mockResolvedValue(gp as never);
+      const listSpy = vi.spyOn(hostMod.groupProjectHost, 'list').mockResolvedValue([gp] as never);
+      const getSpy = vi.spyOn(hostMod.groupProjectHost, 'get').mockResolvedValue(gp as never);
+      const scopeSpy = vi.spyOn(hostMod.groupProjectHost, 'scopeOptions').mockReturnValue({ network: { available: true } });
+      const opsSpy = vi.spyOn(hostMod.groupProjectHost, 'operations').mockResolvedValue({ operations: [], omittedQueued: 0 });
+      const trimSpy = vi.spyOn(hostMod.groupProjectHost, 'estimateTrim').mockResolvedValue(5);
+      const memSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
+        groupProjectId: gp.id, managed: true, autoJoin: true, includeLinkedComputers: false, members: [], excluded: [],
+      });
+      const previewSpy = vi.spyOn(membershipMod, 'previewAutoJoin').mockResolvedValue({
+        coverage: { groupProjectId: 'preview', scoped: false, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+        lastSeen: [], wouldJoin: [], unreadableProjects: [],
+      });
+      const covSpy = vi.spyOn(coverageMod, 'listCoverage').mockResolvedValue([]);
+      const rosterSpy = vi.spyOn(rosterMod.groupProjectRoster, 'describe').mockResolvedValue({
+        groupProjectId: gp.id, status: 'unavailable', reason: 'not_found', hostName: 'This computer',
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/group-projects/host-views', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/host-view`, undefined],
+          ['GET', '/api/v1/group-projects/scope-options', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/operations`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/retention`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=2000000&maxTotal=4000000`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/membership`, undefined],
+          ['POST', '/api/v1/group-projects/preview-auto-join', { scope: { level: 'app', reach: 'local' } }],
+          ['GET', '/api/v1/group-projects/coverage', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/roster`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=0&maxTotal=10`)).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        regGetSpy.mockRestore(); listSpy.mockRestore(); getSpy.mockRestore(); scopeSpy.mockRestore(); opsSpy.mockRestore();
+        trimSpy.mockRestore(); memSpy.mockRestore(); previewSpy.mockRestore(); covSpy.mockRestore(); rosterSpy.mockRestore();
+      }
+    });
+
+    it('serves all 5 guarded group-project write parity routes for paired controllers and refuses unpaired or satellite-only callers', async () => {
+      const hostMod = await import('./group-project-host');
+      const membershipMod = await import('./group-project-membership');
+      const rolesMod = await import('./group-project-roles');
+      const agentRegMod = await import('./agent-registry');
+      const runtimeMod = await import('./agent-runtime');
+      const sendMessage = vi.fn(async () => undefined);
+      const dismissSpy = vi.spyOn(hostMod.groupProjectHost, 'dismissRefusals').mockResolvedValue(undefined);
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn({ project: {} as never, seq: 1 }));
+      const retentionSpy = vi.spyOn(hostMod.groupProjectHost, 'setRetention').mockResolvedValue(3);
+      const offerSpy = vi.spyOn(membershipMod, 'answerAutoJoinOffer').mockResolvedValue({
+        groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
+      });
+      const reconcileSpy = vi.spyOn(membershipMod, 'reconcileAutoJoinMembership').mockResolvedValue(undefined);
+      const descMemSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
+        groupProjectId: 'gp_w1', managed: true, autoJoin: true, includeLinkedComputers: false, autoJoinOffer: { state: 'accepted', wouldJoin: [] }, members: [], excluded: [],
+      });
+      const grantSpy = vi.spyOn(rolesMod, 'setOwnGrant').mockResolvedValue({ deliver: 'allow', wake: 'off', actions: 'off' });
+      const rolesSpy = vi.spyOn(rolesMod, 'describeGroupProjectRoles').mockResolvedValue({
+        groupProjectId: 'gp_w1', own: { deliver: 'allow', wake: 'off', actions: 'off' }, holders: [],
+      });
+      const regSpy = vi.spyOn(agentRegMod.agentRegistry, 'get').mockReturnValue({
+        orchestrator: 'claude-code', runtime: 'structured',
+      } as never);
+      const rtSpy = vi.spyOn(runtimeMod, 'getAgentRuntime').mockReturnValue({
+        kind: 'structured', sendMessage,
+      } as never);
+      try {
+        const { port } = await startAndPair();
+        const writes: Array<[string, Record<string, unknown>]> = [
+          ['/api/v1/group-projects/gp_w1/dismiss-refusals', {}],
+          ['/api/v1/group-projects/gp_w1/retention', { maxPerTopic: 2_500_000, maxTotal: 5_000_000 }],
+          ['/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'ping' }],
+          ['/api/v1/group-projects/gp_w1/auto-join-offer', { accept: true }],
+          ['/api/v1/group-projects/gp_w1/own-grants', { grant: 'deliver', mode: 'allow' }],
+        ];
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `paired POST ${route}`).toBe(200);
+        }
+        expect(sendMessage).toHaveBeenCalledWith('ping', { source: 'group_project', beforeInput: expect.any(Function) });
+        expect(grantSpy).toHaveBeenCalledWith('gp_w1', 'deliver', 'allow', { author: { label: 'user' }, withinExclusive: true });
+        expect(exclusiveSpy).toHaveBeenCalledTimes(3);
+        expect(reconcileSpy).toHaveBeenCalledTimes(1);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '\n'.repeat(128 * 1024) })).status).toBe(200);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x'.repeat(128 * 1024 + 1) })).status).toBe(413);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x', source: 'user' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/group-projects/gp_w1/own-grants', { grant: 'admin', mode: 'allow' })).status).toBe(400);
+
+        // Post-commit revocation returns 409 group_write_outcome_unknown rather than 403 authorization_revoked.
+        const { beforeGroupWriteEffect } = await import('./group-project-write-authority');
+        dismissSpy.mockImplementationOnce(async (id) => {
+          beforeGroupWriteEffect(id, 'refusals');
+          asUnpaired();
+        });
+        const postCommitRes = await request(port, 'POST', '/api/v1/group-projects/gp_w1/dismiss-refusals', {});
+        expect(postCommitRes.status).toBe(409);
+        expect(JSON.parse(postCommitRes.body)).toEqual({ error: 'group_write_outcome_unknown', committed: true });
+
+        for (const [route, body] of writes) {
+          asUnpaired();
+          expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+        }
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [route, body] of writes) {
+          const res = await request(port, 'POST', route, body);
+          expect(res.status, `satellite POST ${route}`).toBe(403);
+          expect(JSON.parse(res.body).error).toBe('peer_role_not_allowed');
+        }
+      } finally {
+        dismissSpy.mockRestore(); exclusiveSpy.mockRestore(); retentionSpy.mockRestore(); offerSpy.mockRestore(); reconcileSpy.mockRestore(); descMemSpy.mockRestore();
+        grantSpy.mockRestore(); rolesSpy.mockRestore(); regSpy.mockRestore(); rtSpy.mockRestore();
       }
     });
   });
