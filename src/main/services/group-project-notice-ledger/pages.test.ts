@@ -16,16 +16,15 @@ afterEach(async () => {
   await Promise.all(homes.splice(0).map((directory) => removeTestTempDir(directory)));
 });
 /**
- * Budget for the two bulk tests below. The page writes are real (create, write,
+ * Budget for the page-writes bulk test below; the page-updates test uses the suite default. The page writes are real (create, write,
  * rename, read back); only the per-page fsync is skipped by `withoutPageFsync`,
  * because on a hosted Windows runner an fsync costs several milliseconds. They
  * also open the index with `BULK_FANOUT`, so the same split, cache and
  * copy-on-write logic runs on a deeper tree with a few hundred page writes
  * instead of ~2000; hosted Windows still timed out at 2000 under contention.
- * Same 30s/15s these tests already had.
+ * The 30s writes budget is unchanged; the updates test keeps the 15s suite default (vitest.config.ts).
  */
 const BULK_PAGE_WRITES_BUDGET_MS = 30000;
-const BULK_PAGE_UPDATES_BUDGET_MS = 15000;
 /** Production fanout is 64; 8 keeps every split path and gives a deeper tree from fewer rows. */
 const BULK_FANOUT = 8;
 const LEAF_CACHE_PAGES = 4;
@@ -131,7 +130,7 @@ describe('lazy immutable notice index', () => {
     expect(await index.get(original, key(0))).toEqual({ value: 0 });
     fsync.restore();
     expect(fsync.skipped).toBeGreaterThan(0);
-  }, BULK_PAGE_UPDATES_BUDGET_MS);
+  });
 
   it('splits by bytes for adjacent large values rather than rejecting valid later work', async () => {
     const index = await NoticePageIndex.open(await home());
@@ -144,7 +143,7 @@ describe('lazy immutable notice index', () => {
     const prior = root;
     await expect(index.set(root, 'oversized', 'z'.repeat(NOTICE_INDEX_PAGE_BYTES))).rejects.toThrow('bound');
     expect(await index.get(prior, 'oversized')).toBeUndefined();
-  }, 15000);
+  });
 
   it('refuses damaged referenced bytes and invalid reference metadata without replacement', async () => {
     const directory = await home();
@@ -206,7 +205,7 @@ describe('lazy immutable notice index', () => {
     const mutant = await child(await home(), 'skip-reuse-dirty');
     console.info('Q5 skipped-reuse-dirty mutant', JSON.stringify(mutant));
     expect(mutant).toMatchObject({ code: 2, stdout: expect.stringContaining('SAFETY ASSERTION FAILED: reused orphan prefix barrier missing') });
-  }, 15000);
+  });
 
   it('refuses failed reused-file sync and retains a failed prefix flush for retry', async () => {
     const directory = await home();
@@ -444,13 +443,13 @@ describe('lazy immutable notice index', () => {
     expect(await temps(directory)).toEqual(residue);
     expect(await fs.readFile(residue[0])).toEqual(before);
     expect((await fs.readdir(directory)).includes('manifest.json')).toBe(false);
-  }, 15000);
+  });
 
   it.skipIf(process.platform === 'win32')('refuses an actual regular-file to FIFO swap without a blocking open', async () => {
     const result = await child(await home(), 'fifo-swap');
     console.info('Q5 FIFO-swap nonblocking control', JSON.stringify(result));
     expect(result).toMatchObject({ code: 0, stdout: expect.stringContaining('PASS: swapped FIFO refused without blocking') });
-  }, 15000);
+  });
 
   it('rejects a future page writer version even with a correct content hash', async () => {
     const directory = await home();
