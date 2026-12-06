@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '../../components/Button';
-import { SettingsSection, settingsInput } from './SettingsLayout';
+import { SettingsField, SettingsSection, settingsInput, settingsLabel } from './SettingsLayout';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
 import { describeReceipt, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
@@ -108,9 +108,11 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
   };
   return <SettingsSection title={`Templates on ${name}`}>
     <p>Changes apply on {name}. Saving a template does not restart agents. A push applies only to the consumers you select.</p>
-    <label>Host template<select aria-label={`Template on ${name}`} value={target.templateId ?? ''} disabled={busy || dirty || pending} onChange={e => select(e.target.value ? { templateId: e.target.value } : {})}>
-      <option value="">New template</option>{source?.templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.builtin ? ' (built-in)' : ''}</option>)}
-    </select></label>
+    <SettingsField label="Host template" htmlFor={`remote-template-select-${host}`}>
+      <select id={`remote-template-select-${host}`} aria-label={`Template on ${name}`} className={settingsInput} value={target.templateId ?? ''} disabled={busy || dirty || pending} onChange={e => select(e.target.value ? { templateId: e.target.value } : {})}>
+        <option value="">New template</option>{source?.templates.map(t => <option key={t.id} value={t.id}>{t.name}{t.builtin ? ' (built-in)' : ''}</option>)}
+      </select>
+    </SettingsField>
     {!source && <p role="status">Reading complete template…</p>}
     {source && <fieldset disabled={locked}>
       {source.template?.builtin && <p>Built-in template. Changes can be saved as a new copy.</p>}
@@ -124,7 +126,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
         {source.parts.filter(p => p.kind === ['block', 'skill', 'mcp'][index] && !draft.setup[kind].includes(p.id)).map(p => <Button key={p.id} kind="quiet" onClick={() => changeDraft({ ...draft, setup: { ...draft.setup, [kind]: [...draft.setup[kind], p.id] } })}>Add {p.name}</Button>)}
       </fieldset>)}
       {(['orchestrator', 'model', 'effort', 'helperTemplateId'] as const).map(key => <label key={key}>{({ orchestrator: 'CLI ID', model: 'Model ID', effort: 'Effort', helperTemplateId: 'Helper template ID' })[key]}<input aria-label={`Template ${key}`} className={settingsInput} disabled={!settings || locked} value={String(settings?.[key] ?? '')} onChange={e => changeSetting(key, e.target.value)} /></label>)}
-      {(['access', 'sandbox', 'approvalPolicy'] as const).map(key => <label key={key}>{({ access: 'Access', sandbox: 'Sandbox', approvalPolicy: 'Approval policy' })[key]}<select aria-label={`Template ${key}`} disabled={!settings || locked} value={String(settings?.[key] ?? '')} onChange={e => changeSetting(key, e.target.value)}><option value="">Unset in template</option>{(key === 'access' ? ACCESS_LEVELS : key === 'sandbox' ? SANDBOX_MODES : APPROVAL_POLICIES).map(v => <option key={v}>{v}</option>)}</select></label>)}
+      {(['access', 'sandbox', 'approvalPolicy'] as const).map(key => <label key={key} className={settingsLabel}>{({ access: 'Access', sandbox: 'Sandbox', approvalPolicy: 'Approval policy' })[key]}<select aria-label={`Template ${key}`} className={settingsInput} disabled={!settings || locked} value={String(settings?.[key] ?? '')} onChange={e => changeSetting(key, e.target.value)}><option value="">Unset in template</option>{(key === 'access' ? ACCESS_LEVELS : key === 'sandbox' ? SANDBOX_MODES : APPROVAL_POLICIES).map(v => <option key={v}>{v}</option>)}</select></label>)}
       <details><summary>Advanced template settings</summary><label>Settings<textarea aria-label="Advanced host template settings" className={settingsInput} value={settingsText} onChange={e => changeSettings(e.target.value)} /></label><p>Includes auto-sleep, helper orchestration and template permissions. Unset fields can reset an older template setting when pushed; inherited host policies may be broader.</p></details>
       {!settings && <p role="alert">Enter a settings object. Your text has not been discarded.</p>}
       {!source.template && <Button disabled={locked || !valid} onClick={() => { void send('create'); }}>Create host template</Button>}

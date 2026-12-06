@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { isManagedLibraryPage, MANAGED_LIBRARY_KINDS, MANAGED_LIBRARY_LIMITS, type ManagedLibraryKind, type ManagedLibraryPage, type ManagedLibraryQuery } from '../../../shared/remote-managed-library';
 import { Button } from '../../components/Button';
-import { SettingsSection } from './SettingsLayout';
+import { SettingsField, SettingsSection, settingsInput } from './SettingsLayout';
 const names = { block: 'Blocks', skill: 'Skills', mcp: 'MCP servers', template: 'Templates' };
 /** Only one exact page is displayed. Reload discards the previous selection; no payload actions exist. */
 export function RemoteManagedLibrary({ host, name }: { host: string; name: string }) {
@@ -18,9 +18,11 @@ export function RemoteManagedLibrary({ host, name }: { host: string; name: strin
   const page = snapshot?.state === 'recorded' && (snapshot.kind !== query.kind || snapshot.offset !== (query.offset ?? 0) || query.selection !== undefined && snapshot.selection !== query.selection) ? null : snapshot;
   return <SettingsSection title={`Managed library on ${name}`}>
     <p className="text-xs text-ctp-subtext0">Read-only recorded metadata. Payloads, integrity, applicability and consumer counts have not been verified.</p>
-    <label>Library category on {name} <select aria-label={`Library category on ${name}`} value={query.kind} onChange={e => select({ kind: e.target.value as ManagedLibraryKind })}>
-      {MANAGED_LIBRARY_KINDS.map(kind => <option key={kind} value={kind}>{names[kind]}</option>)}
-    </select></label>
+    <SettingsField label={`Library category on ${name}`} htmlFor={`remote-library-kind-${host}`}>
+      <select id={`remote-library-kind-${host}`} aria-label={`Library category on ${name}`} className={settingsInput} value={query.kind} onChange={e => select({ kind: e.target.value as ManagedLibraryKind })}>
+        {MANAGED_LIBRARY_KINDS.map(kind => <option key={kind} value={kind}>{names[kind]}</option>)}
+      </select>
+    </SettingsField>
     {!page && !failed && <p role="status">Reading managed library on {name}…</p>}
     {failed && <p role="status">Could not read the managed library on {name}. It may be offline or need a newer Clubhouse.</p>}
     {page?.state === 'unavailable' && <p role="status">Managed library on {name} is unavailable ({page.reason}). Reload to start a new selection.</p>}

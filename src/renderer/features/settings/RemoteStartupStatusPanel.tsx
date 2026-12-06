@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { StartupStatus } from '../../../shared/startup-status';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { Button } from '../../components/Button';
-import { SettingsField, SettingsSection } from './SettingsLayout';
+import { SettingsField, SettingsSection, settingsInput } from './SettingsLayout';
 
 export function RemoteStartupStatusPanel() {
   const peers = useAnnexClientStore(state => state.satellites);
@@ -10,7 +10,7 @@ export function RemoteStartupStatusPanel() {
   const peer = peers.find(value => value.fingerprint === selected);
   return <SettingsSection title="Paired computer startup">
     <SettingsField label="Computer">
-      <select aria-label="Computer for startup status" value={selected} onChange={event => select(event.target.value)}>
+      <select aria-label="Computer for startup status" className={settingsInput} value={selected} onChange={event => select(event.target.value)}>
         <option value="">Choose a paired computer</option>
         {peers.map(value => <option key={value.fingerprint} value={value.fingerprint}>{value.alias} ({value.fingerprint.slice(-8)})</option>)}
       </select>
