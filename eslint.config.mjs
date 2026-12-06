@@ -91,6 +91,8 @@ const builtinImportBoundary = {
   },
 };
 
+const clubhouseTelemetryPlugin = { rules: { 'catch-must-report': catchMustReport } };
+
 export default tseslint.config(
   {
     ignores: [
@@ -237,19 +239,26 @@ export default tseslint.config(
   },
   {
     // Swallowed errors must reach telemetry (telemetry spec §12.4). Warn on the
-    // existing code (474 flagged catches in these trees today); strict in new
-    // UI trees, starting with the chrome refresh in src/renderer/chrome (below).
+    // remaining legacy feature/service trees; enforce as error in clean UI and
+    // service subtrees (below).
     // src/main/telemetry and src/renderer/telemetry are outside both lists on
     // purpose: the pipeline can't report its own failures into itself.
     files: ['src/renderer/features/**/*.{ts,tsx}', 'src/main/services/**/*.ts'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
-    plugins: { 'clubhouse-telemetry': { rules: { 'catch-must-report': catchMustReport } } },
+    plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
     rules: { 'clubhouse-telemetry/catch-must-report': 'warn' },
   },
   {
-    files: ['src/renderer/chrome/**/*.{ts,tsx}', 'src/renderer/components/**/*.{ts,tsx}'],
+    files: [
+      'src/renderer/chrome/**/*.{ts,tsx}',
+      'src/renderer/components/**/*.{ts,tsx}',
+      'src/renderer/panels/**/*.{ts,tsx}',
+      'src/renderer/features/dispatcher/**/*.{ts,tsx}',
+      'src/main/services/framebriar/**/*.ts',
+      'src/main/services/scribe/**/*.ts',
+    ],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
-    plugins: { 'clubhouse-telemetry': { rules: { 'catch-must-report': catchMustReport } } },
+    plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
   },
   {
