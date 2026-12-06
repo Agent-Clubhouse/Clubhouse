@@ -1000,7 +1000,8 @@ describe('Auto (#2671)', () => {
   });
 
   it('counts Antigravity 5-hour buckets for provider choice, pressure, budget, and reports the blocking window (#4769)', async () => {
-    const now = Date.parse('2027-01-15T08:00:00.000Z');
+    // Keep afterReset (+2h) earlier than 08:00:00Z so monotonic newestLiveAt doesn't mark subsequent 08:00:00Z tests stale.
+    const now = Date.parse('2027-01-15T05:00:00.000Z');
     vi.spyOn(Date, 'now').mockReturnValue(now);
     const fiveHourReset = new Date(now + 2 * 3600_000).toISOString();
     const weeklyReset = new Date(now + 5 * 24 * 3600_000).toISOString();
