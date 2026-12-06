@@ -195,7 +195,7 @@ async function sourceSnapshot(root: string, current: () => void, retainMetadata 
           } else if (filtered.kind === 'replace') {
             const headCanon = cleanHead ? canonicalJsonText(cleanHead.text) : null;
             const nextCanon = canonicalJsonText(filtered.content);
-            exportedContent = cleanHead && headCanon !== null && headCanon === nextCanon
+            exportedContent = cleanHead && (cleanHead.text === filtered.content || (headCanon !== null && headCanon === nextCanon))
               ? cleanHead.bytes
               : Buffer.from(filtered.content, 'utf8');
           }

@@ -84,8 +84,8 @@ const POWERSHELL_IRM_RE = new RegExp(
 
 const ANTIGRAVITY_WRAPPER_RE = /^\{ (.+); \} >\/dev\/null 2>&1; printf '%s\\n' '(?:\{\}|\{"decision":"allow"\})'$/;
 
-const LITERAL_HEADER_RE = /X-Clubhouse-Nonce\s*:\s*(?!\$\{CLUBHOUSE_HOOK_NONCE\}|%CLUBHOUSE_HOOK_NONCE%)([^\s"'`]+)/i;
-const LITERAL_ENV_ASSIGN_RE = /CLUBHOUSE_HOOK_NONCE\s*=\s*(?!\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|%[^%]+%)([^\s"'`]+)/;
+const LITERAL_HEADER_RE = /X-Clubhouse-Nonce\s*:\s*(?!(?:\$\{CLUBHOUSE_HOOK_NONCE\}|%CLUBHOUSE_HOOK_NONCE%|\$(?:env:)?CLUBHOUSE_HOOK_NONCE)(?=[\s"'`]|$))([^\s"'`]+)/i;
+const LITERAL_ENV_ASSIGN_RE = /CLUBHOUSE_HOOK_NONCE\s*=\s*(?!(?:\$\{[^}]+\}|\$(?:env:)?[A-Za-z_][A-Za-z0-9_]*|%[^%]+%)(?=[\s"'`]|$))([^\s"'`]+)/;
 const LOOPBACK_HOOK_SUBSTRING_RE = new RegExp(`http://${HOOK_HOST}:${HOOK_PORT}/hook/`, 'i');
 
 type ObjectNode = JsoncNode & { kind: 'object' };
@@ -357,11 +357,19 @@ function stripHooksMapStrict(hooksMap: Record<string, unknown>): HookStripOutcom
 
 // ── JSONC helpers (Antigravity) ───────────────────────────────────────────
 
-function hasDuplicateKeys(obj: ObjectNode): boolean {
-  const seen = new Set<string>();
-  for (const member of obj.members) {
-    if (seen.has(member.key)) return true;
-    seen.add(member.key);
+/** Recursively detect duplicate object keys anywhere in a JSON/JSONC AST, including array elements. */
+function hasAnyDuplicateKey(node: JsoncNode): boolean {
+  if (node.kind === 'object') {
+    const seen = new Set<string>();
+    for (const member of node.members) {
+      if (seen.has(member.key)) return true;
+      seen.add(member.key);
+      if (hasAnyDuplicateKey(member.value)) return true;
+    }
+    return false;
+  }
+  if (node.kind === 'array') {
+    return node.items.some(hasAnyDuplicateKey);
   }
   return false;
 }
@@ -474,14 +482,13 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
 
   const initialRoot = parseRoot(current);
   if (!initialRoot) return { kind: 'refuse', reason: 'invalid_jsonc' };
-  if (hasDuplicateKeys(initialRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
+  if (hasAnyDuplicateKey(initialRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
 
   // Validate managed container shapes up front (fail closed on malformed containers).
   for (const key of ['mcpServers', 'mcp_servers', 'env', 'hooks', ANTIGRAVITY_STATUS_HOOK_NAME] as const) {
     const found = findMember(initialRoot, key);
     if (!found) continue;
     if (found.member.value.kind !== 'object') return { kind: 'refuse', reason: 'invalid_container_shape' };
-    if (hasDuplicateKeys(found.member.value)) return { kind: 'refuse', reason: 'duplicate_key' };
   }
 
   // Iteratively strip app-managed MCP server entries and literal runtime fields by span.
@@ -495,7 +502,6 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
       const container = findMember(root, containerKey);
       if (!container || container.member.value.kind !== 'object') continue;
       const serversObj = container.member.value;
-      if (hasDuplicateKeys(serversObj)) return { kind: 'refuse', reason: 'duplicate_key' };
 
       for (let i = 0; i < serversObj.members.length; i++) {
         const serverMember = serversObj.members[i];
@@ -507,7 +513,6 @@ function sanitizeJsoncSessionConfig(relPath: string, content: string): SessionCo
           break;
         }
         if (serverMember.value.kind === 'object') {
-          if (hasDuplicateKeys(serverMember.value)) return { kind: 'refuse', reason: 'duplicate_key' };
           const envMember = findMember(serverMember.value, 'env');
           if (envMember && envMember.member.value.kind === 'object') {
             const scrubbed = scrubJsoncEnvObject(current, envMember.member.value);
@@ -632,24 +637,6 @@ function scrubPlainRuntimeFields(entry: Record<string, unknown>): { entry: Recor
   return { entry: changed ? copy : entry, changed };
 }
 
-function validateJsonDuplicateKeys(text: string): boolean {
-  let root: JsoncNode;
-  try { root = parseJsonc(text); }
-  catch { return false; }
-  if (root.kind !== 'object' || hasDuplicateKeys(root)) return false;
-  for (const key of ['mcpServers', 'mcp_servers', 'hooks', 'env'] as const) {
-    const found = findMember(root, key);
-    if (!found) continue;
-    if (found.member.value.kind !== 'object' || hasDuplicateKeys(found.member.value)) return false;
-    if (key === 'mcpServers' || key === 'mcp_servers') {
-      for (const srv of found.member.value.members) {
-        if (srv.value.kind === 'object' && hasDuplicateKeys(srv.value)) return false;
-      }
-    }
-  }
-  return true;
-}
-
 function sanitizeStrictJsonSessionConfig(relPath: string, content: string): SessionConfigFilterResult {
   let parsed: unknown;
   try {
@@ -658,7 +645,14 @@ function sanitizeStrictJsonSessionConfig(relPath: string, content: string): Sess
     return { kind: 'refuse', reason: 'invalid_json' };
   }
   if (!isRecord(parsed)) return { kind: 'refuse', reason: 'unsupported_json_root' };
-  if (!validateJsonDuplicateKeys(content)) return { kind: 'refuse', reason: 'duplicate_or_invalid_container' };
+  let astRoot: JsoncNode;
+  try {
+    astRoot = parseJsonc(content);
+  } catch {
+    return { kind: 'refuse', reason: 'invalid_json' };
+  }
+  if (astRoot.kind !== 'object') return { kind: 'refuse', reason: 'unsupported_json_root' };
+  if (hasAnyDuplicateKey(astRoot)) return { kind: 'refuse', reason: 'duplicate_key' };
 
   const current: Record<string, unknown> = { ...parsed };
   let changed = false;
@@ -751,9 +745,17 @@ function lineRemovalRange(text: string, range: [number, number]): [number, numbe
   return [a, b];
 }
 
-function isLiteralTomlSessionKeyValue(fullPath: string[], node: AST.TOMLKeyValue): boolean {
+function isLiteralTomlSessionKeyValue(fullPath: (string | number)[], node: AST.TOMLKeyValue): boolean {
   const lastKey = fullPath[fullPath.length - 1];
-  const parentKey = fullPath.length >= 2 ? fullPath[fullPath.length - 2] : '';
+  if (typeof lastKey !== 'string') return false;
+  let parentKey = '';
+  for (let i = fullPath.length - 2; i >= 0; i--) {
+    const seg = fullPath[i];
+    if (typeof seg === 'string') {
+      parentKey = seg;
+      break;
+    }
+  }
   let value: unknown;
   try { value = getStaticTOMLValue(node.value); }
   catch { return false; }
@@ -791,7 +793,7 @@ function rewriteInlineTable(
       changed = true;
       continue;
     }
-    if (full.every((p): p is string => typeof p === 'string') && isLiteralTomlSessionKeyValue(full, child)) {
+    if (isLiteralTomlSessionKeyValue(full, child)) {
       changed = true;
       continue;
     }
@@ -816,6 +818,7 @@ function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
     }
   }
   const walk = (obj: unknown, parentKey: string): boolean => {
+    if (Array.isArray(obj)) return obj.some((item) => walk(item, parentKey));
     if (!isPlainTable(obj)) return false;
     for (const [k, v] of Object.entries(obj)) {
       if (k === CLUBHOUSE_NONCE_ENV && isLiteralEnvValue(v)) return true;
@@ -823,8 +826,7 @@ function hasAnyRemainingSessionMaterialToml(doc: TomlTable): boolean {
         if ((parentKey === 'headers' || parentKey === 'http_headers') && isLiteralEnvValue(v)) return true;
         if ((parentKey === 'headersFromEnv' || parentKey === 'env_http_headers') && isLiteralEnvMappingValue(v)) return true;
       }
-      if (isPlainTable(v) && walk(v, k)) return true;
-      if (Array.isArray(v) && v.some((item) => walk(item, k))) return true;
+      if (walk(v, k)) return true;
     }
     return false;
   };
@@ -865,7 +867,7 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
       edits.push({ start, end, replacement: '' });
       return true;
     }
-    if (full.every((p): p is string => typeof p === 'string') && isLiteralTomlSessionKeyValue(full, kv)) {
+    if (isLiteralTomlSessionKeyValue(full, kv)) {
       const [start, end] = lineRemovalRange(content, kv.range);
       edits.push({ start, end, replacement: '' });
       return true;
@@ -913,7 +915,12 @@ function sanitizeTomlSessionConfig(content: string): SessionConfigFilterResult {
     }
   }
 
-  if (edits.length === 0) return { kind: 'unchanged' };
+  if (edits.length === 0) {
+    if (hasAnyRemainingSessionMaterialToml(nativeDoc)) {
+      return { kind: 'refuse', reason: 'toml_unsupported_session_shape' };
+    }
+    return { kind: 'unchanged' };
+  }
 
   // Apply non-overlapping edits in reverse offset order.
   edits.sort((a, b) => a.start - b.start);
@@ -986,11 +993,14 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   if (isTomlConfigPath(relPath)) {
     try {
       const doc = parseNativeToml(content, { integersAsBigInt: 'asNeeded' });
-      return Object.keys(doc).length === 0;
+      const ast = parseTOML(content, { tomlVersion: '1.0.0' });
+      return Object.keys(doc).length === 0 && ast.comments.length === 0;
     } catch {
       return false;
     }
   }
+
+  if (hasJsoncComments(content)) return false;
 
   if (isAntigravityJsoncPath(relPath) && content.replace(/^\uFEFF/, '').trim() === '') {
     return true;
@@ -999,7 +1009,7 @@ export function isEmptySessionConfigSkeleton(relPath: string, content: string): 
   let parsed: unknown;
   try {
     const node = parseJsonc(content);
-    if (node.kind !== 'object' || hasDuplicateKeys(node)) return false;
+    if (node.kind !== 'object' || hasAnyDuplicateKey(node)) return false;
     parsed = toPlain(node);
   } catch {
     return false;
@@ -1048,11 +1058,12 @@ function canonicalValue(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** Canonical sorted-key JSON representation (supports JSONC), or null if invalid or has duplicate keys. */
+/** Canonical sorted-key JSON representation, or null if invalid, commented, or has duplicate keys. */
 export function canonicalJsonText(text: string): string | null {
+  if (hasJsoncComments(text)) return null;
   try {
     const node = parseJsonc(text);
-    if (node.kind === 'object' && hasDuplicateKeys(node)) return null;
+    if (hasAnyDuplicateKey(node)) return null;
     return canonicalValue(toPlain(node));
   } catch {
     return null;

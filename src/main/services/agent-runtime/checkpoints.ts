@@ -192,7 +192,7 @@ async function stageSessionConfigPaths(root: string, env: Record<string, string>
     if (head && sanitizeSessionConfig(rel, head.text).kind === 'unchanged') {
       const headCanon = canonicalJsonText(head.text);
       const nextCanon = canonicalJsonText(filtered.content);
-      if (headCanon !== null && headCanon === nextCanon) {
+      if (head.text === filtered.content || (headCanon !== null && headCanon === nextCanon)) {
         ops.push({ kind: 'replace-oid', path: rel, mode: head.mode, oid: head.oid });
         continue;
       }

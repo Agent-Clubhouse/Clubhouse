@@ -14,6 +14,7 @@ import { redactChangeText } from './read-only-display-text';
 import { replaceAsciiControl } from '../../shared/ascii-control';
 import {
   MAX_SESSION_CONFIG_BYTES,
+  canonicalJsonText,
   isEmptySessionConfigSkeleton,
   isSessionConfigPath,
   sanitizeSessionConfig,
@@ -248,7 +249,13 @@ export async function readOnlyRepositoryChanges(comparison: ReadOnlyComparison, 
               newBytes = Buffer.alloc(0);
             }
           } else if (cleanNew.kind === 'replace') {
-            newBytes = Buffer.from(cleanNew.content, 'utf8');
+            const oldCanon = !oldPath && leftPresent ? canonicalJsonText(oldBytes.toString('utf8')) : null;
+            const newCanon = canonicalJsonText(cleanNew.content);
+            if (!oldPath && leftPresent && oldCanon !== null && oldCanon === newCanon) {
+              newBytes = oldBytes;
+            } else {
+              newBytes = Buffer.from(cleanNew.content, 'utf8');
+            }
           }
         }
         if (evidence === 'text' && !leftPresent && !rightPresent) continue;
