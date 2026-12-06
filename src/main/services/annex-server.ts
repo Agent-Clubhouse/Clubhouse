@@ -4404,37 +4404,49 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
   }
 }
 
-async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
+type CapturedPairing = ReturnType<typeof humanPairings.capture>;
+
+function captureRoutePairing(ctx: AnnexRouteContext): CapturedPairing | null {
+  return ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
+}
+
+function refuseIfGitAuthChanged(
+  ctx: AnnexRouteContext,
+  pairing: CapturedPairing | null,
+  send: (status: number, body: unknown) => void = (status, body) => sendJson(ctx.res, status, body),
+): boolean {
+  const authorization = ctx.reauthorize();
+  if (isRefusal(authorization)) {
+    send(authorization.status, { error: authorization.error });
+    return true;
+  }
+  if (pairing && !pairing.current()) {
+    send(403, { error: 'authorization_revoked' });
+    return true;
+  }
+  return false;
+}
+
+async function selectedGitCwd(
+  ctx: AnnexRouteContext,
+  project: { path: string },
+  pairing: CapturedPairing | null,
+  body?: GitTargetSelection,
+  refuse?: (status: number, body: unknown) => void,
+): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
   const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
-  const pairing = ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
       const running = [...agentRegistry.getAllRegistrations()].filter(([, r]) => r.projectPath === project.path).map(([id, r]) => ({ id, worktreePath: r.cwd }));
       return [...durable, ...running.filter((r) => !durable.some((d) => d.id === r.id))];
     }, () => gitService.listWorktrees(project.path));
-    const authorization = ctx.reauthorize();
-    if (isRefusal(authorization)) {
-      send(authorization.status, { error: authorization.error });
-      return null;
-    }
-    if (pairing && !pairing.current()) {
-      send(403, { error: 'authorization_revoked' });
-      return null;
-    }
+    if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
     return cwd;
   } catch (err) {
-    const authorization = ctx.reauthorize();
-    if (isRefusal(authorization)) {
-      send(authorization.status, { error: authorization.error });
-      return null;
-    }
-    if (pairing && !pairing.current()) {
-      send(403, { error: 'authorization_revoked' });
-      return null;
-    }
+    if (refuseIfGitAuthChanged(ctx, pairing, send)) return null;
     if (err instanceof GitTargetError) {
       send(err.status, { error: err.message });
       return null;
@@ -4447,42 +4459,48 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
 }
 
 async function handleGitInfoRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   try {
-    sendGitRead(ctx, await gitRead.readInfo(cwd, project.path));
+    sendGitRead(ctx, await gitRead.readInfo(cwd, project.path), pairing);
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_info_failed');
+    sendGitFailure(ctx, err, 'git_info_failed', pairing);
   }
 }
 
 async function handleGitLogRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const limit = parseInt(url.searchParams.get('limit') || '50', 10);
   const offset = parseInt(url.searchParams.get('offset') || '0', 10);
   try {
-    sendGitRead(ctx, await gitRead.readLog(cwd, limit, offset, project.path));
+    sendGitRead(ctx, await gitRead.readLog(cwd, limit, offset, project.path), pairing);
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_log_failed');
+    sendGitFailure(ctx, err, 'git_log_failed', pairing);
   }
 }
 
 async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const filePath = url.searchParams.get('file');
@@ -4491,16 +4509,16 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   const base = url.searchParams.get('base');
   const rawScope = url.searchParams.get('pathScope');
   if (rawScope !== null && rawScope !== 'repo' && rawScope !== 'cwd') {
-    sendGitRead(ctx, { status: 400, body: { error: 'invalid_path_scope' } });
+    sendGitRead(ctx, { status: 400, body: { error: 'invalid_path_scope' } }, pairing);
     return;
   }
   const pathScope: gitRead.PathScope = rawScope === 'repo' || rawScope === 'cwd' ? rawScope : (base !== null ? 'cwd' : 'repo');
   try {
     sendGitRead(ctx, base === null
       ? await gitRead.readDiff(cwd, filePath, staged, pathScope, project.path)
-      : await gitRead.readDiffSinceCommit(cwd, filePath, staged, base, pathScope, project.path));
+      : await gitRead.readDiffSinceCommit(cwd, filePath, staged, base, pathScope, project.path), pairing);
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_diff_failed');
+    sendGitFailure(ctx, err, 'git_diff_failed', pairing);
   }
 }
 
@@ -4567,68 +4585,73 @@ function formatGitFailure(err: unknown, fallback: string): gitRead.GitReadReply 
 }
 
 /** A failure is answered under the same check as a result: Git's message is no more public than its output. */
-function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
+function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string, pairing: CapturedPairing | null): void {
   appLog('core:annex', 'warn', 'Remote git read failed', { meta: { fallback, ...boundedErrorMeta(err) } });
-  sendGitRead(ctx, formatGitFailure(err, fallback));
+  sendGitRead(ctx, formatGitFailure(err, fallback), pairing);
 }
 
 /** A read that took more git after the target check answers only a peer that is still allowed. */
-function sendGitRead(ctx: AnnexRouteContext, reply: gitRead.GitReadReply): void {
-  const authorization = ctx.reauthorize();
-  if (isRefusal(authorization)) { sendJson(ctx.res, authorization.status, { error: authorization.error }); return; }
+function sendGitRead(ctx: AnnexRouteContext, reply: gitRead.GitReadReply, pairing: CapturedPairing | null): void {
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   sendJson(ctx.res, reply.status, reply.body);
 }
 
 async function handleGitRunReadRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   try {
     switch (match[2]) {
-      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'), project.path)); return;
-      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd, project.path)); return;
-      case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path))); return;
-      case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd)); return;
+      case 'diff-numstat': sendGitRead(ctx, await gitRead.readNumstat(cwd, qs.get('base'), project.path), pairing); return;
+      case 'head-sha': sendGitRead(ctx, await gitRead.readHeadSha(cwd, project.path), pairing); return;
+      case 'list-worktrees': sendGitRead(ctx, await gitRead.readWorktrees(cwd, await agentConfig.listDurable(project.path)), pairing); return;
+      case 'github-repo': sendGitRead(ctx, await gitRead.readGithubRepo(cwd), pairing); return;
     }
-  } catch (err) { sendGitFailure(ctx, err, 'git_read_failed'); }
+  } catch (err) { sendGitFailure(ctx, err, 'git_read_failed', pairing); }
 }
 
 async function handleGitShowCommitRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const hash = url.searchParams.get('hash');
   if (!hash) { sendJson(ctx.res, 400, { error: 'hash_required' }); return; }
   try {
-    sendGitRead(ctx, await gitRead.readShowCommit(cwd, hash, project.path));
+    sendGitRead(ctx, await gitRead.readShowCommit(cwd, hash, project.path), pairing);
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_show_commit_failed');
+    sendGitFailure(ctx, err, 'git_show_commit_failed', pairing);
   }
 }
 
 async function handleGitCommitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const url = new URL(ctx.req.url || '/', 'http://localhost');
   const hash = url.searchParams.get('hash');
   const filePath = url.searchParams.get('file');
   if (!hash || !filePath) { sendJson(ctx.res, 400, { error: 'hash_and_file_required' }); return; }
   try {
-    sendGitRead(ctx, await gitRead.readCommitDiff(cwd, hash, filePath, project.path));
+    sendGitRead(ctx, await gitRead.readCommitDiff(cwd, hash, filePath, project.path), pairing);
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_commit_diff_failed');
+    sendGitFailure(ctx, err, 'git_commit_diff_failed', pairing);
   }
 }
 
@@ -4727,39 +4750,42 @@ async function replyToOperation(ctx: AnnexRouteContext, body: Record<string, unk
 }
 
 async function handleGitReviewRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  const pairing = captureRoutePairing(ctx);
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
-  const cwd = await selectedGitCwd(ctx, project);
+  const cwd = await selectedGitCwd(ctx, project, pairing);
   if (!cwd) return;
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const base = qs.get('base') || undefined;
   try {
     switch (match[2]) {
       case 'branch-changes':
-        sendGitRead(ctx, await gitRead.readBranchChanges(cwd, base, qs.get('counts') === 'true', project.path));
+        sendGitRead(ctx, await gitRead.readBranchChanges(cwd, base, qs.get('counts') === 'true', project.path), pairing);
         return;
       case 'branch-log':
-        sendGitRead(ctx, await gitRead.readBranchLog(cwd, base, project.path));
+        sendGitRead(ctx, await gitRead.readBranchLog(cwd, base, project.path), pairing);
         return;
       case 'branch-file-patch': {
         const file = qs.get('file');
         if (!file) { sendJson(ctx.res, 400, { error: 'file_required' }); return; }
-        sendGitRead(ctx, await gitRead.readBranchFilePatch(cwd, file, base, project.path));
+        sendGitRead(ctx, await gitRead.readBranchFilePatch(cwd, file, base, project.path), pairing);
         return;
       }
       case 'pull-request-info':
-        sendGitRead(ctx, await gitRead.readPullRequestInfo(cwd, project.path));
+        sendGitRead(ctx, await gitRead.readPullRequestInfo(cwd, project.path), pairing);
         return;
     }
   } catch (err) {
-    sendGitFailure(ctx, err, 'git_read_failed');
+    sendGitFailure(ctx, err, 'git_read_failed', pairing);
   }
 }
 
 async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.requireMtls()) return;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
   const owner = operationOwner(ctx);
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
   const trust = () => { const peer = findPairedPeer(principal.fingerprint); return peer && JSON.stringify([annexPeers.trustOf(peer), peer.kind]); };
@@ -4768,12 +4794,13 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   let registrationsCurrent = true;
   let receiptActive = false;
   let receiptCurrent: (() => boolean) | undefined;
-  const authority = () => !!originalTrust && registrationsCurrent && tlsServer === server && serverGeneration === generation && (receiptCurrent ? receiptCurrent() : reverseRequestLive(ctx.req)
+  const authority = () => !!originalTrust && pairing.current() && registrationsCurrent && tlsServer === server && serverGeneration === generation && (receiptCurrent ? receiptCurrent() : reverseRequestLive(ctx.req)
     && !ctx.res.destroyed && !isRefusal(ctx.reauthorize())) && trust() === originalTrust;
   const projectId = decodeURIComponent(match[1]);
   if (refuseDispatcherGit(ctx, projectId)) return;
   const operation = match[2];
   const project = await findProjectById(projectId);
+  if (refuseIfGitAuthChanged(ctx, pairing)) return;
   if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
   const offProjects = projectStore.onProjectsChanged(() => { registrationsCurrent = false; });
   const releaseOnResponse = () => { if (!receiptActive) offProjects(); };
@@ -4781,7 +4808,7 @@ async function handleGitOperationRoute(ctx: AnnexRouteContext, match: RegExpMatc
   ctx.res.once('finish', releaseOnResponse);
   readJsonBody(ctx, async (body) => {
     receiptActive = body[OPERATION_RECEIPT_FIELD] !== undefined;
-    const cwd = await selectedGitCwd(ctx, project, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result));
+    const cwd = await selectedGitCwd(ctx, project, pairing, body, (status, result) => sendOperationRefusal(ctx, body, owner, status, result));
     if (!cwd) { offProjects(); return; }
     await replyToOperation(ctx, body, owner, async (current) => {
       receiptCurrent = current;
