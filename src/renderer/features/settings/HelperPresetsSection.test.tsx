@@ -506,7 +506,7 @@ describe('HelperPresetsSection (#2671)', () => {
       expect((screen.getByTestId('helper-preset-copilot-cli-minimum-model') as HTMLSelectElement).selectedOptions[0].textContent).toBe('Same as Easy (Claude Sonnet 5.5)');
       expect((screen.getByTestId('helper-preset-copilot-cli-maximum-model') as HTMLSelectElement).selectedOptions[0].textContent).toBe('Same as Hard (Claude Sonnet 5.5)');
       expect(screen.queryByTestId('helper-presets-copilot-cli-not-candidate')).toBeNull();
-      expect(screen.getByText(/Picked only when no other CLI is eligible because Copilot’s quota is unknown\./)).toBeTruthy();
+      expect(screen.getByText("Copilot's quota is unknown, so Smart routing picks it only when no other CLI is eligible.")).toBeTruthy();
       expect((screen.getByTestId('helper-preset-copilot-cli-hard-effort') as HTMLSelectElement).value).toBe('medium');
     });
 

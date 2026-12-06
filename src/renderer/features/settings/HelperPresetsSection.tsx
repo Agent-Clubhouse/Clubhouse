@@ -341,7 +341,7 @@ export function HelperPresetsSection({ title = 'Presets by difficulty', autoLabe
                     <span>Allow Copilot as a last resort</span>
                   </label>
                   <p className="mt-0.5 text-xs text-ctp-overlay1">
-                    Picked only when no other CLI is eligible because Copilot’s quota is unknown.
+                    Copilot's quota is unknown, so Smart routing picks it only when no other CLI is eligible.
                   </p>
                 </>
               )}
