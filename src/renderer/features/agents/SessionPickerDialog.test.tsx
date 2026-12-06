@@ -257,20 +257,47 @@ describe('remote session picker', () => {
     vi.clearAllMocks();
     onResume.mockReset().mockResolvedValue(undefined);
     window.clubhouse.annexClient.sessionList = vi.fn().mockResolvedValue(mockSessions);
+    window.clubhouse.annexClient.agentUpdateSessionName = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.agent.listSessions = vi.fn();
     window.clubhouse.agent.updateSessionName = vi.fn();
   });
   const show = () => render(<SessionPickerDialog agentId="remote||host||host-agent" orchestrator="codex-cli" remoteTarget={remoteTarget} onResume={onResume} onClose={onClose} />);
 
-  it('reads the selected host list without local filesystem calls, manual IDs or fake Rename controls', async () => {
+  it('reads the selected host list without local filesystem calls or manual IDs', async () => {
     show();
     expect(await screen.findByText('Feature Work')).toBeInTheDocument();
     expect(window.clubhouse.annexClient.sessionList).toHaveBeenCalledWith('host', 'host-agent', 'host-project', 'codex-cli');
     expect(window.clubhouse.agent.listSessions).not.toHaveBeenCalled();
     expect(window.clubhouse.agent.updateSessionName).not.toHaveBeenCalled();
-    expect(screen.queryByTitle('Rename')).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText('Or enter a session ID...')).not.toBeInTheDocument();
-    expect(screen.getByText(/Session renaming is not available remotely yet/)).toBeInTheDocument();
+    expect(screen.getAllByTitle('Rename').length).toBeGreaterThan(0);
+  });
+
+  it('renames a remote session on the selected host and reloads the list (#4666)', async () => {
+    vi.mocked(window.clubhouse.annexClient.sessionList)
+      .mockResolvedValueOnce(mockSessions)
+      .mockResolvedValueOnce([{ ...mockSessions[0], friendlyName: 'Renamed Remote' }, ...mockSessions.slice(1)]);
+    show();
+    expect(await screen.findByText('Feature Work')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTitle('Rename')[0]);
+    const input = screen.getByPlaceholderText('Enter a name...');
+    fireEvent.change(input, { target: { value: 'Renamed Remote' } });
+    fireEvent.submit(input.closest('form')!);
+    await waitFor(() => expect(window.clubhouse.annexClient.agentUpdateSessionName).toHaveBeenCalledWith('host', 'host-project', 'host-agent', mockSessions[0].sessionId, 'Renamed Remote'));
+    expect(await screen.findByText('Renamed Remote')).toBeInTheDocument();
+    expect(window.clubhouse.agent.updateSessionName).not.toHaveBeenCalled();
+  });
+
+  it('shows an error when remote session rename fails without calling local IPC (#4666)', async () => {
+    vi.mocked(window.clubhouse.annexClient.agentUpdateSessionName).mockRejectedValueOnce(new Error('Host refused rename'));
+    show();
+    expect(await screen.findByText('Feature Work')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTitle('Rename')[0]);
+    const input = screen.getByPlaceholderText('Enter a name...');
+    fireEvent.change(input, { target: { value: 'Bad Name' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Host refused rename');
+    expect(window.clubhouse.agent.updateSessionName).not.toHaveBeenCalled();
   });
 
   it('shows a failed host read, then retries without local fallback', async () => {

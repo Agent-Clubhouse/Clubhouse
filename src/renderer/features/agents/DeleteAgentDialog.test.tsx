@@ -439,6 +439,44 @@ describe('DeleteAgentDialog', () => {
       await waitFor(() => expect(mockCloseDeleteDialog).toHaveBeenCalled());
     });
 
+    it('lists remote helpers upfront and blocks dispose when remote preview finds unsaved work (#4666)', async () => {
+      const { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } = await import('../../stores/remoteProjectStore');
+      const { useAnnexClientStore } = await import('../../stores/annexClientStore');
+      const ra = namespacedAgentId('sat-1', 'bold-owl');
+      const requestWorktreeStatus = vi.fn().mockResolvedValue({ isValid: true, uncommittedFiles: [], unpushedCommits: [], hasRemote: true });
+      const sendAgentDeleteDurable = vi.fn().mockResolvedValue({ ok: true, message: '' });
+      window.clubhouse.annexClient.agentListHelpers = vi.fn().mockResolvedValue([
+        { projectId: 'site', projectName: 'Site', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: 'x', parentAgentId: 'bold-owl' } },
+      ]);
+      window.clubhouse.annexClient.agentDeleteHelpersPreview = vi.fn().mockResolvedValue({
+        ok: false,
+        message: 'blocked',
+        blocked: [{ agentId: 'h1', name: 'scout', checks: { dirty: 2, unpushed: 0, unmerged: 0 } }],
+      });
+      useAnnexClientStore.setState({ requestWorktreeStatus, sendAgentDeleteDurable, satellites: [{ id: 'sat-1', alias: 'Studio' }] } as never);
+      useRemoteProjectStore.setState({
+        remoteAgents: { [ra]: { id: ra, projectId: namespacedProjectId('sat-1', 'site'), name: 'bold-owl', kind: 'durable', status: 'sleeping', color: 'blue', worktreePath: '/srv/site/wt' } as never },
+      });
+      useProjectStore.setState({ activeProjectId: null });
+      useAgentStore.setState({ deleteDialogAgent: ra });
+
+      render(<DeleteAgentDialog />);
+      const step = await screen.findByTestId('delete-agent-helpers-step');
+      expect(step).toHaveTextContent('bold-owl has 1 helper.');
+      expect(window.clubhouse.annexClient.agentListHelpers).toHaveBeenCalledWith('sat-1', 'site', 'bold-owl', false, false);
+
+      fireEvent.click(screen.getByTestId('delete-agent-helpers-dispose'));
+      await waitFor(() => screen.getByText(/No uncommitted changes detected/));
+      fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(window.clubhouse.annexClient.agentDeleteHelpersPreview).toHaveBeenCalledWith('sat-1', 'site', 'bold-owl', 'dispose'));
+      expect(await screen.findByTestId('delete-agent-helpers-step')).toHaveTextContent('scout (2 uncommitted files)');
+      expect(sendAgentDeleteDurable).not.toHaveBeenCalled();
+
+      window.clubhouse.annexClient.agentListHelpers = vi.fn().mockResolvedValue([]);
+      window.clubhouse.annexClient.agentDeleteHelpersPreview = vi.fn().mockResolvedValue({ ok: true, message: 'No helpers', helperIds: [] });
+    });
+
     it('shows a thrown error without Electron’s IPC prefix', async () => {
       mockExecuteDelete.mockRejectedValueOnce(new Error("Error invoking remote method 'agent:delete': Error: Lead couldn't be stopped."));
       useAgentStore.setState({

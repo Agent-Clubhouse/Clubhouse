@@ -445,3 +445,62 @@ describe('PHONE16 execution-policy fields', () => {
     expect(screen.getByLabelText('Sandbox')).toHaveValue('workspace-write'); expect(command).not.toHaveBeenCalled();
   });
 });
+
+describe('remote grants and orchestration turn-off (#4666)', () => {
+  it('renders remote Clubhouse permissions wired to the selected host without local IPC', async () => {
+    window.clubhouse.annexClient.agentGetGrants = vi.fn(async () => ({
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+      rows: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: 'allow', defaultMode: 'allow', source: 'every_agent', fixed: false }],
+    }));
+    window.clubhouse.annexClient.agentGetGrantTools = vi.fn(async () => ({ 'settings.app.read': ['read_settings'] }));
+    window.clubhouse.annexClient.agentSetGrant = vi.fn(async () => ({
+      helper: false,
+      dispatcher: false,
+      orchestrates: true,
+      rows: [{ action: 'settings.app.read', target: { kind: 'app' }, mode: 'ask', defaultMode: 'allow', source: 'user', fixed: false }],
+    }));
+    const localGrants = vi.spyOn(window.clubhouse.agent, 'getGrants');
+
+    show();
+    const group = await screen.findByRole('radiogroup', { name: /Read app settings/i });
+    expect(window.clubhouse.annexClient.agentGetGrants).toHaveBeenCalledWith('sat', 'p1', 'a1');
+    expect(localGrants).not.toHaveBeenCalled();
+
+    fireEvent.click(group.querySelector('input[value="ask"]')!);
+    await waitFor(() => expect(window.clubhouse.annexClient.agentSetGrant).toHaveBeenCalledWith(
+      'sat', 'p1', 'a1', { action: 'settings.app.read', target: { kind: 'app' }, mode: 'ask' },
+    ));
+  });
+
+  it('asks whether to keep or delete live helpers when turning off remote orchestration', async () => {
+    const withOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: true } };
+    const withoutOrch = { ...settings(), orchestration: { ...settings().orchestration, orchestrate: false } };
+    read.mockResolvedValueOnce(withOrch).mockResolvedValue(withoutOrch);
+    window.clubhouse.annexClient.agentListHelpers = vi.fn(async () => [
+      { projectId: 'p1', projectName: 'HostProj', config: { id: 'h1', name: 'scout', color: 'blue', createdAt: '2026-01-01T00:00:00Z', parentAgentId: 'a1' } },
+    ]);
+    window.clubhouse.annexClient.agentTurnOffOrchestration = vi.fn(async () => ({
+      ok: true,
+      message: 'Orchestration turned off',
+      helperIds: ['h1'],
+      policy: { orchestrate: false, access: 'same', control: 'hands-off', maxHelpers: 3, crossProjectHelpers: false, connectToDispatcher: true, autoHelpers: null },
+    }));
+    const localTurnOff = vi.spyOn(window.clubhouse.agent, 'turnOffOrchestration');
+
+    show();
+    fireEvent.click(await readyControl('Let this agent manage helpers'));
+    await clickReadyButton('Save settings');
+
+    expect(await screen.findByTestId('turn-off-orchestration')).toBeInTheDocument();
+    expect(screen.getByText('scout')).toBeInTheDocument();
+    expect(command).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('turn-off-keep'));
+    await waitFor(() => expect(window.clubhouse.annexClient.agentTurnOffOrchestration).toHaveBeenCalledWith('sat', 'p1', 'a1', 'keep', undefined));
+    expect(localTurnOff).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Saved on Studio/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Let this agent manage helpers')).not.toBeChecked();
+  });
+});
