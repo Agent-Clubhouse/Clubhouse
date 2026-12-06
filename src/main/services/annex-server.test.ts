@@ -15642,6 +15642,65 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote group-project read parity routes (#4677)', () => {
+    it('serves all 10 read-only group-project parity routes for paired controllers and refuses unpaired callers', async () => {
+      const hostMod = await import('./group-project-host');
+      const registryMod = await import('./group-project-registry');
+      const membershipMod = await import('./group-project-membership');
+      const coverageMod = await import('./group-project-coverage');
+      const rosterMod = await import('./group-project-roster');
+      const gp = {
+        id: 'gp_parity_1', name: 'Squad', description: 'Desc', instructions: 'Rules',
+        createdAt: '2026-12-06T00:00:00.000Z', host: { machine: null }, hostName: 'This computer', seq: 3,
+        metadata: { maxPerTopic: 2_000_000, maxTotal: 4_000_000 },
+      };
+      const regGetSpy = vi.spyOn(registryMod.groupProjectRegistry, 'get').mockResolvedValue(gp as never);
+      const listSpy = vi.spyOn(hostMod.groupProjectHost, 'list').mockResolvedValue([gp] as never);
+      const getSpy = vi.spyOn(hostMod.groupProjectHost, 'get').mockResolvedValue(gp as never);
+      const scopeSpy = vi.spyOn(hostMod.groupProjectHost, 'scopeOptions').mockReturnValue({ network: { available: true } });
+      const opsSpy = vi.spyOn(hostMod.groupProjectHost, 'operations').mockResolvedValue({ operations: [], omittedQueued: 0 });
+      const trimSpy = vi.spyOn(hostMod.groupProjectHost, 'estimateTrim').mockResolvedValue(5);
+      const memSpy = vi.spyOn(membershipMod, 'describeMembership').mockResolvedValue({
+        groupProjectId: gp.id, managed: true, autoJoin: true, includeLinkedComputers: false, members: [], excluded: [],
+      });
+      const previewSpy = vi.spyOn(membershipMod, 'previewAutoJoin').mockResolvedValue({
+        coverage: { groupProjectId: 'preview', scoped: false, copies: [], localUnknown: false, complete: true, repositoryMatches: [] },
+        lastSeen: [], wouldJoin: [], unreadableProjects: [],
+      });
+      const covSpy = vi.spyOn(coverageMod, 'listCoverage').mockResolvedValue([]);
+      const rosterSpy = vi.spyOn(rosterMod.groupProjectRoster, 'describe').mockResolvedValue({
+        groupProjectId: gp.id, status: 'unavailable', reason: 'not_found', hostName: 'This computer',
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/group-projects/host-views', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/host-view`, undefined],
+          ['GET', '/api/v1/group-projects/scope-options', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/operations`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/retention`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=2000000&maxTotal=4000000`, undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/membership`, undefined],
+          ['POST', '/api/v1/group-projects/preview-auto-join', { scope: { level: 'app', reach: 'local' } }],
+          ['GET', '/api/v1/group-projects/coverage', undefined],
+          ['GET', `/api/v1/group-projects/${gp.id}/roster`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'GET', `/api/v1/group-projects/${gp.id}/estimate-trim?maxPerTopic=0&maxTotal=10`)).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        regGetSpy.mockRestore(); listSpy.mockRestore(); getSpy.mockRestore(); scopeSpy.mockRestore(); opsSpy.mockRestore();
+        trimSpy.mockRestore(); memSpy.mockRestore(); previewSpy.mockRestore(); covSpy.mockRestore(); rosterSpy.mockRestore();
+      }
+    });
+  });
+
   describe('remote durable config routes (#4667)', () => {
     it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
       const saved = {
