@@ -62,6 +62,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'core:renderer',
   'core:resume',
   'core:safe-mode',
+  'core:scribe',
   'core:security',
   'core:shutdown',
   'core:startup',
