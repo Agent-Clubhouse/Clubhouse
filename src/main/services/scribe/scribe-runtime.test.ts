@@ -216,6 +216,7 @@ describe('ScribeRuntime (#4755)', () => {
   let callerAccess: AccessLevel;
   let resolvedProvider: string;
   let scribeEnabled: boolean;
+  let verifiedScribeHelpers: Set<string>;
   let helperCreationDecision: { ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string };
   let passHandler: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
   let runtime: ScribeRuntime;
@@ -235,6 +236,7 @@ describe('ScribeRuntime (#4755)', () => {
     callerAccess = 'full_access';
     resolvedProvider = 'codex-cli';
     scribeEnabled = true;
+    verifiedScribeHelpers = new Set(['orphaned_helper_crash']);
     helperCreationDecision = { ok: true };
     let helperCounter = 0;
 
@@ -298,6 +300,7 @@ describe('ScribeRuntime (#4755)', () => {
         launchedPasses.push(req);
         return passHandler(req);
       },
+      isScribeHelperInStore: async (helperAgentId) => verifiedScribeHelpers.has(helperAgentId),
       disposeScribeHelper: async (helperAgentId) => {
         disposedHelpers.push(helperAgentId);
       },
@@ -727,13 +730,21 @@ describe('ScribeRuntime (#4755)', () => {
     releasePass();
     await passPromise;
 
-    // Simulate a crash leaving a persisted helperAgentId on disk -> start() reaps and clears it.
+    // Simulate a crash leaving a verified scribe helperAgentId on disk -> start() reaps and clears it.
     await store.registerScribe({ id: 'shutdown-watch', helperAgentId: 'orphaned_helper_crash' });
     disposedHelpers.length = 0;
     await runtime.start();
     expect(disposedHelpers).toContain('orphaned_helper_crash');
     const afterStart = await store.getScribe('shutdown-watch');
     expect(afterStart?.helperAgentId).toBeFalsy();
+
+    // Non-scribe or foreign helperAgentId (not verified as a scribe helper in dispatcher-helpers) must NOT be disposed.
+    runtime.stop();
+    await store.registerScribe({ id: 'shutdown-watch', helperAgentId: 'regular_project_agent_42' });
+    disposedHelpers.length = 0;
+    await runtime.start();
+    expect(disposedHelpers).not.toContain('regular_project_agent_42');
+    expect((await store.getScribe('shutdown-watch'))?.helperAgentId).toBeFalsy();
   });
 
   it('handles stopScribe during an in-flight pass without resurrecting active status or double-disposing (#4755)', async () => {

@@ -136,6 +136,7 @@ export interface UpdateScribeInput {
   expiresAt?: string;
   wakePolicy?: ScribeWakePolicy;
   inactivityAlerts?: ScribeInactivityAlert[];
+  callerAgentId?: string;
 }
 
 export interface ExtendScribeInput {
@@ -215,6 +216,7 @@ export interface ScribeRuntimeDeps {
   ) => Promise<{ ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string }>;
   resolveMinimumProvider: (preferredProvider?: string) => Promise<MinimumProviderResolution | { ok: false; message: string }>;
   launchScribePass: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
+  isScribeHelperInStore: (helperAgentId: string) => Promise<boolean>;
   disposeScribeHelper: (helperAgentId: string) => Promise<void>;
 }
 
@@ -524,17 +526,28 @@ export class ScribeRuntime {
 
     const scribes = await this.deps.store.listScribes();
 
-    // Reap any persisted pass helper left behind by an earlier shutdown or crash.
+    // Reap any persisted pass helper left behind by an earlier shutdown or crash,
+    // after verifying it is actually a Scribe helper in the dispatcher-helpers store.
     for (const rec of scribes) {
       if (rec.helperAgentId) {
         const orphanedId = rec.helperAgentId;
         unmarkScribePassHelper(orphanedId);
-        await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
-          // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
-          appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
-            meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
-          });
+        const verifiedScribeHelper = await this.deps.isScribeHelperInStore(orphanedId).catch(() => {
+          // telemetry-exempt: fail closed so non-scribe agents are never reaped
+          return false;
         });
+        if (verifiedScribeHelper) {
+          await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
+            // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+            appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
+              meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
+            });
+          });
+        } else {
+          appLog(NS, 'warn', 'Skipping startup reap for helperAgentId not verified as a Scribe helper in dispatcher-helpers', {
+            meta: { scribeId: rec.id, helperAgentId: orphanedId },
+          });
+        }
         await this.deps.store.registerScribe({ id: rec.id, helperAgentId: '' }).catch((err) => {
           // telemetry-exempt: logged; best-effort cleanup of stale helper reference
           appLog(NS, 'warn', 'Could not clear reaped Scribe helper reference', {
@@ -703,6 +716,13 @@ export class ScribeRuntime {
 
   async updateScribe(scribeId: string, patch: UpdateScribeInput): Promise<ScribeRecord> {
     const id = validateScribeId(scribeId, 'scribeId');
+    const callerId = patch.callerAgentId ?? this.deps.dispatcherAgentId() ?? undefined;
+    if (callerId) {
+      const allowed = await this.deps.checkHelperCreationAllowed(callerId, { checkCap: false });
+      if (allowed.ok === false) {
+        throw new ScribeNotAllowedError(allowed.message);
+      }
+    }
     const existing = await this.deps.store.getScribe(id);
     if (!existing) throw new Error(`Unknown scribe: ${id}`);
     if (existing.status !== 'active' && existing.status !== 'paused') {
@@ -1323,6 +1343,16 @@ async function defaultLaunchScribePass(req: ScribePassLaunchRequest): Promise<Sc
   });
 }
 
+async function defaultIsScribeHelperInStore(helperAgentId: string): Promise<boolean> {
+  try {
+    const cfg = await agentConfig.getDurableConfig(getDispatcherHelpersPath(), helperAgentId);
+    return cfg?.scribe === true;
+  } catch {
+    // telemetry-exempt: fail closed when dispatcher-helpers config is missing or unreadable
+    return false;
+  }
+}
+
 async function defaultDisposeScribeHelper(helperAgentId: string): Promise<void> {
   const helpersStorePath = getDispatcherHelpersPath();
   try {
@@ -1368,6 +1398,7 @@ export function createDefaultScribeRuntimeDeps(): ScribeRuntimeDeps {
     checkHelperCreationAllowed: defaultCheckHelperCreationAllowed,
     resolveMinimumProvider: defaultResolveMinimumProvider,
     launchScribePass: defaultLaunchScribePass,
+    isScribeHelperInStore: defaultIsScribeHelperInStore,
     disposeScribeHelper: defaultDisposeScribeHelper,
   };
 }

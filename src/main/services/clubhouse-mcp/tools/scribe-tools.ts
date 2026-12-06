@@ -299,6 +299,10 @@ function parseInactivityAlertsArg(raw: unknown): ScribeInactivityAlert[] | undef
 
 export function registerScribeTools(): void {
   const OBSERVE_APP_GRANT = { actions: ['agent.observe'] as const, target: 'app' as const };
+  // Autonomous Scribe passes require `agent.create` on `my_helpers` to be Allow;
+  // handle `Ask first` inside the tool so it refuses cleanly up front instead of
+  // raising a dead-end approval prompt that background passes would still refuse.
+  const CREATE_HELPER_GRANT = { actions: ['agent.create'] as const, target: 'my_helpers' as const, askHandledByTool: true as const };
 
   // Ensure the default singleton routes new/escalated findings to the Dispatcher controller first.
   getScribeStore().setFindingRouter(defaultRouteFindingToDispatcher);
@@ -686,10 +690,7 @@ export function registerScribeTools(): void {
     },
     {
       group: 'dispatcher',
-      grant: [
-        OBSERVE_APP_GRANT,
-        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
-      ],
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     },
   );
 
@@ -720,6 +721,7 @@ export function registerScribeTools(): void {
           expiresAt: optionalString(args, 'expiresAt'),
           wakePolicy: args.wakePolicy && typeof args.wakePolicy === 'object' ? (args.wakePolicy as ScribeWakePolicy) : undefined,
           inactivityAlerts: parseInactivityAlertsArg(args.inactivityAlerts),
+          callerAgentId: agentId,
         });
         return jsonResult(record);
       } catch (err) {
@@ -729,10 +731,7 @@ export function registerScribeTools(): void {
     },
     {
       group: 'dispatcher',
-      grant: [
-        OBSERVE_APP_GRANT,
-        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
-      ],
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     },
   );
 
@@ -765,10 +764,7 @@ export function registerScribeTools(): void {
     },
     {
       group: 'dispatcher',
-      grant: [
-        OBSERVE_APP_GRANT,
-        { actions: ['agent.create'] as const, target: 'my_helpers' as const },
-      ],
+      grant: [OBSERVE_APP_GRANT, CREATE_HELPER_GRANT],
     },
   );
 
