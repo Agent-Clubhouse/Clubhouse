@@ -613,6 +613,9 @@ export const ATTR = {
     // deleting an agent with its helpers (#3182)
     'delete_agent',
     'delete_agents',
+    // Scribe storage and on-demand search (#4754)
+    'scribe_record_episode', 'scribe_emit_finding', 'scribe_update_finding',
+    'scribe_search', 'scribe_read_raw', 'scribe_read_episodes', 'scribe_list_findings',
     'other',
   ]),
   mcpResult: enumAttr('clubhouse.mcp.result', ['ok', 'tool_error', 'threw']),
