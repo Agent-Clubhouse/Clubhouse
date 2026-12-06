@@ -12,8 +12,18 @@ import {
   readDurableConfigForRemote,
   updateDurableConfigForRemote,
 } from './annex-durable-config';
+import {
+  AgentConfigParityError,
+  deleteSkillForRemote,
+  readMcpServersForRemote,
+  readProjectConfigBreakdownForRemote,
+  removePluginInjectionItemForRemote,
+} from './annex-agent-config-parity';
+import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
+import * as agentSettingsService from './agent-settings-service';
+import { getProjectConfigBreakdown, removePluginInjectionItem } from './config-provenance-service';
 import { MANAGED_MCPS_PREFIX, MANAGED_MCP_CONTROL_BYTES } from '../../shared/remote-managed-mcps';
 import { createAnnexManagedTemplates } from './annex-managed-templates-host';
 import { MANAGED_TEMPLATES_PREFIX, MANAGED_TEMPLATES_BYTES } from '../../shared/remote-managed-templates';
@@ -4945,9 +4955,25 @@ function parseDurableConfigQuery(url: string): { forLaunch: boolean } {
 const durableConfigHostDeps = {
   getDurableConfig: (projectPath: string, agentId: string, options?: { forLaunch: boolean }) =>
     agentConfig.getDurableConfig(projectPath, agentId, ...(options ? [options] : [])),
-  updateDurableConfig: (projectPath: string, agentId: string, updates: Parameters<typeof agentConfig.updateDurableConfig>[2]) =>
-    agentConfig.updateDurableConfig(projectPath, agentId, updates),
+  updateDurableConfig: (
+    projectPath: string,
+    agentId: string,
+    updates: Parameters<typeof agentConfig.updateDurableConfig>[2],
+    precondition?: Parameters<typeof agentConfig.updateDurableConfig>[4],
+  ) => agentConfig.updateDurableConfig(projectPath, agentId, updates, undefined, precondition),
   withSavedAccess,
+};
+
+const agentConfigParityHostDeps = {
+  getDurableConfig: (projectPath: string, agentId: string) => agentConfig.getDurableConfig(projectPath, agentId),
+  resolveOrchestrator: (projectPath: string, orchestrator?: string) => resolveOrchestrator(projectPath, orchestrator),
+  withAgentTransition,
+  readMcpConfig: (worktreePath: string, conv?: agentSettingsService.SettingsConventions) =>
+    agentSettingsService.readMcpConfig(worktreePath, conv),
+  deleteSkill: (worktreePath: string, skillName: string, conv?: agentSettingsService.SettingsConventions) =>
+    agentSettingsService.deleteSkill(worktreePath, skillName, conv),
+  getProjectConfigBreakdown,
+  removePluginInjectionItem,
 };
 
 const handleDurableConfigGetRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
@@ -5019,6 +5045,151 @@ async function handleDurableConfigPatchRoute(ctx: AnnexRouteContext, match: RegE
     if (err instanceof DurableConfigRouteError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
     appLog('core:annex', 'warn', 'Remote durable config update failed', { meta: boundedErrorMeta(err) });
     sendJson(ctx.res, 500, { error: 'durable_config_update_failed' });
+  }
+}
+
+/**
+ * Parsed MCP server list for an agent (#4667), reusing agentSettings.readMcpConfig
+ * with secret redaction on env vars, flags and embedded tokens.
+ */
+const handleAgentMcpServersRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('mcp_servers_authorization_revoked'); });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const { projectId, agentId } = parseDurableConfigIds(match);
+    const project = await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await readMcpServersForRemote(agentConfigParityHostDeps, { id: project.id, path: project.path }, agentId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendPrivateJson(ctx.res, 200, payload, current);
+  } catch (err) {
+    // telemetry-exempt: MCP definitions and paths must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof DurableConfigRouteError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    if (err instanceof AgentConfigParityError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote MCP server list read failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'mcp_servers_read_failed' });
+  }
+}, { privateRead: true as const });
+
+/** Delete a provider skill directory for an agent (#4667), reusing withAgentTransition and agentSettings.deleteSkill. */
+async function handleDeleteSkillRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  try {
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const { projectId, agentId } = parseDurableConfigIds(match);
+    let skillName: string;
+    try { skillName = decodeURIComponent(match[3]); } catch { sendJson(ctx.res, 400, { error: 'invalid_skill_name' }); return; }
+    const project = await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await deleteSkillForRemote(agentConfigParityHostDeps, { id: project.id, path: project.path }, agentId, skillName);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendJson(ctx.res, 200, payload);
+  } catch (err) {
+    // telemetry-exempt: skill paths and names must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof DurableConfigRouteError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    if (err instanceof AgentConfigParityError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote skill delete failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'skill_delete_failed' });
+  }
+}
+
+/** Project config provenance breakdown (#4667), reusing getProjectConfigBreakdown with secret redaction. */
+const handleProjectConfigBreakdownRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('config_breakdown_authorization_revoked'); });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let projectId: string;
+    try { projectId = decodeURIComponent(match[1]); } catch { sendJson(ctx.res, 400, { error: 'invalid_id' }); return; }
+    if (!isSafeRemoteConfigId(projectId)) { sendJson(ctx.res, 400, { error: 'invalid_id' }); return; }
+    const query = new URL(ctx.url, 'http://localhost').searchParams;
+    for (const key of query.keys()) {
+      if (key !== 'knownPluginId') { sendJson(ctx.res, 400, { error: 'invalid_query' }); return; }
+    }
+    const knownPluginIds = query.getAll('knownPluginId');
+    const project = await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await readProjectConfigBreakdownForRemote(agentConfigParityHostDeps, { id: project.id, path: project.path }, knownPluginIds);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendPrivateJson(ctx.res, 200, payload, current);
+  } catch (err) {
+    // telemetry-exempt: project config contents must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof AgentConfigParityError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote project config breakdown read failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'config_breakdown_read_failed' });
+  }
+}, { privateRead: true as const });
+
+/** Remove a plugin-injected project config item (#4667), reusing removePluginInjectionItem. */
+async function handleRemovePluginInjectionItemRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  try {
+    if (!authorized()) { sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    let projectId: string;
+    try { projectId = decodeURIComponent(match[1]); } catch { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_id' }); return; }
+    if (!isSafeRemoteConfigId(projectId)) { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_id' }); return; }
+    let rawBody: unknown;
+    try {
+      rawBody = JSON.parse((await readCappedBody(ctx.req, AGENT_CONFIG_PARITY_LIMITS.maxBodyBytes)).toString('utf8'));
+    } catch (error) {
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'invalid_item_id' }); return; }
+      sendJson(ctx.res, 400, { error: 'invalid_item_id' });
+      return;
+    }
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || Object.keys(rawBody).some((k) => k !== 'itemId')) {
+      sendJson(ctx.res, 400, { error: 'invalid_item_id' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const project = await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await removePluginInjectionItemForRemote(
+      agentConfigParityHostDeps,
+      { id: project.id, path: project.path },
+      (rawBody as { itemId?: unknown }).itemId,
+    );
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendJson(ctx.res, 200, payload);
+  } catch (err) {
+    // telemetry-exempt: item ids and paths must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof AgentConfigParityError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote plugin injection item removal failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'remove_plugin_injection_failed' });
   }
 }
 
@@ -8025,6 +8196,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/delete$/, handler: handleDurableDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/durable-config(?:\?.*)?$/, handler: handleDurableConfigGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/durable-config$/, handler: handleDurableConfigPatchRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/mcp-servers$/, handler: handleAgentMcpServersRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)$/, handler: handleDeleteSkillRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown(?:\?.*)?$/, handler: handleProjectConfigBreakdownRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown\/remove$/, handler: handleRemovePluginInjectionItemRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

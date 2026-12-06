@@ -62,6 +62,12 @@ import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDelet
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
 import { readRemoteDurableConfig, updateRemoteDurableConfig } from './annex-durable-config-client';
+import {
+  deleteRemoteSkill,
+  readRemoteMcpServers,
+  readRemoteProjectConfigBreakdown,
+  removeRemotePluginInjectionItem,
+} from './annex-agent-config-parity-client';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
@@ -3917,6 +3923,18 @@ export const remoteDurableConfig = {
     readRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, forLaunch),
   update: (machine: string, projectId: string, agentId: string, patch: RemoteDurableConfigPatch) =>
     updateRemoteDurableConfig(requestSatelliteRaw, machine, projectId, agentId, patch),
+};
+
+/** Parsed MCP server list, skill deletion, and project config breakdown over Annex (#4667). */
+export const remoteAgentSettings = {
+  readMcpConfig: (machine: string, projectId: string, agentId: string) =>
+    readRemoteMcpServers(requestSatelliteRaw, machine, projectId, agentId),
+  deleteSkill: (machine: string, projectId: string, agentId: string, skillName: string) =>
+    deleteRemoteSkill(requestSatelliteRaw, machine, projectId, agentId, skillName),
+  getProjectConfigBreakdown: (machine: string, projectId: string, knownPluginIds: readonly string[]) =>
+    readRemoteProjectConfigBreakdown(requestSatelliteRaw, machine, projectId, knownPluginIds),
+  removePluginInjectionItem: (machine: string, projectId: string, itemId: string) =>
+    removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

@@ -51,6 +51,22 @@ const pluginParts = vi.hoisted(() => ({
   setPluginManagedParts: vi.fn(async () => ({ notes: [] })),
   readPluginManagedParts: vi.fn(async () => ({ instructions: null, mcpServers: [] })),
 }));
+const remoteSettings = vi.hoisted(() => ({
+  readMcpConfig: vi.fn(async () => [{ name: 'remote-mcp', command: 'npx', scope: 'project' as const }]),
+  deleteSkill: vi.fn(async () => undefined),
+  getProjectConfigBreakdown: vi.fn(async () => ({
+    userInstructions: '',
+    pluginInstructionBlocks: [],
+    allowRules: [],
+    denyRules: [],
+    skills: [],
+    agentTemplates: [],
+    mcpServers: [],
+    orphanedPluginIds: [],
+  })),
+  removePluginInjectionItem: vi.fn(async () => true),
+}));
+vi.mock('../services/annex-client', () => ({ remoteAgentSettings: remoteSettings }));
 vi.mock('../services/plugin-parts', () => pluginParts);
 vi.mock('../services/log-service', () => ({
   appLog: vi.fn(),
@@ -219,6 +235,33 @@ describe('agent-settings-handlers', () => {
     const result = await handler({}, '/worktree');
     expect(agentSettings.readMcpConfig).toHaveBeenCalled();
     expect(result).toEqual([{ name: 'server-1' }]);
+  });
+
+  it('forwards remote READ_MCP_CONFIG, DELETE_SKILL, GET_PROJECT_CONFIG_BREAKDOWN and REMOVE_PLUGIN_INJECTION_ITEM to the paired host (#4667)', async () => {
+    const mcp = await handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
+    expect(remoteSettings.readMcpConfig).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1');
+    expect(mcp).toEqual([{ name: 'remote-mcp', command: 'npx', scope: 'project' }]);
+    expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
+
+    await handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', 'review', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1');
+    expect(remoteSettings.deleteSkill).toHaveBeenCalledWith('aa:bb', 'proj-1', 'agent-1', 'review');
+    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
+
+    const breakdown = await handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||proj-1', ['p-one']);
+    expect(remoteSettings.getProjectConfigBreakdown).toHaveBeenCalledWith('aa:bb', 'proj-1', ['p-one']);
+    expect(breakdown.orphanedPluginIds).toEqual([]);
+
+    const removed = await handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:plugin-p-one-lint');
+    expect(remoteSettings.removePluginInjectionItem).toHaveBeenCalledWith('aa:bb', 'proj-1', 'skill:plugin-p-one-lint');
+    expect(removed).toBe(true);
+
+    // Malformed, mismatched, or traversal remote targets are refused before any local filesystem call.
+    await expect(handlers.get(IPC.AGENT.READ_MCP_CONFIG)!({}, 'remote||aa:bb||wt', 'remote||cc:dd||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow('Invalid remote');
+    await expect(handlers.get(IPC.AGENT.DELETE_SKILL)!({}, 'remote||aa:bb||wt', '../evil', 'remote||aa:bb||proj-1', 'remote||aa:bb||agent-1')).rejects.toThrow();
+    await expect(handlers.get(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN)!({}, 'remote||aa:bb||../bad', [])).rejects.toThrow('Invalid remote');
+    await expect(handlers.get(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM)!({}, 'remote||aa:bb||proj-1', 'skill:../evil')).rejects.toThrow();
+    expect(agentSettings.readMcpConfig).not.toHaveBeenCalled();
+    expect(agentSettings.deleteSkill).not.toHaveBeenCalled();
   });
 
   it('READ_MCP_RAW_JSON delegates to agentSettings.readMcpRawJson', async () => {

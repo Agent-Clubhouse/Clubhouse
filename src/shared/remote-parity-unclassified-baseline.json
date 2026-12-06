@@ -1,15 +1,11 @@
 {
   "version": 1,
   "unclassified": [
-    "agent:delete-skill",
     "agent:delete-source-agent-template",
     "agent:delete-source-skill",
-    "agent:get-project-config-breakdown",
     "agent:get-summary-instruction",
     "agent:read-cli-config-scopes",
-    "agent:read-mcp-config",
     "agent:read-plugin-managed-parts",
-    "agent:remove-plugin-injection-item",
     "agent:set-plugin-managed-parts",
     "agent:update-plugin-agent-defaults",
     "agent:write-source-agent-template-content",
