@@ -2,9 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   SESSION_CONFIG_FILES,
   canonicalJsonText,
+  decodeSessionConfigBuffer,
+  filterSessionConfigSide,
   hasClubhouseSessionConfig,
   isEmptySessionConfigSkeleton,
   isSessionConfigPath,
+  normalizeSessionConfigPath,
+  reconcileSessionConfigDiff,
   sanitizeSessionConfig,
 } from './clubhouse-session-config';
 import {
@@ -548,5 +552,62 @@ describe('clubhouse-session-config', () => {
       kind: 'refuse',
       reason: 'unrecognized_hook_callback',
     });
+  });
+
+  it('normalizes Windows separators, dot segments, and case variants in session config paths', () => {
+    expect(normalizeSessionConfigPath('.\\.mcp.json')).toBe('.mcp.json');
+    expect(normalizeSessionConfigPath('.claude\\.\\settings.local.json')).toBe('.claude/settings.local.json');
+    expect(normalizeSessionConfigPath('packages\\sub\\.codex\\config.toml')).toBe('packages/sub/.codex/config.toml');
+    expect(isSessionConfigPath('.\\.mcp.json')).toBe(true);
+    expect(isSessionConfigPath('.claude\\.\\settings.local.json')).toBe(true);
+    expect(isSessionConfigPath('.GITHUB\\HOOKS\\HOOKS.JSON')).toBe(true);
+    expect(isSessionConfigPath('packages\\sub\\.agents\\mcp_config.json')).toBe(true);
+    expect(isSessionConfigPath('packages\\sub\\other.json')).toBe(false);
+  });
+
+  it('decodes buffers strictly and reconciles before/after session config pairs fail-closed', () => {
+    expect(decodeSessionConfigBuffer(Buffer.from('ok', 'utf8'))).toEqual({ ok: true, text: 'ok' });
+    expect(decodeSessionConfigBuffer(Buffer.from([0x61, 0x00, 0x62]))).toEqual({ ok: false, reason: 'session_config_binary' });
+    expect(decodeSessionConfigBuffer(Buffer.from([0xff, 0xfe]))).toEqual({ ok: false, reason: 'session_config_invalid_utf8' });
+
+    const bridge = { command: 'node', args: [SYNTHETIC_BRIDGE] };
+    const user = { command: 'npx', args: ['-y', '@example/server'] };
+
+    // Untracked Clubhouse-only -> absent/omit reconciles to unchanged empty
+    expect(reconcileSessionConfigDiff('.mcp.json', null, JSON.stringify({ mcpServers: { clubhouse: bridge } }))).toEqual({
+      kind: 'ok',
+      original: '',
+      modified: '',
+      beforePresent: false,
+      afterPresent: false,
+      changed: false,
+    });
+
+    // Tracked user config + Clubhouse appended -> reconciles back to exact base bytes
+    const base = '{"mcpServers":{"user":{"command":"npx","args":["-y","@example/server"]}}}';
+    const withBridge = JSON.stringify({ mcpServers: { user, clubhouse: bridge } }, null, 2);
+    expect(reconcileSessionConfigDiff('.mcp.json', base, withBridge)).toEqual({
+      kind: 'ok',
+      original: base,
+      modified: base,
+      beforePresent: true,
+      afterPresent: true,
+      changed: false,
+    });
+
+    // Tracked empty skeleton + Clubhouse bridge -> reconciles back to base skeleton
+    const skeleton = '{\n  "mcpServers": {}\n}\n';
+    expect(reconcileSessionConfigDiff('.mcp.json', skeleton, JSON.stringify({ mcpServers: { clubhouse: bridge } }))).toEqual({
+      kind: 'ok',
+      original: skeleton,
+      modified: skeleton,
+      beforePresent: true,
+      afterPresent: true,
+      changed: false,
+    });
+
+    // Malformed on either side fails closed
+    expect(reconcileSessionConfigDiff('.mcp.json', base, '{ broken')).toEqual({ kind: 'refuse', reason: 'invalid_json' });
+    expect(filterSessionConfigSide('.mcp.json', null)).toEqual({ kind: 'absent' });
   });
 });

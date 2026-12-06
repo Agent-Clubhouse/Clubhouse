@@ -10,6 +10,12 @@ import type { BranchFilePatch } from '../../shared/git-branch';
 import type { RemoteWorktreeEntry } from '../../shared/remote-worktree';
 import * as gitService from './git-service';
 import { readOnlyWorktreeFile } from './read-only-worktree-file';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  SessionConfigRefusalError,
+  filterSessionConfigSide,
+  isSessionConfigPath,
+} from './clubhouse-session-config';
 
 export interface GitReadReply { status: number; body: unknown }
 
@@ -25,6 +31,7 @@ export interface GitScope {
 }
 
 const refuse = (status: number, error: string): GitReadReply => ({ status, body: { error } });
+const refuseSessionConfig = (reason: string): GitReadReply => ({ status: 422, body: { error: 'session_config_refused', reason } });
 
 const isNotGitReply = (reply: GitReadReply): boolean =>
   reply.status === 409 && (reply.body as { error?: unknown } | null)?.error === 'not_git_repo';
@@ -244,16 +251,31 @@ const unmoved = async (spot: Spot): Promise<boolean> => {
  * down to the file: a path that changed since `locate` is refused. The folder itself is compared before and
  * after, so a same-user swap of it and back again within that window remains possible.
  */
-async function readWorking(spot: Spot): Promise<{ text: string } | GitReadReply> {
-  if (spot.relative === null) return { text: '' };
+async function readWorking(spot: Spot, repoRel: string): Promise<{ text: string | null } | GitReadReply> {
+  if (spot.relative === null) return { text: null };
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
-  const read = await readOnlyWorktreeFile(spot.root, spot.relative, MAX_WORKING_BYTES);
+  const repoIsSession = isSessionConfigPath(repoRel);
+  const resolvedIsSession = isSessionConfigPath(spot.relative);
+  const isSession = repoIsSession || resolvedIsSession;
+  const maxBytes = isSession ? MAX_SESSION_CONFIG_BYTES : MAX_WORKING_BYTES;
+  const read = await readOnlyWorktreeFile(spot.root, spot.relative, maxBytes);
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
   switch (read.state) {
-    case 'ok': return { text: read.bytes.toString('utf-8') };
+    case 'ok': {
+      if (!isSession) return { text: read.bytes.toString('utf-8') };
+      const sessionPath = resolvedIsSession ? spot.relative : repoRel;
+      const filtered = filterSessionConfigSide(sessionPath, read.bytes);
+      if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
+      // When `repoRel` itself is a session config path, `getFileDiff` reconciles
+      // both sides together (preserving tracked empty skeletons). When only the
+      // symlink-resolved target is a session config path, return sanitized text now.
+      if (repoIsSession) return { text: read.bytes.toString('utf-8') };
+      if (filtered.kind === 'omit') return { text: '' };
+      return { text: filtered.content };
+    }
     case 'missing':
-    case 'directory': return { text: '' };
-    case 'too-large': return refuse(413, 'file_too_large');
+    case 'directory': return { text: null };
+    case 'too-large': return isSession ? refuseSessionConfig('session_config_too_large') : refuse(413, 'file_too_large');
     case 'unsafe': return refuse(403, 'path_traversal');
     default: return refuse(409, 'file_changed');
   }
@@ -270,12 +292,19 @@ async function diffFrom(
   base?: string,
 ): Promise<{ diff: FileDiff } | GitReadReply> {
   const refusals: GitReadReply[] = [];
-  const diff = await gitService.getFileDiff(topReal, repoRel, staged, base, async () => {
-    const working = await readWorking(spot);
-    if ('text' in working) return working.text;
-    refusals.push(working);
-    return '';
-  });
+  let diff: FileDiff;
+  try {
+    diff = await gitService.getFileDiff(topReal, repoRel, staged, base, async () => {
+      const working = await readWorking(spot, repoRel);
+      if ('text' in working) return working.text;
+      refusals.push(working);
+      return null;
+    });
+  } catch (err) {
+    if (refusals.length) return refusals[0];
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
   if (refusals.length) return refusals[0];
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
   return { diff };
@@ -324,7 +353,7 @@ async function inspectPatchTarget(scope: GitScope, cwdRel: string): Promise<Spot
 }
 
 /** Read an untracked file for `branch-file-patch`, pinned within `spot.root`, refusing out-of-folder symlinks. */
-async function readUntrackedPatch(spot: Spot, cwdRel: string): Promise<{ patch: BranchFilePatch } | GitReadReply> {
+async function readUntrackedPatch(spot: Spot, cwdRel: string, repoRel: string): Promise<{ patch: BranchFilePatch } | GitReadReply> {
   if (spot.missingPrefix) return { patch: {} };
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
 
@@ -338,15 +367,23 @@ async function readUntrackedPatch(spot: Spot, cwdRel: string): Promise<{ patch: 
     return { patch: { link: relTarget } };
   }
 
-  const read = await readOnlyWorktreeFile(spot.root, cwdRel, BRANCH_PATCH_MAX_BYTES);
+  const isSession = isSessionConfigPath(repoRel);
+  const maxBytes = isSession ? Math.min(BRANCH_PATCH_MAX_BYTES, MAX_SESSION_CONFIG_BYTES) : BRANCH_PATCH_MAX_BYTES;
+  const read = await readOnlyWorktreeFile(spot.root, cwdRel, maxBytes);
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
   switch (read.state) {
     case 'ok':
+      if (isSession) {
+        const filtered = filterSessionConfigSide(repoRel, read.bytes);
+        if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
+        if (filtered.kind === 'omit') return { patch: {} };
+        return { patch: { newText: filtered.content } };
+      }
       return read.bytes.includes(0)
         ? { patch: { binary: true } }
         : { patch: { newText: read.bytes.toString('utf-8') } };
     case 'too-large':
-      return { patch: { tooLarge: true } };
+      return isSession ? refuseSessionConfig('session_config_too_large') : { patch: { tooLarge: true } };
     case 'missing':
     case 'directory':
       return { patch: {} };
@@ -426,6 +463,15 @@ function authorizeTrackedPatchModes(patchText: string, repoRel: string, scope: G
   return true;
 }
 
+/** Refuse a symlink sitting directly at a session config path before reading its target. */
+async function checkSessionConfigSymlink(scope: GitScope, cwdRel: string, repoRel: string): Promise<GitReadReply | null> {
+  if (!isSessionConfigPath(repoRel)) return null;
+  const leaf = path.join(scope.cwdReal, ...cwdRel.split('/'));
+  const stat = await lstat(leaf).catch((): null => null);
+  if (stat?.isSymbolicLink()) return refuseSessionConfig('session_config_symlink');
+  return null;
+}
+
 // ── Public remote git read entrypoints ─────────────────────────────────────
 
 /** A file at HEAD and now, in the working tree or the index. */
@@ -442,6 +488,8 @@ export async function readDiff(
   if (!('repoRel' in norm)) return norm;
   const auth = assertWithinScope(norm.repoRel, scope);
   if (!('cwdRel' in auth)) return auth;
+  const linkCheck = await checkSessionConfigSymlink(scope, auth.cwdRel, norm.repoRel);
+  if (linkCheck) return linkCheck;
   const spot = await locate(scope, auth.cwdRel);
   if (!('root' in spot)) return spot;
   const headCheck = await authorizeGitTreeEntry(scope, 'HEAD', norm.repoRel);
@@ -476,6 +524,8 @@ export async function readDiffSinceCommit(
   if (!('repoRel' in norm)) return norm;
   const auth = assertWithinScope(norm.repoRel, scope);
   if (!('cwdRel' in auth)) return auth;
+  const linkCheck = await checkSessionConfigSymlink(scope, auth.cwdRel, norm.repoRel);
+  if (linkCheck) return linkCheck;
   const spot = await locate(scope, auth.cwdRel);
   if (!('root' in spot)) return spot;
   const commit = await requireCommit(scope.topReal, base);
@@ -507,10 +557,15 @@ export async function readInfo(cwd: string, owningProjectPath?: string): Promise
     }
     return scope;
   }
-  const info = scope.prefix
-    ? await gitService.getGitInfo(scope.topReal, scope.prefix)
-    : await gitService.getGitInfo(scope.topReal);
-  return { status: 200, body: info };
+  try {
+    const info = scope.prefix
+      ? await gitService.getGitInfo(scope.topReal, scope.prefix)
+      : await gitService.getGitInfo(scope.topReal);
+    return { status: 200, body: info };
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
 }
 
 /** Paginated commit log, scoped to the project folder. */
@@ -540,10 +595,15 @@ export async function readShowCommit(
   if (!('topReal' in scope)) return scope;
   const commit = await requireCommit(scope.topReal, hash);
   if (!('sha' in commit)) return commit;
-  const detail = scope.prefix
-    ? await gitService.showCommit(scope.topReal, commit.sha, scope.prefix)
-    : await gitService.showCommit(scope.topReal, commit.sha);
-  return { status: 200, body: detail };
+  try {
+    const detail = scope.prefix
+      ? await gitService.showCommit(scope.topReal, commit.sha, scope.prefix)
+      : await gitService.showCommit(scope.topReal, commit.sha);
+    return { status: 200, body: detail };
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
 }
 
 /** Before/after content of one file in one commit, authorized against the project folder before any git read. */
@@ -568,7 +628,13 @@ export async function readCommitDiff(
   const pinRoot = scope.prefix && !(await lstat(scope.cwdReal).catch((): null => null)) ? scope.topReal : scope.cwdReal;
   const folder = await folderIdentity(pinRoot).catch((): null => null);
   if (!folder) return refuse(403, 'path_traversal');
-  const diff = await gitService.getCommitFileDiff(scope.topReal, commit.sha, norm.repoRel);
+  let diff: FileDiff;
+  try {
+    diff = await gitService.getCommitFileDiff(scope.topReal, commit.sha, norm.repoRel);
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
   if (await folderIdentity(pinRoot).catch((): null => null) !== folder) return refuse(403, 'path_traversal');
   return { status: 200, body: diff };
 }
@@ -588,18 +654,23 @@ export async function readNumstat(
     return scope;
   }
   const prefix = scope.prefix || undefined;
-  if (base === null) {
+  try {
+    if (base === null) {
+      return {
+        status: 200,
+        body: prefix ? await gitService.getDiffNumstat(scope.topReal, undefined, prefix) : await gitService.getDiffNumstat(scope.topReal),
+      };
+    }
+    const commit = await requireCommit(scope.topReal, base);
+    if (!('sha' in commit)) return commit;
     return {
       status: 200,
-      body: prefix ? await gitService.getDiffNumstat(scope.topReal, undefined, prefix) : await gitService.getDiffNumstat(scope.topReal),
+      body: prefix ? await gitService.getDiffNumstat(scope.topReal, commit.sha, prefix) : await gitService.getDiffNumstat(scope.topReal, commit.sha),
     };
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
   }
-  const commit = await requireCommit(scope.topReal, base);
-  if (!('sha' in commit)) return commit;
-  return {
-    status: 200,
-    body: prefix ? await gitService.getDiffNumstat(scope.topReal, commit.sha, prefix) : await gitService.getDiffNumstat(scope.topReal, commit.sha),
-  };
 }
 
 /** Branch changes against main/base, scoped to the project folder. */
@@ -613,10 +684,15 @@ export async function readBranchChanges(
   if (!('topReal' in scope)) {
     return isNotGitReply(scope) ? { status: 200, body: { available: false, files: [] } } : scope;
   }
-  const changes = scope.prefix
-    ? await gitService.getBranchChanges(scope.topReal, base, counts, scope.prefix)
-    : await gitService.getBranchChanges(scope.topReal, base, counts);
-  return { status: 200, body: changes };
+  try {
+    const changes = scope.prefix
+      ? await gitService.getBranchChanges(scope.topReal, base, counts, scope.prefix)
+      : await gitService.getBranchChanges(scope.topReal, base, counts);
+    return { status: 200, body: changes };
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
 }
 
 /** Branch commits since leaving main/base, scoped to the project folder. */
@@ -658,18 +734,25 @@ export async function readBranchFilePatch(
   const spot = await inspectPatchTarget(scope, auth.cwdRel);
   if (!('folder' in spot)) return spot;
   const refusals: GitReadReply[] = [];
-  const patch = await gitService.getBranchFilePatch(
-    scope.topReal,
-    norm.repoRel,
-    base,
-    async () => {
-      const untracked = await readUntrackedPatch(spot, auth.cwdRel);
-      if ('patch' in untracked) return untracked.patch;
-      refusals.push(untracked);
-      return {};
-    },
-    { literalPathspecs: true, resolvedFrom: from },
-  );
+  let patch: BranchFilePatch;
+  try {
+    patch = await gitService.getBranchFilePatch(
+      scope.topReal,
+      norm.repoRel,
+      base,
+      async () => {
+        const untracked = await readUntrackedPatch(spot, auth.cwdRel, norm.repoRel);
+        if ('patch' in untracked) return untracked.patch;
+        refusals.push(untracked);
+        return {};
+      },
+      { literalPathspecs: true, resolvedFrom: from },
+    );
+  } catch (err) {
+    if (refusals.length) return refusals[0];
+    if (err instanceof SessionConfigRefusalError) return refuseSessionConfig(err.reason);
+    throw err;
+  }
   if (refusals.length) return refusals[0];
   if (!await unmoved(spot)) return refuse(403, 'path_traversal');
   const postTarget = await inspectPatchTarget(scope, auth.cwdRel);

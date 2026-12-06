@@ -9,6 +9,15 @@ import { appLog } from './log-service';
 import { isTelemetryActive, replaySpan, tel } from '../telemetry/facade';
 import { classifyGitFailure, type GitFailure } from '../telemetry/workspace';
 import { ATTR, countBucket, type GitOp, type SpanName } from '../../shared/telemetry/attributes';
+import { readOnlyTextDiff } from '../../shared/read-only-diff';
+import {
+  MAX_SESSION_CONFIG_BYTES,
+  SessionConfigRefusalError,
+  filterSessionConfigSide,
+  isSessionConfigPath,
+  normalizeSessionConfigPath,
+  reconcileSessionConfigDiff,
+} from './clubhouse-session-config';
 
 // Conflict status codes from git porcelain format
 const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
@@ -54,16 +63,244 @@ function matchesPathPrefix(filePath: string, pathPrefix: string): boolean {
 
 /** Reject file paths with traversal sequences or null bytes. */
 function validateFilePath(filePath: string): void {
-  if (path.isAbsolute(filePath)) {
+  if (path.isAbsolute(filePath) || /^[a-zA-Z]:/.test(filePath)) {
     throw new Error('Invalid file path: must be relative');
   }
   const normalized = path.normalize(filePath);
-  if (normalized.startsWith('..')) {
+  const posixNormalized = path.posix.normalize(filePath.replace(/\\/g, '/'));
+  if (normalized.startsWith('..') || posixNormalized === '..' || posixNormalized.startsWith('../')) {
     throw new Error('Invalid file path: must not traverse above repository root');
   }
   if (filePath.includes('\0')) {
     throw new Error('Invalid file path: must not contain null bytes');
   }
+}
+
+/** Normalize a repo-relative file path to POSIX separators without leading `./`. */
+function normalizeGitRelPath(filePath: string): string {
+  return normalizeSessionConfigPath(filePath);
+}
+
+/** Unquote a C-quoted path produced by `git status --porcelain` (without `-z`). */
+function unquotePorcelainPath(rawPath: string): string {
+  if (!rawPath.startsWith('"') || !rawPath.endsWith('"') || rawPath.length < 2) return rawPath;
+  const inner = rawPath.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] === '\\' && i + 1 < inner.length) {
+      const next = inner[i + 1];
+      if (/[0-7]/.test(next) && i + 3 < inner.length && /^[0-7]{3}$/.test(inner.slice(i + 1, i + 4))) {
+        bytes.push(parseInt(inner.slice(i + 1, i + 4), 8));
+        i += 3;
+        continue;
+      }
+      const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '\\': 92, '"': 34 };
+      if (next in escapes) {
+        bytes.push(escapes[next]);
+        i += 1;
+        continue;
+      }
+    }
+    for (const b of Buffer.from(inner[i], 'utf8')) bytes.push(b);
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function gitExecBuffer(
+  args: string[],
+  cwd: string,
+  timeout = 10000,
+  op: GitOp = 'other',
+  maxBuffer = MAX_SESSION_CONFIG_BYTES + 1024,
+  literalPathspecs = false,
+): Promise<Buffer> {
+  const startMs = Date.now();
+  return new Promise((resolve, reject) => {
+    const opts = {
+      cwd,
+      encoding: 'buffer' as const,
+      timeout,
+      maxBuffer,
+      ...(literalPathspecs ? { env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' } } : {}),
+    };
+    nodeExecFile('git', args, opts, (error, stdout, stderr) => {
+      if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
+      if (error) {
+        (error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr = stderr;
+        reject(error);
+      } else {
+        resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+      }
+    });
+  });
+}
+
+async function resolveRepoTopRoot(dirPath: string, op: GitOp): Promise<string> {
+  const top = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
+  return top && path.isAbsolute(top) ? top : dirPath;
+}
+
+/**
+ * Safely read a session config blob at `ref:repoRel` with pre-read size and mode
+ * checks so malformed, oversized, symlink, or binary objects fail closed.
+ * Returns `null` when `ref` or `repoRel` does not exist in that tree.
+ */
+async function readSessionConfigTreeBlob(gitCwd: string, ref: string, repoRel: string): Promise<Buffer | null> {
+  let raw: string;
+  try {
+    raw = await gitExec(['ls-tree', '-z', '-l', ref, '--', repoRel], gitCwd, undefined, 'diff', undefined, true);
+  } catch {
+    // Missing revision (e.g. unborn HEAD or root commit's parent) means absent; anything else fails closed.
+    const resolved = await resolveTreeCommit(gitCwd, ref);
+    if (!resolved) return null;
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+  const items = raw.split('\0').filter(Boolean);
+  if (items.length === 0) return null;
+  const match = /^(\d+) (blob|tree|commit) ([0-9a-f]{40,64})\s+(\d+|-)\t([\s\S]+)$/.exec(items[0]);
+  if (!match || match[5] !== repoRel) {
+    throw new SessionConfigRefusalError('session_config_unsupported_mode', repoRel);
+  }
+  if (match[2] !== 'blob' || (match[1] !== '100644' && match[1] !== '100755')) {
+    throw new SessionConfigRefusalError('session_config_unsupported_mode', repoRel);
+  }
+  const size = Number(match[4]);
+  if (!Number.isSafeInteger(size) || size > MAX_SESSION_CONFIG_BYTES) {
+    throw new SessionConfigRefusalError('session_config_too_large', repoRel);
+  }
+  try {
+    return await gitExecBuffer(['cat-file', 'blob', match[3]], gitCwd, undefined, 'diff', MAX_SESSION_CONFIG_BYTES + 1024);
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+}
+
+/**
+ * Safely read a session config blob from the git index (`:<repoRel>`).
+ * Refuses conflicted, symlink, non-regular, or oversized entries before reading.
+ */
+async function readSessionConfigIndexBlob(gitCwd: string, repoRel: string): Promise<Buffer | null> {
+  let raw: string;
+  try {
+    raw = await gitExec(['ls-files', '--stage', '-z', '--', repoRel], gitCwd, undefined, 'diff', undefined, true);
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+  const entries: Array<{ mode: string; oid: string; stage: string }> = [];
+  for (const item of raw.split('\0').filter(Boolean)) {
+    const match = /^(\d+) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(item);
+    if (match && match[4] === repoRel) entries.push({ mode: match[1], oid: match[2], stage: match[3] });
+  }
+  if (entries.length === 0) return null;
+  if (entries.length > 1 || entries[0].stage !== '0') {
+    throw new SessionConfigRefusalError('session_config_conflicted', repoRel);
+  }
+  if (entries[0].mode !== '100644' && entries[0].mode !== '100755') {
+    throw new SessionConfigRefusalError('session_config_unsupported_mode', repoRel);
+  }
+  let sizeText: string;
+  try {
+    sizeText = (await gitExec(['cat-file', '-s', entries[0].oid], gitCwd, undefined, 'diff')).trim();
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+  if (!/^\d+$/.test(sizeText) || Number(sizeText) > MAX_SESSION_CONFIG_BYTES) {
+    throw new SessionConfigRefusalError('session_config_too_large', repoRel);
+  }
+  try {
+    return await gitExecBuffer(['cat-file', 'blob', entries[0].oid], gitCwd, undefined, 'diff', MAX_SESSION_CONFIG_BYTES + 1024);
+  } catch {
+    throw new SessionConfigRefusalError('session_config_git_read_failed', repoRel);
+  }
+}
+
+/**
+ * Safely read a session config file from the working tree on disk.
+ * Refuses symlinks, non-regular files, escapes outside `workRoot`, or >2 MiB files.
+ */
+async function readSessionConfigWorkingBlob(workRoot: string, repoRel: string): Promise<Buffer | null> {
+  const full = path.join(workRoot, ...repoRel.split('/'));
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(full);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
+  }
+  if (stat.isSymbolicLink()) {
+    throw new SessionConfigRefusalError('session_config_symlink', repoRel);
+  }
+  if (!stat.isFile()) {
+    throw new SessionConfigRefusalError('session_config_unsupported_type', repoRel);
+  }
+  try {
+    const [realRoot, realFull] = await Promise.all([fs.promises.realpath(workRoot), fs.promises.realpath(full)]);
+    if (!withinPath(realRoot, realFull)) {
+      throw new SessionConfigRefusalError('session_config_outside_worktree', repoRel);
+    }
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) throw err;
+    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
+  }
+  if (stat.size > MAX_SESSION_CONFIG_BYTES) {
+    throw new SessionConfigRefusalError('session_config_too_large', repoRel);
+  }
+  try {
+    const raw = await fs.promises.readFile(full);
+    return Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+  } catch {
+    throw new SessionConfigRefusalError('session_config_unreadable', repoRel);
+  }
+}
+
+/**
+ * Classify whether a porcelain status row for a session config path represents a
+ * real user change (`true`) or only Clubhouse-generated session config (`false`).
+ * Throws `SessionConfigRefusalError` (fail closed) if it cannot be classified safely.
+ */
+async function classifyStatusSessionConfigRow(
+  topRoot: string,
+  x: string,
+  y: string,
+  statusCode: string,
+  rel: string,
+  origRel?: string,
+): Promise<boolean> {
+  if (CONFLICT_CODES.has(statusCode)) {
+    throw new SessionConfigRefusalError('session_config_conflicted', rel);
+  }
+  if (origRel && isSessionConfigPath(origRel) && !isSessionConfigPath(rel)) {
+    // Renamed out of a session config path: verify the destination carries no unclassifiable/session config.
+    if (x !== ' ' && x !== '?') {
+      const idx = await readSessionConfigIndexBlob(topRoot, rel);
+      const checked = filterSessionConfigSide(origRel, idx);
+      if (checked.kind === 'refuse') throw new SessionConfigRefusalError(checked.reason, rel);
+    }
+    if (y !== ' ') {
+      const work = await readSessionConfigWorkingBlob(topRoot, rel);
+      const checked = filterSessionConfigSide(origRel, work);
+      if (checked.kind === 'refuse') throw new SessionConfigRefusalError(checked.reason, rel);
+    }
+    return true;
+  }
+
+  const headRaw = await readSessionConfigTreeBlob(topRoot, 'HEAD', origRel ?? rel);
+  let hasRealChange = false;
+
+  if (x !== ' ' && x !== '?') {
+    const indexRaw = await readSessionConfigIndexBlob(topRoot, rel);
+    const indexDiff = reconcileSessionConfigDiff(rel, headRaw, indexRaw);
+    if (indexDiff.kind === 'refuse') throw new SessionConfigRefusalError(indexDiff.reason, rel);
+    if (indexDiff.changed) hasRealChange = true;
+  }
+  if (y !== ' ') {
+    const workingRaw = await readSessionConfigWorkingBlob(topRoot, rel);
+    const workingDiff = reconcileSessionConfigDiff(rel, headRaw, workingRaw);
+    if (workingDiff.kind === 'refuse') throw new SessionConfigRefusalError(workingDiff.reason, rel);
+    if (workingDiff.changed) hasRealChange = true;
+  }
+  return hasRealChange;
 }
 
 function gitExec(
@@ -86,7 +323,7 @@ function gitExec(
     nodeExecFile('git', args, opts, (error, stdout, stderr) => {
       if (isTelemetryActive()) tel.count('clubhouse.git.subprocess.duration', (Date.now() - startMs) / 1000, [ATTR.gitOp(op)]);
       if (error) {
-        (error as any).stderr = stderr;
+        (error as NodeJS.ErrnoException & { stderr?: Buffer | string }).stderr = stderr;
         reject(error);
       } else {
         resolve(stdout as string);
@@ -353,9 +590,11 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
     .filter(Boolean);
 
   let hasConflicts = false;
-  const status: GitStatusFile[] = [];
+  const rawStatus: Array<{ entry: GitStatusFile; x: string; y: string; rel: string; origRel?: string }> = [];
   for (const line of statusRaw.split('\n').filter(Boolean)) {
-    const staged = line[0] !== ' ' && line[0] !== '?';
+    const x = line[0];
+    const y = line[1];
+    const staged = x !== ' ' && x !== '?';
     const statusCode = line.slice(0, 2).trim();
     let filePath = line.slice(3);
     let origPath: string | undefined;
@@ -374,11 +613,36 @@ async function readGitInfo(dirPath: string, pathPrefix?: string): Promise<GitInf
       if (origPath && !matchesPathPrefix(origPath, pathPrefix)) origPath = undefined;
     }
 
-    if (CONFLICT_CODES.has(statusCode)) {
-      hasConflicts = true;
-    }
+    const rel = unquotePorcelainPath(filePath);
+    const origRel = origPath ? unquotePorcelainPath(origPath) : undefined;
+    rawStatus.push({
+      entry: { path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) },
+      x,
+      y,
+      rel,
+      origRel,
+    });
+  }
 
-    status.push({ path: filePath, status: statusCode, staged, ...(origPath ? { origPath } : {}) });
+  const hasSessionConfigStatus = rawStatus.some(
+    (row) => isSessionConfigPath(row.rel) || (row.origRel !== undefined && isSessionConfigPath(row.origRel)),
+  );
+  const status: GitStatusFile[] = [];
+  if (hasSessionConfigStatus) {
+    const topRoot = await resolveRepoTopRoot(dirPath, 'status');
+    for (const row of rawStatus) {
+      if (isSessionConfigPath(row.rel) || (row.origRel !== undefined && isSessionConfigPath(row.origRel))) {
+        const keep = await classifyStatusSessionConfigRow(topRoot, row.x, row.y, row.entry.status, row.rel, row.origRel);
+        if (!keep) continue;
+      }
+      if (CONFLICT_CODES.has(row.entry.status)) hasConflicts = true;
+      status.push(row.entry);
+    }
+  } else {
+    for (const row of rawStatus) {
+      if (CONFLICT_CODES.has(row.entry.status)) hasConflicts = true;
+      status.push(row.entry);
+    }
   }
 
   const log: GitLogEntry[] = logRaw
@@ -495,8 +759,8 @@ export async function getFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
-  /** Reads the working copy in place of a plain read, for callers that pin the path. Its errors propagate. */
-  readWorking?: () => Promise<string>,
+  /** Reads the working copy in place of a plain read, for callers that pin the path. Returns `null` when absent. Its errors propagate. */
+  readWorking?: () => Promise<string | null>,
   /** Whether `filePath` is relative to the repository root (`'repo'`) or `dirPath` (`'cwd'`). */
   pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
@@ -508,6 +772,7 @@ async function resolveLocalDiffTarget(
   filePath: string,
   pathScope: GitDiffPathScope,
 ): Promise<{ gitCwd: string; workRoot: string; repoRel: string }> {
+  const clean = normalizeGitRelPath(filePath);
   const top = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, 'diff');
   if (top && path.isAbsolute(top)) {
     const [cwdReal, topReal] = await Promise.all([
@@ -518,12 +783,11 @@ async function resolveLocalDiffTarget(
     const resolvedTop = topReal || path.resolve(top);
     if (withinPath(resolvedTop, resolvedCwd)) {
       const prefix = resolvedTop === resolvedCwd ? '' : path.relative(resolvedTop, resolvedCwd).split(path.sep).join('/');
-      const clean = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
       const repoRel = pathScope === 'cwd' && prefix ? `${prefix}/${clean}` : clean;
       return { gitCwd: resolvedTop, workRoot: resolvedTop, repoRel };
     }
   }
-  return { gitCwd: dirPath, workRoot: dirPath, repoRel: filePath };
+  return { gitCwd: dirPath, workRoot: dirPath, repoRel: clean };
 }
 
 async function readFileDiff(
@@ -531,7 +795,7 @@ async function readFileDiff(
   filePath: string,
   staged: boolean,
   base?: string,
-  readWorking?: () => Promise<string>,
+  readWorking?: () => Promise<string | null>,
   pathScope?: GitDiffPathScope,
 ): Promise<{ original: string; modified: string }> {
   validateFilePath(filePath);
@@ -541,8 +805,25 @@ async function readFileDiff(
   // Callers that supply `readWorking` already pass canonical `(repoTop, repoRel)`.
   // Local callers resolve `repoRel` and `workRoot` together so both sides read the same file (#4709).
   const target = readWorking
-    ? { gitCwd: dirPath, workRoot: dirPath, repoRel: filePath }
+    ? { gitCwd: dirPath, workRoot: dirPath, repoRel: normalizeGitRelPath(filePath) }
     : await resolveLocalDiffTarget(dirPath, filePath, pathScope ?? (base ? 'cwd' : 'repo'));
+
+  if (isSessionConfigPath(target.repoRel)) {
+    const originalRaw = await readSessionConfigTreeBlob(target.gitCwd, ref, target.repoRel);
+    let modifiedRaw: Buffer | string | null;
+    if (staged) {
+      modifiedRaw = await readSessionConfigIndexBlob(target.gitCwd, target.repoRel);
+    } else if (readWorking) {
+      modifiedRaw = await readWorking();
+    } else {
+      modifiedRaw = await readSessionConfigWorkingBlob(target.workRoot, target.repoRel);
+    }
+    const reconciled = reconcileSessionConfigDiff(target.repoRel, originalRaw, modifiedRaw);
+    if (reconciled.kind === 'refuse') {
+      throw new SessionConfigRefusalError(reconciled.reason, target.repoRel);
+    }
+    return { original: reconciled.original, modified: reconciled.modified };
+  }
 
   let original = '';
   try {
@@ -560,11 +841,29 @@ async function readFileDiff(
       modified = '';
     }
   } else if (readWorking) {
-    modified = await readWorking();
+    modified = (await readWorking()) ?? '';
   } else {
-    // Working tree version from disk
+    // Working tree version from disk — guard symlinks that target a session config file.
+    const full = path.join(target.workRoot, ...target.repoRel.split('/'));
+    const stat = await fs.promises.lstat(full).catch((): null => null);
+    if (stat && typeof stat.isSymbolicLink === 'function' && stat.isSymbolicLink()) {
+      const [realRoot, realFull] = await Promise.all([
+        fs.promises.realpath(target.workRoot).catch((): null => null),
+        fs.promises.realpath(full).catch((): null => null),
+      ]);
+      if (realRoot && realFull && withinPath(realRoot, realFull)) {
+        const realRel = path.relative(realRoot, realFull).replace(/\\/g, '/');
+        if (isSessionConfigPath(realRel)) {
+          const raw = await readSessionConfigWorkingBlob(realRoot, realRel);
+          const filtered = filterSessionConfigSide(realRel, raw);
+          if (filtered.kind === 'refuse') throw new SessionConfigRefusalError(filtered.reason, realRel);
+          modified = filtered.kind === 'unchanged' || filtered.kind === 'replace' ? filtered.content : '';
+          return { original, modified };
+        }
+      }
+    }
     try {
-      modified = await fs.promises.readFile(path.join(target.workRoot, target.repoRel), 'utf-8');
+      modified = await fs.promises.readFile(full, 'utf-8');
     } catch {
       modified = '';
     }
@@ -673,7 +972,7 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
     'show_commit',
     !!pathPrefix,
   );
-  const files: GitCommitFileEntry[] = [];
+  const rawFiles: GitCommitFileEntry[] = [];
   for (const line of raw.split('\n').filter(Boolean)) {
     const parts = line.split('\t');
     const status = parts[0];
@@ -682,15 +981,49 @@ async function readCommit(dirPath: string, hash: string, pathPrefix?: string): P
       const filePath = parts[2] || parts[1];
       if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
       if (pathPrefix && origPath && !matchesPathPrefix(origPath, pathPrefix)) {
-        files.push({ status: 'A', path: filePath });
+        rawFiles.push({ status: 'A', path: filePath });
       } else {
-        files.push({ status, origPath, path: filePath });
+        rawFiles.push({ status, origPath, path: filePath });
       }
       continue;
     }
     const filePath = parts[1] || '';
     if (pathPrefix && !matchesPathPrefix(filePath, pathPrefix)) continue;
-    files.push({ status, path: filePath });
+    rawFiles.push({ status, path: filePath });
+  }
+
+  const hasSessionConfig = rawFiles.some(
+    (entry) => isSessionConfigPath(entry.path) || (entry.origPath !== undefined && isSessionConfigPath(entry.origPath)),
+  );
+  if (!hasSessionConfig) return { hash, files: rawFiles };
+
+  const topRoot = await resolveRepoTopRoot(dirPath, 'show_commit');
+  const files: GitCommitFileEntry[] = [];
+  for (const entry of rawFiles) {
+    const pathIsSession = isSessionConfigPath(entry.path);
+    const origIsSession = entry.origPath !== undefined && isSessionConfigPath(entry.origPath);
+    if (!pathIsSession && !origIsSession) {
+      files.push(entry);
+      continue;
+    }
+    const beforeTarget = entry.origPath ?? entry.path;
+    const beforeRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, beforeTarget);
+    const afterRaw = await readSessionConfigTreeBlob(topRoot, hash, entry.path);
+    if (pathIsSession && (!entry.origPath || origIsSession)) {
+      const reconciled = reconcileSessionConfigDiff(entry.path, beforeRaw, afterRaw);
+      if (reconciled.kind === 'refuse') {
+        throw new SessionConfigRefusalError(reconciled.reason, entry.path);
+      }
+      if (!reconciled.changed) continue;
+      files.push(entry);
+    } else {
+      // Renamed between a session config path and a non-session-config path.
+      const checkBefore = filterSessionConfigSide(origIsSession ? entry.origPath! : entry.path, beforeRaw);
+      if (checkBefore.kind === 'refuse') throw new SessionConfigRefusalError(checkBefore.reason, beforeTarget);
+      const checkAfter = filterSessionConfigSide(origIsSession ? entry.origPath! : entry.path, afterRaw);
+      if (checkAfter.kind === 'refuse') throw new SessionConfigRefusalError(checkAfter.reason, entry.path);
+      files.push(entry);
+    }
   }
   return { hash, files };
 }
@@ -714,17 +1047,29 @@ async function readCommitFileDiff(
 ): Promise<{ original: string; modified: string }> {
   validateCommitHash(hash);
   validateFilePath(filePath);
+  const repoRel = normalizeGitRelPath(filePath);
+
+  if (isSessionConfigPath(repoRel)) {
+    const topRoot = await resolveRepoTopRoot(dirPath, 'diff');
+    const originalRaw = await readSessionConfigTreeBlob(topRoot, `${hash}^`, repoRel);
+    const modifiedRaw = await readSessionConfigTreeBlob(topRoot, hash, repoRel);
+    const reconciled = reconcileSessionConfigDiff(repoRel, originalRaw, modifiedRaw);
+    if (reconciled.kind === 'refuse') {
+      throw new SessionConfigRefusalError(reconciled.reason, repoRel);
+    }
+    return { original: reconciled.original, modified: reconciled.modified };
+  }
 
   let original = '';
   try {
-    original = await gitExec(['show', `${hash}^:${filePath}`], dirPath, undefined, 'diff');
+    original = await gitExec(['show', `${hash}^:${repoRel}`], dirPath, undefined, 'diff');
   } catch {
     // File didn't exist before this commit
   }
 
   let modified = '';
   try {
-    modified = await gitExec(['show', `${hash}:${filePath}`], dirPath, undefined, 'diff');
+    modified = await gitExec(['show', `${hash}:${repoRel}`], dirPath, undefined, 'diff');
   } catch {
     // File was deleted in this commit
   }
@@ -972,8 +1317,25 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
       gitExec(untrackedArgs, root, undefined, 'diff_numstat', NUMSTAT_MAX_BUFFER, literal),
     ]);
     const parsed = parseNumstatZ(diffRaw);
-    const entries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
-    const seen = new Set(entries.map((e) => e.path));
+    const rawEntries = pathPrefix ? parsed.filter((e) => matchesPathPrefix(e.path, pathPrefix)) : parsed;
+    const seen = new Set(rawEntries.map((e) => e.path));
+    const entries: GitNumstatEntry[] = [];
+    for (const entry of rawEntries) {
+      if (!isSessionConfigPath(entry.path)) {
+        entries.push(entry);
+        continue;
+      }
+      const beforeRaw = await readSessionConfigTreeBlob(root, ref, entry.path);
+      const afterRaw = await readSessionConfigWorkingBlob(root, entry.path);
+      const reconciled = reconcileSessionConfigDiff(entry.path, beforeRaw, afterRaw);
+      if (reconciled.kind === 'refuse') {
+        throw new SessionConfigRefusalError(reconciled.reason, entry.path);
+      }
+      if (!reconciled.changed) continue;
+      const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, entry.path);
+      if (!diff) throw new SessionConfigRefusalError('session_config_diff_too_large', entry.path);
+      entries.push({ path: entry.path, added: diff.additions, removed: diff.deletions, binary: false });
+    }
     const untracked = untrackedRaw
       .split('\0')
       .filter((p) => p && !seen.has(p) && (!pathPrefix || matchesPathPrefix(p, pathPrefix)))
@@ -982,9 +1344,23 @@ export async function getDiffNumstat(dirPath: string, base?: string, pathPrefix?
     const rootReal = untracked.length ? await fs.promises.realpath(root) : root;
     const scopeReal = pathPrefix ? path.join(rootReal, ...pathPrefix.split('/')) : rootReal;
     // Sequential so the read budget is honoured; cached files cost one stat each.
-    for (const p of untracked) entries.push(await untrackedEntry(root, scopeReal, p, budget));
+    for (const p of untracked) {
+      if (isSessionConfigPath(p)) {
+        const afterRaw = await readSessionConfigWorkingBlob(root, p);
+        const reconciled = reconcileSessionConfigDiff(p, null, afterRaw);
+        if (reconciled.kind === 'refuse') {
+          throw new SessionConfigRefusalError(reconciled.reason, p);
+        }
+        if (!reconciled.changed) continue;
+        const { added } = countUntrackedLines(Buffer.from(reconciled.modified, 'utf8'));
+        entries.push({ path: p, added, removed: 0, binary: false });
+        continue;
+      }
+      entries.push(await untrackedEntry(root, scopeReal, p, budget));
+    }
     return entries;
-  } catch {
+  } catch (err) {
+    if (err instanceof SessionConfigRefusalError) throw err;
     // telemetry-exempt: polled diff stats; not a repo or a bad base means no stats.
     return [];
   }
@@ -1095,14 +1471,27 @@ async function readBranchChanges(dirPath: string, base: string | undefined, coun
   if (counts) {
     const [ahead, dirty] = await Promise.all([
       tryGitExec(['rev-list', '--count', `${resolved.sha}..HEAD`, ...scopeArgs], root, op, literal),
-      gitExec(['status', '--porcelain', '-z', '--untracked-files=normal', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
+      gitExec(['status', '--porcelain', '-z', '--untracked-files=all', ...scopeArgs], root, undefined, op, NUMSTAT_MAX_BUFFER, literal).catch(() => ''),
     ]);
     out.ahead = Number(ahead) || 0;
-    // -z puts a rename's old path in its own field, with no status letters in front.
-    out.uncommitted = dirty
-      .split('\0')
-      .filter((e) => /^[ MTADRCU?!]{2} /.test(e) && (!pathPrefix || matchesPathPrefix(e.slice(3), pathPrefix)))
-      .length;
+    const parts = dirty.split('\0');
+    let uncommitted = 0;
+    for (let i = 0; i < parts.length; ) {
+      const entry = parts[i++];
+      if (!entry || !/^[ MTADRCU?!]{2} /.test(entry)) continue;
+      const x = entry[0];
+      const y = entry[1];
+      const statusCode = entry.slice(0, 2).trim();
+      const rel = entry.slice(3);
+      const origRel = (x === 'R' || x === 'C' || y === 'R' || y === 'C') ? parts[i++] : undefined;
+      if (pathPrefix && !matchesPathPrefix(rel, pathPrefix)) continue;
+      if (isSessionConfigPath(rel) || (origRel !== undefined && isSessionConfigPath(origRel))) {
+        const keep = await classifyStatusSessionConfigRow(root, x, y, statusCode, rel, origRel);
+        if (!keep) continue;
+      }
+      uncommitted++;
+    }
+    out.uncommitted = uncommitted;
   }
   return out;
 }
@@ -1263,14 +1652,24 @@ export async function getBranchFilePatch(
   options?: { literalPathspecs?: boolean; resolvedFrom?: string },
 ): Promise<BranchFilePatch> {
   validateFilePath(filePath);
+  const repoRel = normalizeGitRelPath(filePath);
   const op: GitOp = 'branch_patch';
   const root = await tryGitExec(['rev-parse', '--show-toplevel'], dirPath, op);
   if (!root) return {};
   const literal = options?.literalPathspecs ?? !!readUntracked;
-  const untracked = (await gitExec(['ls-files', '--others', '--exclude-standard', '-z', '--', filePath], root, undefined, op, undefined, literal)).split('\0');
-  if (untracked.includes(filePath)) {
-    if (readUntracked) return await readUntracked();
-    const full = path.join(root, filePath);
+  const untracked = (await gitExec(['ls-files', '--others', '--exclude-standard', '-z', '--', repoRel], root, undefined, op, undefined, literal)).split('\0');
+  if (untracked.includes(repoRel)) {
+    if (readUntracked) {
+      const res = await readUntracked();
+      if (isSessionConfigPath(repoRel) && res.newText !== undefined) {
+        const filtered = filterSessionConfigSide(repoRel, res.newText);
+        if (filtered.kind === 'refuse') throw new SessionConfigRefusalError(filtered.reason, repoRel);
+        if (filtered.kind === 'omit') return {};
+        return { ...res, newText: filtered.content };
+      }
+      return res;
+    }
+    const full = path.join(root, ...repoRel.split('/'));
     // lstat: a symlink shows as a link and is never followed, so nothing outside the repo is read.
     const stat = await fs.promises.lstat(full).catch((): null => null);
     if (stat?.isSymbolicLink()) {
@@ -1281,15 +1680,40 @@ export async function getBranchFilePatch(
     // A folder on the way could itself be a link; refuse anything that resolves outside the repo.
     const [realFile, realRoot] = await Promise.all([fs.promises.realpath(full), fs.promises.realpath(root)]);
     if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) return {};
+    if (isSessionConfigPath(repoRel)) {
+      if (stat.size > MAX_SESSION_CONFIG_BYTES) {
+        throw new SessionConfigRefusalError('session_config_too_large', repoRel);
+      }
+      const buf = await fs.promises.readFile(full);
+      const filtered = filterSessionConfigSide(repoRel, buf);
+      if (filtered.kind === 'refuse') {
+        throw new SessionConfigRefusalError(filtered.reason, repoRel);
+      }
+      if (filtered.kind === 'omit') return {};
+      if (Buffer.byteLength(filtered.content, 'utf8') > BRANCH_PATCH_MAX_BYTES) return { tooLarge: true };
+      return { newText: filtered.content };
+    }
     if (stat.size > BRANCH_PATCH_MAX_BYTES) return { tooLarge: true };
     const buf = await fs.promises.readFile(full);
     if (buf.includes(0)) return { binary: true };
     return { newText: buf.toString('utf-8') };
   }
   const from = options?.resolvedFrom ?? (await resolveMergeBase(root, base))?.sha ?? 'HEAD';
+  if (isSessionConfigPath(repoRel)) {
+    const fromRaw = await readSessionConfigTreeBlob(root, from, repoRel);
+    const workingRaw = await readSessionConfigWorkingBlob(root, repoRel);
+    const reconciled = reconcileSessionConfigDiff(repoRel, fromRaw, workingRaw);
+    if (reconciled.kind === 'refuse') {
+      throw new SessionConfigRefusalError(reconciled.reason, repoRel);
+    }
+    if (!reconciled.changed) return { patch: '' };
+    const diff = readOnlyTextDiff(reconciled.original, reconciled.modified, repoRel, 2_000_000, BRANCH_PATCH_MAX_BYTES);
+    if (!diff) return { tooLarge: true };
+    return { patch: `diff --git a/${repoRel} b/${repoRel}\n${diff.patch}` };
+  }
   try {
     const patch = await gitExec(
-      ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', from, '--', filePath],
+      ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', from, '--', repoRel],
       root, undefined, op, BRANCH_PATCH_MAX_BYTES, literal,
     );
     return { patch };
