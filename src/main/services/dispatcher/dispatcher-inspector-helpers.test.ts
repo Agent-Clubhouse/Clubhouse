@@ -49,6 +49,8 @@ import {
   inspectHelpers,
   inspectScribeDetail,
   InspectorError,
+  MAX_PASS_HELPERS_LISTED,
+  RECENT_DISPOSED_HELPER_WINDOW_MS,
   type InspectorContext,
   type InspectorHelperSourceEntry,
 } from './dispatcher-inspector';
@@ -98,17 +100,26 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
     removeTestTempDirSync(h.userData);
   });
 
-  function makeContext(entries: InspectorHelperSourceEntry[], runningIds: ReadonlySet<string> = new Set()): InspectorContext {
+  function makeContext(
+    entries: InspectorHelperSourceEntry[],
+    runningIds: ReadonlySet<string> = new Set(),
+    opts: { now?: () => number; onGetCounts?: () => void } = {},
+  ): InspectorContext {
     return {
       folders: { work: path.join(baseDir, 'dispatcher'), chat: path.join(baseDir, 'dispatcher-chat') },
       memoryRoot: path.join(baseDir, 'dispatcher', 'memory'),
       providers: [],
       session: () => ({ saved: null, running: null, startedAt: null }),
+      now: opts.now ?? (() => Date.parse('2026-12-05T08:45:00.000Z')),
       listControllerHelpers: async () => entries,
       scribeData: {
         listScribes: () => store.listScribes(),
         getScribe: (id) => store.getScribe(id),
-        getCounts: (id) => store.getScribeRecordCounts(id),
+        getOpenFindingsCount: (id) => store.getOpenFindingsCount(id),
+        getCounts: (id) => {
+          opts.onGetCounts?.();
+          return store.getScribeRecordCounts(id);
+        },
         readRecentEpisodes: async (id, limit) => (await store.readEpisodes({ scribeId: id, limit, order: 'desc' })).items,
         isAgentRunning: (id) => runningIds.has(id),
         isTrackedScribePassHelper,
@@ -205,6 +216,7 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
     // Record spend with absent reasoningTokens (must remain null, never 0)
     await store.recordScribeSpend('wave-watch', { inputTokens: 800, outputTokens: 200, turns: 2 });
 
+    let getCountsCalls = 0;
     const ctx = makeContext([
       helperEntry(
         { id: 'generic_disposed', name: 'old-check', orchestrator: 'claude-code', model: 'sonnet', createdAt: '2026-12-05T08:00:00.000Z', disposedAt: '2026-12-05T08:30:00.000Z' },
@@ -222,10 +234,15 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
         { id: 'pass_2', name: 'scribe-wave-watch-p2', scribe: true, orchestrator: 'codex-cli', model: 'gpt-5-mini', effort: 'low', createdAt: '2026-12-05T09:30:00.000Z' },
         { running: true, runningProvider: 'codex-cli', startedAt: 20_000 },
       ),
-    ], new Set(['generic_live', 'pass_2']));
+    ], new Set(['generic_live', 'pass_2']), {
+      now: () => Date.parse('2026-12-05T08:45:00.000Z'),
+      onGetCounts: () => { getCountsCalls++; },
+    });
 
     const listing = await inspectHelpers(ctx);
-    // Running helper sorted before disposed helper; scribe pass helpers excluded from generic helpers.
+    // Polled inspectHelpers never scans raw/episode JSONL tiers (zero getCounts calls).
+    expect(getCountsCalls).toBe(0);
+    // Running helper sorted before recent disposed helper; scribe pass helpers excluded from generic helpers.
     expect(listing.helpers.map((x) => [x.agentId, x.status])).toEqual([
       ['generic_live', 'running'],
       ['generic_disposed', 'disposed'],
@@ -247,8 +264,6 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
       running: true,
       activeHelperAgentId: 'pass_2',
       latestHelperAgentId: 'pass_2',
-      rawEventCount: 2,
-      episodeCount: 1,
       openFindingsCount: 1,
       cursor: 12,
       brief: 'Watch agents during release wave for stalls.',
@@ -263,8 +278,14 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
         turns: 2,
       },
     });
+    expect(listing.scribes[0].rawEventCount).toBeUndefined();
+    expect(listing.scribes[0].episodeCount).toBeUndefined();
 
+    // Full raw/episode counts are computed on demand in inspectScribeDetail only.
     const detail = await inspectScribeDetail(ctx, 'wave-watch');
+    expect(getCountsCalls).toBe(1);
+    expect(detail.scribe.rawEventCount).toBe(2);
+    expect(detail.scribe.episodeCount).toBe(1);
     expect(detail.recentEpisodes).toHaveLength(1);
     expect(detail.recentEpisodes[0]).toMatchObject({
       pass: 1,
@@ -276,6 +297,75 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
       ['pass_2', 2, 'running'],
       ['pass_1', 1, 'disposed'],
     ]);
+  });
+
+  it('filters disposed generic helpers outside the 30-minute recency window while keeping live and recent rows', async () => {
+    const nowMs = Date.parse('2026-12-05T12:00:00.000Z');
+    const ctx = makeContext([
+      helperEntry({ id: 'h_running', name: 'live-helper', createdAt: '2026-12-05T09:00:00.000Z' }, { running: true }),
+      helperEntry({ id: 'h_sleeping', name: 'idle-helper', createdAt: '2026-12-05T09:00:00.000Z' }, { running: false }),
+      helperEntry({
+        id: 'h_recent',
+        name: 'recent-disposed',
+        createdAt: '2026-12-05T11:20:00.000Z',
+        disposedAt: new Date(nowMs - (RECENT_DISPOSED_HELPER_WINDOW_MS - 60_000)).toISOString(),
+      }),
+      helperEntry({
+        id: 'h_boundary',
+        name: 'boundary-disposed',
+        createdAt: '2026-12-05T11:15:00.000Z',
+        disposedAt: new Date(nowMs - RECENT_DISPOSED_HELPER_WINDOW_MS).toISOString(),
+      }),
+      helperEntry({
+        id: 'h_stale',
+        name: 'stale-disposed',
+        createdAt: '2026-12-05T10:00:00.000Z',
+        disposedAt: new Date(nowMs - RECENT_DISPOSED_HELPER_WINDOW_MS - 1_000).toISOString(),
+      }),
+    ], new Set(['h_running']), { now: () => nowMs });
+
+    const listing = await inspectHelpers(ctx);
+    expect(listing.helpers.map((h) => h.agentId)).toEqual([
+      'h_running',
+      'h_sleeping',
+      'h_recent',
+      'h_boundary',
+    ]);
+  });
+
+  it('caps passHelpers in inspectScribeDetail at MAX_PASS_HELPERS_LISTED newest first and marks passHelpersTruncated', async () => {
+    await store.registerScribe({
+      id: 'many-passes',
+      title: 'Long watch',
+      status: 'active',
+      brief: 'Watch long run.',
+    });
+    const total = MAX_PASS_HELPERS_LISTED + 12;
+    const entries: InspectorHelperSourceEntry[] = [];
+    const baseMs = Date.parse('2026-12-05T00:00:00.000Z');
+    for (let i = 1; i <= total; i++) {
+      const isRunning = i === total;
+      entries.push(helperEntry(
+        {
+          id: `p_${i}`,
+          name: `scribe-many-passes-p${i}`,
+          scribe: true,
+          createdAt: new Date(baseMs + i * 60_000).toISOString(),
+          ...(isRunning ? {} : { disposedAt: new Date(baseMs + i * 60_000 + 30_000).toISOString() }),
+        },
+        { running: isRunning },
+      ));
+    }
+    const ctx = makeContext(entries, new Set([`p_${total}`]));
+    const detail = await inspectScribeDetail(ctx, 'many-passes');
+    expect(detail.passHelpers).toHaveLength(MAX_PASS_HELPERS_LISTED);
+    expect(detail.passHelpersTruncated).toBe(true);
+    expect(detail.passHelpers[0]).toMatchObject({ agentId: `p_${total}`, pass: total, status: 'running' });
+    expect(detail.passHelpers[1]).toMatchObject({ agentId: `p_${total - 1}`, pass: total - 1, status: 'disposed' });
+    expect(detail.passHelpers[MAX_PASS_HELPERS_LISTED - 1]).toMatchObject({
+      agentId: `p_${total - MAX_PASS_HELPERS_LISTED + 1}`,
+      pass: total - MAX_PASS_HELPERS_LISTED + 1,
+    });
   });
 
   it('surfaces orphaned scribe helpers without a ScribeRecord and rejects invalid/missing scribeIds', async () => {

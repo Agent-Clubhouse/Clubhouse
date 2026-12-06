@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   scribes: [] as Array<Record<string, unknown>>,
   scribeCounts: new Map<string, { rawEventCount: number; episodeCount: number; openFindingsCount: number }>(),
   scribeEpisodes: new Map<string, Array<Record<string, unknown>>>(),
+  getCountsCalls: 0,
 }));
 
 vi.mock('electron', () => ({
@@ -47,7 +48,11 @@ vi.mock('../services/scribe/scribe-store', () => ({
   getScribeStore: () => ({
     listScribes: async () => h.scribes,
     getScribe: async (id: string) => h.scribes.find((s) => s.id === id) ?? null,
-    getScribeRecordCounts: async (id: string) => h.scribeCounts.get(id) ?? { rawEventCount: 0, episodeCount: 0, openFindingsCount: 0 },
+    getOpenFindingsCount: async (id: string) => h.scribeCounts.get(id)?.openFindingsCount ?? 0,
+    getScribeRecordCounts: async (id: string) => {
+      h.getCountsCalls++;
+      return h.scribeCounts.get(id) ?? { rawEventCount: 0, episodeCount: 0, openFindingsCount: 0 };
+    },
     readEpisodes: async ({ scribeId }: { scribeId?: string }) => ({
       items: (scribeId ? h.scribeEpisodes.get(scribeId) : []) ?? [],
       hasMore: false,
@@ -101,6 +106,7 @@ beforeEach(() => {
   h.debug = false;
   h.unreadable = false;
   h.running = null;
+  h.getCountsCalls = 0;
   h.helperEntries = [
     {
       projectPath: 'dispatcher-helpers',
@@ -218,7 +224,11 @@ describe('Dispatcher inspector IPC', () => {
     await expect(call(IPC.DISPATCHER.INSPECT_SKILL, 'work', 'check-ins')).resolves.toMatchObject({ content: SECRET });
     await expect(call(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, 'topics/secret.md')).resolves.toMatchObject({ text: SECRET });
     await expect(call(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS)).resolves.toMatchObject({ total: 1 });
-    await expect(call(IPC.DISPATCHER.INSPECT_HELPERS)).resolves.toMatchObject({
+    const helpersResult = await call(IPC.DISPATCHER.INSPECT_HELPERS) as {
+      helpers: Array<Record<string, unknown>>;
+      scribes: Array<Record<string, unknown>>;
+    };
+    expect(helpersResult).toMatchObject({
       helpers: [expect.objectContaining({ agentId: 'ctrl-helper-live', name: 'triage-ci', status: 'running' })],
       scribes: [expect.objectContaining({
         scribeId: 'watch-main',
@@ -226,16 +236,56 @@ describe('Dispatcher inspector IPC', () => {
         running: true,
         activeHelperAgentId: 'scribe-pass-live',
         cursor: 14,
-        rawEventCount: 19,
-        episodeCount: 2,
         openFindingsCount: 1,
       })],
     });
+    // Polled INSPECT_HELPERS must not invoke full raw/episode JSONL count scans.
+    expect(h.getCountsCalls).toBe(0);
+    expect(helpersResult.scribes[0].rawEventCount).toBeUndefined();
+    expect(helpersResult.scribes[0].episodeCount).toBeUndefined();
+
     await expect(call(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, 'watch-main')).resolves.toMatchObject({
-      scribe: expect.objectContaining({ scribeId: 'watch-main', brief: SECRET, workingNotes: SECRET }),
+      scribe: expect.objectContaining({
+        scribeId: 'watch-main',
+        brief: SECRET,
+        workingNotes: SECRET,
+        rawEventCount: 19,
+        episodeCount: 2,
+      }),
       recentEpisodes: [expect.objectContaining({ id: 'ep_2', pass: 2 })],
       passHelpers: [expect.objectContaining({ agentId: 'scribe-pass-live', pass: 2, status: 'running' })],
     });
+    expect(h.getCountsCalls).toBe(1);
+  });
+
+  it('caps accumulated disposed scribe pass helpers newest first in INSPECT_SCRIBE_DETAIL', async () => {
+    h.debug = true;
+    for (let i = 1; i <= 115; i++) {
+      const minute = String(i % 60).padStart(2, '0');
+      const hour = String(1 + Math.floor(i / 60)).padStart(2, '0');
+      h.helperEntries.push({
+        projectPath: 'dispatcher-helpers',
+        controllerHelper: true,
+        config: {
+          id: `old-pass-${i}`,
+          name: `scribe-watch-main-p${i}`,
+          color: 'cyan',
+          createdAt: `2026-12-05T${hour}:${minute}:00.000Z`,
+          disposedAt: `2026-12-05T${hour}:${minute}:30.000Z`,
+          parentAgentId: 'work-id',
+          controllerHelper: true,
+          scribe: true,
+        },
+      });
+    }
+    const detail = await call(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, 'watch-main') as {
+      passHelpers: Array<{ agentId: string; pass: number | null; status: string }>;
+      passHelpersTruncated?: boolean;
+    };
+    expect(detail.passHelpers).toHaveLength(100);
+    expect(detail.passHelpersTruncated).toBe(true);
+    expect(detail.passHelpers[0]).toMatchObject({ agentId: 'scribe-pass-live', status: 'running' });
+    expect(detail.passHelpers[1]).toMatchObject({ agentId: 'old-pass-115', pass: 115 });
   });
 
   it('returns the running CLI and its registration time as the session start', async () => {

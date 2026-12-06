@@ -215,8 +215,10 @@ export interface InspectorScribeSummary {
   brief: string | null;
   goals: string[];
   workingNotes: string | null;
-  rawEventCount: number;
-  episodeCount: number;
+  /** Populated on demand by `inspectScribeDetail`; omitted from polled `inspectHelpers` listings. */
+  rawEventCount?: number;
+  /** Populated on demand by `inspectScribeDetail`; omitted from polled `inspectHelpers` listings. */
+  episodeCount?: number;
   openFindingsCount: number;
   spend: InspectorScribeSpend;
 }
@@ -240,6 +242,8 @@ export interface InspectorScribeDetail {
   scribe: InspectorScribeSummary;
   recentEpisodes: InspectorScribeEpisode[];
   passHelpers: InspectorScribePassHelper[];
+  /** True when more pass helpers exist than the inspector cap. */
+  passHelpersTruncated?: boolean;
 }
 
 /** Read-only listing of controller generic helpers and scribes (#4757). */

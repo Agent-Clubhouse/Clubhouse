@@ -87,8 +87,6 @@ const HELPERS_AND_SCRIBES: InspectorHelpersAndScribes = {
       brief: 'Watch agents overnight.',
       goals: [],
       workingNotes: 'All quiet.',
-      rawEventCount: 24,
-      episodeCount: 2,
       openFindingsCount: 1,
       spend: { inputTokens: 900, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: 250, reasoningTokens: null, turns: 2 },
     },
@@ -250,7 +248,7 @@ describe('DispatcherInspector', () => {
     useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, flagOn: true, agentId: 'disp-work', path: 'd', chatAgentId: 'disp', chatPath: 'c', config: null });
     useDispatcherDebugStore.setState({ on: true });
     const detailSpy = vi.spyOn(api(), 'scribeDetail').mockResolvedValue({
-      scribe: HELPERS_AND_SCRIBES.scribes[0],
+      scribe: { ...HELPERS_AND_SCRIBES.scribes[0], rawEventCount: 24, episodeCount: 2 },
       recentEpisodes: [{
         id: 'ep_2',
         pass: 2,
@@ -275,13 +273,14 @@ describe('DispatcherInspector', () => {
 
     const scribeRow = screen.getByTestId('inspector-scribe-watch-1');
     expect(scribeRow.textContent).toContain('Overnight watch');
-    expect(scribeRow.textContent).toContain('Cursor 18, 24 raw events, 2 episodes, 1 open finding');
+    expect(scribeRow.textContent).toContain('Cursor 18, 2 passes, 1 open finding');
     expect(scribeRow.textContent).toContain('Spend 2 turns, 900 input, 250 output');
     expect(detailSpy).not.toHaveBeenCalled();
 
     fireEvent.click(within(scribeRow).getByTestId('inspector-scribe-watch-1-toggle'));
     expect(detailSpy).toHaveBeenCalledWith('watch-1');
     const detail = await within(scribeRow).findByTestId('inspector-scribe-watch-1-detail');
+    expect(detail.textContent).toContain('24 raw events, 2 episodes');
     expect(detail.textContent).toContain('Watch agents overnight.');
     expect(detail.textContent).toContain('All quiet.');
     expect(detail.textContent).toContain('All agents healthy.');

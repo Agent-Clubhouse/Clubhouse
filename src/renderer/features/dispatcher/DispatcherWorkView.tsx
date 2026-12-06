@@ -235,10 +235,10 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
               <p data-testid="scribe-debug-counts">
                 {[
                   `Cursor ${scribe.cursor}`,
-                  `${scribe.rawEventCount} raw ${scribe.rawEventCount === 1 ? 'event' : 'events'}`,
-                  `${scribe.episodeCount} ${scribe.episodeCount === 1 ? 'episode' : 'episodes'}`,
+                  scribe.rawEventCount !== undefined ? `${scribe.rawEventCount} raw ${scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
+                  scribe.episodeCount !== undefined ? `${scribe.episodeCount} ${scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
                   `${scribe.openFindingsCount} open ${scribe.openFindingsCount === 1 ? 'finding' : 'findings'}`,
-                ].join(', ')}
+                ].filter((p): p is string => !!p).join(', ')}
               </p>
               <p data-testid="scribe-debug-spend">Spend {formatScribeSpend(scribe.spend)}</p>
             </>

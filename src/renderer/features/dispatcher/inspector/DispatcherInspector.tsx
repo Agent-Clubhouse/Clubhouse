@@ -523,7 +523,13 @@ function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeS
           <p className={`text-sm ${emphasis ? 'font-medium' : ''}`}>{scribe.title}</p>
           <p className="text-ctp-overlay1">{statusParts.join(', ')}</p>
           <p className="text-ctp-overlay1">
-            Cursor {scribe.cursor}, {scribe.rawEventCount} raw {scribe.rawEventCount === 1 ? 'event' : 'events'}, {scribe.episodeCount} {scribe.episodeCount === 1 ? 'episode' : 'episodes'}, {scribe.openFindingsCount} open {scribe.openFindingsCount === 1 ? 'finding' : 'findings'}
+            {[
+              `Cursor ${scribe.cursor}`,
+              scribe.rawEventCount !== undefined ? `${scribe.rawEventCount} raw ${scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
+              scribe.episodeCount !== undefined ? `${scribe.episodeCount} ${scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
+              scribe.episodeCount === undefined && scribe.lastPass > 0 ? `${scribe.lastPass} ${scribe.lastPass === 1 ? 'pass' : 'passes'}` : null,
+              `${scribe.openFindingsCount} open ${scribe.openFindingsCount === 1 ? 'finding' : 'findings'}`,
+            ].filter((p): p is string => !!p).join(', ')}
           </p>
           <p className="text-ctp-overlay1">Spend {formatScribeSpend(scribe.spend)}</p>
         </div>
@@ -551,6 +557,14 @@ function InspectorScribeRow({ scribe, providerName }: { scribe: InspectorScribeS
         <LoadedBody loaded={loaded}>
           {(detail) => (
             <div className="mt-2 flex flex-col gap-2 text-xs text-ctp-overlay1" data-testid={`${testId}-detail`}>
+              {(detail.scribe.rawEventCount !== undefined || detail.scribe.episodeCount !== undefined) && (
+                <p>
+                  {[
+                    detail.scribe.rawEventCount !== undefined ? `${detail.scribe.rawEventCount} raw ${detail.scribe.rawEventCount === 1 ? 'event' : 'events'}` : null,
+                    detail.scribe.episodeCount !== undefined ? `${detail.scribe.episodeCount} ${detail.scribe.episodeCount === 1 ? 'episode' : 'episodes'}` : null,
+                  ].filter((p): p is string => !!p).join(', ')}
+                </p>
+              )}
               <div>
                 <p className="text-ctp-subtext0 font-medium">Active brief</p>
                 <p className="whitespace-pre-wrap break-words text-ctp-text select-text">
