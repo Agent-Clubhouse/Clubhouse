@@ -16,7 +16,7 @@
 // exact, unique (spec, test) match on the full uncapped identities (display caps
 // and whitespace collapsing never enter matching; names Playwright's JUnit reporter
 // alters by stripping characters stay unknown) whose attempts agree with the JUnit tags and
-// with Playwright's outcome rules, from the SAME invocation: the sidecar's runId
+// whose recorded Playwright outcome is 'flaky', from the SAME invocation: the sidecar's runId
 // must equal the nonempty <testsuites id> (PLAYWRIGHT_JUNIT_SUITE_ID) of the
 // JUnit file. Anything else stays explicitly unknown.
 // Never emits raw error messages, stack traces, or stdio logs. Enforces hard
@@ -623,12 +623,24 @@ const ATTEMPT_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'in
 const TEST_OUTCOMES = new Set(['skipped', 'expected', 'unexpected', 'flaky']);
 
 /**
- * Characters Playwright's JUnit reporter deletes from every attribute value
- * (discouragedXMLCharacters in reporters/junit, same in 1.64.1 and 1.65.1). It
- * also escapes & " ' < >, which the parser here reverses exactly. Anything else,
- * including whitespace, reaches the file unchanged.
+ * Code point ranges Playwright's JUnit reporter deletes from every attribute value
+ * (its discouragedXMLCharacters, same in 1.64.1 and 1.65.1:
+ * U+0000-0008, U+000B-000C, U+000E-001F, U+007F-0084, U+0086-009F). It also
+ * escapes & " ' < >, which the parser here reverses exactly. Anything else,
+ * including whitespace, reaches the file unchanged. Written as ranges, not a
+ * regex literal, because eslint's no-control-regex rejects control escapes.
  */
-const JUNIT_STRIPPED_CHARS = /[\u0000-\u0008\u000b-\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f]/g;
+const JUNIT_STRIPPED_RANGES = [[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x84], [0x86, 0x9f]];
+
+/** @param {string} text */
+function stripJunitDiscouraged(text) {
+  let out = '';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (!JUNIT_STRIPPED_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi)) out += ch;
+  }
+  return out;
+}
 
 /** Full-identity key; never built from display-capped strings. @param {string} file @param {string} name */
 function evidenceKey(file, name) {
@@ -680,8 +692,8 @@ export function loadRetryOutcomes(filePath, expectedTests, expectedRunId) {
     ) {
       return fail('malformed', 'invalid retried entry');
     }
-    const file = item.file.replace(JUNIT_STRIPPED_CHARS, '');
-    const name = item.name.replace(JUNIT_STRIPPED_CHARS, '');
+    const file = stripJunitDiscouraged(item.file);
+    const name = stripJunitDiscouraged(item.name);
     const representable = file === item.file && name === item.name;
     const key = evidenceKey(file, name);
     const seen = entries.get(key);
