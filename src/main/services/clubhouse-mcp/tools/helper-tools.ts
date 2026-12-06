@@ -1,4 +1,4 @@
-import { helperExecutionPolicy, assertExecutionPolicy } from '../../../../shared/execution-policy';
+import { helperExecutionPolicy, assertExecutionPolicy, hasExecutionPolicy } from '../../../../shared/execution-policy';
 import { LogRedactor } from '../../../../shared/log-redaction';
 import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import { bindLocalCausalInputs, localCallInputs, savedLocalWorkInputs } from '../../dispatcher-federation-local-work';
@@ -105,7 +105,7 @@ import { McpArgError, optionalString } from './validation';
 import { accessCeilingRefusal } from '../access-ceiling';
 import { _resetHelperDeliveryForTesting, deliverHelperUpdate, deliverNow } from './helper-delivery';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
-import { AUTO_CLI, autoOffRefusal, decideAutoPlan, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
+import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
 import { recordHelperDecision, recordHelperReuse, recordHelperSpawnResult } from '../../../telemetry/helper-usage';
 import type { HelperSpawnResult } from '../../../../shared/telemetry/helper-usage-contract';
@@ -355,14 +355,19 @@ async function autoStateFor(homePath: string, helperPath: string, orchestrator: 
  * with a live process, plus reservations. Sleeping, failed and disposed helpers
  * use nothing, and agents that aren't helpers aren't counted.
  */
-export async function currentHelperLoad(homePath: string): Promise<Record<string, AutoLoad>> {
+export async function currentHelperLoad(homePath: string, options?: { excludeHelperId?: string }): Promise<Record<string, AutoLoad>> {
   const helpers = await listAllHelpers(homePath);
+  const excludeHelperId = options?.excludeHelperId;
   // From here to the return nothing is awaited: statuses and reservations are read
   // in one pass, so a start settling elsewhere lands wholly before or after it.
   const load: Record<string, AutoLoad> = {};
   const live = new Set<string>();
   const notRunning = new Set<string>();
   for (const { config } of helpers) {
+    if (excludeHelperId && config.id === excludeHelperId) {
+      notRunning.add(config.id);
+      continue;
+    }
     const { status } = helperStatus(config);
     if (status === 'sleeping' || status === 'failed' || status === 'stopping' || !config.orchestrator) {
       notRunning.add(config.id);
@@ -538,6 +543,7 @@ async function finishHelperStart(
       freeAgentMode: finalLaunch.freeAgentMode,
       permissionMode: finalLaunch.permissionMode,
       access: finalLaunch.access,
+      helperRoutingResolved: true,
     });
     taskTaken = false;
     result = 'started';
@@ -1312,6 +1318,121 @@ function stillStopping(helper: DurableAgentConfig, message: string | undefined):
   });
 }
 
+export interface HelperWakeRerouteOutcome {
+  rerouted: boolean;
+  provider?: OrchestratorId;
+  model?: string;
+  effort?: string;
+  cliChanged?: boolean;
+  routing?: HelperRouting;
+  decisionId?: string;
+}
+
+/**
+ * Re-run Smart routing ("auto") when waking a sleeping Auto-routed helper.
+ * Non-auto helpers short-circuit with `{ rerouted: false }`. Routing refusals
+ * or errors are logged and fall back to the saved choice; never throws.
+ */
+export async function rerouteAutoHelperOnWake(options: {
+  helperPath: string;
+  helper: DurableAgentConfig;
+  parentProjectPath: string;
+  parent: DurableAgentConfig;
+}): Promise<HelperWakeRerouteOutcome> {
+  const { helperPath, helper, parentProjectPath, parent } = options;
+  if (helper.routing?.mode !== 'auto') return { rerouted: false };
+
+  const targetProjectPath = helper.targetProjectPath ?? helperPath;
+  const result = await evaluateAutoHelperWake({
+    helper,
+    projectPath: targetProjectPath,
+    readAuto: () => autoStateFor(parentProjectPath, targetProjectPath, parent),
+    getLoad: () => currentHelperLoad(parentProjectPath, { excludeHelperId: helper.id }),
+    withLock: withStartLock,
+    orchestratorId: parent.id,
+    orchestratorCli: parent.orchestrator ?? agentRegistry.get(parent.id)?.orchestrator,
+    beforeCommit: async (next) => {
+      if (next.cliChanged) {
+        const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
+        if (hasExecutionPolicy(helper) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
+          try {
+            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, helper.requestedAccess);
+            const effectivePolicy = helperExecutionPolicy(helper, parentPolicy, launch.access);
+            assertExecutionPolicy(next.provider, 'chat', effectivePolicy);
+          } catch (err) {
+            // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake
+            return { ok: false, reason: 'execution_policy_incompatible', detail: errorText(err) };
+          }
+        }
+      }
+      await agentConfig.setHelperStartFields(helperPath, helper.id, {
+        reroute: {
+          orchestrator: next.provider,
+          model: next.model ?? null,
+          effort: next.effort ?? null,
+          routing: next.routing,
+        },
+      });
+      return { ok: true };
+    },
+  });
+
+  if (result.action === 'rerouted') {
+    if (result.decision) recordHelperDecision({ ...result.decision, helperId: helper.id });
+    helperRouted(result.routing);
+    appLog('core:mcp', 'info', 'Auto helper re-routed on wake', {
+      meta: {
+        helperId: helper.id,
+        fromProvider: helper.orchestrator ?? null,
+        toProvider: result.provider,
+        cliChanged: result.cliChanged,
+        reason: result.routing.reason,
+      },
+    });
+    return {
+      rerouted: true,
+      provider: result.provider,
+      model: result.model,
+      effort: result.effort,
+      cliChanged: result.cliChanged,
+      routing: result.routing,
+      decisionId: result.decision?.decisionId,
+    };
+  }
+
+  if (result.action === 'fallback') {
+    appLog('core:mcp', 'warn', 'Auto helper wake re-routing failed; falling back to saved choice', {
+      meta: {
+        helperId: helper.id,
+        provider: helper.orchestrator ?? null,
+        reason: result.reason,
+        ...(result.detail && { detail: result.detail }),
+      },
+    });
+  }
+  return { rerouted: false };
+}
+
+/** Settle a wake-time Auto reroute reservation and record its launch outcome. */
+export async function settleAutoHelperWake(options: {
+  decisionId?: string;
+  helperId: string;
+  provider?: string;
+  result: HelperSpawnResult;
+  error?: unknown;
+}): Promise<void> {
+  const { decisionId, helperId, provider, result, error } = options;
+  let cooldownKind: ReturnType<typeof classifyStartFailure> | undefined;
+  if (result === 'spawn_failed' && error !== undefined && provider) {
+    cooldownKind = classifyStartFailure(error);
+    await noteProviderFailure(provider, cooldownKind);
+  }
+  if (decisionId) {
+    settleAutoDecision(decisionId, result);
+    recordHelperSpawnResult({ decisionId, helperId, result, ...(cooldownKind && { cooldownKind }) });
+  }
+}
+
 async function wakeHelper(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
   const ref = requireText(args, 'helper');
   const message = optionalText(args, 'message');
@@ -1359,11 +1480,32 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     ? [helperMission(caller.config.name, helper.pendingTask), fromCaller].filter(Boolean).join('\n\n')
     : fromCaller;
   const missionText = [helper.pendingTask, message].filter(Boolean).join('\n\n');
-  const resume = !!helper.lastSessionId;
+  let reroute: HelperWakeRerouteOutcome = { rerouted: false };
+  let provider = helper.orchestrator ?? caller.config.orchestrator;
+  let model = helper.model;
+  let effort = helper.effort;
+  let resume = !!helper.lastSessionId;
+  let sessionId = resume ? helper.lastSessionId : undefined;
   let launch: HelperLaunch;
   let taskTaken = false;
+  let wakeResult: HelperSpawnResult = 'spawn_failed';
+  let wakeError: unknown;
   try {
-    const provider = helper.orchestrator ?? caller.config.orchestrator;
+    reroute = await rerouteAutoHelperOnWake({
+      helperPath,
+      helper,
+      parentProjectPath: caller.projectPath,
+      parent: caller.config,
+    });
+    if (reroute.rerouted && reroute.provider) {
+      provider = reroute.provider;
+      model = reroute.model;
+      effort = reroute.effort;
+      if (reroute.cliChanged) {
+        resume = false;
+        sessionId = undefined;
+      }
+    }
     // Never above what start_helper asked for. The access is the orchestrator's, from its project.
     launch = await resolveLaunchFor(caller.projectPath, agentId, provider, helper.requestedAccess);
     if (helper.pendingTask) {
@@ -1379,21 +1521,25 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       projectPath: helperPath,
       cwd: helper.worktreePath || helperPath,
       kind: 'durable',
-      model: helper.model,
+      model,
+      ...(effort && { effort }),
       ...(mission && { mission, missionRouted: [{ sender: callerSender, text: missionText }] }),
       orchestrator: provider,
       freeAgentMode: launch.freeAgentMode,
       permissionMode: launch.permissionMode,
       access: launch.access,
       resume,
-      ...(resume && { sessionId: helper.lastSessionId }),
+      ...(resume && sessionId && { sessionId }),
+      helperRoutingResolved: true,
     });
     if (pendingInputs.length) {
       const inputs = await bindLocalCausalInputs(agentId, helper.id, helper.id, mission, [...pendingInputs, ...currentInputs]);
       await withFederationInputs(inputs, wake);
     }
     else await wake();
+    wakeResult = 'started';
   } catch (err) {
+    wakeError = err;
     const reason = errorText(err);
     if (taskTaken && helper.pendingTask) await restoreTask(helperPath, helper.id, helper.pendingTask);
     spawnFailures.set(helper.id, reason);
@@ -1401,13 +1547,31 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     throw new HelperToolError(`Could not wake ${helper.name}: ${reason}`);
   } finally {
     clearHelperSpawning(helper.id);
+    if (reroute.decisionId) {
+      await settleAutoHelperWake({
+        decisionId: reroute.decisionId,
+        helperId: helper.id,
+        provider,
+        result: wakeResult,
+        ...(wakeResult === 'spawn_failed' && { error: wakeError }),
+      });
+    }
   }
-  // A wake reuses the helper's earlier decision, if it had one: it is never a new one.
-  recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
-  appLog('core:mcp', 'info', 'wake_helper: helper woken', { meta: { agentId, helperId: helper.id, resume, access: launch.level } });
+  if (!reroute.rerouted) {
+    // A wake that keeps the helper's existing choice reuses its earlier decision.
+    recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
+  }
+  appLog('core:mcp', 'info', 'wake_helper: helper woken', { meta: { agentId, helperId: helper.id, resume, access: launch.level, rerouted: reroute.rerouted } });
   return jsonResult({
     helperId: helper.id, name: helper.name, status: 'running', resumed: resume, access: launch.level,
     ...(helper.pendingTask && { taskDelivered: true }),
+    ...(reroute.rerouted && {
+      rerouted: true,
+      provider,
+      ...(model && { model }),
+      ...(effort && { effort }),
+      ...(reroute.routing && { routing: reroute.routing }),
+    }),
   });
 }
 
@@ -1507,7 +1671,7 @@ export function registerHelperTools(): void {
         'reply with message_parent, and you can message it over the connection Clubhouse adds between you. ' +
         'If you have call_wire_tool, your tool list is fixed at session start, so reach that connection with it, using the helper id. ' +
         'With difficulty, Clubhouse picks a model and effort for the helper\'s CLI from the user\'s helper presets. Anything you name wins, and "routing" in the result says what was used and why. ' +
-        'provider "auto" with difficulty also picks the CLI, once, for the helper\'s whole task. ' +
+        'provider "auto" with difficulty also picks the CLI, and re-evaluates on wake if Smart routing conditions change. ' +
         'Its access is never more than yours. If you are set to ask the user before starting helpers, ' +
         'it returns "needs_approval" with a requestId instead, and you get a message when the user ' +
         'approves or declines. With project, the helper is created in another Clubhouse project ' +
@@ -1607,7 +1771,7 @@ export function registerHelperTools(): void {
     'wake_helper',
     {
       description:
-        'Wake one of your sleeping helpers, resuming its last session, optionally with a message. ' +
+        'Wake one of your sleeping helpers, resuming its last session (or starting a fresh session if an Auto-routed helper switches CLI), optionally with a message. ' +
         'A running helper just gets the message.',
       inputSchema: {
         type: 'object',

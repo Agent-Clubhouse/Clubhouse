@@ -66,7 +66,7 @@ vi.mock('../../agent-config', () => ({
   }),
   getDurableConfig: vi.fn(async (projectPath: string, id: string) => (isAt(projectPath, id) ? agents.get(id) ?? null : null)),
   isSameProject: vi.fn(async (a: string, b: string) => path.resolve(a) === path.resolve(b)),
-  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: { pendingTask?: string | null; requestedAccess?: string | null }) => {
+  setHelperStartFields: vi.fn(async (projectPath: string, id: string, fields: { pendingTask?: string | null; requestedAccess?: string | null; reroute?: { orchestrator: string; model: string | null; effort: string | null; routing: unknown } }) => {
     const agent = agents.get(id);
     if (!agent || !isAt(projectPath, id)) return;
     const next: Record<string, unknown> = { ...agent };
@@ -74,6 +74,19 @@ vi.mock('../../agent-config', () => ({
       if (fields[key] === undefined) continue;
       if (fields[key]) next[key] = fields[key];
       else delete next[key];
+    }
+    if (fields.reroute) {
+      const cliChanged = fields.reroute.orchestrator !== next.orchestrator;
+      next.orchestrator = fields.reroute.orchestrator;
+      if (fields.reroute.model && fields.reroute.model !== 'default') next.model = fields.reroute.model;
+      else delete next.model;
+      if (fields.reroute.effort) next.effort = fields.reroute.effort;
+      else delete next.effort;
+      next.routing = structuredClone(fields.reroute.routing);
+      if (cliChanged) {
+        delete next.lastSessionId;
+        delete next.contextWindow;
+      }
     }
     agents.set(id, next as unknown as DurableAgentConfig);
   }),
@@ -321,6 +334,8 @@ function controllableCreation() {
       name: params.name,
       parentAgentId: params.parentAgentId,
       ...((params as { orchestrator?: DurableAgentConfig['orchestrator'] }).orchestrator && { orchestrator: (params as { orchestrator?: DurableAgentConfig['orchestrator'] }).orchestrator }),
+      ...((params as { model?: string }).model && { model: (params as { model?: string }).model }),
+      ...((params as { effort?: string }).effort && { effort: (params as { effort?: string }).effort }),
       ...((params as { routing?: DurableAgentConfig['routing'] }).routing && { routing: (params as { routing?: DurableAgentConfig['routing'] }).routing }),
       ...(params.parentProjectPath && { parentProjectPath: params.parentProjectPath }),
       disposable: true,
@@ -1348,7 +1363,9 @@ describe('start_helper cli "auto" (#2671)', () => {
     expect(reservationSummary().held).toBe(0);
   });
 
-  it('a wake is reuse, never a new decision', async () => {
+  it('a wake that stays on the same provider is reuse, never a new decision', async () => {
+    await noteProviderFailure('codex-cli', 'auth');
+    await noteProviderFailure('copilot-cli', 'auth');
     const creation = controllableCreation();
     parse(await start({}));
     creation.ready('helper_h');
@@ -1535,16 +1552,185 @@ describe('start_helper cli "auto" (#2671)', () => {
     expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
   });
 
-  it('wake never decides again', async () => {
+  it('reroutes an Auto helper on wake when its CLI is cooling down, drops stale resume id, delivers the task, and updates list_helpers', async () => {
     const creation = controllableCreation();
-    await start({});
+    const started = parse(await start({ task: 'Initial work', taskProfile: 'implementation' }));
+    expect(started.routing).toMatchObject({ mode: 'auto', resolved: { provider: 'claude-code' } });
     creation.ready('helper_h');
     await _settleHelperStartsForTesting();
     running.delete('helper_h');
+    agents.set('helper_h', {
+      ...agents.get('helper_h')!,
+      branch: 'helper_h/standby',
+      worktreePath: worktreeOf('helper_h'),
+      lastSessionId: 'claude-sess-old',
+    });
+
+    // Original CLI goes into cooldown before the helper is woken for a new task.
+    await noteProviderFailure('claude-code', 'quota');
     mockSpawnAgent.mockClear();
-    modelLists.delete('claude-code');
-    await callTool('orch', 'wake_helper', { helper: 'helper_h' });
-    expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({ orchestrator: 'claude-code' });
+    mockRecordDecision.mockClear();
+
+    const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Now handle follow-up task' }));
+    expect(woke).toMatchObject({
+      helperId: 'helper_h',
+      status: 'running',
+      resumed: false,
+      rerouted: true,
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      routing: {
+        mode: 'auto',
+        reason: 'rerouted_on_wake',
+        taskProfile: 'implementation',
+        resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', difficulty: 'hard' },
+        skipped: { 'claude-code': 'cooling_down' },
+      },
+    });
+
+    // Spawned on the new CLI with NO stale resume id, while delivering the new task and keeping worktree/identity.
+    expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
+    const spawnParams = mockSpawnAgent.mock.calls[0][0] as Record<string, unknown>;
+    expect(spawnParams).toMatchObject({
+      agentId: 'helper_h',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      cwd: worktreeOf('helper_h'),
+      resume: false,
+      mission: expect.stringContaining('Now handle follow-up task'),
+    });
+    expect(spawnParams.sessionId).toBeUndefined();
+    expect(mockResolveLaunch).toHaveBeenLastCalledWith(PROJECT, 'orch', { helperProvider: 'codex-cli' });
+
+    // Stored helper keeps its worktree, branch and identity, cleared old lastSessionId, and list_helpers shows the new routing.
+    expect(agents.get('helper_h')).toMatchObject({
+      id: 'helper_h',
+      name: 'h',
+      branch: 'helper_h/standby',
+      worktreePath: worktreeOf('helper_h'),
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+    });
+    expect(agents.get('helper_h')?.lastSessionId).toBeUndefined();
+    expect(mockRecordDecision).toHaveBeenCalledWith(expect.objectContaining({
+      helperId: 'helper_h',
+      reason: 'rerouted_on_wake',
+      taskProfile: 'implementation',
+    }));
+
+    const listed = parse(await callTool('orch', 'list_helpers', {})).helpers as Array<Record<string, unknown>>;
+    expect(listed.find((h) => h.helperId === 'helper_h')).toMatchObject({
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      routing: { mode: 'auto', reason: 'rerouted_on_wake', resolved: { provider: 'codex-cli', model: 'gpt-6.1-sol' } },
+    });
+  });
+
+  it('never reroutes non-auto helpers (explicit CLI or bare difficulty) even when their CLI is cooling down', async () => {
+    const creation = controllableCreation();
+    // 1. Explicit CLI + model
+    await callTool('orch', 'start_helper', { name: 'exp', task: 't', provider: 'codex-cli', model: 'gpt-6.1-sol' });
+    creation.ready('helper_exp');
+    // 2. Bare difficulty (preset mode, not auto)
+    await callTool('orch', 'start_helper', { name: 'pre', task: 't', difficulty: 'hard' });
+    creation.ready('helper_pre');
+    await _settleHelperStartsForTesting();
+
+    running.delete('helper_exp');
+    running.delete('helper_pre');
+    agents.set('helper_exp', { ...agents.get('helper_exp')!, lastSessionId: 'codex-sess-1' });
+    agents.set('helper_pre', { ...agents.get('helper_pre')!, lastSessionId: 'claude-sess-1' });
+
+    await noteProviderFailure('codex-cli', 'quota');
+    await noteProviderFailure('claude-code', 'quota');
+    mockSpawnAgent.mockClear();
+
+    const wokeExp = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exp', message: 'next' }));
+    expect(wokeExp).toMatchObject({ status: 'running', resumed: true });
+    expect(wokeExp.rerouted).toBeUndefined();
+    expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({ orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-1' });
+
+    const wokePre = parse(await callTool('orch', 'wake_helper', { helper: 'helper_pre', message: 'next' }));
+    expect(wokePre).toMatchObject({ status: 'running', resumed: true });
+    expect(wokePre.rerouted).toBeUndefined();
+    expect(mockSpawnAgent.mock.calls[1][0]).toMatchObject({ orchestrator: 'claude-code', model: 'opus', resume: true, sessionId: 'claude-sess-1' });
+  });
+
+  it('falls back to the saved choice and logs why when wake re-routing is refused or fails, never failing the wake', async () => {
+    const { appLog } = await import('../../log-service');
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    running.delete('helper_h');
+    agents.set('helper_h', { ...agents.get('helper_h')!, lastSessionId: 'claude-sess-keep' });
+
+    // All candidate CLIs cooling down -> routing refuses with no_candidate.
+    await noteProviderFailure('claude-code', 'auth');
+    await noteProviderFailure('codex-cli', 'auth');
+    await noteProviderFailure('copilot-cli', 'auth');
+    mockSpawnAgent.mockClear();
+    vi.mocked(appLog).mockClear();
+
+    const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Keep going' }));
+    expect(woke).toMatchObject({ helperId: 'helper_h', status: 'running', resumed: true });
+    expect(woke.rerouted).toBeUndefined();
+    expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
+    expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({
+      orchestrator: 'claude-code',
+      model: 'opus',
+      resume: true,
+      sessionId: 'claude-sess-keep',
+      mission: expect.stringContaining('Keep going'),
+    });
+    expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+      'core:mcp',
+      'warn',
+      'Auto helper wake re-routing failed; falling back to saved choice',
+      expect.objectContaining({ meta: expect.objectContaining({ helperId: 'helper_h', reason: 'no_candidate' }) }),
+    );
+  });
+
+  it('does not touch a running (mid-turn) Auto helper when wake_helper sends it a message', async () => {
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    // Helper is still running!
+    expect(running.has('helper_h')).toBe(true);
+    await noteProviderFailure('claude-code', 'quota');
+    mockSpawnAgent.mockClear();
+
+    const res = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'mid-turn note' }));
+    expect(res).toMatchObject({ status: 'already_running', messageDelivered: true });
+    expect(mockSpawnAgent).not.toHaveBeenCalled();
+    expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+    expect(sent.get('helper_h')?.at(-1)).toContain('mid-turn note');
+  });
+
+  it('reroutes a sleeping Auto helper with a pendingTask when its CLI cooled down and still delivers the pending task', async () => {
+    const creation = controllableCreation();
+    mockSpawnAgent.mockRejectedValueOnce(new Error('rate limited'));
+    await start({ task: 'Pending work' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    // Initial start failed -> claude-code is now cooling down and pendingTask is saved.
+    expect(agents.get('helper_h')).toMatchObject({ orchestrator: 'claude-code', pendingTask: 'Pending work' });
+    mockSpawnAgent.mockClear();
+
+    const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h' }));
+    expect(woke).toMatchObject({ status: 'running', taskDelivered: true, resumed: false, rerouted: true, provider: 'codex-cli' });
+    expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
+    expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({
+      orchestrator: 'codex-cli',
+      resume: false,
+      mission: expect.stringContaining('Pending work'),
+    });
+    expect((mockSpawnAgent.mock.calls[0][0] as Record<string, unknown>).sessionId).toBeUndefined();
   });
 });
 

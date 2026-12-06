@@ -369,7 +369,8 @@
           "default_order",
           "reset_urgency",
           "scheduled_provider",
-          "pacing_end_of_week"
+          "pacing_end_of_week",
+          "rerouted_on_wake"
         ],
         "resetAwareBudget": 1,
         "scopes": [

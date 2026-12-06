@@ -605,6 +605,95 @@ describe('start_helper fields (#2227)', () => {
     expect(released).not.toHaveProperty('requestedAccess');
   });
 
+  it('applies reroute on wake: switches CLI/model/effort, preserves worktree/branch/identity, clears stale resume id on CLI change', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposable: true,
+        orchestrator: 'codex-cli',
+        model: 'gpt-6.1-sol',
+        effort: 'high',
+        branch: 'helper/branch',
+        worktreePath: '/tmp/wt/helper',
+        lastSessionId: 'codex-sess-1',
+        contextWindow: '1m',
+        sessionHistory: [{ sessionId: 'codex-sess-1', startedAt: '2026-12-06T00:00:00.000Z', lastActiveAt: '2026-12-06T00:05:00.000Z' }],
+      }),
+    ]);
+    await setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      reroute: {
+        orchestrator: 'claude-code',
+        model: 'opus',
+        effort: 'high',
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-06T01:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+          resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'rerouted_on_wake',
+          fallback: 'candidate_skipped',
+          context: { status: 'none' },
+        },
+      },
+    });
+    await flushAllAgentConfigs();
+    const updated = onDisk('durable_2_help')!;
+    expect(updated).toMatchObject({
+      id: 'durable_2_help',
+      name: 'durable_2_help',
+      branch: 'helper/branch',
+      worktreePath: '/tmp/wt/helper',
+      parentAgentId: 'durable_1_orch',
+      orchestrator: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      routing: { mode: 'auto', reason: 'rerouted_on_wake', resolved: { provider: 'claude-code', model: 'opus' } },
+    });
+    expect(updated).not.toHaveProperty('lastSessionId');
+    expect(updated).not.toHaveProperty('contextWindow');
+    expect(updated.contextWindowNotice).toContain('another CLI');
+    expect(updated.sessionHistory?.[0]?.orchestrator).toBe('codex-cli');
+  });
+
+  it('keeps lastSessionId when reroute stays on the same CLI and only updates model/effort', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        orchestrator: 'claude-code',
+        model: 'sonnet',
+        effort: 'medium',
+        lastSessionId: 'claude-sess-1',
+      }),
+    ]);
+    await setHelperStartFields(PROJECT_PATH, 'durable_2_help', {
+      reroute: {
+        orchestrator: 'claude-code',
+        model: 'opus',
+        effort: 'high',
+        routing: {
+          mode: 'auto',
+          balanced: true,
+          decidedAt: '2026-12-06T01:00:00.000Z',
+          policyVersion: 4,
+          requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' },
+          resolved: { provider: 'claude-code', model: 'opus', effort: 'high', difficulty: 'hard' },
+          source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
+          reason: 'rerouted_on_wake',
+          fallback: 'none',
+          context: { status: 'none' },
+        },
+      },
+    });
+    await flushAllAgentConfigs();
+    const updated = onDisk('durable_2_help')!;
+    expect(updated).toMatchObject({ orchestrator: 'claude-code', model: 'opus', effort: 'high', lastSessionId: 'claude-sess-1' });
+  });
+
   it('normalizeHelperFields drops malformed values', () => {
     const agents = [agent('durable_2_help', {
       parentAgentId: 'durable_1_orch',

@@ -2,6 +2,7 @@ import type { HelperAutoRule, HelperAutoRuleChange } from './helper-auto-rules';
 import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
 import type { AutoPacingReceipt } from './helper-quota-pacing';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
+import type { HelperTaskProfile } from './telemetry/helper-usage-contract';
 /**
  * Helper routing (#2671, docs/helper-auto-routing.md): what an orchestrator can
  * ask for with `difficulty`, the per-provider presets behind it, and the record
@@ -157,7 +158,7 @@ export function normalizeSavedPresets(raw: unknown): SavedPresets {
 
 export type HelperRoutingMode = 'explicit' | 'preset' | 'auto';
 /** `sticky` and `default_order` are policy 1's, and `persona_pinned` is from before personas were retired (#2901), kept so an older saved decision still reads. */
-export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider' | 'pacing_end_of_week';
+export type HelperRoutingReason = 'explicit_request' | 'persona_pinned' | 'preset_on_cli' | 'only_candidate' | 'lower_pressure' | 'lower_load' | 'fair_rotation' | 'better_quota_tier' | 'unknown_fallback' | 'last_resort_unmeasured' | 'sticky' | 'default_order' | 'reset_urgency' | 'scheduled_provider' | 'pacing_end_of_week' | 'rerouted_on_wake';
 export type HelperRoutingFallback = 'none' | 'builtin_preset' | 'candidate_skipped' | 'model_unverified';
 /** `persona` is from before personas were retired (#2901), kept so an older saved decision still reads. */
 export type HelperRoutingFieldSource = 'request' | 'persona' | 'orchestrator' | 'auto' | 'custom_mapping' | 'builtin_mapping' | 'cli_default';
@@ -171,7 +172,7 @@ export type HelperContextStatus = 'none' | 'applied' | 'reset' | 'not_applied';
 
 /** What the desktop advertises at this stage. A client keys on these, so nothing is listed before it works. */
 export const HELPER_ROUTING_MODES: readonly HelperRoutingMode[] = ['explicit', 'preset', 'auto'];
-export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week'];
+export const HELPER_ROUTING_REASONS: readonly HelperRoutingReason[] = ['explicit_request', 'persona_pinned', 'preset_on_cli', 'only_candidate', 'lower_pressure', 'lower_load', 'fair_rotation', 'better_quota_tier', 'unknown_fallback', 'last_resort_unmeasured', 'sticky', 'default_order', 'reset_urgency', 'scheduled_provider', 'pacing_end_of_week', 'rerouted_on_wake'];
 export const HELPER_ROUTING_FALLBACKS: readonly HelperRoutingFallback[] = ['none', 'builtin_preset', 'candidate_skipped', 'model_unverified'];
 export const HELPER_ROUTING_SKIPS: readonly HelperRoutingSkip[] = ['cli_disabled', 'cli_unavailable', 'auto_disabled', 'auto_not_supported', 'no_valid_mapping', 'mapping_changed', 'cooling_down', 'quota_near_limit', 'quota_exhausted', 'auto_reserve', 'quota_incomplete', 'auto_budget_invalid'];
 export const HELPER_AUTO_OFF_REASONS: readonly HelperAutoOffReason[] = ['not_enabled', 'project_off', 'orchestration_off', 'mcp_off', 'dispatcher_locked'];
@@ -198,6 +199,7 @@ export const HELPER_ROUTING_LABELS = {
     last_resort_unmeasured: 'Its quota is unknown. No provider with readable plan usage was eligible',
     sticky: 'Stayed on the provider chosen last',
     default_order: 'No reason to switch',
+    rerouted_on_wake: 'Re-routed on wake using current Smart routing conditions',
   },
   fallback: {
     none: 'None',
@@ -297,6 +299,8 @@ export interface HelperRouting {
   quotaBasis?: 'known' | 'unknown_fallback' | 'unknown_scored_as_healthy';
   /** The decision's id, for an Auto choice. It names the decision and its reservation, never the helper. */
   decisionId?: string;
+  /** Optional explicit task profile requested at start, preserved for Auto re-routing on wake. */
+  taskProfile?: HelperTaskProfile;
   /** Decision-time provider preference, preserved after expiry or deletion. */
   appliedRule?: HelperAutoRule;
   /** Decision-time reserve/urgency snapshot; running or outside work may still use more. */

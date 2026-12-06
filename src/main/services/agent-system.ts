@@ -182,6 +182,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   onOutcome?: (outcome: SpawnOutcome) => void;
   /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
   autoFailoverSwitch?: boolean;
+  /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
+  helperRoutingResolved?: boolean;
 }
 
 /** Why a start that asked to resume began a new session instead (#4619). */
@@ -485,6 +487,26 @@ export function withDurableAutoWakeSelection(
 }
 
 /**
+ * Apply an Auto helper wake re-routing choice to spawn params.
+ * Clears any previous CLI's resume session id when switching CLIs, while
+ * preserving the wake's mission so the task is delivered on the new CLI.
+ */
+export function withHelperAutoWakeReroute(
+  params: SpawnAgentParams,
+  reroute: { provider: OrchestratorId; model?: string; effort?: string; cliChanged?: boolean },
+): SpawnAgentParams {
+  const model = reroute.model && reroute.model !== 'default' ? reroute.model : undefined;
+  const effort = reroute.effort || undefined;
+  return {
+    ...params,
+    orchestrator: reroute.provider,
+    model,
+    effort,
+    ...(reroute.cliChanged && { resume: false, sessionId: undefined }),
+  };
+}
+
+/**
  * The Dispatcher starts only while it is on. Every way of starting one comes
  * through here, so a wake from a view, a phone, a tool or an update resume is
  * refused alike.
@@ -649,38 +671,123 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       });
     }
   }
-  const provider = await tel.step('clubhouse.provider.resolve', () =>
-    withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
-  );
-  facts.orchestrator = provider.id;
-  if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
-  if (!params.orchestrator) {
-    // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).
-    appLog('core:agent', 'info', 'Agent has no CLI of its own, so it starts on the project default', {
-      meta: { agentId: params.agentId, providerId: provider.id, projectDefault: (await readProjectOrchestrator(params.projectPath)) ?? null },
-    });
-  }
-
-  // Copilot discovers repository hooks in every runtime, even with the Clubhouse hook server off.
-  if (provider.id === 'copilot-cli') await readCopilotHooksConfig(params.cwd);
-
-  // Read project-level command prefix for shell environment setup
-  const commandPrefix = await resolveCommandPrefix(params.projectPath);
-  if (assertReadOnlyManaged && commandPrefix) throw new MobileControlError('managed_delivery_unsupported');
-
-  // Pre-flight: verify the orchestrator CLI is available before spawning.
-  // This catches missing binaries and auth issues early with clear errors,
-  // rather than letting the PTY start and exit immediately.
-  await tel.step('clubhouse.provider.check_availability', async () => {
-    const availability = await provider.checkAvailability();
-    if (!availability.available) {
-      const msg = availability.error || `${provider.displayName} CLI is not available`;
-      appLog('core:agent', 'error', `Pre-flight check failed for ${provider.id}`, {
-        meta: { agentId: params.agentId, error: msg },
+  // Auto-routed helpers re-evaluate Smart routing on wake when woken directly
+  // (e.g. UI wake, wake_agent, Action) rather than through start_helper or wake_helper.
+  let helperAutoSwitched = false;
+  let helperWakeDecisionId: string | undefined;
+  let helperWakeProvider: OrchestratorId | undefined;
+  let helperWakeSettled = false;
+  const settleHelperWake = async (result: 'started' | 'spawn_failed' | 'cancelled', error?: unknown): Promise<void> => {
+    if (!helperWakeDecisionId || helperWakeSettled) return;
+    helperWakeSettled = true;
+    try {
+      const { settleAutoHelperWake } = await import('./clubhouse-mcp/tools/helper-tools');
+      await settleAutoHelperWake({
+        decisionId: helperWakeDecisionId,
+        helperId: params.agentId,
+        provider: helperWakeProvider,
+        result,
+        ...(error !== undefined && { error }),
       });
-      throw tagError(new Error(msg), 'preflight_failed');
+    } catch (err) {
+      // telemetry-exempt: logged; settling a wake decision never replaces the spawn outcome.
+      appLog('core:agent', 'warn', 'Could not settle Auto helper wake decision', {
+        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
+      });
     }
-  });
+  };
+  const isAutoHelperWake = params.kind === 'durable'
+    && !params.helperRoutingResolved
+    && !params.autoFailoverSwitch
+    && !!firstConfig
+    && !!firstConfig.parentAgentId
+    && firstConfig.routing?.mode === 'auto'
+    && !isDisposedAgent(firstConfig)
+    && !firstConfig.providerTransition
+    && !params.strictManagedDelivery
+    && !params.strictResume
+    && (params.orchestrator === undefined || params.orchestrator === firstConfig.orchestrator);
+  if (isAutoHelperWake && firstConfig) {
+    try {
+      const parent = await findParent(params.projectPath, firstConfig);
+      if (!parent) {
+        appLog('core:agent', 'warn', 'Auto helper wake re-routing skipped: orchestrator not found; falling back to saved choice', {
+          meta: { agentId: params.agentId, orchestratorId: firstConfig.parentAgentId },
+        });
+      } else {
+        const { rerouteAutoHelperOnWake } = await import('./clubhouse-mcp/tools/helper-tools');
+        const reroute = await rerouteAutoHelperOnWake({
+          helperPath: params.projectPath,
+          helper: firstConfig,
+          parentProjectPath: parent.projectPath,
+          parent: parent.config,
+        });
+        if (reroute.rerouted && reroute.provider) {
+          params = withHelperAutoWakeReroute(params, {
+            provider: reroute.provider,
+            model: reroute.model,
+            effort: reroute.effort,
+            cliChanged: reroute.cliChanged,
+          });
+          helperAutoSwitched = true;
+          helperWakeDecisionId = reroute.decisionId;
+          helperWakeProvider = reroute.provider;
+          firstConfig = {
+            ...firstConfig,
+            orchestrator: reroute.provider,
+            model: reroute.model,
+            effort: reroute.effort,
+            ...(reroute.routing && { routing: reroute.routing }),
+            ...(reroute.cliChanged && { lastSessionId: undefined, contextWindow: undefined }),
+          };
+        }
+      }
+    } catch (err) {
+      // telemetry-exempt: logged; never fail a wake solely because re-routing failed.
+      appLog('core:agent', 'warn', 'Auto helper wake re-routing failed; falling back to saved choice', {
+        meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+  let provider: OrchestratorProvider;
+  let commandPrefix: string | undefined;
+  try {
+    provider = await tel.step('clubhouse.provider.resolve', () =>
+      withErrorType('orchestrator_unknown', () => resolveOrchestrator(params.projectPath, params.orchestrator)),
+    );
+    facts.orchestrator = provider.id;
+    if (assertReadOnlyManaged && provider.id !== firstConfig?.providerTransition?.provider) throw new MobileControlError('managed_transition_stale');
+    if (!params.orchestrator) {
+      // An agent with no CLI of its own runs on its project's "Agents run on" (#2975).
+      appLog('core:agent', 'info', 'Agent has no CLI of its own, so it starts on the project default', {
+        meta: { agentId: params.agentId, providerId: provider.id, projectDefault: (await readProjectOrchestrator(params.projectPath)) ?? null },
+      });
+    }
+
+    // Copilot discovers repository hooks in every runtime, even with the Clubhouse hook server off.
+    if (provider.id === 'copilot-cli') await readCopilotHooksConfig(params.cwd);
+
+    // Read project-level command prefix for shell environment setup
+    commandPrefix = await resolveCommandPrefix(params.projectPath);
+    if (assertReadOnlyManaged && commandPrefix) throw new MobileControlError('managed_delivery_unsupported');
+
+    // Pre-flight: verify the orchestrator CLI is available before spawning.
+    // This catches missing binaries and auth issues early with clear errors,
+    // rather than letting the PTY start and exit immediately.
+    await tel.step('clubhouse.provider.check_availability', async () => {
+      const availability = await provider.checkAvailability();
+      if (!availability.available) {
+        const msg = availability.error || `${provider.displayName} CLI is not available`;
+        appLog('core:agent', 'error', `Pre-flight check failed for ${provider.id}`, {
+          meta: { agentId: params.agentId, error: msg },
+        });
+        throw tagError(new Error(msg), 'preflight_failed');
+      }
+    });
+  } catch (err) {
+    await settleHelperWake('spawn_failed', err);
+    throw err;
+  }
 
   const nextRegistration = { projectPath: params.projectPath, cwd: params.cwd, orchestrator: provider.id as OrchestratorId, runtime: 'pty' as const };
   const spawnRegistration = registerGroupWake(params.groupWakeRegistration, nextRegistration, () => {
@@ -796,7 +903,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
           validateStoredExecutionPolicy(durableConfig);
           if (params.resume || (params.sandbox === undefined && durableConfig.sandbox !== undefined)) params = { ...params, sandbox: durableConfig.sandbox };
           if (params.resume || (params.approvalPolicy === undefined && durableConfig.approvalPolicy !== undefined)) params = { ...params, approvalPolicy: durableConfig.approvalPolicy };
-          if (!durableAutoSwitched) {
+          if (!durableAutoSwitched && !helperAutoSwitched) {
             if (params.model === undefined && durableConfig.model) params = { ...params, model: durableConfig.model };
             if (isEffortValue(durableConfig.effort)) params = { ...params, effort: durableConfig.effort };
           }
@@ -869,7 +976,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     if (params.kind !== 'durable') setMcpCallerQuick(params.agentId, params.projectPath);
     else setMcpCaller(params.agentId, params.projectPath, durableConfig);
     facts.model = params.model;
-    if (params.kind === 'durable' && durableConfig?.contextWindow && !durableAutoSwitched) {
+    if (params.kind === 'durable' && durableConfig?.contextWindow && !durableAutoSwitched && !helperAutoSwitched) {
       const { value, notice } = await contextWindowForLaunch(params.projectPath, provider.id, params.agentId, params.model, durableConfig.contextWindow);
       params = { ...params, contextWindow: value, contextWindowNotice: notice };
     }
@@ -893,13 +1000,15 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     // resuming nothing.
     if (params.kind === 'durable' && params.resume && params.sessionId) {
       const madeBy = durableConfig?.sessionHistory?.find((s) => s.sessionId === params.sessionId)?.orchestrator;
-      const exists = madeBy && madeBy !== provider.id ? false
+      const differentCli = (!!madeBy && madeBy !== provider.id)
+        || (!madeBy && !!durableConfig?.orchestrator && durableConfig.orchestrator !== provider.id);
+      const exists = differentCli ? false
         : isSessionCapable(provider) && provider.hasSession ? await provider.hasSession(params.sessionId).catch((): undefined => undefined)
           : undefined;
       // A session a removed provider profile saved under its own config folder
       // (#2749): the CLI can't resume it from here, but it stays in history, and
       // resumes again if Clubhouse is started with that folder's variable set.
-      const inRemovedProfile = exists !== true && !(madeBy && madeBy !== provider.id)
+      const inRemovedProfile = exists !== true && !differentCli
         && await inRemovedProfileStore(provider, params.sessionId);
       if (params.strictResume && (exists === false || inRemovedProfile || madeBy !== provider.id)) throw new AgentResumeError('resume_unverified');
       if (inRemovedProfile) {
@@ -1018,12 +1127,14 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     // Killed, or replaced by a newer start for this agent: that one owns the
     // agent now, so this spawn opens nothing (in particular no terminal).
     if (chatStart === 'cancelled') {
+      await settleHelperWake('cancelled');
       reportOutcome('not_started', { notStarted: 'cancelled' });
       return;
     }
     if (chatStart === 'failed') {
       // No terminal (#3785): the agent shows why chat didn't start, its
       // composer keeps what was typed, and the person picks Retry or the terminal.
+      await settleHelperWake('spawn_failed', new Error(chatFacts.failure ?? "Chat didn't start."));
       untrackAgent(params.agentId);
       broadcastAgentExit(params.agentId, 1);
       announceChatStartFailure(params.agentId, chatFacts, params);
@@ -1031,6 +1142,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       return;
     }
     if (chatStart === 'chat') {
+      await settleHelperWake('started');
       if (durableAutoSwitched && !params.autoFailoverSwitch) noteDurableAgentAutoSwitch(params.agentId);
       if (freshAutoDecision) {
         durableAgentAutoSwitched({
@@ -1219,9 +1331,11 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         policyVersion: freshAutoDecision.policyVersion,
       });
     }
+    await settleHelperWake('started');
     announceAwake(params.agentId);
     reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
   } catch (err) {
+    await settleHelperWake('spawn_failed', err);
     if (recoveryAttempt && agentRegistry.get(params.agentId) === spawnRegistration) noteProviderRecovery(params.agentId, recoveryAttempt, ptyManager.isRunning(params.agentId) ? 'terminal_ready' : 'terminal_failed');
     if (!params.beforeCreate || (agentRegistry.get(params.agentId) === spawnRegistration
       && !isAgentRunning(params.agentId) && getAgentRuntime(params.agentId)?.kind !== 'chat')) untrackAgent(params.agentId);
