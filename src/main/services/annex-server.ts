@@ -6638,7 +6638,7 @@ async function getAnnexManagedWrites() {
 }
 
 function managedWriteRoute(
-  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<ManagedWritesReply>,
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean, peerFingerprint: string) => Promise<ManagedWritesReply>,
   errorCode: string,
   maxBodyBytes: number = MANAGED_WRITES_LIMITS.maxWriteBodyBytes,
 ) {
@@ -6684,7 +6684,7 @@ function managedWriteRoute(
     }
     try {
       const reply = await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
-        run(ctx, match, body, authorized),
+        run(ctx, match, body, authorized, principal.fingerprint),
       );
       if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
         sendJson(ctx.res, 409, reply.body);
@@ -6733,7 +6733,7 @@ const handleManagedTemplateFromAgentRoute = managedWriteRoute(
   'managed_template_from_agent_failed',
 );
 const handleManagedAgentCreateRoute = managedWriteRoute(
-  async (_ctx, match, body, authorized) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized),
+  async (_ctx, match, body, authorized, peerFingerprint) => (await getAnnexManagedWrites()).createAgent(match[1], body, authorized, peerFingerprint),
   'managed_agent_create_failed',
 );
 const handleManagedAgentConvertRoute = managedWriteRoute(
