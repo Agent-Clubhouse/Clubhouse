@@ -16656,6 +16656,8 @@ describe('annex-server', () => {
           const res = await request(port, method, route, body);
           expect(res.status, `paired ${method} ${route}`).toBe(200);
           expect(res.body).not.toContain('secret-parent-dir');
+          expect(res.body).not.toContain(os.tmpdir());
+          expect(res.body).not.toContain(JSON.stringify(os.tmpdir()).slice(1, -1));
           expect(res.body).not.toContain('ghp_1234567890abcdefghij123456');
         }
         // PR URL in runs response stays intact while paths/secrets are redacted.
@@ -16674,8 +16676,15 @@ describe('annex-server', () => {
 
         // On unsupported platforms (e.g. win32), all 7 routes return the unsupported-platform envelope with no side effects.
         platformSpy.mockReturnValue(false);
-        const runsCallsBefore = runsSpy.mock.calls.length;
-        const startCallsBefore = startSpy.mock.calls.length;
+        const spyCountsBefore = [
+          subSpy.mock.calls.length,
+          validateSpy.mock.calls.length,
+          runsSpy.mock.calls.length,
+          connectSpy.mock.calls.length,
+          disconnectSpy.mock.calls.length,
+          startSpy.mock.calls.length,
+          stopSpy.mock.calls.length,
+        ];
         for (const [method, route, body] of routes) {
           const res = await request(port, method, route, body);
           expect(res.status, `unsupported ${method} ${route}`).toBe(200);
@@ -16683,8 +16692,15 @@ describe('annex-server', () => {
             error: { code: 'unsupported-platform', message: expect.any(String) },
           });
         }
-        expect(runsSpy.mock.calls.length).toBe(runsCallsBefore);
-        expect(startSpy.mock.calls.length).toBe(startCallsBefore);
+        expect([
+          subSpy.mock.calls.length,
+          validateSpy.mock.calls.length,
+          runsSpy.mock.calls.length,
+          connectSpy.mock.calls.length,
+          disconnectSpy.mock.calls.length,
+          startSpy.mock.calls.length,
+          stopSpy.mock.calls.length,
+        ]).toEqual(spyCountsBefore);
         platformSpy.mockReturnValue(true);
 
         // Post-commit revocation returns 409 goobers_write_outcome_unknown with committed: true.
