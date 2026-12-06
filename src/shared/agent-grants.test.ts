@@ -208,7 +208,7 @@ describe('agent.observe grant action and Fixed Rule 2 (#4750)', () => {
     const target: GrantCallTarget = { kind: 'agent', relations: ['my_helper'] };
     const heldAny: Grant[] = [
       allow('agent.grant', { kind: 'any' }),
-      allow('agent.observe' as Grant['action'], { kind: 'any' }),
+      allow('agent.observe', { kind: 'any' }),
     ];
     const scopedTargets: Grant['target'][] = [
       { kind: 'app' },
@@ -221,18 +221,18 @@ describe('agent.observe grant action and Fixed Rule 2 (#4750)', () => {
     ];
     for (const given of scopedTargets) {
       expect(
-        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], given)] } }), heldAny).outcome,
+        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe', given)] } }), heldAny).outcome,
         JSON.stringify(given),
       ).toBe('allow');
     }
     const heldApp: Grant[] = [
       allow('agent.grant', { kind: 'any' }),
-      allow('agent.observe' as Grant['action'], { kind: 'app' }),
+      allow('agent.observe', { kind: 'app' }),
     ];
-    expect(evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], { kind: 'app' })] } }), heldApp).outcome).toBe('allow');
+    expect(evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe', { kind: 'app' })] } }), heldApp).outcome).toBe('allow');
     for (const nonApp of scopedTargets.filter((t) => t.kind !== 'app')) {
       expect(
-        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe' as Grant['action'], nonApp)] } }), heldApp).outcome,
+        evaluateGrant(call('agent.grant', target, { change: { grants: [allow('agent.observe', nonApp)] } }), heldApp).outcome,
         JSON.stringify(nonApp),
       ).toBe('refuse');
     }

@@ -209,7 +209,9 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
   it('shows agent.observe on any as Allow for the Dispatcher and marks narrower rows covered', () => {
     const dispatcher = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
     const rows = grantRows(dispatcher, undefined).filter((r) => r.action === observe);
-    expect(rows.find((r) => r.target.kind === 'any')).toMatchObject({ mode: 'allow', defaultMode: 'allow', source: 'structural', coveredBy: undefined });
+    const anyRow = rows.find((r) => r.target.kind === 'any');
+    expect(anyRow).toMatchObject({ mode: 'allow', defaultMode: 'allow', source: 'structural' });
+    expect(anyRow?.coveredBy).toBeUndefined();
     expect(rows.find((r) => r.target.kind === 'app')?.coveredBy).toBe('agent.observe@any');
     expect(rows.find((r) => r.target.kind === 'connected')?.coveredBy).toBe('agent.observe@any');
   });
@@ -217,24 +219,24 @@ describe('agent.observe UI rows and facts.scribe exemption (#4750)', () => {
   it('exempts facts.scribe from fixed agent.message on parent and never activates non-scribe saved grants', () => {
     const parentMsg = { action: 'agent.message' as const, target: { kind: 'parent' as const } };
     expect(isFixedGrant(parentMsg)).toBe(true);
-    expect((isFixedGrant as (g: typeof parentMsg, facts?: { scribe?: boolean }) => boolean)(parentMsg, { scribe: true })).toBe(false);
+    expect(isFixedGrant(parentMsg, { scribe: true })).toBe(false);
 
-    const scribeDefaults = defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true } as Parameters<typeof defaultGrants>[0]);
+    const scribeDefaults = defaultGrants({ dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true });
     const saved = {
       changes: [
         { action: 'agent.message' as const, target: { kind: 'parent' as const }, mode: 'allow' as const, by: 'user' as const },
         { action: 'agent.wake' as const, target: { kind: 'any' as const }, mode: 'allow' as const, by: 'user' as const },
         { action: 'action.write' as const, target: { kind: 'app' as const }, mode: 'allow' as const, by: 'user' as const },
-        { action: observe, target: { kind: 'app' as const }, mode: 'off' as const, by: 'user' as const },
+        { action: 'agent.observe' as const, target: { kind: 'app' as const }, mode: 'off' as const, by: 'user' as const },
       ],
       template: [
         { action: 'handoff.offer' as const, target: { kind: 'any' as const }, mode: 'allow' as const },
       ],
     };
     const original = JSON.stringify(saved);
-    const effective = (applyGrantChanges as (d: readonly Grant[], s: typeof saved, f?: { scribe?: boolean }) => Grant[])(scribeDefaults, saved, { scribe: true });
-    expect(effective.every((g) => g.action === observe || g.action === 'agent.read')).toBe(true);
-    expect(effective.some((g) => g.action === observe && g.target.kind === 'app')).toBe(false);
+    const effective = applyGrantChanges(scribeDefaults, saved, { scribe: true });
+    expect(effective.every((g) => g.action === 'agent.observe' || g.action === 'agent.read')).toBe(true);
+    expect(effective.some((g) => g.action === 'agent.observe' && g.target.kind === 'app')).toBe(false);
     // Saved legacy values are never mutated or deleted in place.
     expect(JSON.stringify(saved)).toBe(original);
   });

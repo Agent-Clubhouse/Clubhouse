@@ -667,7 +667,7 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       { kind: 'project' as const, project: { path: '/work/repo' } },
       { kind: 'any' as const },
     ];
-    const requested = targets.map((target) => ({ action: 'agent.observe' as never, target, mode: 'allow' as const }));
+    const requested = targets.map((target) => ({ action: 'agent.observe' as const, target, mode: 'allow' as const }));
     expect(capToHolder('dispatcher', requested).map((g) => g.mode)).toEqual(targets.map(() => 'allow'));
     expect(capToHolder('orchestrator', requested).map((g) => g.mode)).toEqual(targets.map(() => 'off'));
     expect(capToHolder('plain', requested).map((g) => g.mode)).toEqual(targets.map(() => 'off'));
@@ -684,7 +684,7 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
       agentRegistry.register('dispatcher', { projectPath: PROJECT, orchestrator: 'claude-code', runtime: 'chat' });
       // Even with parentAgentId, scribeTargets: [any], orchestration on, and bindings to peer/parent/browser/group,
       // a scribe must see and invoke ONLY read-only tools.
-      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true, scribeTargets: [{ kind: 'any' }] } as never);
+      setMcpCaller('scribe', PROJECT, { parentAgentId: 'dispatcher', scribe: true, scribeTargets: [{ kind: 'any' }] });
       setOrchestrationEnabled('scribe', true, { crossProject: true });
       bindingManager.bind('scribe', { targetId: 'peer', targetKind: 'agent', label: 'Peer' });
       bindingManager.bind('scribe', { targetId: 'dispatcher', targetKind: 'agent', label: 'Dispatcher' });
@@ -727,6 +727,7 @@ describe('agent.observe Fixed Rule 2 and facts.scribe MCP enforcement (#4750)', 
         ['offer_handoff', { to: 'peer', task: 't', brief: 'b', mode: 'worktree' }],
         ['write_memory', { file: 'x.md', content: 'x' }],
         ['update_agent', { color: 'rose' }],
+        ['update_project', { color: 'rose' }],
         ['update_my_card', { purpose: 'x' }],
       ];
       for (const [toolName, args] of mutatingGlobalCalls) {

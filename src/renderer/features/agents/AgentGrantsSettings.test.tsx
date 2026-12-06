@@ -223,7 +223,7 @@ describe('Clubhouse permissions page (#2971)', () => {
     expect(within(appRow).getByRole('radio', { name: 'Off' })).toBeChecked();
     expect(within(appRow).getByRole('radio', { name: 'Allow' })).toBeEnabled();
     fireEvent.click(within(appRow).getByRole('radio', { name: 'Allow' }));
-    expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' });
+    await waitFor(() => expect(window.clubhouse.agent.setGrant).toHaveBeenCalledWith(PROJECT, 'lead', { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' }));
   });
 
   it('shows agent.observe on any as Allow for the Dispatcher and marks narrower observe rows covered (#4750)', async () => {

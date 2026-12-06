@@ -77,10 +77,10 @@ describe('tool grant declarations (#2967)', () => {
     // Its own tools and its chat's count; a helper's or a connected agent's are theirs.
     const defaults = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
     const withoutTool = [...new Set(defaults.map((g) => g.action))].filter((a) => !callable.has(a)).sort();
-    // Canvas-only actions the Dispatcher has no canvas for, the model list, and project defaults,
-    // which no tool changes yet: none of them is offered in "What else can you do?".
+    // Canvas-only actions the Dispatcher has no canvas for, the model list, project defaults,
+    // and agent.observe (whose Scribe observation/store tools land in Slice 4): none of them is offered in "What else can you do?".
     expect(withoutTool).toEqual([
-      'browser.act', 'browser.read', 'group_project.post', 'group_project.read', 'models.read', 'project.configure',
+      'agent.observe', 'browser.act', 'browser.read', 'group_project.post', 'group_project.read', 'models.read', 'project.configure',
     ]);
   });
 

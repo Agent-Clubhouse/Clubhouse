@@ -262,12 +262,10 @@ describe('single-file artifact send', () => {
 });
 
 describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', () => {
-  const observe = 'agent.observe' as GrantAction;
-
   it('gives only the Dispatcher controller structural agent.observe on any; defaults Off for ordinary, helper, orchestrator and dispatcherChat', () => {
     const dispatcher = defaultGrants({ dispatcher: true, helper: false, orchestrates: false, crossProject: false });
-    expect(dispatcher.filter((g) => g.action === observe)).toEqual([
-      { action: observe, target: { kind: 'any' }, mode: 'allow', source: 'structural' },
+    expect(dispatcher.filter((g) => g.action === 'agent.observe')).toEqual([
+      { action: 'agent.observe', target: { kind: 'any' }, mode: 'allow', source: 'structural' },
     ]);
     // agent.watch remains intact for backward compatibility.
     expect(dispatcher.filter((g) => g.action === 'agent.watch')).toEqual([
@@ -281,32 +279,32 @@ describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', 
       { dispatcher: false, helper: false, orchestrates: true, crossProject: true },
       { dispatcherChat: true, dispatcher: false, helper: false, orchestrates: false, crossProject: false },
     ]) {
-      expect(defaultGrants(facts).some((g) => g.action === observe), JSON.stringify(facts)).toBe(false);
+      expect(defaultGrants(facts).some((g) => g.action === 'agent.observe'), JSON.stringify(facts)).toBe(false);
     }
   });
 
   it('gives facts.scribe only agent.observe and agent.read scoped to its targets, with zero acting grants or fixed parent message', () => {
-    const scribeFacts = { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true } as GrantCallerFacts;
+    const scribeFacts: GrantCallerFacts = { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true };
     const grants = defaultGrants(scribeFacts);
     expect(grants).toEqual([
-      { action: observe, target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
+      { action: 'agent.observe', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
       { action: 'agent.read', target: { kind: 'connected' }, mode: 'allow', source: 'structural' },
-      { action: observe, target: { kind: 'app' }, mode: 'allow', source: 'structural' },
+      { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow', source: 'structural' },
     ]);
     // Scoped targets override default targets; empty target list yields zero grants (fail closed).
     const projectScope = defaultGrants({
       ...scribeFacts,
       scribeTargets: [{ kind: 'project', project: { path: '/work/repo' } }],
-    } as GrantCallerFacts);
+    });
     expect(projectScope).toEqual([
-      { action: observe, target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
+      { action: 'agent.observe', target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
       { action: 'agent.read', target: { kind: 'project', project: { path: '/work/repo' } }, mode: 'allow', source: 'structural' },
     ]);
-    expect(defaultGrants({ ...scribeFacts, scribeTargets: [] } as GrantCallerFacts)).toEqual([]);
+    expect(defaultGrants({ ...scribeFacts, scribeTargets: [] })).toEqual([]);
   });
 
   it('structurally proves no action that mutates, answers, approves, starts, stops or sends is reachable under facts.scribe', () => {
-    const allowedObserveRead = new Set<string>(['agent.observe', 'agent.read']);
+    const allowedObserveRead = new Set<GrantAction>(['agent.observe', 'agent.read']);
     const caller = { kind: 'agent' as const, agentId: 'scribe-1', projectPath: '/work/repo', access: 'full_access' as const };
     const everyTarget: GrantCallTarget[] = [
       { kind: 'agent', agentId: 'scribe-1', relations: ['self'] },
@@ -328,9 +326,9 @@ describe('agent.observe and facts.scribe minimal observe-only profile (#4750)', 
     // Even if every other fact flag is turned on alongside scribe: true and widest scribeTargets: [any],
     // only agent.observe and agent.read are ever reachable.
     const combos: GrantCallerFacts[] = [
-      { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true } as GrantCallerFacts,
-      { dispatcher: false, dispatcherConnected: true, helper: true, orchestrates: true, crossProject: true, scribe: true } as GrantCallerFacts,
-      { dispatcher: true, dispatcherChat: true, helper: true, orchestrates: true, crossProject: true, scribe: true, scribeTargets: [{ kind: 'any' }] } as GrantCallerFacts,
+      { dispatcher: false, helper: true, orchestrates: false, crossProject: false, scribe: true },
+      { dispatcher: false, dispatcherConnected: true, helper: true, orchestrates: true, crossProject: true, scribe: true },
+      { dispatcher: true, dispatcherChat: true, helper: true, orchestrates: true, crossProject: true, scribe: true, scribeTargets: [{ kind: 'any' }] },
     ];
     for (const facts of combos) {
       const grants = defaultGrants(facts);

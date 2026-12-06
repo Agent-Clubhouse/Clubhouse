@@ -136,7 +136,7 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     mocks.config = { id: 'plain', name: 'Plain' } as Partial<DurableAgentConfig>;
     const initial = await readAgentGrants('/p', 'plain');
     expect(row(initial, 'agent.observe', 'app')).toMatchObject({ mode: 'off', defaultMode: 'off', source: 'none' });
-    const updated = await setAgentGrant('/p', 'plain', { action: 'agent.observe' as never, target: { kind: 'app' }, mode: 'allow' });
+    const updated = await setAgentGrant('/p', 'plain', { action: 'agent.observe', target: { kind: 'app' }, mode: 'allow' });
     expect(row(updated, 'agent.observe', 'app')).toMatchObject({ mode: 'allow', source: 'user' });
   });
 
@@ -147,7 +147,7 @@ describe('agent.observe and facts.scribe in agent-grants-service (#4750)', () =>
     expect(effective.some((g) => g.action === 'agent.message')).toBe(false);
     await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.message', target: { kind: 'parent' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
     await expect(setAgentGrant('/p', 'scribe-1', { action: 'agent.wake', target: { kind: 'any' }, mode: 'allow' })).rejects.toThrow(/observe-only/i);
-    const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe' as never, target: { kind: 'app' }, mode: 'off' });
+    const narrowed = await setAgentGrant('/p', 'scribe-1', { action: 'agent.observe', target: { kind: 'app' }, mode: 'off' });
     expect(row(narrowed, 'agent.observe', 'app')?.mode).toBe('off');
   });
 });

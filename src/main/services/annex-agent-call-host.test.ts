@@ -408,32 +408,31 @@ describe('recipient catalog with actual strict primary reader and temporary regi
 
 describe('cross-computer host agent.observe grant checks (#4750)', () => {
   const targetAgent = { kind: 'agent' as const, agentId: 'receiver', projectPath: '/visible' };
-  const observe = 'agent.observe' as Grant['action'];
 
   it('allows an authenticated remote federated Dispatcher by default and respects host saved Ask/Off overrides', () => {
     expect(decideRemoteObserveGrant('peer', 'controller', targetAgent).outcome).toBe('allow');
     expect(decideRemoteObserveGrant('peer', 'controller', { kind: 'app' }).outcome).toBe('allow');
-    mocks.observeChanges = { changes: [{ action: observe, target: { kind: 'any' }, mode: 'ask' }] };
+    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'ask' }] };
     expect(decideRemoteObserveGrant('peer', 'controller', targetAgent).outcome).toBe('ask');
-    mocks.observeChanges = { changes: [{ action: observe, target: { kind: 'any' }, mode: 'off' }] };
+    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'off' }] };
     expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
   });
 
   it('defaults ordinary remote callers to refuse, enforces host-saved target scopes, and ignores spoofed connected relations', () => {
     expect(decideRemoteObserveGrant('peer', 'sender', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
-    mocks.observeChanges = { changes: [{ action: observe, target: { kind: 'connected' }, mode: 'allow' }] };
+    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'connected' }, mode: 'allow' }] };
     expect(decideRemoteObserveGrant('peer', 'sender', targetAgent).outcome).toBe('allow');
     // Without a real host connection, caller-supplied relations: ['connected'] must not grant access.
     mocks.link = false;
     expect(decideRemoteObserveGrant('peer', 'sender', { ...targetAgent, relations: ['connected'] })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
     // Project-scoped grant matches only that project.
-    mocks.observeChanges = { changes: [{ action: observe, target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
+    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'project', project: { path: '/visible' } }, mode: 'allow' }] };
     expect(decideRemoteObserveGrant('peer', 'sender', targetAgent).outcome).toBe('allow');
     expect(decideRemoteObserveGrant('peer', 'sender', { kind: 'agent', agentId: 'other', projectPath: '/other' })).toEqual({ outcome: 'refuse', reason: 'no_grant' });
   });
 
   it('refuses unpaired, revoked, or pending peers even when saved host grants exist', () => {
-    mocks.observeChanges = { changes: [{ action: observe, target: { kind: 'any' }, mode: 'allow' }] };
+    mocks.observeChanges = { changes: [{ action: 'agent.observe', target: { kind: 'any' }, mode: 'allow' }] };
     // Revoked / unpaired machine
     mocks.member = false;
     expect(decideRemoteObserveGrant('peer', 'controller', targetAgent)).toEqual({ outcome: 'refuse', reason: 'no_grant' });
