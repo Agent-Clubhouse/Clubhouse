@@ -16222,6 +16222,141 @@ describe('annex-server', () => {
       }
     });
   });
+
+  describe('remote dispatcher cards, connectable agents and teaching parity routes (#4663)', () => {
+    it('serves connectable-agents, agent-cards read/save, and teaching with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const connectedAgentsMod = await import('./dispatcher/dispatcher-connected-agents');
+      const teachingMod = await import('./dispatcher/dispatcher-teaching');
+      const cardSourceMod = await import('./dispatcher/dispatcher-agent-card-source');
+
+      const listSpy = vi.spyOn(connectedAgentsMod, 'listConnectableAgents').mockResolvedValue([
+        {
+          projectId: 'proj-1',
+          projectPath: '/host/secret/path',
+          projectName: 'Alpha',
+          agentId: 'durable-1',
+          name: 'Lead',
+          color: 'indigo',
+          connected: true,
+          purpose: 'Owns API token=sk-secret1234567890123456',
+        },
+      ]);
+      const teachingSpy = vi.spyOn(teachingMod, 'readDispatcherTeaching').mockResolvedValue({
+        agents: [
+          { id: 'durable-1', name: 'Lead', running: true, purpose: 'Handles ghp_1234567890abcdefghij123456' },
+        ],
+      });
+      const statusFn = vi.fn(async (id: string) => (
+        id === 'durable-1'
+          ? { state: 'ready' as const, card: { purpose: 'Main purpose', contactWhen: 'Ask when token=sk-secret1234567890123456', owns: 'api/' } }
+          : null
+      ));
+      const saveUserCardFn = vi.fn(async (_id: string, fields: Record<string, string>) => ({
+        state: 'ready' as const,
+        card: { purpose: 'Main purpose', ...fields },
+      }));
+      cardSourceMod.setAgentCardSource({ status: statusFn, saveUserCard: saveUserCardFn });
+
+      try {
+        const { port } = await startAndPair();
+        const routes: Array<['GET' | 'PATCH', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/connectable-agents', undefined],
+          ['GET', '/api/v1/dispatcher/agent-cards/durable-1', undefined],
+          ['PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { contactWhen: 'Releases', owns: 'web/' }],
+          ['GET', '/api/v1/dispatcher/teaching', undefined],
+        ];
+
+        // Unpaired callers refused with 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller peers refused with 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Invalid IDs / query / body / oversized body refused
+        expect((await request(port, 'GET', '/api/v1/dispatcher/connectable-agents?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/teaching?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/..%2Fetc')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/agent-cards/__proto__')).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { extra: 'bad' })).status).toBe(400);
+        expect((await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Connectable agents: redacts secrets and omits raw host projectPath
+        const connRes = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(connRes.status).toBe(200);
+        expect(connRes.body).not.toContain('/host/secret/path');
+        expect(connRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(connRes.body)).toMatchObject({
+          agents: [expect.objectContaining({ projectId: 'proj-1', projectName: 'Alpha', agentId: 'durable-1', connected: true })],
+        });
+
+        // 2. Get agent card: returns full card view with secrets redacted, null for unknown
+        const cardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/durable-1');
+        expect(cardRes.status).toBe(200);
+        expect(cardRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(cardRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'api/' }) }),
+        });
+        const missingCardRes = await request(port, 'GET', '/api/v1/dispatcher/agent-cards/unknown-agent');
+        expect(missingCardRes.status).toBe(200);
+        expect(JSON.parse(missingCardRes.body)).toEqual({ agentId: 'unknown-agent', view: null });
+
+        // 3. Save agent card: delegates to saveAgentCardEdit with cleaned fields
+        const saveRes = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Releases\nand deploys',
+          owns: '  web/  ',
+        });
+        expect(saveRes.status).toBe(200);
+        expect(saveUserCardFn).toHaveBeenCalledWith('durable-1', { contactWhen: 'Releases and deploys', owns: 'web/' });
+        expect(JSON.parse(saveRes.body)).toMatchObject({
+          agentId: 'durable-1',
+          view: expect.objectContaining({ state: 'ready', card: expect.objectContaining({ owns: 'web/' }) }),
+        });
+
+        // 4. Teaching: returns teaching agents with secrets redacted
+        const teachRes = await request(port, 'GET', '/api/v1/dispatcher/teaching');
+        expect(teachRes.status).toBe(200);
+        expect(teachRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(JSON.parse(teachRes.body)).toMatchObject({
+          teaching: { agents: [expect.objectContaining({ id: 'durable-1', name: 'Lead', running: true })] },
+        });
+
+        // 5. Mid-request revocation on read -> 403 authorization_revoked
+        listSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return [];
+        });
+        const revokedRead = await request(port, 'GET', '/api/v1/dispatcher/connectable-agents');
+        expect(revokedRead.status).toBe(403);
+        expect(JSON.parse(revokedRead.body)).toEqual({ error: 'authorization_revoked' });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after write commit -> 409 committed
+        saveUserCardFn.mockImplementationOnce(async (_id, fields) => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { state: 'ready' as const, card: fields };
+        });
+        const revokedWrite = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'api/' });
+        expect(revokedWrite.status).toBe(409);
+        expect(JSON.parse(revokedWrite.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        cardSourceMod.setAgentCardSource(null);
+        listSpy.mockRestore();
+        teachingSpy.mockRestore();
+      }
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.

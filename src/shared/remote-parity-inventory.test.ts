@@ -347,3 +347,16 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
     expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
   }
 });
+
+it('backs the #4663 Slice 1 dispatcher cards, connectable-agents and teaching channels with registered routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, 'GET', '/api/v1/dispatcher/connectable-agents', 'GET /api/v1/dispatcher/connectable-agents'],
+    [IPC.DISPATCHER.GET_AGENT_CARD, 'GET', '/api/v1/dispatcher/agent-cards/agent', 'GET /api/v1/dispatcher/agent-cards/:id'],
+    [IPC.DISPATCHER.SAVE_AGENT_CARD, 'PATCH', '/api/v1/dispatcher/agent-cards/agent', 'PATCH /api/v1/dispatcher/agent-cards/:id'],
+    [IPC.DISPATCHER.GET_TEACHING, 'GET', '/api/v1/dispatcher/teaching', 'GET /api/v1/dispatcher/teaching'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});

@@ -149,6 +149,13 @@ import {
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
 import {
+  listRemoteConnectableAgents,
+  readRemoteAgentCard,
+  readRemoteDispatcherTeaching,
+  saveRemoteAgentCard,
+} from './annex-dispatcher-parity-client';
+import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
+import {
   copyRemoteLegacyDefaultsIntoAgent,
   describeRemoteLegacyDefaults,
   importRemoteLegacyDefaults,
@@ -4062,6 +4069,18 @@ export const remoteLegacyDefaults = {
       ? previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name)
       : previewRemoteLegacyDefaultsCopyNew(requestSatelliteRaw, machine, projectId, name, orchestrator)
   ),
+};
+
+/** Dispatcher remote parity operations over Annex (#4663). */
+export const remoteDispatcherParity = {
+  listConnectableAgents: (machine: string) =>
+    listRemoteConnectableAgents(requestSatelliteRaw, machine),
+  getAgentCard: (machine: string, agentId: string) =>
+    readRemoteAgentCard(requestSatelliteRaw, machine, agentId),
+  saveAgentCard: (machine: string, agentId: string, fields: Partial<AgentCardFields>) =>
+    saveRemoteAgentCard(requestSatelliteRaw, machine, agentId, fields),
+  getTeaching: (machine: string) =>
+    readRemoteDispatcherTeaching(requestSatelliteRaw, machine),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {
