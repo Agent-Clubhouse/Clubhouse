@@ -7,13 +7,8 @@
  */
 import { test, expect, _electron as electron, Page } from '@playwright/test';
 import { launchApp } from '../launch';
-import * as path from 'path';
-import * as fs from 'fs';
 import { plainPairingPortRequest, sameCertFingerprint, tryPairOverTls } from './helpers';
 import { generateTestIdentity } from './tls-test-utils';
-
-const SCREENSHOTS_DIR = path.resolve(__dirname, 'screenshots');
-fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -31,10 +26,11 @@ test.setTimeout(120_000);
 test('app renders UI (not blank screen)', async () => {
   const root = window.locator('#root');
   await expect(root).toBeVisible({ timeout: 5_000 });
+  const titleBar = window.locator('[data-testid="title-bar"]');
+  await expect(titleBar).toBeVisible({ timeout: 5_000 });
+  await expect(titleBar).toHaveText(/\S/, { timeout: 5_000 });
   const childCount = await root.evaluate((el) => el.children.length);
   expect(childCount).toBeGreaterThan(0);
-
-  await window.screenshot({ path: path.join(SCREENSHOTS_DIR, 'minimal-test.png') });
 });
 
 test('annex preload API is available', async () => {
