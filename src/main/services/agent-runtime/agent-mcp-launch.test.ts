@@ -42,7 +42,7 @@ const it = ownedRegistration(rawIt, 1, (promise) => { owner().observeRaw(promise
 const beforeEach = ownedRegistration(rawBeforeEach, 0, (promise) => { owner().observeRaw(promise); });
 
 const fixture = vi.hoisted(() => ({ agents: [] as DurableAgentConfig[], running: false, starts: [] as ChatDriverStartOptions[], sessions: [] as FakeChatDriverSession[], cacheAvailable: true, configGeneration: 0 }));
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => '/unused-synthetic-app' } }));
+vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) }, ipcMain: { handle: vi.fn() }, app: { getPath: () => '/unused-synthetic-app' } }));
 vi.mock('../agent-config', () => ({
   initializeDurableProject: vi.fn(async () => {}),
   agentConfigGeneration: () => fixture.configGeneration,
@@ -89,6 +89,7 @@ import { withAgentActivity, withAgentTransition } from '../agent-transition';
 import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
 import { registerAgentSettingsHandlers } from '../../ipc/agent-settings-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from '../../ipc/__test-utils__/mock-host-event';
 import { tryStartChatAgent, stopAllChatAgents } from './chat-spawn';
 import { FakeChatDriver, type FakeChatDriverSession } from './fake-chat-driver';
 import { registerChatDriver, clearChatDrivers } from './chat-drivers';
@@ -151,7 +152,8 @@ async function prepareMcpFixture(resources: McpFixtureResources): Promise<void> 
   resources.agentId = agent.id;
   agentRegistry.register(agent.id, { projectPath: root, orchestrator: 'copilot-cli', runtime: 'chat' });
   fixture.agents = [agent]; handlers = new Map();
-  vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: never) => { handlers.set(channel, handler); });
+  installTestHostEntryUrl();
+  vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: never) => { handlers.set(channel, wrapTestHostHandler(handler)); });
   registerAgentSettingsHandlers();
 }
 

@@ -8,6 +8,8 @@ import { IPC } from '../../shared/ipc-channels';
 import { hostDeletePatchArtifacts } from '../services/delete-patch-artifact-host';
 import { PatchArtifactError } from '../services/delete-patch-artifacts';
 import { registerDeletePatchHandlers } from './delete-patch-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { saveRemoteDeletePatch } from '../services/delete-patch-remote-save';
 import { deletePatchPreviewFixture } from '../../shared/__test-utils__/delete-patch-fixture';
 import { reserveDeletePatchSave } from '../services/delete-patch-save-budget';
@@ -18,11 +20,12 @@ vi.mock('../services/delete-patch-artifact-host', () => ({ hostDeletePatchArtifa
 const bytes = Buffer.from('host-resolved bytes');
 const artifact = { id: '11111111-1111-4111-8111-111111111111', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'), expiresAt: Date.now() + 86400000 };
 const entry = { artifact, output: { format: 'plain-patch', target: { agentId: 'gone-agent', projectId: 'gone-project' } } };
-function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) }); return { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; }
+function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: vi.fn(() => false), getType: () => 'window' }); return { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; }
 function handle(channel: string) { return vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1]; }
 function deferred<T>() { let resolve!: (v: T) => void; return { promise: new Promise<T>(done => { resolve = done; }), resolve: (v: T) => resolve(v) }; }
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   mocks.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(mocks.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(mocks.window as never);
   mocks.list.mockImplementation(async current => { current(); return [entry]; });
   mocks.read.mockImplementation(async (_id, offset, length, current) => { current(); const data = bytes.subarray(offset, offset + length); return { artifact, data, offset, eof: offset + data.length === bytes.length }; });
@@ -40,7 +43,7 @@ it('registers only local read/read/explicit Save and returns no original owner o
 });
 it.each(['subframe', 'unowned', 'destroyed'] as const)('refuses %s before storage or picker', async mode => {
   const e = event(); if (mode === 'subframe') Object.assign(e, { senderFrame: {} }); if (mode === 'unowned') vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null); if (mode === 'destroyed') vi.mocked(e.sender.isDestroyed).mockReturnValue(true);
-  for (const channel of [IPC.AGENT.LIST_RECOVERED_PATCHES, IPC.AGENT.READ_RECOVERED_PATCH, IPC.AGENT.SAVE_RECOVERED_PATCH]) await expect(handle(channel)(e, artifact)).rejects.toThrow('recovered_patch_human_window_required');
+  for (const channel of [IPC.AGENT.LIST_RECOVERED_PATCHES, IPC.AGENT.READ_RECOVERED_PATCH, IPC.AGENT.SAVE_RECOVERED_PATCH]) await expect(async () => handle(channel)(e, artifact)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   expect(hostDeletePatchArtifacts).not.toHaveBeenCalled(); expect(dialog.showSaveDialog).not.toHaveBeenCalled(); expect(fs.writeFile).not.toHaveBeenCalled();
 });
 it('uses the original focused main window and host-resolved name/bytes, with a final no-await fence', async () => {

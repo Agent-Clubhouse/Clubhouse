@@ -214,6 +214,7 @@ export function registerWindowHandlers(): void {
         preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
         contextIsolation: true,
         nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
         webviewTag: true,
         additionalArguments,
       },

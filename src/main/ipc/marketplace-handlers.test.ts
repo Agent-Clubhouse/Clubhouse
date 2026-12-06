@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
 }));
 
@@ -27,6 +28,7 @@ vi.mock('../services/custom-marketplace-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerMarketplaceHandlers } from './marketplace-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { settingsChanged } from '../telemetry/feature-events';
 import * as marketplaceService from '../services/marketplace-service';
 import * as pluginUpdateService from '../services/plugin-update-service';
@@ -37,9 +39,10 @@ describe('marketplace-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerMarketplaceHandlers();
   });

@@ -5,7 +5,7 @@ import { captureLegacySavePreviewSource, withLegacySavePreview } from '../servic
 import { LegacyPatchPreviews } from '../services/legacy-patch-preview';
 import { legacyPlainPatchRefusal } from '../services/legacy-plain-patch';
 import { captureDeletePatchControllerWindow } from './delete-patch-controller-window';
-import { withValidatedArgs, stringArg } from './validation';
+import { withHostValidatedArgs, stringArg } from './validation';
 const previews = new LegacyPatchPreviews(async (project, agent, current, lifetime) => {
   const source = await captureLegacySavePreviewSource(project, agent, lifetime); current();
   return { source, ignored: source.ignored.summary,
@@ -13,7 +13,7 @@ const previews = new LegacyPatchPreviews(async (project, agent, current, lifetim
     dispose: () => source.context.retire() };
 });
 export function registerLegacyPatchPreviewHandlers() {
-  ipcMain.handle(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT, withValidatedArgs([stringArg(), stringArg()], async (event, project, agent) => {
+  ipcMain.handle(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT, withHostValidatedArgs([stringArg(), stringArg()], async (event, project, agent) => {
     const window = captureDeletePatchControllerWindow(event);
     try { return await previews.preview(window, project, agent); }
     catch (error) { throw new Error(legacyPlainPatchRefusal(error).message); }

@@ -32,7 +32,7 @@ import * as dispatcher from '../services/dispatcher/dispatcher-service';
 import * as projectStore from '../services/project-store';
 import { listHelpersEverywhere } from '../services/helper-index';
 import * as permissionQueue from '../services/annex-permission-queue';
-import { withValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
+import { withHostSender, withHostValidatedArgs, stringArg, objectArg, arrayArg, numberArg, booleanArg, type ArgValidator } from './validation';
 import { isAccessLevel, type AccessLevel } from '../../shared/agent-access';
 import { withSavedAccess } from '../services/free-agent-settings';
 import { ATTR } from '../../shared/telemetry/attributes';
@@ -243,7 +243,7 @@ function remoteDurableTarget(projectRef: string, agentId: string): { machine: st
 
 export function registerAgentHandlers(): void {
   forwardConfigChanges();
-  ipcMain.handle(IPC.AGENT.LIST_DURABLE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.LIST_DURABLE, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       // Controller helpers live in an isolated store and never appear in regular agent/project UIs (#4749).
@@ -260,7 +260,7 @@ export function registerAgentHandlers(): void {
   // calls this after (re)loading durable agents to reconcile status, so a
   // reopened window shows running agents as 'running' immediately instead of
   // waiting for the next poll tick or hook event.
-  ipcMain.handle(IPC.AGENT.GET_RUNNING_STATUSES, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_RUNNING_STATUSES, withHostValidatedArgs(
     [arrayArg(stringArg())],
     async (_event, agentIds) => {
       return agentSystem.getRunningAgentIds(agentIds);
@@ -269,7 +269,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.CREATE_DURABLE,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), booleanArg({ optional: true }), stringArg({ optional: true }), accessRequestArg, arrayArg(stringArg(), { optional: true }), objectArg({ optional: true }), objectArg<Record<string, unknown>>({ optional: true }), objectArg<Record<string, unknown>>({ optional: true })],
       async (_event, projectPath, name, color, model, useWorktree, orchestrator, access, mcpIds, mcpConfigs, worktreeOptions, creationOptions) => tel.flow(
         'clubhouse.agent.create',
@@ -294,7 +294,7 @@ export function registerAgentHandlers(): void {
   // Asynchronous create (#2226): the id comes back at once, in the 'creating'
   // state; stages, including ready or failed, arrive on DURABLE_CREATION_EVENT.
   forwardCreationEvents();
-  ipcMain.handle(IPC.AGENT.DELETE_DURABLE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DELETE_DURABLE, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       assertNotDispatcher(projectPath, agentId, 'deleted');
@@ -308,7 +308,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.RENAME_DURABLE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.RENAME_DURABLE, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, projectPath, agentId, newName) => {
       return agentConfig.renameDurable(projectPath, agentId, newName);
@@ -317,7 +317,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.UPDATE_DURABLE,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), objectArg<{ name?: string; color?: string; icon?: string | null; emoji?: string | null }>()],
       async (_event, projectPath, agentId, updates) => {
         return agentConfig.updateDurable(projectPath, agentId, updates);
@@ -325,7 +325,7 @@ export function registerAgentHandlers(): void {
     ),
   );
 
-  ipcMain.handle(IPC.AGENT.PICK_ICON, async () => {
+  ipcMain.handle(IPC.AGENT.PICK_ICON, withHostSender(async () => {
     const win = BrowserWindow.getFocusedWindow();
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
@@ -344,9 +344,9 @@ export function registerAgentHandlers(): void {
     const mime = mimeMap[ext] || 'image/png';
     const data = await fsp.readFile(filePath);
     return `data:${mime};base64,${data.toString('base64')}`;
-  });
+  }));
 
-  ipcMain.handle(IPC.AGENT.SAVE_ICON, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SAVE_ICON, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ maxLength: ICON_DATA_URL_MAX_LENGTH })],
     async (_event, projectPath, agentId, dataUrl) => {
       const filename = await agentConfig.saveAgentIcon(projectPath, agentId, dataUrl);
@@ -356,14 +356,14 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_ICON, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_ICON, withHostValidatedArgs(
     [stringArg()],
     async (_event, filename) => {
       return agentConfig.readAgentIconData(filename);
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.REMOVE_ICON, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REMOVE_ICON, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       return agentConfig.removeAgentIcon(projectPath, agentId);
@@ -371,22 +371,22 @@ export function registerAgentHandlers(): void {
   ));
 
   // Clubhouse permissions (#2971): the user's own surface, so no grant check applies.
-  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, () => grantToolMap());
-  ipcMain.handle(IPC.AGENT.GET_GRANTS, withValidatedArgs([stringArg(), stringArg()],
+  ipcMain.handle(IPC.AGENT.GET_GRANT_TOOLS, withHostSender(() => grantToolMap()));
+  ipcMain.handle(IPC.AGENT.GET_GRANTS, withHostValidatedArgs([stringArg(), stringArg()],
     async (_event, projectPath, agentId) => readAgentGrants(projectPath, agentId)));
-  ipcMain.handle(IPC.AGENT.SET_GRANT, withValidatedArgs([stringArg(), stringArg(), objectArg<Omit<GrantChange, 'by' | 'at'>>()],
+  ipcMain.handle(IPC.AGENT.SET_GRANT, withHostValidatedArgs([stringArg(), stringArg(), objectArg<Omit<GrantChange, 'by' | 'at'>>()],
     async (_event, projectPath, agentId, change) => setAgentGrant(projectPath, agentId, change)));
-  ipcMain.handle(IPC.AGENT.RESET_GRANTS, withValidatedArgs([stringArg(), stringArg()],
+  ipcMain.handle(IPC.AGENT.RESET_GRANTS, withHostValidatedArgs([stringArg(), stringArg()],
     async (_event, projectPath, agentId) => resetAgentGrants(projectPath, agentId)));
   // Permission requests in Needs you (#2970).
-  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, () => listGrantRequests());
-  ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
+  ipcMain.handle(IPC.AGENT.LIST_GRANT_REQUESTS, withHostSender(() => listGrantRequests()));
+  ipcMain.handle(IPC.AGENT.ANSWER_GRANT_REQUEST, withHostValidatedArgs([stringArg({ maxLength: 200 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
     async (_event, requestId, allow, updateMode, reviewedDigest) => {
       if (updateMode !== undefined && updateMode !== 'now' && updateMode !== 'when_idle') throw new Error('Invalid update restart choice');
       return answerGrantRequest(requestId, allow, updateMode === 'now' ? 'now' : updateMode === 'when_idle' ? 'when_idle' : undefined, undefined, reviewedDigest);
     }));
 
-  ipcMain.handle(IPC.AGENT.GET_DURABLE_CONFIG, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_DURABLE_CONFIG, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, forLaunch) => {
       const remote = remoteDurableTarget(projectPath, agentId);
@@ -398,7 +398,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.UPDATE_DURABLE_CONFIG, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.UPDATE_DURABLE_CONFIG, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<DurableConfigUpdates>()],
     async (_event, projectPath, agentId, updates) => {
       const remote = remoteDurableTarget(projectPath, agentId);
@@ -410,7 +410,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.REORDER_DURABLE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REORDER_DURABLE, withHostValidatedArgs(
     [stringArg(), arrayArg(stringArg())],
     async (_event, projectPath, orderedIds) => {
       const result = await agentConfig.reorderDurable(projectPath, orderedIds);
@@ -419,7 +419,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_WORKTREE_STATUS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_WORKTREE_STATUS, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       return agentConfig.getWorktreeStatus(projectPath, agentId);
@@ -428,7 +428,7 @@ export function registerAgentHandlers(): void {
 
   // One delete for every mode (#3182): main settles the helpers, stops the
   // agent and deletes it, so a dispose choice can't be lost between steps.
-  ipcMain.handle(IPC.AGENT.DELETE_AGENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DELETE_AGENT, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, projectPath, agentId, mode, helperChoice, previewReference): Promise<AgentDeleteResult> => {
       assertNotDispatcher(projectPath, agentId, 'deleted');
@@ -458,7 +458,7 @@ export function registerAgentHandlers(): void {
   // --- Helpers (#2224) ---
 
   // Helpers in every registered project (#2514), each with the project its row is in.
-  ipcMain.handle(IPC.AGENT.LIST_HELPERS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.LIST_HELPERS, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true }), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, recursive, includeDisposed): Promise<HelperInProject[]> => {
       const entries = (await listHelpersEverywhere(projectPath, agentId, { recursive, includeDisposed }))
@@ -472,7 +472,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.RESOLVE_HELPERS_FOR_DELETE, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, choice, dryRun) => {
       if (choice !== 'dispose' && choice !== 'keep') {
@@ -486,12 +486,12 @@ export function registerAgentHandlers(): void {
 
   // --- Disposing helpers from the UI (#2232) ---
 
-  ipcMain.handle(IPC.AGENT.GET_DISPOSE_CHECKS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_DISPOSE_CHECKS, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => agentConfig.getDisposeChecks(projectPath, agentId),
   ));
 
-  ipcMain.handle(IPC.AGENT.DISPOSE_HELPER, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DISPOSE_HELPER, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true }), objectArg<HelperDisposeChecks>({
       optional: true,
       validate: (v, name) => {
@@ -505,7 +505,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.REPORT_DISPOSE_DECISION, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REPORT_DISPOSE_DECISION, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, projectPath, helperId, decision) => {
       if (decision !== 'disposed' && decision !== 'declined') throw new Error(`Unknown decision: ${decision}`);
@@ -515,11 +515,11 @@ export function registerAgentHandlers(): void {
 
   // --- Helper starts waiting on the user (#2234) ---
 
-  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, () => listStartRequests());
+  ipcMain.handle(IPC.AGENT.LIST_HELPER_START_REQUESTS, withHostSender(() => listStartRequests()));
 
   // Main looks the request up by id within the project and uses it up once;
   // nothing but the two ids comes from the renderer.
-  ipcMain.handle(IPC.AGENT.APPROVE_HELPER_START, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.APPROVE_HELPER_START, withHostValidatedArgs(
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 200 })],
     async (_event, projectPath, requestId) => {
       const result = await approveHelperStart(projectPath, requestId);
@@ -528,13 +528,13 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.DECLINE_HELPER_START, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DECLINE_HELPER_START, withHostValidatedArgs(
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 200 })],
     async (_event, projectPath, requestId) => declineHelperStart(projectPath, requestId),
   ));
 
 
-  ipcMain.handle(IPC.AGENT.REMOVE_DISPOSED, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REMOVE_DISPOSED, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       const config = await agentConfig.getDurableConfig(projectPath, agentId);
@@ -548,7 +548,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.REMOVE_DISPOSED_MANY, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REMOVE_DISPOSED_MANY, withHostValidatedArgs(
     [arrayArg(objectArg<{ projectPath: string; agentId: string }>({
       validate: (v, name) => {
         if (typeof v.projectPath !== 'string' || typeof v.agentId !== 'string' || !v.projectPath || !v.agentId) {
@@ -575,12 +575,12 @@ export function registerAgentHandlers(): void {
 
   // --- Orchestration policy (#2228) ---
 
-  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATION_POLICY, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATION_POLICY, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => orchestrationPolicy.getOrchestrationPolicy(projectPath, agentId),
   ));
 
-  ipcMain.handle(IPC.AGENT.SET_ORCHESTRATION_POLICY, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SET_ORCHESTRATION_POLICY, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<Record<string, unknown>>()],
     async (_event, projectPath, agentId, patch) => {
       assertNotDispatcher(projectPath, agentId, 'given orchestration settings');
@@ -590,7 +590,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.TURN_OFF_ORCHESTRATION, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.TURN_OFF_ORCHESTRATION, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg(), booleanArg({ optional: true })],
     async (_event, projectPath, agentId, choice, force) => {
       assertNotDispatcher(projectPath, agentId, 'given orchestration settings');
@@ -603,7 +603,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.RESOLVE_HELPER_ACCESS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.RESOLVE_HELPER_ACCESS, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, projectPath, agentId, helperProvider) =>
       orchestrationPolicy.resolveHelperLaunchSettings(projectPath, agentId, { helperProvider }),
@@ -611,7 +611,7 @@ export function registerAgentHandlers(): void {
 
   // --- Orchestrator-based handlers ---
 
-  ipcMain.handle(IPC.AGENT.SPAWN_AGENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SPAWN_AGENT, withHostValidatedArgs(
     [objectArg<SpawnAgentParams>({
       validate: (v, name) => {
         if (typeof v.agentId !== 'string' || !v.agentId) throw new Error(`${name}.agentId must be a non-empty string`);
@@ -660,7 +660,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.SWITCH_RUNTIME, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SWITCH_RUNTIME, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, projectId, agentId, mode) => {
       const version = runtimeProjects.projectRegistryMutationState();
@@ -681,14 +681,14 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.KILL_AGENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.KILL_AGENT, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true })],
     async (_event, agentId, projectPath, waitForExit) => {
       await agentSystem.killAgent(agentId, projectPath, undefined, 'user', { waitForExit });
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_QUICK_SUMMARY, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_QUICK_SUMMARY, withHostValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
       return readQuickSummary(agentId);
@@ -698,11 +698,11 @@ export function registerAgentHandlers(): void {
   // Finished quick agents (#2467). Every window, and Annex, hears each change.
   onFinishedQuickAgentsChange((change) => broadcastToAllWindows(IPC.AGENT.FINISHED_QUICK_CHANGED, change));
 
-  ipcMain.handle(IPC.AGENT.FINISHED_QUICK_HYDRATE, withValidatedArgs([objectArg()], (_event, legacy: unknown) =>
+  ipcMain.handle(IPC.AGENT.FINISHED_QUICK_HYDRATE, withHostValidatedArgs([objectArg()], (_event, legacy: unknown) =>
     hydrateFinishedQuickAgents(legacy),
   ));
 
-  ipcMain.handle(IPC.AGENT.FINISHED_QUICK_APPLY, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.FINISHED_QUICK_APPLY, withHostValidatedArgs(
     [stringArg({ maxLength: 128 }), numberArg({ integer: true, min: 1 }), objectArg()],
     (_event, clientId: string, seq: number, rawOp: unknown) => {
       const op = parseFinishedQuickAgentOp(rawOp);
@@ -711,7 +711,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_MODEL_OPTIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_MODEL_OPTIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true })],
     async (_event, projectPath, orchestrator) => {
       const provider = await agentSystem.resolveOrchestrator(projectPath, orchestrator);
@@ -719,23 +719,23 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_CONTEXT_WINDOW_OPTIONS, withHostValidatedArgs(
     [stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, projectPath, orchestrator, model) => contextWindowOptionsFor(projectPath, orchestrator, model),
   ));
 
-  ipcMain.handle(IPC.AGENT.CHECK_ORCHESTRATOR, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.CHECK_ORCHESTRATOR, withHostValidatedArgs(
     [stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, projectPath, orchestrator) => {
       return agentSystem.checkAvailability(projectPath, orchestrator);
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATORS, async () => {
+  ipcMain.handle(IPC.AGENT.GET_ORCHESTRATORS, withHostSender(async () => {
     return agentSystem.getAvailableOrchestrators();
-  });
+  }));
 
-  ipcMain.handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_SUMMARY_INSTRUCTION, withHostValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
       return buildSummaryInstruction(agentId);
@@ -743,7 +743,7 @@ export function registerAgentHandlers(): void {
   ));
 
   // A remote run (#4668) is read from the host's run records over the pinned connection.
-  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT, withHostValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
       const remote = remoteRunTarget(agentId);
@@ -752,7 +752,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_TRANSCRIPT_INFO, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_TRANSCRIPT_INFO, withHostValidatedArgs(
     [stringArg()],
     async (_event, agentId) => {
       const remote = remoteRunTarget(agentId);
@@ -761,7 +761,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_PAGE, withHostValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 })],
     async (_event, agentId, offset, limit) => {
       const remote = remoteRunTarget(agentId);
@@ -770,7 +770,7 @@ export function registerAgentHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_FROM, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_TRANSCRIPT_FROM, withHostValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 0 })],
     async (_event, agentId, cursor) => {
       const remote = remoteRunTarget(agentId);
@@ -783,7 +783,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.LIST_SESSIONS,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), stringArg({ optional: true })],
       async (_event, projectPath, agentId, orchestrator) => {
         return agentSystem.listSessions(projectPath, agentId, orchestrator);
@@ -793,7 +793,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.UPDATE_SESSION_NAME,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
       async (_event, projectPath, agentId, sessionId, friendlyName) => {
         return agentConfig.updateSessionName(projectPath, agentId, sessionId, friendlyName ?? null);
@@ -805,7 +805,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.READ_SESSION_TRANSCRIPT,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), stringArg(), numberArg({ integer: true, min: 0 }), numberArg({ integer: true, min: 1 }), stringArg({ optional: true })],
       async (_event, projectPath, agentId, sessionId, offset, limit, orchestrator) => {
         try {
@@ -829,7 +829,7 @@ export function registerAgentHandlers(): void {
 
   ipcMain.handle(
     IPC.AGENT.GET_SESSION_SUMMARY,
-    withValidatedArgs(
+    withHostValidatedArgs(
       [stringArg(), stringArg(), stringArg(), stringArg({ optional: true })],
       async (_event, projectPath, agentId, sessionId, orchestrator) => {
         // Local per-stage timing (#2277): counts and durations only, never content or paths
@@ -874,7 +874,7 @@ export function registerAgentHandlers(): void {
   // client, so durable agents stalled for the full queue timeout and then
   // re-prompted forever (issue #1553).
 
-  ipcMain.handle(IPC.AGENT.LIST_PENDING_PERMISSIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.LIST_PENDING_PERMISSIONS, withHostValidatedArgs(
     [stringArg({ optional: true })],
     async (_event, agentId) => (
       agentId === undefined
@@ -883,7 +883,7 @@ export function registerAgentHandlers(): void {
     ),
   ));
 
-  ipcMain.handle(IPC.AGENT.RESOLVE_PENDING_PERMISSION, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.RESOLVE_PENDING_PERMISSION, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg()],
     async (_event, agentId, requestId, decision) => {
       // `decision` is validated as a non-empty string by withValidatedArgs;
@@ -915,14 +915,14 @@ export function registerAgentHandlers(): void {
 
   // ── Backup & recovery ──────────────────────────────────────────────
 
-  ipcMain.handle(IPC.AGENT.GET_BACKUP_INFO, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_BACKUP_INFO, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       return agentConfig.getBackupInfo(projectPath);
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.RESTORE_FROM_BACKUP, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.RESTORE_FROM_BACKUP, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       const result = await agentConfig.restoreFromBackup(projectPath);

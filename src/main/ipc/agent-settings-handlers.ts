@@ -25,7 +25,7 @@ import { withAgentTransition } from '../services/agent-transition';
 import { peekDurableConfigs, getDurableConfig, peekCachedDurableConfig } from '../services/agent-config';
 import { getProjectConfigBreakdown, removePluginInjectionItem, saveProjectUserDefaults } from '../services/config-provenance-service';
 import { appLog } from '../services/log-service';
-import { withValidatedArgs, stringArg, objectArg, arrayArg } from './validation';
+import { withHostValidatedArgs, stringArg, objectArg, arrayArg } from './validation';
 
 /** Resolve a remote project reference (`remote||machine||projectId`), or null when local. */
 function remoteProjectRef(projectRef: string): { machine: string; projectId: string } | null {
@@ -234,7 +234,7 @@ export function registerAgentSettingsHandlers(): void {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error('codex_mcp_edit_document_retired');
     return documentOwner(event);
   };
-  ipcMain.handle(IPC.AGENT.READ_CODEX_MCP_VALUES, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_CODEX_MCP_VALUES, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg()], async (event, worktree, project, agent) => {
       const owner = codexOwner(event), current = () => { if (codexOwner(event) !== owner) throw new Error('codex_mcp_edit_document_retired'); };
       for (const [token, row] of codexReads) if (row.expires <= Date.now()) codexReads.delete(token);
@@ -247,7 +247,7 @@ export function registerAgentSettingsHandlers(): void {
       return visible;
     },
   ));
-  ipcMain.handle(IPC.AGENT.SAVE_CODEX_MCP_VALUES, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SAVE_CODEX_MCP_VALUES, withHostValidatedArgs(
     [stringArg(), arrayArg(objectArg(), { maxLength: 128 })], async (event, token: string, changes: unknown) => {
       const owner = codexOwner(event), original = codexReads.get(token);
       if (!original || original.owner !== owner || original.expires <= Date.now()) return { status: 'read_retired' };
@@ -265,7 +265,7 @@ export function registerAgentSettingsHandlers(): void {
       }
     },
   ));
-  ipcMain.handle(IPC.AGENT.READ_INSTRUCTIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_INSTRUCTIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (event, worktreePath, projectPath, agentId) => {
       const owner = documentOwner(event);
@@ -283,12 +283,12 @@ export function registerAgentSettingsHandlers(): void {
         () => auditChanged('agent', 'agent.instructions', projectAuditTarget(worktreePath)));
     },
   ));
-  ipcMain.handle(IPC.AGENT.SAVE_INSTRUCTIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SAVE_INSTRUCTIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ minLength: 0 })],
     async (event, token, content) => instructions.save(documentOwner(event), token, content),
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_MCP_CONFIG, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_MCP_CONFIG, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, projectPath, agentId) => {
       const remote = remoteAgentRef(worktreePath, projectPath, agentId);
@@ -299,21 +299,21 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.LIST_SKILLS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.LIST_SKILLS, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, false, (conventions) => agentSettings.listSkills(worktreePath, conventions));
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_PERMISSIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_PERMISSIONS, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true })],
     async (_event, worktreePath, projectPath) => {
       return agentSettings.readPermissions(worktreePath, await getConventions(projectPath));
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.SAVE_PERMISSIONS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SAVE_PERMISSIONS, withHostValidatedArgs(
     [stringArg(), objectArg<{ allow?: string[]; deny?: string[] }>(), stringArg({ optional: true })],
     async (_event, worktreePath, permissions, projectPath) => {
       await auditChanged('agent', 'agent.permissions', projectAuditTarget(worktreePath));
@@ -323,21 +323,21 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- Skill content CRUD ---
 
-  ipcMain.handle(IPC.AGENT.READ_SKILL_CONTENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_SKILL_CONTENT, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, skillName, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, false, (conventions) => agentSettings.readSkillContent(worktreePath, skillName, conventions));
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.WRITE_SKILL_CONTENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.WRITE_SKILL_CONTENT, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, skillName, content, projectPath, agentId) => {
       return withSkillTarget(worktreePath, projectPath, agentId, true, (conventions) => agentSettings.writeSkillContent(worktreePath, skillName, content, conventions));
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.DELETE_SKILL, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DELETE_SKILL, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, skillName, projectPath, agentId) => {
       const remote = remoteAgentRef(worktreePath, projectPath, agentId);
@@ -351,21 +351,21 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- MCP raw JSON ---
 
-  ipcMain.handle(IPC.AGENT.READ_MCP_RAW_JSON, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_MCP_RAW_JSON, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, projectPath, agentId) => {
       return agentSettings.readMcpRawJson(worktreePath, (await getMcpContext(worktreePath, projectPath, agentId)).conventions);
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.GET_MCP_SHADOW_WARNING, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_MCP_SHADOW_WARNING, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, projectPath, agentId) => {
       return agentSettings.getMcpShadowWarning(worktreePath, (await getMcpContext(worktreePath, projectPath, agentId)).conventions);
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.WRITE_MCP_RAW_JSON, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.WRITE_MCP_RAW_JSON, withHostValidatedArgs(
     [stringArg(), stringArg({ minLength: 0 }), stringArg({ optional: true }), stringArg({ optional: true })],
     async (_event, worktreePath, content, projectPath, agentId) => {
       return saveAgentMcp(worktreePath, content, projectPath, agentId);
@@ -374,7 +374,7 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- Project-level agent defaults ---
 
-  ipcMain.handle(IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_PROJECT_AGENT_DEFAULTS, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       return agentSettings.readProjectAgentDefaults(projectPath);
@@ -383,7 +383,7 @@ export function registerAgentSettingsHandlers(): void {
 
   // No whole-object write (#3262): the page saves changed fields, plugins their own parts.
 
-  ipcMain.handle(IPC.AGENT.SAVE_PROJECT_USER_DEFAULTS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SAVE_PROJECT_USER_DEFAULTS, withHostValidatedArgs(
     [stringArg(), objectArg<ProjectAgentDefaultsPatch>()],
     async (_event, projectPath, patch) => {
       await saveProjectUserDefaults(projectPath, patch);
@@ -391,7 +391,7 @@ export function registerAgentSettingsHandlers(): void {
   ));
 
   // The plugin agentConfig API's writes (#3262): only that plugin's parts, in the defaults queue.
-  ipcMain.handle(IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.UPDATE_PLUGIN_AGENT_DEFAULTS, withHostValidatedArgs(
     [stringArg(), stringArg({ maxLength: 128 }), objectArg<PluginAgentDefaultsParts>()],
     async (_event, projectPath, pluginId, parts) => {
       // The id goes into tags, block markers and MCP name prefixes, so it must be a manifest id.
@@ -406,7 +406,7 @@ export function registerAgentSettingsHandlers(): void {
   ));
 
   // The plugin agentConfig API's instructions and MCP servers, as attributed parts (#3245).
-  ipcMain.handle(IPC.AGENT.SET_PLUGIN_MANAGED_PARTS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.SET_PLUGIN_MANAGED_PARTS, withHostValidatedArgs(
     [stringArg(), stringArg({ maxLength: 128 }), objectArg<PluginManagedPartsUpdate>()],
     async (_event, projectPath, pluginId, update) => {
       if (!isValidPluginId(pluginId)) throw new Error('Not a plugin id.');
@@ -421,7 +421,7 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.READ_PLUGIN_MANAGED_PARTS, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_PLUGIN_MANAGED_PARTS, withHostValidatedArgs(
     [stringArg(), stringArg({ maxLength: 128 })],
     async (_event, projectPath, pluginId) => {
       if (!isValidPluginId(pluginId)) throw new Error('Not a plugin id.');
@@ -436,7 +436,7 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- Project source skills and agent templates: the plugin agentConfig API's inject and remove (#2901) ---
 
-  ipcMain.handle(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.WRITE_SOURCE_SKILL_CONTENT, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ minLength: 0 })],
     async (_event, projectPath, skillName, content) => {
       const remote = remoteProjectRef(projectPath);
@@ -448,7 +448,7 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.DELETE_SOURCE_SKILL, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DELETE_SOURCE_SKILL, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, skillName) => {
       const remote = remoteProjectRef(projectPath);
@@ -460,7 +460,7 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.WRITE_SOURCE_AGENT_TEMPLATE_CONTENT, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ minLength: 0 })],
     async (_event, projectPath, agentName, content) => {
       const remote = remoteProjectRef(projectPath);
@@ -472,7 +472,7 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.DELETE_SOURCE_AGENT_TEMPLATE, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentName) => {
       const remote = remoteProjectRef(projectPath);
@@ -486,7 +486,7 @@ export function registerAgentSettingsHandlers(): void {
 
   // --- Project config breakdown with provenance ---
 
-  ipcMain.handle(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.GET_PROJECT_CONFIG_BREAKDOWN, withHostValidatedArgs(
     [stringArg(), arrayArg(stringArg())],
     async (_event, projectPath: string, knownPluginIds: string[]) => {
       const remote = remoteProjectRef(projectPath);
@@ -497,7 +497,7 @@ export function registerAgentSettingsHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.REMOVE_PLUGIN_INJECTION_ITEM, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, projectPath: string, itemId: string, expectedValue?: string) => {
       const remote = remoteProjectRef(projectPath);

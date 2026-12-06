@@ -2,6 +2,8 @@
 import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { IPC } from '../../shared/ipc-channels';
+import { HOST_SENDER_REFUSED_ERROR } from './host-sender';
+import { TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 const m = vi.hoisted(() => ({ handles: new Map<string, (...args: any[]) => any>(), window: undefined as any, focus: undefined as any,
   picker: vi.fn(), capture: vi.fn(), withSource: vi.fn(), native: vi.fn(), liveSource: true }));
 vi.mock('electron', () => ({ ipcMain: { handle: (key: string, fn: (...args: any[]) => any) => m.handles.set(key, fn) },
@@ -10,12 +12,14 @@ vi.mock('../services/agent-config', () => ({ captureLegacySavePreviewSource: m.c
 let service: typeof import('./legacy-patch-preview-handlers'), event: any;
 beforeEach(async () => {
   vi.resetModules(); m.handles.clear(); vi.clearAllMocks(); m.liveSource = true;
-  const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' }); event = { sender, senderFrame: sender.mainFrame };
   m.window = { isDestroyed: () => false }; m.focus = m.window;
   m.capture.mockImplementation(async (_project, _agent, current) => ({ context: { beforeSource: () => { current(); if (!m.liveSource) throw new Error('source_changed'); }, retire: vi.fn() },
     ignored: { summary: { files: 1, folders: 1, namedFiles: ['.env'], moreNamedFiles: 0, folderNames: ['deps/'], moreFolders: 0, otherFiles: 0 } }, source: { current: () => { if (!m.liveSource) throw new Error('source_changed'); } } }));
   m.withSource.mockImplementation(async (_source, current, operation, admit) => { current(); admit(); return operation(); });
   m.picker.mockResolvedValue({ canceled: false, filePath: '/chosen/plain.patch' }); m.native.mockResolvedValue({ ok: true });
+  const { setHostEntryUrl } = await import('./host-sender');
+  setHostEntryUrl(TEST_HOST_ENTRY_URL);
   service = await import('./legacy-patch-preview-handlers'); service.registerLegacyPatchPreviewHandlers();
 });
 const preview = () => m.handles.get(IPC.AGENT.PREVIEW_DELETE_PATCH_EXPORT)!(event, '/registered/project', 'original-agent');
@@ -25,7 +29,7 @@ it('accepts the original main frame, returns only a detached opaque reference an
   expect(m.picker).toHaveBeenCalledWith(m.window, expect.objectContaining({ title: 'Save patch file' })); expect(m.native).toHaveBeenCalledWith('/chosen/plain.patch'); expect(m.withSource).toHaveBeenCalledOnce();
 });
 it('rejects a child frame before source reads, dialog or Save', async () => {
-  event.senderFrame = {}; await expect(preview()).rejects.toThrow('delete_patch_original_human_window_retired'); expect(m.capture).not.toHaveBeenCalled(); expect(m.picker).not.toHaveBeenCalled(); expect(m.native).not.toHaveBeenCalled();
+  event.senderFrame = {}; await expect(async () => preview()).rejects.toThrow(HOST_SENDER_REFUSED_ERROR); expect(m.capture).not.toHaveBeenCalled(); expect(m.picker).not.toHaveBeenCalled(); expect(m.native).not.toHaveBeenCalled();
 });
 it.each(['navigation', 'window-replacement', 'source-change'])('refuses %s while the dialog is pending with zero native Save/effects', async mode => {
   const result = await preview(); let resolve!: (value: unknown) => void; m.picker.mockReturnValue(new Promise(r => { resolve = r; }));

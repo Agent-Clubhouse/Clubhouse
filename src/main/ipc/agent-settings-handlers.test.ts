@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as path from 'path';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
   app: { isPackaged: false, getPath: () => 'clubhouse-test-home' },
 }));
@@ -84,6 +85,7 @@ vi.mock('../services/log-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as agentSettings from '../services/agent-settings-service';
 import * as agentSystem from '../services/agent-system';
 import * as agentConfig from '../services/agent-config';
@@ -93,9 +95,10 @@ describe('agent-settings-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerAgentSettingsHandlers();
   });
@@ -193,7 +196,7 @@ describe('agent-settings-handlers', () => {
     const row = { id: 'a1', name: 'Bot', color: 'blue', createdAt: 'fixture', orchestrator: 'claude-code' as const, worktreePath: folder };
     const primary = path.join(folder, '.clubhouse', 'agents.json');
     let cached: typeof row | null = row, reads = 0;
-    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    const event = createMockHostEvent();
     try {
       await fs.mkdir(path.dirname(primary)); await fs.writeFile(primary, JSON.stringify([row]));
       await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
@@ -221,7 +224,7 @@ describe('agent-settings-handlers', () => {
     const fs = await import('fs/promises'), os = await import('os'), path = await import('path');
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'handler-instruction-'));
     const project = withProject ? path.join(folder, 'project') : undefined;
-    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    const event = createMockHostEvent();
     try {
       await fs.writeFile(path.join(folder, 'CLAUDE.md'), 'original');
       const view = await handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, project);
@@ -232,7 +235,7 @@ describe('agent-settings-handlers', () => {
     } finally { await fs.rm(folder, { recursive: true, force: true }); }
   });
   it('never treats a legacy save path as write authority', async () => {
-    const event = { sender: { isDestroyed: () => false, on: vi.fn(), once: vi.fn() }, senderFrame: { processId: 1, routingId: 1 } };
+    const event = createMockHostEvent();
     expect(await handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, path.resolve('worktree'), 'NEVER')).toEqual({ status: 'read_retired' });
     expect(agentSettings.writeClaudeMd).not.toHaveBeenCalled();
   });

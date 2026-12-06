@@ -9,7 +9,7 @@ import { appLog } from '../services/log-service';
 import { assertAllowedPath } from '../services/path-sandbox';
 import { editorSettings } from './settings-handlers';
 import type { FileSearchOptions } from '../../shared/types';
-import { booleanArg, numberArg, objectArg, stringArg, withValidatedArgs } from './validation';
+import { booleanArg, numberArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 import { tel } from '../telemetry/facade';
 import { classifyFsError, classifySearchError, editorBucket, flowClassifyingThrows } from '../telemetry/workspace';
 import { ATTR, countBucket } from '../../shared/telemetry/attributes';
@@ -42,7 +42,7 @@ async function fileOp<T>(op: FileOp, fn: () => Promise<T>): Promise<T> {
 export function registerFileHandlers(): void {
   // Explicit desktop viewing only. Plugin FilesAPI, agent and Annex file APIs
   // keep their existing scopes; this never authorizes editing or shell actions.
-  ipcMain.handle(IPC.FILE.PREVIEW, withValidatedArgs([stringArg({ maxLength: 1024 })], async (event, candidate: string) => {
+  ipcMain.handle(IPC.FILE.PREVIEW, withHostValidatedArgs([stringArg({ maxLength: 1024 })], async (event, candidate: string) => {
     if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) {
       throw new Error('File previews can only be opened from a local Clubhouse window');
     }
@@ -55,7 +55,7 @@ export function registerFileHandlers(): void {
     return { path: real, preview: await readChatFilePreview('', real) };
   }));
 
-  ipcMain.handle(IPC.FILE.READ_TREE, withValidatedArgs(
+  ipcMain.handle(IPC.FILE.READ_TREE, withHostValidatedArgs(
     [
       stringArg(),
       objectArg<{ includeHidden?: boolean; depth?: number }>({
@@ -82,7 +82,7 @@ export function registerFileHandlers(): void {
     })),
   ));
 
-  ipcMain.handle(IPC.FILE.READ, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read', async () => {
+  ipcMain.handle(IPC.FILE.READ, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read', async () => {
     await assertAllowedPath(filePath);
     try {
       return await fileService.readFile(filePath);
@@ -96,7 +96,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.WRITE, withValidatedArgs([stringArg(), stringArg({ minLength: 0 })], (_event, filePath: string, content: string) => fileOp('write', async () => {
+  ipcMain.handle(IPC.FILE.WRITE, withHostValidatedArgs([stringArg(), stringArg({ minLength: 0 })], (_event, filePath: string, content: string) => fileOp('write', async () => {
     await assertAllowedPath(filePath);
     try {
       await fileService.writeFile(filePath, content);
@@ -110,7 +110,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.READ_BINARY, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read_binary', async () => {
+  ipcMain.handle(IPC.FILE.READ_BINARY, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('read_binary', async () => {
     await assertAllowedPath(filePath);
     try {
       return await fileService.readBinary(filePath);
@@ -124,12 +124,12 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.SHOW_IN_FOLDER, withValidatedArgs([stringArg()], async (_event, filePath: string) => {
+  ipcMain.handle(IPC.FILE.SHOW_IN_FOLDER, withHostValidatedArgs([stringArg()], async (_event, filePath: string) => {
     await assertAllowedPath(filePath);
     shell.showItemInFolder(filePath);
   }));
 
-  ipcMain.handle(IPC.FILE.MKDIR, withValidatedArgs([stringArg()], (_event, dirPath: string) => fileOp('mkdir', async () => {
+  ipcMain.handle(IPC.FILE.MKDIR, withHostValidatedArgs([stringArg()], (_event, dirPath: string) => fileOp('mkdir', async () => {
     await assertAllowedPath(dirPath);
     try {
       await fileService.mkdir(dirPath);
@@ -143,7 +143,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.DELETE, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('delete', async () => {
+  ipcMain.handle(IPC.FILE.DELETE, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('delete', async () => {
     // A delete removes a link itself, not what it points at (#3177).
     await assertAllowedPath(filePath, { linkItself: true });
     try {
@@ -159,7 +159,7 @@ export function registerFileHandlers(): void {
   })));
 
   // The same path checks as a delete: a link goes to the Trash itself, not what it points at.
-  ipcMain.handle(IPC.FILE.TRASH, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('trash', async () => {
+  ipcMain.handle(IPC.FILE.TRASH, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('trash', async () => {
     await assertAllowedPath(filePath, { linkItself: true });
     try {
       await fileService.trash(filePath);
@@ -173,7 +173,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.RENAME, withValidatedArgs([stringArg(), stringArg()], (_event, oldPath: string, newPath: string) => fileOp('rename', async () => {
+  ipcMain.handle(IPC.FILE.RENAME, withHostValidatedArgs([stringArg(), stringArg()], (_event, oldPath: string, newPath: string) => fileOp('rename', async () => {
     // A rename moves a link itself, and replaces one at the destination (#3177).
     await assertAllowedPath(oldPath, { linkItself: true });
     await assertAllowedPath(newPath, { linkItself: true });
@@ -189,7 +189,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.COPY, withValidatedArgs([stringArg(), stringArg()], (_event, src: string, dest: string) => fileOp('copy', async () => {
+  ipcMain.handle(IPC.FILE.COPY, withHostValidatedArgs([stringArg(), stringArg()], (_event, src: string, dest: string) => fileOp('copy', async () => {
     await assertAllowedPath(src);
     await assertAllowedPath(dest);
     try {
@@ -204,7 +204,7 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.STAT, withValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('stat', async () => {
+  ipcMain.handle(IPC.FILE.STAT, withHostValidatedArgs([stringArg()], (_event, filePath: string) => fileOp('stat', async () => {
     await assertAllowedPath(filePath);
     try {
       return await fileService.stat(filePath);
@@ -218,15 +218,15 @@ export function registerFileHandlers(): void {
     }
   })));
 
-  ipcMain.handle(IPC.FILE.WATCH_START, withValidatedArgs([stringArg(), stringArg()], (event, watchId: string, glob: string) => {
+  ipcMain.handle(IPC.FILE.WATCH_START, withHostValidatedArgs([stringArg(), stringArg()], (event, watchId: string, glob: string) => {
     startWatch(watchId, glob, event.sender);
   }));
 
-  ipcMain.handle(IPC.FILE.WATCH_STOP, withValidatedArgs([stringArg()], (event, watchId: string) => {
+  ipcMain.handle(IPC.FILE.WATCH_STOP, withHostValidatedArgs([stringArg()], (event, watchId: string) => {
     stopWatch(watchId, event.sender.id);
   }));
 
-  ipcMain.handle(IPC.FILE.SEARCH, withValidatedArgs([
+  ipcMain.handle(IPC.FILE.SEARCH, withHostValidatedArgs([
     stringArg(),
     stringArg({ minLength: 0 }),
     objectArg<FileSearchOptions>({ optional: true }),
@@ -246,7 +246,7 @@ export function registerFileHandlers(): void {
     }, classifySearchError);
   }));
 
-  ipcMain.handle(IPC.FILE.OPEN_IN_EDITOR, withValidatedArgs([stringArg()], async (_event, filePath: string) => {
+  ipcMain.handle(IPC.FILE.OPEN_IN_EDITOR, withHostValidatedArgs([stringArg()], async (_event, filePath: string) => {
     await assertAllowedPath(filePath);
     const { editorCommand } = editorSettings.getSettings();
     return tel.flow('clubhouse.editor.open_external', { attrs: [ATTR.editorBucket(editorBucket(editorCommand))] }, () =>

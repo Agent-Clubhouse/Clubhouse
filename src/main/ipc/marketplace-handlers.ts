@@ -1,5 +1,5 @@
 import { marketplaceRendererBridge } from '../services/marketplace-renderer-bridge';
-import { BrowserWindow, ipcMain } from 'electron';
+import { ipcMain } from 'electron';
 import { settingsChanged } from '../telemetry/feature-events';
 import { IPC } from '../../shared/ipc-channels';
 import * as marketplaceService from '../services/marketplace-service';
@@ -14,21 +14,18 @@ import type {
 } from '../../shared/marketplace-types';
 import type { MarketplaceSettings } from '../../shared/types';
 import { isValidPluginId } from '../../shared/manifest-validator';
-import { withValidatedArgs, objectArg } from './validation';
+import { withHostSender, withHostValidatedArgs, objectArg } from './validation';
 
 export function registerMarketplaceHandlers(): void {
-  const localHost = (event: Electron.IpcMainInvokeEvent) => {
-    if (!BrowserWindow.fromWebContents(event.sender) || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('marketplace_local_host_window_required');
-  };
-  ipcMain.handle(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, (event, id, operation) => { localHost(event); return marketplaceRendererBridge.refreshManifest(event.sender, id, operation); });
-  ipcMain.handle(IPC.MARKETPLACE.HOST_CLAIM, (event, id, operation) => { localHost(event); marketplaceRendererBridge.claim(event.sender, id, operation); });
-  ipcMain.handle(IPC.MARKETPLACE.HOST_READY, event => { localHost(event); marketplaceRendererBridge.register(event.sender); });
-  ipcMain.handle(IPC.MARKETPLACE.HOST_REPLY, (event, reply) => { localHost(event); marketplaceRendererBridge.reply(event.sender, reply); });
-  ipcMain.handle(IPC.MARKETPLACE.FETCH_REGISTRY, async () => {
+  ipcMain.handle(IPC.MARKETPLACE.HOST_REFRESH_MANIFEST, withHostSender((event, id, operation) => marketplaceRendererBridge.refreshManifest(event.sender, id, operation)));
+  ipcMain.handle(IPC.MARKETPLACE.HOST_CLAIM, withHostSender((event, id, operation) => { marketplaceRendererBridge.claim(event.sender, id, operation); }));
+  ipcMain.handle(IPC.MARKETPLACE.HOST_READY, withHostSender((event) => { marketplaceRendererBridge.register(event.sender); }));
+  ipcMain.handle(IPC.MARKETPLACE.HOST_REPLY, withHostSender((event, reply) => { marketplaceRendererBridge.reply(event.sender, reply); }));
+  ipcMain.handle(IPC.MARKETPLACE.FETCH_REGISTRY, withHostSender(async () => {
     return marketplaceService.fetchRegistry();
-  });
+  }));
 
-  ipcMain.handle(IPC.MARKETPLACE.INSTALL_PLUGIN, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.INSTALL_PLUGIN, withHostValidatedArgs(
     [objectArg<MarketplaceInstallRequest>({
       validate: (v, name) => {
         if (typeof v.pluginId !== 'string' || !v.pluginId) throw new Error(`${name}.pluginId must be a non-empty string`);
@@ -43,11 +40,11 @@ export function registerMarketplaceHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, async () => {
+  ipcMain.handle(IPC.MARKETPLACE.CHECK_PLUGIN_UPDATES, withHostSender(async () => {
     return pluginUpdateService.checkForPluginUpdates();
-  });
+  }));
 
-  ipcMain.handle(IPC.MARKETPLACE.UPDATE_PLUGIN, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.UPDATE_PLUGIN, withHostValidatedArgs(
     [objectArg<PluginUpdateRequest>({
       validate: (v, name) => {
         if (typeof v.pluginId !== 'string' || !v.pluginId) throw new Error(`${name}.pluginId must be a non-empty string`);
@@ -60,11 +57,11 @@ export function registerMarketplaceHandlers(): void {
   ));
 
   // Custom marketplace CRUD
-  ipcMain.handle(IPC.MARKETPLACE.LIST_CUSTOM, async () => {
+  ipcMain.handle(IPC.MARKETPLACE.LIST_CUSTOM, withHostSender(async () => {
     return customMarketplaceService.listCustomMarketplaces();
-  });
+  }));
 
-  ipcMain.handle(IPC.MARKETPLACE.ADD_CUSTOM, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.ADD_CUSTOM, withHostValidatedArgs(
     [objectArg<CustomMarketplaceAddRequest>({
       validate: (v, name) => {
         if (typeof v.name !== 'string' || !v.name) throw new Error(`${name}.name must be a non-empty string`);
@@ -76,7 +73,7 @@ export function registerMarketplaceHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.MARKETPLACE.REMOVE_CUSTOM, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.REMOVE_CUSTOM, withHostValidatedArgs(
     [objectArg<CustomMarketplaceRemoveRequest>({
       validate: (v, name) => {
         if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
@@ -87,7 +84,7 @@ export function registerMarketplaceHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.MARKETPLACE.TOGGLE_CUSTOM, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.TOGGLE_CUSTOM, withHostValidatedArgs(
     [objectArg<CustomMarketplaceToggleRequest>({
       validate: (v, name) => {
         if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
@@ -99,7 +96,7 @@ export function registerMarketplaceHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, async () => {
+  ipcMain.handle(IPC.MARKETPLACE.FETCH_CUSTOM_REGISTRIES, withHostSender(async () => {
     const customs = await customMarketplaceService.listCustomMarketplaces();
     const { showBetaPlugins } = marketplaceService.getMarketplaceSettings();
     const allCustoms = showBetaPlugins
@@ -107,13 +104,13 @@ export function registerMarketplaceHandlers(): void {
       : customs;
     const result = await marketplaceService.fetchAllRegistries(allCustoms);
     return result.custom;
-  });
+  }));
 
-  ipcMain.handle(IPC.MARKETPLACE.GET_SETTINGS, async () => {
+  ipcMain.handle(IPC.MARKETPLACE.GET_SETTINGS, withHostSender(async () => {
     return marketplaceService.getMarketplaceSettings();
-  });
+  }));
 
-  ipcMain.handle(IPC.MARKETPLACE.SAVE_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.MARKETPLACE.SAVE_SETTINGS, withHostValidatedArgs(
     [objectArg<MarketplaceSettings>({
       validate: (v, name) => {
         if (typeof v.showBetaPlugins !== 'boolean') throw new Error(`${name}.showBetaPlugins must be a boolean`);

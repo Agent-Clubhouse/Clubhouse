@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
 }));
 
@@ -17,6 +18,7 @@ vi.mock('../services/pty-manager', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerPtyHandlers } from './pty-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as ptyManager from '../services/pty-manager';
 
 describe('pty-handlers', () => {
@@ -25,13 +27,14 @@ describe('pty-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handleHandlers = new Map();
     onHandlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handleHandlers.set(channel, handler);
+      handleHandlers.set(channel, wrapTestHostHandler(handler));
     });
     vi.mocked(ipcMain.on).mockImplementation(((channel: string, handler: any) => {
-      onHandlers.set(channel, handler);
+      onHandlers.set(channel, wrapTestHostHandler(handler));
     }) as any);
     registerPtyHandlers();
   });

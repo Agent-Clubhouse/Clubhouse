@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { DELETE_PATCH_LIMITS, DeletePatchArtifacts } from '../services/delete-patch-artifacts';
 import { registerDeletePatchHandlers } from './delete-patch-handlers';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
 const fixture = vi.hoisted(() => ({ store: undefined as DeletePatchArtifacts | undefined, root: '', window: { isDestroyed: () => false } }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => fixture.window, getFocusedWindow: () => fixture.window }, ipcMain: { handle: vi.fn() }, dialog: { showSaveDialog: vi.fn() } }));
@@ -25,9 +26,10 @@ it.each(['cancel', 'expire', 'retire', 'save'] as const)('keeps storage recovery
     await store.close(); store = new DeletePatchArtifacts(options); fixture.store = store;
     // Reopen from app data; no project, worktree, agent or former remote session is available.
     expect(await store.listForLocalHuman(() => {})).toEqual([{ artifact: reference }]);
+    installTestHostEntryUrl();
     vi.mocked(ipcMain.handle).mockClear(); registerDeletePatchHandlers();
     const save = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === IPC.AGENT.SAVE_RECOVERED_PATCH)![1];
-    const frame = {}, sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+    const frame = { url: TEST_HOST_ENTRY_URL }, sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, getType: () => 'window' });
     const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
     let pick!: (value: { canceled: boolean; filePath: string }) => void;
     vi.mocked(dialog.showSaveDialog).mockImplementationOnce(() => new Promise(resolve => { pick = resolve; }));

@@ -14,6 +14,7 @@ vi.mock('electron', () => ({
   BrowserWindow: {
     getFocusedWindow: vi.fn(() => ({ id: 1 })),
     getAllWindows: vi.fn(() => []),
+    fromWebContents: vi.fn(() => ({ isDestroyed: () => false })),
   },
 }));
 
@@ -141,6 +142,7 @@ vi.mock('../services/dispatcher/dispatcher-service', () => ({
 import { ipcMain, dialog, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { CONFIG_CHANGE_DEBOUNCE_MS, registerAgentHandlers } from './agent-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { recordStartRequest, _resetStartRequestsForTesting } from '../services/helper-start-requests';
 import { removeDisposedHelpersOf } from '../services/disposed-helper-cleanup';
 import * as agentConfig from '../services/agent-config';
@@ -169,9 +171,11 @@ describe('agent-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerAgentHandlers();
   });
@@ -1277,9 +1281,11 @@ describe('agent-handlers: finished quick agents (#2467)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerAgentHandlers();
   });

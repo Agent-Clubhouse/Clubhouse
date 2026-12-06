@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, shell: { showItemInFolder: vi.fn() } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: vi.fn() },
+  shell: { showItemInFolder: vi.fn() },
+}));
 vi.mock('../services/file-service', () => ({
   readTree: vi.fn(),
   readFile: vi.fn(),
@@ -41,17 +45,19 @@ import { IPC } from '../../shared/ipc-channels';
 import * as fileService from '../services/file-service';
 import { assertAllowedPath } from '../services/path-sandbox';
 import { registerFileHandlers } from './file-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 
 let handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
 const errno = (code: string) => Object.assign(new Error(`${code}: /Users/x/secret`), { code });
 const values = (c: { attrs: Array<{ key: string; value: unknown }> }) => Object.fromEntries(c.attrs.map((a) => [a.key, a.value]));
 
 beforeEach(() => {
+  installTestHostEntryUrl();
   rec.counts = [];
   rec.flows = [];
   handlers = new Map();
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, fn: (...a: unknown[]) => Promise<unknown>) => {
-    handlers.set(channel, fn);
+    handlers.set(channel, wrapTestHostHandler(fn));
   }) as never);
   registerFileHandlers();
 });

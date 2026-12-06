@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { app, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { PluginManifest } from '../../shared/plugin-types';
 import { registerPluginHandlers } from './plugin-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import * as registry from '../services/plugin-manifest-registry';
 
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
@@ -39,10 +40,12 @@ async function boot(externalEnabled: boolean, safeMode = false) {
 }
 
 function invoke(channel: string, ...args: unknown[]) {
-  return handlers.get(channel)!({}, ...args);
+  return handlers.get(channel)!(createMockHostEvent(), ...args);
 }
 
 beforeEach(async () => {
+  installTestHostEntryUrl();
+  vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({ isDestroyed: () => false } as never);
   home = await fs.mkdtemp(path.join(os.tmpdir(), 'clubhouse-plugin-identity-'));
   process.env.CLUBHOUSE_PLUGINS_DIR = path.join(home, 'plugins');
   vi.spyOn(app, 'getPath').mockReturnValue(home);
