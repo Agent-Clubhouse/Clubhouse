@@ -8,6 +8,10 @@ vi.mock('fs/promises', () => ({
   writeFile: vi.fn(),
   mkdir: vi.fn(),
   stat: vi.fn(),
+  lstat: vi.fn(),
+  realpath: vi.fn(),
+  open: vi.fn(),
+  rename: vi.fn(),
   readdir: vi.fn(() => Promise.resolve([])),
   rm: vi.fn(),
   unlink: vi.fn(),
@@ -53,6 +57,77 @@ function makeEnoent(filePath = ''): NodeJS.ErrnoException {
   const err: NodeJS.ErrnoException = new Error(`ENOENT: no such file or directory, open '${filePath}'`);
   err.code = 'ENOENT';
   return err;
+}
+
+function makeFakeStat(kind: 'dir' | 'file', ino: bigint) {
+  return {
+    dev: 1n,
+    ino,
+    mode: kind === 'dir' ? 0o040755n : 0o100644n,
+    nlink: 1n,
+    size: 0n,
+    mtimeNs: 1n,
+    ctimeNs: 1n,
+    isDirectory: () => kind === 'dir',
+    isFile: () => kind === 'file',
+    isSymbolicLink: () => false,
+  };
+}
+
+/** Configure mocked fs/promises lstat/realpath/open/mkdir/rename for deterministic path-containment tests. */
+function mockSafeFs(opts: { dirs?: string[]; files?: Record<string, string> } = {}): {
+  written: Map<string, string>;
+} {
+  const dirs = new Set((opts.dirs ?? []).map((d) => path.resolve(d)));
+  const files = new Map<string, string>(
+    Object.entries(opts.files ?? {}).map(([k, v]) => [path.resolve(k), v]),
+  );
+  const written = new Map<string, string>();
+  const inodes = new Map<string, bigint>();
+  let nextIno = 100n;
+  const inoFor = (p: string): bigint => {
+    const existing = inodes.get(p);
+    if (existing !== undefined) return existing;
+    const assigned = nextIno++;
+    inodes.set(p, assigned);
+    return assigned;
+  };
+
+  vi.mocked(fsp.lstat).mockImplementation(async (p: Parameters<typeof fsp.lstat>[0]) => {
+    const resolved = path.resolve(String(p));
+    if (files.has(resolved)) return makeFakeStat('file', inoFor(resolved)) as never;
+    if (dirs.has(resolved)) return makeFakeStat('dir', inoFor(resolved)) as never;
+    throw makeEnoent(resolved);
+  });
+  vi.mocked(fsp.realpath).mockImplementation(async (p: Parameters<typeof fsp.realpath>[0]) => path.resolve(String(p)));
+  vi.mocked(fsp.mkdir).mockImplementation(async (p: Parameters<typeof fsp.mkdir>[0]) => {
+    const resolved = path.resolve(String(p));
+    dirs.add(resolved);
+    return undefined;
+  });
+  vi.mocked(fsp.open).mockImplementation(async (p: Parameters<typeof fsp.open>[0]) => {
+    const resolved = path.resolve(String(p));
+    let staged = files.get(resolved) ?? '';
+    return {
+      stat: async () => makeFakeStat('file', inoFor(resolved)),
+      readFile: async () => staged,
+      writeFile: async (body: string) => {
+        staged = body;
+        files.set(resolved, body);
+      },
+      close: async () => undefined,
+    } as never;
+  });
+  vi.mocked(fsp.rename).mockImplementation(async (from: Parameters<typeof fsp.rename>[0], to: Parameters<typeof fsp.rename>[1]) => {
+    const src = path.resolve(String(from));
+    const dst = path.resolve(String(to));
+    const body = files.get(src) ?? '';
+    files.delete(src);
+    files.set(dst, body);
+    written.set(dst, body);
+  });
+
+  return { written };
 }
 
 describe('readClaudeMd', () => {
@@ -241,23 +316,27 @@ describe('readSourceMissionContent', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('reads the mission .md file body', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('# Mission steps');
+    const missionFile = path.join('/project', '.clubhouse', 'missions', 'implement.md');
+    mockSafeFs({
+      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
+      files: { [missionFile]: '# Mission steps' },
+    });
     const result = await readSourceMissionContent('/project', 'implement');
     expect(result).toBe('# Mission steps');
-    expect(fsp.readFile).toHaveBeenCalledWith(
-      path.join('/project', '.clubhouse', 'missions', 'implement.md'),
-      'utf-8',
-    );
+    expect(fsp.open).toHaveBeenCalledWith(path.resolve(missionFile), expect.any(Number));
   });
 
   it('returns empty string when mission file does not exist', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(makeEnoent('/project/.clubhouse/missions/missing.md'));
+    mockSafeFs({
+      dirs: ['/project', path.join('/project', '.clubhouse'), path.join('/project', '.clubhouse', 'missions')],
+    });
     expect(await readSourceMissionContent('/project', 'missing')).toBe('');
   });
 
   it('returns empty string for empty mission id without touching disk', async () => {
     expect(await readSourceMissionContent('/project', '')).toBe('');
-    expect(fsp.readFile).not.toHaveBeenCalled();
+    expect(fsp.open).not.toHaveBeenCalled();
+    expect(fsp.lstat).not.toHaveBeenCalled();
   });
 });
 
@@ -265,17 +344,25 @@ describe('readSkillContent', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('reads SKILL.md from the skill directory', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('# My Skill');
+    const skillFile = path.join(WORKTREE, '.claude', 'skills', 'my-skill', 'SKILL.md');
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.claude'),
+        path.join(WORKTREE, '.claude', 'skills'),
+        path.join(WORKTREE, '.claude', 'skills', 'my-skill'),
+      ],
+      files: { [skillFile]: '# My Skill' },
+    });
     const result = await readSkillContent(WORKTREE, 'my-skill');
     expect(result).toBe('# My Skill');
-    expect(fsp.readFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.claude', 'skills', 'my-skill', 'SKILL.md'),
-      'utf-8',
-    );
+    expect(fsp.open).toHaveBeenCalledWith(path.resolve(skillFile), expect.any(Number));
   });
 
   it('returns empty string when file does not exist', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+    mockSafeFs({
+      dirs: [WORKTREE, path.join(WORKTREE, '.claude'), path.join(WORKTREE, '.claude', 'skills')],
+    });
     expect(await readSkillContent(WORKTREE, 'missing')).toBe('');
   });
 });
@@ -284,16 +371,10 @@ describe('writeSkillContent', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('creates directory and writes SKILL.md', async () => {
+    const { written } = mockSafeFs({ dirs: [WORKTREE] });
     await writeSkillContent(WORKTREE, 'new-skill', '# Content');
-    expect(fsp.mkdir).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.claude', 'skills', 'new-skill'),
-      { recursive: true },
-    );
-    expect(fsp.writeFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.claude', 'skills', 'new-skill', 'SKILL.md'),
-      '# Content',
-      'utf-8',
-    );
+    expect(fsp.mkdir).toHaveBeenCalledWith(path.resolve(WORKTREE, '.claude', 'skills', 'new-skill'));
+    expect(written.get(path.resolve(WORKTREE, '.claude', 'skills', 'new-skill', 'SKILL.md'))).toBe('# Content');
   });
 });
 
@@ -301,9 +382,17 @@ describe('deleteSkill', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('removes the skill directory recursively', async () => {
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.claude'),
+        path.join(WORKTREE, '.claude', 'skills'),
+        path.join(WORKTREE, '.claude', 'skills', 'old-skill'),
+      ],
+    });
     await deleteSkill(WORKTREE, 'old-skill');
     expect(fsp.rm).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.claude', 'skills', 'old-skill'),
+      path.resolve(WORKTREE, '.claude', 'skills', 'old-skill'),
       { recursive: true, force: true },
     );
   });
@@ -603,45 +692,60 @@ describe('orchestrator convention routing', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
   it('listSkills uses convention configDir/skillsDir', async () => {
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.github'),
+        path.join(WORKTREE, '.github', 'skills'),
+        path.join(WORKTREE, '.github', 'skills', 'my-skill'),
+      ],
+    });
     vi.mocked(fsp.readdir).mockResolvedValue([
-      { name: 'my-skill', isDirectory: () => true, isFile: () => false },
-    ] as any);
-    vi.mocked(pathExists).mockResolvedValue(false);
+      { name: 'my-skill', isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false },
+    ] as never);
 
     const result = await listSkills(WORKTREE, COPILOT_CONVENTIONS);
     expect(fsp.readdir).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'skills'),
+      path.resolve(WORKTREE, '.github', 'skills'),
       { withFileTypes: true },
     );
     expect(result[0].path).toContain('.github');
   });
 
   it('readSkillContent uses convention paths', async () => {
-    vi.mocked(fsp.readFile).mockResolvedValue('# Skill');
-    await readSkillContent(WORKTREE, 'test-skill', COPILOT_CONVENTIONS);
-    expect(fsp.readFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md'),
-      'utf-8',
-    );
+    const skillFile = path.join(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md');
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.github'),
+        path.join(WORKTREE, '.github', 'skills'),
+        path.join(WORKTREE, '.github', 'skills', 'test-skill'),
+      ],
+      files: { [skillFile]: '# Skill' },
+    });
+    expect(await readSkillContent(WORKTREE, 'test-skill', COPILOT_CONVENTIONS)).toBe('# Skill');
+    expect(fsp.open).toHaveBeenCalledWith(path.resolve(skillFile), expect.any(Number));
   });
 
   it('writeSkillContent uses convention paths', async () => {
+    const { written } = mockSafeFs({ dirs: [WORKTREE] });
     await writeSkillContent(WORKTREE, 'test-skill', '# Content', COPILOT_CONVENTIONS);
-    expect(fsp.mkdir).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'skills', 'test-skill'),
-      { recursive: true },
-    );
-    expect(fsp.writeFile).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md'),
-      '# Content',
-      'utf-8',
-    );
+    expect(fsp.mkdir).toHaveBeenCalledWith(path.resolve(WORKTREE, '.github', 'skills', 'test-skill'));
+    expect(written.get(path.resolve(WORKTREE, '.github', 'skills', 'test-skill', 'SKILL.md'))).toBe('# Content');
   });
 
   it('deleteSkill uses convention paths', async () => {
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.github'),
+        path.join(WORKTREE, '.github', 'skills'),
+        path.join(WORKTREE, '.github', 'skills', 'test-skill'),
+      ],
+    });
     await deleteSkill(WORKTREE, 'test-skill', COPILOT_CONVENTIONS);
     expect(fsp.rm).toHaveBeenCalledWith(
-      path.join(WORKTREE, '.github', 'skills', 'test-skill'),
+      path.resolve(WORKTREE, '.github', 'skills', 'test-skill'),
       { recursive: true, force: true },
     );
   });
@@ -875,15 +979,20 @@ describe('error logging in catch blocks', () => {
     await expect(readProjectAgentDefaults(PROJECT, { strict: true })).rejects.toThrow('recovery');
   });
 
-  it('listSkills logs warning on directory read failure', async () => {
-    vi.mocked(fsp.readdir).mockRejectedValue(new Error('EACCES'));
+  it('listSkills logs warning on directory read failure without raw path', async () => {
+    mockSafeFs({
+      dirs: [WORKTREE, path.join(WORKTREE, '.claude'), path.join(WORKTREE, '.claude', 'skills')],
+    });
+    const err = Object.assign(new Error(`EACCES: permission denied, scandir '${WORKTREE}'`), { code: 'EACCES' });
+    vi.mocked(fsp.readdir).mockRejectedValue(err);
     const result = await listSkills(WORKTREE);
     expect(result).toEqual([]);
     expect(appLog).toHaveBeenCalledWith(
       'core:agent-settings', 'warn',
-      expect.stringContaining('Failed to list skills'),
-      expect.objectContaining({ meta: { error: 'EACCES' } }),
+      'Failed to list skills',
+      expect.objectContaining({ meta: { code: 'EACCES' } }),
     );
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(WORKTREE);
   });
 
   it('readPermissions does not log warning on ENOENT', async () => {
@@ -899,15 +1008,27 @@ describe('error logging in catch blocks', () => {
     expect(appLog).not.toHaveBeenCalled();
   });
 
-  it('readSkillContent logs warning on read failure', async () => {
-    vi.mocked(fsp.readFile).mockRejectedValue(new Error('ENOENT'));
+  it('readSkillContent logs warning on read failure without raw path', async () => {
+    const skillFile = path.join(WORKTREE, '.claude', 'skills', 'test-skill', 'SKILL.md');
+    mockSafeFs({
+      dirs: [
+        WORKTREE,
+        path.join(WORKTREE, '.claude'),
+        path.join(WORKTREE, '.claude', 'skills'),
+        path.join(WORKTREE, '.claude', 'skills', 'test-skill'),
+      ],
+      files: { [skillFile]: '# Secret' },
+    });
+    const err = Object.assign(new Error(`EACCES: permission denied, open '${skillFile}'`), { code: 'EACCES' });
+    vi.mocked(fsp.open).mockRejectedValue(err);
     const result = await readSkillContent(WORKTREE, 'test-skill');
     expect(result).toBe('');
     expect(appLog).toHaveBeenCalledWith(
       'core:agent-settings', 'warn',
-      expect.stringContaining('Failed to read skill content'),
-      expect.objectContaining({ meta: { error: 'ENOENT' } }),
+      'Failed to read skill content',
+      expect.objectContaining({ meta: { code: 'EACCES' } }),
     );
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain(WORKTREE);
   });
 
   it('readMcpRawJson rejects an unreadable file instead of fabricating an empty config', async () => {
