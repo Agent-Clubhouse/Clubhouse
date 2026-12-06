@@ -681,6 +681,12 @@ export function createBridgeMock() {
       managedRestorePartRevision: async () => undefined,
       managedDeleteTemplate: async () => undefined,
       managedTemplateFromAgent: async () => undefined,
+      managedCreateAgent: async () => undefined,
+      managedConvertAgent: async () => undefined,
+      managedUnmanageAgent: async () => undefined,
+      managedApplySettings: async () => undefined,
+      managedSetClubhouseFeatures: async () => undefined,
+      managedRemovePersonaCopies: async () => undefined,
     },
     groupProject: {
       onDeleted: () => noop,
