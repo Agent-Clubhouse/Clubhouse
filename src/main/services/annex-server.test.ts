@@ -500,6 +500,8 @@ vi.mock('./annex-settings', async original => ({
 // Mock plugin-manifest-registry
 vi.mock('./plugin-manifest-registry', () => ({
   listAllManifests: vi.fn().mockReturnValue([]),
+  initializeTrustedManifests: vi.fn().mockResolvedValue(undefined),
+  getManifest: vi.fn().mockReturnValue(undefined),
 }));
 
 // Mock plugin-storage
@@ -16819,6 +16821,11 @@ describe('annex-server', () => {
         await fs.promises.symlink(outside, path.join(templatesDir, 'plugin-demo-link'));
 
         vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-1', name: 'Project', path: root }] as never);
+        vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((id: string) => (
+          id === 'demo'
+            ? { id: 'demo', permissions: ['agent-config', 'agent-config.permissions', 'agent-config.mcp'] } as never
+            : undefined
+        ));
 
         const { port } = await startAndPair();
 
@@ -16844,7 +16851,12 @@ describe('annex-server', () => {
         expect((await request(port, 'POST', '/api/v1/projects/proj-1/source-agent-templates/..%2Foutside', { content: '# x' })).status).toBe(400);
         expect((await request(port, 'DELETE', '/api/v1/projects/proj-1/source-agent-templates/plugin-demo-link')).status).toBe(400);
 
-        // Plugin defaults write works.
+        // Unregistered plugin is refused with 403 plugin_not_authorized.
+        const unauthRes = await request(port, 'PATCH', '/api/v1/projects/proj-1/plugins/unknown-plugin/agent-defaults', { instructions: 'nope' });
+        expect(unauthRes.status).toBe(403);
+        expect(JSON.parse(unauthRes.body).error).toBe('plugin_not_authorized');
+
+        // Plugin defaults write works for an installed plugin declaring required permissions.
         const defaultsRes = await request(port, 'PATCH', '/api/v1/projects/proj-1/plugins/demo/agent-defaults', { instructions: 'Hello from plugin', allow: ['Read(**)'] });
         expect(defaultsRes.status).toBe(200);
 

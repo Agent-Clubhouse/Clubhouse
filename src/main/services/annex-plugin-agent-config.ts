@@ -27,6 +27,7 @@ import {
   type RemoteSourceSkillDeleteResponse,
   type RemoteSourceSkillWriteResponse,
 } from '../../shared/remote-plugin-agent-config';
+import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import type { ProjectAgentDefaults } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { PluginManagedParts, PluginManagedPartsResult, PluginManagedPartsUpdate } from './plugin-parts';
@@ -43,6 +44,7 @@ export interface PluginAgentConfigProjectRef {
 }
 
 export interface PluginAgentConfigHostDeps {
+  getPluginManifest: (pluginId: string) => Promise<Pick<PluginManifest, 'id' | 'permissions'> | undefined>;
   updateProjectAgentDefaults: (
     projectPath: string,
     updater: (current: ProjectAgentDefaults) => ProjectAgentDefaults | null,
@@ -61,6 +63,18 @@ function assertPluginId(pluginId: string): void {
   }
 }
 
+async function assertPluginAuthorized(
+  deps: PluginAgentConfigHostDeps,
+  pluginId: string,
+  requiredPermissions: readonly PluginPermission[],
+): Promise<void> {
+  const manifest = await deps.getPluginManifest(pluginId);
+  const perms = manifest?.permissions;
+  if (!manifest || !Array.isArray(perms) || !requiredPermissions.every((perm) => perms.includes(perm))) {
+    throw new PluginAgentConfigError('plugin_not_authorized', 403);
+  }
+}
+
 function assertSafeContent(content: unknown): string {
   if (typeof content !== 'string' || content.includes('\0') || Buffer.byteLength(content, 'utf8') > PLUGIN_AGENT_CONFIG_LIMITS.maxContentBytes) {
     throw new PluginAgentConfigError('invalid_content', 400);
@@ -68,15 +82,30 @@ function assertSafeContent(content: unknown): string {
   return content;
 }
 
+/**
+ * Mirrors `agent-settings-service.ts`'s `readSettings` subdir resolution (including `.bak`
+ * fallback when `settings.json` fails to parse, and preserving raw non-trimmed values) so the
+ * symlink check inspects the exact directory the writer targets. (Reusing an exported helper
+ * from `agent-settings-service.ts` is deferred while a parallel PR owns that file.)
+ */
 async function resolveProjectSubdir(projectPath: string, settingKey: 'defaultSkillsPath' | 'defaultAgentsPath', fallback: string): Promise<string> {
-  try {
-    const raw = JSON.parse(await fsp.readFile(path.join(projectPath, '.clubhouse', 'settings.json'), 'utf8')) as Record<string, unknown>;
+  const settingsFile = path.join(projectPath, '.clubhouse', 'settings.json');
+  const readConfigured = async (file: string): Promise<string | undefined> => {
+    const raw = JSON.parse(await fsp.readFile(file, 'utf8')) as Record<string, unknown>;
     const configured = raw?.[settingKey];
-    if (typeof configured === 'string' && configured.trim()) return configured.trim();
-  } catch {
-    // telemetry-exempt: missing or unreadable settings falls back to the default subdir.
+    return typeof configured === 'string' && configured ? configured : undefined;
+  };
+  try {
+    return (await readConfigured(settingsFile)) || fallback;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return fallback;
+    try {
+      return (await readConfigured(`${settingsFile}.bak`)) || fallback;
+    } catch {
+      // telemetry-exempt: missing or unreadable backup falls back to the default subdir.
+      return fallback;
+    }
   }
-  return fallback;
 }
 
 /** Verify entry stays strictly inside parentDir and neither parentDir nor target is a symbolic link. */
@@ -114,6 +143,10 @@ export async function updatePluginAgentDefaultsForRemote(
     throw new PluginAgentConfigError('invalid_plugin_defaults', 400);
   }
   const parts = rawParts as PluginAgentDefaultsParts;
+  const required: PluginPermission[] = ['agent-config'];
+  if ('allow' in parts || 'deny' in parts) required.push('agent-config.permissions');
+  if ('mcpServers' in parts) required.push('agent-config.mcp');
+  await assertPluginAuthorized(deps, pluginId, required);
   await deps.updateProjectAgentDefaults(project.path, (current) => withPluginParts(current, pluginId, parts));
   return { version: 1, projectId: project.id, pluginId, saved: true };
 }
@@ -134,6 +167,9 @@ export async function setPluginManagedPartsForRemote(
   if ('allow' in update || 'deny' in update) {
     throw new PluginAgentConfigError('invalid_managed_parts', 400);
   }
+  const required: PluginPermission[] = ['agent-config'];
+  if ('mcpServers' in update) required.push('agent-config.mcp');
+  await assertPluginAuthorized(deps, pluginId, required);
   const result = await deps.setPluginManagedParts(project.path, pluginId, update as PluginManagedPartsUpdate);
   return { version: 1, projectId: project.id, pluginId, result };
 }
@@ -144,6 +180,7 @@ export async function readPluginManagedPartsForRemote(
   pluginId: string,
 ): Promise<RemotePluginManagedPartsReadResponse> {
   assertPluginId(pluginId);
+  await assertPluginAuthorized(deps, pluginId, ['agent-config']);
   const raw = await deps.readPluginManagedParts(project.path, pluginId);
   const parts: PluginManagedParts = {
     instructions: raw.instructions === null ? null : redactSecretValues(raw.instructions),

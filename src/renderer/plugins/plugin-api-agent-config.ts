@@ -5,6 +5,7 @@ import type {
   AgentConfigTargetOptions,
   PluginPermission,
 } from '../../shared/plugin-types';
+import type { ProjectConfigBreakdown } from '../../shared/types';
 import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
 import { usePluginStore } from './plugin-store';
 import { useProjectStore } from '../stores/projectStore';
@@ -88,8 +89,59 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
   const pluginTemplatePrefix = `plugin-${pluginId}-`;
   const storageScope = 'project' as const;
 
-  /** Helper to create scoped storage for a given project path. */
+  /** Helper to create scoped storage for a given project path (or remote project id). */
   function storageFor(targetProjectPath: string) {
+    if (isRemoteProjectId(targetProjectPath)) {
+      const readRemoteMap = async (key: string): Promise<Record<string, unknown>> => {
+        const raw = await window.clubhouse.plugin.storageRead({
+          pluginId: `_agentconfig:${pluginId}`,
+          scope: 'global',
+          key: `remote-${key}`,
+        });
+        return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
+      };
+      return {
+        async read(key: string): Promise<unknown> {
+          const map = await readRemoteMap(key);
+          return map[targetProjectPath] ?? null;
+        },
+        async write(key: string, value: unknown): Promise<void> {
+          const map = await readRemoteMap(key);
+          map[targetProjectPath] = value;
+          await window.clubhouse.plugin.storageWrite({
+            pluginId: `_agentconfig:${pluginId}`,
+            scope: 'global',
+            key: `remote-${key}`,
+            value: map,
+          });
+        },
+        async delete(key: string): Promise<void> {
+          const map = await readRemoteMap(key);
+          if (!(targetProjectPath in map)) return;
+          delete map[targetProjectPath];
+          await window.clubhouse.plugin.storageWrite({
+            pluginId: `_agentconfig:${pluginId}`,
+            scope: 'global',
+            key: `remote-${key}`,
+            value: map,
+          });
+        },
+        async list(): Promise<string[]> {
+          const keys = await window.clubhouse.plugin.storageList({
+            pluginId: `_agentconfig:${pluginId}`,
+            scope: 'global',
+          });
+          const out: string[] = [];
+          for (const k of keys) {
+            if (!k.startsWith('remote-')) continue;
+            const logicalKey = k.slice('remote-'.length);
+            const map = await readRemoteMap(logicalKey);
+            if (targetProjectPath in map) out.push(logicalKey);
+          }
+          return out;
+        },
+      };
+    }
     return {
       async read(key: string): Promise<unknown> {
         return window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath });
@@ -199,6 +251,13 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const projectPath = resolveTarget(opts);
       const parts = await window.clubhouse.agentSettings.readPluginManagedParts(projectPath, pluginId);
       if (parts?.instructions != null) return parts.instructions;
+      if (isRemoteProjectId(projectPath)) {
+        const breakdown: ProjectConfigBreakdown = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, [pluginId]);
+        const block = breakdown.pluginInstructionBlocks.find(
+          (item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId,
+        );
+        return block ? block.value : null;
+      }
       // A block saved before #3245, until the plugin writes again or someone imports it.
       const defaults = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
       const existing = defaults.instructions || '';
@@ -234,6 +293,17 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     async getPermissionRules(opts?: AgentConfigTargetOptions): Promise<{ allow: string[]; deny: string[] }> {
       requirePermission('agent-config.permissions');
       const projectPath = resolveTarget(opts);
+      if (isRemoteProjectId(projectPath)) {
+        const breakdown: ProjectConfigBreakdown = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, [pluginId]);
+        return {
+          allow: breakdown.allowRules
+            .filter((item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId)
+            .map((item) => item.label),
+          deny: breakdown.denyRules
+            .filter((item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId)
+            .map((item) => item.label),
+        };
+      }
       const defaults = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
       const existing = defaults.permissions || {};
       const tag = `/* plugin:${pluginId} */`;
@@ -248,19 +318,18 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       requirePermission('agent-config.mcp');
       const projectPath = resolveTarget(opts);
       const storage = storageFor(projectPath);
-      // Store plugin's MCP config separately for tracking
-      await storage.write('injected-mcp', servers);
-      // Each server becomes a Managed Agent part attributed to this plugin (#3245).
+      // Apply on host/project first so bookkeeping never diverges when the write is refused.
       const result = await window.clubhouse.agentSettings.setPluginManagedParts(projectPath, pluginId, { mcpServers: servers });
       for (const note of result?.notes ?? []) rendererLog(pluginDiagNamespace(pluginId), 'warn', note);
+      await storage.write('injected-mcp', servers);
     },
 
     async removeMcpServers(opts?: AgentConfigTargetOptions): Promise<void> {
       requirePermission('agent-config.mcp');
       const projectPath = resolveTarget(opts);
       const storage = storageFor(projectPath);
-      await storage.delete('injected-mcp');
       await window.clubhouse.agentSettings.setPluginManagedParts(projectPath, pluginId, { mcpServers: null });
+      await storage.delete('injected-mcp');
     },
 
     async getInjectedMcpServers(opts?: AgentConfigTargetOptions): Promise<Record<string, unknown>> {
@@ -288,6 +357,9 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       refreshCommandId?: string;
       contributingPluginId?: string;
     }): Promise<void> {
+      if ((defaultProjectId && isRemoteProjectId(defaultProjectId)) || (ctx.projectPath && isRemoteProjectId(ctx.projectPath))) {
+        throw new Error('contributeWrapperPreset is not supported for remote projects');
+      }
       const projectPath = ctx.projectPath;
       if (!projectPath) throw new Error('contributeWrapperPreset requires a project context');
       await window.clubhouse.project.writeLaunchWrapper(projectPath, {
@@ -306,6 +378,9 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
 
     async removeWrapperPreset(opts?: AgentConfigTargetOptions): Promise<void> {
       const projectPath = resolveTarget(opts);
+      if (isRemoteProjectId(projectPath)) {
+        throw new Error('removeWrapperPreset is not supported for remote projects');
+      }
       await window.clubhouse.project.writeLaunchWrapper(projectPath, undefined);
       await window.clubhouse.project.writeMcpCatalog(projectPath, []);
       await window.clubhouse.project.writeDefaultMcps(projectPath, []);

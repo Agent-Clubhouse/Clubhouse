@@ -4988,6 +4988,10 @@ const agentConfigParityHostDeps = {
 };
 
 const pluginAgentConfigHostDeps = {
+  getPluginManifest: async (pluginId: string) => {
+    await pluginManifestRegistry.initializeTrustedManifests();
+    return pluginManifestRegistry.getManifest(pluginId);
+  },
   updateProjectAgentDefaults: agentSettingsService.updateProjectAgentDefaults,
   setPluginManagedParts: async (projectPath: string, pluginId: string, update: import('./plugin-parts').PluginManagedPartsUpdate) => {
     const { setPluginManagedParts } = await import('./plugin-parts');

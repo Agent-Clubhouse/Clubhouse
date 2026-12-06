@@ -42,6 +42,27 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     window.clubhouse.agentSettings.readPluginManagedParts = vi.fn(async () => ({ instructions: 'Remote instructions', mcpServers: [] }));
     window.clubhouse.agentSettings.updatePluginAgentDefaults = vi.fn(async () => undefined);
     window.clubhouse.agentSettings.readProjectAgentDefaults = vi.fn(async () => ({}));
+    window.clubhouse.agentSettings.getProjectConfigBreakdown = vi.fn(async () => ({
+      userInstructions: '',
+      pluginInstructionBlocks: [
+        { id: 'instructions:plugin:demo-plugin', label: 'Instructions from demo-plugin', value: 'Legacy remote instructions', provenance: { source: 'plugin', pluginId: 'demo-plugin' } },
+      ],
+      allowRules: [
+        { id: 'allow-rule:0', label: 'Read(**)', value: 'Read(**)', provenance: { source: 'user' } },
+        { id: 'allow-rule:1', label: 'Bash(npm test)', value: 'Bash(npm test) /* plugin:demo-plugin */', provenance: { source: 'plugin', pluginId: 'demo-plugin' } },
+      ],
+      denyRules: [
+        { id: 'deny-rule:0', label: 'Bash(rm -rf)', value: 'Bash(rm -rf) /* plugin:demo-plugin */', provenance: { source: 'plugin', pluginId: 'demo-plugin' } },
+      ],
+      skills: [],
+      agentTemplates: [],
+      mcpServers: [],
+      orphanedPluginIds: [],
+    }));
+    window.clubhouse.project.writeLaunchWrapper = vi.fn(async () => undefined);
+    window.clubhouse.project.writeMcpCatalog = vi.fn(async () => undefined);
+    window.clubhouse.project.writeDefaultMcps = vi.fn(async () => undefined);
+    window.clubhouse.project.writeWrapperCatalogSnapshot = vi.fn(async () => undefined);
   });
 
   const manifest: PluginManifest = {
@@ -85,6 +106,82 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
 
     await api.removePermissionRules();
     expect(window.clubhouse.agentSettings.updatePluginAgentDefaults).toHaveBeenCalledWith('remote||aa:bb||proj-1', 'demo-plugin', { allow: null, deny: null });
+  });
+
+  it('keeps remote bookkeeping in global plugin storage without passing remote project ids as projectPath (#4862 finding 1)', async () => {
+    const ctx: PluginContext = {
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'remote||aa:bb||proj-1',
+      projectPath: '/host/repo-1',
+      subscriptions: [],
+      settings: {} as never,
+    };
+    const callOrder: string[] = [];
+    window.clubhouse.agentSettings.setPluginManagedParts = vi.fn(async () => {
+      callOrder.push('setPluginManagedParts');
+      return { notes: [] };
+    });
+    window.clubhouse.plugin.storageWrite = vi.fn(async (req) => {
+      callOrder.push('storageWrite');
+      storageMap.set(req.key, req.value);
+    });
+
+    const api = createAgentConfigAPI(ctx, manifest);
+    await api.injectSkill('lint', '# Lint');
+    await api.injectSkill('format', '# Format', { projectId: 'remote||aa:bb||proj-2' });
+    expect(await api.listInjectedSkills()).toEqual(['lint']);
+    expect(await api.listInjectedSkills({ projectId: 'remote||aa:bb||proj-2' })).toEqual(['format']);
+
+    await api.injectMcpServers({ srv: { command: 'npx' } });
+    expect(await api.getInjectedMcpServers()).toEqual({ srv: { command: 'npx' } });
+    expect(callOrder.indexOf('setPluginManagedParts')).toBeLessThan(callOrder.lastIndexOf('storageWrite'));
+    await api.removeMcpServers();
+    expect(await api.getInjectedMcpServers()).toEqual({});
+
+    // Assert NO storage call ever received a remote||... projectPath or scope:'project'.
+    for (const spy of [
+      window.clubhouse.plugin.storageRead,
+      window.clubhouse.plugin.storageWrite,
+      window.clubhouse.plugin.storageDelete,
+      window.clubhouse.plugin.storageList,
+    ]) {
+      for (const [req] of vi.mocked(spy).mock.calls) {
+        expect(req.scope).toBe('global');
+        expect(req.projectPath).toBeUndefined();
+      }
+    }
+  });
+
+  it('routes remote getPermissionRules and legacy getInstructionAppend through breakdown and refuses wrapper presets on remote targets (#4862 findings 2 & 5)', async () => {
+    const ctx: PluginContext = {
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'remote||aa:bb||proj-1',
+      projectPath: '/host/repo-1',
+      subscriptions: [],
+      settings: {} as never,
+    };
+    window.clubhouse.agentSettings.readPluginManagedParts = vi.fn(async () => ({ instructions: null, mcpServers: [] }));
+
+    const api = createAgentConfigAPI(ctx, manifest);
+    expect(await api.getInstructionAppend()).toBe('Legacy remote instructions');
+    expect(await api.getPermissionRules()).toEqual({
+      allow: ['Bash(npm test)'],
+      deny: ['Bash(rm -rf)'],
+    });
+    expect(window.clubhouse.agentSettings.readProjectAgentDefaults).not.toHaveBeenCalled();
+
+    await expect(api.removeWrapperPreset()).rejects.toThrow('not supported for remote projects');
+    await expect(api.contributeWrapperPreset({
+      binary: 'wrap',
+      separator: '--',
+      orchestratorMap: {},
+      mcpCatalog: [],
+    })).rejects.toThrow('not supported for remote projects');
+    expect(window.clubhouse.project.writeLaunchWrapper).not.toHaveBeenCalled();
   });
 
   it('resolves cross-project remote targets with bilateral consent and keeps local targets unchanged', () => {

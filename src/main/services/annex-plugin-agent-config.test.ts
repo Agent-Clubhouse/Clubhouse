@@ -28,6 +28,9 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-plugin-defaults-'));
     try {
       const deps: Partial<PluginAgentConfigHostDeps> = {
+        getPluginManifest: vi.fn(async (id: string) => (
+          id === 'my-plugin' ? { id, permissions: ['agent-config', 'agent-config.permissions', 'agent-config.mcp'] } as never : undefined
+        )),
         updateProjectAgentDefaults,
       };
       await updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'my-plugin', {
@@ -51,6 +54,9 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
 
   it('sets and reads plugin managed parts, refusing permission rules on set and redacting secrets on read', async () => {
     const deps: Partial<PluginAgentConfigHostDeps> = {
+      getPluginManifest: vi.fn(async (id: string) => (
+        id === 'my-plugin' ? { id, permissions: ['agent-config', 'agent-config.mcp'] } as never : undefined
+      )),
       setPluginManagedParts: vi.fn(async () => ({ notes: ['ok'] })),
       readPluginManagedParts: vi.fn(async () => ({
         instructions: 'Use token sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA here.',
@@ -146,6 +152,73 @@ describe('annex plugin agentConfig host service (#4667 PR 3)', () => {
       expect(await fs.readFile(path.join(templatesDir, 'plugin-demo-bot', 'README.md'), 'utf8')).toBe('# Bot template');
       await deleteSourceAgentTemplateForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-bot');
       await expect(fs.stat(path.join(templatesDir, 'plugin-demo-bot'))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies host plugin installation and manifest permissions before plugin defaults or managed parts operations (#4862 finding 3)', async () => {
+    const updateProjectAgentDefaultsMock = vi.fn(async () => ({}));
+    const setPluginManagedPartsMock = vi.fn(async () => ({ notes: [] }));
+    const readPluginManagedPartsMock = vi.fn(async () => ({ instructions: null, mcpServers: [] }));
+
+    const manifests = new Map<string, { id: string; permissions?: string[] }>([
+      ['basic-plugin', { id: 'basic-plugin', permissions: ['agent-config'] }],
+      ['no-perm-plugin', { id: 'no-perm-plugin', permissions: ['storage'] }],
+    ]);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      getPluginManifest: vi.fn(async (id: string) => manifests.get(id) as never),
+      updateProjectAgentDefaults: updateProjectAgentDefaultsMock,
+      setPluginManagedParts: setPluginManagedPartsMock,
+      readPluginManagedParts: readPluginManagedPartsMock,
+    };
+
+    // Uninstalled plugin is refused with 403.
+    await expect(
+      readPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'missing-plugin'),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config is refused with 403.
+    await expect(
+      setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'no-perm-plugin', { instructions: 'hi' }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config.mcp cannot set mcpServers.
+    await expect(
+      setPluginManagedPartsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'basic-plugin', { mcpServers: { s: { command: 'x' } } }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    // Plugin without agent-config.permissions cannot modify allow/deny rules.
+    await expect(
+      updatePluginAgentDefaultsForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: '/proj' }, 'basic-plugin', { allow: ['Read(**)'] }),
+    ).rejects.toMatchObject({ code: 'plugin_not_authorized', statusCode: 403 });
+
+    expect(updateProjectAgentDefaultsMock).not.toHaveBeenCalled();
+    expect(setPluginManagedPartsMock).not.toHaveBeenCalled();
+    expect(readPluginManagedPartsMock).not.toHaveBeenCalled();
+  });
+
+  it('follows settings.json.bak fallback when resolving project skill subdir for symlink checks (#4862 finding 4)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-bak-subdir-'));
+    const clubhouseDir = path.join(root, '.clubhouse');
+    const customSkillsDir = path.join(clubhouseDir, 'custom-skills');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(customSkillsDir, { recursive: true });
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep', 'utf8');
+    await fs.writeFile(path.join(clubhouseDir, 'settings.json'), '{not valid json', 'utf8');
+    await fs.writeFile(path.join(clubhouseDir, 'settings.json.bak'), JSON.stringify({ defaultSkillsPath: 'custom-skills' }), 'utf8');
+    await fs.symlink(outsideDir, path.join(customSkillsDir, 'plugin-demo-link'));
+
+    const writeMock = vi.fn(async () => undefined);
+    const deps: Partial<PluginAgentConfigHostDeps> = {
+      writeSourceSkillContent: writeMock,
+    };
+    try {
+      await expect(
+        writeSourceSkillForRemote(deps as PluginAgentConfigHostDeps, { id: 'p1', path: root }, 'plugin-demo-link', '# nope'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+      expect(writeMock).not.toHaveBeenCalled();
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
