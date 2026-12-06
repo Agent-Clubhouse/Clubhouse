@@ -198,10 +198,11 @@ test.describe('Command Palette – Filtering', () => {
   test('shows "No results" for impossible query', async () => {
     await openPalette();
     await window.keyboard.type('xyznonexistent999');
-    await window.waitForTimeout(200);
 
+    await expect(paletteInput()).toHaveValue('xyznonexistent999');
     const noResults = window.locator('text=No results for');
     await expect(noResults).toBeVisible({ timeout: 3_000 });
+    await expect(paletteOptions()).toHaveCount(0);
 
     await window.keyboard.press('Escape');
   });
@@ -216,12 +217,11 @@ test.describe('Command Palette – Mode Prefixes', () => {
     await openPalette();
     const input = paletteInput();
     await input.fill('>');
-    await window.waitForTimeout(300);
 
     // The mode label in the input row, not a group header.
     const badge = window.locator('[data-testid="command-palette-mode"]');
-    await expect(badge).toHaveText('Commands');
     await expect(badge).toBeVisible({ timeout: 3_000 });
+    await expect(badge).toHaveText('Commands');
 
     await window.keyboard.press('Escape');
   });
@@ -230,11 +230,10 @@ test.describe('Command Palette – Mode Prefixes', () => {
     await openPalette();
     const input = paletteInput();
     await input.fill('@');
-    await window.waitForTimeout(300);
 
     const badge = window.locator('[data-testid="command-palette-mode"]');
-    await expect(badge).toHaveText('Agents');
     await expect(badge).toBeVisible({ timeout: 3_000 });
+    await expect(badge).toHaveText('Agents');
 
     await window.keyboard.press('Escape');
   });
@@ -245,12 +244,11 @@ test.describe('Command Palette – Mode Prefixes', () => {
     // Type '#' via fill to avoid keyboard interpretation issues
     const input = paletteInput();
     await input.fill('#');
-    await window.waitForTimeout(300);
 
     // The mode label sits in the input row, distinct from the group headers.
     const badge = window.locator('[data-testid="command-palette-mode"]');
-    await expect(badge).toHaveText('Canvases');
     await expect(badge).toBeVisible({ timeout: 3_000 });
+    await expect(badge).toHaveText('Canvases');
 
     await window.keyboard.press('Escape');
   });
@@ -258,9 +256,10 @@ test.describe('Command Palette – Mode Prefixes', () => {
   test('> prefix filters to command actions only', async () => {
     await openPalette();
     await window.keyboard.type('>');
-    await window.waitForTimeout(200);
 
+    await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
     const options = paletteOptions();
+    await expect(options.filter({ hasText: /settings|help|sidebar/i }).first()).toBeVisible({ timeout: 3_000 });
     const count = await options.count();
     expect(count).toBeGreaterThan(0);
 
@@ -290,15 +289,14 @@ test.describe('Command Palette – Keyboard Navigation', () => {
     await openPalette();
 
     // First item should be selected by default
-    const firstSelected = selectedOption();
-    const firstText = await firstSelected.textContent();
+    const options = paletteOptions();
+    await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    const firstText = (await options.nth(0).textContent()) ?? '';
 
     await window.keyboard.press('ArrowDown');
-    await window.waitForTimeout(100);
 
-    const nextSelected = selectedOption();
-    const nextText = await nextSelected.textContent();
-    expect(nextText).not.toBe(firstText);
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    await expect(selectedOption()).not.toHaveText(firstText);
 
     await window.keyboard.press('Escape');
   });
@@ -306,16 +304,17 @@ test.describe('Command Palette – Keyboard Navigation', () => {
   test('ArrowUp moves selection to previous item', async () => {
     await openPalette();
 
+    const options = paletteOptions();
+    await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+
     // Move down, then up
     await window.keyboard.press('ArrowDown');
-    await window.waitForTimeout(100);
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
     await window.keyboard.press('ArrowUp');
-    await window.waitForTimeout(100);
 
     // Should be back on first item (index 0)
-    const selected = selectedOption();
-    const firstOption = paletteOptions().first();
-    expect(await selected.textContent()).toBe(await firstOption.textContent());
+    await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    await expect(selectedOption()).toHaveText((await options.first().textContent()) ?? '');
 
     await window.keyboard.press('Escape');
   });
@@ -323,14 +322,15 @@ test.describe('Command Palette – Keyboard Navigation', () => {
   test('ArrowUp from first item wraps to last', async () => {
     await openPalette();
 
+    const allOptions = paletteOptions();
+    await expect(allOptions.first()).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+
     // From the first item, pressing up should wrap to last
     await window.keyboard.press('ArrowUp');
-    await window.waitForTimeout(100);
 
-    const selected = selectedOption();
-    const allOptions = paletteOptions();
     const lastOption = allOptions.last();
-    expect(await selected.textContent()).toBe(await lastOption.textContent());
+    await expect(lastOption).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    await expect(selectedOption()).toHaveText((await lastOption.textContent()) ?? '');
 
     await window.keyboard.press('Escape');
   });
@@ -340,10 +340,10 @@ test.describe('Command Palette – Keyboard Navigation', () => {
 
     // Type a query to get a specific result, e.g. "settings"
     await window.keyboard.type('>settings');
-    await window.waitForTimeout(200);
 
-    const optionCount = await paletteOptions().count();
-    expect(optionCount).toBeGreaterThan(0);
+    await expect(paletteInput()).toHaveValue('>settings');
+    await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
+    await expect(selectedOption()).toContainText(/settings/i, { timeout: 3_000 });
 
     // Press Enter to execute
     await window.keyboard.press('Enter');
@@ -365,13 +365,13 @@ test.describe('Command Palette – Mouse Interaction', () => {
     // With a project added the empty query lists many rows.
     const options = paletteOptions();
     expect(await options.count()).toBeGreaterThanOrEqual(2);
+    await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
 
     // Hover over the second option
     await options.nth(1).hover();
-    await window.waitForTimeout(100);
 
-    const selected = selectedOption();
-    expect(await selected.textContent()).toBe(await options.nth(1).textContent());
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true', { timeout: 3_000 });
+    await expect(selectedOption()).toHaveText((await options.nth(1).textContent()) ?? '');
 
     await window.keyboard.press('Escape');
   });
@@ -385,9 +385,11 @@ test.describe('Command Palette – Mouse Interaction', () => {
 
     // Filter to a known safe action
     await window.keyboard.type('>help');
-    await window.waitForTimeout(200);
 
+    await expect(paletteInput()).toHaveValue('>help');
+    await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
     const helpOption = paletteOptions().first();
+    await expect(helpOption).toContainText(/help/i, { timeout: 3_000 });
     await helpOption.click();
 
     // Palette should close
@@ -425,7 +427,10 @@ test.describe('Command Palette – Recent Commands', () => {
     // settings), so the Recent entry can only come from this Enter.
     await openPalette();
     await window.keyboard.type('>display');
-    await window.waitForTimeout(200);
+
+    await expect(paletteInput()).toHaveValue('>display');
+    await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
+    await expect(selectedOption()).toContainText(/display/i, { timeout: 3_000 });
 
     const executedText = ((await selectedOption().textContent()) ?? '').trim();
     expect(executedText.length).toBeGreaterThan(0);
@@ -438,7 +443,6 @@ test.describe('Command Palette – Recent Commands', () => {
 
     // Reopen palette with no query — recents should appear
     await openPalette();
-    await window.waitForTimeout(200);
 
     // With no query, recents are listed first under a "Recent" group, and the
     // command just run is one of them.
@@ -446,7 +450,7 @@ test.describe('Command Palette – Recent Commands', () => {
       has: window.locator('[data-testid="command-palette-group"]', { hasText: /^Recent$/ }),
     });
     await expect(recentGroup).toHaveCount(1, { timeout: 3_000 });
-    await expect(recentGroup.locator('[role="option"]').filter({ hasText: executedText })).toHaveCount(1);
+    await expect(recentGroup.locator('[role="option"]').filter({ hasText: executedText })).toHaveCount(1, { timeout: 3_000 });
 
     await window.keyboard.press('Escape');
   });
@@ -463,10 +467,13 @@ test.describe('Command Palette – Match Highlighting', () => {
     // producing non-empty matchIndices so HighlightedLabel splits the text
     // into highlighted and non-highlighted <span> children.
     await window.keyboard.type('>togg');
-    await window.waitForTimeout(300);
+
+    await expect(paletteInput()).toHaveValue('>togg');
+    await expect(window.locator('[data-testid="command-palette-mode"]')).toHaveText('Commands', { timeout: 3_000 });
 
     // "Toggle sidebar" is listed on both layouts.
     const options = paletteOptions();
+    await expect(options.filter({ hasText: /toggle/i }).first()).toBeVisible({ timeout: 3_000 });
     const count = await options.count();
     expect(count).toBeGreaterThan(0);
 
@@ -499,14 +506,14 @@ test.describe('Command Palette – Match Highlighting', () => {
 
 test.describe('Command Palette – Stability', () => {
   test('rapid open/close does not leave ghost overlay', async () => {
+    // Pace rapid Meta+k toggles to simulate burst key-repeat cadence.
     for (let i = 0; i < 5; i++) {
       await window.keyboard.press('Meta+k');
       await window.waitForTimeout(50);
     }
 
-    // After an odd number of toggles, palette should be open
-    // After an even number, it should be closed
-    // Wait for state to settle
+    // Negative observation window: let any queued toggle state settle before
+    // checking whether a ghost overlay remains or reappears.
     await window.waitForTimeout(300);
 
     // Close if open
@@ -523,12 +530,12 @@ test.describe('Command Palette – Stability', () => {
 
     // Type quickly
     await window.keyboard.type('settings', { delay: 20 });
-    await window.waitForTimeout(300);
 
     const input = paletteInput();
     await expect(input).toHaveValue('settings');
 
     const options = paletteOptions();
+    await expect(options.filter({ hasText: /settings/i }).first()).toBeVisible({ timeout: 3_000 });
     const count = await options.count();
     expect(count).toBeGreaterThan(0);
 
