@@ -150,7 +150,12 @@ function restoreTools(agentId: string, targetId: string, targetKind: BindingTarg
  * whose list only fills a store that has none. `start`: a wire the user just
  * drew, which starts with wake on too (the maintainer's default, 2026-11-09).
  */
-export async function applyConnectionTools(agentId: string, targetId: string, disabledTools: string[], options: { restore?: boolean; start?: boolean } = {}): Promise<string[]> {
+export async function applyConnectionTools(
+  agentId: string,
+  targetId: string,
+  disabledTools: string[],
+  options: { restore?: boolean; start?: boolean; precondition?: ConnectionCommitPrecondition } = {},
+): Promise<string[]> {
   const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === targetId);
   const targetKind = binding?.targetKind;
   if (targetKind === 'group-project') {
@@ -158,23 +163,38 @@ export async function applyConnectionTools(agentId: string, targetId: string, di
     // a stored canvas wire bound again only fills a record that has none.
     const saved = options.restore ? await savedMemberDisabledTools(targetId, agentId) : undefined;
     const tools = saved ?? disabledTools;
+    if (options.precondition) {
+      await options.precondition.prepare();
+      options.precondition.check();
+      if (!saved) await recordMemberDisabledTools(targetId, agentId, tools, { precondition: options.precondition });
+      options.precondition.check();
+      bindingManager.setDisabledTools(agentId, targetId, tools);
+      options.precondition.atomicCommitted?.('');
+      return tools;
+    }
     bindingManager.setDisabledTools(agentId, targetId, tools);
     if (!saved) await recordMemberDisabledTools(targetId, agentId, tools);
     return tools;
   }
   if (targetKind && targetKind !== 'agent') {
+    if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
     bindingManager.setDisabledTools(agentId, targetId, disabledTools);
+    options.precondition?.atomicCommitted?.('');
     return disabledTools;
   }
   if (options.restore) {
     // A canvas wire bound again only fills a store that has nothing, live binding or not.
     const saved = deniedConnectionTools(connectionEnd(agentId), connectionEnd(targetId));
     if (saved) {
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       if (binding) bindingManager.setDisabledTools(agentId, targetId, saved);
+      options.precondition?.atomicCommitted?.('');
       return saved;
     }
     if (!binding) return disabledTools; // kind unknown: nothing is written
+    if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
     restoreTools(agentId, targetId, 'agent', disabledTools);
+    options.precondition?.atomicCommitted?.('');
     return disabledTools;
   }
   // An edit (the canvas popover, the Connections card), or a sleeping agent's wire: the store, then the binding follows.
@@ -183,7 +203,8 @@ export async function applyConnectionTools(agentId: string, targetId: string, di
   const enabled = options.start
     ? [...NEW_CONNECTION_ENABLED_TOOLS]
     : before === undefined && !connectionEnd(targetId).machineId ? [...(liveAgentBinding(agentId, targetId)?.enabledTools ?? [])] : undefined;
-  await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled);
+  if (options.precondition) await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled, options.precondition);
+  else await setConnectionTools(local(agentId), connectionEnd(targetId), disabledTools, enabled);
   // Recorded only when it changed something: the popover saving the same list again isn't a change.
   const same = before !== undefined && before.length === new Set(disabledTools).size && disabledTools.every((t) => before.includes(t));
   if (!same) recordConnectionChange({ fromAgentId: agentId, toAgentId: targetId, disabledTools });
@@ -196,7 +217,12 @@ export async function applyConnectionTools(agentId: string, targetId: string, di
  * tools stay as they are; a direction with no entry yet starts from its live
  * binding's list.
  */
-export async function setLocalWake(fromAgentId: string, toAgentId: string, on: boolean): Promise<void> {
+export async function setLocalWake(
+  fromAgentId: string,
+  toAgentId: string,
+  on: boolean,
+  precondition?: ConnectionCommitPrecondition,
+): Promise<void> {
   const from = local(fromAgentId);
   const to = connectionEnd(toAgentId);
   if (to.machineId) throw new Error('That agent is on another computer.');
@@ -204,7 +230,9 @@ export async function setLocalWake(fromAgentId: string, toAgentId: string, on: b
   const live = liveAgentBinding(fromAgentId, toAgentId);
   const disabledTools = (current?.disabledTools ?? live?.disabledTools ?? []).filter((t) => t !== WAKE_TOOL);
   const enabled = ((current ? current.enabledTools : live?.enabledTools) ?? []).filter((t) => t !== WAKE_TOOL);
-  await setConnectionTools(from, to, disabledTools, on ? [...enabled, WAKE_TOOL] : enabled);
+  const nextEnabled = on ? [...enabled, WAKE_TOOL] : enabled;
+  if (precondition) await setConnectionTools(from, to, disabledTools, nextEnabled, precondition);
+  else await setConnectionTools(from, to, disabledTools, nextEnabled);
   recordConnectionChange({ fromAgentId, toAgentId, disabledTools: on ? disabledTools : [...disabledTools, WAKE_TOOL] });
 }
 
@@ -388,27 +416,46 @@ export async function connectAcrossMachines(agentId: string, address: string, op
  * another machine (#3064): `outgoing` from here to there, else from there to
  * here. The other machine gets the change when connected.
  */
-export async function setToolsAcrossMachines(agentId: string, address: string, outgoing: boolean, disabledTools: string[]): Promise<void> {
+export async function setToolsAcrossMachines(
+  agentId: string,
+  address: string,
+  outgoing: boolean,
+  disabledTools: string[],
+  precondition?: ConnectionCommitPrecondition,
+): Promise<void> {
   const other = connectionEnd(address);
   if (!other.machineId) throw new Error('That agent is on this computer.');
   const [from, to] = outgoing ? [local(agentId), other] : [other, local(agentId)];
   const direction = getConnectionDirection(from, to);
   if (!direction?.link && !direction?.cardLink && !activeAgentLinks(direction).length) throw new Error('Those agents are not connected that way.');
-  await setConnectionTools(from, to, disabledTools);
+  if (precondition) await setConnectionTools(from, to, disabledTools, undefined, precondition);
+  else await setConnectionTools(from, to, disabledTools);
 }
 
 /** Remove only one source across both directions of a network connection. */
-export async function removeSourceAcrossMachines(agentId: string, address: string, kind: 'user_link' | 'card_link' | 'tool_link'): Promise<void> {
+export async function removeSourceAcrossMachines(
+  agentId: string,
+  address: string,
+  kind: 'user_link' | 'card_link' | 'tool_link',
+  precondition?: ConnectionCommitPrecondition,
+): Promise<void> {
   const other = connectionEnd(address);
   if (!other.machineId) throw new Error('That agent is on this computer.');
   const changed: Array<readonly [AgentAddress, AgentAddress]> = [];
   for (const [from, to] of [[local(agentId), other], [other, local(agentId)]] as const) {
     const direction = getConnectionDirection(from, to);
     if ((kind === 'user_link' && direction?.link) || (kind === 'card_link' && direction?.cardLink) || (kind === 'tool_link' && activeAgentLinks(direction).length)) changed.push([from, to]);
-    if (kind === 'user_link' && direction?.link) await setConnectionLink(from, to, false);
-    if (kind === 'card_link' && direction?.cardLink) await removeCardDirection(from, to);
+    if (kind === 'user_link' && direction?.link) {
+      if (precondition) await setConnectionLink(from, to, false, [], precondition);
+      else await setConnectionLink(from, to, false);
+    }
+    if (kind === 'card_link' && direction?.cardLink) {
+      if (precondition) await removeCardDirection(from, to, precondition);
+      else await removeCardDirection(from, to);
+    }
     if (kind === 'tool_link' && activeAgentLinks(direction).length) {
-      await removeAgentNetworkSources(from, to);
+      if (precondition) await removeAgentNetworkSources(from, to, { precondition });
+      else await removeAgentNetworkSources(from, to);
       markSourceRemovedByUser(NETWORK_AGENT_CONNECTION_SOURCE_ID, bindingTargetOf(from), bindingTargetOf(to));
     }
   }
@@ -420,7 +467,8 @@ export async function removeSourceAcrossMachines(agentId: string, address: strin
     const fromId = bindingTargetOf(from);
     const toId = bindingTargetOf(to);
     if (direction?.link || direction?.cardLink || activeAgentLinks(direction).length || [...bySource.values()].some((pairs) => pairs.has(persistedPairKey(fromId, toId)))) continue;
-    await markNetworkDirectionRemovedByUser(from, to);
+    if (precondition) await markNetworkDirectionRemovedByUser(from, to, precondition);
+    else await markNetworkDirectionRemovedByUser(from, to);
     markBindingRemovedByUser(fromId, toId);
   }
 }
@@ -449,13 +497,18 @@ async function agentNames(): Promise<Map<string, string>> {
  * Make a one-way connection two-way (#2972): the user's own link for the
  * other direction, retaining its saved switches when it has any.
  */
-export async function makeTwoWay(fromAgentId: string, toAgentId: string): Promise<void> {
+export async function makeTwoWay(
+  fromAgentId: string,
+  toAgentId: string,
+  precondition?: ConnectionCommitPrecondition,
+): Promise<void> {
   let removedDuringSave = false;
   const unwatchRemoval = onBindingRemovedByUser((agentId, targetId) => {
     if (agentId === fromAgentId && targetId === toAgentId) removedDuringSave = true;
   });
   try {
-    await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }]);
+    if (precondition) await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }], precondition);
+    else await linkConnectionDirections([{ from: local(fromAgentId), to: local(toAgentId) }]);
     if (removedDuringSave) throw new Error('Connection permissions were saved, but a newer removal canceled this connection. The removal remains in effect.');
     clearBindingRemovedByUser(fromAgentId, toAgentId);
   } finally {

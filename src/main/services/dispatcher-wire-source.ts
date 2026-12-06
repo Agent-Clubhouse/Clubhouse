@@ -33,6 +33,7 @@ import {
   onDispatcherChanged,
 } from './dispatcher/dispatcher-service';
 import { bindingSignature, onBindingRemovedByUser, startingTools, type CollectedBindings, type PersistedBinding, type PersistedBindingSource } from './persisted-bindings';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { DurableAgentConfig } from '../../shared/types';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
@@ -202,12 +203,14 @@ export const dispatcherWireBindingSource: PersistedBindingSource = {
 
 /** The user removed a Dispatcher wire: save Connect to Dispatcher off, so a restart doesn't bring it back. */
 /** Turn off Connect to Dispatcher for the agent at the other end of a removed Dispatcher wire. */
-export async function saveWireRemoval(agentId: string): Promise<boolean> {
+export async function saveWireRemoval(agentId: string, precondition?: SettingsCommitPrecondition): Promise<boolean> {
   for (const { path } of await registeredProjects()) {
     if (isDispatcherPath(path)) continue;
     const agent = (await listDurable(path)).find((a) => a.id === agentId);
     if (!agent) continue;
+    if (precondition) { await precondition.prepare(); precondition.check(); }
     await setOrchestrationPolicy(path, agentId, { connectToDispatcher: false });
+    precondition?.atomicCommitted?.('');
     return true;
   }
   return false;

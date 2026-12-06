@@ -15909,6 +15909,13 @@ describe('annex-server', () => {
           name: 'Nav Agent',
           color: 'indigo',
           orchestrator: 'claude-code',
+          worktreePath: path.join(root, 'wt'),
+          parentProjectPath: path.join(root, 'parent'),
+          targetProjectPath: path.join(root, 'target'),
+          sessionHistory: [{ sessionId: 'sess-1', startedAt: '2026-01-01T00:00:00.000Z' }],
+          lastSessionId: 'sess-1',
+          quarantinedSessionIds: ['q-1'],
+          managed: { source: 'template' },
           mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
           createdAt: '2026-01-01T00:00:00.000Z',
         };
@@ -15995,10 +16002,20 @@ describe('annex-server', () => {
         const agentTargetRes = await request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
         expect(agentTargetRes.status).toBe(200);
         expect(agentTargetRes.body).not.toContain('ghp_1234567890abcdefghij123456');
-        expect(JSON.parse(agentTargetRes.body)).toMatchObject({
-          project: expect.objectContaining({ id: 'proj-nav' }),
-          config: expect.objectContaining({ id: 'agent-nav' }),
+        expect(agentTargetRes.body).not.toContain(root);
+        const parsedTarget = JSON.parse(agentTargetRes.body) as { project: Record<string, unknown>; config: Record<string, unknown> };
+        expect(parsedTarget).toEqual({
+          project: { id: 'proj-nav', name: 'Nav Proj' },
+          config: { id: 'agent-nav', name: 'Nav Agent', color: 'indigo', orchestrator: 'claude-code' },
         });
+        expect(parsedTarget.project).not.toHaveProperty('path');
+        for (const forbidden of [
+          'worktreePath', 'parentProjectPath', 'targetProjectPath',
+          'sessionHistory', 'lastSessionId', 'quarantinedSessionIds',
+          'managed', 'mcpConfigs', 'createdAt',
+        ]) {
+          expect(parsedTarget.config).not.toHaveProperty(forbidden);
+        }
 
         // Mid-request revocation: revoking controller role during an awaited read withholds private bytes with 403
         let finishPeek!: (value: { readable: true; projects: never[] }) => void;
@@ -16078,7 +16095,23 @@ describe('annex-server', () => {
         request: { instructions: { '*': 'Be brief' }, revision: snapshot.revision },
       });
       expect(saveRes.status).toBe(200);
-      expect(JSON.parse(saveRes.body)).toMatchObject({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } });
+      const savedSnap = JSON.parse(saveRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(savedSnap).toMatchObject({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } });
+
+      // Fix 7: control characters in instruction keys are rejected with 400, while valid >512 KiB guidance payloads succeed.
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { 'bad\nkey': 'x' }, revision: savedSnap.revision },
+      })).status).toBe(400);
+      const largeInstructions: Record<string, string> = {};
+      for (let i = 0; i < 10; i++) largeInstructions[`tool_${i}`] = 'a'.repeat(60_000);
+      const largeSaveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: largeInstructions, revision: savedSnap.revision },
+      });
+      expect(largeSaveRes.status).toBe(200);
 
       const instrRes = await request(port, 'POST', '/api/v1/connections/instructions', {
         agentId: 'a1',
@@ -16133,6 +16166,11 @@ describe('annex-server', () => {
       expect((await request(port, 'POST', '/api/v1/connections/disabled-tools', { agentId: 'plug-agent', targetId: 'plug-1', disabledTools: [] })).status).toBe(403);
 
       // Non-agent binding disabled tools succeeds through applyConnectionTools -> bindingManager.setDisabledTools
+      // Fix 4: assert currentSettingsOrigin() carries the paired controller's exact surface and actorId fingerprint.
+      const observedOrigins: Array<ReturnType<typeof currentSettingsOrigin>> = [];
+      vi.mocked(relationshipBindings.setDisabledTools).mockImplementation(() => {
+        observedOrigins.push(currentSettingsOrigin());
+      });
       const toolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
         agentId: 'a1',
         targetId: 'v1',
@@ -16140,6 +16178,19 @@ describe('annex-server', () => {
       });
       expect(toolsRes.status).toBe(200);
       expect(relationshipBindings.setDisabledTools).toHaveBeenCalledWith('a1', 'v1', ['navigate']);
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' } as never);
+      const mobileToolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(mobileToolsRes.status).toBe(200);
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      expect(observedOrigins).toEqual([
+        { surface: 'annex_desktop', actorId: TEST_CONTROLLER.fingerprint },
+        { surface: 'mobile', actorId: TEST_CONTROLLER.fingerprint },
+      ]);
 
       // Removing a canvas source returns the exact local structured refusal result
       const removeCanvasRes = await request(port, 'POST', '/api/v1/connections/sources/remove', {

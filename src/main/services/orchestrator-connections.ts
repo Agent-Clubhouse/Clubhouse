@@ -33,6 +33,7 @@ import { listHelpersEverywhere } from './helper-index';
 import { pathExists } from './fs-utils';
 import { groupProjectRegistry } from './group-project-registry';
 import { agentRegistry } from './agent-registry';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { managedGroupProjectIds, withinScope, withoutManagedMembers } from './managed-group-projects';
 import { onBindingRemovedByUser, startingTools, type CollectedBindings, type PersistedBinding, type PersistedBindingSource } from './persisted-bindings';
 import { isDisposedAgent } from '../../shared/agent-helpers';
@@ -240,14 +241,22 @@ export function removeConnections(
  * project: the user removed that connection, and it stays removed across
  * restarts. Returns the number of entries dropped.
  */
-export async function removeStoredPair(agentId: string, targetId: string): Promise<number> {
+export async function removeStoredPair(
+  agentId: string,
+  targetId: string,
+  precondition?: SettingsCommitPrecondition,
+): Promise<number> {
   let dropped = 0;
   for (const project of await projectsWithDispatcher()) {
     const removed = await withStoreLock(project.path, async () => {
       const state = await loadStore(project.path);
       const match = (c: OrchestratorConnection) => c.agentId === agentId && c.targetId === targetId;
       const hits = state.connections.filter(match);
-      if (hits.length > 0) await saveStore(project.path, { ...state, connections: state.connections.filter((c) => !match(c)) });
+      if (hits.length > 0) {
+        if (precondition) { await precondition.prepare(); precondition.check(); }
+        await saveStore(project.path, { ...state, connections: state.connections.filter((c) => !match(c)) });
+        precondition?.atomicCommitted?.('');
+      }
       return hits.length;
     });
     dropped += removed;

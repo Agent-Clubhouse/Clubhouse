@@ -293,7 +293,7 @@ it('backs all 6 #4667 legacy-defaults channels with registered routes and teleme
   expect(remainingLegacy).toEqual([]);
 });
 
-it('backs the #4664 read-only connection inventory and canvas navigation channels with registered routes and telemetry templates', () => {
+it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and telemetry templates and leaves zero unclassified channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],
     [IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, 'GET', '/api/v1/connections/tool-connections', 'GET /api/v1/connections/tool-connections'],

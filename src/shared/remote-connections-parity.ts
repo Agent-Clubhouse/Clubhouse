@@ -13,13 +13,41 @@ export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
   maxAddressLength: 400,
   maxBodyBytes: 64 * 1024,
-  maxGuidanceBodyBytes: 512 * 1024,
+  maxGuidanceBodyBytes: 20 * 1024 * 1024,
+  maxGuidanceResponseBytes: 22 * 1024 * 1024,
   maxInstructionEntries: 256,
   maxInstructionKeyLength: 200,
   maxInstructionValueLength: 64_000,
   maxRevisionLength: 256,
   maxResponseBytes: 2 * 1024 * 1024,
 } as const;
+
+/** Minimized project metadata returned by remote agent navigation resolution (#4664). */
+export interface RemoteAgentNavigationProject {
+  id: string;
+  name: string;
+  displayName?: string;
+}
+
+/** Minimized durable agent metadata returned by remote agent navigation resolution (#4664). */
+export interface RemoteAgentNavigationConfig {
+  id: string;
+  name: string;
+  color: string;
+  icon?: string;
+  emoji?: string;
+  orchestrator?: string;
+  model?: string;
+  parentAgentId?: string;
+  creation?: {
+    state: 'creating' | 'failed';
+    reason?: string;
+  };
+}
+
+export type RemoteAgentNavigationTarget =
+  | { project: RemoteAgentNavigationProject; config?: RemoteAgentNavigationConfig }
+  | { error: string };
 
 const NAVIGABLE_KINDS: ReadonlySet<string> = new Set<NavigableCanvasTargetKind>([
   'group-project',
@@ -97,6 +125,7 @@ export function isValidInstructionsMap(value: unknown): value is Record<string, 
   return entries.every(([k, v]) => (
     k.length > 0
     && k.length <= CONNECTIONS_PARITY_LIMITS.maxInstructionKeyLength
+    && !hasAsciiControl(k)
     && typeof v === 'string'
     && v.length <= CONNECTIONS_PARITY_LIMITS.maxInstructionValueLength
   ));

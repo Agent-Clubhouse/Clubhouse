@@ -62,6 +62,8 @@ import { isDisposedAgent } from '../../shared/agent-helpers';
 import { resolveOrchestrationPolicy, type ResolvedOrchestrationPolicy } from '../../shared/orchestration-policy';
 import type { DispatcherLink, DurableAgentConfig } from '../../shared/types';
 import { hasAsciiControl } from '../../shared/ascii-control';
+import { isConnectionsAuthRevokedError } from './connection-auth-fence';
+import type { SettingsCommitPrecondition } from './settings-store';
 
 export const DISPATCHER_CONNECTION_SOURCE_ID = 'dispatcher-connections';
 export const DISPATCHER_CONNECTION_STORE_VERSION = 1;
@@ -425,7 +427,7 @@ export function removeDispatcherConnections(pairs: readonly Pair[]): Promise<Dis
  * the store leaves no record. If the store can't take that, the removal stays
  * pending, which every later read of the store applies first.
  */
-export function recordUserRemoval(pair: Pair): Promise<boolean> {
+export function recordUserRemoval(pair: Pair, precondition?: SettingsCommitPrecondition): Promise<boolean> {
   return withStoreLock(async () => {
     const { agentId, targetId } = pair;
     const removedAt = new Date().toISOString();
@@ -435,6 +437,7 @@ export function recordUserRemoval(pair: Pair): Promise<boolean> {
       const state = await loadStore();
       entry = state.connections.find((c) => samePair(c, pair));
       if (!entry) return false;
+      if (precondition) { await precondition.prepare(); precondition.check(); }
       await saveStore({
         ...state,
         connections: state.connections.filter((c) => c !== entry),
@@ -446,8 +449,10 @@ export function recordUserRemoval(pair: Pair): Promise<boolean> {
           removedAt,
         }],
       });
+      precondition?.atomicCommitted?.('');
       return true;
     } catch (err) {
+      if (isConnectionsAuthRevokedError(err)) throw err;
       failure = err;
     }
     // telemetry-exempt: logged; the removal stays pending, and isRemovalUnsaved tells the user if that isn't on disk

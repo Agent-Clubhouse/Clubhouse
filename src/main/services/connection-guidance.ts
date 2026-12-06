@@ -5,7 +5,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import type { BindingTargetKind, McpBinding } from './clubhouse-mcp/types';
 import { connectionEnd } from './connection-grants';
 import { connectionGuidanceOwnership, getConnectionGuidanceSourceVersion, inspectConnectionGuidance, isBindingRemovedByUser, setConnectionGuidanceRestore } from './persisted-bindings';
-import { createSettingsStore, peekStoredSettingsSync } from './settings-store';
+import { createSettingsStore, peekStoredSettingsSync, type SettingsCommitPrecondition } from './settings-store';
 import { buildBindingToolDescription, getConnectionToolCatalog, keepsFirstToolList } from './clubhouse-mcp/tool-registry';
 import { appLog } from './log-service';
 import { agentRegistry } from './agent-registry';
@@ -193,8 +193,13 @@ export function previewConnectionGuidance(agentId: string, targetId: string, raw
   ]));
 }
 
-export function saveConnectionGuidance(agentId: string, targetId: string, request: SaveConnectionGuidance): Promise<ConnectionGuidanceSnapshot> {
-  const save = () => saveLocked(agentId, targetId, request);
+export function saveConnectionGuidance(
+  agentId: string,
+  targetId: string,
+  request: SaveConnectionGuidance,
+  precondition?: SettingsCommitPrecondition,
+): Promise<ConnectionGuidanceSnapshot> {
+  const save = () => saveLocked(agentId, targetId, request, precondition);
   const result = writeQueue.then(save, save);
   writeQueue = result;
   return result;
@@ -229,7 +234,12 @@ function runtimeNotice(agentId: string): string {
   return `Guidance saved. Server tool descriptions are updated. ${refresh} Sessions were not restarted.`;
 }
 
-async function saveLocked(agentId: string, targetId: string, request: SaveConnectionGuidance): Promise<ConnectionGuidanceSnapshot> {
+async function saveLocked(
+  agentId: string,
+  targetId: string,
+  request: SaveConnectionGuidance,
+  precondition?: SettingsCommitPrecondition,
+): Promise<ConnectionGuidanceSnapshot> {
   const instructions = instructionsOf(request.instructions);
   if (typeof request.revision !== 'string' || !request.revision) throw new Error('Reload connection guidance before saving it.');
   if (request.replaceAcrossSources !== undefined && typeof request.replaceAcrossSources !== 'boolean') throw new Error('Source replacement confirmation must be true or false.');
@@ -254,10 +264,17 @@ async function saveLocked(agentId: string, targetId: string, request: SaveConnec
     throw new Error('Another editor saved this direction. Reload before saving; your draft has not been applied.');
   }
   const entry: GuidanceEntry = { key, instructions, revision, sourceRevision };
-  await store.save({
+  const nextFile: GuidanceFile = {
     ...file, version: VERSION,
     entries: [...file.entries.filter((value) => parsedEntry(value).key !== key), entry],
-  });
+  };
+  if (precondition) {
+    await precondition.prepare();
+    precondition.check();
+    await store.save(nextFile, precondition);
+  } else {
+    await store.save(nextFile);
+  }
   let stillOwned = sameBinding(binding, kind) && sourceVersion === getConnectionGuidanceSourceVersion(binding.agentId, binding.targetId);
   let applicationError = 'Its live ownership changed.';
   if (stillOwned) {

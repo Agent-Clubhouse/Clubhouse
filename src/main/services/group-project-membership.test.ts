@@ -1389,4 +1389,103 @@ describe('members on another computer added under a pairing that has since ended
     expect((await getMembership('gp_linked')).explicit).toEqual(saved);
     expect(await memberIds()).not.toContain(remoteAddress('remote'));
   });
+
+  it('refuses remote bindWireForRemote for a removed/re-paired member while local bind succeeds, and fences mid-read revocation on disk (#4664)', async () => {
+    const { bindToGroupProject } = await import('./group-project-bind');
+    const { isMembershipManaged } = await import('./group-project-membership');
+    const { createAnnexConnectionsParityHost } = await import('./annex-connections-parity');
+    await linkedGroup(); linkCopy(); await reconcileMembership();
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+    pairAgain();
+    expect(await memberIds()).not.toContain(remoteAddress('remote'));
+
+    const host = createAnnexConnectionsParityHost({
+      getAllBindings: () => [],
+      getBindingsForAgent: () => [{ agentId: remoteAddress('remote'), targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' }],
+      restoreInstructions: vi.fn(),
+      listToolConnections: () => [],
+      listDispatcherLinks: async () => [],
+      listConnectionSources: async () => ({ pairs: [], unreadable: [] }),
+      listConnectionPickerTargets: async () => ({ targets: [], machines: [] }),
+      resolveTargetCanvasIndex: async () => ({ stores: [] }),
+      readTargetCanvasForNavigation: async () => ({ canvases: [], wires: [], zoneWires: [] }),
+      resolveAgentNavigationTarget: async () => ({ error: 'missing' }),
+      getConnectionGuidance: async () => { throw new Error('unused'); },
+      getConnectionGuidanceCatalog: () => { throw new Error('unused'); },
+      previewConnectionGuidance: () => ({}),
+      saveConnectionGuidance: async () => { throw new Error('unused'); },
+      addCardConnection: async () => undefined,
+      makeTwoWay: async () => undefined,
+      applyConnectionTools: async (_a, _t, tools) => tools,
+      setLocalWake: async () => undefined,
+      removeConnectionSource: async () => ({ ok: false, error: 'unused' }),
+      setToolsAcrossMachines: async () => undefined,
+      removeSourceAcrossMachines: async () => undefined,
+      bindWire: () => true,
+      unbindWire: vi.fn(),
+      clearBindingRemovedByUser: vi.fn(),
+      markBindingRemovedByUser: vi.fn(),
+      keepHeldBinding: () => false,
+      isFederationDirection: () => false,
+      bindToGroupProject: (gpId, agentId, cause, hooks) => bindToGroupProject(gpId, agentId, cause, hooks),
+      isMembershipManaged: (gpId) => isMembershipManaged(gpId),
+      excludeMember: async (gpId, agentId, options) => {
+        if (options?.precondition) await excludeMember(gpId, agentId, { precondition: options.precondition });
+        else await excludeMember(gpId, agentId);
+      },
+      isRemovalUnsaved: async () => false,
+      broadcastBindingsChanged: vi.fn(),
+      auditChanged: vi.fn(),
+    });
+
+    // Fix 4: Remote bind (desktop and mobile controller surfaces) is refused for a re-paired member.
+    for (const [surface, actor] of [['annex_desktop', REMOTE], ['mobile', 'phone-fp']] as const) {
+      const remoteRes = await withSettingsSurface(surface, actor, () => host.bindWireForRemote({
+        agentId: remoteAddress('remote'),
+        target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+      }, () => true));
+      expect(remoteRes.status).toBe(409);
+      expect(JSON.stringify(remoteRes.body)).toContain('Only the person');
+      expect(await memberIds()).not.toContain(remoteAddress('remote'));
+    }
+
+    // Local window bind succeeds and brings the re-paired member back.
+    await withSettingsSurface('ui', undefined, () => bindToGroupProject('gp_linked', remoteAddress('remote'), undefined, {
+      bindNow: vi.fn(),
+      joined: vi.fn(),
+    }));
+    expect(await memberIds()).toContain(remoteAddress('remote'));
+
+    // Fix 1: Revocation firing inside excludeMember's own async read prevents writing exclusion to the membership file.
+    let authorized = true;
+    const beforeExclude = await getMembership('gp_linked');
+    const origGet = groupProjectHost.get.bind(groupProjectHost);
+    vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+      authorized = false;
+      return origGet(id);
+    });
+    const unbindRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.unbindWireForRemote({
+      agentId: remoteAddress('remote'),
+      targetId: 'gp_linked',
+    }, () => authorized));
+    expect(unbindRes).toEqual({
+      status: 409,
+      body: { error: 'connections_committed_connection_changed', committed: true },
+    });
+    expect(await getMembership('gp_linked')).toEqual(beforeExclude);
+
+    // Fix 1: Revocation firing inside bindToGroupProject/addMember's own async read prevents writing to the membership file.
+    authorized = true;
+    const beforeBind = await getMembership('gp_linked');
+    vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+      authorized = false;
+      return origGet(id);
+    });
+    const bindRevokedRes = await withSettingsSurface('annex_desktop', REMOTE, () => host.bindWireForRemote({
+      agentId: 'local_agent',
+      target: { targetId: 'gp_linked', targetKind: 'group-project', label: 'Linked' },
+    }, () => authorized));
+    expect(bindRevokedRes).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(await getMembership('gp_linked')).toEqual(beforeBind);
+  });
 });

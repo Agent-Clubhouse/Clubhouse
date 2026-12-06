@@ -8493,7 +8493,7 @@ describe('annex-client', () => {
         { status: 200, body: { stores: [], groupProjects: [] } },
         { status: 200, body: { canvases: [], wires: [], zoneWires: [] } },
         { status: 200, body: { canvases: [], wires: [], zoneWires: [] } },
-        { status: 200, body: { error: 'missing' } },
+        { status: 200, body: { project: { id: 'p1', name: 'Proj' }, config: { id: 'a1', name: 'A1', color: 'indigo' } } },
       );
       expect(await annexClient.remoteConnections.getBindings(FP)).toHaveLength(1);
       expect(await annexClient.remoteConnections.getToolConnections(FP)).toEqual([{ agentId: 'a1', targetId: 'a2' }]);
@@ -8503,7 +8503,10 @@ describe('annex-client', () => {
       expect(await annexClient.remoteConnections.getTargetCanvases(FP, 'browser', 'v1')).toEqual({ stores: [], groupProjects: [] });
       expect(await annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).toEqual({ canvases: [], wires: [], zoneWires: [] });
       expect(await annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1', 'p1')).toEqual({ canvases: [], wires: [], zoneWires: [] });
-      expect(await annexClient.remoteConnections.resolveAgentTarget(FP, 'a1')).toEqual({ error: 'missing' });
+      expect(await annexClient.remoteConnections.resolveAgentTarget(FP, 'a1')).toEqual({
+        project: { id: 'p1', name: 'Proj' },
+        config: { id: 'a1', name: 'A1', color: 'indigo' },
+      });
 
       expect(requests.map((r) => new URL(r.url).pathname + new URL(r.url).search)).toEqual([
         '/api/v1/connections/bindings',
@@ -8520,6 +8523,9 @@ describe('annex-client', () => {
       await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1', '../bad')).rejects.toThrow('Invalid project id');
       answers.push({ status: 409, body: { error: 'canvas_navigation_unavailable', message: 'The saved Canvas is missing or unreadable.' } });
       await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).rejects.toThrow('The saved Canvas is missing or unreadable.');
+      // Fix 9: 409 error messages containing the substring "JSON" must not be swallowed.
+      answers.push({ status: 409, body: { error: 'canvas_navigation_unavailable', message: 'Saved JSON metadata is corrupt.' } });
+      await expect(annexClient.remoteConnections.readForNavigation(FP, 'browser', 'v1')).rejects.toThrow('Saved JSON metadata is corrupt.');
     });
 
     it('reads, previews, saves connection guidance and restores wire instructions over Annex (#4664)', async () => {
@@ -8551,6 +8557,10 @@ describe('annex-client', () => {
       answers.push({ status: 409, body: { error: 'connections_committed_connection_changed', committed: true } });
       await expect(annexClient.remoteConnections.saveConnectionGuidance(FP, 'a1', 'a2', { instructions: {}, revision: 'rev-1' }))
         .rejects.toThrow('connections_committed_connection_changed');
+      // Fix 9: POST 409 error messages containing "JSON" must not be swallowed.
+      answers.push({ status: 409, body: { error: 'connection_guidance_save_refused', message: 'Invalid JSON in guidance store.' } });
+      await expect(annexClient.remoteConnections.saveConnectionGuidance(FP, 'a1', 'a2', { instructions: {}, revision: 'rev-1' }))
+        .rejects.toThrow('Invalid JSON in guidance store.');
     });
 
     it('adds card connections, makes two-way, sets disabled tools/wake and removes connection sources over Annex (#4664)', async () => {

@@ -948,4 +948,33 @@ describe('durable directional connection guidance', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe(savedBytes);
     expect(binding()?.instructions).toBeUndefined();
   });
+
+  it('aborts saveConnectionGuidance without writing to disk when revocation fires inside its own read (#4664)', async () => {
+    const { ConnectionsAuthorizationRevokedError } = await import('./connection-auth-fence');
+    let authorized = true;
+    registerPersistedBindingSource({
+      id: 'canvas-wires',
+      collect: async () => [wire({ '*': 'Initial' })],
+      inspect: async () => {
+        if (revokeOnInspect) authorized = false;
+        return [wire({ '*': 'Initial' })];
+      },
+    });
+    let revokeOnInspect = false;
+    await rebuildPersistedBindings();
+    const before = await getConnectionGuidance('a', 'b');
+    revokeOnInspect = true;
+    const precondition = {
+      prepare: async () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+      check: () => { if (!authorized) throw new ConnectionsAuthorizationRevokedError(); },
+    };
+    await expect(saveConnectionGuidance(
+      'a',
+      'b',
+      { instructions: { '*': 'Revoked edit' }, revision: before.revision, replaceAcrossSources: true },
+      precondition,
+    )).rejects.toThrow(ConnectionsAuthorizationRevokedError);
+    expect(fs.existsSync(path.join(userData.dir, 'connection-instructions.json'))).toBe(false);
+    expect(binding()?.instructions).toEqual({ '*': 'Initial' });
+  });
 });
