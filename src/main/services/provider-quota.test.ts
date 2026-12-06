@@ -39,7 +39,7 @@ vi.mock('../telemetry/helper-usage', () => ({
 }));
 
 import {
-  QUOTA_CACHE_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, watchSessionQuota, type ProviderQuotaSignal,
+  QUOTA_CACHE_MS, QUOTA_COOLDOWN_RECHECK_MS, QUOTA_FAILURE_BACKOFF_MS, QUOTA_FORCED_READ_BUDGET_MS, _resetProviderQuotaForTesting, classifyStartFailure, forceProviderQuota, isProviderCoolingDown, isProviderCoolingDownNow, isSyntheticQuotaReset, maskSyntheticQuotaView, noteProviderFailure, onProviderQuotaSignal, peekProviderQuota, peekQuotaCalibrationPlan, peekQuotaWindowTimes, providerStartWarning, readProviderQuota, recheckProviderQuotaCooldown, watchSessionQuota, type ProviderQuotaSignal,
 } from './provider-quota';
 import { AUTO_COOLDOWN_AUTH_MS, AUTO_COOLDOWN_AVAILABILITY_MS, AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { antigravityAutoQuota, QUOTA_STALE_MS } from '../../shared/helper-routing';
@@ -235,23 +235,46 @@ describe('forceProviderQuota (#2786)', () => {
     expect(await providerStartWarning('claude-code')).toBeUndefined();
   });
 
-  it.each(['quota', 'availability'] as const)('success leaves a %s cooldown', async (kind) => {
+  it('success leaves an availability cooldown, even when started after it', async () => {
     W.read = async () => reading(41);
-    await noteProviderFailure('claude-code', kind);
+    await noteProviderFailure('claude-code', 'availability');
+    vi.setSystemTime(NOW + 1000);
     await forceProviderQuota('claude-code');
     expect(await isProviderCoolingDown('claude-code')).toBe(true);
   });
 
-  it.each([
-    ['quota', AUTO_COOLDOWN_QUOTA_MS],
-    ['availability', AUTO_COOLDOWN_AVAILABILITY_MS],
-  ] as const)('ends only the auth part when %s was noted too, whichever came last', async (kind, ms) => {
-    W.read = async () => reading(41);
-    await noteProviderFailure('claude-code', kind);
-    await noteProviderFailure('claude-code', 'auth');
+  it('a fresh read started after a quota cooldown clears it when below limit, and leaves it when still at or near limit', async () => {
+    W.read = async () => reading(96);
+    await noteProviderFailure('claude-code', 'quota');
+    vi.setSystemTime(NOW + 1000);
     await forceProviderQuota('claude-code');
     expect(await isProviderCoolingDown('claude-code')).toBe(true);
-    vi.setSystemTime(NOW + ms);
+
+    W.read = async () => reading(41);
+    vi.setSystemTime(NOW + 2000);
+    await forceProviderQuota('claude-code');
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+  });
+
+  it('ends only the auth part when availability was noted too, and leaves quota when still near limit', async () => {
+    W.read = async () => reading(41);
+    await noteProviderFailure('claude-code', 'availability');
+    await noteProviderFailure('claude-code', 'auth');
+    vi.setSystemTime(NOW + 1000);
+    await forceProviderQuota('claude-code');
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_AVAILABILITY_MS);
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    W.read = async () => reading(96);
+    await noteProviderFailure('claude-code', 'quota');
+    await noteProviderFailure('claude-code', 'auth');
+    vi.setSystemTime(NOW + 1000);
+    await forceProviderQuota('claude-code');
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
     expect(await isProviderCoolingDown('claude-code')).toBe(false);
   });
 
@@ -748,4 +771,290 @@ it('emits quota signals on reads, session usage, and non-retrying rate_limited e
   } finally {
     unsub();
   }
+});
+
+describe('recheckProviderQuotaCooldown (#4086)', () => {
+  it('clears a quota cooldown on later reset, below ceiling, or lower usage than at cooldown time', async () => {
+    const oldReset = NOW + 4 * 86_400_000;
+    const newReset = NOW + 7 * 86_400_000;
+
+    // 1) Later reset clears even inside QUOTA_CACHE_MS.
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: oldReset, asOf: Date.now() }] });
+    await readProviderQuota('claude-code');
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota');
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 0, resetsAt: newReset, asOf: Date.now() }] });
+    vi.setSystemTime(NOW + 20_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: false, clearedReason: 'later_reset' });
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+
+    // 2) Lower usage than at cooldown time clears even when still in near_limit (e.g. 100% -> 96%).
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: oldReset, asOf: Date.now() }] });
+    await readProviderQuota('claude-code');
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota');
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 96, resetsAt: oldReset, asOf: Date.now() }] });
+    vi.setSystemTime(NOW + 20_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: false, clearedReason: 'lower_usage' });
+
+    // 3) Below ceiling clears when no prior reading existed.
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    await noteProviderFailure('claude-code', 'quota');
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 15, resetsAt: newReset, asOf: Date.now() }] });
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: false, clearedReason: 'below_ceiling' });
+  });
+
+  it('keeps cooldown when fresh read still shows 100%, limitReached, not_applicable, or failure', async () => {
+    const oldReset = NOW + 4 * 86_400_000;
+    W.read = async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, resetsAt: oldReset, asOf: Date.now() }] });
+    await noteProviderFailure('claude-code', 'quota', oldReset);
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+
+    // not_applicable keeps cooldown.
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    await noteProviderFailure('claude-code', 'quota');
+    W.read = async () => ({ kind: 'not_applicable' });
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+
+    // Read failure keeps cooldown and preserves 30-minute fallback.
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    await noteProviderFailure('claude-code', 'quota');
+    W.read = async () => { throw new Error('offline'); };
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS - 1);
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+  });
+
+  it('leaves auth, availability, and unsupported-provider cooldowns untouched without probing', async () => {
+    const read = vi.fn(async () => reading(0));
+    W.read = read;
+
+    await noteProviderFailure('claude-code', 'auth');
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(read).not.toHaveBeenCalled();
+
+    _resetProviderQuotaForTesting();
+    vi.setSystemTime(NOW);
+    await noteProviderFailure('claude-code', 'availability');
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(read).not.toHaveBeenCalled();
+
+    vi.setSystemTime(NOW);
+    await noteProviderFailure('copilot-cli', 'quota');
+    vi.setSystemTime(NOW + 5_000);
+    expect(await recheckProviderQuotaCooldown('copilot-cli')).toEqual({ coolingDown: true });
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS - 1);
+    expect(await isProviderCoolingDown('copilot-cli')).toBe(true);
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
+    expect(await isProviderCoolingDown('copilot-cli')).toBe(false);
+  });
+
+  it('rate-limits forced rechecks, shares in-flight reads, and rechecks when a newer session event shows room', async () => {
+    const unsub = watchSessionQuota();
+    try {
+      W.registrations.set('a1', { projectPath: '/p', orchestrator: 'claude-code' });
+      const oldReset = NOW + 4 * 86_400_000;
+      const newReset = NOW + 7 * 86_400_000;
+
+      // In-flight sharing across concurrent rechecks.
+      let finish!: (value: PlanQuotaReading) => void;
+      const read = vi.fn(() => new Promise<PlanQuotaReading>((resolve) => { finish = resolve; }));
+      W.read = read;
+      await noteProviderFailure('claude-code', 'quota', oldReset);
+      vi.setSystemTime(NOW + 5_000);
+      const concurrent = Promise.all([
+        recheckProviderQuotaCooldown('claude-code'),
+        recheckProviderQuotaCooldown('claude-code'),
+        recheckProviderQuotaCooldown('claude-code'),
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+      finish({ kind: 'windows', windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: oldReset, asOf: Date.now() }] });
+      const results = await concurrent;
+      expect(results).toEqual([{ coolingDown: true }, { coolingDown: true }, { coolingDown: true }]);
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // Repeated failures and calls inside QUOTA_COOLDOWN_RECHECK_MS do not force extra reads.
+      vi.setSystemTime(NOW + 10_000);
+      await noteProviderFailure('claude-code', 'quota', oldReset);
+      vi.setSystemTime(NOW + 15_000);
+      expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // A newer session usage event showing room triggers a fresh CLI read once QUOTA_COOLDOWN_RECHECK_MS has passed.
+      vi.setSystemTime(NOW + 5_000 + QUOTA_COOLDOWN_RECHECK_MS);
+      W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: 'week', utilization: 0, resetsAt: newReset, status: 'ok' }] } });
+      read.mockImplementation(async () => ({ kind: 'windows', windows: [{ name: 'week', usedPercent: 0, resetsAt: newReset, asOf: Date.now() }] }));
+      expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: false, clearedReason: 'later_reset' });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      unsub();
+    }
+  });
+
+  it('does not inherit an expired cooldown anchor on a new failure and keeps a near_limit recheck cooling down', async () => {
+    const oldReset = NOW + AUTO_COOLDOWN_QUOTA_MS * 2;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: oldReset, asOf: Date.now() }],
+    });
+    await readProviderQuota('claude-code');
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota');
+
+    // Cooldown expires past oldReset.
+    const afterExpiry = oldReset + 60_000;
+    vi.setSystemTime(afterExpiry);
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+
+    // New failure starts fresh without inheriting expired anchoredReset / limitingWindow / usedPercent.
+    await noteProviderFailure('claude-code', 'quota');
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+
+    // Near-limit recheck with a later reset and <100% usage must NOT falsely clear.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 96, resetsAt: afterExpiry + 7 * 86_400_000, asOf: Date.now() }],
+    });
+    vi.setSystemTime(afterExpiry + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('does not mix anchor fields across different windows without an explicit reset', async () => {
+    const unsub = watchSessionQuota();
+    try {
+      W.registrations.set('a1', { projectPath: '/p', orchestrator: 'claude-code' });
+      const fiveReset = NOW + 2 * 3_600_000;
+      const weekReset = NOW + 5 * 86_400_000;
+      // Active cooldown anchored to 5h (95%, fiveReset).
+      W.read = async () => ({
+        kind: 'windows',
+        windows: [{ name: '5h', usedPercent: 95, limitReached: true, resetsAt: fiveReset, asOf: Date.now() }],
+      });
+      await readProviderQuota('claude-code');
+      vi.setSystemTime(NOW + 10_000);
+      await noteProviderFailure('claude-code', 'quota');
+
+      // Session later reports week exceeded (96%, no reset) while 5h is still active;
+      // new failure without explicit resetsAt must NOT pair target='weekly' with 5h's fiveReset.
+      vi.setSystemTime(NOW + 20_000);
+      W.chat!({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: 'week', status: 'exceeded', utilization: 0.96 }] } });
+      await noteProviderFailure('claude-code', 'quota');
+
+      // Fresh read still reports week at 96% (near_limit) with weekReset (> fiveReset):
+      // must NOT falsely clear as later_reset via 5h's fiveReset.
+      W.read = async () => ({
+        kind: 'windows',
+        windows: [
+          { name: 'week', usedPercent: 96, resetsAt: weekReset, asOf: Date.now() },
+          { name: '5h', usedPercent: 10, resetsAt: fiveReset, asOf: Date.now() },
+        ],
+      });
+      vi.setSystemTime(NOW + 30_000);
+      expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+      expect(await isProviderCoolingDown('claude-code')).toBe(true);
+    } finally {
+      unsub();
+    }
+  });
+
+  it('does not inherit an elapsed prev anchor when a second failure arrives during a 30-minute fallback cooldown', async () => {
+    const firstReset = NOW + 10 * 60_000;
+    const secondReset = NOW + 25 * 60_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: '5h', usedPercent: 96, resetsAt: firstReset, asOf: Date.now() }],
+    });
+    await readProviderQuota('claude-code');
+
+    // First failure at T+10s uses 30m fallback (until T+30m10s) and anchors to T+10m.
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota');
+
+    // Second failure at T+15m (after T+10m has elapsed) with explicit 5h reset at T+25m
+    // keeps until=T+30m10s but must NOT inherit the elapsed T+10m anchor.
+    vi.setSystemTime(NOW + 15 * 60_000);
+    await noteProviderFailure('claude-code', 'quota', secondReset);
+
+    // Next near_limit recheck must NOT falsely clear as later_reset.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: '5h', usedPercent: 96, resetsAt: secondReset, asOf: Date.now() }],
+    });
+    vi.setSystemTime(NOW + 15 * 60_000 + 5_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('does not attach target window or usage when noteProviderFailure receives a mismatched explicit resetsAt', async () => {
+    const weekReset = NOW + 5 * 86_400_000;
+    const fiveReset = NOW + 2 * 3_600_000;
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 100, limitReached: true, resetsAt: weekReset, asOf: Date.now() }],
+    });
+    await readProviderQuota('claude-code');
+
+    // Mismatched explicit resetsAt (fiveReset !== weekReset) leaves anchor unset.
+    vi.setSystemTime(NOW + 10_000);
+    await noteProviderFailure('claude-code', 'quota', fiveReset);
+
+    // Near-limit recheck with lower usage (96 < 100) and later reset (> weekReset) must NOT clear.
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 96, resetsAt: weekReset + 86_400_000, asOf: Date.now() }],
+    });
+    vi.setSystemTime(NOW + 20_000);
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('does not clear a quota cooldown from an in-flight read started before noteProviderFailure that completes at 0%', async () => {
+    let finish!: (value: PlanQuotaReading) => void;
+    W.read = () => new Promise<PlanQuotaReading>((resolve) => { finish = resolve; });
+    const inFlight = readProviderQuota('claude-code');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await noteProviderFailure('claude-code', 'quota');
+    await vi.advanceTimersByTimeAsync(1_000);
+    finish(reading(0));
+    await inFlight;
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('does not clear a quota cooldown when returned windows are older than QUOTA_STALE_MS', async () => {
+    const futureReset = NOW + 7 * 86_400_000;
+    await noteProviderFailure('claude-code', 'quota');
+    vi.setSystemTime(NOW + 5_000);
+    W.read = async () => ({
+      kind: 'windows',
+      windows: [{ name: 'week', usedPercent: 0, resetsAt: futureReset, asOf: Date.now() - QUOTA_STALE_MS - 1 }],
+    });
+    expect(await recheckProviderQuotaCooldown('claude-code')).toEqual({ coolingDown: true });
+    expect(await isProviderCoolingDown('claude-code')).toBe(true);
+  });
+
+  it('prunes an already-expired quota cooldown in startRead without logging a false clear', async () => {
+    await noteProviderFailure('claude-code', 'quota');
+    vi.setSystemTime(NOW + AUTO_COOLDOWN_QUOTA_MS);
+    W.logs = [];
+    W.read = async () => reading(0);
+    await readProviderQuota('claude-code');
+    expect(await isProviderCoolingDown('claude-code')).toBe(false);
+    expect(W.logs.some((entry) => JSON.stringify(entry).includes('Cleared provider quota cooldown'))).toBe(false);
+  });
 });

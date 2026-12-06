@@ -149,13 +149,15 @@ test.describe('Blank-Screen Prevention — Navigation', () => {
   });
 
   test('agent list or no-agent placeholder renders in project view', async () => {
-    const agentList = window.locator('[data-testid="agent-list"]');
-    const noAgent = window.locator('[data-testid="no-active-agent"]');
-
-    const listVisible = await agentList.isVisible({ timeout: 5_000 }).catch(() => false);
-    const noAgentVisible = await noAgent.isVisible({ timeout: 3_000 }).catch(() => false);
-
-    expect(listVisible || noAgentVisible).toBe(true);
+    // The previous test left project-smoke active with no agent open. Both
+    // layouts render the agent list (the new layout's project tree, Classic's
+    // accessory panel); Classic additionally shows the no-active-agent pane,
+    // while the new layout's equivalent start page is asserted by the earlier
+    // expectProjectView calls on this project.
+    await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
+    if (!(await isNewLayout(window))) {
+      await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
+    }
     await assertNotBlankScreen(window);
   });
 
