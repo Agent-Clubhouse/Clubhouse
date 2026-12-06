@@ -41,6 +41,17 @@ export const SESSION_CONFIG_FILES: readonly string[] = [
   '.agents/hooks.json',           // Antigravity hooks
 ];
 
+/**
+ * Git pathspecs that exclude/match every session config path at root or nested
+ * directories, case-insensitively, without failing when a path is gitignored.
+ */
+export const SESSION_CONFIG_EXCLUDE_SPECS: readonly string[] = SESSION_CONFIG_FILES.map(
+  (file) => `:(exclude,glob,icase)**/${file}`,
+);
+export const SESSION_CONFIG_LIST_SPECS: readonly string[] = SESSION_CONFIG_FILES.map(
+  (file) => `:(glob,icase)**/${file}`,
+);
+
 /** Maximum session config file size parsed in memory (matches CODEX_MCP_EDIT_LIMITS.bytes). */
 export const MAX_SESSION_CONFIG_BYTES = 2 * 1024 * 1024;
 
@@ -49,6 +60,67 @@ export type SessionConfigFilterResult =
   | { kind: 'omit' }
   | { kind: 'replace'; content: string }
   | { kind: 'refuse'; reason: string };
+
+export type SessionConfigSideResult =
+  | { kind: 'absent' }
+  | { kind: 'unchanged'; content: string }
+  | { kind: 'omit' }
+  | { kind: 'replace'; content: string }
+  | { kind: 'refuse'; reason: string };
+
+export type SessionConfigDiffResult =
+  | { kind: 'refuse'; reason: string }
+  | { kind: 'ok'; original: string; modified: string; beforePresent: boolean; afterPresent: boolean; changed: boolean };
+
+const SESSION_CONFIG_REFUSAL_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  invalid_json: 'Fix the JSON syntax or remove the generated config file before retrying.',
+  invalid_jsonc: 'Fix the JSONC syntax or remove the generated config file before retrying.',
+  invalid_toml: 'Fix the TOML syntax or remove the generated config file before retrying.',
+  unsupported_json_root: 'Replace the file with a valid JSON object or remove it before retrying.',
+  duplicate_key: 'Remove duplicate keys from the config file before retrying.',
+  invalid_container_shape: 'Fix the malformed config section or remove the file before retrying.',
+  invalid_mcp_servers: 'Fix the [mcp_servers] table in the TOML config or remove the file before retrying.',
+  unrecognized_hook_callback: 'Remove the custom Clubhouse callback entry or replace literal values with environment variable references.',
+  jsonc_edit_failed: 'Simplify or remove the generated session entries in this config file before retrying.',
+  toml_unsupported_session_shape: 'Remove the inline Clubhouse session entry from the TOML config before retrying.',
+  toml_edit_overlap: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  toml_edit_failed: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  toml_edit_incomplete: 'Remove the generated Clubhouse entries from the TOML config before retrying.',
+  session_config_too_large: 'Trim or remove the oversized session config file (limit 2 MiB) before retrying.',
+  session_config_binary: 'Replace the binary session config file with plain UTF-8 text or remove it before retrying.',
+  session_config_invalid_utf8: 'Re-save the session config file as valid UTF-8 text or remove it before retrying.',
+  session_config_symlink: 'Replace the symbolic link at this session config path with a regular file or remove it.',
+  session_config_unsupported_mode: 'Replace this session config path with a regular file or remove it before retrying.',
+  session_config_unsupported_type: 'Replace this session config path with a regular file or remove it before retrying.',
+  session_config_outside_worktree: 'Move or replace the session config file so it resides inside the worktree.',
+  session_config_conflicted: 'Resolve the merge conflict in the session config file before retrying.',
+  session_config_renamed: 'Remove generated Clubhouse entries from the renamed config file before saving.',
+  session_config_in_unpushed_commit: 'Amend or drop the unpushed commit containing generated Clubhouse session config before pushing.',
+  session_config_diff_too_large: 'Reduce the size of changes in the session config file before retrying.',
+  session_config_unreadable: 'Check permissions for the session config file and retry.',
+  session_config_git_read_failed: 'Check the git repository state for the session config file and retry.',
+};
+
+/** Plain-English guidance for a session config refusal reason (never leaks content or raw codes). */
+export function sessionConfigRefusalMessage(reason: string, relPath?: string): string {
+  const instruction = SESSION_CONFIG_REFUSAL_INSTRUCTIONS[reason]
+    ?? 'Inspect, fix, or remove the session config file before retrying.';
+  const target = relPath ? ` "${normalizeSessionConfigPath(relPath)}"` : '';
+  return `Cannot process session config${target}. ${instruction}`;
+}
+
+/**
+ * Raised when a session config file cannot be classified safely (malformed,
+ * over-bound, binary/non-UTF-8, symlink, conflicted, or unrecognized callback).
+ * Never includes file contents or runtime values.
+ */
+export class SessionConfigRefusalError extends Error {
+  readonly code = 'session_config_refused' as const;
+  constructor(readonly reason: string, readonly relPath?: string) {
+    super(sessionConfigRefusalMessage(reason, relPath));
+    this.name = 'SessionConfigRefusalError';
+  }
+}
 
 const SESSION_CONFIG_FILES_LOWER = SESSION_CONFIG_FILES.map((file) => file.toLowerCase());
 const SESSION_HEADER_KEY = 'x-clubhouse-nonce';
@@ -90,8 +162,15 @@ const LOOPBACK_HOOK_SUBSTRING_RE = new RegExp(`http://${HOOK_HOST}:${HOOK_PORT}/
 
 type ObjectNode = JsoncNode & { kind: 'object' };
 
+/** Normalize POSIX/Windows relative paths (collapsing `.`, `..`, `//`, and `\`). */
+export function normalizeSessionConfigPath(relPath: string): string {
+  const posix = relPath.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(posix);
+  return normalized.replace(/^\/+/, '').replace(/\/+$/, '');
+}
+
 function normalizeRelPath(relPath: string): string {
-  return relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+  return normalizeSessionConfigPath(relPath);
 }
 
 function matchesSuffix(relPath: string, suffix: string): boolean {
@@ -1068,4 +1147,112 @@ export function canonicalJsonText(text: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** Strict size, NUL-byte, and UTF-8 check for raw session config bytes. */
+export function decodeSessionConfigBuffer(raw: Buffer): { ok: true; text: string } | { ok: false; reason: string } {
+  if (raw.byteLength > MAX_SESSION_CONFIG_BYTES) {
+    return { ok: false, reason: 'session_config_too_large' };
+  }
+  if (raw.includes(0)) {
+    return { ok: false, reason: 'session_config_binary' };
+  }
+  try {
+    return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(raw) };
+  } catch {
+    return { ok: false, reason: 'session_config_invalid_utf8' };
+  }
+}
+
+/** Decode and filter one side (`null` = absent) of a session config file, failing closed on any ambiguity. */
+export function filterSessionConfigSide(relPath: string, raw: Buffer | string | null): SessionConfigSideResult {
+  if (raw === null) return { kind: 'absent' };
+  let text: string;
+  if (Buffer.isBuffer(raw)) {
+    const decoded = decodeSessionConfigBuffer(raw);
+    if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
+    text = decoded.text;
+  } else {
+    if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {
+      return { kind: 'refuse', reason: 'session_config_too_large' };
+    }
+    if (raw.includes('\0')) {
+      return { kind: 'refuse', reason: 'session_config_binary' };
+    }
+    text = raw;
+  }
+  const filtered = sanitizeSessionConfig(relPath, text);
+  if (filtered.kind === 'unchanged') return { kind: 'unchanged', content: text };
+  return filtered;
+}
+
+function isEquivalentSessionConfigText(relPath: string, a: string, b: string): boolean {
+  if (a === b) return true;
+  if (isTomlConfigPath(relPath)) {
+    return a.replace(/(?:\r?\n)+$/, '') === b.replace(/(?:\r?\n)+$/, '');
+  }
+  const canonA = canonicalJsonText(a);
+  const canonB = canonicalJsonText(b);
+  return canonA !== null && canonA === canonB;
+}
+
+/**
+ * Filter and reconcile a `(before, after)` pair for a session config path.
+ * Fails closed (`refuse`) if either side cannot be classified safely.
+ * Preserves tracked empty skeletons and avoids spurious formatting diffs when
+ * removing Clubhouse entries leaves content equivalent to the clean base.
+ */
+export function reconcileSessionConfigDiff(
+  relPath: string,
+  beforeRaw: Buffer | string | null,
+  afterRaw: Buffer | string | null,
+): SessionConfigDiffResult {
+  const before = filterSessionConfigSide(relPath, beforeRaw);
+  if (before.kind === 'refuse') return before;
+  const after = filterSessionConfigSide(relPath, afterRaw);
+  if (after.kind === 'refuse') return after;
+
+  let beforePresent = before.kind === 'unchanged' || before.kind === 'replace';
+  let original = beforePresent ? (before as { content: string }).content : '';
+
+  let afterPresent = false;
+  let modified = '';
+
+  if (after.kind === 'absent') {
+    afterPresent = false;
+    modified = '';
+  } else if (after.kind === 'omit') {
+    if (beforePresent && before.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, original)) {
+      afterPresent = true;
+      modified = original;
+    } else {
+      afterPresent = false;
+      modified = '';
+    }
+  } else if (after.kind === 'unchanged') {
+    afterPresent = true;
+    modified = after.content;
+    if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, modified)) {
+      original = modified;
+    }
+  } else {
+    // after.kind === 'replace'
+    afterPresent = true;
+    if (beforePresent && before.kind === 'unchanged' && isEquivalentSessionConfigText(relPath, original, after.content)) {
+      modified = original;
+    } else if (beforePresent && before.kind === 'replace' && isEquivalentSessionConfigText(relPath, original, after.content)) {
+      modified = original;
+    } else {
+      modified = after.content;
+    }
+  }
+
+  // Also check if before was omit while after was a clean empty skeleton (reverse direction)
+  if (!beforePresent && before.kind === 'omit' && afterPresent && after.kind === 'unchanged' && isEmptySessionConfigSkeleton(relPath, modified)) {
+    beforePresent = true;
+    original = modified;
+  }
+
+  const changed = beforePresent !== afterPresent || original !== modified;
+  return { kind: 'ok', original, modified, beforePresent, afterPresent, changed };
 }
