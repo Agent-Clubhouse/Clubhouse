@@ -1300,4 +1300,62 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
 
     view.unmount();
   });
+
+  it('ignores a late telemetry mutation response from a previous host and resets saving state on host switch (#4665)', async () => {
+    const placeholderCs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://example.applicationinsights.azure.com/';
+    const makeStatus = (configured: boolean) => ({
+      exportPaused: false,
+      enabled: false,
+      running: false,
+      destinations: [],
+      sampleRate: 1,
+      azure: { configured },
+      otlp: { configured: false, temporality: 'cumulative' as const },
+      consentAccepted: false,
+      secureStorage: 'available' as const,
+      weakStorageAccepted: false,
+      offlineItems: 0,
+    });
+
+    let resolveMiniSave!: (value: import('../../../shared/remote-telemetry-parity').RemoteTelemetryEnableResult) => void;
+    const miniSavePending = new Promise<import('../../../shared/remote-telemetry-parity').RemoteTelemetryEnableResult>((resolve) => {
+      resolveMiniSave = resolve;
+    });
+
+    window.clubhouse.annexClient.appGetLoggingSettings = vi.fn(async () => ({
+      settings: { enabled: true, retention: 'medium' as const, minLogLevel: 'info' as const, namespaces: {} },
+      revision: rev('l'),
+    }));
+    window.clubhouse.annexClient.appGetLoggingNamespaces = vi.fn(async () => ({ namespaces: [] }));
+    window.clubhouse.annexClient.appGetTelemetryStatus = vi.fn(async (fp) => makeStatus(fp === 'fp-studio'));
+    window.clubhouse.annexClient.appSaveTelemetryAzure = vi.fn(() => miniSavePending);
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'logging' });
+    const view = render(<MainContentView />);
+
+    // Start saving Azure on Mac Mini; promise remains pending.
+    const miniInput = await screen.findByLabelText('Azure connection string') as HTMLInputElement;
+    fireEvent.change(miniInput, { target: { value: placeholderCs } });
+    fireEvent.click(within(screen.getByTestId('remote-telemetry-azure-controls')).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appSaveTelemetryAzure).toHaveBeenCalledWith('fp-mini', placeholderCs));
+
+    // Switch to Mac Studio while Mac Mini's save is still in-flight.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: 'studio' } });
+    expect(await screen.findByTestId('remote-telemetry-azure-saved')).toHaveTextContent('Connection string saved');
+    // Saving state must have been reset for Mac Studio so Replace/Clear are enabled.
+    expect(within(screen.getByTestId('remote-telemetry-azure-controls')).getByRole('button', { name: 'Replace' })).toBeEnabled();
+
+    // Now Mac Mini's stale save resolves with needs_confirmation and azure.configured=false.
+    await act(async () => {
+      resolveMiniSave({ ok: false, reason: 'needs_confirmation', needs: ['destination'], status: makeStatus(false) });
+      await Promise.resolve();
+    });
+
+    // Must not open a confirm dialog on Mac Studio or clobber Mac Studio's saved status.
+    expect(screen.queryByTestId('telemetry-confirm')).not.toBeInTheDocument();
+    expect(screen.getByTestId('remote-telemetry-azure-saved')).toHaveTextContent('Connection string saved');
+    expect(window.clubhouse.annexClient.appSaveTelemetryAzure).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
 });

@@ -223,16 +223,14 @@ async function applyRuntime({ clearOffline = false } = {}): Promise<boolean> {
 }
 
 /** Secure storage gate shared by both secret-saving actions. */
-async function checkStorage(ack: TelemetryAcknowledgements | undefined, settings: TelemetrySettings): Promise<TelemetryEnableResult | 'weak_ok' | 'ok'> {
+async function storageGate(
+  ack: TelemetryAcknowledgements | undefined,
+  settings: TelemetrySettings,
+): Promise<'unavailable' | 'needs_weak_storage' | 'weak_ok' | 'ok'> {
   const state = await getSecureStorageState();
-  if (state === 'unavailable') {
-    return fail('secure_storage_unavailable', 'Secure storage is not available on this system, so secrets cannot be saved.');
-  }
+  if (state === 'unavailable') return 'unavailable';
   if (state === 'weak' && !settings.weakStorageAccepted) {
-    if (!ack?.weakStorage) {
-      return { ok: false, reason: 'needs_confirmation', needs: ['weak_storage'], status: await getStatus() };
-    }
-    return 'weak_ok';
+    return ack?.weakStorage ? 'weak_ok' : 'needs_weak_storage';
   }
   return 'ok';
 }
@@ -259,16 +257,28 @@ export async function saveAzureConnectionString(
     const extra = reason === 'not_azure_ingestion_host' ? ' Use Other destinations (OTLP) for any other backend.' : '';
     return fail(reason, describeDestinationError(reason) + extra);
   }
-  const storage = await checkStorage(ack, settings);
-  if (typeof storage === 'object') return storage;
+  const storage = await storageGate(ack, settings);
+  if (storage === 'unavailable') {
+    return fail('secure_storage_unavailable', 'Secure storage is not available on this system, so secrets cannot be saved.');
+  }
   // A different ingestion host on an enabled destination is a new recipient:
   // confirm it before anything is sent there.
   const validation = validateDestination({ kind: 'azure', connectionString: connectionString.trim() });
   const host = 'host' in validation ? validation.host : undefined;
   const azure = findDestination(settings, 'azure');
   const azureActive = azure?.enabled === true && settings.consentVersion >= TELEMETRY_CONSENT_VERSION;
-  if (azureActive && host && host !== azure?.confirmedHost && ack?.host !== host) {
-    return { ok: false, reason: 'needs_confirmation', needs: ['destination'], host, hosts: [host], status: await getStatus() };
+  const needs: TelemetryConfirmation[] = [];
+  if (storage === 'needs_weak_storage') needs.push('weak_storage');
+  const needsDestination = !!(azureActive && host && host !== azure?.confirmedHost && ack?.host !== host);
+  if (needsDestination) needs.push('destination');
+  if (needs.length) {
+    return {
+      ok: false,
+      reason: 'needs_confirmation',
+      needs,
+      ...(needsDestination && host ? { host, hosts: [host] } : {}),
+      status: await getStatus(),
+    };
   }
   preconditions?.secret.check();
   const saveSecret = (s: TelemetrySecrets) => ({ ...s, connectionString: connectionString.trim() });
@@ -351,17 +361,29 @@ export async function saveOtlpConfig(
   if (reason || !('host' in validation)) return fail(reason ?? 'invalid_url', describeDestinationError(reason ?? 'invalid_url'));
 
   let acceptWeakStorage = false;
+  const needs: TelemetryConfirmation[] = [];
   if (Object.keys(values).length > 0) {
-    const storage = await checkStorage(ack, settings);
-    if (typeof storage === 'object') return storage;
-    if (storage === 'weak_ok') acceptWeakStorage = true;
+    const storage = await storageGate(ack, settings);
+    if (storage === 'unavailable') {
+      return fail('secure_storage_unavailable', 'Secure storage is not available on this system, so secrets cannot be saved.');
+    }
+    if (storage === 'needs_weak_storage') needs.push('weak_storage');
+    else if (storage === 'weak_ok') acceptWeakStorage = true;
   }
 
   // Changing the host of a running OTLP export needs a fresh confirmation.
   const hostChanged = validation.host !== entry?.confirmedHost;
   const activeOtlp = entry?.enabled === true && settings.consentVersion >= TELEMETRY_CONSENT_VERSION;
-  if (activeOtlp && hostChanged && ack?.host !== validation.host) {
-    return { ok: false, reason: 'needs_confirmation', needs: ['destination'], host: validation.host, hosts: [validation.host], status: await getStatus() };
+  const needsDestination = activeOtlp && hostChanged && ack?.host !== validation.host;
+  if (needsDestination) needs.push('destination');
+  if (needs.length) {
+    return {
+      ok: false,
+      reason: 'needs_confirmation',
+      needs,
+      ...(needsDestination ? { host: validation.host, hosts: [validation.host] } : {}),
+      status: await getStatus(),
+    };
   }
 
   preconditions?.secret.check();

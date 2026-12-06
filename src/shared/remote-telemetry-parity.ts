@@ -82,18 +82,20 @@ export function isValidBackfillRange(value: unknown): value is BackfillRange {
 
 /** Extracts the ingestion host locally from a controller-entered Azure connection string (never from host replies). */
 export function extractAzureConnectionStringHost(connectionString: string): string | undefined {
+  let endpoint: string | undefined;
   for (const part of connectionString.split(';')) {
     const eq = part.indexOf('=');
     if (eq <= 0) continue;
     if (part.slice(0, eq).trim().toLowerCase() === 'ingestionendpoint') {
-      try {
-        return new URL(part.slice(eq + 1).trim()).host || undefined;
-      } catch {
-        return undefined;
-      }
+      endpoint = part.slice(eq + 1).trim();
     }
   }
-  return undefined;
+  if (!endpoint) return undefined;
+  try {
+    return new URL(endpoint).host || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Extracts the host locally from a controller-entered OTLP endpoint URL (never from host replies). */

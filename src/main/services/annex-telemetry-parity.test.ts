@@ -8,6 +8,9 @@ import type {
   TelemetryTestReport,
 } from '../../shared/telemetry/settings-types';
 import {
+  extractAzureConnectionStringHost,
+} from '../../shared/remote-telemetry-parity';
+import {
   createAnnexTelemetryParityHost,
   MAX_TELEMETRY_PREVIEW_BYTES,
   projectTelemetryStatus,
@@ -499,6 +502,11 @@ describe('annex-telemetry-parity host handlers (#4665)', () => {
     expect(out).not.toContain('collector.example');
     expect(out).not.toContain('abc123');
     expect(out).not.toContain('/Users/bob');
+  });
+
+  it('extractAzureConnectionStringHost lets the last IngestionEndpoint win, matching parseConnectionString', () => {
+    const cs = 'InstrumentationKey=00000000-0000-4000-8000-000000000000;IngestionEndpoint=https://first.applicationinsights.azure.com/;IngestionEndpoint=https://last.applicationinsights.azure.com/';
+    expect(extractAzureConnectionStringHost(cs)).toBe('last.applicationinsights.azure.com');
   });
 
   it('stores and clears Azure and OTLP credentials without echoing secrets, endpoints, hosts, or header names', async () => {

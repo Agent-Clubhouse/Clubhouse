@@ -1067,6 +1067,7 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
   const [otlpHeaders, setOtlpHeaders] = useState<Array<{ name: string; value: string }>>([]);
   const [replacingOtlp, setReplacingOtlp] = useState(false);
   const telemetryAttemptRef = useRef(0);
+  const telemetryMutationAttemptRef = useRef(0);
 
   const loadLogging = useCallback(async () => {
     if (!connected) return;
@@ -1108,10 +1109,12 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
   useEffect(() => {
     loggingAttemptRef.current++;
     telemetryAttemptRef.current++;
+    telemetryMutationAttemptRef.current++;
     setLoggingData(null);
     setNamespaces([]);
     setLoggingError(null);
     setTelemetryStatus(null);
+    setSavingTelemetry(false);
     setTelemetryError(null);
     setTelemetryConfirm(null);
     setAzureConnectionString('');
@@ -1126,6 +1129,7 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
     return () => {
       loggingAttemptRef.current++;
       telemetryAttemptRef.current++;
+      telemetryMutationAttemptRef.current++;
     };
   }, [fingerprint, connected, generation, loadLogging, loadTelemetry]);
 
@@ -1158,10 +1162,12 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
     options: { hostForConfirm?: string; ack?: RemoteTelemetrySaveAcknowledgements; onSuccess: () => void },
   ) => {
     if (!connected || savingTelemetry) return;
+    const attempt = ++telemetryMutationAttemptRef.current;
     setSavingTelemetry(true);
     setTelemetryError(null);
     try {
       const result = await run(options.ack);
+      if (attempt !== telemetryMutationAttemptRef.current) return;
       if (result.status) setTelemetryStatus(result.status);
       if (result.ok) {
         options.onSuccess();
@@ -1184,9 +1190,10 @@ export function RemoteLoggingSettingsView({ fingerprint, hostName, connected, ge
         : `Could not update telemetry settings on ${hostName}.`;
       setTelemetryError({ panel, message: errMessage });
     } catch {
+      if (attempt !== telemetryMutationAttemptRef.current) return;
       setTelemetryError({ panel, message: `Could not update telemetry settings on ${hostName}.` });
     } finally {
-      setSavingTelemetry(false);
+      if (attempt === telemetryMutationAttemptRef.current) setSavingTelemetry(false);
     }
   };
 
