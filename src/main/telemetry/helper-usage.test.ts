@@ -782,6 +782,43 @@ describe('plan-limit samples', () => {
     expect(Object.keys(s.attrs).filter((k) => k.endsWith('_bp'))).toEqual([]);
     expect(s.opts?.localOnly).toBe(true);
   });
+
+  it('keys Antigravity quotaMemory per bucket group and never diffs across groups', () => {
+    const weeklyReset = new Date(base + 5 * 86_400_000).toISOString();
+    const fiveReset = new Date(base + 4 * 3_600_000).toISOString();
+    const agyView = (gemini5h: number, partner5h: number): QuotaView => ({
+      state: 'known',
+      source: 'cli_query',
+      asOf: new Date(now).toISOString(),
+      limitingWindow: 'fiveHour',
+      buckets: [
+        { group: 'Gemini Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 10, resetsAt: weeklyReset },
+        { group: 'Gemini Models', bucket: '5-hour limit', window: '5h', usedPercent: gemini5h, resetsAt: fiveReset },
+        { group: 'Partner Models', bucket: 'Weekly limit', window: 'weekly', usedPercent: 40, resetsAt: weeklyReset },
+        { group: 'Partner Models', bucket: '5-hour limit', window: '5h', usedPercent: partner5h, resetsAt: fiveReset },
+      ],
+    });
+    recordQuotaSample('antigravity-cli', agyView(10, 60));
+    const initial = events('clubhouse.helper_quota.sample');
+    expect(initial).toHaveLength(2);
+    expect(initial.map((s) => s.attrs['clubhouse.helper_quota.five_hour_used_bp'])).toEqual([1000, 6000]);
+    for (const s of initial) {
+      expect(s.attrs['clubhouse.helper_quota.trigger']).toBe('first');
+      expect(s.attrs).not.toHaveProperty('clubhouse.helper_quota.five_hour_delta_bp');
+    }
+
+    now += 6 * 60_000;
+    // Only Gemini Models moved (+5%); Partner Models stayed unchanged at 60%.
+    recordQuotaSample('antigravity-cli', agyView(15, 60));
+    const afterMove = events('clubhouse.helper_quota.sample');
+    expect(afterMove).toHaveLength(3);
+    expect(afterMove[2].attrs).toMatchObject({
+      'clubhouse.helper_quota.trigger': 'window_change',
+      'clubhouse.helper_quota.weekly_used_bp': 1000,
+      'clubhouse.helper_quota.five_hour_used_bp': 1500,
+      'clubhouse.helper_quota.five_hour_delta_bp': 500,
+    });
+  });
 });
 
 describe('budget', () => {

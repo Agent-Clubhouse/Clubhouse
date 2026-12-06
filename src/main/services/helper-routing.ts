@@ -455,6 +455,12 @@ function autoAllowed(provider: string): boolean | undefined {
  * quota read can take a CLI handshake. The choice waits for the lock, so a burst
  * of starts sees each other's.
  */
+function antigravityRoutingModel(provider: string, model: string, now: number): string | undefined {
+  if (provider !== 'antigravity-cli') return undefined;
+  if (model !== CLI_DEFAULT_MODEL) return model;
+  return peekHelperCalibrationModel(provider, model, now).model;
+}
+
 async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> {
   try {
     await orchestrationSettings.ensurePresetCellGenerations({
@@ -482,7 +488,14 @@ async function prepareAuto(request: StartPlanRequest): Promise<StartPlanResult> 
     const configuredGeneration = orchestrationSettings.getPresetCellGeneration(provider, difficulty);
     const { resolved } = await resolveCell(provider, difficulty);
     if (!resolved) { skipped[provider] = 'no_valid_mapping'; return; }
-    const quota = antigravityAutoQuota(provider, await readProviderQuota(provider, { model: resolved.cell.model }));
+    const now = Date.now();
+    const modelForGroup = antigravityRoutingModel(provider, resolved.cell.model, now);
+    const quota = antigravityAutoQuota(
+      provider,
+      await readProviderQuota(provider, { model: resolved.cell.model }),
+      now,
+      modelForGroup ? { model: modelForGroup } : {},
+    );
     if (provider === 'antigravity-cli' && (quota.state === 'unknown' || !quota.weekly)) { skipped[provider] = 'quota_incomplete'; return; }
     options.push({ provider, cell: resolved, configuredCell, configuredGeneration, quota, key: candidateKey(provider) });
   }));
@@ -729,10 +742,18 @@ export function decideAutoPlan(plan: StartPlan, load: Readonly<Record<string, Au
   const skipped = { ...pending.skipped };
   const enabled = getOrchestratorSettings().enabled ?? [];
   // Reads happened outside the lock. Recheck mutable eligibility and cached evidence synchronously with load and reservations.
-  const options = pending.options.map((option) => ({
-    ...option,
-    quota: antigravityAutoQuota(option.provider, peekProviderQuota(option.provider, { model: option.cell.cell.model, now }), now),
-  }));
+  const options = pending.options.map((option) => {
+    const modelForGroup = antigravityRoutingModel(option.provider, option.cell.cell.model, now);
+    return {
+      ...option,
+      quota: antigravityAutoQuota(
+        option.provider,
+        peekProviderQuota(option.provider, { model: option.cell.cell.model, now }),
+        now,
+        modelForGroup ? { model: modelForGroup } : {},
+      ),
+    };
+  });
   const eligible = options.filter((option) => {
     const currentGeneration = orchestrationSettings.getPresetCellGeneration(option.provider, difficulty);
     const cliDisabled = enabled.length > 0 && !enabled.includes(option.provider);

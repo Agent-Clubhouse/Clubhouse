@@ -38,6 +38,28 @@ it.each(['older', 'malformed', 'timeout'])('fails safely without fallback: %s', 
   expect(classifyQuota([], Date.now()).state).toBe('unknown');
 });
 
+it('sets limitReached when remaining_fraction is <= 0 and omits it when > 0', () => {
+  const now = Date.parse('2027-11-30T18:00:00.000Z');
+  const reading = parseAgyUsage({
+    command: {
+      data: {
+        groups: [{
+          name: 'Gemini Models',
+          buckets: [
+            { name: 'Weekly limit', window: 'weekly', remaining_fraction: 0.5, reset_time: reset },
+            { name: '5-hour limit', window: '5h', remaining_fraction: 0, reset_time: '2027-11-30T21:00:00.000Z' },
+          ],
+        }],
+      },
+    },
+  }, now);
+  expect(reading.kind).toBe('windows');
+  if (reading.kind !== 'windows') return;
+  expect(reading.windows[0]).toMatchObject({ window: 'weekly', usedPercent: 50 });
+  expect(reading.windows[0].limitReached).toBeUndefined();
+  expect(reading.windows[1]).toMatchObject({ window: '5h', usedPercent: 100, limitReached: true });
+});
+
 it('returns unknown evidence without spawning when the binary cannot be resolved', async () => {
   vi.mocked(resolveProcessLaunch).mockImplementationOnce(() => { throw new Error('executable unavailable'); });
   const reading = await probeAgyQuota({ binary: 'agy', cwd: '.', timeoutMs: 100, signal: new AbortController().signal });

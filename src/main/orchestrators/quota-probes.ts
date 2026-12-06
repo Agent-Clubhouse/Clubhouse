@@ -172,8 +172,16 @@ export function parseAgyUsage(reply: unknown, asOf: number): PlanQuotaReading {
       if (!isObj(bucket) || typeof bucket.name !== 'string' || typeof bucket.window !== 'string'
         || !finite(bucket.remaining_fraction) || bucket.remaining_fraction < 0 || bucket.remaining_fraction > 1
         || epochMs(bucket.reset_time) === undefined) throw fail();
-      windows.push({ name: 'agy_bucket', group: group.name, bucket: bucket.name, window: bucket.window,
-        usedPercent: percent(100 * (1 - bucket.remaining_fraction)), resetsAt: epochMs(bucket.reset_time), asOf });
+      windows.push({
+        name: 'agy_bucket',
+        group: group.name,
+        bucket: bucket.name,
+        window: bucket.window,
+        usedPercent: percent(100 * (1 - bucket.remaining_fraction)),
+        resetsAt: epochMs(bucket.reset_time),
+        ...(bucket.remaining_fraction <= 0 && { limitReached: true }),
+        asOf,
+      });
     }
   }
   if (!windows.length) throw fail();

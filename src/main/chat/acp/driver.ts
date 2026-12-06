@@ -1091,7 +1091,7 @@ function flatValues(option: Extract<SessionConfigOption, { type: 'select' }>): s
   return option.options.flatMap((o) => ('group' in o ? o.options : [o])).map((o) => o.value);
 }
 
-const ACP_RATE_LIMIT_MESSAGE = /rate.?limit|usage limit|quota.*(?:exceed|exhaust|limit|reach)|resource_exhausted|too many requests|\b429\b|limit reached|(?:5-?hour|five-?hour|weekly)\s+limit/i;
+const ACP_RATE_LIMIT_MESSAGE = /rate.?limit|usage\s+limit|(?:quota\b.*?(?:exceed|exhaust|limit|reach)|(?:exceed|exhaust|reach)\w*\s+(?:your\s+|the\s+)?quota\b)|resource_exhausted|too\s+many\s+requests|(?:http(?:\/\d(?:\.\d)?)?\s+429\b|status(?:[_\s]?code)?\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests)|(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit\s+reached|(?:hit|reached)\s+(?:your|the)\s+(?:usage|rate|quota|plan|window|5-?hour|five-?hour|weekly)\s+limit/i;
 const ACP_RATE_LIMIT_CODES = new Set<unknown>(['rate_limited', 'quota_exceeded', 'resource_exhausted', 'RESOURCE_EXHAUSTED', 429]);
 
 function isAcpRateLimitData(data: unknown): boolean {
