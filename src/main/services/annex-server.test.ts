@@ -13038,7 +13038,7 @@ describe('annex-server', () => {
         expect(await ask('GET', route(`diff?file=a.txt&staged=false&base=${start.slice(0, 9)}`)))
           .toMatchObject({ status: 200, body: { original: 'one\n', modified: 'one\ntwo\n', base: start } });
         expect(await ask('GET', route(`diff-numstat?base=${start}`)))
-          .toMatchObject({ status: 200, body: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] });
+          .toMatchObject({ status: 200, body: { entries: [{ path: 'a.txt', added: 1, removed: 0, binary: false }] } });
         expect(await ask('GET', route('head-sha'))).toMatchObject({ status: 200, body: { sha: start } });
       });
 
@@ -13046,7 +13046,7 @@ describe('annex-server', () => {
         const { ask } = await link();
         vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'owner', worktreePath: folder }] as any);
         expect(await ask('GET', route('list-worktrees')))
-          .toMatchObject({ status: 200, body: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] });
+          .toMatchObject({ status: 200, body: { entries: [{ path: expect.any(String), agentId: 'owner', agentRoot: folder }] } });
       });
 
       it('names only the project’s GitHub repository', async () => {
@@ -13143,6 +13143,196 @@ describe('annex-server', () => {
         const reply = await ask('GET', route('diff-numstat'));
         expect(JSON.stringify(reply)).not.toContain('private.txt');
         numstat.mockRestore();
+        current = MEMBER;
+      });
+
+      it('redacts host paths and secrets in git failures, maps known git errors to bounded codes, and logs only boundedErrorMeta (#4669)', async () => {
+        const { ask } = await link();
+        const home = os.homedir();
+        const secretHomePath = `${home}/secret-clubhouse-repo/.git/objects/ab`;
+        vi.mocked(appLog).mockClear();
+
+        const pathErrSpy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(
+          new Error(`fatal: unable to read ${secretHomePath} and '/var/private/my repo/file.txt' and C:\\Users\\secret\\repo\\a.txt via https://user:ghp_1234567890123456789012345@github.com/org/repo`),
+        );
+        try {
+          const reply = await ask('GET', route('diff-numstat'));
+          expect(reply.status).toBe(500);
+          const bodyStr = JSON.stringify(reply.body);
+          expect(bodyStr).not.toContain(home);
+          expect(bodyStr).not.toContain('secret-clubhouse-repo');
+          expect(bodyStr).not.toContain('/var/private');
+          expect(bodyStr).not.toContain('C:\\\\Users\\\\secret');
+          expect(bodyStr).not.toContain('ghp_1234567890123456789012345');
+          expect(bodyStr).toContain('<path>');
+          // Local log contains only boundedErrorMeta (no raw error message or host path).
+          const logStr = JSON.stringify(vi.mocked(appLog).mock.calls);
+          expect(logStr).not.toContain('secret-clubhouse-repo');
+          expect(logStr).not.toContain('/var/private');
+          expect(logStr).not.toContain('ghp_1234567890123456789012345');
+          expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git read failed', {
+            meta: { fallback: 'git_read_failed', errorName: 'Error' },
+          });
+        } finally {
+          pathErrSpy.mockRestore();
+        }
+
+        const mappedCases: Array<[Error, number, string]> = [
+          [Object.assign(new Error('stdout maxBuffer exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }), 413, 'git_output_too_large'],
+          [new Error('stdout maxBuffer length exceeded'), 413, 'git_output_too_large'],
+          [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), 504, 'git_timeout'],
+          [Object.assign(new Error('permission denied /etc/secret'), { code: 'EACCES' }), 403, 'git_permission_denied'],
+          [new Error('fatal: not a git repository: /Users/alice/secret'), 409, 'not_git_repo'],
+          [new Error('fatal: Unable to create /Users/alice/.git/index.lock: File exists'), 409, 'git_repo_locked'],
+          [new Error('fatal: bad object deadbeef in /Users/alice/secret'), 404, 'commit_not_found'],
+        ];
+        for (const [err, expectedStatus, expectedCode] of mappedCases) {
+          const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(err);
+          try {
+            const reply = await ask('GET', route('diff-numstat'));
+            expect(reply).toMatchObject({ status: expectedStatus, body: { error: expectedCode } });
+          } finally {
+            spy.mockRestore();
+          }
+        }
+
+        // A file named maxBuffer.ts does not falsely map to 413 git_output_too_large.
+        const maxBufNameSpy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error('fatal: cannot read maxBuffer.ts'));
+        try {
+          expect(await ask('GET', route('diff-numstat'))).toMatchObject({ status: 500, body: { error: 'fatal: cannot read maxBuffer.ts' } });
+        } finally {
+          maxBufNameSpy.mockRestore();
+        }
+
+        // Redaction covers unquoted paths with spaces, apostrophes, backticks, paths after `{`, glued/delimiter paths, and UNC paths.
+        const edgeCases: Array<[string, string[]]> = [
+          ['fatal: cannot open /Volumes/My Drive/secret-proj/.git/FETCH_HEAD', ['My Drive', 'secret-proj', 'FETCH_HEAD']],
+          ['fatal: bad path `/var/private/my repo/file.txt` in git', ['/var/private', 'my repo', 'file.txt']],
+          ['fatal: context {/opt/secret-dir/repo}', ['/opt/secret-dir', 'repo']],
+          ['fatal: prefix/Users/alice/secret-proj/file.txt', ['alice', 'secret-proj', 'file.txt']],
+          ['fatal: prefixC:\\Users\\bob\\secret-proj\\file.txt', ['bob', 'secret-proj', 'file.txt']],
+          ["fatal: /Users/o'brien/repo", ["o'brien", 'brien', 'repo']],
+          ["fatal: C:\\Users\\bob's\\secret", ["bob's", 'secret']],
+          ["fatal: '/Users/o'brien/x'", ['brien', '/x']],
+          ['fatal: a</data/alice>', ['data', 'alice']],
+          ['fatal: a|/data/x', ['data', '/x']],
+          ['fatal: a;/data/x', ['data', '/x']],
+          ['fatal: foo/data/alice', ['data', 'alice']],
+          ['fatal: prefix\\\\server\\share\\alice', ['server', 'share', 'alice']],
+          ['fatal: //server/share/alice', ['server', 'share', 'alice']],
+        ];
+        for (const [message, forbidden] of edgeCases) {
+          const spy = vi.spyOn(gitService, 'getDiffNumstat').mockRejectedValueOnce(new Error(message));
+          try {
+            const reply = await ask('GET', route('diff-numstat'));
+            expect(reply.status).toBe(500);
+            const bodyStr = JSON.stringify(reply.body);
+            expect(bodyStr).toContain('<path>');
+            for (const needle of forbidden) expect(bodyStr, `${message} leaked ${needle}`).not.toContain(needle);
+          } finally {
+            spy.mockRestore();
+          }
+        }
+      });
+
+      it('routes non-GitTargetError failures in selectedGitCwd through formatGitFailure without leaking host paths (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockRejectedValueOnce(
+          new Error('fatal: cannot read /Volumes/My Drive/secret-proj/.clubhouse/agents.json'),
+        );
+        vi.mocked(appLog).mockClear();
+        const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+        expect(reply.status).toBe(500);
+        const bodyStr = JSON.stringify(reply.body);
+        expect(bodyStr).not.toContain('My Drive');
+        expect(bodyStr).not.toContain('secret-proj');
+        expect(bodyStr).not.toContain('agents.json');
+        expect(bodyStr).toContain('<path>');
+        const logStr = JSON.stringify(vi.mocked(appLog).mock.calls);
+        expect(logStr).not.toContain('secret-proj');
+        expect(vi.mocked(appLog)).toHaveBeenCalledWith('core:annex', 'warn', 'Remote git target resolution failed', {
+          meta: { fallback: 'git_target_failed', errorName: 'Error' },
+        });
+      });
+
+      it('returns 403 authorization_revoked when pairingId changes before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        const { ask } = await link();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-pairing-id' };
+          throw new Error('fatal: private-listDurable-detail');
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(JSON.stringify(reply)).not.toContain('private-listDurable-detail');
+        } finally {
+          current = MEMBER;
+        }
+      });
+
+      it('passes through the refusal status when the peer is removed before selectedGitCwd catches a listDurable error (#4669)', async () => {
+        vi.mocked(projectStore.list).mockReturnValue([{ ...PROJECT, path: folder }] as any);
+        const { port, token } = await startAndPair();
+        vi.mocked(agentConfigModule.listDurable).mockImplementationOnce(async () => {
+          current = undefined;
+          throw new Error('fatal: private-removed-peer-detail');
+        });
+        try {
+          const reply = await request(
+            port,
+            'GET',
+            route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`),
+            undefined,
+            authHeaders(token),
+          );
+          expect(reply.status).toBe(401);
+          expect(JSON.parse(reply.body)).toEqual({ error: 'peer_not_paired' });
+          expect(reply.body).not.toContain('private-removed-peer-detail');
+        } finally {
+          current = MEMBER;
+        }
+      });
+
+      it('refuses with 403 authorization_revoked when re-paired during a successful selectedGitCwd resolution (#4669)', async () => {
+        const { ask } = await link();
+        const numstatSpy = vi.spyOn(gitService, 'getDiffNumstat');
+        vi.mocked(agentConfigModule.listDurable).mockImplementation(async () => {
+          current = { ...MEMBER, pairingId: 'repaired-during-success' };
+          return [{ id: 'owner', worktreePath: folder }] as any;
+        });
+        try {
+          const reply = await ask('GET', route(`diff-numstat?agentId=owner&expectedWorktreePath=${encodeURIComponent(folder)}`));
+          expect(reply).toMatchObject({ status: 403, body: { error: 'authorization_revoked' } });
+          expect(numstatSpy).not.toHaveBeenCalled();
+        } finally {
+          numstatSpy.mockRestore();
+          vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
+          current = MEMBER;
+        }
+      });
+
+      it('rechecks live authorization before every pty:input write (text and binary) and drops+closes on mid-session revocation (#4669)', async () => {
+        await startAndPair();
+        const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
+        annexServer._testing.registerPeerSocket(ws as never, MEMBER.fingerprint, MEMBER.tlsCertificateFingerprint);
+        annexServer._testing.wss!.emit('connection', ws);
+        vi.mocked(ptyManagerModule.write).mockClear();
+        vi.mocked(ptyManagerModule.writeBinary).mockClear();
+        ws.close.mockClear();
+
+        // Frame 1 (text) and Frame 1b (binary) succeed while peer is authorized.
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', data: 'echo ok\r' } }));
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', binary: '\x1b[M !#' } }));
+        expect(ptyManagerModule.write).toHaveBeenCalledExactlyOnceWith('agent-1', 'echo ok\r');
+        expect(ptyManagerModule.writeBinary).toHaveBeenCalledExactlyOnceWith('agent-1', '\x1b[M !#');
+
+        // Revoke controlsThisMachine (demote to satellite) between frames without calling revokePeer first.
+        current = { ...MEMBER, role: 'satellite' };
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', data: 'rm -rf /\r' } }));
+        ws.emit('message', JSON.stringify({ type: 'pty:input', payload: { agentId: 'agent-1', binary: '\x1b[M "#' } }));
+        expect(ptyManagerModule.write).toHaveBeenCalledTimes(1);
+        expect(ptyManagerModule.writeBinary).toHaveBeenCalledTimes(1);
+        expect(ws.close).toHaveBeenCalledWith(annexServer.PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         current = MEMBER;
       });
     });
@@ -13353,7 +13543,7 @@ describe('annex-server', () => {
 
         const numstat = await ask('GET', route(`diff-numstat?base=${startSha}`));
         expect(numstat.status).toBe(200);
-        expect((numstat.body as Array<{ path: string }>).every((e) => e.path.startsWith('sub/'))).toBe(true);
+        expect((numstat.body as { entries: Array<{ path: string }> }).entries.every((e) => e.path.startsWith('sub/'))).toBe(true);
 
         const showMixed = await ask('GET', route(`show-commit?hash=${mixedCommit}`));
         expect(showMixed.status).toBe(200);

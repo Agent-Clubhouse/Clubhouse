@@ -201,6 +201,7 @@ import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
+import { createDiagRedactor } from '../telemetry/diag-redaction';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -4406,6 +4407,8 @@ async function handleProjectFilesReadRoute(ctx: AnnexRouteContext, match: RegExp
 async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string }, body?: GitTargetSelection, refuse?: (status: number, body: unknown) => void): Promise<string | null> {
   const qs = new URL(ctx.req.url || '/', 'http://localhost').searchParams;
   const selection = body ?? { agentId: qs.get('agentId') ?? undefined, expectedWorktreePath: qs.get('expectedWorktreePath') ?? undefined };
+  const send = refuse ?? ((status: number, replyBody: unknown) => sendJson(ctx.res, status, replyBody));
+  const pairing = ctx.principal ? humanPairings.capture(ctx.principal.fingerprint) : null;
   try {
     const cwd = await resolveGitTarget(project.path, selection, async () => {
       const durable = await agentConfig.listDurable(project.path);
@@ -4414,12 +4417,31 @@ async function selectedGitCwd(ctx: AnnexRouteContext, project: { path: string },
     }, () => gitService.listWorktrees(project.path));
     const authorization = ctx.reauthorize();
     if (isRefusal(authorization)) {
-      (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(authorization.status, { error: authorization.error });
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (pairing && !pairing.current()) {
+      send(403, { error: 'authorization_revoked' });
       return null;
     }
     return cwd;
   } catch (err) {
-    (refuse ?? ((status, body) => sendJson(ctx.res, status, body)))(err instanceof GitTargetError ? err.status : 500, { error: err instanceof Error ? err.message : 'git_target_failed' });
+    const authorization = ctx.reauthorize();
+    if (isRefusal(authorization)) {
+      send(authorization.status, { error: authorization.error });
+      return null;
+    }
+    if (pairing && !pairing.current()) {
+      send(403, { error: 'authorization_revoked' });
+      return null;
+    }
+    if (err instanceof GitTargetError) {
+      send(err.status, { error: err.message });
+      return null;
+    }
+    appLog('core:annex', 'warn', 'Remote git target resolution failed', { meta: { fallback: 'git_target_failed', ...boundedErrorMeta(err) } });
+    const failure = formatGitFailure(err, 'git_target_failed');
+    send(failure.status, failure.body);
     return null;
   }
 }
@@ -4482,9 +4504,72 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   }
 }
 
+const MAX_GIT_ERROR_REPLY_CHARS = 256;
+
+function redactGitErrorMessage(raw: string): string {
+  const redactor = createDiagRedactor({ homeDir: os.homedir() });
+  let out = redactor.text(raw)
+    // Quoted or backtick-wrapped absolute / home-anchored paths (may contain spaces).
+    .replace(/'(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
+    .replace(/"(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
+    .replace(/`(?:<home>|\/|[A-Za-z]:[\\/]|\\\\)[^`\r\n]*`/gi, '`<path>`')
+    // Unquoted paths: once matched, redact through to the next double-quote/backtick or end of line
+    // (apostrophes stay part of the path so /Users/o'brien/repo never leaks its tail).
+    .replace(/<home>[^"`\r\n]*/gi, '<path>')
+    .replace(/\bfile:\/\/[^"`\r\n]*/gi, '<path>')
+    .replace(/[A-Za-z]:\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.])[A-Za-z]:\/[^"`\r\n]*/g, '<path>')
+    .replace(/\\\\[^"`\r\n]*/g, '<path>')
+    .replace(/(?<!:\/)\/(?:Users|home|Volumes|private|var|tmp|etc|opt|mnt|srv|root|data|media|Library|Applications|System|usr)\/[^"`\r\n]*/g, '<path>')
+    .replace(/(?<![\w.:/])\/{1,2}[^"`\r\n]+/g, '<path>')
+    // Sweep any tail left after a single-quoted path containing an interior apostrophe (e.g. '/Users/o'brien/x').
+    .replace(/'<path>'[^\s"`]*/g, "'<path>'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (out.length > MAX_GIT_ERROR_REPLY_CHARS) {
+    out = `${out.slice(0, MAX_GIT_ERROR_REPLY_CHARS)}…`;
+  }
+  return out;
+}
+
+function formatGitFailure(err: unknown, fallback: string): gitRead.GitReadReply {
+  const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+  const killed = err && typeof err === 'object' && 'killed' in err ? (err as { killed?: unknown }).killed === true : false;
+  const msg = err instanceof Error ? err.message : '';
+
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /stdout maxBuffer/i.test(msg)) {
+    return { status: 413, body: { error: 'git_output_too_large' } };
+  }
+  if (code === 'ETIMEDOUT' || killed) {
+    return { status: 504, body: { error: 'git_timeout' } };
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return { status: 403, body: { error: 'git_permission_denied' } };
+  }
+  if (/not a git repository/i.test(msg)) {
+    return { status: 409, body: { error: 'not_git_repo' } };
+  }
+  if (/index\.lock|Unable to create .*\.lock/i.test(msg)) {
+    return { status: 409, body: { error: 'git_repo_locked' } };
+  }
+  if (/unknown revision|bad revision|bad object|not a valid object name/i.test(msg)) {
+    return { status: 404, body: { error: 'commit_not_found' } };
+  }
+  if (/ambiguous argument/i.test(msg)) {
+    return { status: 400, body: { error: 'invalid_ref' } };
+  }
+  if (code === 'ENOENT') {
+    return { status: 500, body: { error: 'git_not_available' } };
+  }
+
+  const redacted = msg ? redactGitErrorMessage(msg) : '';
+  return { status: 500, body: { error: redacted || fallback } };
+}
+
 /** A failure is answered under the same check as a result: Git's message is no more public than its output. */
 function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
-  sendGitRead(ctx, { status: 500, body: { error: err instanceof Error ? err.message : fallback } });
+  appLog('core:annex', 'warn', 'Remote git read failed', { meta: { fallback, ...boundedErrorMeta(err) } });
+  sendGitRead(ctx, formatGitFailure(err, fallback));
 }
 
 /** A read that took more git after the target check answers only a peer that is still allowed. */
@@ -10608,7 +10693,12 @@ function socketStillPaired(ws: WebSocket): boolean {
 }
 
 function handleWsMessage(ws: WebSocket, data: string): void {
-  if (!socketStillPaired(ws)) return;
+  if (!socketStillPaired(ws)) {
+    if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
+      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+    }
+    return;
+  }
   // `tc`: optional W3C traceparent from a controller with telemetry on (spec §7).
   let msg: { type?: string; payload?: Record<string, unknown>; since?: number; epoch?: unknown; tc?: unknown };
   try {
@@ -10733,6 +10823,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       }
       if (isOtherControllersShell(ws, agentId)) {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
+        break;
+      }
+      // Defense-in-depth recheck (handleWsMessage is synchronous after its entry socketStillPaired check):
+      // confirm live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
+      if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+        if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         break;
       }
       if (binary) ptyManager.writeBinary(agentId, inputData);
