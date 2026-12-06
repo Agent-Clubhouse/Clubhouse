@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { useBadgeStore, BadgeTarget } from './badgeStore';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { useBadgeStore, BadgeTarget, initDockBadgeSync } from './badgeStore';
 import { useBadgeSettingsStore } from './badgeSettingsStore';
 
 function getState() {
@@ -395,6 +395,63 @@ describe('badgeStore', () => {
 
       useBadgeSettingsStore.setState({ pluginBadges: true });
       expect(dockCounts[dockCounts.length - 1]).toBe(8);
+    });
+  });
+
+  describe('initDockBadgeSync dock badge deduplication', () => {
+    let setDockBadge: ReturnType<typeof vi.fn>;
+    let origClubhouse: unknown;
+    let unsubSync: () => void;
+
+    beforeEach(() => {
+      reset();
+      setDockBadge = vi.fn().mockResolvedValue(undefined);
+      origClubhouse = (globalThis as { window?: { clubhouse?: unknown } }).window?.clubhouse;
+      Object.defineProperty(window, 'clubhouse', {
+        value: { app: { setDockBadge } },
+        writable: true,
+        configurable: true,
+      });
+      unsubSync = initDockBadgeSync();
+    });
+
+    afterEach(() => {
+      unsubSync();
+      Object.defineProperty(window, 'clubhouse', {
+        value: origClubhouse,
+        writable: true,
+        configurable: true,
+      });
+    });
+
+    it('sends setDockBadge only once for repeated identical dock counts', () => {
+      getState().setBadge('core:agents', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
+      // Repeated identical badge set
+      getState().setBadge('core:agents', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
+      // Dot badges do not change dock count
+      getState().setBadge('core:agents', 'dot', 1, { kind: 'explorer-tab', projectId: 'p2', tabId: 'agents' });
+      // Clearing a non-existent badge does not change dock count
+      getState().clearBadge('core:agents::explorer-tab:p3:agents');
+      // Settings change that does not affect dock count
+      useBadgeSettingsStore.setState({ projectRailBadges: false });
+
+      expect(setDockBadge).toHaveBeenCalledTimes(1);
+      expect(setDockBadge).toHaveBeenCalledWith(2);
+    });
+
+    it('sends setDockBadge again when the dock count changes', () => {
+      getState().setBadge('core:agents', 'count', 2, { kind: 'explorer-tab', projectId: 'p1', tabId: 'agents' });
+      getState().setBadge('plugin:hub', 'count', 3, { kind: 'app-plugin', pluginId: 'hub' });
+      // No-op settings update while count stays 5
+      useBadgeSettingsStore.setState({ projectRailBadges: false });
+      // Toggling enabled off changes count from 5 to 0
+      useBadgeSettingsStore.setState({ enabled: false });
+      // Toggling pluginBadges while disabled keeps count at 0
+      useBadgeSettingsStore.setState({ pluginBadges: false });
+      // Toggling enabled back on changes count from 0 to 2 (pluginBadges is false)
+      useBadgeSettingsStore.setState({ enabled: true });
+
+      expect(setDockBadge.mock.calls).toEqual([[2], [5], [0], [2]]);
     });
   });
 });
