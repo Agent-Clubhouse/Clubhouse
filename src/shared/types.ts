@@ -356,6 +356,8 @@ export interface DurableAgentConfig extends ExecutionPolicy {
   orchestrator?: OrchestratorId;
   providerTransition?: ManagedProviderTransition;
   providerMove?: ProviderMoveProvenance;
+  /** Opt-in per-agent Auto provider routing policy (#4766). Absent or enabled=false leaves the pinned provider unchanged. */
+  autoRouting?: import('./agent-auto-routing').DurableAgentAutoRouting;
   freeAgentMode?: boolean;
   /** Access (#2761): the level its CLI starts at. `freeAgentMode` is still written beside it, derived, for older phones and a rollback. */
   access?: import('./agent-access').AccessLevel;
@@ -826,6 +828,8 @@ export interface DurableConfigUpdates {
   providerTransition?: ManagedProviderTransition;
   /** Operational provenance for a Dispatcher-driven provider move (#4765); null clears it. */
   providerMove?: ProviderMoveProvenance | null;
+  /** Opt-in per-agent Auto provider routing policy (#4766); null clears it. Never overwrites saved provider/model/effort/legacy fields. */
+  autoRouting?: import('./agent-auto-routing').DurableAgentAutoRouting | null;
   /** Explicit Codex launch overrides; null returns this axis to its existing level default. */
   sandbox?: import('./execution-policy').AgentSandbox | null;
   approvalPolicy?: import('./execution-policy').AgentApprovalPolicy | null;

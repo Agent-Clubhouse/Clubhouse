@@ -8,8 +8,8 @@ const M = vi.hoisted(() => ({
   noteSwitch: vi.fn(),
   chatStarts: [] as Array<{ providerId: string; model?: string; effort?: string; contextWindow?: string; resume?: boolean }>,
   chatOutcome: 'chat' as 'chat' | 'failed',
-  contextWindowForLaunch: vi.fn(async () => ({ value: '1m' })),
-  updateDurableConfig: vi.fn(async () => {}),
+  contextWindowForLaunch: vi.fn<(...args: unknown[]) => Promise<{ value: string }>>(async () => ({ value: '1m' })),
+  updateDurableConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 }));
 
 vi.mock('./durable-agent-auto-routing', () => ({
@@ -143,7 +143,7 @@ vi.mock('./agent-registry', () => {
         conventions: { settingsFormat: 'json', mcpConfigFile: '.mcp.json' },
         checkAvailability: vi.fn(async () => ({ available: true })),
         getCapabilities: () => ({ permissions: true, headless: false, sessionHistory: true }),
-        getDefaultPermissions: () => [],
+        getDefaultPermissions: (): string[] => [],
         hasSession: vi.fn(async () => true),
       };
     }),

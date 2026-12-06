@@ -4,6 +4,8 @@ import { getProviderRecovery, noteProviderRecovery, retireProviderAttempt } from
 import { assertManagedProviderPlatform, managedProviderPlatformCapability } from './managed-provider-platform';
 import { takeHookSessionId } from './hook-session-ids';
 import { assertExecutionPolicy, validateStoredExecutionPolicy, helperExecutionPolicy, type ExecutionPolicy } from '../../shared/execution-policy';
+import type { DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
+import { noteDurableAgentAutoSwitch, resolveDurableAgentWakeProvider } from './durable-agent-auto-routing';
 import { activateLocalCausalInput, withLocalCausalInput } from './dispatcher-federation-local-work';
 import { captureFederationInputs, prepareFederationInputs } from './dispatcher-federation-context';
 import { redactSpawnArgs } from '../../shared/log-redaction';
@@ -455,6 +457,31 @@ export function withDispatcherStartModel(
 }
 
 /**
+ * Apply an opt-in durable-agent Auto routing selection on a fresh wake (#4766).
+ * Only switches when `selection.action === 'switch'`; leaves `params` untouched
+ * on `stay`, and clears any previous provider's model/effort when switching.
+ */
+export function withDurableAutoWakeSelection(
+  params: SpawnAgentParams,
+  selection: DurableAgentAutoSelectionResult,
+): { params: SpawnAgentParams; autoSwitched: boolean } {
+  if (selection.action !== 'switch') return { params, autoSwitched: false };
+  const model = selection.model && selection.model !== 'default' ? selection.model : undefined;
+  const effort = selection.effort || undefined;
+  return {
+    params: {
+      ...params,
+      orchestrator: selection.provider,
+      model,
+      effort,
+      resume: false,
+      sessionId: undefined,
+    },
+    autoSwitched: true,
+  };
+}
+
+/**
  * The Dispatcher starts only while it is on. Every way of starting one comes
  * through here, so a wake from a view, a phone, a tool or an update resume is
  * refused alike.
@@ -556,6 +583,48 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       // telemetry-exempt: logged; it starts with the instructions file it already has
       appLog('core:agent', 'warn', 'Could not refresh the Dispatcher\'s instructions before its start', {
         meta: { agentId: params.agentId, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+  // Opt-in durable-agent Auto routing (#4766): runs only on fresh durable wakes
+  // when explicitly enabled, never for helpers, Dispatcher, resumes, guarded v2
+  // transitions, or pending providerMove bootstraps. Never mutates saved config.
+  let durableAutoSwitched = false;
+  const isFreshDurableAutoWake = params.kind === 'durable'
+    && !!firstConfig
+    && !isDispatcherPath(params.projectPath)
+    && !firstConfig.parentAgentId
+    && !firstConfig.providerTransition
+    && !params.strictManagedDelivery
+    && !firstConfig.providerMove?.bootstrapPending
+    && !params.strictResume
+    && (!params.resume || !params.sessionId)
+    && (params.orchestrator === undefined || params.orchestrator === firstConfig.orchestrator)
+    && firstConfig.autoRouting?.enabled === true
+    && firstConfig.autoRouting.paused !== true;
+  if (isFreshDurableAutoWake && firstConfig) {
+    const currentResolved = await resolveOrchestrator(params.projectPath, params.orchestrator ?? firstConfig.orchestrator)
+      .then((p) => p.id)
+      .catch((): OrchestratorId | null => (params.orchestrator ?? firstConfig.orchestrator ?? null));
+    const autoDecision = await resolveDurableAgentWakeProvider({
+      agentId: params.agentId,
+      projectPath: params.projectPath,
+      config: firstConfig,
+      currentProvider: currentResolved,
+    });
+    if (autoDecision.action === 'switch') {
+      const applied = withDurableAutoWakeSelection(params, autoDecision);
+      params = applied.params;
+      durableAutoSwitched = applied.autoSwitched;
+      appLog('core:agent', 'info', 'Durable agent Auto routing selected provider on fresh wake', {
+        meta: {
+          agentId: params.agentId,
+          fromProvider: currentResolved,
+          toProvider: autoDecision.provider,
+          level: autoDecision.level,
+          reason: autoDecision.reason,
+          policyVersion: autoDecision.policyVersion,
+        },
       });
     }
   }
@@ -706,8 +775,10 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
           validateStoredExecutionPolicy(durableConfig);
           if (params.resume || (params.sandbox === undefined && durableConfig.sandbox !== undefined)) params = { ...params, sandbox: durableConfig.sandbox };
           if (params.resume || (params.approvalPolicy === undefined && durableConfig.approvalPolicy !== undefined)) params = { ...params, approvalPolicy: durableConfig.approvalPolicy };
-          if (params.model === undefined && durableConfig.model) params = { ...params, model: durableConfig.model };
-          if (isEffortValue(durableConfig.effort)) params = { ...params, effort: durableConfig.effort };
+          if (!durableAutoSwitched) {
+            if (params.model === undefined && durableConfig.model) params = { ...params, model: durableConfig.model };
+            if (isEffortValue(durableConfig.effort)) params = { ...params, effort: durableConfig.effort };
+          }
           if (params.agentFile === undefined && durableConfig.agentFile) params = { ...params, agentFile: durableConfig.agentFile };
           if (params.agentSource === undefined && durableConfig.agentSource) params = { ...params, agentSource: durableConfig.agentSource };
         }
@@ -777,7 +848,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     if (params.kind !== 'durable') setMcpCallerQuick(params.agentId, params.projectPath);
     else setMcpCaller(params.agentId, params.projectPath, durableConfig);
     facts.model = params.model;
-    if (params.kind === 'durable' && durableConfig?.contextWindow) {
+    if (params.kind === 'durable' && durableConfig?.contextWindow && !durableAutoSwitched) {
       const { value, notice } = await contextWindowForLaunch(params.projectPath, provider.id, params.agentId, params.model, durableConfig.contextWindow);
       params = { ...params, contextWindow: value, contextWindowNotice: notice };
     }
@@ -939,6 +1010,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
       return;
     }
     if (chatStart === 'chat') {
+      if (durableAutoSwitched) noteDurableAgentAutoSwitch(params.agentId);
       facts.runtime = 'chat';
       announceAwake(params.agentId);
       // A driver that opened a new session although a resume was asked for didn't resume.
@@ -1103,6 +1175,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     }
     await spawnPtyAgent(params, provider, allowedTools, commandPrefix, wrapperConfig, resolvedMcpIds, resolvedMcpConfigs, facts, quickManaged,
       quickRun ? (identity) => observeQuickRuntime(() => !!identity && ptyManager.processIdentity(params.agentId) === identity) : undefined, recoveryAttempt);
+    if (durableAutoSwitched) noteDurableAgentAutoSwitch(params.agentId);
     announceAwake(params.agentId);
     reportOutcome('terminal', { ...(terminalFallback && { terminalFallback }) });
   } catch (err) {

@@ -1,0 +1,257 @@
+/**
+ * Main-process bridge for durable-agent opt-in Auto provider routing (#4766, Part of #4763).
+ *
+ * Collects project Auto-off overrides, CLI enablement/availability, cooldowns,
+ * access/runtime/execution-policy compatibility, Smart routing preset cells
+ * (`resolveAutoLevel`), and token-free plan quota (`readProviderQuota`), then
+ * delegates the choice to the pure `selectDurableAgentProvider` policy.
+ *
+ * Never mutates saved agent config, never makes a model call, and short-circuits
+ * with zero probes when Auto is not enabled on the agent or is off for the project.
+ */
+
+import {
+  DURABLE_AUTO_POLICY_VERSION,
+  effectiveAutoLevelForProvider,
+  normalizeDurableAgentAutoRouting,
+  selectDurableAgentProvider,
+  type DurableAgentAutoSelectionResult,
+  type DurableAutoCandidateInput,
+} from '../../shared/agent-auto-routing';
+import { accessLevelsFor } from '../../shared/agent-access';
+import { executionPolicyReason, hasExecutionPolicy } from '../../shared/execution-policy';
+import {
+  AUTO_CANDIDATE_PROVIDERS,
+  autoPolicySkip,
+  isLastResortProvider,
+  type QuotaView,
+} from '../../shared/helper-routing';
+import { providerDescriptor } from '../../shared/providers/descriptors';
+import type { DurableAgentConfig, OrchestratorId } from '../../shared/types';
+import { getProvider } from '../orchestrators';
+import { resolveChatDriver } from './agent-runtime/chat-drivers';
+import { readProjectAgentDefaults } from './agent-settings-service';
+import { isChatEnabled, resolveRuntimeMode } from './chat-runtime-settings';
+import { agentAccess } from './free-agent-settings';
+import { antigravityAutoQuota, resolveAutoLevel } from './helper-routing';
+import { appLog } from './log-service';
+import * as orchestrationSettings from './orchestration-settings';
+import { getSettings as getOrchestratorSettings } from './orchestrator-settings';
+import { isProviderCoolingDownNow, readProviderQuota } from './provider-quota';
+
+/** Per-agent timestamp (epoch ms) of the last completed Auto provider switch (in memory). */
+const lastAutoSwitchAt = new Map<string, number>();
+
+export function noteDurableAgentAutoSwitch(agentId: string, now = Date.now()): void {
+  lastAutoSwitchAt.set(agentId, now);
+}
+
+export function getLastDurableAgentAutoSwitchAt(agentId: string): number | undefined {
+  return lastAutoSwitchAt.get(agentId);
+}
+
+export function _resetDurableAgentAutoRoutingForTesting(): void {
+  lastAutoSwitchAt.clear();
+}
+
+function autoAllowed(provider: string): boolean | undefined {
+  return providerDescriptor(provider)?.helperRouting.allowSetting === 'copilotAuto'
+    ? orchestrationSettings.getCopilotAuto()
+    : undefined;
+}
+
+function finitePercent(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function quotaSnapshotForSelection(
+  quota: QuotaView,
+  model: string,
+): DurableAutoCandidateInput['quota'] {
+  const weeklyUsed = finitePercent(quota.weekly?.usedPercent);
+  const fiveHourUsed = finitePercent(quota.fiveHour?.usedPercent);
+  const modelUsed = (quota.modelWindows ?? [])
+    .filter((w) => w.name.toLowerCase() === model.toLowerCase())
+    .map((w) => finitePercent(w.usedPercent))
+    .filter((v): v is number => v !== null);
+  const otherUsed = (quota.otherWindows ?? [])
+    .map((w) => finitePercent(w.usedPercent))
+    .filter((v): v is number => v !== null);
+  const allReadable = [weeklyUsed, fiveHourUsed, ...modelUsed, ...otherUsed]
+    .filter((v): v is number => v !== null);
+
+  let usedPercent: number | null = null;
+  if (quota.state !== 'unknown') {
+    if (quota.limitingWindow === 'weekly' && weeklyUsed !== null) usedPercent = weeklyUsed;
+    else if (quota.limitingWindow === 'fiveHour' && fiveHourUsed !== null) usedPercent = fiveHourUsed;
+    else if (quota.limitingWindow?.startsWith('model:')) {
+      const targetName = quota.limitingWindow.slice('model:'.length).toLowerCase();
+      const matched = (quota.modelWindows ?? []).find((w) => w.name.toLowerCase() === targetName);
+      usedPercent = finitePercent(matched?.usedPercent) ?? (allReadable.length > 0 ? Math.max(...allReadable) : null);
+    } else if (allReadable.length > 0) {
+      usedPercent = Math.max(...allReadable);
+    }
+  }
+
+  return {
+    state: quota.state,
+    ...(quota.unknownReason && { unknownReason: quota.unknownReason }),
+    usedPercent,
+    weeklyUsedPercent: weeklyUsed,
+    fiveHourUsedPercent: fiveHourUsed,
+  };
+}
+
+async function checkProviderAvailable(provider: string): Promise<boolean> {
+  try {
+    const instance = getProvider(provider as OrchestratorId);
+    if (!instance) return false;
+    return (await instance.checkAvailability()).available;
+  } catch {
+    // telemetry-exempt: treated as unavailable without logging raw provider messages.
+    return false;
+  }
+}
+
+export interface ResolveDurableWakeRequest {
+  agentId: string;
+  projectPath: string;
+  config: DurableAgentConfig;
+  currentProvider: OrchestratorId | null;
+  now?: number;
+}
+
+/**
+ * Resolve which provider a durable agent should use on a fresh-session wake.
+ * Short-circuits with zero probes if Auto is off, paused, or disabled by project override.
+ * Never throws; falls back to `stay` on unexpected errors.
+ */
+export async function resolveDurableAgentWakeProvider(
+  request: ResolveDurableWakeRequest,
+): Promise<DurableAgentAutoSelectionResult> {
+  const { agentId, projectPath, config, currentProvider } = request;
+  const now = request.now ?? Date.now();
+  const autoConfig = normalizeDurableAgentAutoRouting(config.autoRouting);
+
+  if (!autoConfig || autoConfig.enabled !== true) {
+    return {
+      action: 'stay',
+      provider: currentProvider,
+      reason: 'auto_disabled',
+      policyVersion: DURABLE_AUTO_POLICY_VERSION,
+      evaluations: [],
+    };
+  }
+  if (autoConfig.paused === true) {
+    return {
+      action: 'stay',
+      provider: currentProvider,
+      reason: 'paused',
+      policyVersion: DURABLE_AUTO_POLICY_VERSION,
+      evaluations: [],
+    };
+  }
+
+  try {
+    const projectDefaults = await readProjectAgentDefaults(projectPath);
+    const projectAutoOff = projectDefaults?.helperAuto === 'off';
+    if (projectAutoOff) {
+      return selectDurableAgentProvider({
+        now,
+        config: autoConfig,
+        projectAutoOff: true,
+        currentProvider,
+        candidates: [],
+      });
+    }
+
+    const enabledList = getOrchestratorSettings().enabled ?? [];
+    const hasExplicitOrder = Array.isArray(autoConfig.providerOrder) && autoConfig.providerOrder.length > 0;
+    const providerIds: OrchestratorId[] = hasExplicitOrder
+      ? [...autoConfig.providerOrder!]
+      : AUTO_CANDIDATE_PROVIDERS.filter((p) => !providerDescriptor(p)?.experimental || !!getProvider(p));
+
+    if (!hasExplicitOrder && currentProvider && !providerIds.includes(currentProvider)) {
+      providerIds.push(currentProvider);
+    }
+
+    const access = agentAccess(config, projectPath);
+    const hasPolicy = hasExecutionPolicy(config);
+
+    const candidates: DurableAutoCandidateInput[] = await Promise.all(
+      providerIds.map(async (provider): Promise<DurableAutoCandidateInput> => {
+        const enabled = enabledList.length === 0 || enabledList.includes(provider);
+        const policySkip = autoPolicySkip(provider, autoAllowed(provider));
+        const instance = getProvider(provider as OrchestratorId);
+        const available = enabled && !policySkip ? await checkProviderAvailable(provider) : false;
+
+        const resolvedRuntime = resolveRuntimeMode(provider, config.runtimeMode);
+        const runtimeKind: 'chat' | 'terminal' = resolvedRuntime.mode === 'chat' ? 'chat' : 'terminal';
+        const compatibleRuntime = runtimeKind === 'chat'
+          ? isChatEnabled() && !!resolveChatDriver(provider, resolvedRuntime.driver)
+          : true;
+
+        const permissionsSupported = instance?.getCapabilities().permissions ?? true;
+        const accessSupported = permissionsSupported && accessLevelsFor(provider, runtimeKind).includes(access);
+        const executionPolicySupported = !hasPolicy || executionPolicyReason(provider, runtimeKind, config, false) === undefined;
+        const compatibleAccess = accessSupported && executionPolicySupported;
+
+        const coolingDown = isProviderCoolingDownNow(provider, now);
+
+        let preset: DurableAutoCandidateInput['preset'] = null;
+        let quota: DurableAutoCandidateInput['quota'] = { state: 'unknown', unknownReason: 'not_read' };
+
+        if (enabled && !policySkip && available && compatibleAccess && compatibleRuntime && !coolingDown) {
+          const level = effectiveAutoLevelForProvider(autoConfig, provider);
+          const resolved = await resolveAutoLevel(provider, level);
+          if (resolved.ok) {
+            preset = {
+              level: resolved.level,
+              model: resolved.model,
+              effort: resolved.effort,
+              source: resolved.source,
+              verified: resolved.fallback !== 'model_unverified',
+            };
+            const rawQuota = await readProviderQuota(provider, { model: resolved.model });
+            const effectiveQuota = antigravityAutoQuota(provider, rawQuota, now);
+            quota = quotaSnapshotForSelection(effectiveQuota, resolved.model);
+          }
+        }
+
+        return {
+          provider,
+          enabled,
+          available,
+          ...(policySkip && { policySkip }),
+          coolingDown,
+          preset,
+          quota,
+          compatibleAccess,
+          compatibleRuntime,
+          lastResort: isLastResortProvider(provider),
+        };
+      }),
+    );
+
+    return selectDurableAgentProvider({
+      now,
+      config: autoConfig,
+      projectAutoOff: false,
+      currentProvider,
+      candidates,
+      lastSwitchAtMs: lastAutoSwitchAt.get(agentId) ?? null,
+    });
+  } catch (err) {
+    // telemetry-exempt: logged without secrets; fall back to staying on current provider.
+    appLog('core:agent', 'warn', 'Durable agent Auto wake routing failed; staying on current provider', {
+      meta: { agentId, error: err instanceof Error ? err.name : 'unknown' },
+    });
+    return {
+      action: 'stay',
+      provider: currentProvider,
+      reason: 'no_eligible_candidate',
+      policyVersion: DURABLE_AUTO_POLICY_VERSION,
+      evaluations: [],
+    };
+  }
+}
