@@ -59,13 +59,13 @@ const integrationAliases = {
 export const ioProjectInclude = ['src/main/**/*.git.test.ts'];
 
 const heavyTransferMainFiles = [
-  'src/main/services/agent-runtime/checkpoints.test.ts',
   'src/main/services/annex-agent-calls.test.ts',
   'src/main/services/framebriar/feedback-service.sdk.test.ts',
   'src/main/services/group-project-network.sim.test.ts',
   'src/main/services/read-only-repository-changes.test.ts',
 ];
 const heavyTransferIoFiles = [
+  'src/main/services/agent-runtime/checkpoints.git.test.ts',
   'src/main/services/handoff-apply.git.test.ts',
   'src/main/services/handoff-host-transfer.git.test.ts',
   'src/main/services/handoff-preparations.git.test.ts',
