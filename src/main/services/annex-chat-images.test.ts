@@ -86,35 +86,34 @@ describe('remote chat ref/byte-only transport', () => {
     await expect(uploadRemoteChatImage(transport(body), 'host', 'agent', png)).rejects.toThrow();
   });
 
-  it('uploads sniffed non-image files to /file-attachments with sanitized name header and strict reply checks (#4668)', async () => {
-    const notes = Buffer.from('# Design notes\n');
-    const request = vi.fn<ChatImageTransport>(async () => reply({
-      version: 1, attachmentId: 'file-uuid', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length,
-    }));
-    expect(await uploadRemoteChatFile(request, 'host', 'agent/a', new Uint8Array(notes), '../../evil/notes.md')).toEqual({
-      attachmentId: 'file-uuid', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: notes.length,
-    });
-    expect(request).toHaveBeenCalledWith('host', {
-      method: 'POST',
-      path: '/api/v1/mobile/agents/agent%2Fa/file-attachments',
-      headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': 'notes.md' },
-      body: notes,
-      timeoutMs: 60_000,
-      maxResponseBytes: 64 * 1024,
-    });
+  it('uploads any file (including 0-byte, shebang, binary and disk images) up to 20 MB to /file-attachments (#4668)', async () => {
+    for (const [bytes, rawName, expectedName] of [
+      [Buffer.from('# Design notes\n'), '../../evil/notes.md', 'notes.md'],
+      [Buffer.alloc(0), 'empty.txt', 'empty.txt'],
+      [Buffer.from('#!/bin/sh\necho hi\n'), 'deploy.sh', 'deploy.sh'],
+      [Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0]), 'tool.bin', 'tool.bin'],
+      [png, 'shot.png', 'shot.png'],
+    ] as const) {
+      const request = vi.fn<ChatImageTransport>(async () => reply({
+        version: 1, attachmentId: 'file-uuid', kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: bytes.length,
+      }));
+      expect(await uploadRemoteChatFile(request, 'host', 'agent/a', new Uint8Array(bytes), rawName)).toEqual({
+        attachmentId: 'file-uuid', kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: bytes.length,
+      });
+      expect(request).toHaveBeenCalledWith('host', {
+        method: 'POST',
+        path: '/api/v1/mobile/agents/agent%2Fa/file-attachments',
+        headers: { 'content-type': 'application/octet-stream', 'x-clubhouse-attachment-name': expectedName },
+        body: bytes,
+        timeoutMs: 60_000,
+        maxResponseBytes: 64 * 1024,
+      });
+    }
   });
 
-  it.each([
-    new Uint8Array(),
-    new Uint8Array(CHAT_FILE_MAX_BYTES + 1),
-    new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0]),
-    new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0]),
-    new Uint8Array([0x4d, 0x5a, 0x90, 0x00]),
-    new TextEncoder().encode('#!/bin/sh\necho hi\n'),
-    new Uint8Array(png),
-  ])('refuses invalid or executable non-image file before networking (#4668)', async (bytes) => {
+  it('refuses oversized (> 20 MB) file before networking (#4668)', async () => {
     const request = vi.fn<ChatImageTransport>();
-    await expect(uploadRemoteChatFile(request, 'host', 'agent', bytes, 'notes.txt')).rejects.toThrow();
+    await expect(uploadRemoteChatFile(request, 'host', 'agent', new Uint8Array(CHAT_FILE_MAX_BYTES + 1), 'huge.bin')).rejects.toThrow(/20 MB/);
     expect(request).not.toHaveBeenCalled();
   });
 

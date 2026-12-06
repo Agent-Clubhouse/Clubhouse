@@ -18,6 +18,7 @@ import type { ChatCapabilities, ContentBlock } from '../../shared/chat';
 import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, mediaDimensions } from '../../shared/chat';
 import { isFeatureOffered, resolveEffectiveFeature } from '../../shared/providers/features';
 import {
+  AttachmentValidationError,
   discardStagedAttachment,
   resolveAttachments,
   stageAttachmentData,
@@ -139,8 +140,9 @@ export class MobileAttachmentService {
   }
 
   /**
-   * Stage an uploaded non-image file for `agentId` on behalf of `principal` (#4668).
-   * Shares the per-peer rate limit and 256 MB/day quota with image uploads.
+   * Stage an uploaded file for `agentId` on behalf of `principal` (#4668).
+   * Shares the per-peer rate limit and 256 MB/day quota with image uploads,
+   * charging the quota only once staging succeeds (not for rejected uploads).
    */
   async uploadFile(
     principal: string,
@@ -149,10 +151,7 @@ export class MobileAttachmentService {
     opts?: { name?: string; commit?: StagedFileCommitFence },
   ): Promise<MobileFileUploadResult> {
     this.checkLimits(principal, data.byteLength);
-    if (!data.byteLength) throw new MobileUploadError('empty_body', 400);
     if (data.byteLength > CHAT_FILE_MAX_BYTES) throw new MobileUploadError('too_large', 413);
-    // Counted before staging: a refused body still uses the peer's shared daily allowance.
-    this.uploads.get(principal)!.push({ at: this.now(), bytes: data.byteLength });
     let staged;
     try {
       staged = opts?.commit !== undefined
@@ -162,9 +161,11 @@ export class MobileAttachmentService {
           : await this.stageFile(agentId, data);
     } catch (error) { // telemetry-exempt: bounded refusal only; never log file paths or bytes.
       if (error instanceof MobileUploadError) throw error;
-      throw new MobileUploadError('unsupported_file_type', 415);
+      if (error instanceof AttachmentValidationError) throw new MobileUploadError(error.code, error.statusCode);
+      throw new MobileUploadError('upload_failed', 500);
     }
     const now = this.now();
+    this.uploads.get(principal)!.push({ at: now, bytes: data.byteLength });
     for (const [id, o] of this.owned) if (now - o.at > STAGED_TTL_MS) this.owned.delete(id);
     this.owned.set(staged.id, { principal, agentId, kind: 'file', at: now });
     return {

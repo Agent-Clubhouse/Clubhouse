@@ -1,6 +1,6 @@
 /** Desktop remote chat images over the existing pinned mobile routes (#2398).
  * This seam accepts refs or bytes only; it never accepts a filesystem path or URL. */
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType, sniffRemoteFileAttachment } from '../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, CHAT_IMAGE_TYPES, CHAT_MEDIA_TYPES, isMediaRef, sentFileName, sniffMediaType } from '../../shared/chat';
 import { MOBILE_CONTENT_MAX_BASE64, MOBILE_CONTENT_MAX_BYTES } from '../../shared/annex-binary-limits';
 
 export interface ChatImageRequest {
@@ -19,16 +19,15 @@ const METADATA_MAX_BYTES = 64 * 1024;
 const MEDIA_RESPONSE_MAX_BYTES = MOBILE_CONTENT_MAX_BASE64 + METADATA_MAX_BYTES;
 const FILE_UPLOAD_RESPONSE_KEYS = new Set(['version', 'attachmentId', 'kind', 'name', 'mimeType', 'bytes']);
 const FILE_UPLOAD_ERROR_MESSAGES: Readonly<Record<string, string>> = {
-  empty_body: 'The attached file is empty',
   too_large: 'Files must be 20 MB or smaller',
-  unsupported_file_type: 'This file type cannot be attached remotely',
-  unsupported_media_type: 'This file type cannot be attached remotely',
+  unsupported_media_type: 'This file could not be uploaded remotely',
   rate_limited: 'Too many remote uploads; try again in a moment',
   quota_exceeded: 'Daily remote upload quota reached',
   not_chat: 'This agent is not running in chat',
   agent_not_found: 'The remote agent could not be found',
   authorization_revoked: 'Remote access was revoked',
   peer_role_not_allowed: 'This computer does not control the remote host',
+  upload_failed: 'Could not upload the attachment to the other computer',
 };
 
 function object(value: unknown): Record<string, unknown> {
@@ -111,8 +110,9 @@ function fileUploadError(response: ChatImageResponse): Error {
 }
 
 /**
- * Upload a non-image file attachment to a paired host (#4668).
- * Accepts bytes only (never a filesystem path) and strictly validates the host reply.
+ * Upload a file attachment to a paired host (#4668).
+ * Accepts bytes only (0 bytes up to CHAT_FILE_MAX_BYTES, never a filesystem path)
+ * and strictly validates the host reply.
  */
 export async function uploadRemoteChatFile(
   request: ChatImageTransport,
@@ -122,11 +122,8 @@ export async function uploadRemoteChatFile(
   name?: string,
 ): Promise<RemoteFileUpload> {
   target(machine, agentId);
-  if (!(data instanceof Uint8Array) || !data.byteLength || data.byteLength > CHAT_FILE_MAX_BYTES) {
-    throw new Error('Files must be nonempty and 20 MB or smaller');
-  }
-  if (!sniffRemoteFileAttachment(data, name)) {
-    throw new Error('This file type cannot be attached remotely');
+  if (!(data instanceof Uint8Array) || data.byteLength > CHAT_FILE_MAX_BYTES) {
+    throw new Error('Files must be 20 MB or smaller');
   }
   const headers: Record<string, string> = { 'content-type': 'application/octet-stream' };
   if (name) {

@@ -2338,6 +2338,22 @@ describe('P6 bulk negative controls', () => {
     expect(receivedHeader).toBe('large.txt');
     expect(receivedBytes).toBe(fourMb.byteLength);
     expect(JSON.parse(ok.body.toString())).toMatchObject({ attachmentId: 'f1', bytes: fourMb.byteLength });
+
+    // Optional query string matches annex-server route pattern on the bulk lane too
+    const oversizedWithQuery = await control.request(TARGET, {
+      method: 'POST',
+      path: '/api/v1/mobile/agents/a/file-attachments?extra=1',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: Buffer.alloc(20 * 1024 * 1024 + 1),
+    });
+    expect(oversizedWithQuery.status).toBe(413);
+    const queryOk = await control.request(TARGET, {
+      method: 'POST',
+      path: '/api/v1/mobile/agents/a/file-attachments?extra=1',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: fourMb,
+    });
+    expect(queryOk.status).toBe(200);
   });
   it.each(['clipboard-owner', 'clipboard-size', 'request-size', 'direction', 'feature'])('refuses forged bulk %s before credit or dispatch', async (guard) => {
     const { requesterWs, targetWs } = await connected(guard === 'feature' ? ['request'] : undefined);

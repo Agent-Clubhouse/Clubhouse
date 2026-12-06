@@ -6582,7 +6582,6 @@ describe('annex-server', () => {
         expect(await send('POST', '/api/v1/mobile/agents/..%2Fetc/file-attachments', notes, octets)).toMatchObject({ status: 400, body: { error: 'invalid_id' } });
         expect(await send('POST', route, { text: 'json' })).toMatchObject({ status: 415, body: { error: 'unsupported_media_type' } });
         expect(await send('POST', route, notes, { headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': '%ZZ' } })).toMatchObject({ status: 400, body: { error: 'invalid_header' } });
-        expect(await send('POST', route, Buffer.alloc(0), octets)).toMatchObject({ status: 400, body: { error: 'empty_body' } });
         const oversized = await new Promise<{ status: number; connection: unknown; body: any }>((resolve, reject) => {
           const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials, rejectUnauthorized: false, agent: false,
             headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(20 * 1024 * 1024 + 1) } }, (res) => {
@@ -6592,15 +6591,21 @@ describe('annex-server', () => {
         });
         expect(oversized).toEqual({ status: 413, connection: 'close', body: { version: 1, error: 'too_large' } });
 
-        // 3. Content sniffing refuses Mach-O, ELF, PE/MZ, shebang scripts and raster images even with .txt/.md name
-        for (const bad of [
-          Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]),
-          Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]),
-          Buffer.from([0x4d, 0x5a, 0x90, 0x00]),
-          Buffer.from('#!/bin/sh\nrm -rf /\n'),
-          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]),
-        ]) {
-          expect(await send('POST', route, bad, octets)).toMatchObject({ status: 415, body: { error: 'unsupported_file_type' } });
+        // 3. Full local parity: 0-byte empty file, shebang script (.sh -> .bin), binary bytes (.exe -> .bin), and disk PNG when images: false are all accepted and stored 0600
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        for (const [payload, rawName, expectedName] of [
+          [Buffer.alloc(0), 'empty.txt', 'empty.txt'],
+          [Buffer.from('#!/bin/sh\necho hi\n'), '../../evil/deploy.sh', 'deploy.sh'],
+          [Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), 'tool.exe', 'tool.exe'],
+          [png, 'shot.png', 'shot.png'],
+        ] as const) {
+          const res = await send('POST', route, payload, {
+            headers: { 'Content-Type': 'application/octet-stream', 'x-clubhouse-attachment-name': encodeURIComponent(rawName) },
+          });
+          expect(res).toMatchObject({
+            status: 200,
+            body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: expectedName, mimeType: 'application/octet-stream', bytes: payload.length },
+          });
         }
 
         // 4. Succeeds with images: false inside withSettingsSurface, stores host-generated 0600 file, and chat.send accepts non-image attachmentId
@@ -6616,7 +6621,7 @@ describe('annex-server', () => {
         expect(observedOrigin).toEqual({ surface: 'annex_desktop', actorId: 'file-attach-controller' });
         expect(uploaded).toMatchObject({
           status: 200,
-          body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'report.md', mimeType: 'text/plain', bytes: notes.length },
+          body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'report.md', mimeType: 'application/octet-stream', bytes: notes.length },
         });
         const capability = await send('GET', '/api/v1/mobile/capabilities', undefined);
         const sent = await send('POST', '/api/v1/mobile/commands', {
@@ -6636,7 +6641,6 @@ describe('annex-server', () => {
 
         // 5. Image attachmentId STILL requires images: true when sent via chat.send
         images = true;
-        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 3, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
         const imgUploaded = await send('POST', '/api/v1/mobile/agents/a/attachments', png, { headers: { 'Content-Type': 'image/png' } });
         expect(imgUploaded.status).toBe(200);
         images = false;
@@ -6646,7 +6650,22 @@ describe('annex-server', () => {
         });
         expect(imgRejected.body).toMatchObject({ status: 'rejected', error: { code: 'images_not_supported' } });
 
-        // 6. Commit-time revocation: before rename -> 403 (nothing committed); after rename -> 409 {committed:true} (never 403)
+        // 6. FS/OS errors map to 500 upload_failed before commit, and 409 {version:1, error:'upload_failed', committed:true} after commit
+        const fsBeforeSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockRejectedValueOnce(new Error('ENOSPC'));
+        const fsBefore = await send('POST', route, notes, octets);
+        fsBeforeSpy.mockRestore();
+        expect(fsBefore).toEqual({ status: 500, body: { version: 1, error: 'upload_failed' }, headers: expect.any(Object) });
+
+        const fsAfterSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(async function (this: InstanceType<typeof MobileAttachmentService>, _p, _a, _d, o) {
+          o?.commit?.beforeCommit();
+          o?.commit?.onCommitted?.();
+          throw new Error('EIO after rename');
+        });
+        const fsAfter = await send('POST', route, notes, octets);
+        fsAfterSpy.mockRestore();
+        expect(fsAfter).toMatchObject({ status: 409, body: { version: 1, error: 'upload_failed', committed: true } });
+
+        // 7. Commit-time revocation: before rename -> 403 (nothing committed); after rename -> 409 {committed:true} (never 403)
         const stageDir = path.dirname(storedPath);
         const beforeFiles = fs.readdirSync(stageDir).sort();
         const preSpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
@@ -6687,6 +6706,54 @@ describe('annex-server', () => {
         postSpy.mockRestore();
         expect(postCommitRevoked).toMatchObject({ status: 409, body: { version: 1, error: 'authorization_revoked', committed: true } });
         peers.set('file-attach-controller', savedPeer);
+
+        // 8. Client abort mid-body leaves no orphaned temp or final file, and socket destruction after rename produces no unhandled rejection
+        const unhandled: unknown[] = [];
+        const onUnhandled = (err: unknown) => unhandled.push(err);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+          const filesBeforeAbort = fs.readdirSync(stageDir).sort();
+          await new Promise<void>((resolve) => {
+            const req = https.request({
+              host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials,
+              rejectUnauthorized: false, agent: false,
+              headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '1024' },
+            });
+            req.on('error', () => resolve());
+            req.on('close', () => resolve());
+            req.write(Buffer.alloc(64, 0x61));
+            setTimeout(() => req.destroy(), 20);
+          });
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          expect(fs.readdirSync(stageDir).sort()).toEqual(filesBeforeAbort);
+
+          let clientReq: ReturnType<typeof https.request> | undefined;
+          const postDestroySpy = vi.spyOn(MobileAttachmentService.prototype, 'uploadFile').mockImplementationOnce(function (this: InstanceType<typeof MobileAttachmentService>, p, a, d, o) {
+            const wrappedCommit = o?.commit ? {
+              beforeCommit: o.commit.beforeCommit,
+              onCommitted: () => {
+                o.commit!.onCommitted?.();
+                clientReq?.destroy();
+              },
+            } : undefined;
+            return origUploadFile.call(this, p, a, d, { ...o, ...(wrappedCommit ? { commit: wrappedCommit } : {}) });
+          });
+          await new Promise<void>((resolve) => {
+            clientReq = https.request({
+              host: '127.0.0.1', port: status.port, path: route, method: 'POST', ...credentials,
+              rejectUnauthorized: false, agent: false,
+              headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(notes.length) },
+            });
+            clientReq.on('error', () => resolve());
+            clientReq.on('close', () => resolve());
+            clientReq.end(notes);
+          });
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          postDestroySpy.mockRestore();
+          expect(unhandled).toEqual([]);
+        } finally {
+          process.off('unhandledRejection', onUnhandled);
+        }
       } finally { clearChatRuntimes(); }
     }, 15000);
 

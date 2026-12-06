@@ -352,20 +352,43 @@ describe('remote image IPC never resolves a controller-local path', () => {
     richContent.on = true;
     remoteImages.read.mockResolvedValue({ data: new Uint8Array(PNG), mimeType: 'image/png' });
     remoteImages.upload.mockResolvedValue({ attachmentId: 'satellite-id', mimeType: 'image/png', bytes: PNG.length });
-    remoteImages.uploadFile.mockResolvedValue({ attachmentId: 'satellite-file-id', kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: 7 });
+    remoteImages.uploadFile.mockImplementation(async (_m: string, _a: string, data: Uint8Array, name?: string) => ({
+      attachmentId: 'satellite-file-id', kind: 'file', name: name ?? 'attachment.bin', mimeType: 'application/octet-stream', bytes: data.byteLength,
+    }));
   });
-  it('dispatches refs, image bytes and non-image file bytes to the exact host and returns opaque IDs (#4668)', async () => {
+  it('dispatches refs, pasted/disk images, and any disk file (0..20 MB) to the exact host with local parity (#4668)', async () => {
     await expect(call(IPC.CHAT.READ_MEDIA, id, ref)).resolves.toMatchObject({ mimeType: 'image/png' });
     expect(remoteImages.read).toHaveBeenCalledWith('host-a', 'agent', ref);
-    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), name: 'shot.png', imagesAllowed: true })).resolves.toEqual({ id: 'satellite-id', name: 'shot.png', kind: 'image', mimeType: 'image/png', size: PNG.length, pasted: true });
+    // Pasted image <= 3.75 MB when imagesAllowed: true -> /attachments with pasted: true
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), name: 'shot.png', imagesAllowed: true, pasted: true }))
+      .resolves.toEqual({ id: 'satellite-id', name: 'shot.png', kind: 'image', mimeType: 'image/png', size: PNG.length, pasted: true });
     expect(remoteImages.upload).toHaveBeenCalledWith('host-a', 'agent', new Uint8Array(PNG));
-    const notes = new TextEncoder().encode('# notes');
-    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: notes, name: 'notes.md', imagesAllowed: false })).resolves.toEqual({
-      id: 'satellite-file-id', name: 'notes.md', kind: 'file', mimeType: 'text/plain', size: 7, pasted: false,
-    });
-    expect(remoteImages.uploadFile).toHaveBeenCalledWith('host-a', 'agent', notes, 'notes.md');
+    // Disk image <= 3.75 MB when imagesAllowed: true -> /attachments with pasted: false
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), name: 'shot.png', imagesAllowed: true, pasted: false }))
+      .resolves.toEqual({ id: 'satellite-id', name: 'shot.png', kind: 'image', mimeType: 'image/png', size: PNG.length, pasted: false });
+    // Disk image when imagesAllowed: false -> /file-attachments as kind 'file'
+    remoteImages.upload.mockClear();
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), name: 'shot.png', imagesAllowed: false, pasted: false }))
+      .resolves.toEqual({ id: 'satellite-file-id', name: 'shot.png', kind: 'file', mimeType: 'application/octet-stream', size: PNG.length, pasted: false });
+    expect(remoteImages.upload).not.toHaveBeenCalled();
+    expect(remoteImages.uploadFile).toHaveBeenLastCalledWith('host-a', 'agent', new Uint8Array(PNG), 'shot.png');
+    // Disk image > 3.75 MB (<= 20 MB) even when imagesAllowed: true -> /file-attachments as kind 'file'
+    const bigPng = new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1);
+    bigPng.set(PNG);
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: bigPng, name: 'big.png', imagesAllowed: true, pasted: false }))
+      .resolves.toEqual({ id: 'satellite-file-id', name: 'big.png', kind: 'file', mimeType: 'application/octet-stream', size: bigPng.byteLength, pasted: false });
+    expect(remoteImages.upload).not.toHaveBeenCalled();
+    // 0-byte empty file and shebang script -> /file-attachments
+    const empty = new Uint8Array(0);
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: empty, name: 'empty.txt', imagesAllowed: false, pasted: false }))
+      .resolves.toEqual({ id: 'satellite-file-id', name: 'empty.txt', kind: 'file', mimeType: 'application/octet-stream', size: 0, pasted: false });
+    const sh = new TextEncoder().encode('#!/bin/sh\necho hi\n');
+    await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: sh, name: 'deploy.sh', imagesAllowed: false, pasted: false }))
+      .resolves.toEqual({ id: 'satellite-file-id', name: 'deploy.sh', kind: 'file', mimeType: 'application/octet-stream', size: sh.byteLength, pasted: false });
+    // Omitted name has no trailing undefined arg
     remoteImages.uploadFile.mockClear();
-    await call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: notes });
+    const notes = new TextEncoder().encode('# notes');
+    await call(IPC.CHAT.STAGE_ATTACHMENT, id, { data: notes, pasted: false });
     expect(remoteImages.uploadFile).toHaveBeenCalledWith('host-a', 'agent', notes);
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
     await call(IPC.CHAT.READ_MEDIA, 'remote||host-b||agent', ref);
@@ -377,11 +400,16 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(remoteImages.read).not.toHaveBeenCalled(); expect(remoteImages.upload).not.toHaveBeenCalled();
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
-  it('refuses paths/both forms/capability-off images/unknown keys before upload or local staging', async () => {
+  it('refuses paths/both forms/unsupported pasted images/unknown keys before upload or local staging', async () => {
+    const bigPng = new Uint8Array(CHAT_IMAGE_MAX_BYTES + 1);
+    bigPng.set(PNG);
     for (const input of [
       { path: '/controller/image.png' },
       { path: '/controller/image.png', data: new Uint8Array(PNG), imagesAllowed: true },
-      { data: new Uint8Array(PNG), imagesAllowed: false },
+      { data: new Uint8Array(PNG), imagesAllowed: false, pasted: true },
+      { data: bigPng, imagesAllowed: true, pasted: true },
+      { data: new TextEncoder().encode('#!/bin/sh'), imagesAllowed: true, pasted: true },
+      { data: new Uint8Array(0), imagesAllowed: true, pasted: true },
       { data: new TextEncoder().encode('hi'), extra: true },
     ]) {
       await expect(call(IPC.CHAT.STAGE_ATTACHMENT, id, input)).rejects.toThrow();

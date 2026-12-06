@@ -5144,7 +5144,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       });
       expect(fileRes).toMatchObject({
         status: 200,
-        body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'notes.md', mimeType: 'text/plain', bytes: 8 },
+        body: { version: 1, attachmentId: expect.any(String), kind: 'file', name: 'notes.md', mimeType: 'application/octet-stream', bytes: 8 },
       });
       const fileSend = await send('POST', '/api/v1/mobile/commands', {
         version: 1, epoch, commandId: 'cmd_non_image_basic', type: 'chat.send',

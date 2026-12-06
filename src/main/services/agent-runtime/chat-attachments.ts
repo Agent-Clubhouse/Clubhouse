@@ -21,7 +21,7 @@ import { randomUUID } from 'crypto';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
 import type { ChatCapabilities, ContentBlock, StagedChatAttachment } from '../../../shared/chat';
-import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, sentFileName, sniffRemoteFileAttachment } from '../../../shared/chat';
+import { CHAT_ATTACHMENTS_MAX, CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, safeStagedAttachmentExtension, sentFileName } from '../../../shared/chat';
 
 export const SAVED_ATTACHMENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Staged ids outlive a draft that sits for a while, not forever. */
@@ -32,6 +32,12 @@ const STAGED_MAX = 500;
 export interface StagedFileCommitFence {
   beforeCommit: () => void;
   onCommitted?: () => void;
+}
+
+export class AttachmentValidationError extends Error {
+  constructor(readonly code: string, readonly statusCode: number, message: string) {
+    super(message);
+  }
 }
 
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
@@ -134,12 +140,13 @@ export async function stageAttachmentData(agentId: string, data: Uint8Array, nam
 }
 
 /**
- * Stage uploaded non-image file bytes in the host's attachment staging dir (#4668).
+ * Stage uploaded file bytes in the host's attachment staging dir (#4668).
  *
- * Refuses executables/native binaries and raster images by content sniffing,
- * generates a random UUID filename with an allowlisted extension (never using
- * the caller's name as a path), stores the file 0600 via atomic temp-file
- * rename, and enforces the commit fence immediately before the rename.
+ * Matches local staging's content acceptance (any regular file from 0 bytes to
+ * CHAT_FILE_MAX_BYTES), generates a random UUID filename with a sanitized
+ * allowlisted extension (falling back to `.bin`, never using the caller's name
+ * as a path), stores the file 0600 via atomic temp-file rename, and enforces
+ * the commit fence immediately before the rename.
  */
 export async function stageAttachmentFileData(
   agentId: string,
@@ -147,17 +154,17 @@ export async function stageAttachmentFileData(
   name?: string,
   commit?: StagedFileCommitFence,
 ): Promise<StagedChatAttachment> {
-  if (!data.byteLength) throw new Error('The attached file is empty');
-  if (data.byteLength > CHAT_FILE_MAX_BYTES) throw new Error('Files must be 20 MB or smaller');
-  const sniffed = sniffRemoteFileAttachment(data, name);
-  if (!sniffed) throw new Error('This file type cannot be attached remotely');
-  const safeName = sentFileName(name || `attachment.${sniffed.ext}`);
+  if (data.byteLength > CHAT_FILE_MAX_BYTES) {
+    throw new AttachmentValidationError('too_large', 413, 'Files must be 20 MB or smaller');
+  }
+  const ext = safeStagedAttachmentExtension(name);
+  const safeName = sentFileName(name || `attachment.${ext}`);
   const dir = attachmentsDir(agentId);
   commit?.beforeCommit();
   await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
   commit?.beforeCommit();
   await pruneSaved(dir, commit?.beforeCommit);
-  const file = path.join(dir, `${randomUUID()}.${sniffed.ext}`);
+  const file = path.join(dir, `${randomUUID()}.${ext}`);
   const temp = `${file}.${randomUUID()}.tmp`;
   let renamed = false;
   try {
@@ -177,7 +184,7 @@ export async function stageAttachmentFileData(
     path: real,
     name: safeName,
     kind: 'file',
-    mimeType: sniffed.mimeType,
+    mimeType: 'application/octet-stream',
     size: data.byteLength,
     pasted: false,
     saved: true,

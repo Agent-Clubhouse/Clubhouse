@@ -10282,23 +10282,32 @@ function parseAttachmentNameHeader(raw: string | string[] | undefined): { ok: tr
 }
 
 /**
- * Paired-controller non-image file attachment staging (#4668):
+ * Paired-controller file attachment staging (#4668):
  * POST /api/v1/mobile/agents/:id/file-attachments.
  *
  * Behind pinned mTLS + `controlsThisMachine` + `withSettingsSurface`.
- * Enforces the 20 MB per-file cap (`CHAT_FILE_MAX_BYTES`), shares the 256 MB/day
- * mobile upload quota, refuses native executables/shebangs and raster images by
- * byte sniffing, generates a host-owned random UUID filename with an allowlisted
- * extension stored 0600, and rechecks authorization AT COMMIT (immediately before
- * the atomic rename; returning 409 `{committed:true}` if revoked after commit).
+ * Matches local staging's content acceptance (0 bytes up to CHAT_FILE_MAX_BYTES = 20 MB),
+ * shares the 20/min and 256 MB/day host-disk bound with image uploads, generates a
+ * host-owned random UUID filename with a sanitized allowlisted extension (falling back
+ * to `.bin`) stored 0600 inside `attachmentsDir(agentId)`, and rechecks authorization
+ * AT COMMIT (immediately before the atomic rename; returning 409 `{committed:true}`
+ * if revoked or failing after commit).
  */
 async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
-  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.res.destroyed && !ctx.res.writableEnded) ctx.res.setHeader('Cache-Control', 'no-store');
   if (ctx.requireMtls()) { ctx.req.resume(); return; }
+  const replyJson = (status: number, body: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    sendJson(ctx.res, status, body);
+  };
+  const replyJsonAndDrain = (status: number, body: unknown) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
+    sendJsonAndDrain(ctx.req, ctx.res, status, body);
+  };
   const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration, epoch = mobileCommands.epoch;
   const peer = findPairedPeer(principal.fingerprint);
   if (!peer || !annexPeers.controlsThisMachine(peer)) {
-    sendJsonAndDrain(ctx.req, ctx.res, 403, { version: 1, error: 'peer_role_not_allowed' });
+    replyJsonAndDrain(403, { version: 1, error: 'peer_role_not_allowed' });
     return;
   }
   const pairing = humanPairings.capture(principal.fingerprint);
@@ -10314,13 +10323,14 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
   let bodyRead = false;
   let committed = false;
   const refuse = (status: number, error: string, retryAfterMs?: number) => {
+    if (ctx.res.destroyed || ctx.res.writableEnded) return;
     if (retryAfterMs !== undefined) ctx.res.setHeader('Retry-After', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
     if (!bodyRead) {
       const declared = Number(ctx.req.headers['content-length']);
       if (Number.isFinite(declared) && declared <= CHAT_FILE_MAX_BYTES && status !== 413) ctx.req.resume();
-      else { sendJsonAndDrain(ctx.req, ctx.res, status, { version: 1, error }); return; }
+      else { replyJsonAndDrain(status, { version: 1, error }); return; }
     }
-    sendJson(ctx.res, status, { version: 1, error });
+    replyJson(status, { version: 1, error });
   };
   try {
     const query = new URL(ctx.url, 'http://localhost').searchParams;
@@ -10369,23 +10379,23 @@ async function handleMobileFileAttachmentRoute(ctx: AnnexRouteContext, match: Re
       mobileAttachments.uploadFile(principal.fingerprint, agentId, body, uploadOpts),
     );
     if (!authorized()) {
-      if (committed) { sendJson(ctx.res, 409, { version: 1, error: 'authorization_revoked', committed: true }); return; }
-      sendJson(ctx.res, 403, { version: 1, error: 'authorization_revoked' });
+      if (committed) { replyJson(409, { version: 1, error: 'authorization_revoked', committed: true }); return; }
+      replyJson(403, { version: 1, error: 'authorization_revoked' });
       return;
     }
     if (Buffer.byteLength(JSON.stringify(result), 'utf8') > ANNEX_CHAT_PARITY_LIMITS.maxResponseBytes) {
-      sendJson(ctx.res, 500, { version: 1, error: 'response_too_large', ...(committed ? { committed: true } : {}) });
+      replyJson(500, { version: 1, error: 'response_too_large', ...(committed ? { committed: true } : {}) });
       return;
     }
-    sendJson(ctx.res, 200, result);
+    replyJson(200, result);
   } catch (err) {
     // telemetry-exempt: bounded upload errors only; never log file paths or bytes.
     if (committed) {
       if (!authorized() || (err instanceof MobileUploadError && err.code === 'authorization_revoked')) {
-        sendJson(ctx.res, 409, { version: 1, error: 'authorization_revoked', committed: true });
+        replyJson(409, { version: 1, error: 'authorization_revoked', committed: true });
         return;
       }
-      sendJson(ctx.res, 409, { version: 1, error: err instanceof MobileUploadError ? err.code : 'upload_failed', committed: true });
+      replyJson(409, { version: 1, error: 'upload_failed', committed: true });
       return;
     }
     if (err instanceof MobileUploadError) refuse(err.statusCode, err.code, err.retryAfterMs);

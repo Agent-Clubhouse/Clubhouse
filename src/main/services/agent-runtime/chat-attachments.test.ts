@@ -4,7 +4,7 @@ import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import type { ChatCapabilities } from '../../../shared/chat';
-import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, sniffRemoteFileAttachment } from '../../../shared/chat';
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, MINIMAL_CHAT_CAPABILITIES, safeStagedAttachmentExtension } from '../../../shared/chat';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('fs/promises')>();
@@ -15,6 +15,7 @@ const paths = vi.hoisted(() => ({ userData: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => paths.userData } }));
 
 import {
+  AttachmentValidationError,
   attachmentsDir,
   clearStagedAttachments,
   resolveAttachments,
@@ -177,50 +178,21 @@ describe('P6 staging fences inside real filesystem awaits', () => {
   });
 });
 
-describe('non-image remote file staging (#4668)', () => {
-  it('sniffs text, PDF, office and archive types and refuses executables/native binaries regardless of extension', () => {
-    // Allowed types by bytes
-    expect(sniffRemoteFileAttachment(Buffer.from('hello world\n'), 'notes.md')).toEqual({ mimeType: 'text/plain', ext: 'md' });
-    expect(sniffRemoteFileAttachment(Buffer.from('{"ok":true}'), '../../evil/data.json')).toEqual({ mimeType: 'text/plain', ext: 'json' });
-    // Executable extension hint is replaced with safe allowlisted .txt
-    expect(sniffRemoteFileAttachment(Buffer.from('echo hi\n'), 'script.sh')).toEqual({ mimeType: 'text/plain', ext: 'txt' });
-    expect(sniffRemoteFileAttachment(Buffer.from('plain text'), 'dropper.exe')).toEqual({ mimeType: 'text/plain', ext: 'txt' });
-    expect(sniffRemoteFileAttachment(Buffer.from('%PDF-1.7\n%binary'), '../../etc/passwd')).toEqual({ mimeType: 'application/pdf', ext: 'pdf' });
-    const docx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml word/document.xml')]);
-    expect(sniffRemoteFileAttachment(docx, 'bad.exe')).toEqual({
-      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      ext: 'docx',
-    });
-    const xlsx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml xl/workbook.xml')]);
-    expect(sniffRemoteFileAttachment(xlsx)).toEqual({
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      ext: 'xlsx',
-    });
-    const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
-    expect(sniffRemoteFileAttachment(zip, 'bundle.zip')).toEqual({ mimeType: 'application/zip', ext: 'zip' });
-    expect(sniffRemoteFileAttachment(Buffer.from([0x1f, 0x8b, 0x08, 0x00]), 'logs.tgz')).toEqual({ mimeType: 'application/gzip', ext: 'tgz' });
-    expect(sniffRemoteFileAttachment(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00]), 'sheet.xls')).toEqual({
-      mimeType: 'application/vnd.ms-excel',
-      ext: 'xls',
-    });
-    expect(sniffRemoteFileAttachment(Buffer.from('{\\rtf1\\ansi hello}'))).toEqual({ mimeType: 'application/rtf', ext: 'rtf' });
-    const tar = Buffer.alloc(300, 0);
-    tar.write('ustar\0', 257, 'latin1');
-    expect(sniffRemoteFileAttachment(tar)).toEqual({ mimeType: 'application/x-tar', ext: 'tar' });
-
-    // Refused executables & native binaries (even with benign .txt/.pdf names)
-    expect(sniffRemoteFileAttachment(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), 'notes.txt')).toBeUndefined(); // ELF
-    expect(sniffRemoteFileAttachment(Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]), 'notes.txt')).toBeUndefined(); // Mach-O 64 LE
-    expect(sniffRemoteFileAttachment(Buffer.from([0xfe, 0xed, 0xfa, 0xcf, 0, 0, 0, 0]), 'notes.txt')).toBeUndefined(); // Mach-O 64 BE
-    expect(sniffRemoteFileAttachment(Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]), 'notes.txt')).toBeUndefined(); // Mach-O Fat
-    expect(sniffRemoteFileAttachment(Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00]), 'report.pdf')).toBeUndefined(); // PE/MZ
-    expect(sniffRemoteFileAttachment(Buffer.from('#!/bin/sh\necho pwn\n'), 'notes.txt')).toBeUndefined(); // shebang
-    expect(sniffRemoteFileAttachment(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('#!/usr/bin/env bash\n')]), 'notes.txt')).toBeUndefined(); // BOM + shebang
-    expect(sniffRemoteFileAttachment(Buffer.from([0x00, 0x01, 0x02, 0x03]), 'notes.txt')).toBeUndefined(); // unknown binary
-    expect(sniffRemoteFileAttachment(PNG, 'shot.png')).toBeUndefined(); // raster images belong on image route
+describe('remote file staging parity (#4668)', () => {
+  it('picks sanitized allowlisted extensions and falls back to .bin for executable/unknown/traversal names', () => {
+    expect(safeStagedAttachmentExtension('notes.md')).toBe('md');
+    expect(safeStagedAttachmentExtension('../../evil/data.JSON')).toBe('json');
+    expect(safeStagedAttachmentExtension('report.pdf')).toBe('pdf');
+    expect(safeStagedAttachmentExtension('shot.png')).toBe('png');
+    expect(safeStagedAttachmentExtension('deploy.sh')).toBe('bin');
+    expect(safeStagedAttachmentExtension('run.bat')).toBe('bin');
+    expect(safeStagedAttachmentExtension('setup.ps1')).toBe('bin');
+    expect(safeStagedAttachmentExtension('tool.exe')).toBe('bin');
+    expect(safeStagedAttachmentExtension('../../etc/passwd')).toBe('bin');
+    expect(safeStagedAttachmentExtension(undefined)).toBe('bin');
   });
 
-  it('stores host-generated 0600 file, never uses remote filename as path, prunes stale temps, and resolves without image capability', async () => {
+  it('accepts 0-byte, shebang, binary and disk image files up to 20 MB with 0600 UUID storage and no remote-only type gate', async () => {
     const folder = attachmentsDir('agent-file');
     fs.mkdirSync(folder, { recursive: true });
     const staleTmp = path.join(folder, 'abandoned.pdf.1234.tmp');
@@ -228,31 +200,41 @@ describe('non-image remote file staging (#4668)', () => {
     const oldTime = (Date.now() - 2 * 60 * 60 * 1000) / 1000;
     fs.utimesSync(staleTmp, oldTime, oldTime);
 
-    const pdf = Buffer.from('%PDF-1.7\n%content\n');
-    let committed = false;
-    const staged = await stageAttachmentFileData('agent-file', pdf, '../../evil/report.pdf', {
-      beforeCommit: () => {},
-      onCommitted: () => { committed = true; },
-    });
-    expect(committed).toBe(true);
-    expect(fs.existsSync(staleTmp)).toBe(false);
-    expect(staged).toEqual({
-      id: expect.any(String),
-      name: 'report.pdf',
-      kind: 'file',
-      mimeType: 'application/pdf',
-      size: pdf.length,
-      pasted: false,
-    });
-    const [block] = await resolveAttachments('agent-file', [staged.id], noImages);
-    expect(block).toEqual({ type: 'file', path: expect.stringMatching(/\.pdf$/), name: 'report.pdf' });
-    const saved = (block as { path: string }).path;
-    expect(saved.startsWith(fs.realpathSync.native(folder))).toBe(true);
-    expect(path.basename(saved)).not.toBe('report.pdf');
-    expect(fs.readFileSync(saved).equals(pdf)).toBe(true);
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(saved).mode & 0o777).toBe(0o600);
+    const cases = [
+      { bytes: Buffer.alloc(0), rawName: 'empty.txt', expectedName: 'empty.txt', expectedExt: 'txt' },
+      { bytes: Buffer.from('#!/bin/sh\necho hi\n'), rawName: '../../evil/deploy.sh', expectedName: 'deploy.sh', expectedExt: 'bin' },
+      { bytes: Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), rawName: 'tool.exe', expectedName: 'tool.exe', expectedExt: 'bin' },
+      { bytes: PNG, rawName: 'shot.png', expectedName: 'shot.png', expectedExt: 'png' },
+    ];
+    for (const c of cases) {
+      let committed = false;
+      const staged = await stageAttachmentFileData('agent-file', c.bytes, c.rawName, {
+        beforeCommit: () => {},
+        onCommitted: () => { committed = true; },
+      });
+      expect(committed).toBe(true);
+      expect(staged).toEqual({
+        id: expect.any(String),
+        name: c.expectedName,
+        kind: 'file',
+        mimeType: 'application/octet-stream',
+        size: c.bytes.length,
+        pasted: false,
+      });
+      const [block] = await resolveAttachments('agent-file', [staged.id], noImages);
+      expect(block).toEqual({ type: 'file', path: expect.stringMatching(new RegExp(`\\.${c.expectedExt}$`)), name: c.expectedName });
+      const saved = (block as { path: string }).path;
+      expect(saved.startsWith(fs.realpathSync.native(folder))).toBe(true);
+      expect(path.basename(saved)).not.toBe(c.expectedName);
+      expect(fs.readFileSync(saved).equals(c.bytes)).toBe(true);
+      if (process.platform !== 'win32') {
+        expect(fs.statSync(saved).mode & 0o777).toBe(0o600);
+      }
     }
+    expect(fs.existsSync(staleTmp)).toBe(false);
+
+    await expect(stageAttachmentFileData('agent-file', new Uint8Array(CHAT_FILE_MAX_BYTES + 1), 'huge.bin'))
+      .rejects.toBeInstanceOf(AttachmentValidationError);
   });
 
   it('aborts cleanly at commit fence before rename without leaving any temp or final file', async () => {

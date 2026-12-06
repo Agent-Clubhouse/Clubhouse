@@ -26,17 +26,24 @@ export const chat = {
       if (agentId.startsWith('remote||')) {
         const target = addressFromNamespacedId(agentId);
         if (!target?.machine || !target.agentId) throw new Error('Invalid remote image target');
-        if (!file.size || file.size > CHAT_FILE_MAX_BYTES) throw new Error('Files must be nonempty and 20 MB or smaller');
-        // Even a genuine disk File travels as bytes; never publish its controller path.
+        // Derive only whether the File came from the clipboard vs disk; never publish a controller path.
+        const pasted = !webUtils.getPathForFile(file);
+        if (pasted) {
+          if (opts?.imagesAllowed === false) throw new Error("This agent's chat can't take pasted images");
+          if (!file.size) throw new Error('The pasted image is empty');
+          if (file.size > CHAT_IMAGE_MAX_BYTES) throw new Error('Pasted images must be 3.75 MB or smaller');
+        } else if (file.size > CHAT_FILE_MAX_BYTES) {
+          throw new Error('Files must be 20 MB or smaller');
+        }
         const data = new Uint8Array(await file.arrayBuffer());
-        const imageMime = sniffMediaType(data);
-        if (imageMime && isChatImageType(imageMime)) {
-          if (opts?.imagesAllowed !== true) throw new Error("This agent's chat can't take images");
-          if (data.byteLength > CHAT_IMAGE_MAX_BYTES) throw new Error('Images must be nonempty and 3.75 MB or smaller');
+        if (pasted) {
+          const imageMime = sniffMediaType(data);
+          if (!imageMime || !isChatImageType(imageMime)) throw new Error('Only PNG, JPEG, GIF or WebP images can be pasted');
         }
         return ipcRenderer.invoke(IPC.CHAT.STAGE_ATTACHMENT, agentId, {
           data,
           name: file.name,
+          pasted,
           ...(opts?.imagesAllowed !== undefined ? { imagesAllowed: opts.imagesAllowed } : {}),
         });
       }
