@@ -12,6 +12,13 @@ const shown = (): ShownQuota => nextShownQuota(undefined, view({ asOf: iso(-600_
 afterEach(() => { localStorage.clear(); });
 
 describe('nextShownQuota', () => {
+  const MIN = 60_000;
+  const windows = (next: ShownQuota | undefined) => next!.bars.map((b) => [b.key, b.usedPercent, b.asOf]);
+  const noPlan = (asOf: string) => view({ state: 'unknown', unknownReason: 'not_applicable', asOf, weekly: undefined, fiveHour: undefined });
+  const used = (weekly: number, fiveHour: number, asOf: string, over: Partial<QuotaView> = {}) => view({
+    asOf, weekly: { usedPercent: weekly, resetsAt: iso(86_400_000) }, fiveHour: { usedPercent: fiveHour, resetsAt: iso(3_600_000) }, ...over,
+  });
+
   it('keeps what was shown through a failed, unfinished or stale read', () => {
     const before = shown();
     for (const unknownReason of ['read_failed', 'not_read', 'stale'] as const) {
@@ -21,16 +28,48 @@ describe('nextShownQuota', () => {
   });
 
   it('takes a newer answer and ignores an older one that arrives late', () => {
-    const before = shown();
-    expect(nextShownQuota(before, view({ weekly: { usedPercent: 50, resetsAt: iso(86_400_000) } }), NOW)?.bars[0].usedPercent).toBe(50);
-    expect(nextShownQuota(before, view({ asOf: iso(-3_600_000) }), NOW)).toBe(before);
+    const fresh = nextShownQuota(shown(), used(50, 20, iso(0)), NOW)!;
+    expect(fresh.bars[0].usedPercent).toBe(50);
+    expect(nextShownQuota(fresh, used(1, 1, iso(-60 * MIN)), NOW)).toEqual(fresh);
+    expect(nextShownQuota(fresh, noPlan(iso(-60 * MIN)), NOW)).toBe(fresh);
+  });
+
+  it('compares each window by its own reading time when a late answer follows a fresh partial one', () => {
+    const partial = view({ asOf: iso(0), weekly: null, incompleteWindows: ['weekly'], fiveHour: { usedPercent: 30, resetsAt: iso(3_600_000) } });
+    const fresh = nextShownQuota(shown(), partial, NOW)!;
+    expect(fresh.asOf).toBe(iso(-10 * MIN));
+    // Newer than the kept weekly reading, older than the fresh 5-hour one.
+    const late = nextShownQuota(fresh, used(45, 11, iso(-5 * MIN)), NOW)!;
+    expect(windows(late)).toEqual([['weekly', 45, iso(-5 * MIN)], ['fiveHour', 30, iso(0)]]);
+    expect(late).toMatchObject({ asOf: iso(-5 * MIN), latest: iso(0) });
+    expect(windows(nextShownQuota(late, used(1, 1, iso(-7 * MIN)), NOW))).toEqual(windows(late));
+  });
+
+  it('neither removes nor brings back a window on a late answer', () => {
+    const weeklyOnly = nextShownQuota(shown(), view({ asOf: iso(0), fiveHour: null }), NOW)!;
+    expect(weeklyOnly.bars.map((b) => b.key)).toEqual(['weekly']);
+    expect(nextShownQuota(weeklyOnly, used(1, 1, iso(-5 * MIN)), NOW)?.bars.map((b) => b.key)).toEqual(['weekly']);
+    const both = shown();
+    expect(nextShownQuota(both, view({ asOf: iso(-60 * MIN), fiveHour: null }), NOW)?.bars.map((b) => b.key)).toEqual(['weekly', 'fiveHour']);
+  });
+
+  it('clears on a newer answer with no plan limits, and stays clear when an older reading arrives', () => {
+    const cleared = nextShownQuota(shown(), noPlan(iso(0)), NOW)!;
+    expect(cleared.bars).toEqual([]);
+    expect(nextShownQuota(cleared, used(1, 1, iso(-5 * MIN)), NOW)?.bars).toEqual([]);
+    expect(nextShownQuota(cleared, used(2, 3, iso(MIN)), NOW + MIN)?.bars.map((b) => b.usedPercent)).toEqual([2, 3]);
+  });
+
+  it('doesn’t trust a saved time ahead of the clock', () => {
+    const ahead = nextShownQuota(undefined, used(90, 90, iso(24 * 60 * MIN)), NOW)!;
+    expect(nextShownQuota(ahead, used(5, 5, iso(0)), NOW)?.bars.map((b) => b.usedPercent)).toEqual([5, 5]);
   });
 
   it('keeps a window left out as too old, with the older age, until it resets', () => {
     const partial = view({ weekly: null, incompleteWindows: ['weekly'], fiveHour: { usedPercent: 20, resetsAt: iso(3_600_000) } });
     const next = nextShownQuota(shown(), partial, NOW)!;
     expect(next.bars.map((b) => [b.key, b.usedPercent])).toEqual([['weekly', 40], ['fiveHour', 20]]);
-    expect(next.asOf).toBe(iso(-600_000));
+    expect(next.asOf).toBe(iso(-10 * MIN));
     expect(nextShownQuota(shown(), partial, NOW + 2 * 86_400_000)?.bars.map((b) => b.key)).toEqual(['fiveHour']);
   });
 
@@ -40,9 +79,11 @@ describe('nextShownQuota', () => {
 });
 
 describe('saved quotas', () => {
-  it('come back as saved', () => {
-    saveShownQuotas({ 'codex-cli': shown() });
-    expect(loadShownQuotas()).toEqual({ 'codex-cli': shown() });
+  it('come back as saved, without projections or a provider with nothing to show', () => {
+    const projected = nextShownQuota(undefined, view({}), NOW, { weekly: [{ lookback: '2h', newestAt: NOW, outcome: 'left', leftPercent: 1 }] })!;
+    expect(projected.bars[0].projections).toHaveLength(1);
+    saveShownQuotas({ 'codex-cli': projected, 'claude-code': { bars: [], asOf: null, latest: iso(0) } });
+    expect(loadShownQuotas()).toEqual({ 'codex-cli': nextShownQuota(undefined, view({}), NOW) });
   });
 
   it('are ignored when they aren’t what was saved', () => {

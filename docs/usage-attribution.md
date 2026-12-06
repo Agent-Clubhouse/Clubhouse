@@ -69,13 +69,16 @@ process reads them from the local log through the same aggregator
     has one (`src/shared/quota-pace.ts`).
   - **On opening.** The page shows the limits it last showed, with their age
     ("as of 2m ago"), and asks each CLI again. A read that fails keeps them. A
-    login that reports no plan limits clears them. This cache is in the
-    window's local storage: window names, percentages and times.
+    login that reports no plan limits clears them. Each window is compared by
+    its reading time, so an older answer arriving late changes nothing newer.
+    This cache is in the window's local storage: window names, percentages and
+    times.
   - **Projection.** From the readings of the last 2 hours and the last 24
     hours, one line each: how early the limit is reached at that rate, or how
     much is left at reset. A lookback needs at least 3 readings of the same
     window, spanning 30 minutes (2 hours) or 6 hours (24 hours), the newest no
-    older than 30 minutes. Otherwise the page says nothing.
+    older than 30 minutes. Otherwise the page says nothing, and a line goes
+    away on an open page once its newest reading passes that age.
   - **Readings kept.** `usage-quota-history.json` in the app's data folder
     holds time, percent used and reset time per provider and window, for 25
     hours. It is written when a limit read finishes or a chat session reports

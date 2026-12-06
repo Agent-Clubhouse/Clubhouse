@@ -4,25 +4,39 @@
  * window names, percentages and times only, nothing about an account or login.
  */
 import type { QuotaView } from '../../../shared/helper-routing';
-import { quotaBars, type QuotaBar } from '../../../shared/quota-pace';
+import { quotaBars, type QuotaBar, type QuotaProjection } from '../../../shared/quota-pace';
 
 export const USAGE_QUOTA_CACHE_KEY = 'clubhouse-usage-quota-v1';
 
+export type ShownBar = QuotaBar & {
+  /** The reading time of the answer this window came from. */
+  asOf: string | null;
+  /** Where recent rates led, as of that answer. Never saved. */
+  projections?: QuotaProjection[];
+};
+
 export interface ShownQuota {
-  bars: QuotaBar[];
+  /** Empty once an answer said there are no plan limits. */
+  bars: ShownBar[];
   /** The oldest reading behind the bars. */
   asOf: string | null;
+  /** The reading time of the newest answer taken, so an older one can be told apart. */
+  latest: string | null;
 }
 
 export type ShownQuotas = Record<string, ShownQuota>;
+
+/** How far ahead of the clock a saved time may be before it is distrusted. */
+const CLOCK_SLACK_MS = 60_000;
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const textOrNull = (v: unknown): boolean => v === null || typeof v === 'string';
 const numberOrNull = (v: unknown): boolean => v === null || (typeof v === 'number' && Number.isFinite(v));
 
-function isBar(v: unknown): v is QuotaBar {
+function isBar(v: unknown): v is ShownBar {
   return isObj(v) && typeof v.key === 'string' && typeof v.label === 'string' && typeof v.limitName === 'string'
-    && (v.group === undefined || typeof v.group === 'string') && numberOrNull(v.windowMs) && numberOrNull(v.usedPercent) && textOrNull(v.resetsAt);
+    && (v.group === undefined || typeof v.group === 'string') && numberOrNull(v.windowMs) && numberOrNull(v.usedPercent)
+    && textOrNull(v.resetsAt) && textOrNull(v.asOf);
 }
 
 export function loadShownQuotas(): ShownQuotas {
@@ -31,7 +45,7 @@ export function loadShownQuotas(): ShownQuotas {
     if (!isObj(saved)) return {};
     return Object.fromEntries(Object.entries(saved).filter((entry): entry is [string, ShownQuota] => {
       const quota = entry[1];
-      return isObj(quota) && textOrNull(quota.asOf) && Array.isArray(quota.bars) && quota.bars.every(isBar);
+      return isObj(quota) && textOrNull(quota.asOf) && textOrNull(quota.latest) && Array.isArray(quota.bars) && quota.bars.every(isBar);
     }));
   } catch {
     // telemetry-exempt: a cache; the page reads the limits again anyway
@@ -41,33 +55,57 @@ export function loadShownQuotas(): ShownQuotas {
 
 export function saveShownQuotas(quotas: ShownQuotas): void {
   try {
-    localStorage.setItem(USAGE_QUOTA_CACHE_KEY, JSON.stringify(quotas));
+    const saved = Object.entries(quotas).filter(([, quota]) => quota.bars.length > 0)
+      .map(([id, quota]) => [id, { ...quota, bars: quota.bars.map(({ projections: _p, ...bar }) => bar) }]);
+    localStorage.setItem(USAGE_QUOTA_CACHE_KEY, JSON.stringify(Object.fromEntries(saved)));
   } catch {
     // telemetry-exempt: a cache; without it the next open waits for the read
   }
 }
 
+const hasReading = (bar: QuotaBar): boolean => bar.usedPercent !== null || !!bar.limitReached;
+
 /** Whether an answer says what the limits are: readings, or that this login has none. */
 export function isQuotaAnswer(quota: QuotaView | undefined): boolean {
   if (quota?.unknownReason === 'not_applicable' || quota?.unknownReason === 'not_supported') return true;
-  return quotaBars(quota).some((bar) => bar.usedPercent !== null || bar.limitReached);
+  return quotaBars(quota).some(hasReading);
+}
+
+/** Whether something held was read after an answer. A time ahead of the clock proves nothing. */
+function readAfter(held: string | null | undefined, answered: string | null, now: number): boolean {
+  if (!held || !answered) return false;
+  const at = Date.parse(held);
+  return at > Date.parse(answered) && at <= now + CLOCK_SLACK_MS;
+}
+
+function shownFrom(bars: ShownBar[], latest: string | null): ShownQuota {
+  const ages = bars.map((b) => b.asOf).filter((at): at is string => !!at).sort();
+  return { bars, asOf: ages[0] ?? null, latest };
 }
 
 /**
  * What to show for a provider after an answer. A failed, unfinished or stale
- * read keeps what was shown, with its own age. An older answer arriving late
- * changes nothing. Undefined: nothing to show.
+ * read keeps what was shown. Each window is compared by its own reading time,
+ * so an answer arriving late never replaces, removes or brings back anything a
+ * newer one settled. Undefined: nothing known yet.
  */
-export function nextShownQuota(shown: ShownQuota | undefined, quota: QuotaView | undefined, now: number): ShownQuota | undefined {
-  if (!isQuotaAnswer(quota)) return shown;
-  const bars = quotaBars(quota);
-  if (!bars.some((bar) => bar.usedPercent !== null || bar.limitReached)) return undefined;
-  if (shown?.asOf && quota!.asOf && Date.parse(shown.asOf) > Date.parse(quota!.asOf)) return shown;
-  // A window left out as too old to count keeps its last reading until it resets.
-  const kept = quota!.incompleteWindows?.length ? (shown?.bars ?? []).filter((old) => !!old.resetsAt && Date.parse(old.resetsAt) > now && !bars.some((b) => b.key === old.key)) : [];
-  if (!kept.length) return { bars, asOf: quota!.asOf };
-  const merged = shown!.bars.flatMap((old) => bars.find((b) => b.key === old.key) ?? (kept.includes(old) ? [old] : []));
-  const added = bars.filter((b) => !shown!.bars.some((old) => old.key === b.key));
-  const ages = [shown!.asOf, quota!.asOf].filter((at): at is string => !!at).sort();
-  return { bars: [...merged, ...added], asOf: ages[0] ?? null };
+export function nextShownQuota(
+  shown: ShownQuota | undefined, quota: QuotaView | undefined, now: number, projections: Record<string, QuotaProjection[]> = {},
+): ShownQuota | undefined {
+  if (!quota || !isQuotaAnswer(quota)) return shown;
+  const at = quota.asOf;
+  const late = readAfter(shown?.latest, at, now);
+  const read: ShownBar[] = quotaBars(quota).map((bar) => ({ ...bar, asOf: at, ...(projections[bar.key] && { projections: projections[bar.key] }) }));
+  // No plan limits: that answer only counts if nothing newer has been taken.
+  if (!read.some(hasReading)) return late ? shown : shownFrom([], at ?? shown?.latest ?? null);
+  const before = shown?.bars ?? [];
+  const bars = before.flatMap((old) => {
+    const next = read.find((b) => b.key === old.key);
+    if (next) return [readAfter(old.asOf, at, now) ? old : next];
+    if (late) return [old];
+    // A window left out as too old to count keeps its last reading until it resets.
+    return quota.incompleteWindows?.length && old.resetsAt && Date.parse(old.resetsAt) > now ? [old] : [];
+  });
+  if (!late) bars.push(...read.filter((b) => !before.some((old) => old.key === b.key)));
+  return shownFrom(bars, late ? shown!.latest : at ?? shown?.latest ?? null);
 }

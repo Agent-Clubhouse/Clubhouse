@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuotaView } from './helper-routing';
 import {
-  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, type QuotaSample,
+  FIVE_HOUR_WINDOW_MS, PROJECTION_LOOKBACKS, WEEKLY_WINDOW_MS, isProjectionCurrent, pacePercent, projectQuota, quotaBars, quotaProjections, quotaWindowKey, type QuotaSample,
 } from './quota-pace';
 
 const MIN = 60_000;
@@ -78,19 +78,21 @@ describe('projectQuota', () => {
   it('says how early the limit is reached at the recent rate', () => {
     // 10 points an hour from 50%: the limit in 5 hours, 4 days less 5 hours early.
     const out = projectQuota(readings(reset, [HOUR, 40], [30 * MIN, 45], [0, 50]), reset, NOW, TWO_HOURS);
-    expect(out).toEqual({ lookback: '2h', outcome: 'runs_out', earlyMs: 4 * DAY - 5 * HOUR });
+    expect(out).toEqual({ lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs: 4 * DAY - 5 * HOUR });
   });
 
   it('says what is left at reset when the rate does not reach the limit', () => {
     // 12 points in 24h from 32%: 48 more over 4 days, 20% left.
     const out = projectQuota(readings(reset, [DAY, 20], [12 * HOUR, 26], [0, 32]), reset, NOW, ONE_DAY);
-    expect(out).toEqual({ lookback: '24h', outcome: 'left', leftPercent: 20 });
-    expect(projectQuota(readings(reset, [HOUR, 32], [30 * MIN, 32], [0, 32]), reset, NOW, TWO_HOURS)).toEqual({ lookback: '2h', outcome: 'left', leftPercent: 68 });
+    expect(out).toEqual({ lookback: '24h', newestAt: NOW, outcome: 'left', leftPercent: 20 });
+    expect(projectQuota(readings(reset, [HOUR, 32], [30 * MIN, 32], [0, 32]), reset, NOW, TWO_HOURS)).toEqual({ lookback: '2h', newestAt: NOW, outcome: 'left', leftPercent: 68 });
   });
 
   it('counts the time since the last reading toward the reset, from that reading', () => {
     const out = projectQuota(readings(reset, [90 * MIN, 10], [60 * MIN, 10], [20 * MIN, 10]), reset, NOW, TWO_HOURS);
-    expect(out).toEqual({ lookback: '2h', outcome: 'left', leftPercent: 90 });
+    expect(out).toEqual({ lookback: '2h', newestAt: NOW - 20 * MIN, outcome: 'left', leftPercent: 90 });
+    expect(isProjectionCurrent(out!, NOW + 10 * MIN)).toBe(true);
+    expect(isProjectionCurrent(out!, NOW + 10 * MIN + 1)).toBe(false);
   });
 
   it('says nothing with too few readings, too short a span or no recent one', () => {

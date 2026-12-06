@@ -66,12 +66,12 @@ describe('UsageSettingsView', () => {
     });
     const failed = (): UsageSummary => codex(0, { state: 'unknown', unknownReason: 'read_failed', asOf: null, weekly: null });
     const seed = (used: number, ago: number) => localStorage.setItem(USAGE_QUOTA_CACHE_KEY, JSON.stringify({
-      'codex-cli': { asOf: iso(-ago), bars: [{ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: 7 * 86_400_000, usedPercent: used, resetsAt: iso(2 * 86_400_000) }] },
+      'codex-cli': { asOf: iso(-ago), latest: iso(-ago), bars: [{ key: 'weekly', label: 'Weekly', limitName: 'weekly limit', windowMs: 7 * 86_400_000, usedPercent: used, resetsAt: iso(2 * 86_400_000), asOf: iso(-ago) }] },
     }));
     const row = () => screen.getByTestId('usage-quota-codex-cli');
 
     it('draws a bar with a pace marker, its reset and text for both', async () => {
-      mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '24h', outcome: 'left', leftPercent: 20 }] } }));
+      mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '24h', newestAt: Date.now(), outcome: 'left', leftPercent: 20 }] } }));
       const meter = await screen.findByRole('meter', { name: 'Codex weekly limit' });
       expect(meter).toHaveAttribute('aria-valuenow', '40');
       expect(meter).toHaveAttribute('aria-valuetext', '40% used');
@@ -134,12 +134,40 @@ describe('UsageSettingsView', () => {
     });
 
     it('saves window numbers and times only', async () => {
-      mount(async () => codex(31, { source: 'session_event' }));
+      mount(async () => codex(31, { source: 'session_event' }, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now(), outcome: 'left', leftPercent: 60 }] } }));
       await screen.findByText('31% used');
       const saved = JSON.parse(localStorage.getItem(USAGE_QUOTA_CACHE_KEY)!) as Record<string, { bars: object[] }>;
       expect(Object.keys(saved)).toEqual(['codex-cli']);
-      expect(Object.keys(saved['codex-cli']).sort()).toEqual(['asOf', 'bars']);
-      expect(Object.keys(saved['codex-cli'].bars[0]).sort()).toEqual(['key', 'label', 'limitName', 'resetsAt', 'usedPercent', 'windowMs']);
+      expect(Object.keys(saved['codex-cli']).sort()).toEqual(['asOf', 'bars', 'latest']);
+      expect(Object.keys(saved['codex-cli'].bars[0]).sort()).toEqual(['asOf', 'key', 'label', 'limitName', 'resetsAt', 'usedPercent', 'windowMs']);
+    });
+
+    it.each<[string, () => UsageSummary]>([
+      ['says there are no plan limits', () => codex(0, { state: 'unknown', unknownReason: 'not_applicable', asOf: iso(-10 * MIN), weekly: undefined })],
+      ['has an older reading', () => codex(12, { asOf: iso(-10 * MIN) })],
+    ])('keeps the refreshed reading when a late older answer %s', async (_name, older) => {
+      const answers: Array<(summary: UsageSummary) => void> = [];
+      mount((_days, options) => new Promise<UsageSummary>((resolve) => { answers[options ? 0 : 1] = resolve; }));
+      await act(async () => { answers[0](codex(31)); });
+      await act(async () => { answers[1](older()); });
+      expect(row().textContent).toContain('31% used');
+      expect(row().textContent).toContain('as of just now');
+    });
+
+    it('stops saying where a rate leads once its newest reading is over 30 minutes old, while the page stays open', async () => {
+      vi.useFakeTimers({ now: Date.parse('2026-12-05T12:00:00.000Z') });
+      try {
+        mount(async () => codex(40, {}, { projections: { weekly: [{ lookback: '2h', newestAt: Date.now() - 5 * MIN, outcome: 'left', leftPercent: 20 }] } }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(row().textContent).toContain('~20% left at reset');
+        await act(async () => { await vi.advanceTimersByTimeAsync(24 * MIN); });
+        expect(row().textContent).toContain('~20% left at reset');
+        await act(async () => { await vi.advanceTimersByTimeAsync(2 * MIN); });
+        expect(row().textContent).not.toContain('left at reset');
+        expect(row().textContent).toContain('40% used');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('names a model group once over its windows', async () => {

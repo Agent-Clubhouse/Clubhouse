@@ -45,9 +45,9 @@ describe('plan limit text', () => {
   });
 
   it('words a projection by its lookback and outcome', () => {
-    expect(projectionText(bar({}), { lookback: '2h', outcome: 'runs_out', earlyMs: 47 * 3_600_000 })).toBe('At the last 2 hours’ rate, weekly limit reached ~2 days early');
-    expect(projectionText(bar({}), { lookback: '24h', outcome: 'left', leftPercent: 20 })).toBe('At the last 24 hours’ rate, ~20% left at reset');
-    const early = (earlyMs: number) => projectionText(bar({ limitName: '5-hour limit' }), { lookback: '2h', outcome: 'runs_out', earlyMs });
+    expect(projectionText(bar({}), { lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs: 47 * 3_600_000 })).toBe('At the last 2 hours’ rate, weekly limit reached ~2 days early');
+    expect(projectionText(bar({}), { lookback: '24h', newestAt: NOW, outcome: 'left', leftPercent: 20 })).toBe('At the last 24 hours’ rate, ~20% left at reset');
+    const early = (earlyMs: number) => projectionText(bar({ limitName: '5-hour limit' }), { lookback: '2h', newestAt: NOW, outcome: 'runs_out', earlyMs });
     expect(early(30 * 3_600_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~30 hours early');
     expect(early(44 * 60_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached ~45 minutes early');
     expect(early(60_000)).toBe('At the last 2 hours’ rate, 5-hour limit reached about when it resets');

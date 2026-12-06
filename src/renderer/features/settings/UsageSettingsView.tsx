@@ -6,10 +6,10 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
-import { pacePercent, type QuotaBar, type QuotaProjection } from '../../../shared/quota-pace';
+import { isProjectionCurrent, pacePercent } from '../../../shared/quota-pace';
 import type { UsageSummary, UsageSummaryDays } from '../../../shared/usage-summary';
 import { SettingsField, SettingsPage, SettingsSection, settingsError, settingsHelp } from './SettingsLayout';
-import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas, type ShownQuota } from './usage-quota-cache';
+import { isQuotaAnswer, loadShownQuotas, nextShownQuota, saveShownQuotas, type ShownBar, type ShownQuota } from './usage-quota-cache';
 import { asOfText, projectionText, resetText, roleName, usageText, usedFill, usedText } from './usage-format';
 
 /** Providers whose limits can be read, then the ones whose limits can't (GitHub Copilot), last. */
@@ -28,8 +28,9 @@ function useNow(): number {
   return now;
 }
 
-function PlanBar({ provider, bar, projections, now }: { provider: string; bar: QuotaBar; projections: QuotaProjection[]; now: number }) {
+function PlanBar({ provider, bar, now }: { provider: string; bar: ShownBar; now: number }) {
   const used = usedFill(bar, now);
+  const projections = (bar.projections ?? []).filter((p) => isProjectionCurrent(p, now));
   const pace = pacePercent(bar, now);
   const paceNote = pace === undefined ? undefined : `Even pace would be ${Math.round(pace)}% used by now`;
   const resets = resetText(bar, now);
@@ -60,13 +61,13 @@ function PlanBar({ provider, bar, projections, now }: { provider: string; bar: Q
   );
 }
 
-function PlanBars({ provider, shown, projections, now }: { provider: string; shown: ShownQuota; projections: Record<string, QuotaProjection[]>; now: number }) {
+function PlanBars({ provider, shown, now }: { provider: string; shown: ShownQuota; now: number }) {
   return (
     <>
       {shown.bars.map((bar, i) => (
         <div key={bar.key}>
           {bar.group && bar.group !== shown.bars[i - 1]?.group && <div className="mt-2 text-ctp-subtext0">{bar.group}</div>}
-          <PlanBar provider={provider} bar={bar} projections={projections[bar.key] ?? []} now={now} />
+          <PlanBar provider={provider} bar={bar} now={now} />
         </div>
       ))}
     </>
@@ -75,7 +76,6 @@ function PlanBars({ provider, shown, projections, now }: { provider: string; sho
 
 function usePlanLimits() {
   const [quotas, setQuotas] = useState(loadShownQuotas);
-  const [projections, setProjections] = useState<Record<string, Record<string, QuotaProjection[]>>>({});
   const [refreshing, setRefreshing] = useState(true);
   const [missed, setMissed] = useState<ReadonlySet<string>>(new Set());
 
@@ -85,13 +85,11 @@ function usePlanLimits() {
     setQuotas((before) => {
       const next = { ...before };
       for (const p of answered) {
-        const shown = nextShownQuota(before[p.id], p.quota, now);
+        const shown = nextShownQuota(before[p.id], p.quota, now, p.projections);
         if (shown) next[p.id] = shown;
-        else delete next[p.id];
       }
       return next;
     });
-    setProjections((before) => ({ ...before, ...Object.fromEntries(answered.map((p) => [p.id, p.projections ?? {}])) }));
     setMissed((before) => new Set([...before].filter((id) => !answered.some((p) => p.id === id))));
   }, []);
 
@@ -105,7 +103,6 @@ function usePlanLimits() {
         take(summary);
         const unread = summary.providers.filter((p) => p.quotaKind === 'reader' && !isQuotaAnswer(p.quota)).map((p) => p.id);
         setMissed(new Set(unread));
-        setProjections((before) => Object.fromEntries(Object.entries(before).filter(([id]) => !unread.includes(id))));
         setRefreshing(false);
       },
       // telemetry-exempt: the page says the limits couldn’t be refreshed.
@@ -118,14 +115,14 @@ function usePlanLimits() {
     return () => { alive = false; };
   }, [take]);
 
-  return { quotas, projections, refreshing, missed, take };
+  return { quotas, refreshing, missed, take };
 }
 
 export function UsageSettingsView() {
   const [days, setDays] = useState<UsageSummaryDays>(1);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { quotas, projections, refreshing, missed, take } = usePlanLimits();
+  const { quotas, refreshing, missed, take } = usePlanLimits();
   const now = useNow();
 
   useEffect(() => {
@@ -166,7 +163,7 @@ export function UsageSettingsView() {
 
       <SettingsSection title="Plan limits" meta={refreshing ? <span role="status">Refreshing…</span> : undefined}>
         {PLAN_PROVIDERS.map((p) => {
-          const shown = p.quotaKind === 'reader' ? quotas[p.id] : undefined;
+          const shown = p.quotaKind === 'reader' && quotas[p.id]?.bars.length ? quotas[p.id] : undefined;
           const age = shown && asOfText(shown.asOf, now);
           return (
             <SettingsField
@@ -178,7 +175,7 @@ export function UsageSettingsView() {
                 </>
               )}
               help={shown
-                ? <PlanBars provider={p.name} shown={shown} projections={projections[p.id] ?? {}} now={now} />
+                ? <PlanBars provider={p.name} shown={shown} now={now} />
                 : p.quotaKind === 'reader' && refreshing ? 'Reading…' : 'unknown'}
               testId={`usage-quota-${p.id}`}
             />

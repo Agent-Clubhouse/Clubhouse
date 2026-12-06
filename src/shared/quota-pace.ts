@@ -124,9 +124,14 @@ export const PROJECTION_MAX_AGE_MS = 30 * MINUTE_MS;
 /** Reset times this close are the same window: some providers restate them a little differently. */
 export const SAME_RESET_TOLERANCE_MS = 5 * MINUTE_MS;
 
-export type QuotaProjection =
-  | { lookback: '2h' | '24h'; outcome: 'runs_out'; earlyMs: number }
-  | { lookback: '2h' | '24h'; outcome: 'left'; leftPercent: number };
+export type QuotaProjection = {
+  lookback: '2h' | '24h';
+  /** When the newest reading behind it was made (epoch ms): it stops holding {@link PROJECTION_MAX_AGE_MS} later. */
+  newestAt: number;
+} & ({ outcome: 'runs_out'; earlyMs: number } | { outcome: 'left'; leftPercent: number });
+
+/** Whether the newest reading behind a projection is still recent enough for it to be said. */
+export const isProjectionCurrent = (projection: Pick<QuotaProjection, 'newestAt'>, now: number): boolean => now - projection.newestAt <= PROJECTION_MAX_AGE_MS;
 
 export const sameReset = (a: number, b: number): boolean => Math.abs(a - b) <= SAME_RESET_TOLERANCE_MS;
 
@@ -147,12 +152,13 @@ export function projectQuota(
   if (run.length < PROJECTION_MIN_SAMPLES) return undefined;
   const [firstAt, firstUsed] = run[0];
   const [lastAt, lastUsed] = run[run.length - 1];
-  if (lastAt - firstAt < lookback.minSpanMs || now - lastAt > PROJECTION_MAX_AGE_MS) return undefined;
+  if (lastAt - firstAt < lookback.minSpanMs || !isProjectionCurrent({ newestAt: lastAt }, now)) return undefined;
   if (lastUsed >= 100 || resetsAt <= now) return undefined;
   const perMs = (lastUsed - firstUsed) / (lastAt - firstAt);
   const atReset = lastUsed + perMs * (resetsAt - lastAt);
-  if (atReset >= 100) return { lookback: lookback.id, outcome: 'runs_out', earlyMs: Math.max(0, resetsAt - (lastAt + (100 - lastUsed) / perMs)) };
-  return { lookback: lookback.id, outcome: 'left', leftPercent: Math.round(100 - atReset) };
+  const basis = { lookback: lookback.id, newestAt: lastAt };
+  if (atReset >= 100) return { ...basis, outcome: 'runs_out', earlyMs: Math.max(0, resetsAt - (lastAt + (100 - lastUsed) / perMs)) };
+  return { ...basis, outcome: 'left', leftPercent: Math.round(100 - atReset) };
 }
 
 /** Every lookback that has enough to say, for each bar with readings. */
