@@ -5995,7 +5995,7 @@ const handleDispatcherCompleteSetupRoute = dispatcherParityWriteRoute(
 );
 
 const handleDispatcherTryPersonalityRoute = dispatcherParityWriteRoute(
-  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, authorized),
+  (ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, ctx.principal.fingerprint, authorized),
   'dispatcher_try_personality_failed',
   DISPATCHER_PARITY_LIMITS.maxCardBodyBytes,
 );

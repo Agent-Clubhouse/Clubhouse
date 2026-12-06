@@ -257,8 +257,8 @@ describe('when the lead’s computer leaves (#3351)', () => {
   });
 });
 
-describe('no agent can change the lead (#3351)', () => {
-  it('only the Settings IPC handler chooses one, and no MCP tool imports the lead module', () => {
+describe('no agent can change the lead (#3351, #4663)', () => {
+  it('only Settings IPC and the authenticated Annex controller host choose a lead, and no MCP tool imports the lead module or remote lead client', () => {
     const root = path.resolve(__dirname, '..');
     const sources: string[] = [];
     const walk = (dir: string) => {
@@ -276,9 +276,14 @@ describe('no agent can change the lead (#3351)', () => {
       'services/annex-dispatcher-parity.ts',
       'services/dispatcher-federation-lead.ts',
     ]);
-    const tools = sources.filter((f) => f.split(path.sep).join('/').includes('/clubhouse-mcp/')
-      && fs.readFileSync(f, 'utf8').includes('dispatcher-federation-lead'));
-    expect(tools).toEqual([]);
+    const mcpFiles = sources.filter((f) => f.split(path.sep).join('/').includes('/clubhouse-mcp/'));
+    const leadImports = mcpFiles.filter((f) => fs.readFileSync(f, 'utf8').includes('dispatcher-federation-lead'));
+    expect(leadImports).toEqual([]);
+    const remoteLeadPattern = /annex-dispatcher-parity(?:-client)?|remoteDispatcherParity|\b(?:setRemoteDispatcherLead|takeBackRemoteDispatcherFromLead|followRemoteDispatcherLeadAgain|queueRemoteMessageForLead)\b|\.(?:setLead|takeBack|followAgain|queueForLead)\(/;
+    const remoteLeadRefs = mcpFiles
+      .filter((f) => remoteLeadPattern.test(fs.readFileSync(f, 'utf8')))
+      .map((f) => path.relative(root, f).split(path.sep).join('/'));
+    expect(remoteLeadRefs).toEqual([]);
   });
 });
 

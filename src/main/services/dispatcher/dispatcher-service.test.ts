@@ -1394,6 +1394,59 @@ describe('personality and first-run setup (#3047)', () => {
       name: 'Rosie', color: 'rose', provider: 'claude-code', behavior: 'standard', personality: DEFAULT_DISPATCHER_PERSONALITY,
     })).rejects.toThrow('Turn on the Dispatcher first');
   });
+
+  it('aborts completeDispatcherSetup with zero writes when assertCurrent revokes while waiting on the queue (#4663)', async () => {
+    await svc.setDispatcherEnabled(true);
+    await settle();
+    const beforeName = h.agents.get(dispatcherDir())?.[0].name;
+    const beforeSetup = getSettings().setup;
+    const beforeBehavior = getSettings().behavior;
+
+    // Hold the Dispatcher queue with a prior in-flight operation.
+    let releaseQueue!: () => void;
+    const blocker = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    const origUpdate = agentConfig.updateDurable;
+    let heldOnce = false;
+    vi.mocked(agentConfig.updateDurable).mockImplementationOnce(async (...args) => {
+      heldOnce = true;
+      await blocker;
+      return origUpdate(...args);
+    });
+    const first = svc.completeDispatcherSetup({
+      name: 'First', color: 'indigo', provider: 'claude-code', behavior: 'standard', personality: DEFAULT_DISPATCHER_PERSONALITY,
+    });
+    await vi.waitFor(() => expect(heldOnce).toBe(true));
+
+    // Enqueue a second setup behind the first, then revoke before it starts running.
+    let allowed = true;
+    const second = svc.completeDispatcherSetup(
+      {
+        name: 'Revoked',
+        color: 'rose',
+        image: 'data:image/png;base64,AAAA',
+        provider: 'claude-code',
+        behavior: 'thorough',
+        personality: { preset: 'custom', text: 'Should not write.' },
+      },
+      { assertCurrent: () => { if (!allowed) throw new Error('revoked_in_queue'); } },
+    );
+    allowed = false;
+    releaseQueue();
+
+    await first;
+    await expect(second).rejects.toThrow('revoked_in_queue');
+    await settle();
+
+    // Only First's changes exist; none of Revoked's identity/icon/behavior/personality wrote.
+    expect(h.agents.get(dispatcherDir())?.[0].name).toBe('First');
+    expect(h.agents.get(dispatcherDir())?.[0].name).not.toBe('Revoked');
+    expect(h.agents.get(dispatcherDir())?.[0].icon).toBeUndefined();
+    expect(getSettings().behavior).toBe('standard');
+    expect(getSettings().personality?.text).not.toBe('Should not write.');
+    expect(beforeName).toBeDefined();
+    expect(beforeSetup).toBeUndefined();
+    expect(beforeBehavior).toBeUndefined();
+  });
 });
 
 describe('Choose models yourself (#3191)', () => {

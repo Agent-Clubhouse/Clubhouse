@@ -1,21 +1,21 @@
 /**
  * Host side of remote Dispatcher parity routes (#4663):
- * - GET /api/v1/dispatcher/connectable-agents
- * - GET /api/v1/dispatcher/agent-cards/:agentId
+ * - GET   /api/v1/dispatcher/connectable-agents
+ * - GET   /api/v1/dispatcher/agent-cards/:agentId
  * - PATCH /api/v1/dispatcher/agent-cards/:agentId
- * - GET /api/v1/dispatcher/teaching
- * - GET /api/v1/dispatcher/setup/check-behavior
- * - POST /api/v1/dispatcher/setup/status
- * - POST /api/v1/dispatcher/setup/complete
- * - POST /api/v1/dispatcher/setup/try-personality
- * - GET /api/v1/dispatcher/lead
- * - POST /api/v1/dispatcher/lead
- * - POST /api/v1/dispatcher/lead/take-back
- * - POST /api/v1/dispatcher/lead/follow-again
- * - POST /api/v1/dispatcher/lead/outbox
+ * - GET   /api/v1/dispatcher/teaching
+ * - GET   /api/v1/dispatcher/setup/check-behavior
+ * - POST  /api/v1/dispatcher/setup/status
+ * - POST  /api/v1/dispatcher/setup/complete
+ * - POST  /api/v1/dispatcher/setup/try-personality
+ * - GET   /api/v1/dispatcher/lead
+ * - POST  /api/v1/dispatcher/lead
+ * - POST  /api/v1/dispatcher/lead/take-back
+ * - POST  /api/v1/dispatcher/lead/follow-again
+ * - POST  /api/v1/dispatcher/lead/outbox
  *
  * Delegates to the same host services as src/main/ipc/dispatcher-handlers.ts
- * with lazy service wrappers, strict input validation, secret redaction, and
+ * with lazy dynamic imports, strict input validation, secret redaction, and
  * authorization re-checks before and after every await.
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
@@ -33,6 +33,7 @@ import {
 import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
 import type { DispatcherState } from '../../shared/dispatcher-types';
 import {
+  DISPATCHER_PARITY_LIMITS,
   isSafeRemoteDispatcherId,
   isSafeRemoteDispatcherMachineId,
   type RemoteAgentCardResponse,
@@ -46,19 +47,7 @@ import {
   type RemoteDispatcherTeachingResponse,
   type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
-import { redactSecretValues } from '../telemetry/diag-redaction';
-import {
-  AGENT_CARDS_UNAVAILABLE,
-  readAgentCardView,
-  saveAgentCardEdit,
-} from './dispatcher/dispatcher-agent-card-source';
-import { listConnectableAgents } from './dispatcher/dispatcher-connected-agents';
-import * as dispatcherService from './dispatcher/dispatcher-service';
-import { checkDispatcherBehavior, tryDispatcherPersonality } from './dispatcher/dispatcher-setup';
-import { readDispatcherTeaching } from './dispatcher/dispatcher-teaching';
-import { chooseLead, followLeadAgain, getLeadState, takeBackFromLead } from './dispatcher-federation-lead';
-import { localNewsState } from './dispatcher-follower-news';
-import { leadOutboxState, queueForLead } from './dispatcher-lead-outbox';
+import { REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
 
 export interface DispatcherParityReply {
   status: number;
@@ -72,11 +61,11 @@ export interface AnnexDispatcherParityHostDeps {
   readDispatcherTeaching: () => Promise<DispatcherTeaching>;
   checkDispatcherBehavior: (provider: string, level: DispatcherBehavior) => Promise<DispatcherBehaviorAuto>;
   setDispatcherSetupStatus: (status: Exclude<DispatcherSetupStatus, 'pending'>) => Promise<DispatcherState>;
-  completeDispatcherSetup: (input: DispatcherSetupInput) => Promise<DispatcherState>;
+  completeDispatcherSetup: (input: DispatcherSetupInput, options?: { assertCurrent?: () => void }) => Promise<DispatcherState>;
   tryDispatcherPersonality: (req: TryItOutRequest) => Promise<TryItOutResult>;
-  getLeadState: () => DispatcherLeadState;
-  leadOutboxState: (machine: string | null) => LeadOutboxState;
-  localNewsState: () => { count: number; needsUser: boolean };
+  getLeadState: () => DispatcherLeadState | Promise<DispatcherLeadState>;
+  leadOutboxState: (machine: string | null) => LeadOutboxState | Promise<LeadOutboxState>;
+  localNewsState: () => { count: number; needsUser: boolean } | Promise<{ count: number; needsUser: boolean }>;
   chooseLead: (machine: string | null) => Promise<unknown>;
   takeBackFromLead: () => Promise<void>;
   followLeadAgain: () => Promise<void>;
@@ -85,22 +74,32 @@ export interface AnnexDispatcherParityHostDeps {
 
 function getDefaultDeps(): AnnexDispatcherParityHostDeps {
   return {
-    listConnectableAgents: () => listConnectableAgents(),
-    readAgentCardView: (agentId) => readAgentCardView(agentId),
-    saveAgentCardEdit: (agentId, fields) => saveAgentCardEdit(agentId, fields),
-    readDispatcherTeaching: () => readDispatcherTeaching(),
-    checkDispatcherBehavior: (provider, level) => checkDispatcherBehavior(provider, level),
-    setDispatcherSetupStatus: (status) => dispatcherService.setDispatcherSetupStatus(status),
-    completeDispatcherSetup: (input) => dispatcherService.completeDispatcherSetup(input),
-    tryDispatcherPersonality: (req) => tryDispatcherPersonality(req),
-    getLeadState: () => getLeadState(),
-    leadOutboxState: (machine) => leadOutboxState(machine),
-    localNewsState: () => localNewsState(),
-    chooseLead: (machine) => chooseLead(machine),
-    takeBackFromLead: () => takeBackFromLead(),
-    followLeadAgain: () => followLeadAgain(),
-    queueForLead: (machine, text) => queueForLead(machine, text),
+    listConnectableAgents: async () => (await import('./dispatcher/dispatcher-connected-agents')).listConnectableAgents(),
+    readAgentCardView: async (agentId) => (await import('./dispatcher/dispatcher-agent-card-source')).readAgentCardView(agentId),
+    saveAgentCardEdit: async (agentId, fields) => (await import('./dispatcher/dispatcher-agent-card-source')).saveAgentCardEdit(agentId, fields),
+    readDispatcherTeaching: async () => (await import('./dispatcher/dispatcher-teaching')).readDispatcherTeaching(),
+    checkDispatcherBehavior: async (provider, level) => (await import('./dispatcher/dispatcher-setup')).checkDispatcherBehavior(provider, level),
+    setDispatcherSetupStatus: async (status) => (await import('./dispatcher/dispatcher-service')).setDispatcherSetupStatus(status),
+    completeDispatcherSetup: async (input, options) => (
+      options === undefined
+        ? (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input)
+        : (await import('./dispatcher/dispatcher-service')).completeDispatcherSetup(input, options)
+    ),
+    tryDispatcherPersonality: async (req) => (await import('./dispatcher/dispatcher-setup')).tryDispatcherPersonality(req),
+    getLeadState: async () => (await import('./dispatcher-federation-lead')).getLeadState(),
+    leadOutboxState: async (machine) => (await import('./dispatcher-lead-outbox')).leadOutboxState(machine),
+    localNewsState: async () => (await import('./dispatcher-follower-news')).localNewsState(),
+    chooseLead: async (machine) => (await import('./dispatcher-federation-lead')).chooseLead(machine),
+    takeBackFromLead: async () => (await import('./dispatcher-federation-lead')).takeBackFromLead(),
+    followLeadAgain: async () => (await import('./dispatcher-federation-lead')).followLeadAgain(),
+    queueForLead: async (machine, text) => (await import('./dispatcher-lead-outbox')).queueForLead(machine, text),
   };
+}
+
+class SetupAuthorizationRevokedError extends Error {
+  constructor(readonly afterWrite: boolean) {
+    super('authorization_revoked');
+  }
 }
 
 const refuse = (status: number, error: string, extra?: Record<string, unknown>): DispatcherParityReply => ({
@@ -206,6 +205,24 @@ export function sanitizeLeadStateForRemote(state: DispatcherLeadState): Dispatch
   return { ...state, outbox };
 }
 
+/** Bounds a sanitized list by item count and UTF-8 JSON byte budget so responses never exceed the client limit. */
+export function boundListForRemote<T>(
+  items: T[],
+  maxItems: number = DISPATCHER_PARITY_LIMITS.maxListItems,
+  maxBytes: number = DISPATCHER_PARITY_LIMITS.maxListPayloadBytes,
+): { items: T[]; truncated: boolean } {
+  const out: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    if (out.length >= maxItems) return { items: out, truncated: true };
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (out.length > 0 ? 1 : 0);
+    if (bytes + itemBytes > maxBytes) return { items: out, truncated: true };
+    out.push(item);
+    bytes += itemBytes;
+  }
+  return { items: out, truncated: false };
+}
+
 const ALLOWED_SETUP_COMPLETE_KEYS = new Set(['name', 'color', 'image', 'provider', 'behavior', 'personality']);
 const ALLOWED_TRY_KEYS = new Set(['name', 'provider', 'behavior', 'personality']);
 
@@ -224,12 +241,17 @@ function parseCardEditBody(raw: unknown): Partial<AgentCardFields> | null {
 }
 
 export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostDeps = getDefaultDeps()) {
+  const activeTryPeers = new Set<string>();
+
   async function listConnectableAgentsForRemote(authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
     const raw = await deps.listConnectableAgents();
     if (!authorized()) return revoked();
+    const sanitized = raw.map(sanitizeConnectableAgentForRemote);
+    const { items, truncated } = boundListForRemote(sanitized);
     const body: RemoteConnectableAgentsResponse = {
-      agents: raw.map(sanitizeConnectableAgentForRemote),
+      agents: items,
+      ...(truncated && { truncated: true }),
     };
     return { status: 200, body };
   }
@@ -255,6 +277,9 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     if (!isSafeRemoteDispatcherId(agentId)) return refuse(400, 'invalid_id');
     const fields = parseCardEditBody(rawBody);
     if (!fields) return refuse(400, 'invalid_body');
+    if (Object.values(fields).some((value) => typeof value === 'string' && value.includes(REDACTED))) {
+      return refuse(400, 'card_contains_redacted_placeholder');
+    }
     if (!authorized()) return revoked();
     let saved: AgentCardView;
     try {
@@ -262,6 +287,7 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     } catch (err) {
       if (!authorized()) return revoked();
       const message = err instanceof Error ? err.message : '';
+      const { AGENT_CARDS_UNAVAILABLE } = await import('./dispatcher/dispatcher-agent-card-source');
       if (message === AGENT_CARDS_UNAVAILABLE) return refuse(409, 'agent_cards_unavailable');
       if (message) return refuse(409, 'save_agent_card_refused', { message: redactSecretValues(message) });
       throw err;
@@ -278,8 +304,11 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     if (!authorized()) return revoked();
     const raw = await deps.readDispatcherTeaching();
     if (!authorized()) return revoked();
+    const sanitized = sanitizeDispatcherTeachingForRemote(raw);
+    const { items, truncated } = boundListForRemote(sanitized.agents);
     const body: RemoteDispatcherTeachingResponse = {
-      teaching: sanitizeDispatcherTeachingForRemote(raw),
+      teaching: { agents: items },
+      ...(truncated && { truncated: true }),
     };
     return { status: 200, body };
   }
@@ -332,10 +361,18 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     }
     if (!isSafeRemoteDispatcherId(cleaned.provider)) return refuse(400, 'invalid_setup_input');
     if (!authorized()) return revoked();
+    let assertCalls = 0;
+    const assertCurrent = () => {
+      assertCalls += 1;
+      if (!authorized()) throw new SetupAuthorizationRevokedError(assertCalls > 1);
+    };
     let next: DispatcherState;
     try {
-      next = await deps.completeDispatcherSetup(cleaned);
+      next = await deps.completeDispatcherSetup(cleaned, { assertCurrent });
     } catch (err) {
+      if (err instanceof SetupAuthorizationRevokedError) {
+        return err.afterWrite ? committedRevoked() : revoked();
+      }
       if (!authorized()) return revoked();
       const message = err instanceof Error ? err.message : '';
       if (message) return refuse(409, 'setup_complete_refused', { message: redactSecretValues(message) });
@@ -346,8 +383,16 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     return { status: 200, body };
   }
 
+  /**
+   * Runs one sample personality prompt per controller peer at a time, answering
+   * 429 `try_in_progress` while one is active (matching the local button being
+   * disabled during a run). Once started, a run continues to completion on the
+   * host even if the controller disconnects, and releases its per-peer slot when
+   * finished; output is withheld with 403 if authorization dropped.
+   */
   async function tryPersonalityForRemote(
     rawBody: unknown,
+    peerKey: string,
     authorized: () => boolean,
   ): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
@@ -364,24 +409,29 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     }
     if (!isSafeRemoteDispatcherId(cleaned.provider)) return refuse(400, 'invalid_try_request');
     if (!authorized()) return revoked();
-    const raw = await deps.tryDispatcherPersonality(cleaned);
+    if (activeTryPeers.has(peerKey)) return refuse(429, 'try_in_progress');
+    activeTryPeers.add(peerKey);
+    let raw: TryItOutResult;
+    try {
+      raw = await deps.tryDispatcherPersonality(cleaned);
+    } finally {
+      activeTryPeers.delete(peerKey);
+    }
     if (!authorized()) return revoked();
     const body: RemoteDispatcherTryPersonalityResponse = { result: sanitizeTryItOutResultForRemote(raw) };
     return { status: 200, body };
   }
 
-  function readLeadView(): DispatcherLeadState {
-    const state = deps.getLeadState();
-    return sanitizeLeadStateForRemote({
-      ...state,
-      outbox: deps.leadOutboxState(state.lead?.machine ?? null),
-      localNews: deps.localNewsState(),
-    });
+  async function readLeadView(): Promise<DispatcherLeadState> {
+    const state = await deps.getLeadState();
+    const outbox = await deps.leadOutboxState(state.lead?.machine ?? null);
+    const localNews = await deps.localNewsState();
+    return sanitizeLeadStateForRemote({ ...state, outbox, localNews });
   }
 
   async function readLeadForRemote(authorized: () => boolean): Promise<DispatcherParityReply> {
     if (!authorized()) return revoked();
-    const lead = readLeadView();
+    const lead = await readLeadView();
     if (!authorized()) return revoked();
     const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
@@ -411,7 +461,9 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
       throw err;
     }
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    const lead = await readLeadView();
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -428,7 +480,9 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
       throw err;
     }
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    const lead = await readLeadView();
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -438,7 +492,9 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     if (!authorized()) return revoked();
     await deps.followLeadAgain();
     if (!authorized()) return committedRevoked();
-    const body: RemoteDispatcherLeadResponse = { lead: readLeadView() };
+    const lead = await readLeadView();
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherLeadResponse = { lead };
     return { status: 200, body };
   }
 
@@ -449,7 +505,8 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     }
     const text = rawBody.text;
     if (text.length > 64_000) return refuse(400, 'invalid_body');
-    const state = deps.getLeadState();
+    const state = await deps.getLeadState();
+    if (!authorized()) return revoked();
     const lead = state.lead;
     if (!lead || !state.following) {
       return refuse(409, 'not_following_lead', { message: 'This computer isn\u2019t following another computer\u2019s Dispatcher.' });

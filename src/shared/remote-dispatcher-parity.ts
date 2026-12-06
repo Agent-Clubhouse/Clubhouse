@@ -28,8 +28,11 @@ import { ICON_DATA_URL_MAX_LENGTH } from './icon-limits';
 export const DISPATCHER_PARITY_LIMITS = {
   maxSmallBodyBytes: 4 * 1024,
   maxCardBodyBytes: 16 * 1024,
-  maxLeadOutboxBodyBytes: 72 * 1024,
+  // 64,000 JS chars (local IPC cap) can expand up to 6 bytes/char when JSON-escaped; add 4 KiB overhead.
+  maxLeadOutboxBodyBytes: 64_000 * 6 + 4 * 1024,
   maxSetupBodyBytes: ICON_DATA_URL_MAX_LENGTH + 32 * 1024,
+  maxListItems: 500,
+  maxListPayloadBytes: 448 * 1024,
   maxResponseBytes: 512 * 1024,
 } as const;
 
@@ -108,6 +111,7 @@ export type RemoteConnectableAgent = Omit<ConnectableAgent, 'projectPath'>;
 
 export interface RemoteConnectableAgentsResponse {
   agents: RemoteConnectableAgent[];
+  truncated?: boolean;
 }
 
 export interface RemoteAgentCardResponse {
@@ -117,6 +121,7 @@ export interface RemoteAgentCardResponse {
 
 export interface RemoteDispatcherTeachingResponse {
   teaching: DispatcherTeaching;
+  truncated?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -143,7 +148,12 @@ function isRemoteConnectableAgent(value: unknown): value is RemoteConnectableAge
 }
 
 export function isRemoteConnectableAgentsResponse(value: unknown): value is RemoteConnectableAgentsResponse {
-  return isPlainRecord(value) && Array.isArray(value.agents) && value.agents.every(isRemoteConnectableAgent);
+  return (
+    isPlainRecord(value)
+    && Array.isArray(value.agents)
+    && value.agents.every(isRemoteConnectableAgent)
+    && (value.truncated === undefined || typeof value.truncated === 'boolean')
+  );
 }
 
 function isAgentCardFieldsPartial(value: unknown): value is Partial<AgentCardFields> {
@@ -181,6 +191,7 @@ function isTeachingAgent(value: unknown): value is TeachingAgent {
 
 export function isRemoteDispatcherTeachingResponse(value: unknown): value is RemoteDispatcherTeachingResponse {
   if (!isPlainRecord(value) || !isPlainRecord(value.teaching)) return false;
+  if (value.truncated !== undefined && typeof value.truncated !== 'boolean') return false;
   return Array.isArray(value.teaching.agents) && value.teaching.agents.every(isTeachingAgent);
 }
 

@@ -16308,7 +16308,14 @@ describe('annex-server', () => {
         expect(missingCardRes.status).toBe(200);
         expect(JSON.parse(missingCardRes.body)).toEqual({ agentId: 'unknown-agent', view: null });
 
-        // 3. Save agent card: delegates to saveAgentCardEdit with cleaned fields
+        // 3. Save agent card: delegates to saveAgentCardEdit with cleaned fields and refuses redaction placeholder
+        const redactedSave = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
+          contactWhen: 'Uses <redacted> key',
+        });
+        expect(redactedSave.status).toBe(400);
+        expect(JSON.parse(redactedSave.body)).toEqual({ error: 'card_contains_redacted_placeholder' });
+        expect(saveUserCardFn).not.toHaveBeenCalled();
+
         const saveRes = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', {
           contactWhen: 'Releases\nand deploys',
           owns: '  web/  ',
@@ -16456,7 +16463,10 @@ describe('annex-server', () => {
         const completeRes = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
         expect(completeRes.status).toBe(200);
         expect(completeRes.body).not.toContain('/host/secret/');
-        expect(completeSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard' }));
+        expect(completeSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard' }),
+          { assertCurrent: expect.any(Function) },
+        );
         expect(JSON.parse(completeRes.body)).toMatchObject({
           state: expect.objectContaining({
             enabled: true,
@@ -16465,11 +16475,26 @@ describe('annex-server', () => {
           }),
         });
 
-        // 4. Try personality: redacts secrets in model reply
+        // 4. Try personality: redacts secrets in model reply and enforces 1 concurrent run per peer (429)
         const tryRes = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
         expect(tryRes.status).toBe(200);
         expect(tryRes.body).not.toContain('sk-secret1234567890123456');
         expect(JSON.parse(tryRes.body)).toMatchObject({ result: { ok: true, text: expect.any(String) } });
+
+        let releaseTry!: (value: { ok: true; text: string }) => void;
+        let enteredTry!: () => void;
+        const tryStarted = new Promise<void>((resolve) => { enteredTry = resolve; });
+        trySpy.mockImplementationOnce(() => {
+          enteredTry();
+          return new Promise((resolve) => { releaseTry = resolve; });
+        });
+        const firstTryReq = request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        await tryStarted;
+        const secondTryReq = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(secondTryReq.status).toBe(429);
+        expect(JSON.parse(secondTryReq.body)).toEqual({ error: 'try_in_progress' });
+        releaseTry({ ok: true, text: 'done' });
+        expect((await firstTryReq).status).toBe(200);
 
         // 5. Mid-request revocation on try-personality -> 403
         trySpy.mockImplementationOnce(async () => {
@@ -16581,7 +16606,8 @@ describe('annex-server', () => {
         expect((await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', { extra: 1 })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', { extra: 1 })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 123 })).status).toBe(400);
-        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(80_000) })).status).toBe(413);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'a'.repeat(64_001) })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'x'.repeat(400_000) })).status).toBe(413);
 
         // 1. Get lead: includes outbox & localNews and redacts secrets in held text
         const getRes = await request(port, 'GET', '/api/v1/dispatcher/lead');
@@ -16616,13 +16642,18 @@ describe('annex-server', () => {
         expect(followAgainSpy).toHaveBeenCalledTimes(1);
         expect(JSON.parse(followRes.body)).toMatchObject({ lead: { following: true, tookBack: false } });
 
-        // 5. Queue for lead
+        // 5. Queue for lead (including 64,000 CJK chars ~192 KiB UTF-8, matching local IPC cap)
         const queueRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: 'Please check builds' });
         expect(queueRes.status).toBe(200);
         expect(queueSpy).toHaveBeenCalledWith('fp-lead', 'Please check builds');
         expect(JSON.parse(queueRes.body)).toEqual({ id: 'msg-1' });
 
-        // 6. Mid-request revocation after set-lead commit -> 409 committed
+        const cjkText = '漢'.repeat(64_000);
+        const cjkRes = await request(port, 'POST', '/api/v1/dispatcher/lead/outbox', { text: cjkText });
+        expect(cjkRes.status).toBe(200);
+        expect(queueSpy).toHaveBeenCalledWith('fp-lead', cjkText);
+
+        // 6. Mid-request revocation after set-lead, take-back and follow-again commits -> 409 committed
         chooseSpy.mockImplementationOnce(async () => {
           vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
           return { v: 1, lead: 'fp-lead', rev: 3, changedAt: '2026-12-06T00:00:00.000Z', by: 'fp-self' };
@@ -16634,6 +16665,41 @@ describe('annex-server', () => {
           committed: true,
         });
         vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        takeBackSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedTakeBack = await request(port, 'POST', '/api/v1/dispatcher/lead/take-back', {});
+        expect(revokedTakeBack.status).toBe(409);
+        expect(JSON.parse(revokedTakeBack.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        followAgainSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+        });
+        const revokedFollowAgain = await request(port, 'POST', '/api/v1/dispatcher/lead/follow-again', {});
+        expect(revokedFollowAgain.status).toBe(409);
+        expect(JSON.parse(revokedFollowAgain.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 7. Real chooseLead non-member refusal maps through to 409 lead_choice_refused
+        chooseSpy.mockRestore();
+        vi.mocked(annexPeers.listPeers).mockReturnValue([
+          TEST_CONTROLLER as never,
+          { fingerprint: 'aa:bb:cc:dd:ee:ff', alias: 'Studio', role: 'member', kind: 'desktop', pairedAt: '2026-01-01T00:00:00.000Z', lastSeen: '2026-01-01T00:00:00.000Z' } as never,
+        ]);
+        const nonMemberRes = await request(port, 'POST', '/api/v1/dispatcher/lead', { machine: 'not-in-network-fp' });
+        expect(nonMemberRes.status).toBe(409);
+        expect(JSON.parse(nonMemberRes.body)).toMatchObject({
+          error: 'lead_choice_refused',
+          message: expect.stringContaining('Annex Network'),
+        });
       } finally {
         getLeadSpy.mockRestore();
         outboxStateSpy.mockRestore();
