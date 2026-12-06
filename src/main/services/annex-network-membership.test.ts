@@ -607,6 +607,35 @@ describe('Annex Network membership (#3061)', () => {
     expect(peers.get(B.toLowerCase())?.alias).toBe('Travel laptop');
   });
 
+  it('rejects control, bidi override/isolate, zero-width, lone-surrogate, empty, and oversized device names consistently (#4676)', () => {
+    open = [A];
+    const beforeAlias = peers.get(B.toLowerCase())?.alias;
+    const beforeBroadcasts = broadcasts.length;
+    const badNames = [
+      '',
+      '   ',
+      'x'.repeat(201),
+      'Studio\x00Mac',
+      'Studio\nMac',
+      'Studio\x7fMac',
+      'Studio\u0085Mac',
+      'Studio\u202aMac',
+      'Studio\u202eMac',
+      'Studio\u2066Mac',
+      'Studio\u2069Mac',
+      'Studio\u200bMac',
+      'Studio\u200dMac',
+      'Studio\ufeffMac',
+      'Studio\ud800Mac',
+      'Studio\udfffMac',
+    ];
+    for (const bad of badNames) {
+      expect(membership.renameMember(B, bad), JSON.stringify(bad)).toBe(false);
+    }
+    expect(peers.get(B.toLowerCase())?.alias).toBe(beforeAlias);
+    expect(broadcasts).toHaveLength(beforeBroadcasts);
+  });
+
   it('does nothing while Annex Network is off here', () => {
     vi.mocked(annexSettings.networkEnabled).mockReturnValue(false);
     listener!(A, view([member(N, '0e', 'New Mac')]));

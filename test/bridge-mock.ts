@@ -553,7 +553,7 @@ export function createBridgeMock() {
         color: 'indigo',
         autoReconnect: true,
       })),
-      annexListNetworkMembers: vi.fn(async () => []),
+      annexListNetworkMembers: vi.fn(async () => ({ members: [], truncated: false })),
       annexRenameDevice: vi.fn(async () => true),
       agentReorder: asyncNoop,
       canvasMutation: asyncNoop,

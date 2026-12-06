@@ -565,7 +565,7 @@ describe('annex-client', () => {
       });
     });
 
-    it('calls #4676 Annex settings and network-member parity routes and validates rename arguments before dialling', async () => {
+    it('calls #4676 Annex settings and network-member parity routes, preserves truncated, and shape-checks replies', async () => {
       const sampleSettings = {
         enableServer: true,
         enableClient: true,
@@ -585,24 +585,50 @@ describe('annex-client', () => {
           lastHeard: '2026-12-06T00:00:00.000Z',
         },
       ];
+      let membersReply: unknown = { members: sampleMembers };
+      let settingsReply: unknown = { settings: sampleSettings };
+      let renameReply: unknown = { renamed: true };
       await host((route) => {
-        if (route === '/api/v1/annex/settings') return { settings: sampleSettings };
-        if (route === '/api/v1/annex/network-members') return { members: sampleMembers };
-        if (route === '/api/v1/annex/devices/rename') return { renamed: true };
+        if (route === '/api/v1/annex/settings') return settingsReply;
+        if (route === '/api/v1/annex/network-members') return membersReply;
+        if (route === '/api/v1/annex/devices/rename') return renameReply;
         return {};
       }, async (asked) => {
         await expect(annexClient.requestAnnexSettings(fingerprint)).resolves.toEqual(sampleSettings);
-        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual(sampleMembers);
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual({
+          members: sampleMembers,
+          truncated: false,
+        });
+        membersReply = { members: sampleMembers, truncated: true };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual({
+          members: sampleMembers,
+          truncated: true,
+        });
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).resolves.toBe(true);
         expect(asked).toEqual([
           '/api/v1/annex/settings',
           '/api/v1/annex/network-members',
+          '/api/v1/annex/network-members',
           '/api/v1/annex/devices/rename',
         ]);
+
+        // Reject malformed inputs before dialling.
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, '', 'Studio')).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', '')).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'x'.repeat(201))).rejects.toThrow(/invalid/i);
-        expect(asked).toHaveLength(3);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'Studio\u202e')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'Studio\u200b')).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(4);
+
+        // Reject malformed host replies.
+        settingsReply = { settings: { enableServer: 'yes' } };
+        await expect(annexClient.requestAnnexSettings(fingerprint)).rejects.toThrow('Invalid Annex settings response');
+        membersReply = { members: [{ fingerprint: 'aa:bb:cc', kind: 'invalid' }] };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).rejects.toThrow('Invalid Annex network members response');
+        membersReply = { members: sampleMembers, truncated: 'yes' };
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).rejects.toThrow('Invalid Annex network members response');
+        renameReply = { renamed: 'yes' };
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).rejects.toThrow('Invalid Annex rename response');
       });
     });
   });

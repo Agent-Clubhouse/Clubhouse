@@ -59,6 +59,7 @@ import {
   isValidParitySessionId,
 } from '../../shared/remote-agent-parity';
 import type { DeleteResult, DurableAgentConfig, HelperCascadeResult, HelperDeleteChoice, HelperDisposeChecks, HelperInProject, RemoveDisposedManyResult } from '../../shared/types';
+import { hasForbiddenAnnexDeviceNameChars, MAX_ANNEX_DEVICE_NAME_LENGTH } from '../../shared/annex-device-name';
 import {
   APP_DEFAULT_ACCESS_PATH,
   APP_EXPERIMENTAL_SETTINGS_PATH,
@@ -4976,22 +4977,73 @@ export async function requestDeleteAppSoundPack(
 
 // Remote Annex settings and network-member parity (#4676)
 
+function isValidAnnexSettingsShape(value: unknown): value is import('../../shared/types').AnnexSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const s = value as Record<string, unknown>;
+  if (
+    typeof s.enableServer !== 'boolean'
+    || typeof s.enableClient !== 'boolean'
+    || typeof s.deviceName !== 'string'
+    || typeof s.alias !== 'string'
+    || typeof s.icon !== 'string'
+    || typeof s.color !== 'string'
+    || typeof s.autoReconnect !== 'boolean'
+  ) {
+    return false;
+  }
+  if (s.loopbackOnly !== undefined && typeof s.loopbackOnly !== 'boolean') return false;
+  if (s.reachableAs !== undefined && typeof s.reachableAs !== 'string') return false;
+  if (s.networkEnabled !== undefined && typeof s.networkEnabled !== 'boolean') return false;
+  if (s.acceptHandoffs !== undefined && typeof s.acceptHandoffs !== 'boolean') return false;
+  if (s.statusDebug !== undefined && typeof s.statusDebug !== 'boolean') return false;
+  return true;
+}
+
+function isValidAnnexNetworkMemberListing(value: unknown): value is import('../../shared/types').AnnexNetworkMemberListing {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const m = value as Record<string, unknown>;
+  return (
+    typeof m.fingerprint === 'string'
+    && typeof m.name === 'string'
+    && (m.kind === 'desktop' || m.kind === 'phone')
+    && typeof m.connected === 'boolean'
+    && typeof m.memberCount === 'number'
+    && Number.isSafeInteger(m.memberCount)
+    && m.memberCount >= 0
+    && typeof m.lastHeard === 'string'
+  );
+}
+
 export async function requestAnnexSettings(
   fingerprint: string,
 ): Promise<import('../../shared/types').AnnexSettings> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings') as {
-    settings: import('../../shared/types').AnnexSettings;
-  };
-  return res.settings;
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  const settings = (res as { settings?: unknown }).settings;
+  if (!isValidAnnexSettingsShape(settings)) {
+    throw new Error('Invalid Annex settings response');
+  }
+  return settings;
 }
 
 export async function requestAnnexNetworkMembers(
   fingerprint: string,
-): Promise<import('../../shared/types').AnnexNetworkMemberListing[]> {
-  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members') as {
-    members: import('../../shared/types').AnnexNetworkMemberListing[];
-  };
-  return res.members;
+): Promise<import('../../shared/types').RemoteAnnexNetworkMembersResult> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members');
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
+    throw new Error('Invalid Annex network members response');
+  }
+  const { members, truncated } = res as { members?: unknown; truncated?: unknown };
+  if (
+    !Array.isArray(members)
+    || !members.every(isValidAnnexNetworkMemberListing)
+    || (truncated !== undefined && typeof truncated !== 'boolean')
+  ) {
+    throw new Error('Invalid Annex network members response');
+  }
+  return { members, truncated: truncated === true };
 }
 
 export async function requestRenameAnnexDevice(
@@ -4999,13 +5051,20 @@ export async function requestRenameAnnexDevice(
   deviceFingerprint: string,
   name: string,
 ): Promise<boolean> {
-  if (!deviceFingerprint || deviceFingerprint.length > 256) throw new Error('Invalid device fingerprint');
-  if (!name || name.length > 200) throw new Error('Invalid device name');
+  if (!deviceFingerprint || deviceFingerprint.length > 256 || hasForbiddenAnnexDeviceNameChars(deviceFingerprint)) {
+    throw new Error('Invalid device fingerprint');
+  }
+  if (!name || name.length > MAX_ANNEX_DEVICE_NAME_LENGTH || hasForbiddenAnnexDeviceNameChars(name)) {
+    throw new Error('Invalid device name');
+  }
   const res = await satelliteHttpsRequest(satelliteId, 'POST', '/api/v1/annex/devices/rename', {
     fingerprint: deviceFingerprint,
     name,
-  }) as { renamed: boolean };
-  return res.renamed === true;
+  });
+  if (!res || typeof res !== 'object' || Array.isArray(res) || typeof (res as { renamed?: unknown }).renamed !== 'boolean') {
+    throw new Error('Invalid Annex rename response');
+  }
+  return (res as { renamed: boolean }).renamed;
 }
 
 // Read-only managed-library parity (#4662)

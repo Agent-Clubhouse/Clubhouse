@@ -1440,6 +1440,12 @@ export interface AnnexNetworkMemberListing {
   lastHeard: string;
 }
 
+/** Remote network-member listing reply preserving host cap truncation (#4676). */
+export interface RemoteAnnexNetworkMembersResult {
+  members: AnnexNetworkMemberListing[];
+  truncated: boolean;
+}
+
 // ── Annex client (controller) types ───────────────────────────────────
 
 export const ANNEX_PROTOCOL_VERSION = 2;
