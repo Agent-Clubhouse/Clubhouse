@@ -887,6 +887,68 @@ describe('reorder', () => {
     const result = JSON.parse(writtenData);
     expect(result.projects.map((p: any) => p.id)).toEqual(['proj_c', 'proj_a', 'proj_b']);
   });
+
+  it('aborts reorder before write when precondition fails after awaiting readStore', async () => {
+    const store = {
+      version: 1,
+      projects: [
+        { id: 'proj_a', name: 'A', path: '/a' },
+        { id: 'proj_b', name: 'B', path: '/b' },
+      ],
+    };
+    let allowed = true;
+    mockStoreFile(store);
+    vi.mocked(fsp.readFile).mockImplementation(async (p: any) => {
+      if (String(p) === STORE_PATH) {
+        allowed = false;
+        return JSON.stringify(store);
+      }
+      return '';
+    });
+    const listener = vi.fn();
+    const unsub = onProjectsChanged(listener);
+    try {
+      await expect(
+        reorder(['proj_b', 'proj_a'], () => {
+          if (!allowed) throw new Error('authorization_revoked');
+        }),
+      ).rejects.toThrow('authorization_revoked');
+      expect(fsp.writeFile).not.toHaveBeenCalled();
+      expect(fsp.rename).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  });
+
+  it('aborts reorder before atomic rename when precondition fails after writeFile', async () => {
+    const store = {
+      version: 1,
+      projects: [
+        { id: 'proj_a', name: 'A', path: '/a' },
+        { id: 'proj_b', name: 'B', path: '/b' },
+      ],
+    };
+    let allowed = true;
+    mockStoreFile(store);
+    vi.mocked(fsp.writeFile).mockImplementationOnce(async () => {
+      allowed = false;
+    });
+    const listener = vi.fn();
+    const unsub = onProjectsChanged(listener);
+    try {
+      await expect(
+        reorder(['proj_b', 'proj_a'], () => {
+          if (!allowed) throw new Error('authorization_revoked');
+        }),
+      ).rejects.toThrow('authorization_revoked');
+      expect(fsp.writeFile).toHaveBeenCalledTimes(1);
+      expect(fsp.rename).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
+  });
 });
 
 describe('sequential update correctness (no lost updates)', () => {

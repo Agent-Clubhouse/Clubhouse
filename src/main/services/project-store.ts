@@ -558,12 +558,20 @@ async function renameStore(from: string, to: string, beforeCommit?: () => void):
   }
 }
 
-async function writeStore(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
-  return registryMutation(() => writeStoreInner(store, beforeCommit));
+async function writeStore(
+  store: ProjectStoreV1,
+  beforeCommit?: () => void,
+  options?: { retirement?: boolean },
+): Promise<void> {
+  return registryMutation(() => writeStoreInner(store, beforeCommit, options));
 }
-async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void): Promise<void> {
+async function writeStoreInner(
+  store: ProjectStoreV1,
+  beforeCommit?: () => void,
+  options?: { retirement?: boolean },
+): Promise<void> {
   const remote = captureRemoteManagementAuthority();
-  const retirement = !!beforeCommit;
+  const retirement = options?.retirement === true;
   const original = beforeCommit;
   if (remote) beforeCommit = () => { original?.(); remote(); };
   beforeCommit?.();
@@ -575,8 +583,8 @@ async function writeStoreInner(store: ProjectStoreV1, beforeCommit?: () => void)
   // can be auto-recovered on the next read. Only a fully valid primary is
   // rotated, so invalid data can never clobber a healthy backup.
   if (await pathExists(storePath) && await isRotatableStore(storePath)) {
+    beforeCommit?.();
     try {
-      beforeCommit?.();
       await fsp.copyFile(storePath, backupPath);
     } catch {
       // Non-fatal — best-effort backup
@@ -639,7 +647,10 @@ let projectUpdateQueue: Promise<unknown> = Promise.resolve();
  * concurrent IPC operations cannot read the same stale snapshot and overwrite
  * one another.
  */
-async function updateProjects(fn: (projects: Project[]) => Project[] | Promise<Project[]>): Promise<Project[]> {
+async function updateProjects(
+  fn: (projects: Project[]) => Project[] | Promise<Project[]>,
+  precondition?: () => void,
+): Promise<Project[]> {
   const run = async (): Promise<Project[]> => {
     const state = await readStore();
     const projects = state.projects;
@@ -652,9 +663,16 @@ async function updateProjects(fn: (projects: Project[]) => Project[] | Promise<P
       const canonical = projectPathKey(await canonicalProjectPath(project.path));
       if (!state.repositoryImports?.some((entry) => !entry.retiredBy && projectPathKey(entry.destination) === canonical)) ordinary.add(project.id);
     }
-    await writeStore({
-      ...state, projects: updated, ordinaryProjectIds: [...ordinary].filter((id) => updated.some((p) => p.id === id)),
-    });
+    const nextState: ProjectStoreV1 = {
+      ...state,
+      projects: updated,
+      ordinaryProjectIds: [...ordinary].filter((id) => updated.some((p) => p.id === id)),
+    };
+    if (precondition) {
+      await writeStore(nextState, precondition);
+    } else {
+      await writeStore(nextState);
+    }
     notifyProjectsChanged();
     return updated;
   };
@@ -772,7 +790,7 @@ export async function retireRepositoryImport(review: ImportRetirementReview, jou
       const ordinary = new Set(state.ordinaryProjectIds ?? []);
       if (project) ordinary.add(project.id);
       await writeStore({ ...state, ordinaryProjectIds: [...ordinary], repositoryImports: state.repositoryImports!.map((entry) =>
-        entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit);
+        entry === membership ? { ...entry, retiredBy: review.id } : entry) }, beforeCommit, { retirement: true });
       notifyProjectsChanged();
     };
     const next = projectUpdateQueue.then(run, run);
@@ -1086,8 +1104,8 @@ export async function saveCroppedIcon(projectId: string, dataUrl: string): Promi
   return filename;
 }
 
-export async function reorder(orderedIds: string[]): Promise<Project[]> {
-  return updateProjects((projects) => {
+export async function reorder(orderedIds: string[], precondition?: () => void): Promise<Project[]> {
+  const apply = (projects: Project[]) => {
     const byId = new Map(projects.map((p) => [p.id, p]));
 
     const result: Project[] = [];
@@ -1104,5 +1122,6 @@ export async function reorder(orderedIds: string[]): Promise<Project[]> {
     }
 
     return result;
-  });
+  };
+  return precondition ? updateProjects(apply, precondition) : updateProjects(apply);
 }

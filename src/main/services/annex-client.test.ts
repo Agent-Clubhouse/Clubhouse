@@ -561,7 +561,19 @@ describe('annex-client', () => {
         ]);
         await expect(annexClient.requestProjectCheckGit(fingerprint, '../bad')).rejects.toThrow(/invalid/i);
         await expect(annexClient.requestProjectReorder(fingerprint, ['../bad'])).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setPinned', projectId: '../bad', pinned: true })).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'forget', projectIds: ['../bad'] })).rejects.toThrow(/invalid/i);
         expect(asked).toHaveLength(6);
+      });
+
+      // Malformed server response shapes are rejected on all 6 #4675 client helpers.
+      await host(() => ({ unexpected: true }), async () => {
+        await expect(annexClient.requestProjectRepoKeys(fingerprint)).rejects.toThrow(/invalid project repo-keys/i);
+        await expect(annexClient.requestProjectCheckGit(fingerprint, 'p1')).rejects.toThrow(/invalid project check-git/i);
+        await expect(annexClient.requestProjectGitInit(fingerprint, 'p1')).rejects.toThrow(/invalid project git-init/i);
+        await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).rejects.toThrow(/invalid project reorder/i);
+        await expect(annexClient.requestProjectClubhouseFiles(fingerprint, 'p1')).rejects.toThrow(/invalid project clubhouse-files/i);
+        await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setIdleDays', days: 14 })).rejects.toThrow(/invalid project state/i);
       });
     });
 
