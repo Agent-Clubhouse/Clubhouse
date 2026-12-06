@@ -107,15 +107,26 @@ import {
   managedPartConsumersPath,
   managedPartPath,
   managedPartsListPath,
+  managedPersonaCopiesPath,
+  managedPreviewConvertPath,
+  managedPreviewDraftPath,
+  managedPreviewPath,
+  managedPreviewUnmanagePath,
   managedProjectGitExcludesPath,
   managedProjectPartsPath,
   type RemoteManagedConsumersResponse,
+  type RemoteManagedConvertPreviewResponse,
+  type RemoteManagedDraftPreviewInput,
   type RemoteManagedModelEffortsResponse,
   type RemoteManagedPartResponse,
   type RemoteManagedPartsListResponse,
+  type RemoteManagedPersonaCopiesResponse,
+  type RemoteManagedPlainPreviewResponse,
+  type RemoteManagedPreviewResponse,
   type RemoteManagedProjectGitExcludesResponse,
   type RemoteManagedProjectPartsResponse,
   type RemoteManagedProjectTemplatesResponse,
+  type RemoteManagedSetupInput,
 } from '../../shared/remote-managed-reads';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
@@ -4965,6 +4976,45 @@ export async function requestManagedProjectGitExcludes(fingerprint: string, proj
 export async function requestManagedProjectParts(fingerprint: string, projectId: string): Promise<RemoteManagedProjectPartsResponse> {
   assertParityId(projectId, 'projectId');
   return await satelliteHttpsRequest(fingerprint, 'GET', managedProjectPartsPath(projectId)) as RemoteManagedProjectPartsResponse;
+}
+
+export async function requestManagedPreviewDraft(
+  fingerprint: string,
+  projectId: string,
+  input: RemoteManagedDraftPreviewInput,
+): Promise<RemoteManagedPreviewResponse> {
+  assertParityId(projectId, 'projectId');
+  return await satelliteHttpsRequest(fingerprint, 'POST', managedPreviewDraftPath(projectId), input as unknown as Record<string, unknown>) as RemoteManagedPreviewResponse;
+}
+
+export async function requestManagedPreview(
+  fingerprint: string,
+  projectId: string,
+  agentId: string,
+  setup?: RemoteManagedSetupInput,
+): Promise<RemoteManagedPreviewResponse> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  const body = setup !== undefined ? { setup } : {};
+  return await satelliteHttpsRequest(fingerprint, 'POST', managedPreviewPath(projectId, agentId), body) as RemoteManagedPreviewResponse;
+}
+
+export async function requestManagedPreviewUnmanage(fingerprint: string, projectId: string, agentId: string): Promise<RemoteManagedPlainPreviewResponse> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedPreviewUnmanagePath(projectId, agentId)) as RemoteManagedPlainPreviewResponse;
+}
+
+export async function requestManagedPreviewConvert(fingerprint: string, projectId: string, agentId: string): Promise<RemoteManagedConvertPreviewResponse> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedPreviewConvertPath(projectId, agentId)) as RemoteManagedConvertPreviewResponse;
+}
+
+export async function requestManagedPersonaCopies(fingerprint: string, projectId: string, agentId: string): Promise<RemoteManagedPersonaCopiesResponse> {
+  assertParityId(projectId, 'projectId');
+  assertParityId(agentId, 'agentId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedPersonaCopiesPath(projectId, agentId)) as RemoteManagedPersonaCopiesResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }

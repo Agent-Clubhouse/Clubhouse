@@ -302,6 +302,11 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
     [IPC.MANAGED.PROJECT_TEMPLATES, 'GET', '/api/v1/app/managed-library/project-templates', 'GET /api/v1/app/managed-library/project-templates'],
     [IPC.MANAGED.PROJECT_GIT_EXCLUDES, 'GET', '/api/v1/projects/project/managed/git-excludes', 'GET /api/v1/projects/:id/managed/git-excludes'],
     [IPC.MANAGED.PROJECT_PARTS, 'GET', '/api/v1/projects/project/managed/parts', 'GET /api/v1/projects/:id/managed/parts'],
+    [IPC.MANAGED.PREVIEW_DRAFT, 'POST', '/api/v1/projects/project/managed/preview-draft', 'POST /api/v1/projects/:id/managed/preview-draft'],
+    [IPC.MANAGED.PREVIEW, 'POST', '/api/v1/projects/project/agents/agent/managed/preview', 'POST /api/v1/projects/:id/agents/:id/managed/preview'],
+    [IPC.MANAGED.PREVIEW_UNMANAGE, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-unmanage', 'GET /api/v1/projects/:id/agents/:id/managed/preview-unmanage'],
+    [IPC.MANAGED.PREVIEW_CONVERT, 'GET', '/api/v1/projects/project/agents/agent/managed/preview-convert', 'GET /api/v1/projects/:id/agents/:id/managed/preview-convert'],
+    [IPC.MANAGED.PERSONA_COPIES, 'GET', '/api/v1/projects/project/agents/agent/managed/persona-copies', 'GET /api/v1/projects/:id/agents/:id/managed/persona-copies'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

@@ -3,9 +3,14 @@
  * managed-library remote parity (#4662).
  */
 import type {
+  ManagedConvertPreview,
   ManagedPartContent,
   ManagedPartKind,
   ManagedPartSummary,
+  ManagedPersonaCopies,
+  ManagedPlainPreview,
+  ManagedPreview,
+  ManagedTemplateSettings,
   ProjectPartsInventory,
   ProjectTemplatesInventory,
 } from './managed-agents-types';
@@ -13,6 +18,7 @@ import type {
 export const MANAGED_PART_KINDS: readonly ManagedPartKind[] = ['block', 'skill', 'mcp'];
 export const MANAGED_READS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const MANAGED_PARTS_MAX_LIMIT = 200;
+export const MANAGED_SETUP_MAX_PARTS = 100;
 const PART_ID_RE = /^[A-Za-z0-9][\w.:-]{0,127}$/;
 const CLI_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -27,6 +33,19 @@ export function isValidManagedPartId(value: unknown): value is string {
 
 export function isValidManagedCliId(value: unknown): value is string {
   return typeof value === 'string' && CLI_ID_RE.test(value) && !value.includes('..') && !PROTOTYPE_KEYS.has(value);
+}
+
+export interface RemoteManagedSetupInput {
+  blocks: string[];
+  skills: string[];
+  mcps: string[];
+  templateId?: string;
+}
+
+export interface RemoteManagedDraftPreviewInput {
+  name: string;
+  setup: RemoteManagedSetupInput;
+  settings?: ManagedTemplateSettings;
 }
 
 export interface RemoteManagedPartConsumer {
@@ -61,6 +80,10 @@ export interface RemoteManagedModelEffortsResponse { cli: string; efforts: Recor
 export interface RemoteManagedProjectGitExcludesResponse { projectId: string; excludes: string[] }
 export interface RemoteManagedProjectPartsResponse { inventory: ProjectPartsInventory }
 export interface RemoteManagedProjectTemplatesResponse { projects: RemoteProjectTemplatesInventory[] }
+export interface RemoteManagedPreviewResponse { preview: ManagedPreview }
+export interface RemoteManagedPlainPreviewResponse { preview: ManagedPlainPreview }
+export interface RemoteManagedConvertPreviewResponse { preview: ManagedConvertPreview }
+export interface RemoteManagedPersonaCopiesResponse { copies: ManagedPersonaCopies[] }
 
 export const MANAGED_PROJECT_TEMPLATES_PATH = '/api/v1/app/managed-library/project-templates';
 
@@ -84,4 +107,19 @@ export function managedProjectGitExcludesPath(projectId: string): string {
 }
 export function managedProjectPartsPath(projectId: string): string {
   return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/parts`;
+}
+export function managedPreviewDraftPath(projectId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/managed/preview-draft`;
+}
+export function managedPreviewPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/preview`;
+}
+export function managedPreviewUnmanagePath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/preview-unmanage`;
+}
+export function managedPreviewConvertPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/preview-convert`;
+}
+export function managedPersonaCopiesPath(projectId: string, agentId: string): string {
+  return `/api/v1/projects/${encodeURIComponent(projectId)}/agents/${encodeURIComponent(agentId)}/managed/persona-copies`;
 }

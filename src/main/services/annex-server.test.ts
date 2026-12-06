@@ -15483,6 +15483,52 @@ describe('annex-server', () => {
         templatesSpy.mockRestore();
       }
     });
+
+    it('serves agent preview and persona-copies read routes for paired controllers and refuses unpaired callers', async () => {
+      const proj = { id: 'proj-managed-2', name: 'Repo', path: '/tmp/managed-repo-2' };
+      const agent = { id: 'agent-m2', name: 'Builder', color: 'indigo', createdAt: '2026-12-06T00:00:00.000Z', orchestrator: 'claude-code' };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        personaCopies: vi.fn(async () => []),
+      } as never);
+      const previewSpy = vi.spyOn(await import('./managed-agents/delivery'), 'previewManagedSetup').mockResolvedValue({
+        instructions: 'ok', blocks: [], skills: [], mcps: [], missing: [],
+      });
+      const runningSpy = vi.spyOn(managedAgentService, 'runningSnapshotFor').mockResolvedValue(null);
+      const plainSpy = vi.spyOn(managedAgentService, 'previewPlain').mockResolvedValue({
+        instructions: { file: 'CLAUDE.md', exists: true, changedSince: false, addedLines: 0, before: null },
+        mcp: null, skills: [], excludesAdded: 0, token: 'a'.repeat(32),
+      });
+      const convertSpy = vi.spyOn(await import('./managed-agents/agents'), 'previewConvert').mockResolvedValue({
+        blocks: [], skills: [], mcps: [], notes: [],
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: 'Draft', setup: { blocks: [], skills: [], mcps: [] } }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview`, {}],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-unmanage`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-convert`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: '' })).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        svcSpy.mockRestore();
+        previewSpy.mockRestore();
+        runningSpy.mockRestore();
+        plainSpy.mockRestore();
+        convertSpy.mockRestore();
+      }
+    });
   });
 
   describe('remote durable config routes (#4667)', () => {

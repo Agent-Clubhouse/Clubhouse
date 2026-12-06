@@ -1,11 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ManagedPart, ManagedPartSummary, ProjectPartsInventory, ProjectTemplatesInventory } from '../../shared/managed-agents-types';
-import type { Project } from '../../shared/types';
+import type {
+  ManagedConvertPreview,
+  ManagedPart,
+  ManagedPartSummary,
+  ManagedPersonaCopies,
+  ManagedPlainPreview,
+  ManagedPreview,
+  ProjectPartsInventory,
+  ProjectTemplatesInventory,
+} from '../../shared/managed-agents-types';
+import type { DurableAgentConfig, Project } from '../../shared/types';
 import { REDACTED } from '../telemetry/diag-redaction';
 import { createAnnexManagedReadsHost, createDefaultAnnexManagedReadsHost, type AnnexManagedReadsDeps } from './annex-managed-reads';
 import { ManagedError, type ManagedAgentsService } from './managed-agents/service';
 
 const PROJECT: Project = { id: 'proj-1', name: 'Clubhouse', path: '/Users/alice/source/clubhouse' };
+const AGENT: DurableAgentConfig = { id: 'agent-1', name: 'Builder', color: 'indigo', createdAt: '2026-12-06T00:00:00.000Z', orchestrator: 'claude-code' };
 const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
 
 function makeSummary(overrides: Partial<ManagedPartSummary> = {}): ManagedPartSummary {
@@ -46,17 +56,61 @@ function makeDeps(overrides: Partial<AnnexManagedReadsDeps> = {}) {
       },
     })),
     consumers: vi.fn(async () => makeSummary().usedBy),
+    personaCopies: vi.fn(async (): Promise<ManagedPersonaCopies[]> => ([
+      { blockId: 'b1', blockName: `Persona ${FAKE_TOKEN}`, revision: 2, personas: [{ name: 'Reviewer', copies: 2, keep: 'one' }], removed: 1, bytesSaved: 42 },
+    ])),
   } as unknown as ManagedAgentsService;
 
   const deps: AnnexManagedReadsDeps = {
     getService: async () => service,
     listProjects: vi.fn(async () => [PROJECT]),
+    getDurableConfig: vi.fn(async (_p, id) => (id === AGENT.id ? AGENT : null)),
     getProvider: vi.fn(async (id) => (id === 'claude-code' ? ({ id: 'claude-code', listModels: listModelsSpy } as never) : undefined)),
+    resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code' } as never)),
     peekModelList: vi.fn(() => ({
       models: [
         { id: 'opus', isDefault: true, efforts: ['low', 'medium', 'high'] },
         { id: 'haiku', efforts: [] },
       ],
+    })),
+    previewManagedSetup: vi.fn(async (): Promise<ManagedPreview> => ({
+      instructions: `Use ${FAKE_TOKEN}`,
+      rawInstructions: `Raw ${FAKE_TOKEN}`,
+      blocks: [{ id: 'b1', name: 'Intro', builtin: false, usedBy: 1, startLine: 1, endLine: 2 }],
+      skills: [],
+      mcps: [],
+      missing: [],
+      notRead: ['/etc/secret/CLAUDE.md', '~/CLAUDE.md'],
+      alsoRead: ['subdir/CLAUDE.md'],
+    })),
+    runningSnapshotFor: vi.fn(async () => ({
+      deliveredAt: '2026-12-06T00:00:00.000Z',
+      instructions: `Live ${FAKE_TOKEN}`,
+      rawInstructions: `LiveRaw ${FAKE_TOKEN}`,
+      skills: [],
+      mcps: [],
+      settings: [{ key: 'model', label: 'Model', value: 'opus' }],
+      changes: [`Changed ${FAKE_TOKEN} in /Users/alice/private/repo/CLAUDE.md`],
+    })),
+    previewPlain: vi.fn(async (): Promise<ManagedPlainPreview> => ({
+      instructions: {
+        file: 'CLAUDE.md',
+        exists: true,
+        changedSince: false,
+        addedLines: 0,
+        before: { copy: '/opt/private/backup/CLAUDE.md', result: `Restored ${FAKE_TOKEN}` },
+        note: `Check ${FAKE_TOKEN}. It is kept at /opt/private/backup/CLAUDE.md.`,
+      },
+      mcp: { file: '.mcp.json', exists: true, servers: ['playwright'], added: [], before: null },
+      skills: [],
+      excludesAdded: 1,
+      token: 'a'.repeat(32),
+    })),
+    previewConvert: vi.fn(async (): Promise<ManagedConvertPreview> => ({
+      blocks: [`Agent ${FAKE_TOKEN}`],
+      skills: ['review'],
+      mcps: ['playwright'],
+      notes: [`Skipped ${FAKE_TOKEN} at /Users/alice/private/file.md`],
     })),
     managedRootExcludesInEffect: vi.fn(async () => ['/CLAUDE.md', '/.mcp.json']),
     projectPartsInventory: vi.fn(async (): Promise<ProjectPartsInventory> => ({
@@ -74,6 +128,7 @@ function makeDeps(overrides: Partial<AnnexManagedReadsDeps> = {}) {
       gone: [],
       notes: [],
     }])),
+    checkTemplateSettings: vi.fn(async (raw) => (raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}) as never),
     ...overrides,
   };
   return { deps, service, listModelsSpy, host: createAnnexManagedReadsHost(deps) };
@@ -250,5 +305,82 @@ describe('annex-managed-reads (PR 1: library & project inventory reads)', () => 
     ok = true;
     vi.mocked(deps.listProjects).mockImplementationOnce(async () => { ok = false; return [PROJECT]; });
     expect(await host.projectGitExcludes('proj-1', () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+  });
+});
+
+describe('annex-managed-reads (PR 2: agent preview & persona reads)', () => {
+  it('renders agent preview with redacted secrets, sanitized running.changes/notRead paths, and deduped setup', async () => {
+    const { host, deps } = makeDeps();
+    const savedReply = await host.preview('proj-1', 'agent-1', {}, () => true);
+    expect(savedReply.status).toBe(200);
+    const savedBody = savedReply.body as { preview: ManagedPreview };
+    expect(savedBody.preview.running).toBeDefined();
+    expect(savedBody.preview.notRead).toEqual(['.../CLAUDE.md', '~/CLAUDE.md']);
+    expect(savedBody.preview.running?.changes[0]).toContain('.../CLAUDE.md');
+    expect(JSON.stringify(savedBody)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(savedBody)).not.toContain('/etc/secret');
+    expect(JSON.stringify(savedBody)).not.toContain('/Users/alice/private');
+
+    vi.mocked(deps.runningSnapshotFor).mockClear();
+    const draftReply = await host.preview('proj-1', 'agent-1', { setup: { blocks: ['b1', 'b1'], skills: [], mcps: [] } }, () => true);
+    expect(draftReply.status).toBe(200);
+    expect(deps.runningSnapshotFor).not.toHaveBeenCalled();
+    expect(deps.previewManagedSetup).toHaveBeenLastCalledWith(expect.objectContaining({
+      setup: { version: 1, blocks: ['b1'], skills: [], mcps: [] },
+    }));
+    expect((draftReply.body as { preview: ManagedPreview }).preview.running).toBeUndefined();
+
+    expect((await host.preview('proj-1', 'agent-1', { extra: 1 }, () => true)).status).toBe(400);
+    vi.mocked(deps.getDurableConfig).mockResolvedValueOnce({ ...AGENT, disposedAt: '2026-12-06T00:00:00.000Z' });
+    expect((await host.preview('proj-1', 'agent-1', {}, () => true)).status).toBe(404);
+  });
+
+  it('rejects prototype-trap ids, invalid part ids, and setups exceeding 100 parts in parseSetupInput', async () => {
+    const { host } = makeDeps();
+    expect((await host.preview('proj-1', 'agent-1', { setup: { blocks: ['__proto__'], skills: [], mcps: [] } }, () => true)).status).toBe(400);
+    expect((await host.preview('proj-1', 'agent-1', { setup: { blocks: ['constructor'], skills: [], mcps: [] } }, () => true)).status).toBe(400);
+    expect((await host.preview('proj-1', 'agent-1', { setup: { blocks: ['../escape'], skills: [], mcps: [] } }, () => true)).status).toBe(400);
+    expect((await host.preview('proj-1', 'agent-1', { setup: { blocks: [], skills: [], mcps: [], templateId: '__proto__' } }, () => true)).status).toBe(400);
+    const tooMany = Array.from({ length: 101 }, (_, i) => `part-${i}`);
+    expect((await host.preview('proj-1', 'agent-1', { setup: { blocks: tooMany, skills: [], mcps: [] } }, () => true)).status).toBe(400);
+    expect((await host.previewDraft('proj-1', { name: 'Over', setup: { blocks: tooMany, skills: [], mcps: [] } }, () => true)).status).toBe(400);
+  });
+
+  it('validates and renders preview-draft with checkTemplateSettings and provider checks', async () => {
+    const { host, deps } = makeDeps();
+    const ok = await host.previewDraft('proj-1', {
+      name: 'New Helper',
+      setup: { blocks: ['b1'], skills: [], mcps: [] },
+      settings: { orchestrator: 'claude-code', model: 'opus' },
+    }, () => true);
+    expect(ok.status).toBe(200);
+    expect(deps.previewManagedSetup).toHaveBeenCalledWith(expect.objectContaining({ projectOwnFrom: PROJECT.path }));
+    expect(JSON.stringify(ok.body)).not.toContain(FAKE_TOKEN);
+
+    expect((await host.previewDraft('proj-1', { name: '', setup: { blocks: [], skills: [], mcps: [] } }, () => true)).status).toBe(400);
+    expect((await host.previewDraft('proj-1', { name: 'Bad', setup: { blocks: [], skills: [], mcps: [] }, settings: { orchestrator: 'unknown' } }, () => true)).status).toBe(400);
+  });
+
+  it('reads preview-unmanage, preview-convert and persona-copies with secret/path sanitization and ManagedError mapping', async () => {
+    const { host, deps } = makeDeps();
+    const unmanage = await host.previewUnmanage('proj-1', 'agent-1', () => true);
+    expect(unmanage.status).toBe(200);
+    const plain = (unmanage.body as { preview: ManagedPlainPreview }).preview;
+    expect(plain.instructions.before?.copy).toBe('.../CLAUDE.md');
+    expect(plain.instructions.note).toContain('.../CLAUDE.md.');
+    expect(JSON.stringify(unmanage.body)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(unmanage.body)).not.toContain('/opt/private/backup');
+
+    vi.mocked(deps.previewPlain).mockRejectedValueOnce(new ManagedError('not_managed'));
+    expect(await host.previewUnmanage('proj-1', 'agent-1', () => true)).toEqual({ status: 400, body: { error: 'not_managed' } });
+
+    const convert = await host.previewConvert('proj-1', 'agent-1', () => true);
+    expect(convert.status).toBe(200);
+    expect(JSON.stringify(convert.body)).not.toContain(FAKE_TOKEN);
+    expect(JSON.stringify(convert.body)).not.toContain('/Users/alice/private');
+
+    const copies = await host.personaCopies('proj-1', 'agent-1', () => true);
+    expect(copies.status).toBe(200);
+    expect(JSON.stringify(copies.body)).not.toContain(FAKE_TOKEN);
   });
 });
