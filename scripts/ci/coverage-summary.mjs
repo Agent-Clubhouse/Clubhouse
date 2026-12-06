@@ -156,6 +156,76 @@ export function verifyExpectedBlobs(blobDir, expectedFiles) {
 }
 
 /**
+ * Verifies that each expected shard summary artifact directory under
+ * `summariesDir` contains a valid `coverage-summary.json` with
+ * `total.lines.total > 0` and `total.lines.covered > 0`.
+ *
+ * This is evidence that each shard ran with active V8 instrumentation — not a
+ * coverage quality floor or independent validation of serialized blob contents.
+ * @param {string} summariesDir
+ * @param {string[]} expectedArtifacts
+ */
+export function verifyShardSummaries(summariesDir, expectedArtifacts) {
+  const uniqueExpected = [...new Set(expectedArtifacts)].sort();
+  if (uniqueExpected.length !== expectedArtifacts.length || uniqueExpected.length === 0) {
+    throw new Error('expectedArtifacts must be a non-empty list of distinct shard summary artifact names');
+  }
+
+  /** @type {Array<{ artifact: string, reason: string }>} */
+  const failures = [];
+  /** @type {Array<{ artifact: string, linesCovered: number, linesTotal: number }>} */
+  const verified = [];
+
+  for (const artifact of uniqueExpected) {
+    const filePath = path.join(summariesDir, artifact, 'coverage-summary.json');
+    if (!existsSync(filePath)) {
+      failures.push({ artifact, reason: 'missing coverage-summary.json' });
+      continue;
+    }
+    const stat = statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) {
+      failures.push({ artifact, reason: 'empty coverage-summary.json' });
+      continue;
+    }
+    if (stat.size > MAX_SUMMARY_BYTES) {
+      failures.push({ artifact, reason: `exceeds size cap (${stat.size} > ${MAX_SUMMARY_BYTES})` });
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failures.push({ artifact, reason: `malformed JSON (${detail})` });
+      continue;
+    }
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.total)) {
+      failures.push({ artifact, reason: 'missing "total" object' });
+      continue;
+    }
+    let lines;
+    try {
+      lines = parseTotals(parsed.total.lines, `${artifact}.total.lines`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failures.push({ artifact, reason: detail });
+      continue;
+    }
+    if (lines.total <= 0) {
+      failures.push({ artifact, reason: 'total.lines.total must be > 0' });
+      continue;
+    }
+    if (lines.covered <= 0) {
+      failures.push({ artifact, reason: 'total.lines.covered must be > 0 (shard shows 0 covered lines)' });
+      continue;
+    }
+    verified.push({ artifact, linesCovered: lines.covered, linesTotal: lines.total });
+  }
+
+  return { ok: failures.length === 0, verified, failures };
+}
+
+/**
  * Reads Vitest's merged `coverage-summary.json` and computes the four global
  * metrics and weighted bottom-N directories (omitting 0/0 type-only dirs).
  * @param {{ summaryPath: string, repoRoot?: string, bottomDirs?: number, sha?: string | null }} options
@@ -310,6 +380,9 @@ export function runCli(argv, io = {}) {
   let verifyBlobsDir = null;
   /** @type {string[]} */
   let expectedBlobs = [];
+  let verifyShardSummariesDir = null;
+  /** @type {string[]} */
+  let expectedSummaries = [];
   let summaryPath = null;
   let repoRoot = process.cwd();
   let sha = null;
@@ -320,6 +393,8 @@ export function runCli(argv, io = {}) {
     const arg = argv[i];
     if (arg === '--verify-blobs') verifyBlobsDir = argv[++i] ?? '';
     else if (arg === '--expected-blobs') expectedBlobs = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (arg === '--verify-shard-summaries') verifyShardSummariesDir = argv[++i] ?? '';
+    else if (arg === '--expected-summaries') expectedSummaries = (argv[++i] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg === '--summary') summaryPath = argv[++i] ?? '';
     else if (arg === '--repo-root') repoRoot = argv[++i] ?? '';
     else if (arg === '--sha') sha = argv[++i] ?? null;
@@ -345,8 +420,23 @@ export function runCli(argv, io = {}) {
       return 0;
     }
 
+    if (verifyShardSummariesDir !== null) {
+      const result = verifyShardSummaries(verifyShardSummariesDir, expectedSummaries);
+      if (!result.ok) {
+        const detail = result.failures.map((f) => `${f.artifact}: ${f.reason}`).join('; ');
+        const msg = `Shard instrumentation summary check failed in ${verifyShardSummariesDir}: ${detail}.`;
+        const md = `## Nightly Linux V8 Coverage Summary\n\n- **Status:** FAILED — ${escapeMarkdown(msg)}\n`;
+        if (stepSummary && env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, md, 'utf8');
+        writeStderr(`${msg}\n`);
+        return 1;
+      }
+      const okList = result.verified.map((v) => `${v.artifact} (${v.linesCovered}/${v.linesTotal} lines)`).join(', ');
+      writeStdout(`Verified shard instrumentation summaries: ${okList}\n`);
+      return 0;
+    }
+
     if (!summaryPath || !Number.isInteger(bottomDirs) || bottomDirs < 1) {
-      writeStderr('Usage: coverage-summary.mjs (--verify-blobs <dir> --expected-blobs a,b | --summary <file>) [--repo-root <dir>] [--sha <sha>] [--bottom-dirs 10] [--step-summary]\n');
+      writeStderr('Usage: coverage-summary.mjs (--verify-blobs <dir> --expected-blobs a,b | --verify-shard-summaries <dir> --expected-summaries a,b | --summary <file>) [--repo-root <dir>] [--sha <sha>] [--bottom-dirs 10] [--step-summary]\n');
       return 1;
     }
 

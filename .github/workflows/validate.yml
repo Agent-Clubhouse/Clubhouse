@@ -391,7 +391,7 @@ jobs:
       # nightly slow-file durations are therefore noncomparable to uncovered PR/main
       # or Windows benchmarks.
       - id: unit
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=none' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -410,6 +410,14 @@ jobs:
           name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}
           path: .vitest/blob/blob-${{ matrix.shard }}-2.json
           include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload coverage shard summary (nightly Linux)
+        uses: actions/upload-artifact@v7
+        if: ${{ (success() || failure()) && github.event_name == 'schedule' && runner.os == 'Linux' && steps.unit.outcome != 'skipped' }}
+        with:
+          name: coverage-shard-summary-${{ matrix.os }}-${{ matrix.shard }}
+          path: coverage-shard/coverage-summary.json
           retention-days: 7
           if-no-files-found: warn
 
@@ -1114,6 +1122,15 @@ jobs:
           merge-multiple: true
       - name: Verify both Linux shard blobs are present
         run: node scripts/ci/coverage-summary.mjs --verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary
+      - name: Download Linux coverage shard summaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-shard-summary-ubuntu-latest-*
+          path: coverage-shard-summaries
+      # Evidence that each shard ran with active V8 instrumentation (not a
+      # coverage quality floor or independent validation of serialized blobs).
+      - name: Verify both Linux shard summaries show active instrumentation
+        run: node scripts/ci/coverage-summary.mjs --verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary
       # Built-in Vitest merge replays shard results (preserving non-zero exit if
       # either Linux shard failed) and merges V8 coverage maps without rerunning tests.
       - name: Merge Linux coverage blobs with Vitest

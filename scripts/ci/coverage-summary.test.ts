@@ -11,6 +11,7 @@ import {
   runCli,
   summarizeCoverageJson,
   verifyExpectedBlobs,
+  verifyShardSummaries,
 } from './coverage-summary.mjs';
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -81,6 +82,48 @@ describe('coverage-summary (#4530)', () => {
     writeFileSync(path.join(missingDir, 'blob-2-2.json'), '["5.1.2"]', 'utf8');
     writeFileSync(path.join(missingDir, 'extra.json'), '{}', 'utf8');
     expect(verifyExpectedBlobs(missingDir, ['blob-1-2.json', 'blob-2-2.json']).unexpected).toEqual(['extra.json']);
+  });
+
+  it('verifies both expected shard summaries show active instrumentation and fails on zero-covered, missing, or malformed summaries', () => {
+    const expected = ['coverage-shard-summary-ubuntu-latest-1', 'coverage-shard-summary-ubuntu-latest-2'];
+    const writeSummary = (base: string, artifact: string, content: string) => {
+      const dir = path.join(base, artifact);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'coverage-summary.json'), content, 'utf8');
+    };
+
+    // Positive control: both shards have valid total.lines.total > 0 and total.lines.covered > 0.
+    const okDir = path.join(tempDir, 'summaries-ok');
+    writeSummary(okDir, expected[0], JSON.stringify({ total: fileMetrics(12, 20) }));
+    writeSummary(okDir, expected[1], JSON.stringify({ total: fileMetrics(8, 20) }));
+    expect(verifyShardSummaries(okDir, expected).ok).toBe(true);
+    expect(runCli(['--verify-shard-summaries', okDir, '--expected-summaries', expected.join(',')], { writeStdout: () => {}, writeStderr: () => {} })).toBe(0);
+
+    // Negative control 1: one zero-covered shard must fail with non-zero exit.
+    const zeroDir = path.join(tempDir, 'summaries-zero');
+    writeSummary(zeroDir, expected[0], JSON.stringify({ total: fileMetrics(12, 20) }));
+    writeSummary(zeroDir, expected[1], JSON.stringify({ total: fileMetrics(0, 20) }));
+    let zeroStderr = '';
+    expect(runCli(['--verify-shard-summaries', zeroDir, '--expected-summaries', expected.join(',')], { writeStdout: () => {}, writeStderr: (s) => { zeroStderr += s; } })).toBe(1);
+    expect(zeroStderr).toContain(expected[1]);
+    expect(zeroStderr).toContain('total.lines.covered must be > 0');
+
+    // Negative control 2: missing expected summary must fail with non-zero exit.
+    const missingDir = path.join(tempDir, 'summaries-missing');
+    writeSummary(missingDir, expected[0], JSON.stringify({ total: fileMetrics(12, 20) }));
+    let missingStderr = '';
+    expect(runCli(['--verify-shard-summaries', missingDir, '--expected-summaries', expected.join(',')], { writeStdout: () => {}, writeStderr: (s) => { missingStderr += s; } })).toBe(1);
+    expect(missingStderr).toContain(expected[1]);
+    expect(missingStderr).toContain('missing coverage-summary.json');
+
+    // Negative control 3: malformed expected summary must fail with non-zero exit.
+    const badDir = path.join(tempDir, 'summaries-bad');
+    writeSummary(badDir, expected[0], JSON.stringify({ total: fileMetrics(12, 20) }));
+    writeSummary(badDir, expected[1], '{not-json');
+    let badStderr = '';
+    expect(runCli(['--verify-shard-summaries', badDir, '--expected-summaries', expected.join(',')], { writeStdout: () => {}, writeStderr: (s) => { badStderr += s; } })).toBe(1);
+    expect(badStderr).toContain(expected[1]);
+    expect(badStderr).toContain('malformed JSON');
   });
 
   it('formats four global metrics and weighted bottom-10 directories including untested files and omitting 0/0 dirs', () => {
@@ -160,10 +203,12 @@ describe('coverage-summary (#4530)', () => {
 
     const unitJob = workflowJob('unit-and-component');
     expect(unitJob).toContain('--reporter=default --reporter=junit --outputFile.junit=test-results.xml');
-    expect(unitJob).toContain("github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=none'");
+    expect(unitJob).toContain("github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard'");
     expect(unitJob).toContain('name: coverage-blob-${{ matrix.os }}-${{ matrix.shard }}');
     expect(unitJob).toContain('path: .vitest/blob/blob-${{ matrix.shard }}-2.json');
     expect(unitJob).toContain('include-hidden-files: true');
+    expect(unitJob).toContain('name: coverage-shard-summary-${{ matrix.os }}-${{ matrix.shard }}');
+    expect(unitJob).toContain('path: coverage-shard/coverage-summary.json');
     expect(unitJob).toContain('retention-days: 7');
 
     const mergeJob = workflowJob('coverage-summary');
@@ -177,6 +222,10 @@ describe('coverage-summary (#4530)', () => {
     expect(mergeJob).toContain('pattern: coverage-blob-ubuntu-latest-*');
     expect(mergeJob).toContain('merge-multiple: true');
     expect(mergeJob).toContain('--verify-blobs .vitest/blob --expected-blobs blob-1-2.json,blob-2-2.json --step-summary');
+    expect(mergeJob).toContain('pattern: coverage-shard-summary-ubuntu-latest-*');
+    expect(mergeJob).toContain('path: coverage-shard-summaries');
+    expect(mergeJob).toContain('--verify-shard-summaries coverage-shard-summaries --expected-summaries coverage-shard-summary-ubuntu-latest-1,coverage-shard-summary-ubuntu-latest-2 --step-summary');
+    expect(mergeJob.indexOf('--verify-shard-summaries')).toBeLessThan(mergeJob.indexOf('--merge-reports=.vitest/blob'));
     expect(mergeJob).toContain('npx vitest run --merge-reports=.vitest/blob --reporter=default --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportsDirectory=coverage-merged');
     expect(mergeJob).toContain('node scripts/ci/coverage-summary.mjs --summary coverage-merged/coverage-summary.json --repo-root "$REPO_ROOT" --sha "$RUN_SHA" --step-summary');
 
