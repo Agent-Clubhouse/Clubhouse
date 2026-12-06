@@ -5,8 +5,9 @@ How Validate spends runners, and why. The constraint: this plan has about 60 con
 The rules, in short:
 - Linux gates every code PR. Windows runs everything on every push to `main` and daily, and on a PR when its diff is Windows-relevant or it carries `full-ci`.
 - A failed job on `main` or the daily run is reported on one open `ci-main-failure` issue, and fixed from there.
-- macOS runs only what genuinely differs on macOS: at most **2 short macOS jobs per PR**, neither of them the long pole.
-- The complete macOS matrix is still available with the `full-ci` label or a manual run.
+- macOS runs only what genuinely differs on macOS: at most **2 short macOS jobs per PR**, neither of them the long pole. **Both are paused** (`MACOS_PAUSED: 'true'` in the Plan step, since 2026-11-16), so today no hosted run starts a macOS job; see [Pausing macOS](#pausing-macos).
+- The complete macOS matrix is available with the `full-ci` label or a manual run when macOS isn't paused. While it is paused, only a manual run with **Run macOS jobs** checked starts macOS jobs.
+- No hosted job runs `vitest related` today. Linux and Windows run the whole unit suite, and the only related-tests step lives in the paused macOS unit job. For a quick local first answer use `npm run test:changed` ([Local first check](#local-first-check)).
 
 ## What runs when
 
@@ -20,6 +21,8 @@ The rules, in short:
 | Push to `main` | everything, plus the Linux package smoke test | macOS unit, plus macOS build if the push is macOS-relevant |
 | Daily, 07:00 UTC | everything, plus nightly Linux V8 coverage blobs merged by `coverage-summary` (`vitest --merge-reports`, #4530) and non-gating per-job slow unit-file step summaries (`scripts/ci/unit-slow-files-report.mjs`, partial visibility per job; #4810; scheduled Linux durations include V8 coverage instrumentation and are not comparable to uncovered benchmarks) | macOS unit and macOS build (when not paused). This catches runner-image and Xcode drift that no change would trigger, for about 12 macOS minutes a day. |
 | `stable-candidate.yml`, dispatched by hand | Linux and Windows package and launch | macOS package and launch. Nothing else runs, and nothing in Validate starts it |
+
+**While macOS is paused,** every macOS cell in this table, and in the macOS tables and sections below, describes the policy that applies when `MACOS_PAUSED` is set back to `'false'`. Hosted runs currently show the macOS jobs as skipped. See [Pausing macOS](#pausing-macos).
 
 **Pushes to main are an accepted tradeoff toward the macOS cut.** They run the same reduced macOS set as a PR: macOS unit, plus macOS build when the merged diff is macOS-relevant. The complete macOS matrix doesn't run on merges. Together with the daily run of both macOS jobs, that's the deliberate trade for the cut in macOS minutes.
 
@@ -105,15 +108,25 @@ The `changes` job classifies the diff with `node scripts/ci/classify-changes.mjs
 
     An unrelated edit to a file with a darwin branch elsewhere doesn't count, and neither does a darwin platform mock in a test.
 
-The macOS unit job needs no classification, because it runs on every code PR. Its fixed test list covers auto-update, the keychain, the login shell, the CLI paths, the FSEvents watchers (`goobers-service`, `file-watch-service`), the app menu, window chrome and shortcuts. `vitest related` adds the change's own tests.
+The macOS unit job needs no classification, because it runs on every code PR when macOS isn't paused (it is paused today; see [Pausing macOS](#pausing-macos)). Its fixed test list covers auto-update, the keychain, the login shell, the CLI paths, the FSEvents watchers (`goobers-service`, `file-watch-service`), the app menu, window chrome and shortcuts. `vitest related` adds the change's own tests. That is the only place a hosted job runs `vitest related`; Linux and Windows run the complete unit suite instead.
 
-The Squirrel code in `src/main/index.ts` is the Windows installer hook (`electron-squirrel-startup`). The macOS update path lives in `auto-update-service`, which the macOS unit job tests on every PR.
+The Squirrel code in `src/main/index.ts` is the Windows installer hook (`electron-squirrel-startup`). The macOS update path lives in `auto-update-service`, which the macOS unit job tests on every PR when it isn't paused.
 
 Over the 67 PRs measured in the 2026-10-16 historical baseline below, macOS build would have run on **12 (18%)**:
 - window and renderer chrome: 5;
 - darwin lines in telemetry install-kind, resource and bootstrap code: 3;
 - the Electron bump in #1941;
 - CI changes: 3.
+
+## Local first check
+
+Hosted Validate has no related-tests job for Linux or Windows (the only one is in the paused macOS unit job), so a quick answer before pushing comes from your own checkout. `npm run test:changed` runs `scripts/ci/related-tests.mjs`, which passes your staged, unstaged and untracked files to `vitest related --run`. With no changed files it skips Vitest.
+
+- `npm run test:changed -- --base origin/main` also includes the commits on your branch, by comparing from the merge base with that ref to your working tree. Fetch the ref first if needed.
+- It is a first answer, not a gate. `vitest related` follows static imports, so it can miss tests that read source files by path or reach a module only through a mock. Run `npm test` before merging; hosted gates are unchanged by it.
+- It is not the macOS unit job's step. That step selects only changed `src/` `.ts`/`.tsx` files in the PR or push range, and runs only when macOS is not paused.
+
+See CONTRIBUTING.md, "Testing".
 
 ## The test typecheck
 
@@ -140,6 +153,8 @@ Before it classifies anything, the `changes` job runs `node scripts/ci/check-win
 
 ## The two macOS jobs
 
+This section describes the jobs as configured. Both are skipped while macOS is paused ([Pausing macOS](#pausing-macos)).
+
 **macOS unit**, on every code PR (about 2.5 min). It skips the Electron download, then runs:
 - **The unit tests for code that behaves differently on macOS:**
   - `auto-update` (the apply test runs only on darwin);
@@ -150,7 +165,7 @@ Before it classifies anything, the `changes` job runs `node scripts/ci/check-win
   - `menu` (the app menu);
   - `renderer/chrome`;
   - the terminal `clipboard` and `keyboardShortcutsStore` (Cmd versus Ctrl).
-- **`vitest related` for the changed source files.**
+- **`vitest related` for the changed `src/` source files**, from the PR base or the push's `before` commit. It is the only hosted `vitest related` step; there is no Linux or Windows equivalent, and it does not run while macOS is paused. Locally, `npm run test:changed` does the same job for your working tree ([Local first check](#local-first-check)).
 
 **macOS build + E2E smoke**, only when the change is macOS-relevant (about 9 min).
 1. **`electron-forge package` for macOS:** asar, fuses, the `osxSign` config, and node-pty's darwin prebuild with the `fix-node-pty.js` spawn-helper fix.
@@ -165,9 +180,9 @@ Where a row says Windows runs "every PR", read it as: on every push to `main`, d
 | Previously tested on macOS, on every PR | Now covered by | Why that's equivalent |
 |---|---|---|
 | Typecheck | Linux typecheck, every PR | `tsc` output doesn't depend on the OS, and Linux paths are case-sensitive, so Linux catches more |
-| 2,077 unit/component files as of 2026-12-06 (`1,135` main [`1,104` `src/main/`, `31` `scripts/`], `700` renderer, `164` shared, `23` preload, `55` integration; ~560 in the 2026-10-16 baseline) | Linux (2 shards) and Windows (2 pooled shards + 2 isolated heavy jobs), every PR | They mock `process.platform` and use temp dirs, so they run identically on every OS |
-| Unit tests with darwin-only paths (Squirrel.Mac apply, keychain, login shell, `/opt/homebrew` CLI paths, FSEvents watcher, title bar, Cmd shortcuts, clipboard) | macOS unit, every PR | Same tests, on a real Mac, on every PR |
-| Unit tests affected by the change | macOS unit (`vitest related`), every PR, plus Linux and Windows | The change's tests also run on a Mac |
+| 2,147 unit/component files (source `da151b0b0`, count method below): `1,187` `main` project (`1,153` under `src/main/`, including `24` `*.git.test.ts` files that run in the `io` project, and `34` under `scripts/`), `712` renderer, `167` shared, `24` preload, `57` integration (`test/`). The 2026-10-16 baseline had ~560. | Linux (2 shards) and Windows (2 pooled shards + 2 isolated heavy jobs), every PR | They mock `process.platform` and use temp dirs, so they run identically on every OS |
+| Unit tests with darwin-only paths (Squirrel.Mac apply, keychain, login shell, `/opt/homebrew` CLI paths, FSEvents watcher, title bar, Cmd shortcuts, clipboard) | macOS unit, every PR when macOS isn't paused; **not run per PR or push while paused** | Same tests, on a real Mac, on every PR |
+| Unit tests affected by the change | Linux and Windows run the complete unit suite, which includes them. The macOS unit job's `vitest related` step is the only hosted related-tests selection and is paused. Locally: `npm run test:changed` | A related test is a subset of the full suite, so it is covered wherever the full suite runs; the Mac re-run applies only when macOS isn't paused |
 | macOS packaging (it ran inside every macOS E2E job) | macOS build, when packaging, dependency or chrome inputs change; also daily | Packaging only changes when its inputs change; daily covers runner-image drift |
 | Core E2E specs: 35 files in `e2e/e2e-shards.mjs` as of 2026-12-06 (~28 in the 2026-10-16 baseline; 87 E2E specs total across all E2E jobs) | Linux and Windows E2E, 3 shards each (lists in `e2e/e2e-shards.mjs`), every PR | The same specs; their only platform branch is Meta versus Control, which Linux and Windows run with Control |
 | macOS-specific E2E behaviour: traffic lights, title bar, app menu, Cmd shortcuts, node-pty spawn helper | macOS build smoke set, when chrome or keyboard code changes; also daily. Runs `default-shell-macos`, `smoke-blank-screen`, `popout-window`, `command-palette`, `find-replace` and `terminal` (covering both default-layout startup and classic window chrome/shortcuts) | Those specs on a real Mac, triggered by the changes that can break them |
@@ -176,6 +191,8 @@ Where a row says Windows runs "every PR", read it as: on every push to `main`, d
 | (new) Stable mode, `e2e/stable-mode.spec.ts` | Linux and Windows Stable-mode E2E, every PR; never macOS, not even on `full-ci` | Preview off and on, with no saved flags and with the saved state a beta leaves behind, through `CLUBHOUSE_TEST_STABLE_BUILD`. It runs unpackaged, so it proves the gates and not a packaged build. |
 | (new) Layout default, `e2e/layout-default.spec.ts` | In the same Stable-mode E2E job | Which layout each saved state starts on, the Display toggle across relaunches, and what a stable upgrader keeps. This build writes the state and reads it back, so no released build is upgraded. Specs that use legacy selectors pin `newChrome: false`. Its last group is a smoke of the default layout, on one launch: sidebar, New agent page, settings and command palette. That's thinner than the classic specs it sits beside. |
 | (new) Classic layout, `e2e/classic-specs.mjs` (7 files: 3 classic-only and 4 shared journeys; #2843) | Linux and Windows Classic layout E2E (1 shard per OS, list in `e2e/classic-specs.mjs`), every PR; never macOS | Specs launch on the new layout. This job sets `CLUBHOUSE_E2E_LAYOUT=classic`, runs only the list in `e2e/classic-specs.mjs`, and launches default to classic. It runs the classic-only specs and a few short journeys whose navigation differs on classic (navigation, project tabs, terminal, file preview). The specs moved to the new layout ran here too until their new-layout runs were stable. The specs for classic-only UI (agent list, rail, flyout) pin classic and run only here. So they no longer run on macOS, even on `full-ci`; none has a darwin branch. To run one locally: `CLUBHOUSE_E2E_LAYOUT=classic npx playwright test e2e/rail-pin.spec.ts`. `test/e2e-classic-layout.test.ts` keeps the files that still pin `newChrome: false` to a listed set. |
+
+**How the unit file count is made.** It is the number of tracked test files at the source SHA: `git ls-tree -r --name-only <sha> | grep -E '\.test\.tsx?$'`, grouped by top-level directory. At `da151b0b0` every match is under `src/main/`, `scripts/`, `src/renderer/`, `src/shared/`, `src/preload/` or `test/`, so the groups add up to the total with nothing left over. `scripts/` is counted: the `main` project includes `scripts/**/*.test.ts` alongside `src/main/**/*.test.ts` (`vitest.config.ts`), and `io` is the `src/main/**/*.git.test.ts` subset, so those 24 files are inside the `1,153` rather than extra. The hosted JUnit agrees: Validate run `47698847955` (head `367305e10`) reported 2,147 test files on each of Linux and Windows, summed over its two unit shards (plus, on Windows, the two heavy jobs). No test file was added, removed or renamed between `367305e10` and `da151b0b0`. Recount against the current SHA with the command above; the count moves with every PR that adds a test file.
 
 The one narrowing: a change that touches none of the triggers can't break the macOS-specific UI and packaging checks by construction. Even so, if a runner image or Xcode update changes behaviour, the daily run surfaces it within a day, and `full-ci` runs the complete macOS matrix on demand.
 
@@ -235,7 +252,7 @@ Times are active job execution (`started_at` to `completed_at`). Median per-job 
 | `Codex app-server schema drift` | Linux | 0.25 / 0.28 / 0.30 | Vendored binding check |
 | `Plan the run` / `Workflow lint (actionlint)` | Linux | 0.23 / 0.24 / 0.30 (`Plan`); 0.10 / 0.15 / 0.23 (`actionlint`) | Fast gating setup and workflow lint |
 
-Compared with the 2026-10-16 baseline below (~560 unit files, ~28 E2E specs), the test suite has grown to **2,077 unit files** and **87 E2E specs** across more parallel E2E jobs (including 6 Annex shards, 3 Chat shards, Stable-mode and Classic layout). Total runner-minutes are therefore higher (`~69` Linux runner-min on an ordinary PR; `~181` Linux+Windows runner-min on `main`), and **unit shards (~10–13 min)**—rather than `build` + E2E—are now the typical wall-clock long pole.
+Compared with the 2026-10-16 baseline below (~560 unit files, ~28 E2E specs), the test suite has grown to **2,077 unit files** (the count when these runs were taken; the current count and how it is made are in the [Coverage map](#coverage-map)) and **87 E2E specs** across more parallel E2E jobs (including 6 Annex shards, 3 Chat shards, Stable-mode and Classic layout). Total runner-minutes are therefore higher (`~69` Linux runner-min on an ordinary PR; `~181` Linux+Windows runner-min on `main`), and **unit shards (~10–13 min)**—rather than `build` + E2E—are now the typical wall-clock long pole.
 
 ## Historical baseline (2026-10-16, pre-#1984 / #1984 transition)
 
