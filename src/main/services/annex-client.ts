@@ -149,12 +149,23 @@ import {
   writeRemoteSourceSkill,
 } from './annex-plugin-agent-config-client';
 import {
+  checkRemoteDispatcherBehavior,
+  completeRemoteDispatcherSetup,
+  followRemoteDispatcherLeadAgain,
   listRemoteConnectableAgents,
+  queueRemoteMessageForLead,
   readRemoteAgentCard,
+  readRemoteDispatcherLead,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
+  setRemoteDispatcherLead,
+  setRemoteDispatcherSetupStatus,
+  takeBackRemoteDispatcherFromLead,
+  tryRemoteDispatcherPersonality,
 } from './annex-dispatcher-parity-client';
 import type { AgentCardFields } from '../../shared/dispatcher-agent-card';
+import type { DispatcherBehavior } from '../../shared/dispatcher-behavior';
+import type { DispatcherSetupInput, DispatcherSetupStatus, TryItOutRequest } from '../../shared/dispatcher-setup';
 import {
   copyRemoteLegacyDefaultsIntoAgent,
   describeRemoteLegacyDefaults,
@@ -4081,6 +4092,24 @@ export const remoteDispatcherParity = {
     saveRemoteAgentCard(requestSatelliteRaw, machine, agentId, fields),
   getTeaching: (machine: string) =>
     readRemoteDispatcherTeaching(requestSatelliteRaw, machine),
+  checkBehavior: (machine: string, provider: string, level: DispatcherBehavior) =>
+    checkRemoteDispatcherBehavior(requestSatelliteRaw, machine, provider, level),
+  setSetupStatus: (machine: string, status: Exclude<DispatcherSetupStatus, 'pending'>) =>
+    setRemoteDispatcherSetupStatus(requestSatelliteRaw, machine, status),
+  completeSetup: (machine: string, input: DispatcherSetupInput) =>
+    completeRemoteDispatcherSetup(requestSatelliteRaw, machine, input),
+  tryPersonality: (machine: string, req: TryItOutRequest) =>
+    tryRemoteDispatcherPersonality(requestSatelliteRaw, machine, req),
+  getLead: (machine: string) =>
+    readRemoteDispatcherLead(requestSatelliteRaw, machine),
+  setLead: (machine: string, leadMachine: string | null) =>
+    setRemoteDispatcherLead(requestSatelliteRaw, machine, leadMachine),
+  takeBack: (machine: string) =>
+    takeBackRemoteDispatcherFromLead(requestSatelliteRaw, machine),
+  followAgain: (machine: string) =>
+    followRemoteDispatcherLeadAgain(requestSatelliteRaw, machine),
+  queueForLead: (machine: string, text: string) =>
+    queueRemoteMessageForLead(requestSatelliteRaw, machine, text),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

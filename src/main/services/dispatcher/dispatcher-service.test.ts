@@ -1394,6 +1394,97 @@ describe('personality and first-run setup (#3047)', () => {
       name: 'Rosie', color: 'rose', provider: 'claude-code', behavior: 'standard', personality: DEFAULT_DISPATCHER_PERSONALITY,
     })).rejects.toThrow('Turn on the Dispatcher first');
   });
+
+  it('aborts completeDispatcherSetup with zero writes when assertCurrent revokes while waiting on the queue (#4663)', async () => {
+    await svc.setDispatcherEnabled(true);
+    await settle();
+    const beforeName = h.agents.get(dispatcherDir())?.[0].name;
+    const beforeSetup = getSettings().setup;
+    const beforeBehavior = getSettings().behavior;
+
+    // Hold the Dispatcher queue with a prior in-flight operation.
+    let releaseQueue!: () => void;
+    const blocker = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    const origUpdate = agentConfig.updateDurable;
+    let heldOnce = false;
+    vi.mocked(agentConfig.updateDurable).mockImplementationOnce(async (...args) => {
+      heldOnce = true;
+      await blocker;
+      return origUpdate(...args);
+    });
+    const first = svc.completeDispatcherSetup({
+      name: 'First', color: 'indigo', provider: 'claude-code', behavior: 'standard', personality: DEFAULT_DISPATCHER_PERSONALITY,
+    });
+    await vi.waitFor(() => expect(heldOnce).toBe(true));
+
+    // Enqueue a second setup behind the first, then revoke before it starts running.
+    let allowed = true;
+    const second = svc.completeDispatcherSetup(
+      {
+        name: 'Revoked',
+        color: 'rose',
+        image: 'data:image/png;base64,AAAA',
+        provider: 'claude-code',
+        behavior: 'thorough',
+        personality: { preset: 'custom', text: 'Should not write.' },
+      },
+      { assertCurrent: () => { if (!allowed) throw new Error('revoked_in_queue'); } },
+    );
+    allowed = false;
+    releaseQueue();
+
+    await first;
+    await expect(second).rejects.toThrow('revoked_in_queue');
+    await settle();
+
+    // Only First's changes exist; none of Revoked's identity/icon/behavior/personality wrote.
+    expect(h.agents.get(dispatcherDir())?.[0].name).toBe('First');
+    expect(h.agents.get(dispatcherDir())?.[0].name).not.toBe('Revoked');
+    expect(h.agents.get(dispatcherDir())?.[0].icon).toBeUndefined();
+    expect(getSettings().behavior).toBe('standard');
+    expect(getSettings().personality?.text).not.toBe('Should not write.');
+    expect(beforeName).toBeDefined();
+    expect(beforeSetup).toBeUndefined();
+    expect(beforeBehavior).toBeUndefined();
+  });
+
+  it('completes setup, applies Behavior models and emits changed when revocation happens after writes start (#4663)', async () => {
+    await svc.setDispatcherEnabled(true);
+    await settle();
+
+    let allowed = true;
+    const origUpdate = agentConfig.updateDurable;
+    vi.mocked(agentConfig.updateDurable).mockImplementationOnce(async (...args) => {
+      // Simulate revocation occurring mid-write after the initial queue-entry assertCurrent passed.
+      allowed = false;
+      return origUpdate(...args);
+    });
+    const observed: Array<{ name?: string; status?: string; behavior?: string }> = [];
+    const off = svc.onDispatcherChanged((state) => {
+      observed.push({ name: state.config?.name, status: state.setup.status, behavior: state.behavior.level });
+    });
+
+    try {
+      const next = await svc.completeDispatcherSetup(
+        {
+          name: 'Committed',
+          color: 'rose',
+          provider: 'claude-code',
+          behavior: 'thorough',
+          personality: { preset: 'custom', text: 'Direct and clear.' },
+        },
+        { assertCurrent: () => { if (!allowed) throw new Error('revoked_before_write'); } },
+      );
+      await settle();
+
+      expect(next.setup.status).toBe('done');
+      expect(getSettings().setup?.status).toBe('done');
+      expect(h.agents.get(dispatcherDir())?.[0]).toMatchObject({ name: 'Committed', model: 'opus', effort: 'xhigh' });
+      expect(observed).toContainEqual({ name: 'Committed', status: 'done', behavior: 'thorough' });
+    } finally {
+      off();
+    }
+  });
 });
 
 describe('Choose models yourself (#3191)', () => {
