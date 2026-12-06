@@ -127,7 +127,7 @@ test.describe('Explorer Tabs', () => {
   test('defaults to agents tab', async () => {
     // Make sure a project is active
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-a');
 
     await expectTitle('Agents');
     if (await isNewLayout(window)) {
@@ -136,7 +136,7 @@ test.describe('Explorer Tabs', () => {
     }
   });
 
-  test('agents tab shows agent list or no-active-agent placeholder', async () => {
+  test('agents tab shows agent list and no-active-agent placeholder', async () => {
     if (await isNewLayout(window)) {
       // The tree is the agent list, and with the project's header selected
       // (no agent open) the pane is the project's start page.
@@ -145,52 +145,58 @@ test.describe('Explorer Tabs', () => {
       return;
     }
 
-    // Either the agent-list panel or the no-active-agent view should be visible
-    const agentList = window.locator('[data-testid="agent-list"]');
-    const noAgent = window.locator('[data-testid="no-active-agent"]');
-
-    const listVisible = await agentList.isVisible({ timeout: 3_000 }).catch(() => false);
-    const noAgentVisible = await noAgent.isVisible({ timeout: 3_000 }).catch(() => false);
-
-    expect(listVisible || noAgentVisible).toBe(true);
+    // Classic layout renders both the agent-list accessory panel and the
+    // no-active-agent main pane simultaneously when the active fixture project
+    // has no agents.
+    await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
+    await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
   });
 
   test('settings toggle opens settings view', async () => {
     await window.locator('[data-testid="nav-settings"]').click();
-    await window.waitForTimeout(500);
 
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
     await expectTitle('Settings');
-    if (await isNewLayout(window)) await expect(window.getByTestId('settings-nav')).toBeVisible();
+    if (await isNewLayout(window)) await expect(window.getByTestId('settings-nav')).toBeVisible({ timeout: 5_000 });
   });
 
   test('settings toggle again returns to previous tab', async () => {
     await window.locator('[data-testid="nav-settings"]').click();
-    await window.waitForTimeout(500);
 
-    // Should return to agents (or whatever the previous tab was)
+    // Should return to agents (the previous tab on project-a)
+    await expect(window.getByTestId('settings-shell')).toBeHidden({ timeout: 5_000 });
     await expectTitleNot('Settings');
+    await expectTitle('Agents');
     if (await isNewLayout(window)) {
-      await expectTitle('Agents');
-      await expect(window.getByTestId('project-tree')).toBeVisible();
+      await expect(window.getByTestId('settings-nav')).toBeHidden({ timeout: 5_000 });
+      await expect(window.getByTestId('project-tree')).toBeVisible({ timeout: 5_000 });
+    } else {
+      await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
     }
   });
 
   test('help toggle opens help view', async () => {
     await window.locator('[data-testid="nav-help"]').click();
-    await window.waitForTimeout(500);
 
     await expectTitle('Help');
-    if (await isNewLayout(window)) await expect(window.getByTestId('help-nav')).toBeVisible();
+    if (await isNewLayout(window)) {
+      await expect(window.getByTestId('help-nav')).toBeVisible({ timeout: 5_000 });
+    } else {
+      await expect(window.getByPlaceholder('Search help...')).toBeVisible({ timeout: 5_000 });
+    }
   });
 
   test('help toggle again returns to previous tab', async () => {
     await window.locator('[data-testid="nav-help"]').click();
-    await window.waitForTimeout(500);
 
     await expectTitleNot('Help');
+    await expectTitle('Agents');
     if (await isNewLayout(window)) {
-      await expectTitle('Agents');
-      await expect(window.getByTestId('project-tree')).toBeVisible();
+      await expect(window.getByTestId('help-nav')).toBeHidden({ timeout: 5_000 });
+      await expect(window.getByTestId('project-tree')).toBeVisible({ timeout: 5_000 });
+    } else {
+      await expect(window.getByPlaceholder('Search help...')).toBeHidden({ timeout: 5_000 });
+      await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
     }
   });
 });
@@ -203,18 +209,15 @@ test.describe('Per-Project Tab Persistence', () => {
   test('switching project restores its saved tab', async () => {
     // Navigate to project-a -> agents tab (default)
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
     await assertActiveProject(window, 'project-a');
     await expectTitle('Agents');
 
     // Navigate to project-b
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
     await assertActiveProject(window, 'project-b');
 
     // Switch back to project-a, which should still be on agents
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
     await assertActiveProject(window, 'project-a');
     await expectTitle('Agents');
   });
@@ -222,7 +225,7 @@ test.describe('Per-Project Tab Persistence', () => {
   test('new project defaults to agents tab', async () => {
     // project-b was never explicitly set to a tab, so it should default to agents
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-b');
 
     await expectTitle('Agents');
   });
@@ -231,19 +234,21 @@ test.describe('Per-Project Tab Persistence', () => {
     test.skip(await isNewLayout(window), 'Clicks a rail project while Settings is open; on the new layout Settings takes the sidebar, so no project row is there to click.');
     // Go to project-a (should be on agents)
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-a');
+    await expectTitle('Agents');
 
     // Open settings
     await window.locator('[data-testid="nav-settings"]').click();
-    await window.waitForTimeout(500);
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
     await expectTitle('Settings');
 
     // Now switch to project-b, which should restore project-b's tab, not settings
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
 
     await assertActiveProject(window, 'project-b');
+    await expect(window.getByTestId('settings-shell')).toBeHidden({ timeout: 5_000 });
     await expectTitleNot('Settings');
+    await expectTitle('Agents');
   });
 
   test('new layout: closing Settings returns to the project\'s tab', async () => {
@@ -284,31 +289,21 @@ test.describe('Cross-Project Agent Guard', () => {
   test('agent from project-a is not shown when project-b is active', async () => {
     // When on project-b, the main content should never show an agent from project-a
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-b');
 
     if (await isNewLayout(window)) {
       // With project-b's header selected the pane is project-b's own start page.
-      await assertActiveProject(window, 'project-b');
       const startPage = window.getByTestId('start-page');
       await expect(startPage).toBeVisible({ timeout: 5_000 });
       await expect(startPage.getByRole('heading', { level: 1 })).toHaveText('project-b');
       return;
     }
 
-    // The no-active-agent placeholder should be visible (no agents in project-b)
-    // or the agent list should only show project-b agents
-    const noAgent = window.locator('[data-testid="no-active-agent"]');
-    const terminalView = window.locator('[data-testid="agent-terminal-view"]');
-
-    const noAgentVisible = await noAgent.isVisible({ timeout: 3_000 }).catch(() => false);
-    const terminalVisible = await terminalView.isVisible({ timeout: 1_000 }).catch(() => false);
-
-    // If a terminal is shown, verify it's for the right project
-    // If no agent, the guard is working correctly
-    if (!terminalVisible) {
-      // No terminal showing, as expected for a project with no agents
-      expect(noAgentVisible).toBe(true);
-    }
+    // Classic layout: project-b fixture has no agents, so the main pane must
+    // render the no-active-agent placeholder and never an agent terminal view.
+    await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
+    await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
+    await expect(window.getByTestId('agent-terminal-view')).toHaveCount(0);
   });
 });
 
@@ -334,17 +329,14 @@ test.describe('Keyboard Shortcuts', () => {
 
     // Switch to the second project first
     await projectBtns.nth(1).click();
-    await window.waitForTimeout(500);
     await expectTitle(secondTitle!);
 
     // Press Cmd+Option+1 to switch to first project
     await window.keyboard.press('Meta+Alt+1');
-    await window.waitForTimeout(500);
     await expectTitle(firstTitle!);
 
     // Press Cmd+Option+2 to switch to second project
     await window.keyboard.press('Meta+Alt+2');
-    await window.waitForTimeout(500);
     await expectTitle(secondTitle!);
   });
 
@@ -364,7 +356,6 @@ test.describe('No Home', () => {
 
   test('clicking a project restores its saved tab', async () => {
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
 
     await assertActiveProject(window, 'project-a');
     // Should restore to agents tab (the default/saved tab)
@@ -381,18 +372,18 @@ test.describe('Settings Context', () => {
     test.skip(await isNewLayout(window), 'Clicks a rail project while Settings is open; on the new layout Settings takes the sidebar, so no project row is there to click.');
     // Navigate to project-a
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-a');
 
     // Open settings
     await window.locator('[data-testid="nav-settings"]').click();
-    await window.waitForTimeout(500);
+    await expect(window.getByTestId('settings-shell')).toBeVisible({ timeout: 5_000 });
     await expectTitle('Settings');
 
     // Click project-b, which should exit settings and show project-b's view
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(500);
 
     await assertActiveProject(window, 'project-b');
+    await expect(window.getByTestId('settings-shell')).toBeHidden({ timeout: 5_000 });
     await expectTitleNot('Settings');
   });
 
@@ -400,14 +391,14 @@ test.describe('Settings Context', () => {
     test.skip(await isNewLayout(window), 'Clicks a rail project while Help is open; on the new layout Help takes the sidebar, so no project row is there to click.');
     // Open help
     await window.locator('[data-testid="nav-help"]').click();
-    await window.waitForTimeout(500);
+    await expect(window.getByPlaceholder('Search help...')).toBeVisible({ timeout: 5_000 });
     await expectTitle('Help');
 
     // Click project-a, which should exit help
     await selectProject(window, 'project-a');
-    await window.waitForTimeout(500);
 
     await assertActiveProject(window, 'project-a');
+    await expect(window.getByPlaceholder('Search help...')).toBeHidden({ timeout: 5_000 });
     await expectTitleNot('Help');
   });
 
@@ -448,7 +439,8 @@ test.describe('Settings Context', () => {
 
 test.describe('Rapid Switching', () => {
   test('rapid back-and-forth does not corrupt state', async () => {
-    if (await isNewLayout(window)) await showProjectTree(window);
+    const newLayout = await isNewLayout(window);
+    if (newLayout) await showProjectTree(window);
     const projA = await projectButton(window, 'project-a');
     const projB = await projectButton(window, 'project-b');
 
@@ -458,13 +450,23 @@ test.describe('Rapid Switching', () => {
       await projB.click();
     }
 
-    // Wait for things to settle
+    // Immediate landing state after the final click (project-b, Agents tab)
+    await assertActiveProject(window, 'project-b');
+    await expectTitle('Agents');
+
+    // Negative observation window: confirm delayed async project-switch effects
+    // from earlier clicks do not flip or corrupt the settled selection.
     await window.waitForTimeout(1_000);
 
-    // Should be on project-b (last click)
+    // Should still be on project-b (last click) and a valid Agents tab
     await assertActiveProject(window, 'project-b');
-
-    // Should be on a valid tab (agents)
     await expectTitle('Agents');
+    if (newLayout) {
+      await expectStartPage('project-b');
+      await expect(projA).toHaveAttribute('data-active', 'false');
+    } else {
+      await expect(window.getByTestId('agent-list')).toBeVisible({ timeout: 5_000 });
+      await expect(window.getByTestId('no-active-agent')).toBeVisible({ timeout: 5_000 });
+    }
   });
 });
