@@ -18,7 +18,7 @@ export function RemoteStartupStatusPanel() {
     {peer && <SelectedStartup key={JSON.stringify([peer.fingerprint, peer.connectionGeneration, peer.needsPairing])} fingerprint={peer.fingerprint} name={peer.alias} />}
   </SettingsSection>;
 }
-function SelectedStartup({ fingerprint, name }: { fingerprint: string; name: string }) {
+export function SelectedStartup({ fingerprint, name }: { fingerprint: string; name: string }) {
   const [value, setValue] = useState<StartupStatus | null>(null), [error, setError] = useState(false);
   const [refresh, reload] = useState(0), [busy, setBusy] = useState(false);
   useEffect(() => {

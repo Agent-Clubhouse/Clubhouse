@@ -1,0 +1,778 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { emptyUsageTotals } from '../../../shared/dispatcher-usage';
+import type { RemoteAppSetting, RemoteAppSettings } from '../../../shared/remote-app-settings';
+import { MainContentView } from '../../panels/MainContentView';
+import { SettingsNav } from '../../chrome/sidebar/SettingsNav';
+import { useUIStore } from '../../stores/uiStore';
+import { useProjectStore } from '../../stores/projectStore';
+import { useAnnexClientStore } from '../../stores/annexClientStore';
+import { useAnnexStore } from '../../stores/annexStore';
+import { namespacedProjectId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
+import { useChromeFlagStore } from '../../chrome/chromeFlag';
+import { useChromeStore } from '../../chrome/chromeStore';
+import { useDispatcherStore } from '../dispatcher/dispatcherStore';
+import { useRemoteDispatcherSelection } from '../dispatcher/remoteDispatcherSelection';
+import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
+import { remoteCommand, remoteRead } from '../../services/remote-commands';
+import { useSettingsHostStore } from './settingsHostStore';
+import { remoteChannelReason, remoteControlReason, remoteSurfaceReason } from './remoteCapabilityReasons';
+
+vi.mock('../../services/remote-commands', () => ({ remoteCommand: vi.fn(), remoteRead: vi.fn() }));
+
+const rev = (c = 'a') => c.repeat(64);
+const appSettings = (catalog: RemoteAppSetting[] = []): RemoteAppSettings => ({
+  version: 1,
+  revision: rev('a'),
+  richChatContent: { stored: true, effective: true, source: 'saved' },
+  startup: { safeMode: false },
+  catalog,
+});
+
+const dispatcherData = () => ({
+  agentId: 'host-dispatcher',
+  behavior: { value: 'standard', choices: [{ id: 'standard', label: 'Standard' }] },
+  identity: { name: { value: 'Host Dispatcher', maxLength: 80 }, color: { value: 'blue' }, emoji: { value: null } },
+  personality: { value: { preset: 'custom', text: 'Keep custom host text.' }, maxLength: 4000 },
+  models: {
+    byHand: false,
+    note: 'Model note',
+    roles: [{ id: 'chat', label: 'Talking with you', pick: { provider: 'codex-cli', model: 'host-model', effort: null, contextWindow: null } }],
+  },
+  usage: { day: '2026-12-02', conversations: { ...emptyUsageTotals(), turns: 3, input: 1200 }, background: emptyUsageTotals() },
+  clearChat: { expectedState: 'clear-token' },
+  forgetEverything: { expectedState: 'forget-token' },
+});
+
+const routingData = () => ({
+  revision: 'revision-1',
+  auto: { scopes: { app: { value: false, editable: true } } },
+  copilotAuto: true,
+  providers: {
+    'codex-cli': {
+      autoEligible: true,
+      cells: { medium: { editable: true, effective: { model: 'host-model', effort: null } } },
+      choices: { models: [{ id: 'host-model', label: 'Host model', efforts: ['high'] }, { id: 'other-model', label: 'Other model', efforts: [] }] },
+    },
+  },
+});
+
+const withRules = (id = 'host-rule') => ({
+  ...routingData(),
+  serverTime: '2026-12-03T12:00:00.000Z',
+  autoRules: {
+    editable: true,
+    rules: [{
+      id,
+      provider: 'codex-cli',
+      startMs: Date.parse('2026-12-03T11:00:00Z'),
+      endMs: Date.parse('2026-12-03T13:00:00Z'),
+      createdAtMs: 0,
+      zone: 'America/Los_Angeles',
+    }],
+  },
+});
+
+const withBudget = () => ({
+  ...routingData(),
+  serverTime: '2026-12-03T12:00:00.000Z',
+  autoBudget: {
+    invalid: false,
+    policy: { version: 1, enabled: true, reserves: { 'claude-code': 30, 'codex-cli': 0 } },
+  },
+  providers: {
+    'codex-cli': {
+      ...routingData().providers['codex-cli'],
+      enabled: true,
+      available: false,
+      autoCandidate: false,
+    },
+  },
+});
+
+const miniProjectId = namespacedProjectId('mini', 'proj-mini');
+const studioProjectId = namespacedProjectId('studio', 'proj-studio');
+
+function seedSatellites() {
+  useAnnexClientStore.setState({
+    satellites: [
+      {
+        id: 'mini',
+        alias: 'Mac Mini',
+        fingerprint: 'fp-mini',
+        state: 'connected',
+        connectionGeneration: 1,
+        snapshot: { dispatcher: { enabled: true } } as never,
+        host: '127.0.0.1',
+        mainPort: 1,
+        pairingPort: 2,
+        icon: '',
+        color: 'blue',
+        lastError: null,
+      },
+      {
+        id: 'studio',
+        alias: 'Mac Studio',
+        fingerprint: 'fp-studio',
+        state: 'connected',
+        connectionGeneration: 1,
+        snapshot: { dispatcher: { enabled: true } } as never,
+        host: '127.0.0.2',
+        mainPort: 1,
+        pairingPort: 2,
+        icon: '',
+        color: 'emerald',
+        lastError: null,
+      },
+    ],
+  });
+  useRemoteProjectStore.setState({
+    satelliteProjects: {
+      mini: [{ id: miniProjectId, name: 'Mini Repo', path: '/srv/mini', remote: true, satelliteId: 'mini', satelliteName: 'Mac Mini' }],
+      studio: [{ id: studioProjectId, name: 'Studio Repo', path: '/srv/studio', remote: true, satelliteId: 'studio', satelliteName: 'Mac Studio' }],
+    },
+  });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useChromeFlagStore.setState({ enabled: true });
+  useChromeStore.setState({ pinnedProjectIds: [], newAgent: null });
+  useDispatcherStore.getState().setState(DISPATCHER_OFF);
+  useRemoteDispatcherSelection.getState().select(null);
+  useProjectStore.setState({
+    projects: [{ id: 'local-proj', name: 'Local App', path: '/local' }],
+    activeProjectId: 'local-proj',
+    projectsLoaded: true,
+  });
+  useUIStore.setState({
+    explorerTab: 'agents',
+    previousExplorerTab: null,
+    activeHostId: null,
+    dispatcherOpen: false,
+    settingsContext: 'app',
+    settingsSubPage: 'dispatcher',
+  });
+  useSettingsHostStore.setState({ hostId: null });
+  useAnnexClientStore.setState({ satellites: [] });
+  useRemoteProjectStore.setState({ satelliteProjects: {} });
+
+  vi.mocked(remoteRead).mockImplementation(async (_id, resource) => (resource === 'dispatcher-settings' ? dispatcherData() : routingData()) as never);
+  vi.mocked(remoteCommand).mockReset();
+
+  window.clubhouse.annexClient.getAppSettings = vi.fn(async () => appSettings());
+  window.clubhouse.annexClient.patchAppSettings = vi.fn(async () => appSettings());
+  window.clubhouse.annexClient.onSatelliteEvent = vi.fn(() => () => {});
+  window.clubhouse.annexClient.getAgentAppDefaults = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'unreadable' } as never));
+  window.clubhouse.annexClient.getNotificationSettings = vi.fn(async () => ({ version: 1, state: 'unavailable', reason: 'invalid' } as never));
+  window.clubhouse.annexClient.getManagedLibrary = vi.fn(async (_h, q) => ({
+    version: 1,
+    state: 'recorded',
+    kind: q.kind,
+    offset: 0,
+    total: 1,
+    next: null,
+    selection: 'sel-1',
+    rows: [{ id: 'part-1', name: 'Shared Prompt', revision: 2, builtin: false, source: 'user', description: 'Host note' }],
+  } as never));
+  window.clubhouse.annexClient.getOtherAppPreferences = vi.fn(async () => ({
+    version: 1,
+    update: { version: 1, state: 'unavailable', reason: 'unreadable' },
+    clipboard: { version: 1, state: 'recorded', clipboardCompat: { stored: { state: 'stored', value: true }, default: { value: false, platform: 'darwin' }, resolved: { state: 'resolved', value: true, source: 'saved' } } },
+    editor: {
+      version: 1,
+      editorCommand: { stored: { state: 'stored', value: 'code' }, default: 'code', resolved: { state: 'resolved', value: 'code', source: 'saved' } },
+      editorName: { stored: { state: 'stored', value: 'VS Code' }, default: 'VS Code', resolved: { state: 'resolved', value: 'VS Code', source: 'saved' } },
+    },
+  } as never));
+  window.clubhouse.annexClient.projectManagement = vi.fn(async () => ({ status: 'completed', computer: 'Mac Mini', imports: [] } as never));
+  window.clubhouse.annexClient.helperSettings = vi.fn(async () => ({
+    defaultTemplate: 'default',
+    templateChoice: false,
+    globalHelperCap: 10,
+    templates: [{ id: 'default', name: 'Default' }],
+  }));
+  window.clubhouse.annexClient.actionsCatalog = vi.fn(async () => ({
+    actions: [],
+    usage: [],
+    context: { projects: [], agents: [], devices: [], groupProjects: [], orchestrators: [] },
+  }));
+  window.clubhouse.annexClient.folderSettingsRead = vi.fn(async () => ({ settings: [], truncated: false } as never));
+  window.clubhouse.annexClient.hostAvailability = vi.fn(async () => ({
+    revision: rev('b'),
+    keepAwake: { supported: true, requested: false, active: false },
+    startAtLogin: { supported: true, openAtLogin: false, status: 'disabled' },
+  } as never));
+  window.clubhouse.annexClient.startupStatus = vi.fn(async () => ({ phase: 'ready', safeMode: false } as never));
+  window.clubhouse.annexClient.soundPackImportCapabilities = vi.fn(async () => ({ supported: true, maxBytes: 1024, maxFiles: 5, extensions: ['.mp3'] } as never));
+  window.clubhouse.annexClient.soundPackImportCatalog = vi.fn(async () => ({ packs: [] } as never));
+  window.clubhouse.project.listImports = vi.fn(async () => ({ ok: true as const, value: [] }));
+});
+
+afterEach(() => {
+  cleanup();
+  useSettingsHostStore.setState({ hostId: null });
+  useChromeFlagStore.setState({ enabled: false });
+});
+
+describe('Settings computer selector and Editing label (#4700)', () => {
+  it('hides the computer selector when no paired computers exist', () => {
+    useUIStore.setState({ explorerTab: 'settings', settingsSubPage: 'updates' });
+    render(<MainContentView />);
+    expect(screen.queryByTestId('settings-host-bar')).not.toBeInTheDocument();
+  });
+
+  it('defaults to the currently displayed paired computer when entering Settings and shows persistent Editing label', async () => {
+    seedSatellites();
+    useProjectStore.setState({ activeProjectId: miniProjectId });
+    useUIStore.setState({ explorerTab: 'agents', activeHostId: 'mini', settingsSubPage: 'dispatcher' });
+
+    act(() => { useUIStore.getState().toggleSettings(); });
+
+    render(<MainContentView />);
+    expect(screen.getByTestId('settings-host-bar')).toBeVisible();
+    expect(screen.getByTestId('settings-computer-select')).toHaveValue('mini');
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    expect(await screen.findByRole('textbox', { name: 'Dispatcher name' })).toHaveValue('Host Dispatcher');
+    expect(remoteRead).toHaveBeenCalledWith('mini', 'dispatcher-settings');
+  });
+
+  it('defaults to this computer when entering Settings from a local project', () => {
+    seedSatellites();
+    useProjectStore.setState({ activeProjectId: 'local-proj' });
+    useUIStore.setState({ explorerTab: 'agents', activeHostId: null, settingsSubPage: 'updates' });
+
+    act(() => { useUIStore.getState().toggleSettings(); });
+
+    render(<MainContentView />);
+    expect(screen.getByTestId('settings-computer-select')).toHaveValue('');
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing this computer');
+    expect(remoteRead).not.toHaveBeenCalled();
+  });
+
+  it('defaults to the selected remote Dispatcher computer when entering Settings from Dispatcher', () => {
+    seedSatellites();
+    useDispatcherStore.getState().setState({ ...DISPATCHER_OFF, enabled: true, flagOn: true, agentId: 'work', path: '/w', chatAgentId: 'disp', chatPath: '/c', config: null });
+    useRemoteDispatcherSelection.getState().select('FP-STUDIO');
+    useUIStore.setState({ explorerTab: 'agents', activeHostId: 'mini', dispatcherOpen: true, settingsSubPage: 'updates' });
+
+    act(() => { useUIStore.getState().toggleSettings(); });
+
+    render(<MainContentView />);
+    expect(screen.getByTestId('settings-computer-select')).toHaveValue('studio');
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Studio');
+  });
+
+  it('switches computers inside Settings, updates the Editing label, swaps SettingsNav projects, and falls back on unpairing', async () => {
+    seedSatellites();
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'dispatcher' });
+    useSettingsHostStore.getState().setHostId('mini');
+
+    render(<><SettingsNav /><MainContentView /></>);
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    expect(screen.getByTestId(`settings-nav-project-${miniProjectId}`)).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-nav-project-local-proj')).not.toBeInTheDocument();
+
+    // Open a remote project, then switch to another computer: project context resets cleanly to app.
+    fireEvent.click(screen.getByTestId(`settings-nav-project-${miniProjectId}`));
+    expect(useUIStore.getState().settingsContext).toBe(miniProjectId);
+
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: 'studio' } });
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Studio');
+    expect(useUIStore.getState().settingsContext).toBe('app');
+    expect(screen.getByTestId(`settings-nav-project-${studioProjectId}`)).toBeInTheDocument();
+
+    // Switch back to this computer.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: '' } });
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing this computer');
+    expect(screen.getByTestId('settings-nav-project-local-proj')).toBeInTheDocument();
+
+    // Select Mac Mini again and then unpair it: falls back to this computer.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: 'mini' } });
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    act(() => {
+      useAnnexClientStore.setState((s) => ({ satellites: s.satellites.filter((sat) => sat.id !== 'mini') }));
+    });
+    expect(useSettingsHostStore.getState().hostId).toBeNull();
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing this computer');
+  });
+
+  it('marks an offline or needs-pairing computer clearly in the header without firing remote reads', () => {
+    seedSatellites();
+    useAnnexClientStore.setState((s) => ({
+      satellites: s.satellites.map((sat) => (sat.id === 'mini' ? { ...sat, state: 'disconnected' as const } : sat)),
+    }));
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'dispatcher' });
+    useSettingsHostStore.getState().setHostId('mini');
+
+    render(<MainContentView />);
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    expect(screen.getByTestId('settings-host-status')).toHaveTextContent('Offline');
+    expect(remoteRead).not.toHaveBeenCalled();
+
+    act(() => {
+      useAnnexClientStore.setState((s) => ({
+        satellites: s.satellites.map((sat) => (sat.id === 'mini' ? { ...sat, state: 'connected' as const, needsPairing: true } : sat)),
+      }));
+    });
+    expect(screen.getByTestId('settings-host-status')).toHaveTextContent('Needs pairing');
+    expect(remoteRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the active Settings page and Annex pairing confirmation mounted when satellites transition 0 -> 1 -> 0', async () => {
+    const tlsFp = Array(32).fill('AB').join(':');
+    useAnnexStore.setState({
+      settings: { enableServer: true, enableClient: true, deviceName: 'Controller Mac', alias: 'Controller', icon: 'computer', color: 'indigo', autoReconnect: true },
+      status: {
+        advertising: true, port: 7432, pin: '123456', connectedCount: 0, fingerprint: 'ctrl-fp', alias: 'Controller', icon: 'computer', color: 'indigo',
+        pairingUrl: 'clubhousego://pair?v=1&host=127.0.0.1&port=7432', pairingHosts: ['127.0.0.1'], tlsCertificateFingerprint: tlsFp,
+      },
+      devices: [],
+      loadSettings: vi.fn(),
+      loadStatus: vi.fn(),
+      loadDevices: vi.fn(),
+    } as never);
+    useAnnexClientStore.setState({
+      satellites: [],
+      discoveredServices: [],
+      loadSatellites: vi.fn(),
+      scan: vi.fn(),
+      loadDiscovered: vi.fn(),
+      pairWithEndpoint: vi.fn(async () => {
+        // Pairing succeeds and broadcasts the first paired satellite (0 -> 1).
+        useAnnexClientStore.setState({
+          satellites: [{
+            id: 'sat-a',
+            alias: 'Studio A',
+            fingerprint: 'fp-sat-a',
+            state: 'connected',
+            snapshot: null,
+            host: '127.0.0.1',
+            mainPort: 7432,
+            pairingPort: 7433,
+            icon: 'computer',
+            color: 'indigo',
+            lastError: null,
+          }],
+        });
+        return { success: true, alias: 'Studio A' };
+      }),
+    } as never);
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'annex' });
+    render(<MainContentView />);
+
+    expect(screen.queryByTestId('settings-host-bar')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pair with another computer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Pair without a link' }));
+    const wizard = screen.getByTestId('pairing-wizard');
+    fireEvent.change(within(wizard).getByLabelText('Address and port', { exact: true }), { target: { value: '127.0.0.1:7432' } });
+    fireEvent.change(within(wizard).getByLabelText('Certificate fingerprint', { exact: true }), { target: { value: tlsFp } });
+    fireEvent.change(within(wizard).getByLabelText('One-time code', { exact: true }), { target: { value: '654321' } });
+    fireEvent.click(within(wizard).getByRole('button', { name: 'Pair manually' }));
+
+    // The PairingWizard confirmation and Done button must survive the 0 -> 1 satellite transition.
+    expect(await screen.findByText(/^Paired with Studio A/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+    expect(screen.getByTestId('settings-host-bar')).toBeVisible();
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing this computer');
+
+    // Removing the last paired device (1 -> 0) must also keep the wizard mounted until dismissed.
+    act(() => {
+      useAnnexClientStore.setState({ satellites: [] });
+    });
+    expect(screen.queryByTestId('settings-host-bar')).not.toBeInTheDocument();
+    expect(screen.getByText(/^Paired with Studio A/)).toBeInTheDocument();
+  });
+});
+
+describe('Remote Dispatcher page inside regular Settings (#4700)', () => {
+  beforeEach(() => {
+    seedSatellites();
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'dispatcher' });
+    useSettingsHostStore.getState().setHostId('mini');
+  });
+
+  it('edits Dispatcher identity, preserves refused drafts, confirms Clear chat and Forget everything, and never touches local IPC', async () => {
+    const localUsage = vi.spyOn(window.clubhouse.dispatcher, 'getUsage');
+    render(<MainContentView />);
+
+    const name = await screen.findByRole('textbox', { name: 'Dispatcher name' });
+    expect(name).toHaveValue('Host Dispatcher');
+    expect(screen.getByRole('table', { name: 'Dispatcher usage on Mac Mini' })).toBeInTheDocument();
+    expect(localUsage).not.toHaveBeenCalled();
+
+    vi.mocked(remoteCommand)
+      .mockRejectedValueOnce(new Error('Host refuses stale settings'))
+      .mockResolvedValueOnce({ ...dispatcherData(), identity: { ...dispatcherData().identity, name: { value: 'Changed', maxLength: 80 } } });
+    fireEvent.change(name, { target: { value: 'Changed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Dispatcher settings' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Host refuses stale settings');
+    expect(name).toHaveValue('Changed');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Dispatcher settings' }));
+    expect(await screen.findByText('Host confirmed the Dispatcher settings.')).toBeInTheDocument();
+    expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.update', name: 'Changed' });
+
+    // Confirm Forget everything with expectedState.
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1 });
+    fireEvent.click(screen.getByRole('button', { name: 'Forget everything' }));
+    expect(remoteCommand).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'forget-token' }));
+  });
+
+  it('fences Dispatcher usage across connection generation renewal and pairing ABA', async () => {
+    render(<MainContentView />);
+    await screen.findByRole('table', { name: 'Dispatcher usage on Mac Mini' });
+
+    const original = useAnnexClientStore.getState().satellites;
+    act(() => useAnnexClientStore.setState({ satellites: original.map((s) => ({ ...s, connectionGeneration: 2 })) }));
+    expect(screen.queryByRole('table', { name: 'Dispatcher usage on Mac Mini' })).not.toBeInTheDocument();
+
+    // Returning to the original generation does not resurrect stale usage.
+    act(() => useAnnexClientStore.setState({ satellites: original }));
+    expect(screen.queryByRole('table', { name: 'Dispatcher usage on Mac Mini' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    await screen.findByRole('table', { name: 'Dispatcher usage on Mac Mini' });
+  });
+
+  it('offers Forget everything while Dispatcher is off with confirmation (#4663)', async () => {
+    useAnnexClientStore.setState((s) => ({
+      satellites: s.satellites.map((sat) => (sat.id === 'mini' ? { ...sat, snapshot: { dispatcher: { enabled: false } } as never } : sat)),
+    }));
+    vi.mocked(remoteRead).mockResolvedValueOnce({ error: 'dispatcher_off', forgetEverything: { expectedState: 'off-token' } } as never);
+    render(<MainContentView />);
+    const forgetBtn = await screen.findByRole('button', { name: 'Forget everything' });
+    expect(screen.queryByRole('button', { name: 'Clear chat' })).not.toBeInTheDocument();
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ removed: 1 });
+    fireEvent.click(forgetBtn);
+    fireEvent.click(screen.getByTestId('confirm-destructive-confirm'));
+    await waitFor(() => expect(remoteCommand).toHaveBeenCalledWith('mini', { type: 'dispatcher.forgetEverything', expectedState: 'off-token' }));
+  });
+});
+
+describe('Remote Smart routing page inside regular Settings (#4700)', () => {
+  beforeEach(() => {
+    seedSatellites();
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'smart-selection' });
+    useSettingsHostStore.getState().setHostId('mini');
+  });
+
+  it('saves helper options and presets with revision, keeps unsaved presets across option saves, and clears CLI safely', async () => {
+    render(<MainContentView />);
+    const autoSwitch = await screen.findByRole('switch', { name: 'Allow automatic CLI selection' });
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Helper CLI' }), { target: { value: 'codex-cli' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Helper model' }), { target: { value: 'other-model' } });
+
+    fireEvent.click(autoSwitch);
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ ...routingData(), revision: 'revision-2', auto: { scopes: { app: { value: true, editable: true } } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save helper options' }));
+    await screen.findByText('Host confirmed the helper presets.');
+    expect(remoteCommand).toHaveBeenLastCalledWith('mini', { type: 'helperRouting.update', scope: 'app', revision: 'revision-1', auto: true });
+    expect(screen.getByRole('combobox', { name: 'Helper model' })).toHaveValue('other-model');
+
+    vi.mocked(remoteCommand).mockResolvedValueOnce(routingData());
+    fireEvent.click(screen.getByRole('button', { name: 'Save helper preset' }));
+    await waitFor(() => expect(remoteCommand).toHaveBeenLastCalledWith('mini', {
+      type: 'helperRouting.update',
+      scope: 'app',
+      revision: 'revision-2',
+      cells: [{ provider: 'codex-cli', difficulty: 'medium', model: 'other-model', effort: null }],
+    }));
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Helper CLI' }), { target: { value: '' } });
+    expect(screen.queryByRole('combobox', { name: 'Helper model' })).not.toBeInTheDocument();
+  });
+
+  it('fences quota, scheduled rules, and Auto budget across connection generation changes', async () => {
+    const combined = {
+      ...withRules(),
+      autoBudget: withBudget().autoBudget,
+      providers: {
+        'codex-cli': {
+          ...withRules().providers['codex-cli'],
+          ...withBudget().providers['codex-cli'],
+          quota: { state: 'known', source: 'cli_query', asOf: withRules().serverTime, weekly: { usedPercent: 42, resetsAt: null } },
+        },
+      },
+    };
+    vi.mocked(remoteRead).mockResolvedValue(combined as never);
+
+    render(<MainContentView />);
+    expect(await screen.findByRole('table', { name: 'Scheduled provider preferences on Mac Mini' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Helper provider quota on Mac Mini' })).toHaveTextContent('42% used');
+    expect(screen.getByRole('table', { name: 'Auto budget and providers on Mac Mini' })).toHaveTextContent('30% (saved)');
+
+    act(() => useAnnexClientStore.setState((s) => ({ satellites: s.satellites.map((sat) => ({ ...sat, connectionGeneration: 2 })) })));
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh host settings' }));
+    await screen.findByRole('table', { name: 'Scheduled provider preferences on Mac Mini' });
+    expect(screen.getAllByRole('table')).toHaveLength(3);
+  });
+});
+
+describe('Remote Updates, App catalog pages, Repository imports, and read-only inventory reasons (#4700)', () => {
+  beforeEach(() => {
+    seedSatellites();
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'updates' });
+    useSettingsHostStore.getState().setHostId('mini');
+  });
+
+  it('renders Updates with catalog toggles plus check/request/cancel commands without grant.answer', async () => {
+    const autoRow: RemoteAppSetting = { key: 'update.autoUpdate', revision: rev('c'), stored: false, effective: false, source: 'saved', writable: true };
+    vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue(appSettings([autoRow]));
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockResolvedValue({
+      ...appSettings([{ ...autoRow, stored: true, effective: true }]),
+      result: { status: 'completed' },
+    });
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'updates' });
+
+    render(<MainContentView />);
+    const toggle = await screen.findByRole('switch', { name: 'Automatic updates' });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledWith('fp-mini', {
+      version: 1,
+      expectedRevision: rev('c'),
+      key: 'update.autoUpdate',
+      value: true,
+    }));
+
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ state: 'ready', currentVersion: '1', availableVersion: '2', reason: null, downloadProgress: 100, request: null });
+    fireEvent.click(screen.getByRole('button', { name: 'Check for update' }));
+    const requestBtn = await screen.findByRole('button', { name: 'Request update' });
+
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: 'u-1', state: 'pending_approval', version: '2' });
+    fireEvent.click(requestBtn);
+    await screen.findByText('Waiting for approval');
+
+    vi.mocked(remoteCommand).mockResolvedValueOnce({ requestId: 'u-1', state: 'cancelled', version: '2' });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel update request' }));
+    await screen.findByText('Cancelled');
+    expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+  });
+
+  it('renders Helpers and Actions remotely without nested computer dropdowns', async () => {
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'helpers' });
+    const view = render(<MainContentView />);
+    await screen.findByTestId('remote-helpers-page');
+    expect(screen.queryByLabelText('Helpers computer')).not.toBeInTheDocument();
+    expect(screen.getByText(/Manage deleted helpers directly on Mac Mini/)).toBeInTheDocument();
+
+    act(() => useUIStore.getState().setSettingsSubPage('actions'));
+    await screen.findByTestId('settings-host-bar');
+    expect(screen.queryByLabelText('Actions computer')).not.toBeInTheDocument();
+    await waitFor(() => expect(window.clubhouse.annexClient.actionsCatalog).toHaveBeenCalledWith('fp-mini'));
+    view.unmount();
+  });
+
+  it('renders Display, Switch agents, Managed library, Editor, Keyboard shortcuts, Usage, Feedback, and What\'s new with read-only inventory reasons', async () => {
+    const pages: Array<[import('../../../shared/types').SettingsSubPage, string]> = [
+      ['display', 'remote-display-settings'],
+      ['managed-switch', 'remote-managed-switch-settings'],
+      ['managed-blocks', 'remote-managed-block-settings'],
+      ['editor', 'remote-editor-settings'],
+      ['keyboard-shortcuts', 'remote-keyboard-shortcuts-settings'],
+      ['usage', 'remote-usage-settings'],
+      ['feedback', 'remote-feedback-settings'],
+      ['whats-new', 'remote-whats-new-settings'],
+    ];
+
+    for (const [subPage, testId] of pages) {
+      useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: subPage });
+      const view = render(<MainContentView />);
+      expect(await screen.findByTestId(testId)).toBeInTheDocument();
+      expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+      view.unmount();
+    }
+  });
+
+  it('produces plain inventory-backed read-only reasons with no em dashes and no colon reveals', () => {
+    const controlIds = [
+      'app.about.cli-install',
+      'app.orchestrators.default-access',
+      'app.orchestrators.source-control-provider',
+      'app.orchestrators.chat-idle-timeout',
+      'app.display.theme',
+      'app.display.idle-projects',
+      'app.display.sidebar-order',
+      'app.editor.preset',
+      'app.editor.custom-command',
+      'app.editor.html-preview-choices',
+      'app.keyboard-shortcuts.clipboard-compat',
+      'app.keyboard-shortcuts.app-binding',
+      'app.goobers.binary',
+      'app.goobers.auto-connect',
+      'app.goobers.manage-daemon',
+      'app.logging.record-locally',
+      'app.logging.min-level',
+      'app.logging.log-folder',
+      'app.updates.last-checked',
+      'app.updates.download-manually',
+      'app.helpers.orphaned-helpers',
+      'app.smart-selection.provider-rules',
+      'app.dispatcher.open-card',
+      'app.dispatcher.lead',
+      'app.managed-switch.select',
+      'app.usage.provider-summary',
+      'app.whats-new.version-history',
+    ];
+    const channels = ['managed:delete-template', 'managed:update-part', 'managed:delete-part'];
+    const surfaces = ['app.annex', 'app.group-projects', 'app.notifications', 'app.plugins', 'app.feedback', 'project.orchestrators', 'project.notifications', 'project.plugins'];
+
+    const allReasons = [
+      ...controlIds.map((id) => remoteControlReason(id, 'Mac Mini')),
+      ...channels.map((ch) => remoteChannelReason(ch, 'Mac Mini')),
+      ...surfaces.map((id) => remoteSurfaceReason(id, 'Mac Mini')),
+    ];
+
+    for (const reason of allReasons) {
+      expect(reason.length).toBeGreaterThan(10);
+      expect(reason).not.toContain('—');
+      expect(reason).not.toContain('–');
+      expect(reason).not.toMatch(/[A-Za-z]:\s/);
+    }
+  });
+
+  it('renders Group Projects as an inventory-backed read-only page remotely with no local create or surviving draft across host switches', async () => {
+    const createSpy = vi.fn(async () => ({ id: 'gp-local', name: 'Draft group' }));
+    window.clubhouse.groupProject = {
+      ...window.clubhouse.groupProject,
+      list: vi.fn(async () => []),
+      create: createSpy,
+      scopeOptions: vi.fn(async () => ({ network: { available: true } })),
+      previewAutoJoin: vi.fn(async () => ({ wouldJoin: [], unreadableProjects: [] })),
+      createHosts: vi.fn(async () => []),
+      onChanged: vi.fn(() => () => {}),
+    } as unknown as typeof window.clubhouse.groupProject;
+
+    useSettingsHostStore.setState({ hostId: null });
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'group-projects' });
+    render(<MainContentView />);
+
+    const newBtn = await screen.findByRole('button', { name: 'New group project' });
+    await waitFor(() => expect(newBtn).toBeEnabled());
+    fireEvent.click(newBtn);
+    const nameInput = await screen.findByLabelText('New group project name');
+    fireEvent.change(nameInput, { target: { value: 'Draft group' } });
+    expect((nameInput as HTMLInputElement).value).toBe('Draft group');
+
+    // Switch to remote Mac Mini: must show read-only inventory page, never mount local create form.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: 'mini' } });
+    expect(await screen.findByTestId('remote-group-projects-settings')).toBeInTheDocument();
+    expect(screen.getByTestId('settings-editing-label')).toHaveTextContent('Editing Mac Mini');
+    expect(screen.getByText(/Change group projects settings directly on Mac Mini/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'New group project' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('New group project name')).not.toBeInTheDocument();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    // Switch back to this computer: the earlier draft must not survive the host switch.
+    fireEvent.change(screen.getByTestId('settings-computer-select'), { target: { value: '' } });
+    await screen.findByRole('button', { name: 'New group project' });
+    expect(screen.queryByLabelText('New group project name')).not.toBeInTheDocument();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('updates the remote project baseline after saves so A->B->A sends displayName and a second edit sends no stale fields', async () => {
+    const projectId = namespacedProjectId('mini', 'proj-1');
+    let currentProject = { id: 'proj-1', name: 'Alpha', displayName: 'Alpha', path: '/mini/alpha', color: 'indigo', orchestrator: '' };
+    const projectManagement = vi.fn(async (_machine: string, op: string, input: Record<string, unknown>) => {
+      if (op === 'settings') {
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...currentProject }, orchestrators: [{ id: 'claude-code', name: 'Claude Code' }] };
+      }
+      if (op === 'defaults') {
+        return { status: 'completed' as const, computer: 'Mac Mini', defaults: { agentDefaults: {}, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } };
+      }
+      if (op === 'update') {
+        currentProject = {
+          ...currentProject,
+          ...(typeof input.displayName === 'string' && { displayName: input.displayName }),
+          ...(typeof input.color === 'string' && { color: input.color }),
+          ...(input.orchestrator !== undefined && { orchestrator: input.orchestrator === null ? '' : String(input.orchestrator) }),
+        };
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...currentProject }, message: 'Project settings saved.' };
+      }
+      return { status: 'completed' as const, computer: 'Mac Mini' };
+    });
+    window.clubhouse.annexClient.projectManagement = projectManagement as typeof window.clubhouse.annexClient.projectManagement;
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: projectId, settingsSubPage: 'project' });
+    render(<MainContentView />);
+
+    const nameInput = await screen.findByLabelText('Project name');
+    expect((nameInput as HTMLInputElement).value).toBe('Alpha');
+
+    // Save 1: A -> B
+    fireEvent.change(nameInput, { target: { value: 'Beta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText('Saved on Mac Mini.');
+
+    // Save 2: B -> A must include displayName: 'Alpha' with a fresh operationId.
+    fireEvent.change(nameInput, { target: { value: 'Alpha' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(projectManagement.mock.calls.filter(([, op]) => op === 'update')).toHaveLength(2));
+
+    // Save 3: change only color -> must NOT resend displayName, and uses a fresh operationId.
+    fireEvent.click(screen.getByRole('button', { name: 'Rose' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(projectManagement.mock.calls.filter(([, op]) => op === 'update')).toHaveLength(3));
+
+    const updates = projectManagement.mock.calls.filter(([, op]) => op === 'update').map(([, , input]) => input as Record<string, unknown>);
+    expect(updates[0]).toMatchObject({ projectId: 'proj-1', displayName: 'Beta' });
+    expect(updates[1]).toMatchObject({ projectId: 'proj-1', displayName: 'Alpha' });
+    expect(updates[1].operationId).not.toBe(updates[0].operationId);
+    expect(updates[2]).toMatchObject({ projectId: 'proj-1', color: 'rose' });
+    expect('displayName' in updates[2]).toBe(false);
+    expect(updates[2].operationId).not.toBe(updates[1].operationId);
+  });
+
+  it('keeps remote project fields locked after needs_approval while allowing explicit retry of the exact captured command', async () => {
+    const projectId = namespacedProjectId('mini', 'proj-1');
+    const baseProject = { id: 'proj-1', name: 'Alpha', displayName: 'Alpha', path: '/mini/alpha', color: 'indigo', orchestrator: '' };
+    let updateAttempt = 0;
+    const projectManagement = vi.fn(async (_machine: string, op: string, input: Record<string, unknown>) => {
+      if (op === 'settings') {
+        return { status: 'completed' as const, computer: 'Mac Mini', project: baseProject, orchestrators: [{ id: 'claude-code', name: 'Claude Code' }] };
+      }
+      if (op === 'defaults') {
+        return { status: 'completed' as const, computer: 'Mac Mini', defaults: { agentDefaults: {}, wrapper: null, catalog: [], defaultMcps: [], catalogSnapshot: null } };
+      }
+      if (op === 'update') {
+        updateAttempt += 1;
+        if (updateAttempt === 1) {
+          return { status: 'needs_approval' as const, computer: 'Mac Mini', requestId: 'req-1', message: 'Review in Needs you on Mac Mini.' };
+        }
+        return { status: 'completed' as const, computer: 'Mac Mini', project: { ...baseProject, displayName: String(input.displayName ?? 'Beta') }, message: 'Project settings saved.' };
+      }
+      return { status: 'completed' as const, computer: 'Mac Mini' };
+    });
+    window.clubhouse.annexClient.projectManagement = projectManagement as typeof window.clubhouse.annexClient.projectManagement;
+
+    useUIStore.setState({ explorerTab: 'settings', settingsContext: projectId, settingsSubPage: 'project' });
+    render(<MainContentView />);
+
+    const nameInput = await screen.findByLabelText('Project name');
+    fireEvent.change(nameInput, { target: { value: 'Beta' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+
+    const retryBtn = await screen.findByRole('button', { name: 'Retry after approval' });
+    expect(retryBtn).toBeEnabled();
+    expect(nameInput).toBeDisabled();
+    expect(screen.getByLabelText('Project CLI')).toBeDisabled();
+    expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+
+    fireEvent.click(retryBtn);
+    await screen.findByText('Saved on Mac Mini.');
+
+    const updates = projectManagement.mock.calls.filter(([, op]) => op === 'update').map(([, , input]) => input as Record<string, unknown>);
+    expect(updates).toHaveLength(2);
+    expect(updates[1]).toEqual(updates[0]);
+    expect(updates[1]).toMatchObject({ projectId: 'proj-1', displayName: 'Beta', operationId: expect.any(String) });
+    expect(nameInput).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Save settings' })).toBeEnabled();
+    expect(vi.mocked(remoteCommand).mock.calls.some(([, cmd]) => cmd.type === 'grant.answer')).toBe(false);
+  });
+});

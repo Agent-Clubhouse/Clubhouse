@@ -94,10 +94,26 @@ function ActionRow({ action, onOpen }: { action: ActionView; onOpen: () => void 
   );
 }
 
-export function ActionsSettingsView() {
+export function ActionsSettingsView({
+  remoteHost,
+  hideComputerSelect = false,
+}: {
+  remoteHost?: { host: string; label: string };
+  hideComputerSelect?: boolean;
+} = {}) {
   const [host, setHost] = useState('');
   const [editing, setEditing] = useState(false);
   const satellites = useAnnexClientStore(s => s.satellites);
+  if (remoteHost) {
+    return (
+      <RemoteActionsSurface key={remoteHost.host} host={remoteHost.host} label={remoteHost.label}>
+        <ActionsScreen key={remoteHost.host} onEditorChange={setEditing} />
+      </RemoteActionsSurface>
+    );
+  }
+  if (hideComputerSelect) {
+    return <ActionsScreen key="local" onEditorChange={setEditing} />;
+  }
   const selector = <label>Computer <select aria-label="Actions computer" value={host} disabled={editing} onChange={event => setHost(event.target.value)}>
     <option value="">This computer</option>
     {satellites.filter(s => s.fingerprint).map(s => <option key={s.fingerprint} value={s.fingerprint}>{s.alias || s.fingerprint}{s.state !== 'connected' ? ' (offline)' : ''}</option>)}
