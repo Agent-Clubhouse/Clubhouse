@@ -227,7 +227,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/AnnexNetworkSettingsView.tsx","sha256":"d2b2cee3aeb12dea01e956037e64893f31682bd944ba65b01a3d3bd9abda2977"},
     {"file":"src/renderer/features/settings/AnnexPairingQr.tsx","sha256":"739c21b6e9b8bc21bc58a3c9f8562da7adafafe03000446d73fe18be5ab25cfa"},
     {"file":"src/renderer/features/settings/AnnexPeerStatusReport.tsx","sha256":"2abc6f53868f98f102163ec7c3018ad87e76942e46692b24d0e79a2bdd365ebf"},
-    {"file":"src/renderer/features/settings/AnnexStatusSection.tsx","sha256":"73aac9f69da6fef90b06682e4d1e2caa5f0ec3e365c622f452a408ef3893bee8"},
+    {"file":"src/renderer/features/settings/AnnexStatusSection.tsx","sha256":"5c7483c3b6e0b9b10fe77041bc8f606fca2757f2ec90af35db313fa0d8e4e31f"},
     {"file":"src/renderer/features/settings/AnnexUpdateRecovery.tsx","sha256":"fe029e3478d167cb40b4bc0388ee25cae65c5ea0065374223a96e5fa8bbcaa46"},
     {"file":"src/renderer/features/settings/DeleteGroupProjectDialog.tsx","sha256":"1253cfdb152b3e4829e9244a7f69ae4b7ef9c23f4c40227a4ea1e80b2e3e3bc2"},
     {"file":"src/renderer/features/settings/DeveloperTelemetrySection.tsx","sha256":"66cafa57ab74ab12f12a3aeb3adc634f5c0001fee92f309e5703ad53cabfcdd1"},
