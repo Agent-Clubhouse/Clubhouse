@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 import type { ChatFileInfo, ChatFileKind, ChatFilePreview, ChatFileUnavailable, ChatLocalImageResult } from '../../../shared/chat';
 import { CHAT_FILE_PREVIEW_MEDIA_MAX_BYTES, CHAT_FILE_PREVIEW_PDF_MAX_BYTES, CHAT_FILE_PREVIEW_TEXT_MAX_BYTES, CHAT_MEDIA_MAX_BYTES, CHAT_MEDIA_MAX_PIXELS, mediaDimensions, sniffMediaType } from '../../../shared/chat';
 import { agentRegistry } from '../agent-registry';
-import { lookUpLocalPath, resolveLocalPath, storeMedia } from './chat-media';
+import { lookUpLocalPath, resolveLocalPath, storeMedia, type StoreMediaCommitFence } from './chat-media';
 import { agentMediaDir } from './chat-transcript';
 import { agentSessionOutputRoots } from './session-output';
 import { isZipHeader, readZipListing } from '../zip-preview';
@@ -380,12 +380,12 @@ function percentDecoded(p: string): string | undefined {
  * anywhere the user can read (#2478). Answers why not when the file is
  * missing, not an image the chat shows, or over the size caps.
  */
-export async function importChatImage(agentId: string, src: string): Promise<ChatLocalImageResult> {
+export async function importChatImage(agentId: string, src: string, commit?: StoreMediaCommitFence): Promise<ChatLocalImageResult> {
   // Each read can hold up to the image cap in memory: a message with many images takes turns.
   while (importsRunning >= MAX_CONCURRENT_IMPORTS) await new Promise<void>((resolve) => importWaiters.push(resolve));
   importsRunning++;
   try {
-    return await importOne(agentId, src);
+    return await (commit ? importOne(agentId, src, commit) : importOne(agentId, src));
   } finally {
     importsRunning--;
     importWaiters.shift()?.();
@@ -397,16 +397,19 @@ const MAX_CONCURRENT_IMPORTS = 2;
 let importsRunning = 0;
 const importWaiters: Array<() => void> = [];
 
-async function importOne(agentId: string, src: string): Promise<ChatLocalImageResult> {
+async function importOne(agentId: string, src: string, commit?: StoreMediaCommitFence): Promise<ChatLocalImageResult> {
+  commit?.beforeCommit();
   if (!src || src.length > MAX_PATH_LENGTH) return { ok: false, reason: 'missing' };
   const cleaned = cleanCandidate(src);
   if (!cleaned) return { ok: false, reason: 'missing' };
   const base = path.isAbsolute(cleaned) ? undefined : await agentBase(agentId);
+  commit?.beforeCommit();
   let real = await resolveLocalPath(cleaned, base);
   // Markdown writes spaces as %20; file: URLs were decoded already.
   const decoded = !real && !/^file:/i.test(src.trim()) ? percentDecoded(cleaned) : undefined;
   if (decoded) real = await resolveLocalPath(decoded, base);
   if (!real) return { ok: false, reason: 'missing' };
+  commit?.beforeCommit();
   const opened = await openFile(real);
   if ('reason' in opened) return { ok: false, reason: opened.reason === 'missing' || opened.reason === 'unreadable' ? 'missing' : 'unsupported' };
   let data: Uint8Array;
@@ -419,11 +422,30 @@ async function importOne(agentId: string, src: string): Promise<ChatLocalImageRe
   } finally {
     await opened.handle.close();
   }
+  commit?.beforeCommit();
   const sniffed = sniffMediaType(data);
   if (!sniffed) return { ok: false, reason: 'unsupported' };
   const dims = mediaDimensions(data, sniffed);
   if (dims && dims.width * dims.height > CHAT_MEDIA_MAX_PIXELS) return { ok: false, reason: 'too-large' };
-  const image = await storeMedia(agentId, data).catch((): undefined => undefined);
+  let aborted = false;
+  let image: Awaited<ReturnType<typeof storeMedia>>;
+  try {
+    if (commit) {
+      const tracked: StoreMediaCommitFence = {
+        beforeCommit: () => {
+          try { commit.beforeCommit(); } catch (err) { aborted = true; throw err; }
+        },
+        ...(commit.onCommitted ? { onCommitted: commit.onCommitted } : {}),
+      };
+      image = await storeMedia(agentId, data, tracked);
+    } else {
+      image = await storeMedia(agentId, data);
+    }
+  } catch (err) {
+    // telemetry-exempt: commit fence aborts propagate to the caller; filesystem errors return unavailable.
+    if (aborted) throw err;
+    image = undefined;
+  }
   if (!image?.mediaRef) return { ok: false, reason: 'unavailable' };
   return { ok: true, mediaRef: image.mediaRef, mimeType: image.mimeType, ...(image.width && image.height && { width: image.width, height: image.height }) };
 }

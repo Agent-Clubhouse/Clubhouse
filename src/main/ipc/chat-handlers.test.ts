@@ -31,8 +31,14 @@ vi.mock('electron', () => ({
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, toPNG: () => Buffer.from('encoded-png') }) },
 }));
 const remoteImages = vi.hoisted(() => ({ read: vi.fn(), upload: vi.fn() }));
-const remoteFiles = vi.hoisted(() => ({ stat: vi.fn(), preview: vi.fn(), link: vi.fn() }));
-vi.mock('../services/annex-client', () => ({ requestChatMedia: remoteImages.read, requestChatImageUpload: remoteImages.upload, remoteChatFiles: remoteFiles }));
+const remoteFiles = vi.hoisted(() => ({ stat: vi.fn(), preview: vi.fn(), link: vi.fn(), importLocalImage: vi.fn() }));
+const remoteHandshake = vi.hoisted(() => vi.fn());
+vi.mock('../services/annex-client', () => ({
+  requestChatMedia: remoteImages.read,
+  requestChatImageUpload: remoteImages.upload,
+  remoteChatFiles: remoteFiles,
+  retryRemoteAgentHandshake: remoteHandshake,
+}));
 const richContent = vi.hoisted(() => ({ on: true }));
 vi.mock('../services/agent-runtime/handshake-retry', () => ({ retryAgentHandshake: vi.fn(async () => ({ status: 'passed', message: 'synthetic handshake only' })) }));
 vi.mock('../services/experimental-settings', () => ({ isGraduatedFeatureOn: () => richContent.on }));
@@ -369,33 +375,49 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(fs.existsSync(path.join(paths.userData, 'chat-attachments'))).toBe(false);
   });
   it('refuses every remote path-only API and reveal even when renderer attempts them directly', async () => {
-    for (const [channel, args] of [[IPC.CHAT.IMPORT_LOCAL_IMAGE, ['/etc/passwd']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'open']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'reveal']], [IPC.CHAT.MEDIA_ACTION, [ref, 'reveal']]] as const) {
+    for (const [channel, args] of [[IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'open']], [IPC.CHAT.FILE_ACTION, ['/etc/passwd', 'reveal']], [IPC.CHAT.MEDIA_ACTION, [ref, 'reveal']]] as const) {
       await expect(call(channel, id, ...args)).rejects.toThrow(/another computer/);
     }
     expect(remoteImages.read).not.toHaveBeenCalled();
     for (const fn of Object.values(remoteFiles)) expect(fn).not.toHaveBeenCalled();
   });
-  it('reads a remote chat\'s file chips, previews and links on its host, never on this computer (#4668)', async () => {
+  it('reads a remote chat\'s file chips, previews, links and local image imports on its host, never on this computer (#4668)', async () => {
     remoteFiles.stat.mockResolvedValue([{ path: '/etc/passwd', exists: true, kind: 'text' }]);
     remoteFiles.preview.mockResolvedValue({ kind: 'text', name: 'passwd', size: 3, text: 'abc' });
     remoteFiles.link.mockResolvedValue({ kind: 'file', path: '/host/src/a.ts' });
+    remoteFiles.importLocalImage.mockResolvedValue({ ok: true, mediaRef: ref, mimeType: 'image/png', width: 10, height: 10 });
     await expect(call(IPC.CHAT.STAT_PATHS, id, ['/etc/passwd'])).resolves.toEqual([{ path: '/etc/passwd', exists: true, kind: 'text' }]);
     expect(remoteFiles.stat).toHaveBeenCalledWith('host-a', 'agent', ['/etc/passwd']);
     await expect(call(IPC.CHAT.READ_FILE_PREVIEW, id, '/etc/passwd')).resolves.toMatchObject({ text: 'abc' });
     expect(remoteFiles.preview).toHaveBeenCalledWith('host-a', 'agent', '/etc/passwd');
     await expect(call(IPC.CHAT.FILE_ACTION, id, 'src/a.ts', 'link')).resolves.toEqual({ kind: 'file', path: '/host/src/a.ts' });
     expect(remoteFiles.link).toHaveBeenCalledWith('host-a', 'agent', 'src/a.ts');
+    await expect(call(IPC.CHAT.IMPORT_LOCAL_IMAGE, id, './diagram.png')).resolves.toEqual({ ok: true, mediaRef: ref, mimeType: 'image/png', width: 10, height: 10 });
+    expect(remoteFiles.importLocalImage).toHaveBeenCalledWith('host-a', 'agent', './diagram.png');
   });
-  it('keeps the rich content gate around remote file reads, before and after the host answers (#4668)', async () => {
+  it('forwards remote chat handshake retry to the host and ignores controller projectPath (#4668)', async () => {
+    remoteHandshake.mockResolvedValue({ status: 'passed', message: 'Handshake passed.' });
+    await expect(call(IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', id)).resolves.toEqual({ status: 'passed', message: 'Handshake passed.' });
+    expect(remoteHandshake).toHaveBeenCalledWith('host-a', 'agent');
+    expect(retryAgentHandshake).not.toHaveBeenCalled();
+    await expect(call(IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', 'remote||host-a')).rejects.toThrow('remote image target');
+    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', id)).rejects.toThrow('local Clubhouse window');
+  });
+  it('keeps the rich content gate around remote file reads and image imports, before and after the host answers (#4668)', async () => {
     richContent.on = false;
     await expect(call(IPC.CHAT.STAT_PATHS, id, ['/x'])).rejects.toThrow('off');
     await expect(call(IPC.CHAT.FILE_ACTION, id, 'x', 'link')).rejects.toThrow('off');
+    await expect(call(IPC.CHAT.IMPORT_LOCAL_IMAGE, id, './x.png')).rejects.toThrow('off');
     for (const fn of Object.values(remoteFiles)) expect(fn).not.toHaveBeenCalled();
     richContent.on = true;
     remoteFiles.preview.mockImplementation(async () => { richContent.on = false; return { kind: 'text', name: 'a', size: 1, text: 'a' }; });
     await expect(call(IPC.CHAT.READ_FILE_PREVIEW, id, '/x')).rejects.toThrow('off');
     richContent.on = true;
+    remoteFiles.importLocalImage.mockImplementation(async () => { richContent.on = false; return { ok: true, mediaRef: ref, mimeType: 'image/png' }; });
+    await expect(call(IPC.CHAT.IMPORT_LOCAL_IMAGE, id, './x.png')).rejects.toThrow('off');
+    richContent.on = true;
     await expect(call(IPC.CHAT.STAT_PATHS, 'remote||host', ['/x'])).rejects.toThrow('remote image target');
+    await expect(call(IPC.CHAT.IMPORT_LOCAL_IMAGE, 'remote||host', './x.png')).rejects.toThrow('remote image target');
     expect(remoteFiles.stat).not.toHaveBeenCalled();
   });
   it('copies only fetched bytes, awaits clipboard, and fails closed on stale/revoked targets', async () => {
