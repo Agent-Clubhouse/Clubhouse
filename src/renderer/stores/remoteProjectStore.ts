@@ -50,7 +50,6 @@ export function namespacedAgentId(satelliteId: string, agentId: string): string 
   return `${NS_PREFIX}${satelliteId}${NS_SEP}${agentId}`;
 }
 
-/** Namespace a project ID. */
 export function namespacedProjectId(satelliteId: string, projectId: string): string {
   return `${NS_PREFIX}${satelliteId}${NS_SEP}${projectId}`;
 }
@@ -134,7 +133,6 @@ interface RemoteProjectStoreState {
   /** Remove all data for a satellite (e.g., on disconnect). */
   removeSatellite: (satelliteId: string) => void;
 
-  /** Update a remote agent's detailed status. */
   updateRemoteAgentStatus: (satelliteId: string, agentId: string, status: AgentDetailedStatus) => void;
 
   /** Update a remote agent's run state (running/sleeping). */
