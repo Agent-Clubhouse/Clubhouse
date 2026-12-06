@@ -19,6 +19,8 @@ const M = vi.hoisted(() => ({
   settleHelperWake: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
   chatStarts: [] as Array<{ providerId: string; model?: string; effort?: string; contextWindow?: string; resume?: boolean; sessionId?: string; mission?: string }>,
   chatOutcome: 'chat' as 'chat' | 'failed',
+  ptyRunning: false,
+  helperSpawning: false,
   contextWindowForLaunch: vi.fn<(...args: unknown[]) => Promise<{ value: string }>>(async () => ({ value: '1m' })),
   updateDurableConfig: vi.fn<(...args: unknown[]) => Promise<void>>(async () => {}),
 }));
@@ -29,6 +31,9 @@ vi.mock('./durable-agent-auto-routing', () => ({
 }));
 vi.mock('./helper-index', () => ({
   findParent: (...args: unknown[]) => M.findParent(...args),
+}));
+vi.mock('./helper-activity', () => ({
+  isHelperSpawning: () => M.helperSpawning,
 }));
 vi.mock('./clubhouse-mcp/tools/helper-tools', () => ({
   rerouteAutoHelperOnWake: (...args: unknown[]) => M.rerouteHelperWake(...args),
@@ -45,7 +50,7 @@ vi.mock('./config-pipeline', () => ({
 vi.mock('./pty-manager', () => ({
   spawn: vi.fn(),
   gracefulKill: vi.fn(),
-  isRunning: vi.fn(() => false),
+  isRunning: vi.fn(() => M.ptyRunning),
   processIdentity: vi.fn(() => undefined),
 }));
 vi.mock('./headless-manager', () => ({
@@ -182,6 +187,8 @@ describe('durable agent fresh-session Auto wake integration (#4766)', () => {
     vi.clearAllMocks();
     M.chatStarts = [];
     M.chatOutcome = 'chat';
+    M.ptyRunning = false;
+    M.helperSpawning = false;
     M.findParent.mockResolvedValue(null);
     M.rerouteHelperWake.mockResolvedValue({ rerouted: false });
     M.settleHelperWake.mockResolvedValue(undefined);
@@ -380,6 +387,8 @@ describe('Auto-routed helper wake re-routing in spawnAgent', () => {
     vi.clearAllMocks();
     M.chatStarts = [];
     M.chatOutcome = 'chat';
+    M.ptyRunning = false;
+    M.helperSpawning = false;
     M.findParent.mockResolvedValue({ projectPath: '/proj', config: parentConfig });
     M.rerouteHelperWake.mockResolvedValue({ rerouted: false });
     M.settleHelperWake.mockResolvedValue(undefined);
@@ -521,5 +530,56 @@ describe('Auto-routed helper wake re-routing in spawnAgent', () => {
       resume: false,
       mission: 'Fresh session on claude',
     }]);
+  });
+
+  it('preserves saved contextWindow and resume session on same-CLI reroute during a direct wake', async () => {
+    M.rerouteHelperWake.mockResolvedValue({
+      rerouted: true,
+      provider: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+      cliChanged: false,
+      decisionId: 'dec-same-cli-1',
+    });
+
+    await spawnAgent({
+      agentId: 'helper-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Same-CLI follow-up',
+    });
+
+    expect(M.contextWindowForLaunch).toHaveBeenCalledWith('/proj', 'codex-cli', 'helper-1', 'gpt-6.1-terra', '1m');
+    expect(M.chatStarts).toEqual([{
+      providerId: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+      contextWindow: '1m',
+      resume: true,
+      sessionId: 'codex-sess-old',
+      mission: 'Same-CLI follow-up',
+    }]);
+  });
+
+  it('skips Auto helper wake rerouting when the helper is already running or spawning', async () => {
+    M.helperSpawning = true;
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
+
+    M.helperSpawning = false;
+    M.ptyRunning = true;
+    await spawnAgent({
+      agentId: 'helper-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', resume: true, sessionId: 'codex-sess-old',
+    });
+    expect(M.rerouteHelperWake).not.toHaveBeenCalled();
   });
 });

@@ -54,6 +54,7 @@ import { bindingManager } from './clubhouse-mcp/binding-manager';
 import { ensureMcpBridge } from './mcp-bridge-starter';
 import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestration-policy';
 import { findParent } from './helper-index';
+import { isHelperSpawning } from './helper-activity';
 import {
   isLowerAccess,
   launchAccessFor,
@@ -674,6 +675,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   // Auto-routed helpers re-evaluate Smart routing on wake when woken directly
   // (e.g. UI wake, wake_agent, Action) rather than through start_helper or wake_helper.
   let helperAutoSwitched = false;
+  let helperCliChanged = false;
   let helperWakeDecisionId: string | undefined;
   let helperWakeProvider: OrchestratorId | undefined;
   let helperWakeSettled = false;
@@ -699,6 +701,8 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   const isAutoHelperWake = params.kind === 'durable'
     && !params.helperRoutingResolved
     && !params.autoFailoverSwitch
+    && !isAgentRunning(params.agentId)
+    && !isHelperSpawning(params.agentId)
     && !!firstConfig
     && !!firstConfig.parentAgentId
     && firstConfig.routing?.mode === 'auto'
@@ -730,6 +734,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
             cliChanged: reroute.cliChanged,
           });
           helperAutoSwitched = true;
+          helperCliChanged = reroute.cliChanged === true;
           helperWakeDecisionId = reroute.decisionId;
           helperWakeProvider = reroute.provider;
           firstConfig = {
@@ -976,7 +981,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
     if (params.kind !== 'durable') setMcpCallerQuick(params.agentId, params.projectPath);
     else setMcpCaller(params.agentId, params.projectPath, durableConfig);
     facts.model = params.model;
-    if (params.kind === 'durable' && durableConfig?.contextWindow && !durableAutoSwitched && !helperAutoSwitched) {
+    if (params.kind === 'durable' && durableConfig?.contextWindow && !durableAutoSwitched && !helperCliChanged) {
       const { value, notice } = await contextWindowForLaunch(params.projectPath, provider.id, params.agentId, params.model, durableConfig.contextWindow);
       params = { ...params, contextWindow: value, contextWindowNotice: notice };
     }

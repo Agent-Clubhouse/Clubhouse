@@ -2186,4 +2186,38 @@ describe('evaluateAutoHelperWake', () => {
     });
     expect(errRes).toMatchObject({ action: 'fallback', reason: 'routing_error', detail: 'settings exploded' });
   });
+
+  it('handles legacy or partial Auto routing objects without throwing before fallback', async () => {
+    // Missing both requested and resolved -> falls back cleanly with missing_difficulty.
+    const partialNoFields = await evaluateAutoHelperWake({
+      helper: baseHelper({ routing: { mode: 'auto' } as never }),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(partialNoFields).toMatchObject({ action: 'fallback', reason: 'missing_difficulty' });
+
+    // Missing resolved (only requested.difficulty present) and no orchestrator -> still succeeds without throwing.
+    W.cooling.add('codex-cli');
+    const partialNoResolved = await evaluateAutoHelperWake({
+      helper: baseHelper({
+        orchestrator: undefined,
+        routing: { mode: 'auto', requested: { provider: 'auto', model: null, effort: null, difficulty: 'hard' } } as never,
+      }),
+      projectPath: '/p',
+      readAuto: async () => autoOn,
+      getLoad: async () => ({}),
+      withLock: (fn) => fn(),
+    });
+    expect(partialNoResolved).toMatchObject({
+      action: 'rerouted',
+      provider: 'claude-code',
+      cliChanged: true,
+      routing: { reason: 'rerouted_on_wake' },
+    });
+    if (partialNoResolved.action === 'rerouted' && partialNoResolved.decision) {
+      settleAutoDecision(partialNoResolved.decision.decisionId, 'started');
+    }
+  });
 });

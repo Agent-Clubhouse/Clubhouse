@@ -941,13 +941,12 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
   const { helper } = request;
   if (helper.routing?.mode !== 'auto') return { action: 'skip' };
 
-  const difficulty = helper.routing.requested.difficulty ?? helper.routing.resolved.difficulty;
-  if (!isHelperDifficulty(difficulty)) {
-    return { action: 'fallback', reason: 'missing_difficulty', detail: 'Saved Auto routing has no valid difficulty.' };
-  }
-  const taskProfile = helper.routing.taskProfile;
-
   try {
+    const difficulty = helper.routing?.requested?.difficulty ?? helper.routing?.resolved?.difficulty;
+    if (!isHelperDifficulty(difficulty)) {
+      return { action: 'fallback', reason: 'missing_difficulty', detail: 'Saved Auto routing has no valid difficulty.' };
+    }
+    const taskProfile = helper.routing?.taskProfile;
     const auto = await request.readAuto();
     const planned = await planHelperStart({
       cli: AUTO_CLI,
@@ -986,7 +985,7 @@ export async function evaluateAutoHelperWake(request: AutoHelperWakeRequest): Pr
       const nextProvider = decided.plan.provider as OrchestratorId;
       const nextModel = normalizeRoutedModel(decided.plan.model);
       const nextEffort = decided.plan.effort || undefined;
-      const currentProvider = helper.orchestrator ?? helper.routing?.resolved.provider ?? undefined;
+      const currentProvider = helper.orchestrator ?? helper.routing?.resolved?.provider ?? undefined;
       const cliChanged = nextProvider !== currentProvider;
       const modelChanged = nextModel !== normalizeRoutedModel(helper.model);
       const effortChanged = nextEffort !== (helper.effort || undefined);

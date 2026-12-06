@@ -1352,12 +1352,30 @@ export async function rerouteAutoHelperOnWake(options: {
     orchestratorId: parent.id,
     orchestratorCli: parent.orchestrator ?? agentRegistry.get(parent.id)?.orchestrator,
     beforeCommit: async (next) => {
+      // Re-read under withStartLock so concurrent wakes or mid-probe Settings edits cannot be clobbered.
+      const latest = await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true });
+      const norm = (value: string | null | undefined) => (value && value !== 'default' ? value : undefined);
+      if (
+        !latest
+        || isDisposedAgent(latest)
+        || agentSystem.isAgentRunning(helper.id)
+        || latest.routing?.mode !== 'auto'
+        || latest.orchestrator !== helper.orchestrator
+        || norm(latest.model) !== norm(helper.model)
+        || (latest.effort || undefined) !== (helper.effort || undefined)
+      ) {
+        return {
+          ok: false,
+          reason: 'stale_helper_state',
+          detail: 'Helper state changed while wake re-routing was being prepared.',
+        };
+      }
       if (next.cliChanged) {
         const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
-        if (hasExecutionPolicy(helper) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
+        if (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
           try {
-            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, helper.requestedAccess);
-            const effectivePolicy = helperExecutionPolicy(helper, parentPolicy, launch.access);
+            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, latest.requestedAccess);
+            const effectivePolicy = helperExecutionPolicy(latest, parentPolicy, launch.access);
             assertExecutionPolicy(next.provider, 'chat', effectivePolicy);
           } catch (err) {
             // telemetry-exempt: returned as fallback reason and logged by rerouteAutoHelperOnWake

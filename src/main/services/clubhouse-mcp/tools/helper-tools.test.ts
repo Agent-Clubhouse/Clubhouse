@@ -262,6 +262,7 @@ import {
   declineHelperStart,
   HELPER_PERSONA_IGNORED,
   registerHelperTools,
+  rerouteAutoHelperOnWake,
   watchHelperStartRequests,
   _resetHelperToolsForTesting,
   _settleHelperStartsForTesting,
@@ -1731,6 +1732,108 @@ describe('start_helper cli "auto" (#2671)', () => {
       mission: expect.stringContaining('Pending work'),
     });
     expect((mockSpawnAgent.mock.calls[0][0] as Record<string, unknown>).sessionId).toBeUndefined();
+  });
+
+  it('falls back cleanly to the old CLI with unchanged config when persisting reroute rejects', async () => {
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    running.delete('helper_h');
+    agents.set('helper_h', { ...agents.get('helper_h')!, lastSessionId: 'claude-sess-orig' });
+
+    await noteProviderFailure('claude-code', 'quota');
+    mockSpawnAgent.mockClear();
+    vi.mocked(agentConfigSetStartFields).mockRejectedValueOnce(new Error('disk write failed'));
+
+    const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Fallback task' }));
+    expect(woke).toMatchObject({ helperId: 'helper_h', status: 'running', resumed: true });
+    expect(woke.rerouted).toBeUndefined();
+    expect(mockSpawnAgent).toHaveBeenCalledTimes(1);
+    expect(mockSpawnAgent.mock.calls[0][0]).toMatchObject({
+      orchestrator: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      resume: true,
+      sessionId: 'claude-sess-orig',
+      mission: expect.stringContaining('Fallback task'),
+    });
+    expect(agents.get('helper_h')).toMatchObject({
+      orchestrator: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      lastSessionId: 'claude-sess-orig',
+    });
+    expect(reservationSummary().held).toBe(0);
+  });
+
+  it('concurrent wake reroutes produce only one reroute and one reservation', async () => {
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    running.delete('helper_h');
+    await noteProviderFailure('claude-code', 'quota');
+
+    const snapshot = structuredClone(agents.get('helper_h')!);
+    const parent = agents.get('orch')!;
+    vi.mocked(agentConfigSetStartFields).mockClear();
+
+    const [first, second] = await Promise.all([
+      rerouteAutoHelperOnWake({ helperPath: PROJECT, helper: snapshot, parentProjectPath: PROJECT, parent }),
+      rerouteAutoHelperOnWake({ helperPath: PROJECT, helper: snapshot, parentProjectPath: PROJECT, parent }),
+    ]);
+
+    const outcomes = [first, second];
+    expect(outcomes.filter((o) => o.rerouted)).toHaveLength(1);
+    expect(outcomes.filter((o) => !o.rerouted)).toHaveLength(1);
+    expect(vi.mocked(agentConfigSetStartFields)).toHaveBeenCalledTimes(1);
+    expect(reservationSummary().held).toBe(1);
+    const winner = outcomes.find((o) => o.rerouted)!;
+    expect(winner).toMatchObject({ provider: 'codex-cli', cliChanged: true });
+    if (winner.decisionId) settleAutoDecision(winner.decisionId, 'started');
+  });
+
+  it('does not clobber a mid-probe Settings switch from Auto to explicit', async () => {
+    const creation = controllableCreation();
+    await start({ task: 'Initial' });
+    creation.ready('helper_h');
+    await _settleHelperStartsForTesting();
+    running.delete('helper_h');
+    await noteProviderFailure('claude-code', 'quota');
+
+    const snapshot = structuredClone(agents.get('helper_h')!);
+    const parent = agents.get('orch')!;
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+    mockGetPolicy.mockImplementationOnce(async () => {
+      await probeGate;
+      return policy;
+    });
+    vi.mocked(agentConfigSetStartFields).mockClear();
+
+    const pending = rerouteAutoHelperOnWake({ helperPath: PROJECT, helper: snapshot, parentProjectPath: PROJECT, parent });
+    await Promise.resolve();
+    // Simulate a user switching this helper to explicit in Settings while wake re-routing probes candidates.
+    agents.set('helper_h', {
+      ...agents.get('helper_h')!,
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+      routing: undefined,
+    });
+    releaseProbe();
+
+    const outcome = await pending;
+    expect(outcome).toEqual({ rerouted: false });
+    expect(vi.mocked(agentConfigSetStartFields)).not.toHaveBeenCalled();
+    expect(agents.get('helper_h')).toMatchObject({
+      orchestrator: 'codex-cli',
+      model: 'gpt-6.1-terra',
+      effort: 'medium',
+    });
+    expect(agents.get('helper_h')?.routing).toBeUndefined();
+    expect(reservationSummary().held).toBe(0);
   });
 });
 

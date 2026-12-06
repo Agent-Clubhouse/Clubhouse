@@ -5615,8 +5615,10 @@ export interface HelperStartFields {
  */
 async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);
-  const agent = agentsById.get(agentId);
-  if (!agent) return;
+  const existing = agentsById.get(agentId);
+  if (!existing) return;
+  const agent = fields.reroute ? cloneAgent(existing) : existing;
+  const nextAgents = fields.reroute ? agents.map((entry) => (entry === existing ? agent : entry)) : agents;
   const before = `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}`;
   if (fields.pendingTask !== undefined) {
     if (fields.pendingTask) agent.pendingTask = fields.pendingTask;
@@ -5626,6 +5628,7 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
     if (fields.requestedAccess) agent.requestedAccess = fields.requestedAccess;
     else delete agent.requestedAccess;
   }
+  let reroutedCli: OrchestratorId | undefined;
   if (fields.reroute) {
     const { orchestrator, model, effort, routing } = fields.reroute;
     const previous = agent.orchestrator;
@@ -5642,17 +5645,18 @@ async function setHelperStartFieldsInner(projectPath: string, agentId: string, f
         for (const session of agent.sessionHistory ?? []) session.orchestrator ??= previous;
       }
       agent.orchestrator = orchestrator;
+      reroutedCli = orchestrator;
     }
     if (model && model !== 'default') agent.model = model;
     else delete agent.model;
     if (effort) agent.effort = effort;
     else delete agent.effort;
     agent.routing = structuredClone(routing);
-    if (cliChanged) noteProviderSelection(agentId, orchestrator);
   }
   if (fields.routingContext && agent.routing) agent.routing = { ...agent.routing, context: { status: fields.routingContext } };
   if (!fields.reroute && `${agent.pendingTask ?? ''}\0${agent.requestedAccess ?? ''}\0${agent.routing?.context.status ?? ''}` === before) return;
-  await writeAgents(projectPath, agents);
+  await writeAgents(projectPath, nextAgents);
+  if (reroutedCli) noteProviderSelection(agentId, reroutedCli);
 }
 
 /**
