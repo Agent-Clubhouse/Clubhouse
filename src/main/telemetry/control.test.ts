@@ -42,7 +42,7 @@ vi.mock('./settings', async (importActual) => {
       return state.settings;
     },
     migrateLegacySecrets: async () => true,
-    recordExportOptIn: async () => {},
+    recordExportOptIn: async (precondition?: { check: () => void }) => { precondition?.check(); },
   };
 });
 
@@ -703,6 +703,23 @@ describe('Framebriar destination follows Feedback', () => {
     expect(state.active).toEqual(['azure', 'framebriar']);
     await control.syncFramebriarDestination();
     expect(state.calls).toEqual(['restart:keep']);
+  });
+});
+
+describe('commit-time preconditions (#4665)', () => {
+  it('aborts telemetry control writes with zero state mutation when precondition fails', async () => {
+    const revoked = new Error('revoked_at_commit');
+    const failing = { prepare: async () => {}, check: () => { throw revoked; } };
+    state.settings.exportSuspended = 'flag_unreadable';
+    const snapshot = JSON.stringify(state.settings);
+
+    await expect(control.setFilter('azure', 'detailed', 'user_activity', failing)).rejects.toBe(revoked);
+    await expect(control.setAdvanced({ sampleRate: 0.25 }, failing)).rejects.toBe(revoked);
+    await expect(control.resetInstallId(failing)).rejects.toBe(revoked);
+    await expect(control.deleteLocalData(failing)).rejects.toBe(revoked);
+    await expect(control.resumeExport({ optIn: failing, isPreconditionError: (e) => e === revoked })).rejects.toBe(revoked);
+    await expect(control.clearOfflineQueue(() => { throw revoked; })).rejects.toBe(revoked);
+    expect(JSON.stringify(state.settings)).toBe(snapshot);
   });
 });
 

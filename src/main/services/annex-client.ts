@@ -37,7 +37,7 @@ import { isSoundPackImportAdmission, isSoundPackImportCapabilities, isSoundPackI
 import { ANNEX_CLIENT_HEADER, ANNEX_SERVER_HEADER, parseAnnexClientHeader, serializeAnnexClientHeader } from '../../shared/annex-client-info';
 import { localAnnexClientInfo } from './annex-client-info';
 import { readRemoteChatMedia, uploadRemoteChatImage } from './annex-chat-images';
-import { previewRemoteChatFile, resolveRemoteChatLink, statRemoteChatPaths } from './annex-chat-files';
+import { importRemoteChatImage, previewRemoteChatFile, resolveRemoteChatLink, retryRemoteChatHandshake, statRemoteChatPaths } from './annex-chat-files';
 import { readRemoteRunTranscript, readRemoteRunTranscriptFrom, readRemoteRunTranscriptInfo, readRemoteRunTranscriptPage } from './annex-run-transcript-client';
 import {
   GRANT_TOOLS_PATH,
@@ -4111,12 +4111,18 @@ export function requestChatImageUpload(machine: string, agentId: string, data: U
   return uploadRemoteChatImage(requestSatelliteRaw, machine, agentId, data);
 }
 
-/** File chips, previews and links in a remote chat (#4668), from the host's /stat, /content and /link routes. */
+/** File chips, previews, links and local image imports in a remote chat (#4668). */
 export const remoteChatFiles = {
   stat: (machine: string, agentId: string, paths: string[]) => statRemoteChatPaths(requestSatelliteRaw, machine, agentId, paths),
   preview: (machine: string, agentId: string, filePath: string) => previewRemoteChatFile(requestSatelliteRaw, machine, agentId, filePath),
   link: (machine: string, agentId: string, href: string) => resolveRemoteChatLink(requestSatelliteRaw, machine, agentId, href),
+  importLocalImage: (machine: string, agentId: string, src: string) => importRemoteChatImage(requestSatelliteRaw, machine, agentId, src),
 };
+
+/** Explicit chat CLI handshake retry for a durable agent on its paired host (#4668). */
+export function retryRemoteAgentHandshake(machine: string, agentId: string) {
+  return retryRemoteChatHandshake(requestSatelliteRaw, machine, agentId);
+}
 
 /** A remote headless run's transcript (#4668), from the host's run records. */
 export const remoteRunTranscript = {

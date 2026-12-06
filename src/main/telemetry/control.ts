@@ -497,23 +497,33 @@ export async function setEnabled(
   return done();
 }
 
+export interface TelemetryResumePreconditions {
+  optIn: SettingsCommitPrecondition;
+  isPreconditionError: (err: unknown) => boolean;
+  onCommitted?: () => void;
+}
+
 /**
  * Resume export paused on an unreadable flag file. Consent is on record, so
  * there's no dialog. Saving the flag as true is the opt-in the pause was waiting
  * for; if it can't be saved, or the file can't be kept first, export stays paused.
  */
-export async function resumeExport(): Promise<TelemetryActionResult> {
+export async function resumeExport(preconditions?: TelemetryResumePreconditions): Promise<TelemetryActionResult> {
+  preconditions?.optIn.check();
   const { settings } = await prepare();
   if (settings.exportSuspended === undefined) return done();
+  preconditions?.optIn.check();
   try {
-    await recordExportOptIn();
+    await (preconditions ? recordExportOptIn(preconditions.optIn) : recordExportOptIn());
   } catch (err) {
+    if (preconditions?.isPreconditionError(err)) throw err;
     // telemetry-exempt: logged and shown to the user; export stays paused. The code only: never the file's contents.
     appLog('telemetry:control', 'warn', 'Could not save the telemetry opt-in', {
       meta: { code: (err as NodeJS.ErrnoException)?.code ?? 'unknown' },
     });
     return fail('opt_in_not_saved', 'Couldn\'t save this choice, so telemetry stays paused. Try again.');
   }
+  preconditions?.onCommitted?.();
   // The flag now reads true, so if this save fails the next load clears the pause anyway.
   await updateTelemetrySettings((s) => {
     const next = { ...s };
@@ -613,12 +623,20 @@ export function syncFramebriarDestination(): Promise<void> {
 onFramebriarConnectionChanged(() => { void syncFramebriarDestination(); });
 
 /** A destination's level and preset. */
-export async function setFilter(destinationId: string, level: TelemetryLevel, preset: TelemetryFilterPreset): Promise<TelemetryActionResult> {
+export async function setFilter(
+  destinationId: string,
+  level: TelemetryLevel,
+  preset: TelemetryFilterPreset,
+  precondition?: SettingsCommitPrecondition,
+): Promise<TelemetryActionResult> {
   if (!TELEMETRY_LEVELS.includes(level)) return fail('invalid_level', 'Unknown telemetry level.');
   if (!TELEMETRY_FILTER_PRESETS.includes(preset)) return fail('invalid_preset', 'Unknown filter preset.');
+  precondition?.check();
   const { settings } = await prepare();
   if (!findDestination(settings, destinationId)) return fail('unknown_destination', 'Unknown destination.');
-  await updateTelemetrySettings((s) => withDestination(s, destinationId, (d) => ({ ...d, level, preset })));
+  precondition?.check();
+  const apply = (s: TelemetrySettings) => withDestination(s, destinationId, (d) => ({ ...d, level, preset }));
+  await (precondition ? updateTelemetrySettings(apply, precondition) : updateTelemetrySettings(apply));
   if (isRunning()) await restartTelemetry();
   return done();
 }
@@ -628,7 +646,11 @@ export interface AdvancedInput {
   otlpTemporality?: OtlpTemporality;
 }
 
-export async function setAdvanced(input: AdvancedInput): Promise<TelemetryActionResult> {
+export async function setAdvanced(
+  input: AdvancedInput,
+  precondition?: SettingsCommitPrecondition,
+): Promise<TelemetryActionResult> {
+  precondition?.check();
   await prepare();
   if (input.sampleRate !== undefined && !(input.sampleRate > 0 && input.sampleRate <= 1)) {
     return fail('invalid_sample_rate', 'The sample rate must be greater than 0 and at most 1.');
@@ -636,7 +658,8 @@ export async function setAdvanced(input: AdvancedInput): Promise<TelemetryAction
   if (input.otlpTemporality !== undefined && input.otlpTemporality !== 'cumulative' && input.otlpTemporality !== 'delta') {
     return fail('invalid_temporality', 'Unknown metric temporality.');
   }
-  await updateTelemetrySettings((s) => {
+  precondition?.check();
+  const apply = (s: TelemetrySettings) => {
     let next = { ...s, ...(input.sampleRate !== undefined ? { sampleRate: input.sampleRate } : {}) };
     const temporality = input.otlpTemporality;
     if (temporality !== undefined) {
@@ -646,15 +669,19 @@ export async function setAdvanced(input: AdvancedInput): Promise<TelemetryAction
       }));
     }
     return next;
-  });
+  };
+  await (precondition ? updateTelemetrySettings(apply, precondition) : updateTelemetrySettings(apply));
   if (isRunning()) await restartTelemetry();
   return done();
 }
 
 /** Rotates the install id and hash salt together (spec §5.2). */
-export async function resetInstallId(): Promise<TelemetryActionResult> {
+export async function resetInstallId(precondition?: SettingsCommitPrecondition): Promise<TelemetryActionResult> {
+  precondition?.check();
   await prepare();
-  await updateTelemetrySettings((s) => ({ ...s, ...createIdentity(), hashSaltSince: Date.now() }));
+  precondition?.check();
+  const rotate = (s: TelemetrySettings) => ({ ...s, ...createIdentity(), hashSaltSince: Date.now() });
+  await (precondition ? updateTelemetrySettings(rotate, precondition) : updateTelemetrySettings(rotate));
   // A reset salt must not come back from the local record's (#2920), and local recording moves to the new one.
   deleteLocalSalt();
   if (isRunning()) await restartTelemetry({ clearOffline: true });
@@ -662,20 +689,24 @@ export async function resetInstallId(): Promise<TelemetryActionResult> {
   return done();
 }
 
-export async function clearOfflineQueue(): Promise<TelemetryActionResult> {
+export async function clearOfflineQueue(precondition?: () => void): Promise<TelemetryActionResult> {
+  precondition?.();
   await deleteOfflineData().catch(() => {});
   return done();
 }
 
 /** Turns every destination off and removes the install id, salt and offline queue. */
-export async function deleteLocalData(): Promise<TelemetryActionResult> {
+export async function deleteLocalData(precondition?: SettingsCommitPrecondition): Promise<TelemetryActionResult> {
+  precondition?.check();
   const { settings } = await prepare();
+  precondition?.check();
   // Off for good: the developer destination is derived, so it's also marked
   // switched off, or Feedback reconnecting would turn it back on (#2097).
-  await updateTelemetrySettings((s) => withoutIdleSuspension({
+  const disableAll = (s: TelemetrySettings) => withoutIdleSuspension({
     ...s,
     destinations: s.destinations.map((d) => ({ ...d, enabled: false, ...(d.kind === 'framebriar' ? { framebriar: { userOff: true } } : {}) })),
-  }));
+  });
+  await (precondition ? updateTelemetrySettings(disableAll, precondition) : updateTelemetrySettings(disableAll));
   // Also removes the local record's salt before the recorder restarts (#2920), so a destination added later starts from a fresh one.
   await disableTelemetry({ deleteLocalData: true });
   for (const d of settings.destinations) await noteTurnedOff(settings, d.id);
@@ -683,13 +714,14 @@ export async function deleteLocalData(): Promise<TelemetryActionResult> {
 }
 
 /** Send a test span and event to one destination only, and report its results. */
-export async function sendTest(destinationId: string): Promise<TelemetryTestReport> {
+export async function sendTest(destinationId: string, precondition?: () => void): Promise<TelemetryTestReport> {
   const { settings } = await prepare();
   const entry = findDestination(settings, destinationId);
   if (!entry) return { ok: false, message: 'Unknown destination.' };
   if (!isRunning() || !getActiveDestinations().some((d) => d.id === destinationId)) {
     return { ok: false, message: 'Turn this destination on to send a test event.' };
   }
+  precondition?.();
   const result = await sendTestEvent(destinationId);
   const failed = result.exports?.find((r) => !r.ok);
   if (failed) {

@@ -3,8 +3,6 @@
   "unclassified": [
     "agent:get-summary-instruction",
     "agent:read-cli-config-scopes",
-    "chat:import-local-image",
-    "chat:retry-handshake",
     "chat:stage-attachment",
     "feedback:connect",
     "feedback:disconnect",
@@ -68,23 +66,10 @@
     "project:write-default-mcps",
     "project:write-launch-wrapper",
     "project:write-mcp-catalog",
-    "telemetry-settings:backfill-cancel",
-    "telemetry-settings:backfill-dismiss",
-    "telemetry-settings:backfill-offer",
     "telemetry-settings:backfill-start",
-    "telemetry-settings:backfill-status",
     "telemetry-settings:clear-azure",
-    "telemetry-settings:clear-offline",
     "telemetry-settings:clear-otlp",
-    "telemetry-settings:delete-local-data",
-    "telemetry-settings:get-preview",
-    "telemetry-settings:get-status",
-    "telemetry-settings:reset-id",
-    "telemetry-settings:resume",
     "telemetry-settings:save-azure",
-    "telemetry-settings:save-otlp",
-    "telemetry-settings:send-test",
-    "telemetry-settings:set-advanced",
-    "telemetry-settings:set-filter"
+    "telemetry-settings:save-otlp"
   ]
 }
