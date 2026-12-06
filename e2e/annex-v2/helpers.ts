@@ -73,6 +73,11 @@ export async function getAnnexStatus(page: Page): Promise<AnnexStatusInfo> {
   });
 }
 
+/** Annex status exactly as the preload API returns it, including fields `getAnnexStatus` leaves out. */
+export async function getRawAnnexStatus(page: Page): Promise<Record<string, any>> {
+  return page.evaluate(async () => (window as any).clubhouse.annex.getStatus());
+}
+
 /**
  * Enable Annex server programmatically via the preload API (no UI interaction).
  * Also enables the experimental flag so the server actually starts.
