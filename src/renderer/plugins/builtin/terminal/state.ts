@@ -9,9 +9,11 @@ export interface TerminalTarget {
   sessionId: string;
   label: string;
   cwd: string;
-  kind: 'project' | 'agent';
+  kind: 'project' | 'agent' | 'worktree';
   /** Remote agent identity; the host resolves its current directory. */
   agentId?: string;
+  /** Opaque host-derived worktree selector id for unowned remote worktrees (#4669). */
+  worktreeId?: string;
 }
 
 /**
@@ -19,13 +21,17 @@ export interface TerminalTarget {
  *
  * Project root: `terminal:<projectId>:project`
  * Agent:        `terminal:<projectId>:agent:<agentId>`
+ * Worktree:     `terminal:<projectId>:worktree:<worktreeId>`
  *
  * Agents are keyed by id, not name, so a renamed agent keeps its shell and a
  * new agent that reuses a name does not inherit someone else's.
  */
-export function makeSessionId(projectId: string, kind: 'project' | 'agent', agentId?: string): string {
+export function makeSessionId(projectId: string, kind: 'project' | 'agent' | 'worktree', targetId?: string): string {
   if (kind === 'agent') {
-    return `terminal:${projectId}:agent:${agentId}`;
+    return `terminal:${projectId}:agent:${targetId}`;
+  }
+  if (kind === 'worktree') {
+    return `terminal:${projectId}:worktree:${targetId}`;
   }
   return `terminal:${projectId}:project`;
 }

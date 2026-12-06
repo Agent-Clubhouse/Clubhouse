@@ -102,7 +102,36 @@ export function gitStateFor(key: string): typeof gitState {
   return selected.state;
 }
 
+export const gitWorktreeSelection = {
+  byProject: new Map<string, string | null>(),
+  listeners: new Set<() => void>(),
+
+  get(projectId: string | undefined): string | null {
+    if (!projectId) return null;
+    return this.byProject.get(projectId) ?? null;
+  },
+
+  set(projectId: string, worktreeId: string | null): void {
+    const next = worktreeId || null;
+    if ((this.byProject.get(projectId) ?? null) === next) return;
+    if (next === null) this.byProject.delete(projectId);
+    else this.byProject.set(projectId, next);
+    for (const fn of this.listeners) fn();
+  },
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  },
+
+  reset(): void {
+    this.byProject.clear();
+    for (const fn of this.listeners) fn();
+  },
+};
+
 export function resetScopedGitState(): void {
   selected?.state.reset();
   selected = undefined;
+  gitWorktreeSelection.reset();
 }

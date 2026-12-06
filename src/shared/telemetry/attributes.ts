@@ -1181,6 +1181,7 @@ export const ATTR = {
     'GET /api/v1/projects/:id/git/diff',
     'GET /api/v1/projects/:id/git/show-commit',
     'GET /api/v1/projects/:id/git/commit-diff',
+    'GET /api/v1/projects/:id/git/list-worktrees',
     'GET /api/v1/projects/:id/git/:op',
     'POST /api/v1/projects/:id/git/:op',
     'GET /api/v1/agents/:id/sessions',

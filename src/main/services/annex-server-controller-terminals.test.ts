@@ -554,6 +554,58 @@ describe('annex-server', () => {
       expect(annexServer._testing.shellOwners.size).toBe(0);
     });
 
+    it('opens a shell in an unowned confined worktree by opaque worktreeId and rejects invalid, conflicting, or revoked requests (#4669)', async () => {
+      const fsp = await import('node:fs/promises');
+      const os = await import('node:os');
+      const nodePath = await import('node:path');
+      const { execFileSync } = await import('node:child_process');
+      const { listConfinedWorktrees } = await import('./annex-git-target');
+      const root = await fsp.realpath(await fsp.mkdtemp(nodePath.join(os.tmpdir(), 'annex-shell-wt-')));
+      const repo = nodePath.join(root, 'repo');
+      const unowned = nodePath.join(root, 'unowned');
+      try {
+        execFileSync('git', ['init', repo], { stdio: 'ignore' });
+        execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+        execFileSync('git', ['worktree', 'add', '-q', '-b', 'unowned-shell', unowned], { cwd: repo, stdio: 'ignore' });
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: repo }] as any);
+        const listed = await listConfinedWorktrees(repo);
+        expect(listed.ok).toBe(true);
+        if (!listed.ok) return;
+        const wt = listed.entries.find((e) => e.label === 'unowned')!;
+
+        await startAndPair();
+        const ws = await connect();
+
+        // Rejects invalid format, unknown id, and conflict with agentId without spawning.
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p', worktreeId: unowned }))
+          .toEqual({ type: 'error', payload: { message: 'invalid_worktree_id', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p', agentId: 'durable-wt', worktreeId: wt.worktreeId }))
+          .toEqual({ type: 'error', payload: { message: 'git_target_conflict', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(await spawn(ws, { sessionId: 's1', projectId: 'p', worktreeId: `wt_${'0'.repeat(24)}` }))
+          .toEqual({ type: 'error', payload: { message: 'worktree_not_found', op: 'pty:spawn-shell', sessionId: 's1' } });
+        expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+
+        // Spawns in the confined unowned worktree and acks with worktreeId.
+        const reply = await spawn(ws, { sessionId: 's1', projectId: 'p', worktreeId: wt.worktreeId });
+        expect(reply).toEqual({ type: 'pty:spawn-shell:ack', payload: { sessionId: 's1', cwd: unowned, worktreeId: wt.worktreeId } });
+        expect(ptyManagerModule.spawnShell).toHaveBeenCalledWith('s1', unowned, { beforeSpawn: expect.any(Function) });
+
+        // Pairing change captured before first await revokes the spawn before ptyManager.spawnShell.
+        vi.mocked(ptyManagerModule.spawnShell).mockClear();
+        vi.mocked(projectStore.list).mockImplementationOnce(() => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, pairingId: 'repaired-during-shell' } as any);
+          return [{ id: 'p', name: 'Project', path: repo }] as any;
+        });
+        expect(await spawn(ws, { sessionId: 's2', projectId: 'p', worktreeId: wt.worktreeId }))
+          .toEqual({ type: 'error', payload: { message: 'authorization_revoked', op: 'pty:spawn-shell', sessionId: 's2' } });
+        expect(ptyManagerModule.spawnShell).not.toHaveBeenCalled();
+      } finally {
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as any);
+        vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/project' }] as any);
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    });
+
     it('reports a failed spawn with its session and forgets it', async () => {
       vi.mocked(ptyManagerModule.spawnShell).mockRejectedValue(new Error('cwd_invalid'));
       await startAndPair();
