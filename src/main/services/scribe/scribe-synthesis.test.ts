@@ -296,6 +296,125 @@ describe('Scribe Tier 2 zero-token synthesis & blinding (#4758 PR A)', () => {
     });
     expect(validated.rejectedReasons).toHaveLength(2);
   });
+
+  it('aliases agent display names, bare model-family words, scribeId, projectId, eventId, and denominator maps (#4758 PR B blinding fixes)', () => {
+    const session = new ScribeBlindingSession();
+    session.registerAgentDisplayName('durable_abc_1', 'mbp-frontend-pilot');
+    session.registerAgentDisplayName('durable_abc_2', 'Codex Reviewer');
+
+    // Bare family words & display names are scrubbed/aliased in prose.
+    const blindedProse = session.blindText(
+      'mbp-frontend-pilot tried sonnet and opus, while Codex Reviewer switched from gemini to gpt, claude, copilot, o3, and haiku.',
+    );
+    expect(blindedProse).toContain('Agent 1');
+    expect(blindedProse).toContain('Agent 2');
+    expect(blindedProse).not.toMatch(/mbp-frontend-pilot|Codex Reviewer|\bsonnet\b|\bopus\b|\bhaiku\b|\bcodex\b|\bgemini\b|\bgpt\b|\bclaude\b|\bcopilot\b|\bo3\b/i);
+    expect(blindedProse).toContain('[blinded-model]');
+
+    // scribeId, projectId, eventId are aliased in evidence refs, episodes, findings, and denominators.
+    const refBlinded = session.blindEvidenceRef({
+      eventSeq: 12,
+      eventId: 'evt-secret-codex-99',
+      agentId: 'durable_abc_1',
+      projectId: 'proj-clubhouse-secret',
+      provider: 'codex-cli',
+      model: 'gpt-5.4',
+      effort: 'xhigh',
+      contextWindow: '272k',
+      excerpt: 'mbp-frontend-pilot failed in proj-clubhouse-secret on sonnet.',
+    });
+    expect(refBlinded.eventId).toBe('Event 1');
+    expect(refBlinded.projectId).toBe('Project 1');
+    expect(refBlinded.agentId).toBe('Agent 1');
+    expect(JSON.stringify(refBlinded)).not.toMatch(/evt-secret-codex-99|proj-clubhouse-secret|durable_abc_1|mbp-frontend-pilot|sonnet/i);
+
+    const epBlinded = session.blindEpisode({
+      id: 'ep-2',
+      schemaVersion: 1,
+      scribeId: 'scribe-codex-watch',
+      pass: 2,
+      ts: 5000,
+      cursorFrom: 0,
+      cursorTo: 12,
+      summary: 'scribe-codex-watch saw mbp-frontend-pilot stall in proj-clubhouse-secret using opus.',
+      observedCounts: { events: 12, turns: 3 },
+      openThreads: ['Compare sonnet vs codex on evt-secret-codex-99'],
+      evidenceRefs: [{ eventSeq: 12, eventId: 'evt-secret-codex-99', projectId: 'proj-clubhouse-secret', agentId: 'durable_abc_1' }],
+      findingIds: [],
+      spend: { inputTokens: null, cachedInputTokens: null, cacheWriteTokens: null, outputTokens: null, reasoningTokens: null, turns: 1 },
+    });
+    expect(epBlinded.scribeId).toBe('Scribe 1');
+    const epJson = JSON.stringify(epBlinded);
+    expect(epJson).not.toMatch(/scribe-codex-watch|proj-clubhouse-secret|evt-secret-codex-99|mbp-frontend-pilot|\bopus\b|\bsonnet\b|\bcodex\b/i);
+
+    const denominators = session.blindDenominators({
+      totalScribes: 1,
+      totalPasses: 2,
+      totalRawEvents: 12,
+      totalTurns: 3,
+      completedTurns: 2,
+      failedTurns: 1,
+      waitingEvents: 0,
+      errorEvents: 1,
+      stallEvents: 0,
+      helperSnapshots: 0,
+      totalFindings: 1,
+      openFindings: 1,
+      confirmedFindings: 1,
+      hypothesisFindings: 0,
+      byProject: { 'proj-clubhouse-secret': { turns: 3, failures: 1, errors: 1, waiting: 0 } },
+      byAgent: { durable_abc_1: { turns: 3, failures: 1, errors: 1, waiting: 0 } },
+    });
+    expect(denominators.byProject['Project 1']).toEqual({ turns: 3, failures: 1, errors: 1, waiting: 0 });
+    expect(denominators.byAgent['Agent 1']).toEqual({ turns: 3, failures: 1, errors: 1, waiting: 0 });
+    expect(JSON.stringify(denominators)).not.toMatch(/proj-clubhouse-secret|durable_abc_1/i);
+
+    // Host-side unblinding restores scribeId, projectId, eventId, and agentId.
+    const unblindedRef = session.unblindEvidenceRefs([refBlinded])[0];
+    expect(unblindedRef.eventId).toBe('evt-secret-codex-99');
+    expect(unblindedRef.projectId).toBe('proj-clubhouse-secret');
+    expect(unblindedRef.agentId).toBe('durable_abc_1');
+    const unblindedText = session.unblindText('Scribe 1 flagged Agent 1 in Project 1 at Event 1.');
+    expect(unblindedText).toBe('scribe-codex-watch flagged durable_abc_1 in proj-clubhouse-secret at evt-secret-codex-99.');
+  });
+
+  it('uses a generic placeholder for a provider shared by two candidates and matches bucket keys with shadow registration (#4897 review #6 & #7)', () => {
+    expect(BLINDING_LIMITATION_NOTE).toMatch(/does not hide host files on disk/i);
+
+    const session = new ScribeBlindingSession();
+    const aliasA = session.aliasFor({ provider: 'codex-cli', model: 'gpt-5.4', canonicalModelId: 'gpt-5.4' });
+    const aliasB = session.aliasFor({ provider: 'codex-cli', model: 'gpt-5-mini', canonicalModelId: 'gpt-5-mini' });
+    expect(aliasA).toBe('Candidate A');
+    expect(aliasB).toBe('Candidate B');
+
+    // Bucket with canonicalModelId matches the shadow candidate registration key (no duplicate Candidate C).
+    const bucketA = session.blindCalibrationBucket({
+      key: 'codex-cli|gpt-5.4|medium|200k|auto',
+      provider: 'codex-cli',
+      model: 'gpt-5.4-2026-01',
+      canonicalModelId: 'gpt-5.4',
+      effort: 'medium',
+      contextWindow: '200k',
+      routingMode: 'auto',
+      sampleSize: 2,
+      totalTurns: 2,
+      completedTurns: 2,
+      failedTurns: 0,
+      failureRate: 0,
+      waitingEvents: 0,
+      errorEvents: 0,
+      helperSnapshots: 0,
+      findingsByCategory: {},
+      spend: formatSynthesisSpend({ inputTokens: 1000, outputTokens: 200, turns: 2, durationMs: 2000 }),
+    });
+    expect(bucketA.candidateLabel).toBe('Candidate A');
+
+    // Compound tokens map to exact candidates, while bare shared provider maps to [blinded-provider] (NEVER Candidate A).
+    const blinded = session.blindText(
+      'Compare codex-cli/gpt-5.4 against codex-cli/gpt-5-mini; both run on codex-cli.',
+    );
+    expect(blinded).toBe('Compare Candidate A against Candidate B; both run on [blinded-provider].');
+  });
 });
 
 describe('getScribeCalibrationSummary (#4758 PR A — zero-token cross-scribe aggregation)', () => {
