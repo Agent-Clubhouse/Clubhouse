@@ -136,7 +136,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
       className="absolute top-2.5 right-2.5 flex items-center gap-0.5 bg-ctp-mantle rounded-lg border border-surface-1 p-0.5 z-raised"
       data-testid="canvas-controls"
     >
-      {/* Attention cycling */}
       {count > 0 && (
         <>
           <div className="flex items-center gap-0.5" data-testid="canvas-attention-cycler">
@@ -178,7 +177,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
         </>
       )}
 
-      {/* Anchor cycling */}
       {anchorCount > 0 && (
         <>
           <div className="flex items-center gap-0.5" data-testid="canvas-anchor-cycler">
@@ -225,12 +223,10 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
         </>
       )}
 
-      {/* Search */}
       {hasViews && <CanvasSearch views={views} onSelectView={onSelectView} />}
 
       {hasViews && <div className="w-px h-4 bg-surface-1 mx-0.5" />}
 
-      {/* Center viewport */}
       <Tooltip content="Center viewport">
         <button
           onClick={onCenter}
@@ -248,7 +244,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
         </button>
       </Tooltip>
 
-      {/* Size to fit */}
       {hasViews && (
         <Tooltip content="Size to fit all views">
           <button
@@ -265,7 +260,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
         </Tooltip>
       )}
 
-      {/* Auto Layout */}
       {hasViews && onAutolayout && (
         <div className="relative flex items-center gap-0.5">
           <Tooltip content={`Auto layout (${ALGORITHM_LABELS[algorithm]}${algorithm === 'layered' || algorithm === 'mrtree' ? ' ' + DIRECTION_LABELS[direction] : ''})`}>
@@ -324,7 +318,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
                 </button>
               ))}
 
-              {/* Direction picker for layered/mrtree */}
               {(algorithm === 'layered' || algorithm === 'mrtree') && (
                 <>
                   <div className="w-full h-px bg-surface-0 my-1" />
@@ -354,7 +347,6 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
                 </>
               )}
 
-              {/* Radial hint */}
               {algorithm === 'radial' && (
                 <>
                   <div className="w-full h-px bg-surface-0 my-1" />
@@ -372,10 +364,8 @@ export function CanvasControls({ zoom, hasViews, views, onZoomIn, onZoomOut, onZ
         </div>
       )}
 
-      {/* Divider */}
       <div className="w-px h-4 bg-surface-1 mx-0.5" />
 
-      {/* Zoom controls */}
       <Tooltip content="Zoom out">
         <button
           onClick={onZoomOut}

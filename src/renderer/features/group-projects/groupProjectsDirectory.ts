@@ -1,3 +1,4 @@
+import { postNotificationsAllowed } from '../../../shared/group-project-notifications';
 import type { GroupProject, GroupProjectCoverage } from '../../../shared/group-project-types';
 import type { GroupProjectsView } from './groupProjectsNavStore';
 
@@ -121,6 +122,12 @@ export function buildDirectory(
     if (list.length > 0) sections.push({ key, heading, ...(note && { note }), groups: [...list].sort(compareGroups) });
   };
 
+  if (view.kind === 'review') {
+    const review = matching.filter((g) => scopeKind(g) === 'unresolved');
+    add('review', NEEDS_REVIEW_HEADING, review);
+    return { sections, hiddenByView: matching.length - review.length, shown: review.length };
+  }
+
   if (view.kind === 'project') {
     const project = projects.find((p) => p.id === view.projectId);
     const covering = matching.filter((g) => coverageOf(g, view.projectId, coverage) === 'covers');
@@ -172,4 +179,21 @@ export function scopeReachLine(project: GroupProject, projects: readonly Directo
   const local = scope.level === 'project' && !isReplica(project) ? projects.find((p) => p.id === scope.projectId) : undefined;
   const name = local ? projectLabel(local) : isReplica(project) ? `a project on ${hostNameOf(project)}` : 'a project not on this computer';
   return `Scope: ${name}. Reach: ${reach}.`;
+}
+
+/** At most one short inline state for a compact hub row; full details live in the group workspace. */
+export function shortRowState(project: GroupProject, coverage?: GroupProjectCoverage): string | null {
+  if (project.network?.role === 'replica') {
+    if (project.network.state === 'host-removed') return 'Read-only';
+    const waiting = project.network.waitingWrites;
+    if (project.network.state === 'cached') return waiting > 0 ? `Offline, ${waiting} waiting` : 'Offline';
+    if (waiting > 0) return `${waiting} waiting`;
+  }
+  if (coverage?.scoped) {
+    const hasUnknown = coverage.localUnknown || coverage.copies.some((c) => c.state === 'unknown');
+    if (hasUnknown) return 'Not verified';
+  }
+  if (!postNotificationsAllowed(project)) return 'Notifications off';
+  if (project.scope?.reach === 'network') return 'Network';
+  return null;
 }

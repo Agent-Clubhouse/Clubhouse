@@ -6,6 +6,7 @@ import { createAnnexManagedMcps } from './annex-managed-mcps-host';
 import { dispatchManagedMcpStagingRoute, type ManagedMcpStageAction } from './annex-managed-mcps-staging-routes';
 import { readRunTranscriptBody, RunTranscriptQueryError, RunTranscriptRefusedError, RunTranscriptTooLargeError } from './annex-run-transcript';
 import { createDefaultAnnexAgentParityHost, type AgentParityReply } from './annex-agent-parity';
+import { createDefaultAnnexProjectParityHost } from './annex-project-parity';
 import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-app-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
 import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
@@ -341,6 +342,7 @@ import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
+import type { ManagedReadsReply } from './annex-managed-reads';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -5415,6 +5417,32 @@ function agentParityReadRoute(
 }
 
 const annexAgentParity = createDefaultAnnexAgentParityHost(() => broadcastSnapshotRefresh());
+const annexProjectParity = createDefaultAnnexProjectParityHost(() => broadcastSnapshotRefresh());
+
+const handleProjectRepoKeysRoute = agentParityReadRoute(
+  (_ctx, _match, authorized) => annexProjectParity.readRepoKeys(authorized),
+  'project_repo_keys_failed',
+);
+const handleProjectCheckGitRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.checkGit(match[1], authorized),
+  'project_check_git_failed',
+);
+const handleProjectGitInitRoute = agentParityWriteRoute(
+  (_ctx, match, body, authorized) => annexProjectParity.gitInit(match[1], body, authorized),
+  'project_git_init_failed',
+);
+const handleProjectReorderRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.reorderProjects(body, authorized),
+  'project_reorder_failed',
+);
+const handleProjectClubhouseFilesRoute = agentParityReadRoute(
+  (_ctx, match, authorized) => annexProjectParity.listClubhouseFiles(match[1], authorized),
+  'project_clubhouse_files_failed',
+);
+const handleProjectStateApplyRoute = agentParityWriteRoute(
+  (_ctx, _match, body, authorized) => annexProjectParity.applyProjectState(body, authorized),
+  'project_state_apply_failed',
+);
 
 const handleAgentHelpersRoute = agentParityReadRoute(
   (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -6143,6 +6171,110 @@ const handleAppSoundPackDeleteRoute = appParityWriteRoute(
 const handleAppUpdateStatusGetRoute = appParityReadRoute(
   (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
   'update_status_read_failed',
+);
+
+const MANAGED_READ_BODY_MAX_BYTES = 128 * 1024;
+let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
+async function getAnnexManagedReads() {
+  if (!annexManagedReadsHost) {
+    const mod = await import('./annex-managed-reads');
+    annexManagedReadsHost = mod.createDefaultAnnexManagedReadsHost();
+  }
+  return annexManagedReadsHost;
+}
+
+function managedReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean, body?: unknown) => Promise<ManagedReadsReply>,
+  errorCode: string,
+  withBody = false,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { if (withBody) ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('managed_read_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    if (withBody) {
+      try {
+        const raw = (await readCappedBody(ctx.req, MANAGED_READ_BODY_MAX_BYTES)).toString('utf8').trim();
+        if (raw.length > 0) body = JSON.parse(raw);
+      } catch (err) {
+        // telemetry-exempt: never log raw preview setup or settings payloads.
+        if (err instanceof Error && err.message === 'body_too_large') { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'payload_too_large' }); return; }
+        sendJson(ctx.res, 400, { error: 'invalid_body' });
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    }
+    try {
+      const reply = withBody ? await run(ctx, match, authorized, body) : await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or managed part content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex managed read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleManagedPartsListRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).listParts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_parts_list_failed',
+);
+const handleManagedPartGetRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).getPart(match[1], authorized),
+  'managed_part_read_failed',
+);
+const handleManagedPartConsumersRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).consumers(match[1], authorized),
+  'managed_part_consumers_failed',
+);
+const handleManagedModelEffortsRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).modelEfforts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_model_efforts_failed',
+);
+const handleManagedProjectTemplatesRoute = managedReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexManagedReads()).projectTemplates(authorized),
+  'managed_project_templates_failed',
+);
+const handleManagedProjectGitExcludesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectGitExcludes(match[1], authorized),
+  'managed_project_git_excludes_failed',
+);
+const handleManagedProjectPartsRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectParts(match[1], authorized),
+  'managed_project_parts_failed',
+);
+const handleManagedPreviewDraftRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).previewDraft(match[1], body, authorized),
+  'managed_preview_draft_failed',
+  true,
+);
+const handleManagedPreviewRoute = managedReadRoute(
+  async (_ctx, match, authorized, body) => (await getAnnexManagedReads()).preview(match[1], match[2], body, authorized),
+  'managed_preview_failed',
+  true,
+);
+const handleManagedPreviewUnmanageRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewUnmanage(match[1], match[2], authorized),
+  'managed_preview_unmanage_failed',
+);
+const handleManagedPreviewConvertRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).previewConvert(match[1], match[2], authorized),
+  'managed_preview_convert_failed',
+);
+const handleManagedPersonaCopiesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).personaCopies(match[1], match[2], authorized),
+  'managed_persona_copies_failed',
 );
 
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
@@ -9050,6 +9182,12 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants$/, handler: handleAgentSetGrantRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/grants\/reset$/, handler: handleAgentResetGrantsRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agent-backup\/restore$/, handler: handleProjectAgentBackupRestoreRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/repo-keys$/, handler: handleProjectRepoKeysRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/check-git$/, handler: handleProjectCheckGitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/git-init$/, handler: handleProjectGitInitRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/reorder$/, handler: handleProjectReorderRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/clubhouse-files$/, handler: handleProjectClubhouseFilesRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/state$/, handler: handleProjectStateApplyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },
@@ -9071,6 +9209,18 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/model-efforts(?:\?[^#]*)?$/, handler: handleManagedModelEffortsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/preview-draft$/, handler: handleManagedPreviewDraftRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview$/, handler: handleManagedPreviewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-unmanage$/, handler: handleManagedPreviewUnmanageRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/preview-convert$/, handler: handleManagedPreviewConvertRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/managed\/persona-copies$/, handler: handleManagedPersonaCopiesRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },
