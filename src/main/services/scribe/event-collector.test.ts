@@ -350,7 +350,7 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
         type: 'agent.quick_finished',
         agentId: 'q1',
         name: 'QuickLint',
-        owner: 'user',
+        owner: { kind: 'user' },
         parentAgentId: 'a1',
         projectPath: '/repo/one',
         durationMs: 4200,
@@ -424,7 +424,7 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
           source: { provider: 'auto', model: 'builtin_mapping', effort: 'builtin_mapping' },
           reason: 'lower_pressure',
           fallback: 'none',
-          context: { status: 'default' },
+          context: { status: 'applied' },
         },
       }));
       h.ledger.set('h1', {
@@ -499,7 +499,7 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
         source: 'provider_turn',
         dedup: 'turn_id',
         scope: 'main',
-        completeness: 'partial',
+        completeness: 'complete',
         durationMs: 900,
       });
 
@@ -624,7 +624,7 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
           source: { provider: 'request', model: 'builtin_mapping', effort: 'builtin_mapping' },
           reason: 'preset_on_cli',
           fallback: 'none',
-          context: { status: 'default' },
+          context: { status: 'applied' },
         },
       });
       h.configs.set('h1', helperCfg);
@@ -771,6 +771,56 @@ describe('ScribeEventCollector (#4752 PR 1)', () => {
       }
       expect(snap.transcriptTail.join('\n').length).toBeLessThanOrEqual(MAX_TRANSCRIPT_TOTAL_CHARS + 64);
       expect(snap.transcriptTruncated).toBe(true);
+    });
+
+    it('tracks mid-session turns when a scribe registers after session start and isolates failing subscribers', async () => {
+      const h = makeHarness();
+      h.known.set('a-mid', { projectPath: '/repo/one', name: 'MidAgent' });
+      h.registrations.set('a-mid', { projectPath: '/repo/one', orchestrator: 'claude-code', runtime: 'chat', registeredAt: 500 });
+      h.configs.set('a-mid', durableConfig('a-mid', { orchestrator: 'claude-code', model: 'claude-opus-4-5', effort: 'high' }));
+
+      // Register AFTER session already started (no session_started event seen).
+      h.collector.registerTargets('scribe-mid', [{ kind: 'agent', agentId: 'a-mid' }]);
+      await Promise.resolve();
+
+      const seen: number[] = [];
+      h.collector.onCollectedEvent(() => {
+        throw new Error('subscriber bug');
+      });
+      h.collector.onCollectedEvent((evt) => {
+        seen.push(evt.seq);
+      });
+
+      h.emitChat(makeChatEvent('a-mid', 'sess-mid', 10, 2000, 'usage', {
+        scope: 'turn',
+        coverage: 'main',
+        tokens: { input: 500 }, // output unreported -> null & partial
+      }, 'turn-mid'));
+      h.emitChat(makeChatEvent('a-mid', 'sess-mid', 11, 2500, 'turn_ended', {
+        stopReason: 'end_turn',
+        durationMs: 500,
+      }, 'turn-mid'));
+      h.emitApp({ type: 'turn.ended', agentId: 'a-mid', via: 'chat', outcome: 'completed', at: 2500 });
+
+      expect(seen).toEqual([1]);
+      const evt = h.collector.readEvents().events[0];
+      expect(evt?.type === 'turn.ended' && evt.usage).toEqual({
+        input: 500,
+        cachedInput: null,
+        cacheWrite: null,
+        output: null,
+        reasoning: null,
+        source: 'provider_turn',
+        dedup: 'turn_id',
+        scope: 'main',
+        completeness: 'partial',
+        durationMs: 500,
+      });
+      expect(evt?.metadata).toMatchObject({
+        provider: 'claude-code',
+        model: 'claude-opus-4-5',
+        effort: 'high',
+      });
     });
   });
 });
