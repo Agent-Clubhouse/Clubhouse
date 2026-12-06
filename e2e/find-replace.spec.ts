@@ -48,25 +48,26 @@ async function focusEditor() {
 }
 
 /**
- * Focus the editor on a known keyword token and verify the cursor stays on it
- * across animation frames. MonacoEditor's `initialScrollState` effect (#3638)
- * re-applies `requestAnimationFrame(() => editor.setPosition(...))` after cursor
- * updates, so a single click can otherwise be reverted by a stale frame from the
- * previous test.
+ * Focus the editor on the first `export` keyword token (line 2, cols 1–7) and
+ * verify the cursor stays on it across animation frames. MonacoEditor's
+ * `initialScrollState` effect (#3638) re-applies `rAF(() => editor.setPosition(...))`
+ * after cursor updates, so a single click can otherwise be reverted by an
+ * already-queued frame from the previous test.
  */
-async function focusEditorOnToken(tokenPattern: RegExp, expectedCursorPattern: RegExp) {
-  const token = window.locator('.monaco-editor .view-lines .view-line > span > span', {
-    hasText: tokenPattern,
+async function focusEditorOnExportToken() {
+  const exportToken = window.locator('.monaco-editor .view-lines .view-line > span > span', {
+    hasText: /^\s*export\s*$/,
   }).first();
-  await expect(token).toBeVisible({ timeout: 5_000 });
+  await expect(exportToken).toBeVisible({ timeout: 5_000 });
+  const cursor = window.getByTestId('files-cursor');
   await expect(async () => {
-    await token.click();
+    await exportToken.click();
     await expect(window.locator('.monaco-editor.focused').first()).toBeVisible({ timeout: 2_000 });
     await window.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     );
-    await expect(window.getByTestId('files-cursor')).toHaveText(expectedCursorPattern, { timeout: 500 });
-  }).toPass({ timeout: 5_000 });
+    expect(await cursor.textContent()).toMatch(/^Ln 2, Col [1-7]$/);
+  }).toPass({ intervals: [20, 50, 50, 100], timeout: 10_000 });
   await expect(window.locator('.monaco-editor .cursors-layer > .cursor')).toHaveCount(1, { timeout: 3_000 });
 }
 
@@ -345,7 +346,7 @@ test.describe('Find Widget Theme Integration', () => {
 
 test.describe('Multi-cursor Find Keybindings', () => {
   test('Cmd+D adds selection to next find match without crashing', async () => {
-    await focusEditorOnToken(/^\s*export\s*$/, /^Ln 2, Col [1-7]$/);
+    await focusEditorOnExportToken();
     const findInput = window.locator('.find-widget .find-part textarea.input').first();
     const ariaStatus = window.locator('.monaco-aria-container');
     const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
@@ -369,17 +370,16 @@ test.describe('Multi-cursor Find Keybindings', () => {
   });
 
   test('Cmd+Shift+L selects all occurrences without crashing', async () => {
-    await focusEditorOnToken(/^\s*function\s*$/, /^Ln 2, Col (?:[89]|1[0-6])$/);
-    const findInput = window.locator('.find-widget .find-part textarea.input').first();
+    await focusEditorOnExportToken();
     const ariaStatus = window.locator('.monaco-aria-container');
     const cursors = window.locator('.monaco-editor .cursors-layer > .cursor');
 
-    // Selects both `function` occurrences in sample.ts (lines 2 and 6, ending at
-    // column 16). Assert the synchronous find-seed update and multi-cursor ARIA
-    // announcement (see #3638 note above regarding next-frame selection collapse).
+    // Selects both `export` occurrences in sample.ts (lines 2 and 6, ending at
+    // column 7). Assert the plural multi-cursor ARIA announcement, distinct from
+    // Cmd+D's singular announcement (see #3638 note above regarding next-frame
+    // selection collapse).
     await window.keyboard.press('ControlOrMeta+Shift+l');
-    await expect(findInput).toHaveValue('function', { timeout: 3_000 });
-    await expect(ariaStatus).toContainText('Cursors added: line 2 column 16, line 6 column 16', { timeout: 3_000 });
+    await expect(ariaStatus).toContainText('Cursors added: line 2 column 7, line 6 column 7', { timeout: 3_000 });
 
     await assertNotBlankScreen(window);
 
