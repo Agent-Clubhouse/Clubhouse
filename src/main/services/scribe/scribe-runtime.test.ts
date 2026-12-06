@@ -1,7 +1,32 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const storeMocks = vi.hoisted(() => ({
+  getDurableConfig: vi.fn((..._args: unknown[]) => Promise.resolve(null as unknown)),
+  disposeHelper: vi.fn(async (..._args: unknown[]) => undefined),
+  isAgentRunning: vi.fn((..._args: unknown[]) => false),
+  killAgent: vi.fn(async (..._args: unknown[]) => undefined),
+}));
+
+vi.mock('../agent-config', async (original) => ({
+  ...await original<typeof import('../agent-config')>(),
+  getDurableConfig: (...args: unknown[]) => storeMocks.getDurableConfig(...args),
+  disposeHelper: (...args: unknown[]) => storeMocks.disposeHelper(...args),
+}));
+
+vi.mock('../agent-system', async (original) => ({
+  ...await original<typeof import('../agent-system')>(),
+  isAgentRunning: (...args: unknown[]) => storeMocks.isAgentRunning(...args),
+  killAgent: (...args: unknown[]) => storeMocks.killAgent(...args),
+}));
+
+vi.mock('../dispatcher/dispatcher-paths', async (original) => ({
+  ...await original<typeof import('../dispatcher/dispatcher-paths')>(),
+  getDispatcherHelpersPath: () => '/mock-base/dispatcher-helpers',
+}));
+
 import { removeTestTempDirSync } from '../../../../test/temp-dir';
 import type { AccessLevel } from '../../../shared/agent-access';
 import type { ChatEvent } from '../../../shared/chat';
@@ -20,11 +45,15 @@ import {
 } from './scribe-helper-tracker';
 import {
   ScribeDisabledError,
+  ScribeNotAllowedError,
   ScribeRuntime,
   buildScribePassPrompt,
+  defaultDisposeScribeHelper,
+  defaultIsScribeHelperInStore,
   mapScribeTargetsToGrantTargets,
   MAX_CONCURRENT_SCRIBE_PASSES,
   SCRIBE_WAKE_ACTION_PREFIX,
+  type ScribeHelperVerification,
   type ScribePassLaunchRequest,
   type ScribePassLaunchResult,
   type ScribeRuntimeClock,
@@ -216,7 +245,7 @@ describe('ScribeRuntime (#4755)', () => {
   let callerAccess: AccessLevel;
   let resolvedProvider: string;
   let scribeEnabled: boolean;
-  let verifiedScribeHelpers: Set<string>;
+  let helperVerdictResolver: (helperAgentId: string) => Promise<ScribeHelperVerification>;
   let helperCreationDecision: { ok: true } | { ok: false; code: 'not_allowed' | 'controller_helper_cap'; message: string };
   let passHandler: (req: ScribePassLaunchRequest) => Promise<ScribePassLaunchResult>;
   let runtime: ScribeRuntime;
@@ -236,8 +265,12 @@ describe('ScribeRuntime (#4755)', () => {
     callerAccess = 'full_access';
     resolvedProvider = 'codex-cli';
     scribeEnabled = true;
-    verifiedScribeHelpers = new Set(['orphaned_helper_crash']);
+    helperVerdictResolver = async (id) => (id === 'orphaned_helper_crash' ? 'scribe' : 'not_scribe');
     helperCreationDecision = { ok: true };
+    storeMocks.getDurableConfig.mockReset();
+    storeMocks.disposeHelper.mockReset().mockResolvedValue(undefined);
+    storeMocks.isAgentRunning.mockReset().mockReturnValue(false);
+    storeMocks.killAgent.mockReset().mockResolvedValue(undefined);
     let helperCounter = 0;
 
     passHandler = async () => {
@@ -300,7 +333,7 @@ describe('ScribeRuntime (#4755)', () => {
         launchedPasses.push(req);
         return passHandler(req);
       },
-      isScribeHelperInStore: async (helperAgentId) => verifiedScribeHelpers.has(helperAgentId),
+      isScribeHelperInStore: (helperAgentId) => helperVerdictResolver(helperAgentId),
       disposeScribeHelper: async (helperAgentId) => {
         disposedHelpers.push(helperAgentId);
       },
@@ -641,7 +674,7 @@ describe('ScribeRuntime (#4755)', () => {
       }),
     ).rejects.toThrow(/agent\.create/);
 
-    // Allow start, then revoke grant before a pass -> runPass skips without spawning.
+    // Allow start, then switch to Ask first -> updateScribe and extendScribe both refuse cleanly.
     helperCreationDecision = { ok: true };
     await runtime.startScribe({
       id: 'gated-pass',
@@ -650,6 +683,18 @@ describe('ScribeRuntime (#4755)', () => {
       expiresAt,
     });
     await store.appendRawEvent('gated-pass', makeRawEvent(1, clock.now()));
+
+    helperCreationDecision = {
+      ok: false,
+      code: 'not_allowed',
+      message: 'Scribe helpers require agent.create on my_helpers to be Allow (currently Ask first).',
+    };
+    await expect(
+      runtime.updateScribe('gated-pass', { brief: 'Updated under Ask first' }),
+    ).rejects.toThrow(ScribeNotAllowedError);
+    await expect(
+      runtime.extendScribe('gated-pass', { addMinutes: 15 }),
+    ).rejects.toThrow(ScribeNotAllowedError);
 
     helperCreationDecision = { ok: false, code: 'not_allowed', message: 'agent.create off' };
     const refusedPass = await runtime.runPass('gated-pass');
@@ -738,13 +783,75 @@ describe('ScribeRuntime (#4755)', () => {
     const afterStart = await store.getScribe('shutdown-watch');
     expect(afterStart?.helperAgentId).toBeFalsy();
 
-    // Non-scribe or foreign helperAgentId (not verified as a scribe helper in dispatcher-helpers) must NOT be disposed.
+    // Non-scribe or foreign helperAgentId (not verified as a scribe helper in dispatcher-helpers) must NOT be disposed,
+    // and its stale reference is cleared.
     runtime.stop();
     await store.registerScribe({ id: 'shutdown-watch', helperAgentId: 'regular_project_agent_42' });
     disposedHelpers.length = 0;
     await runtime.start();
     expect(disposedHelpers).not.toContain('regular_project_agent_42');
     expect((await store.getScribe('shutdown-watch'))?.helperAgentId).toBeFalsy();
+
+    // Unreadable/mid-flush store ('unknown' or thrown error) must NOT dispose AND must retain helperAgentId for a later boot.
+    runtime.stop();
+    await store.registerScribe({ id: 'shutdown-watch', helperAgentId: 'real_scribe_helper_unreadable' });
+    helperVerdictResolver = async () => 'unknown';
+    disposedHelpers.length = 0;
+    await runtime.start();
+    expect(disposedHelpers).toEqual([]);
+    expect((await store.getScribe('shutdown-watch'))?.helperAgentId).toBe('real_scribe_helper_unreadable');
+
+    runtime.stop();
+    helperVerdictResolver = async () => {
+      throw new Error('EBUSY: mid-flush');
+    };
+    disposedHelpers.length = 0;
+    await runtime.start();
+    expect(disposedHelpers).toEqual([]);
+    expect((await store.getScribe('shutdown-watch'))?.helperAgentId).toBe('real_scribe_helper_unreadable');
+
+    // Once dispatcher-helpers becomes readable again and confirms 'scribe', start() reaps and clears it.
+    runtime.stop();
+    helperVerdictResolver = async (id) => (id === 'real_scribe_helper_unreadable' ? 'scribe' : 'not_scribe');
+    disposedHelpers.length = 0;
+    await runtime.start();
+    expect(disposedHelpers).toEqual(['real_scribe_helper_unreadable']);
+    expect((await store.getScribe('shutdown-watch'))?.helperAgentId).toBeFalsy();
+  });
+
+  it('defaultIsScribeHelperInStore returns 3 states against mocked agent-config and defaultDisposeScribeHelper refuses non-scribe disposal', async () => {
+    // 1. Confirmed scribe helper in dispatcher-helpers -> 'scribe'
+    storeMocks.getDurableConfig.mockResolvedValueOnce({ id: 'h-scribe', scribe: true, controllerHelper: true });
+    await expect(defaultIsScribeHelperInStore('h-scribe')).resolves.toBe('scribe');
+    expect(storeMocks.getDurableConfig).toHaveBeenLastCalledWith('/mock-base/dispatcher-helpers', 'h-scribe');
+
+    // 2. Non-scribe config or absent config -> 'not_scribe'
+    storeMocks.getDurableConfig.mockResolvedValueOnce({ id: 'h-generic', controllerHelper: true });
+    await expect(defaultIsScribeHelperInStore('h-generic')).resolves.toBe('not_scribe');
+    storeMocks.getDurableConfig.mockResolvedValueOnce(null);
+    await expect(defaultIsScribeHelperInStore('h-absent')).resolves.toBe('not_scribe');
+
+    // 3. Read error (corrupt/unreadable store) -> 'unknown'
+    storeMocks.getDurableConfig.mockRejectedValueOnce(new Error('EACCES'));
+    await expect(defaultIsScribeHelperInStore('h-unreadable')).resolves.toBe('unknown');
+
+    // Defense-in-depth: defaultDisposeScribeHelper refuses to kill or dispose unless confirmed as 'scribe'.
+    storeMocks.isAgentRunning.mockReturnValue(true);
+    storeMocks.getDurableConfig.mockResolvedValueOnce({ id: 'h-generic', controllerHelper: true });
+    await defaultDisposeScribeHelper('h-generic');
+    expect(storeMocks.killAgent).not.toHaveBeenCalled();
+    expect(storeMocks.disposeHelper).not.toHaveBeenCalled();
+
+    storeMocks.getDurableConfig.mockRejectedValueOnce(new Error('EBUSY'));
+    await defaultDisposeScribeHelper('h-unreadable');
+    expect(storeMocks.killAgent).not.toHaveBeenCalled();
+    expect(storeMocks.disposeHelper).not.toHaveBeenCalled();
+
+    // Confirmed scribe helper IS killed and disposed.
+    storeMocks.getDurableConfig.mockResolvedValueOnce({ id: 'h-scribe', scribe: true });
+    await defaultDisposeScribeHelper('h-scribe');
+    expect(storeMocks.killAgent).toHaveBeenCalledWith('h-scribe', '/mock-base/dispatcher-helpers');
+    expect(storeMocks.disposeHelper).toHaveBeenCalledWith('/mock-base/dispatcher-helpers', 'h-scribe');
   });
 
   it('handles stopScribe during an in-flight pass without resurrecting active status or double-disposing (#4755)', async () => {
