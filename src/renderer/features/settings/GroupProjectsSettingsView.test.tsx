@@ -31,6 +31,14 @@ function openCreate() {
 function select(name = 'Alpha', section: string | null = 'Details') {
   const back = screen.queryByRole('button', { name: /^Back to/ });
   if (back) fireEvent.click(back);
+  if (!screen.queryByRole('button', { name })) {
+    const legacyRow = screen.queryByTestId('group-projects-legacy-row');
+    if (legacyRow) fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
+    else {
+      const allBtn = screen.queryByRole('button', { name: 'All groups' });
+      if (allBtn) fireEvent.click(allBtn);
+    }
+  }
   fireEvent.click(screen.getByRole('button', { name }));
   if (section) fireEvent.click(screen.getByRole('button', { name: section }));
 }
@@ -116,23 +124,24 @@ describe('GroupProjectsSettingsView', () => {
 
   it('lists every local registry record without a Canvas, and leaves legacy scope unresolved', async () => {
     render(<GroupProjectsSettingsView />);
-    // One list per section: Alpha is app-wide, Beta has no scope yet and waits for review.
+    // Alpha is in App-wide as a one-line row; Beta has no scope yet and is collapsed into the legacy review row.
     expect(await screen.findByRole('list', { name: 'App-wide group projects' })).toHaveTextContent('Alpha');
-    expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     expect(screen.getByText('Alpha')).toBeInTheDocument();
-    expect(screen.getByText('Beta')).toBeInTheDocument();
-    expect(await screen.findAllByText('0 members')).toHaveLength(2);
-    expect(screen.getAllByText('Computer: This computer')).toHaveLength(2);
-    expect(screen.getAllByText('Post notifications: On')).toHaveLength(2);
-    // The hub row says a legacy scope is unresolved in its own words.
-    expect(screen.getByText('Scope unresolved. Existing members kept.')).toBeInTheDocument();
+    expect(await screen.findByText('0 members')).toBeInTheDocument();
+    expect(screen.queryByText('Computer: This computer')).not.toBeInTheDocument();
+    expect(screen.queryByText('Post notifications: On')).not.toBeInTheDocument();
+    const legacyRow = screen.getByTestId('group-projects-legacy-row');
+    expect(legacyRow).toHaveTextContent('1 group needs a scope');
     expect(screen.getByText(/including network copies/)).toBeInTheDocument();
     // Network reach is disabled, with its reason, in creation (#3355) and then in the scope editor.
     openCreate();
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
+    fireEvent.click(within(legacyRow).getByRole('button', { name: 'Review' }));
+    expect(screen.getByRole('list', { name: 'Needs scope review group projects' })).toHaveTextContent('Beta');
     select('Beta');
     expect(screen.getByLabelText('Name')).toHaveValue('Beta');
     expect(screen.getAllByText(/Scope unresolved: legacy or missing scope/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Computer: This computer/).length).toBeGreaterThan(0);
     await waitFor(() => expect(screen.getAllByText(/Network reach needs Annex Network/)).toHaveLength(1));
   });
 
@@ -396,8 +405,11 @@ describe('GroupProjectsSettingsView', () => {
       vi.spyOn(window.clubhouse.groupProject, 'list').mockResolvedValue([alpha, copy]);
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
-      expect(screen.getByText('Computer: Desk, offline. Showing a saved copy, 2 changes wait for it.')).toBeInTheDocument();
-      expect(screen.getByText('Computer: This computer')).toBeInTheDocument();
+      const launchRow = screen.getByRole('button', { name: 'Launch' });
+      expect(launchRow).toHaveTextContent('Offline, 2 waiting');
+      expect(screen.queryByText(/aa:aa/)).not.toBeInTheDocument();
+      select('Launch', null);
+      expect(await screen.findByTestId('group-project-workspace-summary')).toHaveTextContent('Computer: Desk, offline. Showing a saved copy, 2 changes wait for it.');
       expect(screen.queryByText(/aa:aa/)).not.toBeInTheDocument();
     });
 

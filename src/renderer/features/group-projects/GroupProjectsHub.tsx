@@ -1,14 +1,11 @@
-import { postNotificationLabel } from '../../../shared/group-project-notifications';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GroupProject } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
-import { hostLine } from '../settings/GroupProjectScopeFields';
 import { SettingsPage, settingsError, settingsHelp, settingsInput } from '../settings/SettingsLayout';
 import { CreateGroupProjectForm } from './CreateGroupProjectForm';
-import { OfferToLink } from './CoverageSummary';
-import { buildDirectory, coverageLine, projectLabel, scopeReachLine, type CoverageById, type DirectoryProject } from './groupProjectsDirectory';
+import { buildDirectory, NEEDS_REVIEW_HEADING, projectLabel, shortRowState, type CoverageById, type DirectoryProject } from './groupProjectsDirectory';
 import { useGroupCoverage } from './useGroupCoverage';
 import type { GroupProjectsView } from './groupProjectsNavStore';
 
@@ -31,35 +28,36 @@ function MemberCount({ id }: { id: string }) {
     const unsubscribe = window.clubhouse.groupProject.onMembershipChanged((changed) => { if (changed === id) void load(); });
     return () => { active = false; unsubscribe(); };
   }, [id]);
-  return <span id={`group-project-members-${id}`} className={`${settingsHelp} block`}>{count === undefined ? 'Loading members...' : count === null ? 'Member count unavailable' : `${count} ${count === 1 ? 'member' : 'members'}`}</span>;
+  return (
+    <span id={`group-project-members-${id}`} className="whitespace-nowrap">
+      {count === undefined ? 'Loading...' : count === null ? 'Count unavailable' : `${count} ${count === 1 ? 'member' : 'members'}`}
+    </span>
+  );
 }
 
-function GroupRow({ project, projects, coverage, onOpen }: {
+function GroupRow({ project, coverage, onOpen }: {
   project: GroupProject;
-  projects: readonly DirectoryProject[];
   coverage: CoverageById;
   onOpen: (id: string) => void;
 }) {
-  const verified = coverage.get(project.id);
-  const line = coverageLine(verified);
+  const state = shortRowState(project, coverage.get(project.id));
+  const describedBy = `${state ? `group-project-state-${project.id} ` : ''}group-project-members-${project.id}`;
   return (
     <li>
       <button
         type="button"
         aria-label={project.name}
-        aria-describedby={`group-project-scope-${project.id} group-project-members-${project.id} group-project-host-${project.id} group-project-notifications-${project.id}${line ? ` group-project-coverage-${project.id}` : ''}`}
+        aria-describedby={describedBy}
         data-testid={`group-project-row-${project.id}`}
         onClick={() => onOpen(project.id)}
-        className="w-full min-w-0 rounded-md px-2.5 py-2 text-left text-xs focus-ring hover:bg-surface-0 text-ctp-subtext1"
+        className="flex h-8 w-full min-w-0 items-center justify-between gap-3 rounded-md px-2.5 text-left text-xs focus-ring hover:bg-surface-0 text-ctp-text"
       >
-        <span className="block font-medium break-words">{project.name}</span>
-        <span id={`group-project-scope-${project.id}`} className={`${settingsHelp} block break-words`}>{scopeReachLine(project, projects)}</span>
-        <span id={`group-project-host-${project.id}`} className={`${settingsHelp} block break-words`}>{hostLine(project)}</span>
-        {line && <span id={`group-project-coverage-${project.id}`} className={`${settingsHelp} block break-words`}>{line}</span>}
-        <MemberCount id={project.id} />
-        <span id={`group-project-notifications-${project.id}`} className={`${settingsHelp} block`}>{postNotificationLabel(project)}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
+        <span className="flex flex-shrink-0 items-center gap-3 text-ctp-overlay1 whitespace-nowrap">
+          {state && <span id={`group-project-state-${project.id}`}>{state}</span>}
+          <MemberCount id={project.id} />
+        </span>
       </button>
-      <OfferToLink coverage={verified} className="px-2.5" />
     </li>
   );
 }
@@ -68,8 +66,9 @@ function GroupRow({ project, projects, coverage, onOpen }: {
  * The Group Projects hub (#3544): every group known on this computer, as a
  * searchable list sectioned by project and app-wide, in the main pane and in
  * Settings alike. A row opens that group through `onOpenGroup`; each surface
- * decides where that goes. The view is every group or one project's view, which
- * filters and never changes a group's scope or members.
+ * decides where that goes. The view is every group, one project's view, or
+ * legacy groups needing scope review; it filters and never changes a group's
+ * scope or members.
  */
 export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onOpenGroup }: {
   view: GroupProjectsView;
@@ -114,13 +113,22 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
   const searching = query.trim().length > 0;
   const all: GroupProjectsView = { kind: 'all' };
 
-  const title = lensName ? `${lensName} and app-wide` : 'Group Projects';
-  const description = lensName
-    ? 'Group projects verified to cover this project, and app-wide group projects. Changing the view changes no scope or members.'
-    : 'Group projects on this computer, including network copies and group projects on no canvas.';
+  const reviewSection = view.kind === 'all' ? directory.sections.find((s) => s.key === 'review') : undefined;
+  const visibleSections = reviewSection ? directory.sections.filter((s) => s.key !== 'review') : directory.sections;
+  const legacyCount = reviewSection?.groups.length ?? 0;
+  const legacyLabel = legacyCount === 1 ? '1 group needs a scope' : `${legacyCount} groups need a scope`;
+
+  const title = view.kind === 'review'
+    ? NEEDS_REVIEW_HEADING
+    : lensName ? `${lensName} and app-wide` : 'Group Projects';
+  const description = view.kind === 'review'
+    ? 'Legacy groups with no scope. Their members are kept, and no scope is inferred.'
+    : lensName
+      ? 'Group projects verified to cover this project, and app-wide group projects. Changing the view changes no scope or members.'
+      : 'Group projects on this computer, including network copies and group projects on no canvas.';
   const actions = (
     <>
-      {view.kind === 'project' && <Button onClick={() => onViewChange(all)}>All groups</Button>}
+      {view.kind !== 'all' && <Button onClick={() => onViewChange(all)}>All groups</Button>}
       {/* Not while the inventory is unknown: a duplicate could be created blind. */}
       <Button kind="primary" onClick={() => setCreating(true)} disabled={creating || !loaded || !!loadError || retrying}>New group project</Button>
     </>
@@ -173,18 +181,30 @@ export function GroupProjectsHub({ view, onViewChange, query, onQueryChange, onO
         {view.kind === 'project' && !directory.sections.some((s) => s.key === `project:${view.projectId}`) && !searching && (
           <p className="text-[13px] text-ctp-text mt-2">No group projects just for {lensName}.</p>
         )}
+        {view.kind === 'review' && directory.shown === 0 && !searching && (
+          <p className="text-[13px] text-ctp-text mt-2">No groups need a scope.</p>
+        )}
         {directory.shown === 0 && searching && <p className={`${settingsHelp} mt-2`}>No matches.</p>}
-        {directory.sections.map((section) => (
+        {visibleSections.map((section) => (
           <section key={section.key} className="mt-4" aria-label={section.heading}>
             <h3 className="text-[13px] font-semibold text-ctp-text px-2.5">{section.heading}</h3>
             {section.note && <p className={`${settingsHelp} px-2.5`}>{section.note}</p>}
-            <ul aria-label={`${section.heading} group projects`} className="flex flex-col gap-1 mt-1">
+            <ul aria-label={`${section.heading} group projects`} className="flex flex-col gap-0.5 mt-1">
               {section.groups.map((group) => (
-                <GroupRow key={group.id} project={group} projects={projects} coverage={coverage} onOpen={onOpenGroup} />
+                <GroupRow key={group.id} project={group} coverage={coverage} onOpen={onOpenGroup} />
               ))}
             </ul>
           </section>
         ))}
+        {reviewSection && (
+          <div
+            className="mt-4 flex h-9 items-center justify-between gap-3 border-t border-surface-0 px-2.5 pt-2"
+            data-testid="group-projects-legacy-row"
+          >
+            <span className="min-w-0 truncate text-xs text-ctp-subtext1">{legacyLabel}</span>
+            <Button onClick={() => onViewChange({ kind: 'review' })}>Review</Button>
+          </div>
+        )}
       </div>
     );
   }
