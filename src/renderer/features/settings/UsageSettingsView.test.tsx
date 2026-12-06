@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { QuotaView } from '../../../shared/helper-routing';
 import type { UsageSummary, UsageSummaryProvider } from '../../../shared/usage-summary';
 import { USAGE_QUOTA_CACHE_KEY } from './usage-quota-cache';
@@ -21,7 +21,15 @@ function mount(get: (days: number, options?: { refreshQuota: true }) => Promise<
   return (window as unknown as { clubhouse: { app: { getUsageSummary: ReturnType<typeof vi.fn> } } }).clubhouse.app.getUsageSummary;
 }
 
+// The view saves shown quotas in a passive effect that can run after a test's
+// last assertion. Unmount first so that save lands before the clear, and start
+// each test from an empty cache so no earlier reading seeds it.
+beforeEach(() => {
+  localStorage.clear();
+});
+
 afterEach(() => {
+  cleanup();
   delete (window as unknown as { clubhouse?: unknown }).clubhouse;
   localStorage.clear();
 });
