@@ -77,6 +77,11 @@ function makeDeps(overrides: Partial<AnnexConnectionsParityDeps> = {}): AnnexCon
       readOnly: false,
       revision: 'rev-2',
     })),
+    addCardConnection: vi.fn(async () => undefined),
+    makeTwoWay: vi.fn(async () => undefined),
+    applyConnectionTools: vi.fn(async (_a, _t, tools) => tools),
+    setLocalWake: vi.fn(async () => undefined),
+    removeConnectionSource: vi.fn(async () => ({ ok: true as const, remaining: [], stillConnected: false })),
     auditChanged: vi.fn(),
     ...overrides,
   };
@@ -223,6 +228,66 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
     expect(await postCommitHost.saveConnectionGuidanceForRemote({
       agentId: 'a1', targetId: 'a2', request: { instructions: {}, revision: 'rev-1' },
     }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'connections_committed_connection_changed', committed: true },
+    });
+  });
+
+  it('handles card connect, make-two-way, disabled-tools, local-wake and remove-source with pre/post revocation and guards', async () => {
+    const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+    const deps = makeDeps({
+      listConnectionPickerTargets: vi.fn(async () => ({
+        targets: [
+          { id: 'gp-1', name: 'Group One', kind: 'group-project' as const },
+          { id: 'ctrl-1', name: 'Controller', kind: 'agent' as const, machineId: peerFp, controllerOf: 'disp-1' },
+        ],
+        machines: [{ id: peerFp, name: 'Peer', network: true }],
+      })),
+    });
+    const host = createAnnexConnectionsParityHost(deps);
+
+    expect(await host.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [],
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.addCardConnection).toHaveBeenCalledTimes(1);
+
+    // Remote diagnostic controller refused before addCardConnection runs
+    expect(await host.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'ctrl-1', targetKind: 'agent', machineId: peerFp, twoWay: false, allow: [], allowBack: [],
+    }, () => true)).toEqual({
+      status: 409,
+      body: { error: 'remote_controller_diagnostic_only', message: 'Remote controllers are shown for diagnostics only.' },
+    });
+    expect(deps.addCardConnection).toHaveBeenCalledTimes(1);
+
+    expect(await host.makeTwoWayForRemote({ fromAgentId: 'a1', toAgentId: 'a2' }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.setDisabledToolsForRemote({
+      agentId: 'a1', targetId: 'a2', disabledTools: ['read_output'], options: { restore: true },
+    }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(deps.applyConnectionTools).toHaveBeenCalledWith('a1', 'a2', ['read_output'], { restore: true, start: false });
+    expect(await host.setLocalWakeForRemote({ fromAgentId: 'a1', toAgentId: 'a2', on: false }, () => true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await host.removeConnectionSourceForRemote({ agentId: 'a1', targetId: 'a2', kind: 'dispatcher_link' }, () => true)).toEqual({
+      status: 200,
+      body: { ok: true, remaining: [], stillConnected: false },
+    });
+
+    // Mid-request revocation between listConnectionPickerTargets and addCardConnection prevents side effect
+    let ok = true;
+    const revokingDeps = makeDeps({
+      listConnectionPickerTargets: vi.fn(async () => { ok = false; return { targets: [], machines: [] }; }),
+    });
+    const revokingHost = createAnnexConnectionsParityHost(revokingDeps);
+    expect(await revokingHost.addCardConnectionForRemote({
+      agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [],
+    }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(revokingDeps.addCardConnection).not.toHaveBeenCalled();
+
+    // Post-commit revocation returns 409 committed
+    ok = true;
+    const postCommitHost = createAnnexConnectionsParityHost(makeDeps({
+      makeTwoWay: vi.fn(async () => { ok = false; }),
+    }));
+    expect(await postCommitHost.makeTwoWayForRemote({ fromAgentId: 'a1', toAgentId: 'a2' }, () => ok)).toEqual({
       status: 409,
       body: { error: 'connections_committed_connection_changed', committed: true },
     });

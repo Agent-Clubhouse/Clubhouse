@@ -127,11 +127,15 @@ import {
 import {
   CONNECTIONS_PARITY_LIMITS,
   isNavigableCanvasTargetKind,
+  isValidAddCardConnection,
   isValidConnectionAddress,
   isValidConnectionId,
+  isValidConnectionSourceKind,
   isValidInstructionsMap,
   isValidSafeProjectId,
   isValidSaveGuidanceRequest,
+  isValidToolNameList,
+  remoteAddCardConnectionPath,
   remoteAgentTargetPath,
   remoteBindingsPath,
   remoteCanvasNavigationPath,
@@ -141,16 +145,20 @@ import {
   remoteConnectionSourcesPath,
   remoteConnectionToolCatalogPath,
   remoteDispatcherLinksPath,
+  remoteMakeTwoWayPath,
   remotePreviewConnectionGuidancePath,
+  remoteRemoveConnectionSourcePath,
   remoteSaveConnectionGuidancePath,
+  remoteSetDisabledToolsPath,
   remoteSetInstructionsPath,
+  remoteSetLocalWakePath,
   remoteToolConnectionsPath,
 } from '../../shared/remote-connections-parity';
 import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
-import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
-import type { AgentConnectionSources } from '../../shared/connection-sources';
+import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
+import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
 import type { DispatcherLink } from '../../shared/types';
 import type { McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
@@ -4233,6 +4241,67 @@ export const remoteConnections = {
       remoteSetInstructionsPath(),
       { agentId, targetId, instructions },
       'restoring wire instructions',
+    );
+  },
+  addCardConnection: async (machine: string, request: AddCardConnection): Promise<void> => {
+    if (!isValidAddCardConnection(request)) throw new Error('Invalid card connection request');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteAddCardConnectionPath(),
+      { ...request },
+      'adding the connection',
+    );
+  },
+  makeTwoWay: async (machine: string, fromAgentId: string, toAgentId: string): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteMakeTwoWayPath(),
+      { fromAgentId, toAgentId },
+      'making the connection two-way',
+    );
+  },
+  setDisabledTools: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    disabledTools: string[],
+    options?: { restore?: boolean; start?: boolean },
+  ): Promise<void> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidToolNameList(disabledTools)) throw new Error('Invalid disabled tools list');
+    const payload: Record<string, unknown> = { agentId, targetId, disabledTools };
+    if (options !== undefined) payload.options = options;
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetDisabledToolsPath(),
+      payload,
+      'updating connection tools',
+    );
+  },
+  setLocalWake: async (machine: string, fromAgentId: string, toAgentId: string, on: boolean): Promise<void> => {
+    if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
+    if (typeof on !== 'boolean') throw new Error('Invalid wake flag');
+    await requestRemoteConnectionPost<{ ok?: boolean }>(
+      machine,
+      remoteSetLocalWakePath(),
+      { fromAgentId, toAgentId, on },
+      'updating local wake setting',
+    );
+  },
+  removeConnectionSource: async (
+    machine: string,
+    agentId: string,
+    targetId: string,
+    kind: ConnectionSourceKind,
+  ): Promise<RemoveConnectionSourceResult> => {
+    if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
+    if (!isValidConnectionSourceKind(kind)) throw new Error('Invalid connection source kind');
+    return requestRemoteConnectionPost<RemoveConnectionSourceResult>(
+      machine,
+      remoteRemoveConnectionSourcePath(),
+      { agentId, targetId, kind },
+      'removing the connection source',
     );
   },
 };

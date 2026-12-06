@@ -15,31 +15,39 @@
  */
 import type { AgentNavigationTarget, CanvasNavigationSnapshot, GroupProjectNavigationIndex } from '../../shared/canvas-index-types';
 import type { NavigableCanvasTargetKind } from '../../shared/canvas-persistence';
-import type { ConnectionPickerDirectory } from '../../shared/connection-picker';
-import type { AgentConnectionSources } from '../../shared/connection-sources';
+import type { AddCardConnection, ConnectionPickerDirectory } from '../../shared/connection-picker';
+import type { AgentConnectionSources, ConnectionSourceKind, RemoveConnectionSourceResult } from '../../shared/connection-sources';
 import type { ConnectionGuidanceSnapshot, SaveConnectionGuidance } from '../../shared/connection-guidance';
 import {
   hasOnlyKeys,
   isNavigableCanvasTargetKind,
   isPlainObject,
+  isValidAddCardConnection,
   isValidConnectionAddress,
   isValidConnectionId,
+  isValidConnectionSourceKind,
   isValidInstructionsMap,
   isValidSafeProjectId,
   isValidSaveGuidanceRequest,
+  isValidToolNameList,
 } from '../../shared/remote-connections-parity';
 import type { DispatcherLink } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { bindingManager, type McpBinding } from './clubhouse-mcp';
 import type { ConnectionToolCatalog } from './clubhouse-mcp/types';
-import { listConnectionPickerTargets } from './connection-card';
+import { addCardConnection, listConnectionPickerTargets } from './connection-card';
+import {
+  applyConnectionTools,
+  makeTwoWay,
+  setLocalWake,
+} from './connection-grants';
 import {
   getConnectionGuidance,
   getConnectionGuidanceCatalog,
   previewConnectionGuidance,
   saveConnectionGuidance,
 } from './connection-guidance';
-import { listConnectionSources } from './connection-sources';
+import { listConnectionSources, removeConnectionSource } from './connection-sources';
 import {
   readTargetCanvasForNavigation,
   resolveAgentNavigationTarget,
@@ -75,6 +83,16 @@ export interface AnnexConnectionsParityDeps {
   getConnectionGuidanceCatalog: (agentId: string, targetId: string) => ConnectionToolCatalog;
   previewConnectionGuidance: (agentId: string, targetId: string, instructions: Record<string, string>) => Record<string, string>;
   saveConnectionGuidance: (agentId: string, targetId: string, request: SaveConnectionGuidance) => Promise<ConnectionGuidanceSnapshot>;
+  addCardConnection: (request: AddCardConnection) => Promise<void>;
+  makeTwoWay: (fromAgentId: string, toAgentId: string) => Promise<void>;
+  applyConnectionTools: (
+    agentId: string,
+    targetId: string,
+    disabledTools: string[],
+    options: { restore?: boolean; start?: boolean },
+  ) => Promise<string[]>;
+  setLocalWake: (fromAgentId: string, toAgentId: string, on: boolean) => Promise<void>;
+  removeConnectionSource: (agentId: string, targetId: string, kind: ConnectionSourceKind) => Promise<RemoveConnectionSourceResult>;
   auditChanged: (scope: 'agent', key: string, agentId: string) => void;
 }
 
@@ -98,6 +116,11 @@ function getDefaultDeps(): AnnexConnectionsParityDeps {
     getConnectionGuidanceCatalog: (agentId, targetId) => getConnectionGuidanceCatalog(agentId, targetId),
     previewConnectionGuidance: (agentId, targetId, instructions) => previewConnectionGuidance(agentId, targetId, instructions),
     saveConnectionGuidance: (agentId, targetId, request) => saveConnectionGuidance(agentId, targetId, request),
+    addCardConnection: (request) => addCardConnection(request),
+    makeTwoWay: (fromAgentId, toAgentId) => makeTwoWay(fromAgentId, toAgentId),
+    applyConnectionTools: (agentId, targetId, disabledTools, options) => applyConnectionTools(agentId, targetId, disabledTools, options),
+    setLocalWake: (fromAgentId, toAgentId, on) => setLocalWake(fromAgentId, toAgentId, on),
+    removeConnectionSource: (agentId, targetId, kind) => removeConnectionSource(agentId, targetId, kind),
     auditChanged: (scope, key, agentId) => { void auditChanged(scope, key, agentId); },
   };
 }
@@ -337,6 +360,138 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     return { status: 200, body: { ok: true } };
   }
 
+  async function addCardConnectionForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isValidAddCardConnection(body)) return refuse(400, 'invalid_card_connection');
+    try {
+      const directory = await deps.listConnectionPickerTargets(body.agentId);
+      if (!authorized()) return revoked();
+      const matched = directory.targets.find((target) => (
+        target.id === body.targetId && target.kind === body.targetKind && target.machineId === body.machineId
+      ));
+      if (matched?.controllerOf && matched.machineId) {
+        return { status: 409, body: { error: 'remote_controller_diagnostic_only', message: 'Remote controllers are shown for diagnostics only.' } };
+      }
+      if (!authorized()) return revoked();
+      await deps.addCardConnection(body);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not add the connection.';
+      return { status: 409, body: { error: 'card_connection_refused', message } };
+    }
+  }
+
+  async function makeTwoWayForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
+    if (!authorized()) return revoked();
+    try {
+      deps.auditChanged('agent', 'agent.mcp_binding.link', body.fromAgentId);
+      await deps.makeTwoWay(body.fromAgentId, body.toAgentId);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not make the connection two-way.';
+      return { status: 409, body: { error: 'make_two_way_refused', message } };
+    }
+  }
+
+  async function setDisabledToolsForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'disabledTools', 'options'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    if (!isValidToolNameList(body.disabledTools)) return refuse(400, 'invalid_disabled_tools');
+    let opts: { restore?: boolean; start?: boolean } = {};
+    if (body.options !== undefined) {
+      if (!isPlainObject(body.options) || !hasOnlyKeys(body.options, ['restore', 'start'])) return refuse(400, 'invalid_options');
+      if (body.options.restore !== undefined && typeof body.options.restore !== 'boolean') return refuse(400, 'invalid_options');
+      if (body.options.start !== undefined && typeof body.options.start !== 'boolean') return refuse(400, 'invalid_options');
+      opts = { restore: body.options.restore === true, start: body.options.start === true };
+    }
+    if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
+    if (!authorized()) return revoked();
+    try {
+      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', body.agentId);
+      await deps.applyConnectionTools(body.agentId, body.targetId, body.disabledTools, {
+        restore: opts.restore === true,
+        start: opts.start === true,
+      });
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not update connection tools.';
+      return { status: 409, body: { error: 'set_disabled_tools_refused', message } };
+    }
+  }
+
+  async function setLocalWakeForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['fromAgentId', 'toAgentId', 'on'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.fromAgentId) || !isValidConnectionId(body.toAgentId)) return refuse(400, 'invalid_agent_id');
+    if (typeof body.on !== 'boolean') return refuse(400, 'invalid_wake_flag');
+    if (!authorized()) return revoked();
+    try {
+      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', body.fromAgentId);
+      await deps.setLocalWake(body.fromAgentId, body.toAgentId, body.on);
+      if (!authorized()) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return { status: 200, body: { ok: true } };
+    } catch (err) {
+      // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? redactSecretValues(err.message) : 'Could not update local wake setting.';
+      return { status: 409, body: { error: 'set_local_wake_refused', message } };
+    }
+  }
+
+  async function removeConnectionSourceForRemote(
+    body: unknown,
+    authorized: () => boolean,
+  ): Promise<ConnectionsParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainObject(body) || !hasOnlyKeys(body, ['agentId', 'targetId', 'kind'])) return refuse(400, 'invalid_body');
+    if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
+    if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
+    if (!isValidConnectionSourceKind(body.kind)) return refuse(400, 'invalid_source_kind');
+    if (!authorized()) return revoked();
+    const result = await deps.removeConnectionSource(body.agentId, body.targetId, body.kind);
+    if (!authorized()) {
+      if (result.ok) {
+        return { status: 409, body: { error: 'connections_committed_connection_changed', committed: true } };
+      }
+      return revoked();
+    }
+    return { status: 200, body: structuredClone(result) };
+  }
+
   return {
     readBindings,
     readToolConnections,
@@ -351,6 +506,11 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     previewConnectionGuidanceForRemote,
     saveConnectionGuidanceForRemote,
     setWireInstructionsForRemote,
+    addCardConnectionForRemote,
+    makeTwoWayForRemote,
+    setDisabledToolsForRemote,
+    setLocalWakeForRemote,
+    removeConnectionSourceForRemote,
   };
 }
 

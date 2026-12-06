@@ -8553,6 +8553,33 @@ describe('annex-client', () => {
         .rejects.toThrow('connections_committed_connection_changed');
     });
 
+    it('adds card connections, makes two-way, sets disabled tools/wake and removes connection sources over Annex (#4664)', async () => {
+      answers.push(
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { ok: true } },
+        { status: 200, body: { ok: true, remaining: [], stillConnected: false } },
+      );
+      await annexClient.remoteConnections.addCardConnection(FP, {
+        agentId: 'a1', targetId: 'gp-1', targetKind: 'group-project', twoWay: false, allow: [], allowBack: [],
+      });
+      await annexClient.remoteConnections.makeTwoWay(FP, 'a1', 'a2');
+      await annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'a2', ['read_output'], { start: true });
+      await annexClient.remoteConnections.setLocalWake(FP, 'a1', 'a2', true);
+      expect(await annexClient.remoteConnections.removeConnectionSource(FP, 'a1', 'a2', 'dispatcher_link')).toEqual({
+        ok: true, remaining: [], stillConnected: false,
+      });
+
+      expect(requests.map((r) => `${r.method} ${new URL(r.url).pathname}`)).toEqual([
+        'POST /api/v1/connections/card',
+        'POST /api/v1/connections/make-two-way',
+        'POST /api/v1/connections/disabled-tools',
+        'POST /api/v1/connections/local-wake',
+        'POST /api/v1/connections/sources/remove',
+      ]);
+    });
+
     it('reads bounded exact-agent Details and treats old/refused/malformed contracts explicitly', async () => {
       const { REMOTE_DETAILS_CARD_IDS } = await import('../../shared/remote-agent-details');
       const value: RemoteAgentDetails = { version: 1, agentId: 'a?/#', readOnly: true, readAt: 1, providerId: 'codex-cli', running: false, status: 'sleeping', spawnedAt: null, sessionId: null, nativeSessionId: null, settings: null,

@@ -6007,6 +6007,31 @@ const handleConnectionsInstructionsSetRoute = connectionsParityWriteRoute(
   { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
 );
 
+const handleConnectionsCardAddRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().addCardConnectionForRemote(body, authorized),
+  'connections_card_add_failed',
+);
+
+const handleConnectionsMakeTwoWayRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().makeTwoWayForRemote(body, authorized),
+  'connections_make_two_way_failed',
+);
+
+const handleConnectionsDisabledToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setDisabledToolsForRemote(body, authorized),
+  'connections_disabled_tools_set_failed',
+);
+
+const handleConnectionsLocalWakeSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setLocalWakeForRemote(body, authorized),
+  'connections_local_wake_set_failed',
+);
+
+const handleConnectionsSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeConnectionSourceForRemote(body, authorized),
+  'connections_source_remove_failed',
+);
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -8981,6 +9006,11 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance\/preview$/, handler: handleConnectionsGuidancePreviewRoute },
   { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance$/, handler: handleConnectionsGuidanceSaveRoute },
   { method: 'POST', pattern: /^\/api\/v1\/connections\/instructions$/, handler: handleConnectionsInstructionsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/card$/, handler: handleConnectionsCardAddRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/make-two-way$/, handler: handleConnectionsMakeTwoWayRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/disabled-tools$/, handler: handleConnectionsDisabledToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/local-wake$/, handler: handleConnectionsLocalWakeSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/sources\/remove$/, handler: handleConnectionsSourceRemoveRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

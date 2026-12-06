@@ -2,8 +2,11 @@
  * Shared route builders, validation helpers, and bounds for remote connection
  * inventory & canvas navigation parity routes (#4664).
  */
+import { isMachineFingerprint } from './agent-address';
 import { hasAsciiControl } from './ascii-control';
 import type { NavigableCanvasTargetKind } from './canvas-persistence';
+import type { AddCardConnection } from './connection-picker';
+import type { ConnectionSourceKind } from './connection-sources';
 
 export const CONNECTIONS_PARITY_LIMITS = {
   maxIdLength: 200,
@@ -121,3 +124,37 @@ export function remoteConnectionToolCatalogPath(agentId: string, targetId: strin
 export const remotePreviewConnectionGuidancePath = (): string => '/api/v1/connections/guidance/preview';
 export const remoteSaveConnectionGuidancePath = (): string => '/api/v1/connections/guidance';
 export const remoteSetInstructionsPath = (): string => '/api/v1/connections/instructions';
+
+const CARD_TARGET_KINDS: ReadonlySet<string> = new Set(['agent', 'dispatcher', 'group-project']);
+const CONNECTION_SOURCE_KINDS: ReadonlySet<string> = new Set<ConnectionSourceKind>([
+  'canvas', 'helper', 'dispatcher_auto', 'tool_link', 'dispatcher_link',
+  'user_link', 'group_member', 'card_link', 'dispatcher_federation', 'other',
+]);
+
+export function isValidToolNameList(value: unknown, maxItems = 100): value is string[] {
+  return Array.isArray(value)
+    && value.length <= maxItems
+    && value.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 100 && !hasAsciiControl(item));
+}
+
+export function isValidConnectionSourceKind(value: unknown): value is ConnectionSourceKind {
+  return typeof value === 'string' && CONNECTION_SOURCE_KINDS.has(value);
+}
+
+export function isValidAddCardConnection(value: unknown): value is AddCardConnection {
+  if (!isPlainObject(value) || !hasOnlyKeys(value, ['agentId', 'targetId', 'targetKind', 'machineId', 'twoWay', 'allow', 'allowBack'])) {
+    return false;
+  }
+  if (!isValidConnectionId(value.agentId) || !isValidConnectionId(value.targetId)) return false;
+  if (typeof value.targetKind !== 'string' || !CARD_TARGET_KINDS.has(value.targetKind)) return false;
+  if (value.machineId !== undefined && (typeof value.machineId !== 'string' || !isMachineFingerprint(value.machineId))) return false;
+  if (typeof value.twoWay !== 'boolean') return false;
+  if (!isValidToolNameList(value.allow, 50) || !isValidToolNameList(value.allowBack, 50)) return false;
+  return true;
+}
+
+export const remoteAddCardConnectionPath = (): string => '/api/v1/connections/card';
+export const remoteMakeTwoWayPath = (): string => '/api/v1/connections/make-two-way';
+export const remoteSetDisabledToolsPath = (): string => '/api/v1/connections/disabled-tools';
+export const remoteSetLocalWakePath = (): string => '/api/v1/connections/local-wake';
+export const remoteRemoveConnectionSourcePath = (): string => '/api/v1/connections/sources/remove';

@@ -16089,6 +16089,71 @@ describe('annex-server', () => {
       expect(relationshipBindings.restoreInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Restored' });
     });
   });
+
+  describe('remote connections card, two-way, tools, wake and source-removal parity routes (#4664)', () => {
+    it('enforces pairing, controller-role, plugin refusal and validation on all 5 connection mutation routes', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+        { agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      ] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1'
+          ? [{ agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' }] as never
+          : id === 'plug-agent'
+            ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+            : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/card', { agentId: 'a1', targetId: 'a2', targetKind: 'agent', twoWay: false, allow: [], allowBack: [] }],
+        ['/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'a2' }],
+        ['/api/v1/connections/disabled-tools', { agentId: 'a1', targetId: 'v1', disabledTools: ['navigate'] }],
+        ['/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: true }],
+        ['/api/v1/connections/sources/remove', { agentId: 'a1', targetId: 'a2', kind: 'canvas' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin binding refused
+      expect((await request(port, 'POST', '/api/v1/connections/card', { agentId: 'a1', extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: 'yes' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/disabled-tools', { agentId: 'plug-agent', targetId: 'plug-1', disabledTools: [] })).status).toBe(403);
+
+      // Non-agent binding disabled tools succeeds through applyConnectionTools -> bindingManager.setDisabledTools
+      const toolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(toolsRes.status).toBe(200);
+      expect(relationshipBindings.setDisabledTools).toHaveBeenCalledWith('a1', 'v1', ['navigate']);
+
+      // Removing a canvas source returns the exact local structured refusal result
+      const removeCanvasRes = await request(port, 'POST', '/api/v1/connections/sources/remove', {
+        agentId: 'a1',
+        targetId: 'a2',
+        kind: 'canvas',
+      });
+      expect(removeCanvasRes.status).toBe(200);
+      expect(JSON.parse(removeCanvasRes.body)).toEqual({ ok: false, error: 'Remove a canvas connection on its canvas.' });
+
+      // Oversized body refused with 413
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'x'.repeat(70_000) })).status).toBe(413);
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.
