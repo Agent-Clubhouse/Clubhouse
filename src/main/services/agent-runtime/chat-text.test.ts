@@ -200,4 +200,70 @@ describe('chatEventsToText', () => {
     expect(text).not.toContain(secret);
     expect(text).not.toContain('s3cr3tPass');
   });
+
+  it('scrubs prefixed env assignments, camelCase/prefixed JSON keys, and Authorization: Token/api_key while preserving prose (#4751 H1)', () => {
+    const probes = [
+      'DB_PASSWORD=hunter2',
+      'GITHUB_TOKEN=raw_github_secret_987654',
+      'OPENAI_API_KEY=raw_openai_secret_987654',
+      'JWT_SECRET=raw_jwt_signing_987654',
+      'AWS_SECRET_ACCESS_KEY=raw_aws_secret_987654',
+      '{"db_password":"json_db_pass_987","githubToken":"json_gh_tok_987","openaiApiKey":"json_oa_key_987"}',
+      'Authorization: Token raw_auth_token_987654',
+      'Authorization: api_key raw_auth_apikey_987654',
+      'APP_PRIVATE_KEY=raw_priv_key_987',
+      'SVC_CREDENTIAL=raw_cred_val_987',
+    ];
+    const text = chatEventsToText([
+      ev('question', {
+        requestId: 'q-h1',
+        questions: [{
+          id: 'q1',
+          header: 'Auth',
+          prompt: `Auth: Choose flow. Token: standard OAuth flow. Password: Should we require 12+ chars? ${probes.join(' | ')}`,
+          options: [{ id: 'a', label: 'OAuth', description: 'Token: standard OAuth flow' }],
+          allowFreeText: true,
+        }],
+      }),
+    ], 100);
+
+    // Prose controls stay intact.
+    expect(text).toContain('Auth: Choose flow.');
+    expect(text).toContain('Token: standard OAuth flow.');
+    expect(text).toContain('Password: Should we require 12+ chars?');
+    expect(text).toContain('Options: "OAuth" (Token: standard OAuth flow)');
+    // All 7+ secret probe values are scrubbed.
+    for (const secretValue of [
+      'hunter2',
+      'raw_github_secret_987654',
+      'raw_openai_secret_987654',
+      'raw_jwt_signing_987654',
+      'raw_aws_secret_987654',
+      'json_db_pass_987',
+      'json_gh_tok_987',
+      'json_oa_key_987',
+      'raw_auth_token_987654',
+      'raw_auth_apikey_987654',
+      'raw_priv_key_987',
+      'raw_cred_val_987',
+    ]) {
+      expect(text, `leaked ${secretValue}`).not.toContain(secretValue);
+    }
+  });
+
+  it('bounds routedTo.name to MAX_HEADER_CHARS in rendered question header (#4751 L1)', () => {
+    const longName = 'Orchestrator-' + 'Z'.repeat(500);
+    const text = chatEventsToText([
+      ev('question', {
+        requestId: 'q-l1',
+        routedTo: { agentId: 'orch', name: longName },
+        questions: [{ id: 'q1', prompt: 'Proceed?', allowFreeText: true }],
+      }),
+    ], 50);
+
+    const headerLine = text.split('\n')[0];
+    expect(headerLine).toMatch(/^\[question\] \(routed to Orchestrator-Z+/);
+    expect(headerLine.length).toBeLessThan(260);
+    expect(headerLine).toContain('truncated');
+  });
 });

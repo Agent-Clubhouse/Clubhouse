@@ -860,6 +860,44 @@ describe('AgentTools', () => {
         expect(text.length).toBeLessThan(3000);
       } finally { lookup.mockRestore(); }
     });
+
+    it('caps pendingQuestions to <= 16 KiB UTF-8 and scrubs prefixed env/JSON/Auth Token secrets (#4751 H1, M1)', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const bigQuestions = Array.from({ length: 10 }, (_, qi) => ({
+        id: `q-${qi}`,
+        header: qi === 0 ? 'Auth' : `Header-${qi}-${'漢'.repeat(50)}`,
+        prompt: qi === 0
+          ? 'Auth: Choose flow. Token: standard OAuth flow. DB_PASSWORD=hunter2 GITHUB_TOKEN=gh_raw_val_123 OPENAI_API_KEY=oa_raw_val_123 JWT_SECRET=jwt_raw_val_123 AWS_SECRET_ACCESS_KEY=aws_raw_val_123 {"db_password":"j_db_123","githubToken":"j_gh_123","openaiApiKey":"j_oa_123"} Authorization: Token auth_raw_val_123'
+          : `Prompt-${qi}-${'漢'.repeat(300)}`,
+        options: Array.from({ length: 20 }, (__, oi) => ({
+          id: `o-${qi}-${oi}`,
+          label: `Option-${oi}-${'字'.repeat(50)}`,
+          description: `Desc-${oi}-${'語'.repeat(120)}`,
+        })),
+        multiSelect: false,
+        allowFreeText: true,
+      }));
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue({
+        kind: 'chat',
+        getState: () => 'waiting_input',
+        readTranscript: vi.fn(async () => ({
+          kind: 'chat',
+          events: [{ v: 2, agentId: 'agent-2', sessionId: 's1', seq: 1, ts: 1000, type: 'question', data: { requestId: 'req-big', questions: bigQuestions } }],
+        })),
+      } as unknown as AgentRuntime);
+      try {
+        const result = await callTool('agent-1', agentToolName(sourceBinding, 'get_status'), {});
+        const status = JSON.parse(result.content[0].text!);
+        const serialized = JSON.stringify(status.pendingQuestions);
+        expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(16 * 1024);
+        expect(status.pendingQuestions[0].truncated).toBe(true);
+        expect(serialized).toContain('Auth: Choose flow.');
+        expect(serialized).toContain('Token: standard OAuth flow.');
+        for (const leaked of ['hunter2', 'gh_raw_val_123', 'oa_raw_val_123', 'jwt_raw_val_123', 'aws_raw_val_123', 'j_db_123', 'j_gh_123', 'j_oa_123', 'auth_raw_val_123']) {
+          expect(serialized, `leaked ${leaked}`).not.toContain(leaked);
+        }
+      } finally { lookup.mockRestore(); }
+    });
   });
 
   describe('read_output', () => {
