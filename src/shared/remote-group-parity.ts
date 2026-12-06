@@ -19,6 +19,8 @@ export const GROUP_PARITY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 export const GROUP_PARITY_MAX_LIST_LIMIT = 200;
 export const GROUP_PARITY_MAX_EXCLUDED = 500;
 export const GROUP_PARITY_MAX_MESSAGE_BYTES = 128 * 1024;
+/** Body cap for inject-message covering worst-case 6x JSON escaping of GROUP_PARITY_MAX_MESSAGE_BYTES plus envelope headroom. */
+export const GROUP_PARITY_INJECT_BODY_MAX_BYTES = 1024 * 1024;
 
 export type GroupParityOwnGrant = 'deliver' | 'wake' | 'actions';
 export type GroupParityOwnGrantMode = 'allow' | 'off';

@@ -342,6 +342,7 @@ import { createAnnexNotificationSettingsRead } from './annex-notification-settin
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
 import type { ManagedReadsReply } from './annex-managed-reads';
 import type { GroupParityReply } from './annex-group-parity';
+import { GROUP_PARITY_INJECT_BODY_MAX_BYTES } from '../../shared/remote-group-parity';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -6131,6 +6132,7 @@ const handleGroupParityRosterRoute = groupParityReadRoute(
 function groupParityWriteRoute(
   run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<GroupParityReply>,
   errorCode: string,
+  maxBodyBytes = GROUP_PARITY_BODY_MAX_BYTES,
 ) {
   return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     ctx.res.setHeader('Cache-Control', 'no-store');
@@ -6150,7 +6152,7 @@ function groupParityWriteRoute(
     ctx.assertRecoveryCurrent = current;
     let body: unknown;
     try {
-      const raw = (await readCappedBody(ctx.req, GROUP_PARITY_BODY_MAX_BYTES)).toString('utf8').trim();
+      const raw = (await readCappedBody(ctx.req, maxBodyBytes)).toString('utf8').trim();
       if (raw.length > 0) body = JSON.parse(raw);
     } catch (err) {
       // telemetry-exempt: never log raw group write payloads.
@@ -6187,6 +6189,7 @@ const handleGroupParityRetentionSaveRoute = groupParityWriteRoute(
 const handleGroupParityInjectMessageRoute = groupParityWriteRoute(
   async (_ctx, _match, body, authorized) => (await getAnnexGroupParity()).injectMessage(body, authorized),
   'group_inject_message_failed',
+  GROUP_PARITY_INJECT_BODY_MAX_BYTES,
 );
 const handleGroupParityAutoJoinOfferRoute = groupParityWriteRoute(
   async (_ctx, match, body, authorized) => (await getAnnexGroupParity()).answerAutoJoinOffer(match[1], body, authorized),

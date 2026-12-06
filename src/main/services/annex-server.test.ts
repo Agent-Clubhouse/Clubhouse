@@ -452,6 +452,7 @@ vi.mock('./group-project-registry', () => ({
     list: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
     update: vi.fn().mockResolvedValue(null),
+    touch: vi.fn(),
     onChange: vi.fn().mockReturnValue(() => {}),
   },
 }));
@@ -15735,8 +15736,11 @@ describe('annex-server', () => {
           const res = await request(port, 'POST', route, body);
           expect(res.status, `paired POST ${route}`).toBe(200);
         }
-        expect(sendMessage).toHaveBeenCalledWith('ping', { source: 'group_project' });
+        expect(sendMessage).toHaveBeenCalledWith('ping', { source: 'group_project', beforeInput: expect.any(Function) });
         expect(grantSpy).toHaveBeenCalledWith('gp_w1', 'deliver', 'allow', { author: { label: 'user' } });
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: '\n'.repeat(128 * 1024) })).status).toBe(200);
+        expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x'.repeat(128 * 1024 + 1) })).status).toBe(413);
         expect((await request(port, 'POST', '/api/v1/group-projects/inject-message', { agentId: 'agent_1', message: 'x', source: 'user' })).status).toBe(400);
         expect((await request(port, 'POST', '/api/v1/group-projects/gp_w1/own-grants', { grant: 'admin', mode: 'allow' })).status).toBe(400);
 

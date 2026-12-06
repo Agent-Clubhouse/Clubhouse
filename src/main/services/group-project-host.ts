@@ -1685,7 +1685,10 @@ class GroupProjectHostService {
   async dismissRefusals(id: string): Promise<void> {
     await this.serial(this.fileChains, 'refusals', async () => {
       const items = (await this.loadRefusals()).filter((r) => r.groupProjectId !== id);
-      await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>);
+      assertGroupWriteCurrent(id);
+      const precondition = groupWritePrecondition(id, 'refusals');
+      if (precondition) await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>, { precondition });
+      else await writeJsonFile(networkRefusalsPath(), { version: 1, items } satisfies StoredList<GroupProjectNetworkRefusal>);
       this.refusals = items;
     });
     // The refusals are seen; their statuses go with them. Applied and waiting ones stay.

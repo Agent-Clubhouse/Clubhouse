@@ -8,6 +8,7 @@ import type {
   GroupProjectOperations,
   GroupProjectRolesView,
 } from '../../shared/group-project-types';
+import { withGroupWriteScope, assertGroupWriteCurrent } from './group-project-write-authority';
 import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
 
 const FAKE_TOKEN = 'sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890';
@@ -101,7 +102,8 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
       return null;
     }),
     getPasteSubmitTiming: vi.fn(async () => ({ initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 })),
-    injectPtyText: vi.fn(async () => undefined),
+    injectPtyText: vi.fn(async (_agentId, _message, _timing, beforeInput) => { beforeInput?.(); }),
+    withGroupWriteScope,
     ...overrides,
   };
   return { deps, host: createAnnexGroupParityHost(deps) };
@@ -236,8 +238,10 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     expect((await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 10, extra: true }, () => true)).status).toBe(400);
   });
 
-  it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects spoofed fields', async () => {
-    const sendMessage = vi.fn(async () => undefined);
+  it('injects messages with provider PTY paste timing or hardcoded group_project source and rejects empty/spoofed inputs', async () => {
+    const sendMessage = vi.fn(async (_msg: string, opts?: { source?: string; beforeInput?: () => void }) => {
+      opts?.beforeInput?.();
+    });
     const { host, deps } = makeDeps({
       getAgentRuntime: vi.fn(async (agentId) => {
         if (agentId === 'a1') return { kind: 'pty', sendMessage };
@@ -247,15 +251,106 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
     });
 
     expect(await host.injectMessage({ agentId: 'a1', message: 'hello pty' }, () => true)).toEqual({ status: 200, body: { injected: true } });
-    expect(deps.injectPtyText).toHaveBeenCalledWith('a1', 'hello pty', {
-      initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10,
-    });
+    expect(deps.injectPtyText).toHaveBeenCalledWith(
+      'a1',
+      'hello pty',
+      { initialDelayMs: 100, retryDelayMs: 50, finalCheckDelayMs: 50, chunkSize: 256, chunkDelayMs: 10 },
+      expect.any(Function),
+    );
 
     expect(await host.injectMessage({ agentId: 'a2', message: 'hello structured' }, () => true)).toEqual({ status: 200, body: { injected: true } });
-    expect(sendMessage).toHaveBeenCalledWith('hello structured', { source: 'group_project' });
+    expect(sendMessage).toHaveBeenCalledWith('hello structured', { source: 'group_project', beforeInput: expect.any(Function) });
 
+    expect((await host.injectMessage({ agentId: 'a1', message: '' }, () => true)).status).toBe(400);
     expect((await host.injectMessage({ agentId: 'a2', message: 'spoof', source: 'user' }, () => true)).status).toBe(400);
     expect((await host.injectMessage({ agentId: 'missing', message: 'hi' }, () => true)).status).toBe(404);
+  });
+
+  it('aborts mid-paste PTY injection and chat sendMessage when authorization is revoked inside beforeInput', async () => {
+    let ok = true;
+    const written: string[] = [];
+    const { host } = makeDeps({
+      injectPtyText: vi.fn(async (_agentId, message, _timing, beforeInput) => {
+        for (const chunk of message.split('\n')) {
+          beforeInput?.();
+          written.push(chunk);
+          ok = false; // revoke after first chunk
+        }
+        beforeInput?.();
+        written.push('\r');
+      }),
+    });
+    expect(await host.injectMessage({ agentId: 'a1', message: 'first\nsecond' }, () => ok)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(written).toEqual(['first']);
+
+    let chatOk = true;
+    const chatSent: string[] = [];
+    const { host: chatHost } = makeDeps({
+      getAgentRuntime: vi.fn(async () => ({
+        kind: 'structured',
+        sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
+          chatOk = false;
+          opts?.beforeInput?.();
+          chatSent.push(msg);
+        }),
+      })),
+    });
+    expect(await chatHost.injectMessage({ agentId: 'a2', message: 'blocked chat' }, () => chatOk)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(chatSent).toEqual([]);
+  });
+
+  it('aborts retention, own-grant, auto-join-offer and dismiss-refusals with no commit when revoked during awaited host I/O', async () => {
+    let committed = false;
+    let ok = true;
+    const { host, deps } = makeDeps({
+      setRetention: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+        return 1;
+      }),
+      setOwnGrant: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+      }),
+      answerAutoJoinOffer: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+        return { groupProjectId: id, managed: true, autoJoin: true, includeLinkedComputers: false, members: [], excluded: [] };
+      }),
+      dismissRefusals: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        committed = true;
+      }),
+    });
+
+    ok = true;
+    expect(await host.saveRetention('gp_1', { maxPerTopic: 10, maxTotal: 20 }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.touchRegistry).not.toHaveBeenCalled();
+
+    ok = true;
+    expect(await host.setOwnGrant('gp_1', { grant: 'deliver', mode: 'allow' }, { label: 'user' }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deps.describeRoles).not.toHaveBeenCalled();
+
+    ok = true;
+    expect(await host.answerAutoJoinOffer('gp_1', { accept: true }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    ok = true;
+    expect(await host.dismissRefusals('gp_1', {}, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(committed).toBe(false);
   });
 
   it('answers auto-join offers and sets own grants with sanitized responses and strict validation', async () => {

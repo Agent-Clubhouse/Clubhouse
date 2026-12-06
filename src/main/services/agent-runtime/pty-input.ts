@@ -168,13 +168,25 @@ export async function writeLineThenEnter(agentId: string, line: string, delayMs:
  * Group-project inject delivery as it has always worked: a single line is
  * typed with an immediate Enter; multi-line text is pasted and submitted.
  */
-export async function injectPtyText(agentId: string, text: string, timing: PasteSubmitTiming): Promise<void> {
+export async function injectPtyText(
+  agentId: string,
+  text: string,
+  timing: PasteSubmitTiming,
+  beforeInput?: () => void,
+): Promise<void> {
   if (ptyManager.isStopping(agentId)) throw new AgentStoppingError(agentId);
   if (text.includes('\n')) {
-    await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs);
-    await submitAfterPaste(agentId, timing);
+    if (beforeInput) {
+      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs, 150, beforeInput);
+      await submitAfterPaste(agentId, timing, beforeInput);
+    } else {
+      await writeChunkedBracketedPaste(agentId, text, timing.chunkSize, timing.chunkDelayMs);
+      await submitAfterPaste(agentId, timing);
+    }
   } else {
+    beforeInput?.();
     ptyManager.write(agentId, text);
+    beforeInput?.();
     ptyManager.write(agentId, '\r');
   }
 }

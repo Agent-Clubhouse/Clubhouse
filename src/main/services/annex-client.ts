@@ -5195,7 +5195,7 @@ export async function requestGroupParityInjectMessage(
   message: string,
 ): Promise<RemoteGroupInjectMessageResponse> {
   if (!isValidGroupParityId(agentId)) throw new Error('Invalid agentId');
-  if (typeof message !== 'string' || Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) throw new Error('Invalid message');
+  if (typeof message !== 'string' || message.length === 0 || Buffer.byteLength(message, 'utf8') > GROUP_PARITY_MAX_MESSAGE_BYTES) throw new Error('Invalid message');
   return await satelliteHttpsRequest(fingerprint, 'POST', GROUP_PARITY_INJECT_MESSAGE_PATH, { agentId, message }) as RemoteGroupInjectMessageResponse;
 }
 
