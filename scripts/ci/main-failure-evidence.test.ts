@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 
-const workflow = readFileSync(path.resolve(__dirname, '../../.github/workflows/validate.yml'), 'utf8');
+// Match YAML's normalized newlines when Git checks the workflow out with CRLF.
+const workflow = readFileSync(path.resolve(__dirname, '../../.github/workflows/validate.yml'), 'utf8').replace(/\r\n/g, '\n');
 const marker = '          # BEGIN bounded JUnit evidence parser';
 const end = '          # END bounded JUnit evidence parser';
 const start = workflow.indexOf(marker);
