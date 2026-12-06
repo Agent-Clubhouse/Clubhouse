@@ -28,6 +28,7 @@ const W = vi.hoisted(() => ({
   projects: new Map<string, Record<string, unknown>>(),
   quota: new Map<string, unknown>(),
   cooling: new Set<string>(),
+  recheckClears: new Map<string, import('../../shared/helper-routing').QuotaCooldownClearReason>(),
   unavailable: new Set<string>(),
   noHeadless: new Set<string>(),
   /** A provider with no Auto mapping at all, for the page's excluded branch. */
@@ -121,6 +122,14 @@ vi.mock('./provider-quota', () => ({
   },
   isProviderCoolingDown: async (provider: string) => W.cooling.has(provider),
   isProviderCoolingDownNow: (provider: string) => W.cooling.has(provider),
+  recheckProviderQuotaCooldown: async (provider: string) => {
+    const clearedReason = W.recheckClears.get(provider);
+    if (clearedReason && W.cooling.has(provider)) {
+      W.cooling.delete(provider);
+      return { coolingDown: false, clearedReason };
+    }
+    return { coolingDown: W.cooling.has(provider) };
+  },
 }));
 vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: () => () => undefined }));
 vi.mock('./settings-audit', async (importOriginal) => ({
@@ -189,6 +198,7 @@ beforeEach(() => {
   W.projects = new Map();
   W.quota = new Map();
   W.cooling = new Set();
+  W.recheckClears = new Map();
   W.unavailable = new Set();
   W.noHeadless = new Set();
   W.extraProvider = false;
@@ -1692,6 +1702,22 @@ describe('Auto (#2671)', () => {
     const plan = await decided();
     expect(plan.provider).toBe('codex-cli');
     expect(plan.routing.skipped).toEqual({ 'claude-code': 'cooling_down', 'antigravity-cli': 'quota_incomplete' });
+  });
+
+  it('includes a provider whose quota cooldown clears during recheck and records the clear reason', async () => {
+    W.cooling.add('claude-code');
+    W.recheckClears.set('claude-code', 'later_reset');
+    W.quota.set('claude-code', { ...known, weekly: { usedPercent: 0, resetsAt: known.weekly.resetsAt } });
+    W.quota.set('codex-cli', { ...known, weekly: { usedPercent: 50, resetsAt: known.weekly.resetsAt } });
+    const plan = await decided();
+    expect(plan.provider).toBe('claude-code');
+    expect(plan.routing.skipped?.['claude-code']).toBeUndefined();
+    expect(plan.routing.cooldownCleared).toEqual({ 'claude-code': 'later_reset' });
+    expect(plan.decision?.candidates.find((c) => c.provider === 'claude-code')).toMatchObject({
+      eligible: true,
+      chosen: true,
+      cooldownClearedReason: 'later_reset',
+    });
   });
 
   it.each(['read_failed', 'stale'])('keeps a temporarily unmeasured provider (%s) ahead of Copilot', async (unknownReason) => {

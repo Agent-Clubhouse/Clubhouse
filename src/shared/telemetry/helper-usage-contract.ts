@@ -20,7 +20,7 @@ import type { PressureDecision } from '../helper-burn-pressure';
  *   A model id is recorded only as a salted hash plus a closed family.
  */
 
-import type { HelperDifficulty, HelperRoutingFallback, HelperRoutingFieldSource, HelperRoutingMode, HelperRoutingReason, HelperRoutingSkip, QuotaSource, QuotaState, QuotaUnknownReason, QuotaWindowName } from '../helper-routing';
+import type { HelperDifficulty, HelperRoutingFallback, HelperRoutingFieldSource, HelperRoutingMode, HelperRoutingReason, HelperRoutingSkip, QuotaCooldownClearReason, QuotaSource, QuotaState, QuotaUnknownReason, QuotaWindowName } from '../helper-routing';
 
 /** Bump when a field is renamed or changes meaning; adding an optional field does not. */
 export const HELPER_TELEMETRY_SCHEMA_VERSION = 1;
@@ -120,6 +120,8 @@ export interface DecisionCandidate {
   excluded?: HelperRoutingSkip;
   /** Which quota window held this candidate back when excluded for quota or reserve limits. */
   excludedWindow?: QuotaWindowName;
+  /** Present when an active quota cooldown on this provider was cleared by a fresh quota read during routing. */
+  cooldownClearedReason?: QuotaCooldownClearReason;
   /** The model and effort the mapping gave this provider for the difficulty. Raw ids are hashed on recording. */
   mapped?: { model: string | null; effort: string | null; source: HelperRoutingFieldSource; verified: boolean };
   load: { live: number; reserved: number };
