@@ -19,7 +19,18 @@ import {
   readProjectConfigBreakdownForRemote,
   removePluginInjectionItemForRemote,
 } from './annex-agent-config-parity';
+import {
+  PluginAgentConfigError,
+  deleteSourceAgentTemplateForRemote,
+  deleteSourceSkillForRemote,
+  readPluginManagedPartsForRemote,
+  setPluginManagedPartsForRemote,
+  updatePluginAgentDefaultsForRemote,
+  writeSourceAgentTemplateForRemote,
+  writeSourceSkillForRemote,
+} from './annex-plugin-agent-config';
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
+import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
 import * as agentSettingsService from './agent-settings-service';
@@ -4976,6 +4987,26 @@ const agentConfigParityHostDeps = {
   removePluginInjectionItem,
 };
 
+const pluginAgentConfigHostDeps = {
+  getPluginManifest: async (pluginId: string) => {
+    await pluginManifestRegistry.initializeTrustedManifests();
+    return pluginManifestRegistry.getManifest(pluginId);
+  },
+  updateProjectAgentDefaults: agentSettingsService.updateProjectAgentDefaults,
+  setPluginManagedParts: async (projectPath: string, pluginId: string, update: import('./plugin-parts').PluginManagedPartsUpdate) => {
+    const { setPluginManagedParts } = await import('./plugin-parts');
+    return setPluginManagedParts(projectPath, pluginId, update);
+  },
+  readPluginManagedParts: async (projectPath: string, pluginId: string) => {
+    const { readPluginManagedParts } = await import('./plugin-parts');
+    return readPluginManagedParts(projectPath, pluginId);
+  },
+  writeSourceSkillContent: agentSettingsService.writeSourceSkillContent,
+  deleteSourceSkill: agentSettingsService.deleteSourceSkill,
+  writeSourceAgentTemplateContent: agentSettingsService.writeSourceAgentTemplateContent,
+  deleteSourceAgentTemplate: agentSettingsService.deleteSourceAgentTemplate,
+};
+
 const handleDurableConfigGetRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
   ctx.res.setHeader('Cache-Control', 'no-store');
   if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
@@ -5198,6 +5229,136 @@ async function handleRemovePluginInjectionItemRoute(ctx: AnnexRouteContext, matc
     sendJson(ctx.res, 500, { error: 'remove_plugin_injection_failed' });
   }
 }
+
+/**
+ * Plugin agentConfig API host routes (#4667 PR 3):
+ * - PATCH  /api/v1/projects/:id/plugins/:pluginId/agent-defaults
+ * - POST   /api/v1/projects/:id/plugins/:pluginId/managed-parts
+ * - GET    /api/v1/projects/:id/plugins/:pluginId/managed-parts
+ * - POST   /api/v1/projects/:id/source-skills/:skillName
+ * - DELETE /api/v1/projects/:id/source-skills/:skillName
+ * - POST   /api/v1/projects/:id/source-agent-templates/:agentName
+ * - DELETE /api/v1/projects/:id/source-agent-templates/:agentName
+ */
+function parseProjectAndSegment(match: RegExpMatchArray, badSegmentCode: string): { projectId: string; segment: string } {
+  let projectId: string;
+  let segment: string;
+  try {
+    projectId = decodeURIComponent(match[1]);
+    segment = decodeURIComponent(match[2]);
+  } catch {
+    throw new PluginAgentConfigError(badSegmentCode, 400);
+  }
+  if (!isSafeRemoteConfigId(projectId)) throw new PluginAgentConfigError('invalid_id', 400);
+  return { projectId, segment };
+}
+
+const handlePluginManagedPartsReadRoute = Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+  ctx.res.setHeader('Cache-Control', 'no-store');
+  if (!ctx.mobilePrincipal) { sendJson(ctx.res, 403, { error: 'client_certificate_required' }); return; }
+  const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+  const pairing = humanPairings.capture(ctx.principal.fingerprint);
+  const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+    && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+    && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+  const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => { if (!authorized()) throw new Error('plugin_managed_parts_authorization_revoked'); });
+  ctx.assertRecoveryCurrent = current;
+  try {
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    const { projectId, segment: pluginId } = parseProjectAndSegment(match, 'invalid_plugin_id');
+    const project = await findProjectById(projectId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+    const payload = await readPluginManagedPartsForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, pluginId);
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    sendPrivateJson(ctx.res, 200, payload, current);
+  } catch (err) {
+    // telemetry-exempt: plugin part content must never enter telemetry.
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    if (err instanceof PluginAgentConfigError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+    appLog('core:annex', 'warn', 'Remote plugin managed parts read failed', { meta: boundedErrorMeta(err) });
+    sendJson(ctx.res, 500, { error: 'plugin_managed_parts_read_failed' });
+  }
+}, { privateRead: true as const });
+
+function createPluginAgentConfigMutationRoute(
+  kind: 'plugin-defaults' | 'plugin-managed-parts' | 'write-source-skill' | 'delete-source-skill' | 'write-source-template' | 'delete-source-template',
+) {
+  const hasBody = kind !== 'delete-source-skill' && kind !== 'delete-source-template';
+  const badSegmentCode = kind === 'plugin-defaults' || kind === 'plugin-managed-parts'
+    ? 'invalid_plugin_id'
+    : kind === 'write-source-skill' || kind === 'delete-source-skill'
+      ? 'invalid_skill_name'
+      : 'invalid_template_name';
+
+  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    const reply = (status: number, body: unknown) => {
+      if (hasBody) sendJsonAndDrain(ctx.req, ctx.res, status, body);
+      else sendJson(ctx.res, status, body);
+    };
+    if (!ctx.mobilePrincipal) { reply(403, { error: 'client_certificate_required' }); return; }
+    const epoch = mobileCommands.epoch, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(ctx.principal.fingerprint);
+    const authorized = () => mobileCommands.epoch === epoch && pairing.current() && stillAuthorized(ctx.principal, authorizerDeps)
+      && ctx.reauthorize().ok && tlsServer === server && serverGeneration === generation
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    try {
+      if (!authorized()) { reply(403, { error: 'authorization_revoked' }); return; }
+      const { projectId, segment } = parseProjectAndSegment(match, badSegmentCode);
+      let rawBody: unknown;
+      if (hasBody) {
+        try {
+          rawBody = JSON.parse((await readCappedBody(ctx.req, PLUGIN_AGENT_CONFIG_LIMITS.maxBodyBytes)).toString('utf8'));
+        } catch (error) {
+          if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'plugin_agent_config_too_large' }); return; }
+          sendJson(ctx.res, 400, { error: 'invalid_plugin_agent_config' });
+          return;
+        }
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      const project = await findProjectById(projectId);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (!project) { sendJson(ctx.res, 404, { error: 'project_not_found' }); return; }
+
+      let payload: unknown;
+      if (kind === 'plugin-defaults') {
+        payload = await updatePluginAgentDefaultsForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment, rawBody);
+      } else if (kind === 'plugin-managed-parts') {
+        payload = await setPluginManagedPartsForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment, rawBody);
+      } else if (kind === 'write-source-skill') {
+        if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || Object.keys(rawBody).some((k) => k !== 'content')) {
+          throw new PluginAgentConfigError('invalid_content', 400);
+        }
+        payload = await writeSourceSkillForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment, (rawBody as { content?: unknown }).content);
+      } else if (kind === 'delete-source-skill') {
+        payload = await deleteSourceSkillForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment);
+      } else if (kind === 'write-source-template') {
+        if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody) || Object.keys(rawBody).some((k) => k !== 'content')) {
+          throw new PluginAgentConfigError('invalid_content', 400);
+        }
+        payload = await writeSourceAgentTemplateForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment, (rawBody as { content?: unknown }).content);
+      } else {
+        payload = await deleteSourceAgentTemplateForRemote(pluginAgentConfigHostDeps, { id: project.id, path: project.path }, segment);
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendJson(ctx.res, 200, payload);
+    } catch (err) {
+      // telemetry-exempt: plugin config content and paths must never enter telemetry.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      if (err instanceof PluginAgentConfigError) { sendJson(ctx.res, err.statusCode, { error: err.code }); return; }
+      appLog('core:annex', 'warn', 'Remote plugin agentConfig operation failed', { meta: { kind, ...boundedErrorMeta(err) } });
+      sendJson(ctx.res, 500, { error: 'plugin_agent_config_failed' });
+    }
+  };
+}
+
+const handlePluginAgentDefaultsPatchRoute = createPluginAgentConfigMutationRoute('plugin-defaults');
+const handlePluginManagedPartsSetRoute = createPluginAgentConfigMutationRoute('plugin-managed-parts');
+const handleWriteSourceSkillRoute = createPluginAgentConfigMutationRoute('write-source-skill');
+const handleDeleteSourceSkillRoute = createPluginAgentConfigMutationRoute('delete-source-skill');
+const handleWriteSourceAgentTemplateRoute = createPluginAgentConfigMutationRoute('write-source-template');
+const handleDeleteSourceAgentTemplateRoute = createPluginAgentConfigMutationRoute('delete-source-template');
 
 async function handleWorktreeStatusRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   const projectId = decodeURIComponent(match[1]);
@@ -8206,6 +8367,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/skills\/([^/?]+)$/, handler: handleDeleteSkillRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown(?:\?.*)?$/, handler: handleProjectConfigBreakdownRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/config-breakdown\/remove$/, handler: handleRemovePluginInjectionItemRoute },
+  { method: 'PATCH', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/agent-defaults$/, handler: handlePluginAgentDefaultsPatchRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/managed-parts$/, handler: handlePluginManagedPartsSetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/plugins\/([^/?]+)\/managed-parts$/, handler: handlePluginManagedPartsReadRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-skills\/([^/?]+)$/, handler: handleWriteSourceSkillRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-skills\/([^/?]+)$/, handler: handleDeleteSourceSkillRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleWriteSourceAgentTemplateRoute },
+  { method: 'DELETE', pattern: /^\/api\/v1\/projects\/([^/?]+)\/source-agent-templates\/([^/?]+)$/, handler: handleDeleteSourceAgentTemplateRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

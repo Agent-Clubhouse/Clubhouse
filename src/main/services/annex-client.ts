@@ -68,6 +68,17 @@ import {
   readRemoteProjectConfigBreakdown,
   removeRemotePluginInjectionItem,
 } from './annex-agent-config-parity-client';
+import {
+  deleteRemoteSourceAgentTemplate,
+  deleteRemoteSourceSkill,
+  readRemotePluginManagedParts,
+  setRemotePluginManagedParts,
+  updateRemotePluginAgentDefaults,
+  writeRemoteSourceAgentTemplate,
+  writeRemoteSourceSkill,
+} from './annex-plugin-agent-config-client';
+import type { PluginAgentDefaultsParts } from '../../shared/plugin-agent-defaults';
+import type { PluginManagedPartsUpdate } from './plugin-parts';
 import type { RemoteDurableConfigPatch } from '../../shared/remote-durable-config';
 import { isSelectedDispatcherDetails, isSelectedDispatcherPage, isSelectedDispatcherPageQuery, type SelectedDispatcherDetails, type SelectedDispatcherPageQuery } from '../../shared/selected-dispatcher-details';
 import { isRemoteCanvasBoardPage, REMOTE_CANVAS_BOARD_SOURCE } from '../../shared/remote-canvas-board-page';
@@ -3935,6 +3946,24 @@ export const remoteAgentSettings = {
     readRemoteProjectConfigBreakdown(requestSatelliteRaw, machine, projectId, knownPluginIds),
   removePluginInjectionItem: (machine: string, projectId: string, itemId: string, expectedValue: string) =>
     removeRemotePluginInjectionItem(requestSatelliteRaw, machine, projectId, itemId, expectedValue),
+};
+
+/** Plugin agentConfig API remote operations over Annex (#4667 PR 3). */
+export const remotePluginAgentConfig = {
+  updatePluginAgentDefaults: (machine: string, projectId: string, pluginId: string, parts: PluginAgentDefaultsParts) =>
+    updateRemotePluginAgentDefaults(requestSatelliteRaw, machine, projectId, pluginId, parts),
+  setPluginManagedParts: (machine: string, projectId: string, pluginId: string, update: PluginManagedPartsUpdate) =>
+    setRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId, update),
+  readPluginManagedParts: (machine: string, projectId: string, pluginId: string) =>
+    readRemotePluginManagedParts(requestSatelliteRaw, machine, projectId, pluginId),
+  writeSourceSkillContent: (machine: string, projectId: string, skillName: string, content: string) =>
+    writeRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName, content),
+  deleteSourceSkill: (machine: string, projectId: string, skillName: string) =>
+    deleteRemoteSourceSkill(requestSatelliteRaw, machine, projectId, skillName),
+  writeSourceAgentTemplateContent: (machine: string, projectId: string, agentName: string, content: string) =>
+    writeRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName, content),
+  deleteSourceAgentTemplate: (machine: string, projectId: string, agentName: string) =>
+    deleteRemoteSourceAgentTemplate(requestSatelliteRaw, machine, projectId, agentName),
 };
 
 async function currentEpoch(fingerprint: string, fresh = false): Promise<string> {

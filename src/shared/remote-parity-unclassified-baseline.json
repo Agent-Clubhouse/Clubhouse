@@ -1,15 +1,8 @@
 {
   "version": 1,
   "unclassified": [
-    "agent:delete-source-agent-template",
-    "agent:delete-source-skill",
     "agent:get-summary-instruction",
     "agent:read-cli-config-scopes",
-    "agent:read-plugin-managed-parts",
-    "agent:set-plugin-managed-parts",
-    "agent:update-plugin-agent-defaults",
-    "agent:write-source-agent-template-content",
-    "agent:write-source-skill-content",
     "annex:disable-and-disconnect",
     "annex:disconnect-controller",
     "annex:get-settings",
