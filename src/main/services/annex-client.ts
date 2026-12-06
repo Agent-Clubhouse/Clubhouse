@@ -4800,11 +4800,9 @@ export async function requestProjectClubhouseFiles(fingerprint: string, projectI
 export async function requestProjectStateApply(
   fingerprint: string,
   op: import('../../shared/project-state').ProjectStateOp,
-  source?: { clientId: string; seq: number },
 ): Promise<import('../../shared/project-state').ProjectState> {
   const res = await satelliteHttpsRequest(fingerprint, 'POST', '/api/v1/projects/state', {
     op,
-    ...(source ? { clientId: source.clientId, seq: source.seq } : {}),
   }) as { state: import('../../shared/project-state').ProjectState };
   return res.state;
 }

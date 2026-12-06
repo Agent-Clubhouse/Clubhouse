@@ -365,7 +365,7 @@ describe('annex-client', () => {
   describe('#4669 run reads through the controller client', () => {
     const fingerprint = 'runread-peer';
     const sha = 'a1b2c3d4'.repeat(5);
-    async function host(reply: (path: string) => unknown, run: (asked: string[]) => Promise<void>) {
+    async function host(reply: (path: string, body?: unknown) => unknown, run: (asked: string[]) => Promise<void>) {
       const pin = 'runread-pin';
       const peer: AnnexPeer = {
         fingerprint, publicKey: 'runread-key', alias: 'Run reads', icon: 'computer', color: 'indigo',
@@ -379,7 +379,9 @@ describe('annex-client', () => {
         authorize: (caller) => authorize(caller, deps), stillAuthorized: (principal) => stillAuthorized(principal, deps),
         dispatch: async (_principal, request) => {
           asked.push(request.path);
-          return { complete: true, status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(reply(request.path))) };
+          const bodyText = Buffer.isBuffer(request.body) ? request.body.toString('utf8') : request.body;
+          const parsedBody = bodyText && bodyText.length > 0 ? JSON.parse(bodyText) : undefined;
+          return { complete: true, status: 200, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(reply(request.path, parsedBody))) };
         },
       });
       annexControl.setInboundAuthority({ accept: () => ({ ok: false, status: 401, error: 'unauthorized', message: '' }), stillAllowed: () => true });
@@ -529,13 +531,17 @@ describe('annex-client', () => {
     });
 
     it('calls #4675 project parity routes and refuses malformed project ids before dialling', async () => {
-      await host((route) => {
+      let stateBody: unknown;
+      await host((route, body) => {
         if (route === '/api/v1/projects/repo-keys') return { repoKeys: { p1: 'github.com/org/repo' } };
         if (route === '/api/v1/projects/p1/check-git') return { isGitRepo: true };
         if (route === '/api/v1/projects/p1/git-init') return { ok: true };
         if (route === '/api/v1/projects/reorder') return { projects: [{ id: 'p1', name: 'P1', path: '/p1' }] };
         if (route === '/api/v1/projects/p1/clubhouse-files') return { files: ['agents.json'] };
-        if (route === '/api/v1/projects/state') return { state: { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 14 } };
+        if (route === '/api/v1/projects/state') {
+          stateBody = body;
+          return { state: { pinnedProjectIds: [], inactiveProjectIds: [], projectActivity: {}, idleDays: 14 } };
+        }
         return {};
       }, async (asked) => {
         await expect(annexClient.requestProjectRepoKeys(fingerprint)).resolves.toEqual({ p1: 'github.com/org/repo' });
@@ -544,6 +550,7 @@ describe('annex-client', () => {
         await expect(annexClient.requestProjectReorder(fingerprint, ['p1'])).resolves.toEqual([{ id: 'p1', name: 'P1', path: '/p1' }]);
         await expect(annexClient.requestProjectClubhouseFiles(fingerprint, 'p1')).resolves.toEqual(['agents.json']);
         await expect(annexClient.requestProjectStateApply(fingerprint, { type: 'setIdleDays', days: 14 })).resolves.toMatchObject({ idleDays: 14 });
+        expect(stateBody).toEqual({ op: { type: 'setIdleDays', days: 14 } });
         expect(asked).toEqual([
           '/api/v1/projects/repo-keys',
           '/api/v1/projects/p1/check-git',

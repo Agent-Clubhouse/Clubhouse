@@ -191,7 +191,17 @@ describe('annex-project-parity host handlers (#4675)', () => {
     });
     expect(deps.listClubhouseFiles).not.toHaveBeenCalled();
 
-    // Reorder: revoked during reorderProjects skips snapshot broadcast and returns 403.
+    // Reorder: revoked before write never commits or broadcasts.
+    const blockedReorderDeps = makeDeps();
+    const blockedReorderHost = createAnnexProjectParityHost(blockedReorderDeps);
+    expect(await blockedReorderHost.reorderProjects({ orderedIds: ['proj_b', 'proj_a'] }, () => false)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(blockedReorderDeps.reorderProjects).not.toHaveBeenCalled();
+    expect(blockedReorderDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    // Reorder: once reorderProjects commits, broadcast snapshot refresh even if authorization is revoked afterward.
     let reorderAllowed = true;
     const reorderDeps = makeDeps({
       reorderProjects: vi.fn(async () => {
@@ -204,9 +214,9 @@ describe('annex-project-parity host handlers (#4675)', () => {
       status: 403,
       body: { error: 'authorization_revoked' },
     });
-    expect(reorderDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+    expect(reorderDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
 
-    // State apply: revoked before write never invokes applyProjectStateChange.
+    // State apply: revoked before write never invokes applyProjectStateChange or broadcasts.
     const stateDeps = makeDeps();
     const stateHost = createAnnexProjectParityHost(stateDeps);
     expect(await stateHost.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, () => false)).toEqual({
@@ -214,5 +224,21 @@ describe('annex-project-parity host handlers (#4675)', () => {
       body: { error: 'authorization_revoked' },
     });
     expect(stateDeps.applyProjectStateChange).not.toHaveBeenCalled();
+    expect(stateDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    // State apply: once applyProjectStateChange commits, broadcast snapshot refresh even if authorization is revoked afterward.
+    let stateAllowed = true;
+    const committedStateDeps = makeDeps({
+      applyProjectStateChange: vi.fn(() => {
+        stateAllowed = false;
+        return true;
+      }),
+    });
+    const committedStateHost = createAnnexProjectParityHost(committedStateDeps);
+    expect(await committedStateHost.applyProjectState({ op: { type: 'setIdleDays', days: 7 } }, () => stateAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(committedStateDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
   });
 });

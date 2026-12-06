@@ -155,8 +155,8 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     }
     if (!authorized()) return revoked();
     const projects = await deps.reorderProjects(orderedIds);
-    if (!authorized()) return revoked();
     deps.broadcastSnapshotRefresh();
+    if (!authorized()) return revoked();
     return { status: 200, body: { projects } };
   }
 
@@ -204,8 +204,8 @@ export function createAnnexProjectParityHost(deps: AnnexProjectParityDeps) {
     if (!deps.isProjectStateReady()) return refuse(409, 'project_state_not_ready');
     if (!authorized()) return revoked();
     deps.applyProjectStateChange(op);
-    if (!authorized()) return revoked();
     deps.broadcastSnapshotRefresh();
+    if (!authorized()) return revoked();
     return { status: 200, body: { state: deps.getProjectState() } };
   }
 
