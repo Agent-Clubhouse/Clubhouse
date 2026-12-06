@@ -5763,6 +5763,8 @@ export async function disposeHelper(
     };
   }
   try {
+    const { captureHelperSnapshotBeforeDispose } = await import('./scribe/event-collector');
+    await captureHelperSnapshotBeforeDispose(projectPath, agent, checks);
     await disposeAgent(projectPath, agentId, { expectedParentId: options.expectedParentId });
   } catch (err) {
     // telemetry-exempt: returned to the caller as a failed result
