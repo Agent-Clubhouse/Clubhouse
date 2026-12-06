@@ -71,9 +71,10 @@ vi.mock('../../../features/terminal/clipboard', () => ({
 }));
 
 import { MainPanel } from './main';
-import { terminalState } from './state';
+import { terminalState, makeSessionId } from './state';
 import { ShellTerminal } from '../../../features/terminal/ShellTerminal';
 import { createMockAPI } from '../../testing';
+import { useAnnexClientStore } from '../../../stores/annexClientStore';
 
 async function flushFrames(): Promise<void> {
   await act(async () => {
@@ -277,4 +278,148 @@ describe('Terminal restart behavioral regression', () => {
       expect(secondTerm.rows).toBe(HOST_FITTED_SIZE.rows);
     },
   );
+
+  it('remounts ShellTerminal and drops stale scrollback on a remote-target restart', async () => {
+    const remoteProjectId = 'remote||sat-1||proj-1';
+    const expectedSessionId = makeSessionId(remoteProjectId, 'project');
+    const prevSatellites = useAnnexClientStore.getState().satellites;
+    useAnnexClientStore.setState({
+      satellites: [{ id: 'sat-1', state: 'connected', connectionGeneration: 1 }] as never,
+    });
+
+    try {
+      type DataCb = (id: string, data: string, seq?: number) => void;
+      type ExitCb = (id: string, code: number) => void;
+      const dataListeners = new Set<DataCb>();
+      const exitListeners = new Set<ExitCb>();
+      let buffer = '';
+      let spawnCount = 0;
+      const resizes: Array<{ sessionId: string; cols: number; rows: number }> = [];
+
+      const io = {
+        write: vi.fn(),
+        resize: vi.fn((sessionId: string, cols: number, rows: number) => {
+          resizes.push({ sessionId, cols, rows });
+        }),
+        getBuffer: vi.fn(async () => buffer),
+        onData: vi.fn((cb: DataCb) => {
+          dataListeners.add(cb);
+          return () => {
+            dataListeners.delete(cb);
+          };
+        }),
+        onExit: vi.fn((cb: ExitCb) => {
+          exitListeners.add(cb);
+          return () => {
+            exitListeners.delete(cb);
+          };
+        }),
+      };
+
+      const api = createMockAPI({
+        terminal: {
+          spawn: vi.fn(async () => {
+            spawnCount += 1;
+            buffer = spawnCount === 1 ? 'REMOTE_OLD_BUFFER\r\n' : 'REMOTE_NEW_PROMPT$ ';
+          }),
+          write: vi.fn(),
+          resize: vi.fn(),
+          kill: vi.fn(async () => {
+            buffer = '';
+          }),
+          getBuffer: vi.fn(async () => buffer),
+          isBusy: vi.fn(async () => false),
+          onData: () => ({ dispose: () => {} }),
+          onExit: vi.fn(() => ({ dispose: () => {} })),
+          ShellTerminal: ({ sessionId, focused }: { sessionId: string; focused?: boolean }) =>
+            React.createElement(ShellTerminal, { sessionId, focused, io }),
+        },
+        context: {
+          mode: 'project',
+          projectId: remoteProjectId,
+          projectPath: '__remote__',
+        },
+      });
+
+      render(<MainPanel api={api} />);
+      await waitFor(() => expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running'));
+      await flushFrames();
+
+      expect(createdTerms).toHaveLength(1);
+      const firstTerm = createdTerms[0];
+      expect(firstTerm.writes.join('')).toContain('REMOTE_OLD_BUFFER');
+      expect(resizes).toEqual([{ sessionId: expectedSessionId, ...HOST_FITTED_SIZE }]);
+
+      resizes.length = 0;
+      fireEvent.click(screen.getByTestId('terminal-restart-btn'));
+      await waitFor(() => expect(api.terminal.spawn).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running'));
+      await flushFrames();
+
+      expect(firstTerm.dispose).toHaveBeenCalledTimes(1);
+      expect(createdTerms).toHaveLength(2);
+      expect(dataListeners.size).toBe(1);
+      expect(exitListeners.size).toBe(1);
+
+      const secondTerm = createdTerms[1];
+      expect(secondTerm.writes.join('')).toContain('REMOTE_NEW_PROMPT$ ');
+      expect(secondTerm.writes.join('')).not.toContain('REMOTE_OLD_BUFFER');
+      expect(resizes[0]).toEqual({ sessionId: expectedSessionId, ...HOST_FITTED_SIZE });
+    } finally {
+      useAnnexClientStore.setState({ satellites: prevSatellites });
+    }
+  });
+
+  it('ignores a stale local first-spawn resolution after switching targets', async () => {
+    const resolvers = new Map<string, () => void>();
+    const api = createMockAPI({
+      terminal: {
+        spawn: vi.fn((sid: string) => new Promise<void>((resolve) => {
+          resolvers.set(sid, resolve);
+        })),
+        write: vi.fn(),
+        resize: vi.fn(),
+        kill: vi.fn(async () => {}),
+        getBuffer: vi.fn(async () => ''),
+        isBusy: vi.fn(async () => false),
+        onData: () => ({ dispose: () => {} }),
+        onExit: vi.fn(() => ({ dispose: () => {} })),
+        ShellTerminal: ({ sessionId }: { sessionId: string }) =>
+          React.createElement('div', { 'data-testid': 'shell-terminal' }, sessionId),
+      },
+      context: {
+        mode: 'project',
+        projectId: 'proj-1',
+        projectPath: '/project',
+      },
+    });
+
+    const targetA = { sessionId: makeSessionId('proj-1', 'project'), label: 'Project', cwd: '/project', kind: 'project' as const };
+    const targetB = { sessionId: makeSessionId('proj-1', 'agent', 'agent-1'), label: 'Agent 1', cwd: '/wt/a1', kind: 'agent' as const };
+    terminalState.setActiveTarget(targetA);
+
+    render(<MainPanel api={api} />);
+    await waitFor(() => expect(resolvers.has(targetA.sessionId)).toBe(true));
+
+    // Switch to target B while target A's first spawn is still in flight.
+    act(() => {
+      terminalState.setActiveTarget(targetB);
+    });
+    await waitFor(() => expect(resolvers.has(targetB.sessionId)).toBe(true));
+    expect(screen.getByTestId('terminal-status')).toHaveTextContent('Starting');
+
+    // Resolving target A's stale spawn must not flip target B to Running or mount B's terminal.
+    await act(async () => {
+      resolvers.get(targetA.sessionId)!();
+    });
+    expect(screen.getByTestId('terminal-status')).toHaveTextContent('Starting');
+    expect(screen.queryByTestId('shell-terminal')).not.toBeInTheDocument();
+
+    // Resolving target B's own spawn brings target B to Running.
+    await act(async () => {
+      resolvers.get(targetB.sessionId)!();
+    });
+    expect(screen.getByTestId('terminal-status')).toHaveTextContent('Running');
+    expect(screen.getByTestId('shell-terminal')).toHaveTextContent(targetB.sessionId);
+  });
 });
