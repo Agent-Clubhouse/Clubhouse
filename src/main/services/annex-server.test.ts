@@ -1258,6 +1258,23 @@ describe('annex-server', () => {
         expect(f.reader).toHaveBeenCalledTimes(1);
       } finally { f.stop(); }
     });
+    it('forwards read_provider_usage over the authenticated read route and rejects invalid args (#4764)', async () => {
+      const f = await fixture();
+      try {
+        const okDefault = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: '{}' }));
+        expect(okDefault.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'read_provider_usage', args: {} }, expect.any(Function));
+        const okDays = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: JSON.stringify({ days: 1 }) }));
+        expect(okDays.status).toBe(200);
+        expect(f.reader).toHaveBeenCalledWith({ machine, callerId: 'controller', targetId: 'dispatcher', tool: 'read_provider_usage', args: { days: 1 } }, expect.any(Function));
+        expect(f.ledger()).toEqual({ version: 1, inbox: [], outbox: [], deliveries: [] });
+        for (const bad of [{ days: 2 }, { days: '7' }, { refresh: true }, { provider: 'claude-code' }, { reason: 'approved' }]) {
+          const badReply = await request(f.port, 'GET', f.query({ tool: 'read_provider_usage', args: JSON.stringify(bad) }));
+          expect(badReply.status).toBe(400);
+        }
+        expect(f.reader).toHaveBeenCalledTimes(2);
+      } finally { f.stop(); }
+    });
     it.each([
       ['malformed arguments', { args: '{' }],
       ['arguments over 4 KiB', { args: JSON.stringify({ state: 'x'.repeat(4100) }) }],

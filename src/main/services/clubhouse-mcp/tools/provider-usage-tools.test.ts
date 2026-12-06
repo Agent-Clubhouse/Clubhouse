@@ -21,12 +21,18 @@ beforeEach(() => {
   registerProviderUsageTools();
 });
 
-it('registers for both Dispatcher roles with the existing app-read grant and bounded description/schema', () => {
+it('registers for both Dispatcher roles with the existing app-read grant, bounded description/schema, and machine only for the Dispatcher controller', () => {
   for (const id of ['dispatcher', 'chat']) {
     const tool = getScopedToolList(id).find((t) => t.name === 'read_provider_usage')!;
     expect(tool.description.length).toBeLessThanOrEqual(600);
     expect(tool.description).toContain('64 KiB');
-    expect(tool.inputSchema).toEqual({ type: 'object', properties: { days: { type: 'number', enum: [1, 7], description: expect.any(String) } }, additionalProperties: false });
+    const expectedProperties = id === 'dispatcher'
+      ? {
+          days: { type: 'number', enum: [1, 7], description: expect.any(String) },
+          machine: { type: 'string', description: expect.any(String) },
+        }
+      : { days: { type: 'number', enum: [1, 7], description: expect.any(String) } };
+    expect(tool.inputSchema).toEqual({ type: 'object', properties: expectedProperties, additionalProperties: false });
   }
   expect(listToolGrants()).toMatchObject([{ name: 'read_provider_usage', group: ['dispatcher', 'dispatcherChat'],
     grant: { actions: ['settings.app.read'], target: 'app' }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true } }]);
