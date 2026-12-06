@@ -146,7 +146,7 @@ function makeConfig(overrides: Partial<DurableAgentConfig> = {}): DurableAgentCo
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 30; i++) await Promise.resolve();
 }
 
 describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () => {
@@ -305,7 +305,7 @@ describe('durable-agent-auto-failover safe-point coordinator (#4766 PR 2)', () =
     M.pendingSnapshot.inFlightToolCount = 0;
 
     for (const l of M.chatListeners) {
-      l({ type: 'turn_ended', agentId: 'agent-1', sessionId: 'chat_sess_1', seq: 2, ts: M.now, data: { turnId: 't1', reason: 'completed' } } as ChatEvent);
+      l({ type: 'turn_ended', agentId: 'agent-1', sessionId: 'chat_sess_1', seq: 2, ts: M.now, data: { turnId: 't1', reason: 'completed' } } as unknown as ChatEvent);
     }
     await flushMicrotasks();
 

@@ -831,6 +831,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       pendingQuestionIds: [...this.questions],
       queuedMessages,
       hasActiveTurn: this.turnId !== undefined || this.draining || this.pendingTurns.size > 0,
+      inFlightToolCount: this.inFlightTools.size,
     };
   }
 

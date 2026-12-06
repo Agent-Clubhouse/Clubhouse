@@ -206,6 +206,8 @@ export interface RuntimePendingSnapshot {
   pendingQuestionIds: string[];
   queuedMessages: PreservedQueuedMessage[];
   hasActiveTurn: boolean;
+  /** Number of currently running/in-flight tool calls (#4766). */
+  inFlightToolCount?: number;
 }
 
 /** Freeze handle that serializes client-queue mutations across stop preservation (#4765). */
