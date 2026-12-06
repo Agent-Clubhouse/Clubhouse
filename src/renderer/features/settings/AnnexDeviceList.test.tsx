@@ -110,6 +110,22 @@ describe('AnnexDeviceList (#3067)', () => {
     expect(screen.getByTestId('annex-rename-editor')).toBeInTheDocument();
   });
 
+  it('shows a distinct invalid-name error when saving a name with forbidden characters, including a pre-filled legacy name', async () => {
+    render(<AnnexDeviceList devices={[device({ alias: 'Studio\u200b' })]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    const input = screen.getByRole('textbox', { name: 'Name for Studio\u200b' });
+    fireEvent.change(input, { target: { value: 'Studio\u200b Pro' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText("That name has characters that can't be used.")).toBeInTheDocument();
+    expect(screen.queryByText(/may have left the network/)).not.toBeInTheDocument();
+    expect(renameDevice).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '👩‍💻 Work Mac' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(renameDevice).toHaveBeenCalledWith('fp-1', '👩‍💻 Work Mac'));
+    await waitFor(() => expect(screen.queryByTestId('annex-rename-editor')).not.toBeInTheDocument());
+  });
+
   it('offers no rename for a one-to-one pairing', () => {
     render(<AnnexDeviceList devices={[device({ role: 'satellite' })]} />);
     expect(screen.queryByRole('button', { name: 'Rename' })).not.toBeInTheDocument();

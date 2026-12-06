@@ -64,7 +64,8 @@ const fail = (code: string): never => { throw new RemoteFileError(code); };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const identity = (s: WindowsSaveStat) => JSON.stringify([s.volume, s.fileId, s.kind]);
 const statWitness = (s: WindowsSaveStat) => JSON.stringify([identity(s), s.links, s.size, s.attributes, s.reparseTag, s.times.creation, s.times.access, s.times.write, s.times.change]);
-const nodeVersion = (s: WindowsSaveStat) => hash(`${s.nodeDev}:${s.nodeIno}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`);
+// Match the existing Node wire read witness (Number(dev)/Number(ino)); lossless 128-bit identity and witness checks remain independent.
+const nodeVersion = (s: WindowsSaveStat) => hash(`${Number(s.nodeDev)}:${Number(s.nodeIno)}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`);
 const REPARSE = 0x400;
 const SACL_CONTROL = 0x10 | 0x20 | 0x200 | 0x800 | 0x2000;
 const PERMITTED_ATTRIBUTES = 0x1 | 0x2 | 0x4 | 0x20 | 0x80 | 0x100 | 0x2000;

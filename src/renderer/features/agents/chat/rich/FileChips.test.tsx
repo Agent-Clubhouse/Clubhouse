@@ -425,3 +425,108 @@ it('previews a remote chat\'s chip from its host, with no Open or Reveal on this
   expect(screen.queryByRole('button', { name: /Show in|Open in Finder/ })).toBeNull();
   expect(fileAction).not.toHaveBeenCalled();
 });
+
+describe('preview dismissal on scroll (#3811)', () => {
+  beforeEach(() => setFlag(true));
+
+  function makeRect(top: number, left = 120): DOMRect {
+    return {
+      top,
+      left,
+      bottom: top + 20,
+      right: left + 120,
+      width: 120,
+      height: 20,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    };
+  }
+
+  async function openAnchoredPreview(initialTop = 300) {
+    let rect = makeRect(initialTop);
+    const tool: ToolCallItem = {
+      kind: 'tool_call', id: 'cmd-1', sessionId: 's', seq: 1, ts: 0, toolCallId: 'cmd-1', toolKind: 'execute', title: 'ls src', status: 'completed',
+      content: [{ type: 'terminal', command: 'ls src', output: 'src/main.ts\n', exitCode: 0 }],
+    };
+    const { container } = render(
+      <div>
+        <div data-testid="unrelated-scroller" />
+        <div data-testid="chat-stream">
+          <RichLinkProvider agentId="a1">
+            <FileChipProvider agentId="a1">
+              <CommandCard tool={tool} />
+            </FileChipProvider>
+          </RichLinkProvider>
+        </div>
+      </div>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Expand command/ }));
+    const chip = await waitFor(() => {
+      const el = container.querySelector('pre [data-chat-file="text"]');
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    vi.spyOn(chip, 'getBoundingClientRect').mockImplementation(() => rect);
+    fireEvent.click(chip);
+    await screen.findByTestId('monaco');
+    return {
+      chip,
+      stream: screen.getByTestId('chat-stream'),
+      unrelated: screen.getByTestId('unrelated-scroller'),
+      pre: container.querySelector('pre')!,
+      setTop: (nextTop: number) => { rect = makeRect(nextTop); },
+    };
+  }
+
+  it('stays open on scroll of an unrelated container or inside the popover', async () => {
+    const { unrelated } = await openAnchoredPreview(300);
+    fireEvent.scroll(unrelated);
+    expect(screen.getByTestId('chat-file-preview')).toBeInTheDocument();
+
+    fireEvent.scroll(screen.getByTestId('chat-file-preview-text'));
+    expect(screen.getByTestId('chat-file-preview')).toBeInTheDocument();
+  });
+
+  it('stays open on queued zero-delta or sub-threshold ancestor scroll where the chip did not move', async () => {
+    const { stream, pre, setTop } = await openAnchoredPreview(300);
+    // Queued scroll event from before open (chip already at post-scroll rect: 0px delta).
+    fireEvent.scroll(stream);
+    fireEvent.scroll(pre);
+    expect(screen.getByTestId('chat-file-preview')).toBeInTheDocument();
+
+    // Small sub-threshold layout settle shift (3px) does not dismiss the preview.
+    setTop(297);
+    fireEvent.scroll(stream);
+    expect(screen.getByTestId('chat-file-preview')).toBeInTheDocument();
+  });
+
+  it('dismisses when a transcript scroll actually moves the anchor chip', async () => {
+    const { stream, setTop } = await openAnchoredPreview(300);
+    setTop(240);
+    fireEvent.scroll(stream);
+    expect(screen.queryByTestId('chat-file-preview')).toBeNull();
+  });
+
+  it('dismisses when the anchor chip detaches during a transcript scroll', async () => {
+    const { chip, stream } = await openAnchoredPreview(300);
+    chip.remove();
+    fireEvent.scroll(stream);
+    expect(screen.queryByTestId('chat-file-preview')).toBeNull();
+  });
+
+  it('dismisses on Escape and outside mousedown, but not inside mousedown', async () => {
+    const { chip } = await openAnchoredPreview(300);
+    fireEvent.mouseDown(screen.getByTestId('chat-file-preview'));
+    expect(screen.getByTestId('chat-file-preview')).toBeInTheDocument();
+
+    fireEvent.mouseDown(screen.getByTestId('unrelated-scroller'));
+    expect(screen.queryByTestId('chat-file-preview')).toBeNull();
+
+    // Re-open the same chip and verify Escape still dismisses.
+    fireEvent.click(chip);
+    await screen.findByTestId('monaco');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('chat-file-preview')).toBeNull();
+  });
+});
