@@ -348,6 +348,41 @@ it('backs the #4662 read-only managed-library and project inventory channels wit
   }
 });
 
+it('backs all 22 #4664 connection management and canvas navigation channels with registered routes and telemetry templates and leaves zero unclassified channels', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MCP_BINDING.GET_BINDINGS, 'GET', '/api/v1/connections/bindings', 'GET /api/v1/connections/bindings'],
+    [IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, 'GET', '/api/v1/connections/tool-connections', 'GET /api/v1/connections/tool-connections'],
+    [IPC.MCP_BINDING.GET_DISPATCHER_LINKS, 'GET', '/api/v1/connections/dispatcher-links', 'GET /api/v1/connections/dispatcher-links'],
+    [IPC.MCP_BINDING.GET_CONNECTION_SOURCES, 'GET', '/api/v1/connections/sources', 'GET /api/v1/connections/sources'],
+    [IPC.MCP_BINDING.LIST_CARD_TARGETS, 'GET', '/api/v1/connections/card-targets', 'GET /api/v1/connections/card-targets'],
+    [IPC.CANVAS_CMD.GET_TARGET_CANVASES, 'GET', '/api/v1/connections/canvas-targets', 'GET /api/v1/connections/canvas-targets'],
+    [IPC.CANVAS_CMD.READ_FOR_NAVIGATION, 'GET', '/api/v1/connections/canvas-navigation', 'GET /api/v1/connections/canvas-navigation'],
+    [IPC.CANVAS_CMD.RESOLVE_AGENT_TARGET, 'GET', '/api/v1/connections/agent-target', 'GET /api/v1/connections/agent-target'],
+    [IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, 'GET', '/api/v1/connections/guidance', 'GET /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, 'GET', '/api/v1/connections/guidance/tool-catalog', 'GET /api/v1/connections/guidance/tool-catalog'],
+    [IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance/preview', 'POST /api/v1/connections/guidance/preview'],
+    [IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, 'POST', '/api/v1/connections/guidance', 'POST /api/v1/connections/guidance'],
+    [IPC.MCP_BINDING.SET_INSTRUCTIONS, 'POST', '/api/v1/connections/instructions', 'POST /api/v1/connections/instructions'],
+    [IPC.MCP_BINDING.ADD_CARD_CONNECTION, 'POST', '/api/v1/connections/card', 'POST /api/v1/connections/card'],
+    [IPC.MCP_BINDING.MAKE_TWO_WAY, 'POST', '/api/v1/connections/make-two-way', 'POST /api/v1/connections/make-two-way'],
+    [IPC.MCP_BINDING.SET_DISABLED_TOOLS, 'POST', '/api/v1/connections/disabled-tools', 'POST /api/v1/connections/disabled-tools'],
+    [IPC.MCP_BINDING.SET_LOCAL_WAKE, 'POST', '/api/v1/connections/local-wake', 'POST /api/v1/connections/local-wake'],
+    [IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, 'POST', '/api/v1/connections/sources/remove', 'POST /api/v1/connections/sources/remove'],
+    [IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, 'POST', '/api/v1/connections/remote-tools', 'POST /api/v1/connections/remote-tools'],
+    [IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, 'POST', '/api/v1/connections/remote-sources/remove', 'POST /api/v1/connections/remote-sources/remove'],
+    [IPC.MCP_BINDING.BIND, 'POST', '/api/v1/connections/bind', 'POST /api/v1/connections/bind'],
+    [IPC.MCP_BINDING.UNBIND, 'POST', '/api/v1/connections/unbind', 'POST /api/v1/connections/unbind'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remainingConnections = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([id, row]) => (id.startsWith('canvas-cmd:') || id.startsWith('mcp-binding:')) && row.kind === 'legacy-unclassified')
+    .map(([id]) => id);
+  expect(remainingConnections).toEqual([]);
+});
+
 it('backs all 13 #4663 dispatcher parity channels with registered routes and telemetry templates and leaves zero unclassified dispatcher:* channels', () => {
   const expected: ReadonlyArray<[string, string, string, string]> = [
     [IPC.DISPATCHER.LIST_CONNECTABLE_AGENTS, 'GET', '/api/v1/dispatcher/connectable-agents', 'GET /api/v1/dispatcher/connectable-agents'],

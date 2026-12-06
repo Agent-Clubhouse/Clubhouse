@@ -43,6 +43,7 @@ import {
 import { readJsonFile, StaleAnswerError, whileCurrent, writeJsonFile } from './group-project-json-file';
 import * as annexIdentity from './annex-identity';
 import { networkEnabled } from './annex-settings';
+import type { SettingsCommitPrecondition } from './settings-store';
 import * as annexPeers from './annex-peers';
 import * as projectStore from './project-store';
 import * as agentConfig from './agent-config';
@@ -767,7 +768,9 @@ class GroupProjectHostService {
 
   /** Change the membership record. `fn` edits a copy; a throw changes nothing. */
   async updateMembership(
-    id: string, fn: (draft: GroupProjectMembership) => GroupProjectMembership | void | Promise<GroupProjectMembership | void>, options: { withinExclusive?: boolean; author?: WriteAuthor } = {},
+    id: string,
+    fn: (draft: GroupProjectMembership) => GroupProjectMembership | void | Promise<GroupProjectMembership | void>,
+    options: { withinExclusive?: boolean; author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
   ): Promise<{ membership: GroupProjectMembership; seq: number; queued?: boolean }> {
     const replica = await this.replicaFor(id).catch((): null => null);
     if (replica) {
@@ -782,8 +785,11 @@ class GroupProjectHostService {
       }
       const seq = await this.seqOf(id);
       if (isEmptyPatch(patch)) return { membership: current, seq };
-      return this.forward(replica, { op: 'membership', patch }, options.author ?? { label: 'membership' },
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
+      const result = await this.forward(replica, { op: 'membership', patch }, options.author ?? { label: 'membership' },
         () => ({ membership: next, seq }), () => ({ membership: next, seq, queued: true }));
+      options.precondition?.atomicCommitted?.('');
+      return result;
     }
     const departed: string[] = [];
     return this.commit(id, 'membership', async ({ project, reserve }) => {
@@ -794,10 +800,17 @@ class GroupProjectHostService {
       // Only a person in a window on this computer may remove or change a switched-off member's row.
       const next = personInLocalWindow() ? changed : validateMembership(keepInactiveMembers(id, current, changed), hostMachine);
       if (sameJson(current, next)) return { membership: current, seq: await this.seqOf(id) };
+      const currentCheck = options.precondition
+        ? () => { options.precondition!.check(); return true; }
+        : undefined;
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       const seq = await reserve();
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       // Fails closed: a member on another computer that can't be bound to the pairing with it now is not added.
       bindMembershipChange(id, current, next);
-      await writeMembershipFile(id, next);
+      if (currentCheck) await writeMembershipFile(id, next, currentCheck);
+      else await writeMembershipFile(id, next);
+      options.precondition?.atomicCommitted?.('');
       const candidates = confirmedDepartures(current, next);
       departed.push(...candidates);
       const scope = currentGroupWriteScope(id);
@@ -1146,13 +1159,19 @@ class GroupProjectHostService {
   }
 
   /** Refused for its scope: exclude the agent, so a stored wire coming back is refused too. */
-  async excludeOutOfScope(id: string, agentId: string): Promise<void> {
+  async excludeOutOfScope(
+    id: string,
+    agentId: string,
+    options?: { precondition?: SettingsCommitPrecondition },
+  ): Promise<void> {
     const project = await this.requireProject(id);
     const address = this.addressOf(project, agentId);
-    await this.updateMembership(id, (draft) => {
+    const apply = (draft: GroupProjectMembership) => {
       if (draft.excluded.some((e) => e.address === address) || draft.explicit.some((e) => e.address === address)) return;
       draft.excluded.push({ address, excludedAt: new Date().toISOString(), reason: 'scope' });
-    });
+    };
+    if (options?.precondition) await this.updateMembership(id, apply, { precondition: options.precondition });
+    else await this.updateMembership(id, apply);
   }
 
   /**

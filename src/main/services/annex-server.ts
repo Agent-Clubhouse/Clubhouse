@@ -11,6 +11,7 @@ import { createDefaultAnnexAppParityHost, type AppParityReply } from './annex-ap
 import { createDefaultAnnexSettingsParityHost } from './annex-settings-parity';
 import { createDefaultAnnexDispatcherParityHost, type DispatcherParityReply } from './annex-dispatcher-parity';
 import { createDefaultAnnexLegacyDefaultsHost, type LegacyDefaultsReply } from './annex-legacy-defaults';
+import { createDefaultAnnexConnectionsParityHost, type ConnectionsParityReply } from './annex-connections-parity';
 import { isRunTranscriptAgentId } from '../../shared/remote-run-transcript';
 import {
   DurableConfigRouteError,
@@ -37,6 +38,7 @@ import {
 import { AGENT_CONFIG_PARITY_LIMITS } from '../../shared/remote-agent-config-parity';
 import { PLUGIN_AGENT_CONFIG_LIMITS } from '../../shared/remote-plugin-agent-config';
 import { LEGACY_DEFAULTS_PARITY_LIMITS } from '../../shared/remote-legacy-defaults';
+import { CONNECTIONS_PARITY_LIMITS } from '../../shared/remote-connections-parity';
 import { DISPATCHER_PARITY_LIMITS, isSafeRemoteDispatcherId } from '../../shared/remote-dispatcher-parity';
 import { DURABLE_CONFIG_LIMITS, isSafeRemoteConfigId } from '../../shared/remote-durable-config';
 import { withSavedAccess } from './free-agent-settings';
@@ -5840,6 +5842,249 @@ const handleLegacyDefaultsPreviewCopyNewRoute = legacyDefaultsReadRoute(async (c
   );
 }, 'legacy_defaults_preview_copy_new_failed');
 
+let annexConnectionsParityHost: ReturnType<typeof createDefaultAnnexConnectionsParityHost> | null = null;
+function getAnnexConnectionsParity() {
+  return (annexConnectionsParityHost ??= createDefaultAnnexConnectionsParityHost());
+}
+
+function connectionsParityReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<ConnectionsParityReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJson(ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or connection content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex connections parity read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+function parseStrictQuery(url: string, required: readonly string[], optional: readonly string[] = []): Record<string, string> | null {
+  const query = new URL(url, 'http://localhost').searchParams;
+  const allowed = new Set([...required, ...optional]);
+  for (const key of query.keys()) {
+    if (!allowed.has(key)) return null;
+  }
+  const out: Record<string, string> = {};
+  for (const key of required) {
+    const vals = query.getAll(key);
+    if (vals.length !== 1) return null;
+    out[key] = vals[0];
+  }
+  for (const key of optional) {
+    const vals = query.getAll(key);
+    if (vals.length > 1) return null;
+    if (vals.length === 1) out[key] = vals[0];
+  }
+  return out;
+}
+
+const handleConnectionsBindingsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readBindings(authorized);
+}, 'connections_bindings_read_failed');
+
+const handleConnectionsToolConnectionsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readToolConnections(authorized);
+}, 'connections_tool_connections_read_failed');
+
+const handleConnectionsDispatcherLinksRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  if (!parseStrictQuery(ctx.url, [])) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readDispatcherLinks(authorized);
+}, 'connections_dispatcher_links_read_failed');
+
+const handleConnectionsSourcesRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionSources(q.agentId, authorized);
+}, 'connections_sources_read_failed');
+
+const handleConnectionsCardTargetsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readCardTargets(q.agentId, authorized);
+}, 'connections_card_targets_read_failed');
+
+const handleConnectionsCanvasTargetsRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['kind', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readTargetCanvases(q.kind, q.targetId, authorized);
+}, 'connections_canvas_targets_read_failed');
+
+const handleConnectionsCanvasNavigationRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['kind', 'targetId'], ['projectId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readCanvasNavigation(q.kind, q.targetId, q.projectId, authorized);
+}, 'connections_canvas_navigation_read_failed');
+
+const handleConnectionsAgentTargetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readAgentTarget(q.agentId, authorized);
+}, 'connections_agent_target_read_failed');
+
+function connectionsParityWriteRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, body: unknown, authorized: () => boolean) => Promise<ConnectionsParityReply>,
+  errorCode: string,
+  options: { maxBytes?: number; readOnly?: boolean } = {},
+) {
+  const maxBytes = options.maxBytes ?? CONNECTIONS_PARITY_LIMITS.maxBodyBytes;
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) { ctx.req.resume(); return; }
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const peer = findPairedPeer(principal.fingerprint);
+    if (!peer || !annexPeers.controlsThisMachine(peer)) {
+      sendJsonAndDrain(ctx.req, ctx.res, 403, { error: 'peer_role_not_allowed' });
+      return;
+    }
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => {
+      const currentPeer = findPairedPeer(principal.fingerprint);
+      return !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+        && !!currentPeer && annexPeers.controlsThisMachine(currentPeer)
+        && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+        && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    };
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('connections_parity_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    let body: unknown;
+    try {
+      const rawText = (await readCappedBody(ctx.req, maxBytes)).toString('utf8').trim();
+      if (!rawText) { sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' }); return; }
+      body = JSON.parse(rawText);
+    } catch (error) {
+      // telemetry-exempt: bounded HTTP refusal; never log raw payload.
+      if (isBodyTooLarge(error)) { sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'body_too_large' }); return; }
+      sendJsonAndDrain(ctx.req, ctx.res, 400, { error: 'invalid_body' });
+      return;
+    }
+    if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+    try {
+      const reply = options.readOnly
+        ? await run(ctx, match, body, authorized)
+        : await withSettingsSurface(controllerSurface(peer), principal.fingerprint, () =>
+            run(ctx, match, body, authorized),
+          );
+      if (reply.status === 409 && (reply.body as { committed?: unknown } | null)?.committed === true) {
+        sendJson(ctx.res, 409, reply.body);
+        return;
+      }
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or connection content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex connections parity write failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleConnectionsGuidanceGetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionGuidance(q.agentId, q.targetId, authorized);
+}, 'connections_guidance_read_failed');
+
+const handleConnectionsToolCatalogGetRoute = connectionsParityReadRoute(async (ctx, _match, authorized) => {
+  const q = parseStrictQuery(ctx.url, ['agentId', 'targetId']);
+  if (!q) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexConnectionsParity().readConnectionToolCatalog(q.agentId, q.targetId, authorized);
+}, 'connections_tool_catalog_read_failed');
+
+const handleConnectionsGuidancePreviewRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().previewConnectionGuidanceForRemote(body, authorized),
+  'connections_guidance_preview_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes, readOnly: true },
+);
+
+const handleConnectionsGuidanceSaveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().saveConnectionGuidanceForRemote(body, authorized),
+  'connections_guidance_save_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+);
+
+const handleConnectionsInstructionsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setWireInstructionsForRemote(body, authorized),
+  'connections_instructions_set_failed',
+  { maxBytes: CONNECTIONS_PARITY_LIMITS.maxGuidanceBodyBytes },
+);
+
+const handleConnectionsCardAddRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().addCardConnectionForRemote(body, authorized),
+  'connections_card_add_failed',
+);
+
+const handleConnectionsMakeTwoWayRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().makeTwoWayForRemote(body, authorized),
+  'connections_make_two_way_failed',
+);
+
+const handleConnectionsDisabledToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setDisabledToolsForRemote(body, authorized),
+  'connections_disabled_tools_set_failed',
+);
+
+const handleConnectionsLocalWakeSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setLocalWakeForRemote(body, authorized),
+  'connections_local_wake_set_failed',
+);
+
+const handleConnectionsSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeConnectionSourceForRemote(body, authorized),
+  'connections_source_remove_failed',
+);
+
+const handleConnectionsRemoteToolsSetRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().setToolsAcrossMachinesForRemote(body, authorized),
+  'connections_remote_tools_set_failed',
+);
+
+const handleConnectionsRemoteSourceRemoveRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().removeRemoteSourceForRemote(body, authorized),
+  'connections_remote_source_remove_failed',
+);
+
+const handleConnectionsBindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().bindWireForRemote(body, authorized),
+  'connections_bind_failed',
+);
+
+const handleConnectionsUnbindRoute = connectionsParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexConnectionsParity().unbindWireForRemote(body, authorized),
+  'connections_unbind_failed',
+);
+
 let annexDispatcherParityHost: ReturnType<typeof createDefaultAnnexDispatcherParityHost> | null = null;
 function getAnnexDispatcherParity() {
   return (annexDispatcherParityHost ??= createDefaultAnnexDispatcherParityHost());
@@ -9368,6 +9613,28 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/legacy-defaults\/copy$/, handler: handleLegacyDefaultsCopyRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/legacy-defaults\/new-agent-copy-preview(?:\?.*)?$/, handler: handleLegacyDefaultsPreviewCopyNewRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/bindings(?:\?.*)?$/, handler: handleConnectionsBindingsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/tool-connections(?:\?.*)?$/, handler: handleConnectionsToolConnectionsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/dispatcher-links(?:\?.*)?$/, handler: handleConnectionsDispatcherLinksRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/sources(?:\?.*)?$/, handler: handleConnectionsSourcesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/card-targets(?:\?.*)?$/, handler: handleConnectionsCardTargetsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/canvas-targets(?:\?.*)?$/, handler: handleConnectionsCanvasTargetsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/canvas-navigation(?:\?.*)?$/, handler: handleConnectionsCanvasNavigationRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/agent-target(?:\?.*)?$/, handler: handleConnectionsAgentTargetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/guidance(?:\?.*)?$/, handler: handleConnectionsGuidanceGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/connections\/guidance\/tool-catalog(?:\?.*)?$/, handler: handleConnectionsToolCatalogGetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance\/preview$/, handler: handleConnectionsGuidancePreviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/guidance$/, handler: handleConnectionsGuidanceSaveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/instructions$/, handler: handleConnectionsInstructionsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/card$/, handler: handleConnectionsCardAddRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/make-two-way$/, handler: handleConnectionsMakeTwoWayRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/disabled-tools$/, handler: handleConnectionsDisabledToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/local-wake$/, handler: handleConnectionsLocalWakeSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/sources\/remove$/, handler: handleConnectionsSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-tools$/, handler: handleConnectionsRemoteToolsSetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/remote-sources\/remove$/, handler: handleConnectionsRemoteSourceRemoveRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/bind$/, handler: handleConnectionsBindRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/connections\/unbind$/, handler: handleConnectionsUnbindRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/]+)\/agents\/([^/]+)\/worktree-status$/, handler: handleWorktreeStatusRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/helpers(\?.*)?$/, handler: handleAgentHelpersRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/agents\/([^/?]+)\/dispose-checks$/, handler: handleAgentDisposeChecksRoute },

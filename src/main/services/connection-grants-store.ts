@@ -391,7 +391,10 @@ export function setConnectionLink(from: AgentAddress, to: AgentAddress, on: bool
 }
 
 /** Add explicit user links atomically; only absent directions get new-connection defaults. */
-export async function linkConnectionDirections(pairs: readonly Pick<ConnectionDirection, 'from' | 'to'>[]): Promise<ConnectionDirection[]> {
+export async function linkConnectionDirections(
+  pairs: readonly Pick<ConnectionDirection, 'from' | 'to'>[],
+  precondition?: ConnectionCommitPrecondition,
+): Promise<ConnectionDirection[]> {
   const requested = new Map<string, Pick<ConnectionDirection, 'from' | 'to'>>();
   for (const pair of pairs) {
     assertEditableConnection(pair.from, pair.to);
@@ -401,7 +404,7 @@ export async function linkConnectionDirections(pairs: readonly Pick<ConnectionDi
   }
   if (requested.size === 0) return [];
   const written: ConnectionDirection[] = [];
-  await update((file) => {
+  const apply = (file: ConnectionGrantsFile) => {
     if (file.version !== undefined && file.version > CONNECTION_GRANTS_VERSION) throw new Error('This connection file was saved by a newer Clubhouse, so this one won’t change it.');
     if (!Array.isArray(file.directions)) throw new Error('The saved connection directions are not a list, so this version will not change them.');
     // Read through the normalizer, but do not rewrite unrelated or already-linked raw records.
@@ -411,6 +414,7 @@ export async function linkConnectionDirections(pairs: readonly Pick<ConnectionDi
     for (const [key, { from, to }] of requested) {
       const index = list.findIndex((d) => d && directionKey(d.from, d.to) === key);
       const current = list[index];
+      precondition?.direction?.(from, to, current ?? undefined);
       if (current?.link) continue;
       const timestamp = current?.removedByUser ? new Date(Math.max(Date.parse(now), Date.parse(current.updatedAt) + 1)).toISOString() : now;
       const enabled = current ? current.enabledTools : NEW_CONNECTION_SWITCHES.enabledTools;
@@ -424,7 +428,10 @@ export async function linkConnectionDirections(pairs: readonly Pick<ConnectionDi
       written.push(next);
     }
     return written.length === 0 ? file : { ...file, version: CONNECTION_GRANTS_VERSION, directions };
-  });
+  };
+  if (precondition) await update(apply, precondition);
+  else await update(apply);
+  precondition?.committed?.(written);
   for (const d of written) {
     for (const listener of [...listeners]) {
       try {
@@ -490,15 +497,31 @@ export async function updateAgentNetworkLinks(
 }
 
 /** Persist a last-source removal so both endpoints refuse agent reconnections. */
-export function markNetworkDirectionRemovedByUser(from: AgentAddress, to: AgentAddress): Promise<ConnectionDirection | null> {
-  return updateDirection(from, to, (current) => current && !current.link && !current.cardLink && !activeAgentLinks(current).length
-    ? { ...current, removedByUser: true, setByAgent: undefined, updatedAt: new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString() } : UNCHANGED);
+export function markNetworkDirectionRemovedByUser(
+  from: AgentAddress,
+  to: AgentAddress,
+  precondition?: ConnectionCommitPrecondition,
+): Promise<ConnectionDirection | null> {
+  const fn = (current: ConnectionDirection | undefined): ConnectionDirection | null | typeof UNCHANGED => (
+    current && !current.link && !current.cardLink && !activeAgentLinks(current).length
+      ? { ...current, removedByUser: true, setByAgent: undefined, updatedAt: new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString() }
+      : UNCHANGED
+  );
+  return precondition ? updateDirection(from, to, fn, precondition) : updateDirection(from, to, fn);
 }
 
 /** Remove every agent-created network source on a direction at the user's request. */
-export function removeAgentNetworkSources(from: AgentAddress, to: AgentAddress, options: { byUser?: boolean } = {}): Promise<ConnectionDirection | null> {
-  return updateDirection(from, to, (current) => activeAgentLinks(current).length
-    ? { ...current!, agentLinks: current!.agentLinks!.map((l) => l.removedAt ? l : ({ ...l, removedAt: new Date(Math.max(Date.now(), Date.parse(l.createdAt) + 1)).toISOString(), ...(options.byUser !== false && { removedByUser: true }) })), updatedAt: new Date().toISOString() } : UNCHANGED);
+export function removeAgentNetworkSources(
+  from: AgentAddress,
+  to: AgentAddress,
+  options: { byUser?: boolean; precondition?: ConnectionCommitPrecondition } = {},
+): Promise<ConnectionDirection | null> {
+  const fn = (current: ConnectionDirection | undefined): ConnectionDirection | null | typeof UNCHANGED => (
+    activeAgentLinks(current).length
+      ? { ...current!, agentLinks: current!.agentLinks!.map((l) => l.removedAt ? l : ({ ...l, removedAt: new Date(Math.max(Date.now(), Date.parse(l.createdAt) + 1)).toISOString(), ...(options.byUser !== false && { removedByUser: true }) })), updatedAt: new Date().toISOString() }
+      : UNCHANGED
+  );
+  return options.precondition ? updateDirection(from, to, fn, options.precondition) : updateDirection(from, to, fn);
 }
 
 /** The person explicitly reconnected a pair, so agent-source removals no longer block it. */

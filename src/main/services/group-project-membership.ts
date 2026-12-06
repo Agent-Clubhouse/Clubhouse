@@ -43,6 +43,7 @@ import {
 } from './persisted-bindings';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import { parseAgentAddress } from '../../shared/agent-address';
+import type { SettingsCommitPrecondition } from './settings-store';
 import { resolveGroupProjectScope } from '../../shared/group-project-scope';
 import { canvasWireBindingSource } from './canvas-wire-source';
 import { setRecordDecidesMembers } from './group-project-lifecycle';
@@ -406,7 +407,7 @@ async function migrateLegacyGroupProjects(): Promise<void> {
     // Only the host gives a group project its record (#3363).
     if (isReplica(gp) || await isMembershipManaged(gp.id)) continue;
     if (!isNewGroupProject(gp)) wires ??= await readCanvasWiresStrictly();
-    await adopt(gp, inventory, wires ?? []);
+    await adopt(gp, inventory, { canvasWires: wires ?? [] });
   }
   // Also repair missing admissions in groups already managed before this launch.
   await reconcileMembership();
@@ -452,17 +453,24 @@ async function readCanvasWiresStrictly(): Promise<PersistedBinding[]> {
  * with the tool switches and instructions its wire had, and gets the
  * one-time offer.
  */
-async function adopt(gp: GroupProject, inventory: Inventory, canvasWires?: PersistedBinding[]): Promise<void> {
+async function adopt(
+  gp: GroupProject,
+  inventory: Inventory,
+  options?: { canvasWires?: PersistedBinding[]; precondition?: SettingsCommitPrecondition },
+): Promise<void> {
+  const membershipOptions = options?.precondition ? { precondition: options.precondition } : undefined;
   if (isNewGroupProject(gp)) {
-    await groupProjectHost.updateMembership(gp.id, (draft) => {
+    const init = (draft: GroupProjectMembership) => {
       draft.autoJoin = gp.scope?.level === 'project';
       draft.membershipPolicy = 'project-3546';
       draft.includeLinkedComputers = gp.scope?.level === 'project' && gp.scope.reach === 'network';
-    });
+    };
+    if (membershipOptions) await groupProjectHost.updateMembership(gp.id, init, membershipOptions);
+    else await groupProjectHost.updateMembership(gp.id, init);
     appLog('core:group-project', 'info', 'New group project membership initialized', { meta: { groupProjectId: gp.id } });
     return;
   }
-  const wires = (canvasWires ?? await readCanvasWiresStrictly()).filter((w) => w.targetKind === 'group-project' && w.targetId === gp.id);
+  const wires = (options?.canvasWires ?? await readCanvasWiresStrictly()).filter((w) => w.targetKind === 'group-project' && w.targetId === gp.id);
   const live = bindingManager.getAllBindings().filter((b) => b.targetKind === 'group-project' && b.targetId === gp.id);
   const pairs = new Map<string, { name?: string; disabledTools?: string[]; instructions?: Record<string, string> }>();
   for (const w of wires) {
@@ -479,7 +487,7 @@ async function adopt(gp: GroupProject, inventory: Inventory, canvasWires?: Persi
   }
   const now = new Date().toISOString();
   const quick = knownQuickAgents();
-  await groupProjectHost.updateMembership(gp.id, (draft) => {
+  const migrate = (draft: GroupProjectMembership) => {
     draft.autoJoin = false;
     draft.autoJoinOffer = 'pending';
     for (const [agentId, pair] of pairs) {
@@ -493,7 +501,9 @@ async function adopt(gp: GroupProject, inventory: Inventory, canvasWires?: Persi
         ...(run && { runId: quickRunId(agentId, run.startedAt) }),
       });
     }
-  });
+  };
+  if (membershipOptions) await groupProjectHost.updateMembership(gp.id, migrate, membershipOptions);
+  else await groupProjectHost.updateMembership(gp.id, migrate);
   appLog('core:group-project', 'info', 'Migrated group project members from wires', { meta: { groupProjectId: gp.id, members: pairs.size } });
 }
 
@@ -792,11 +802,23 @@ export async function beginAutoJoin(groupProjectId: string): Promise<void> {
  * unless auto-join already includes it. A quick agent is added for its
  * current run only. A group project still on wires becomes managed first.
  */
-export async function addMember(groupProjectId: string, agentId: string, options: { author?: WriteAuthor } = {}): Promise<GroupProjectMembershipView> {
+export async function addMember(
+  groupProjectId: string,
+  agentId: string,
+  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   const [inventory, quick] = await Promise.all([readInventory(), liveQuickAgents()]);
   const replica = isReplica(gp);
-  if (!replica && !(await isMembershipManaged(gp.id))) await adopt(gp, inventory);
+  if (!replica && !(await isMembershipManaged(gp.id))) {
+    if (options.precondition) {
+      await options.precondition.prepare();
+      options.precondition.check();
+      await adopt(gp, inventory, { precondition: options.precondition });
+    } else {
+      await adopt(gp, inventory);
+    }
+  }
   if (!replica && groupProjectHost.localAgentId(gp, agentId) === null) {
     const linked = await linkedAgents(gp.scope, groupProjectHost.selfMachine(), (machine) => groupProjectHost.isNetworkMember(machine));
     const remote = linked.available.find((agent) => agent.agentId === agentId);
@@ -807,6 +829,7 @@ export async function addMember(groupProjectId: string, agentId: string, options
     const switchedOff = (saved.explicit.some((e) => e.address === agentId) || groupMemberBound(gp.id, agentId)) && !groupMemberActive(gp.id, agentId);
     if (switchedOff) {
       if (!personInLocalWindow()) throw new GroupProjectHostError('refused', 'That member was added before its computer was removed or paired again. Only the person can add it again, from this computer.');
+      if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       rebindGroupMember(gp.id, agentId);
     }
     await groupProjectHost.updateMembership(gp.id, (draft) => {
@@ -858,10 +881,22 @@ export async function addMember(groupProjectId: string, agentId: string, options
  * Take an agent out. A durable agent is excluded, so auto-join never brings
  * it back; a helper or quick agent just loses its explicit entry.
  */
-export async function excludeMember(groupProjectId: string, agentId: string, options: { author?: WriteAuthor } = {}): Promise<GroupProjectMembershipView> {
+export async function excludeMember(
+  groupProjectId: string,
+  agentId: string,
+  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+): Promise<GroupProjectMembershipView> {
   const gp = await requireGroupProject(groupProjectId);
   const inventory = await readInventory();
-  if (!isReplica(gp) && !(await isMembershipManaged(gp.id))) await adopt(gp, inventory);
+  if (!isReplica(gp) && !(await isMembershipManaged(gp.id))) {
+    if (options.precondition) {
+      await options.precondition.prepare();
+      options.precondition.check();
+      await adopt(gp, inventory, { precondition: options.precondition });
+    } else {
+      await adopt(gp, inventory);
+    }
+  }
   const agent = inventory.agents.get(agentId);
   const quick = await liveQuickAgents();
   const address = groupProjectHost.memberAddress(gp, agentId);
@@ -902,7 +937,12 @@ export async function answerAutoJoinOffer(
 }
 
 /** Keep a member's own tool switches (#2084), so the binding the record makes after a restart has them. */
-export async function recordMemberDisabledTools(groupProjectId: string, agentId: string, disabledTools: string[], options: { author?: WriteAuthor } = {}): Promise<void> {
+export async function recordMemberDisabledTools(
+  groupProjectId: string,
+  agentId: string,
+  disabledTools: string[],
+  options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
+): Promise<void> {
   if (!(await isMembershipManaged(groupProjectId))) return;
   const key = memberPolicyKey(await requireGroupProject(groupProjectId), agentId);
   await groupProjectHost.updateMembership(groupProjectId, (draft) => {

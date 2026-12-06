@@ -451,6 +451,7 @@ vi.mock('./annex-event-bus', () => ({
 vi.mock('./group-project-registry', () => ({
   groupProjectRegistry: {
     list: vi.fn().mockResolvedValue([]),
+    peek: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(null),
     update: vi.fn().mockResolvedValue(null),
     touch: vi.fn(),
@@ -480,6 +481,11 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({
     getAllBindings: vi.fn().mockReturnValue([]),
     getBindingsForAgent: vi.fn(() => []),
     getVersion: vi.fn(() => 0),
+    restoreInstructions: vi.fn(),
+    setInstructions: vi.fn(),
+    bind: vi.fn(() => true),
+    unbind: vi.fn(),
+    setDisabledTools: vi.fn(),
   },
 }));
 
@@ -509,7 +515,8 @@ vi.mock('./plugin-manifest-registry', () => ({
 }));
 
 // Mock plugin-storage
-vi.mock('./plugin-storage', () => ({
+vi.mock('./plugin-storage', async (original) => ({
+  ...await original<typeof import('./plugin-storage')>(),
   readKey: vi.fn().mockResolvedValue(null),
   writeKey: vi.fn().mockResolvedValue(undefined),
 }));
@@ -16360,6 +16367,156 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote connections read parity routes (#4664)', () => {
+    it('serves all 8 connection inventory and canvas navigation read routes with pairing, controller-role, validation, and secret redaction', async () => {
+      const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'annex-conn-reads-'));
+      try {
+        const kvDir = path.join(root, '.clubhouse', 'plugin-data-local', 'canvas', 'kv');
+        await fs.promises.mkdir(kvDir, { recursive: true });
+        await fs.promises.writeFile(
+          path.join(kvDir, 'canvas-instances.json'),
+          JSON.stringify([{
+            id: 'c1',
+            name: 'Board One',
+            views: [{ id: 'v1', type: 'plugin', pluginWidgetType: 'plugin:browser:webview', metadata: {} }],
+          }]),
+          'utf8',
+        );
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-wires.json'), JSON.stringify([]), 'utf8');
+        await fs.promises.writeFile(path.join(kvDir, 'canvas-zone-wires.json'), JSON.stringify([]), 'utf8');
+
+        const agent = {
+          id: 'agent-nav',
+          name: 'Nav Agent',
+          color: 'indigo',
+          orchestrator: 'claude-code',
+          worktreePath: path.join(root, 'wt'),
+          parentProjectPath: path.join(root, 'parent'),
+          targetProjectPath: path.join(root, 'target'),
+          sessionHistory: [{ sessionId: 'sess-1', startedAt: '2026-01-01T00:00:00.000Z' }],
+          lastSessionId: 'sess-1',
+          quarantinedSessionIds: ['q-1'],
+          managed: { source: 'template' },
+          mcpConfigs: { gh: { '--token': 'ghp_1234567890abcdefghij123456', '--mode': 'safe' } },
+          createdAt: '2026-01-01T00:00:00.000Z',
+        };
+        vi.mocked(projectStore.list).mockResolvedValue([{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never);
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockResolvedValue({
+          readable: true,
+          projects: [{ id: 'proj-nav', name: 'Nav Proj', path: root }] as never,
+        });
+        vi.mocked(agentConfigModule.listDurable).mockResolvedValue([agent] as never);
+        vi.mocked(agentConfigModule.peekDurableConfigsChecked).mockResolvedValue({ readable: true, agents: [agent] as never });
+        const { groupProjectRegistry } = await import('./group-project-registry');
+        vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+        vi.mocked(groupProjectRegistry.peek).mockResolvedValue([]);
+        vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+          { agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+        ] as never);
+
+        const { port } = await startAndPair();
+
+        const routes: string[] = [
+          '/api/v1/connections/bindings',
+          '/api/v1/connections/tool-connections',
+          '/api/v1/connections/dispatcher-links',
+          '/api/v1/connections/sources?agentId=agent-nav',
+          '/api/v1/connections/card-targets?agentId=agent-nav',
+          '/api/v1/connections/canvas-targets?kind=browser&targetId=v1',
+          '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav',
+          '/api/v1/connections/agent-target?agentId=agent-nav',
+        ];
+
+        for (const route of routes) {
+          asUnpaired();
+          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
+        }
+
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const route of routes) {
+          expect((await request(port, 'GET', route)).status, `satellite GET ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        expect((await request(port, 'GET', '/api/v1/connections/bindings?extra=1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/sources')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=plugin&targetId=v1')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=..%2Fbad')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/connections/agent-target')).status).toBe(400);
+
+        const bindingsRes = await request(port, 'GET', '/api/v1/connections/bindings');
+        expect(bindingsRes.status).toBe(200);
+        expect(JSON.parse(bindingsRes.body)).toEqual({
+          bindings: [{ agentId: 'agent-nav', targetId: 'v1', targetKind: 'browser', label: 'Browser' }],
+        });
+
+        const toolConnRes = await request(port, 'GET', '/api/v1/connections/tool-connections');
+        expect(toolConnRes.status).toBe(200);
+        expect(JSON.parse(toolConnRes.body)).toMatchObject({ pairs: expect.any(Array) });
+
+        const dispLinksRes = await request(port, 'GET', '/api/v1/connections/dispatcher-links');
+        expect(dispLinksRes.status).toBe(200);
+        expect(JSON.parse(dispLinksRes.body)).toMatchObject({ links: expect.any(Array) });
+
+        const sourcesRes = await request(port, 'GET', '/api/v1/connections/sources?agentId=agent-nav');
+        expect(sourcesRes.status).toBe(200);
+        expect(JSON.parse(sourcesRes.body)).toMatchObject({ pairs: expect.any(Array), unreadable: expect.any(Array) });
+
+        const targetsRes = await request(port, 'GET', '/api/v1/connections/card-targets?agentId=agent-nav');
+        expect(targetsRes.status).toBe(200);
+        expect(JSON.parse(targetsRes.body)).toMatchObject({ targets: expect.any(Array), machines: expect.any(Array) });
+
+        const canvasTargetsRes = await request(port, 'GET', '/api/v1/connections/canvas-targets?kind=browser&targetId=v1');
+        expect(canvasTargetsRes.status).toBe(200);
+        expect(JSON.parse(canvasTargetsRes.body)).toMatchObject({
+          stores: expect.arrayContaining([expect.objectContaining({ scope: 'project', projectId: 'proj-nav' })]),
+        });
+
+        const canvasNavRes = await request(port, 'GET', '/api/v1/connections/canvas-navigation?kind=browser&targetId=v1&projectId=proj-nav');
+        expect(canvasNavRes.status).toBe(200);
+        expect(JSON.parse(canvasNavRes.body)).toMatchObject({
+          canvases: [expect.objectContaining({ id: 'c1' })],
+          wires: [],
+          zoneWires: [],
+        });
+
+        const agentTargetRes = await request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        expect(agentTargetRes.status).toBe(200);
+        expect(agentTargetRes.body).not.toContain('ghp_1234567890abcdefghij123456');
+        expect(agentTargetRes.body).not.toContain(root);
+        const parsedTarget = JSON.parse(agentTargetRes.body) as { project: Record<string, unknown>; config: Record<string, unknown> };
+        expect(parsedTarget).toEqual({
+          project: { id: 'proj-nav', name: 'Nav Proj' },
+          config: { id: 'agent-nav', name: 'Nav Agent', color: 'indigo', orchestrator: 'claude-code' },
+        });
+        expect(parsedTarget.project).not.toHaveProperty('path');
+        for (const forbidden of [
+          'worktreePath', 'parentProjectPath', 'targetProjectPath',
+          'sessionHistory', 'lastSessionId', 'quarantinedSessionIds',
+          'managed', 'mcpConfigs', 'createdAt',
+        ]) {
+          expect(parsedTarget.config).not.toHaveProperty(forbidden);
+        }
+
+        // Mid-request revocation: revoking controller role during an awaited read withholds private bytes with 403
+        let finishPeek!: (value: { readable: true; projects: never[] }) => void;
+        vi.spyOn(projectStore, 'peekProjectsChecked').mockImplementationOnce(
+          () => new Promise((resolve) => { finishPeek = resolve; }),
+        );
+        const pendingRevoked = request(port, 'GET', '/api/v1/connections/agent-target?agentId=agent-nav');
+        await vi.waitFor(() => expect(finishPeek).toBeTypeOf('function'));
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        finishPeek({ readable: true, projects: [] });
+        const revokedRes = await pendingRevoked;
+        expect(revokedRes.status).toBe(403);
+        expect(revokedRes.body).not.toContain('agent-nav');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        await fs.promises.rm(root, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('remote dispatcher cards, connectable agents and teaching parity routes (#4663)', () => {
     it('serves connectable-agents, agent-cards read/save, and teaching with role checks, validation, secret redaction and mid-request revocation', async () => {
       const connectedAgentsMod = await import('./dispatcher/dispatcher-connected-agents');
@@ -16499,6 +16656,241 @@ describe('annex-server', () => {
         listSpy.mockRestore();
         teachingSpy.mockRestore();
       }
+    });
+  });
+
+  describe('remote connections guidance & instructions parity routes (#4664)', () => {
+    it('serves all 5 guidance, tool-catalog, preview, save and restore-instructions routes with pairing, controller-role, plugin-refusal and validation', async () => {
+      const binding = { agentId: 'a1', targetId: 'a2', targetKind: 'agent', label: 'Agent 2' };
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([binding] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1' ? [binding] as never : id === 'plug-agent' ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+        ['GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2', undefined],
+        ['GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2', undefined],
+        ['POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } }],
+        ['POST', '/api/v1/connections/guidance', { agentId: 'a1', targetId: 'a2', request: { instructions: { '*': 'Be brief' }, revision: 'rev-1' } }],
+        ['POST', '/api/v1/connections/instructions', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'Restored' } }],
+      ];
+
+      for (const [method, route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [method, route, body] of routes) {
+        expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid query / body / oversized body / plugin binding refused
+      expect((await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1')).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance/preview', { agentId: 'a1', targetId: 'a2', instructions: { '*': 'x' }, extra: true })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/instructions', { agentId: 'plug-agent', targetId: 'plug-1', instructions: { '*': 'no' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', { agentId: 'plug-agent', targetId: 'plug-1', request: { instructions: { '*': 'no' }, revision: 'r1' } })).status).toBe(403);
+
+      // Guidance read, tool catalog, preview, save, and restore instructions
+      const guidanceRes = await request(port, 'GET', '/api/v1/connections/guidance?agentId=a1&targetId=a2');
+      expect(guidanceRes.status).toBe(200);
+      const snapshot = JSON.parse(guidanceRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(snapshot).toMatchObject({ agentId: 'a1', targetId: 'a2', revision: expect.any(String) });
+
+      const catalogRes = await request(port, 'GET', '/api/v1/connections/guidance/tool-catalog?agentId=a1&targetId=a2');
+      expect(catalogRes.status).toBe(200);
+      expect(JSON.parse(catalogRes.body)).toMatchObject({ state: expect.any(String), tools: expect.any(Array) });
+
+      const previewRes = await request(port, 'POST', '/api/v1/connections/guidance/preview', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Be brief' },
+      });
+      expect(previewRes.status).toBe(200);
+      expect(JSON.parse(previewRes.body)).toMatchObject({ descriptions: expect.any(Object) });
+
+      const saveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { '*': 'Be brief' }, revision: snapshot.revision },
+      });
+      expect(saveRes.status).toBe(200);
+      const savedSnap = JSON.parse(saveRes.body) as { revision: string; agentId: string; targetId: string };
+      expect(savedSnap).toMatchObject({ agentId: 'a1', targetId: 'a2', instructions: { '*': 'Be brief' } });
+
+      // Fix 7: control characters in instruction keys are rejected with 400, while valid >512 KiB guidance payloads succeed.
+      expect((await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: { 'bad\nkey': 'x' }, revision: savedSnap.revision },
+      })).status).toBe(400);
+      const largeInstructions: Record<string, string> = {};
+      for (let i = 0; i < 10; i++) largeInstructions[`tool_${i}`] = 'a'.repeat(60_000);
+      const largeSaveRes = await request(port, 'POST', '/api/v1/connections/guidance', {
+        agentId: 'a1',
+        targetId: 'a2',
+        request: { instructions: largeInstructions, revision: savedSnap.revision },
+      });
+      expect(largeSaveRes.status).toBe(200);
+
+      const instrRes = await request(port, 'POST', '/api/v1/connections/instructions', {
+        agentId: 'a1',
+        targetId: 'a2',
+        instructions: { '*': 'Restored' },
+      });
+      expect(instrRes.status).toBe(200);
+      expect(relationshipBindings.restoreInstructions).toHaveBeenCalledWith('a1', 'a2', { '*': 'Restored' });
+    });
+  });
+
+  describe('remote connections card, two-way, tools, wake and source-removal parity routes (#4664)', () => {
+    it('enforces pairing, controller-role, plugin refusal and validation on all 5 connection mutation routes', async () => {
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([
+        { agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      ] as never);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'a1'
+          ? [{ agentId: 'a1', targetId: 'v1', targetKind: 'browser', label: 'Browser' }] as never
+          : id === 'plug-agent'
+            ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+            : []
+      ));
+
+      const { port } = await startAndPair();
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/card', { agentId: 'a1', targetId: 'a2', targetKind: 'agent', twoWay: false, allow: [], allowBack: [] }],
+        ['/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'a2' }],
+        ['/api/v1/connections/disabled-tools', { agentId: 'a1', targetId: 'v1', disabledTools: ['navigate'] }],
+        ['/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: true }],
+        ['/api/v1/connections/sources/remove', { agentId: 'a1', targetId: 'a2', kind: 'canvas' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin binding refused
+      expect((await request(port, 'POST', '/api/v1/connections/card', { agentId: 'a1', extra: 1 })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/local-wake', { fromAgentId: 'a1', toAgentId: 'a2', on: 'yes' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/disabled-tools', { agentId: 'plug-agent', targetId: 'plug-1', disabledTools: [] })).status).toBe(403);
+
+      // Non-agent binding disabled tools succeeds through applyConnectionTools -> bindingManager.setDisabledTools
+      // Fix 4: assert currentSettingsOrigin() carries the paired controller's exact surface and actorId fingerprint.
+      const observedOrigins: Array<ReturnType<typeof currentSettingsOrigin>> = [];
+      vi.mocked(relationshipBindings.setDisabledTools).mockImplementation(() => {
+        observedOrigins.push(currentSettingsOrigin());
+      });
+      const toolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(toolsRes.status).toBe(200);
+      expect(relationshipBindings.setDisabledTools).toHaveBeenCalledWith('a1', 'v1', ['navigate']);
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, kind: 'phone' } as never);
+      const mobileToolsRes = await request(port, 'POST', '/api/v1/connections/disabled-tools', {
+        agentId: 'a1',
+        targetId: 'v1',
+        disabledTools: ['navigate'],
+      });
+      expect(mobileToolsRes.status).toBe(200);
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      expect(observedOrigins).toEqual([
+        { surface: 'annex_desktop', actorId: TEST_CONTROLLER.fingerprint },
+        { surface: 'mobile', actorId: TEST_CONTROLLER.fingerprint },
+      ]);
+
+      // Removing a canvas source returns the exact local structured refusal result
+      const removeCanvasRes = await request(port, 'POST', '/api/v1/connections/sources/remove', {
+        agentId: 'a1',
+        targetId: 'a2',
+        kind: 'canvas',
+      });
+      expect(removeCanvasRes.status).toBe(200);
+      expect(JSON.parse(removeCanvasRes.body)).toEqual({ ok: false, error: 'Remove a canvas connection on its canvas.' });
+
+      // Oversized body refused with 413
+      expect((await request(port, 'POST', '/api/v1/connections/make-two-way', { fromAgentId: 'a1', toAgentId: 'x'.repeat(70_000) })).status).toBe(413);
+    });
+  });
+
+  describe('remote connections cross-machine tools/sources and canvas wire bind/unbind parity routes (#4664)', () => {
+    it('serves remote-tools, remove-remote-source, bind and unbind with pairing, controller-role, plugin-refusal and validation', async () => {
+      vi.mocked(relationshipBindings.getAllBindings).mockReturnValue([]);
+      vi.mocked(relationshipBindings.getBindingsForAgent).mockImplementation((id: string) => (
+        id === 'plug-agent'
+          ? [{ agentId: 'plug-agent', targetId: 'plug-1', targetKind: 'plugin', label: 'Plugin' }] as never
+          : []
+      ));
+      vi.mocked(relationshipBindings.bind).mockReturnValue(true as never);
+
+      const { port } = await startAndPair();
+      const peerFp = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+
+      const routes: Array<[string, Record<string, unknown>]> = [
+        ['/api/v1/connections/remote-tools', { agentId: 'a1', address: `a2@${peerFp}`, outgoing: true, disabledTools: ['read_output'] }],
+        ['/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'card_link' }],
+        ['/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' } }],
+        ['/api/v1/connections/unbind', { agentId: 'a1', targetId: 'v1' }],
+      ];
+
+      for (const [route, body] of routes) {
+        asUnpaired();
+        expect((await request(port, 'POST', route, body)).status, `unpaired POST ${route}`).toBe(401);
+      }
+
+      vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+      for (const [route, body] of routes) {
+        expect((await request(port, 'POST', route, body)).status, `satellite POST ${route}`).toBe(403);
+      }
+      vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+      // Invalid payloads and plugin bindings refused
+      expect((await request(port, 'POST', '/api/v1/connections/remote-sources/remove', { agentId: 'a1', address: `a2@${peerFp}`, kind: 'canvas' })).status).toBe(400);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'p1', targetKind: 'plugin', label: 'P' } })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/unbind', { agentId: 'plug-agent', targetId: 'plug-1' })).status).toBe(403);
+      expect((await request(port, 'POST', '/api/v1/connections/bind', { agentId: 'a1', target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' }, cause: 'bogus' })).status).toBe(400);
+
+      // Bind and unbind a browser canvas wire succeed
+      const bindRes = await request(port, 'POST', '/api/v1/connections/bind', {
+        agentId: 'a1',
+        target: { targetId: 'v1', targetKind: 'browser', label: 'Browser' },
+      });
+      expect(bindRes.status).toBe(200);
+      expect(relationshipBindings.bind).toHaveBeenCalledWith('a1', { targetId: 'v1', targetKind: 'browser', label: 'Browser' });
+
+      const unbindRes = await request(port, 'POST', '/api/v1/connections/unbind', {
+        agentId: 'a1',
+        targetId: 'v1',
+      });
+      expect(unbindRes.status).toBe(200);
+      expect(JSON.parse(unbindRes.body)).toEqual({ kept: false });
+      expect(relationshipBindings.unbind).toHaveBeenCalledWith('a1', 'v1');
+
+      // Remote-tools on unconnected cross-machine direction returns structured 409 refusal
+      const remoteToolsRes = await request(port, 'POST', '/api/v1/connections/remote-tools', {
+        agentId: 'a1',
+        address: `a2@${peerFp}`,
+        outgoing: true,
+        disabledTools: ['read_output'],
+      });
+      expect(remoteToolsRes.status).toBe(409);
+      expect(JSON.parse(remoteToolsRes.body)).toMatchObject({ error: 'set_remote_tools_refused' });
     });
   });
 
