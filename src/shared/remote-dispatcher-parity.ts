@@ -4,19 +4,33 @@
  * - GET /api/v1/dispatcher/agent-cards/:agentId
  * - PATCH /api/v1/dispatcher/agent-cards/:agentId
  * - GET /api/v1/dispatcher/teaching
+ * - GET /api/v1/dispatcher/setup/check-behavior
+ * - POST /api/v1/dispatcher/setup/status
+ * - POST /api/v1/dispatcher/setup/complete
+ * - POST /api/v1/dispatcher/setup/try-personality
  */
 import type { AgentCardFields, AgentCardView } from './dispatcher-agent-card';
+import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto, type DispatcherBehaviorState } from './dispatcher-behavior';
+import type { DispatcherModelsState } from './dispatcher-models';
+import type { DispatcherPersonality } from './dispatcher-personality';
 import type { ConnectableAgent } from './dispatcher-settings-page';
+import { isSetupStatus, type DispatcherSetupState, type TryItOutResult } from './dispatcher-setup';
 import type { DispatcherTeaching, TeachingAgent } from './dispatcher-teaching';
+import type { DispatcherOffReason, DispatcherProviderPending } from './dispatcher-types';
+import { ICON_DATA_URL_MAX_LENGTH } from './icon-limits';
 
 export const DISPATCHER_PARITY_LIMITS = {
   maxSmallBodyBytes: 4 * 1024,
   maxCardBodyBytes: 16 * 1024,
+  maxSetupBodyBytes: ICON_DATA_URL_MAX_LENGTH + 32 * 1024,
   maxResponseBytes: 512 * 1024,
 } as const;
 
 export const REMOTE_DISPATCHER_CONNECTABLE_AGENTS_PATH = '/api/v1/dispatcher/connectable-agents';
 export const REMOTE_DISPATCHER_TEACHING_PATH = '/api/v1/dispatcher/teaching';
+export const REMOTE_DISPATCHER_SETUP_STATUS_PATH = '/api/v1/dispatcher/setup/status';
+export const REMOTE_DISPATCHER_SETUP_COMPLETE_PATH = '/api/v1/dispatcher/setup/complete';
+export const REMOTE_DISPATCHER_TRY_PERSONALITY_PATH = '/api/v1/dispatcher/setup/try-personality';
 
 const SAFE_DISPATCHER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
@@ -34,6 +48,48 @@ export function isSafeRemoteDispatcherId(value: unknown): value is string {
 
 export function remoteDispatcherAgentCardPath(agentId: string): string {
   return `/api/v1/dispatcher/agent-cards/${encodeURIComponent(agentId)}`;
+}
+
+export function remoteDispatcherCheckBehaviorPath(provider: string, level: DispatcherBehavior): string {
+  const params = new URLSearchParams({ provider, level });
+  return `/api/v1/dispatcher/setup/check-behavior?${params.toString()}`;
+}
+
+export interface RemoteDispatcherIdentity {
+  name: string;
+  color: string;
+  emoji: string | null;
+  hasImageIcon: boolean;
+}
+
+/** Remote projection of DispatcherState returned by setup routes: omits raw host paths and unredacted config. */
+export interface RemoteDispatcherSetupState {
+  enabled: boolean;
+  savedOn: boolean;
+  offReason: DispatcherOffReason | null;
+  classic: boolean;
+  agentId: string | null;
+  chatAgentId: string | null;
+  behavior: DispatcherBehaviorState;
+  models: DispatcherModelsState;
+  personality: DispatcherPersonality;
+  setup: DispatcherSetupState;
+  providerPending?: DispatcherProviderPending;
+  identity: RemoteDispatcherIdentity | null;
+}
+
+export interface RemoteDispatcherCheckBehaviorResponse {
+  provider: string;
+  level: DispatcherBehavior;
+  auto: DispatcherBehaviorAuto;
+}
+
+export interface RemoteDispatcherSetupStateResponse {
+  state: RemoteDispatcherSetupState;
+}
+
+export interface RemoteDispatcherTryPersonalityResponse {
+  result: TryItOutResult;
 }
 
 /** Remote projection of ConnectableAgent: omits raw host filesystem projectPath. */
@@ -115,4 +171,57 @@ function isTeachingAgent(value: unknown): value is TeachingAgent {
 export function isRemoteDispatcherTeachingResponse(value: unknown): value is RemoteDispatcherTeachingResponse {
   if (!isPlainRecord(value) || !isPlainRecord(value.teaching)) return false;
   return Array.isArray(value.teaching.agents) && value.teaching.agents.every(isTeachingAgent);
+}
+
+function isDispatcherBehaviorAuto(value: unknown): value is DispatcherBehaviorAuto {
+  if (!isPlainRecord(value) || typeof value.ready !== 'boolean') return false;
+  if (value.ready) return !('code' in value) || value.code === undefined;
+  return (
+    value.code === 'presets_off'
+    || value.code === 'provider_unsupported'
+    || value.code === 'no_valid_mapping'
+  );
+}
+
+export function isRemoteDispatcherCheckBehaviorResponse(
+  value: unknown,
+  expectedProvider?: string,
+  expectedLevel?: DispatcherBehavior,
+): value is RemoteDispatcherCheckBehaviorResponse {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.provider !== 'string' || !isDispatcherBehavior(value.level)) return false;
+  if (expectedProvider !== undefined && value.provider !== expectedProvider) return false;
+  if (expectedLevel !== undefined && value.level !== expectedLevel) return false;
+  return isDispatcherBehaviorAuto(value.auto);
+}
+
+function isRemoteDispatcherIdentity(value: unknown): value is RemoteDispatcherIdentity {
+  if (!isPlainRecord(value)) return false;
+  return (
+    typeof value.name === 'string'
+    && typeof value.color === 'string'
+    && (value.emoji === null || typeof value.emoji === 'string')
+    && typeof value.hasImageIcon === 'boolean'
+  );
+}
+
+export function isRemoteDispatcherSetupStateResponse(value: unknown): value is RemoteDispatcherSetupStateResponse {
+  if (!isPlainRecord(value) || !isPlainRecord(value.state)) return false;
+  const s = value.state;
+  if ('path' in s || 'chatPath' in s || 'config' in s) return false;
+  if (typeof s.enabled !== 'boolean' || typeof s.savedOn !== 'boolean' || typeof s.classic !== 'boolean') return false;
+  if (s.offReason !== null && s.offReason !== 'switch_off' && s.offReason !== 'experimental_off' && s.offReason !== 'classic_layout') return false;
+  if (s.agentId !== null && typeof s.agentId !== 'string') return false;
+  if (s.chatAgentId !== null && typeof s.chatAgentId !== 'string') return false;
+  if (!isPlainRecord(s.behavior) || !isPlainRecord(s.models) || !isPlainRecord(s.personality) || !isPlainRecord(s.setup)) return false;
+  if (!isSetupStatus(s.setup.status) || typeof s.setup.upgrade !== 'boolean') return false;
+  if (s.identity !== null && !isRemoteDispatcherIdentity(s.identity)) return false;
+  return true;
+}
+
+export function isRemoteDispatcherTryPersonalityResponse(value: unknown): value is RemoteDispatcherTryPersonalityResponse {
+  if (!isPlainRecord(value) || !isPlainRecord(value.result)) return false;
+  if (value.result.ok === true) return typeof value.result.text === 'string';
+  if (value.result.ok === false) return typeof value.result.error === 'string';
+  return false;
 }

@@ -4,20 +4,38 @@
  * - GET /api/v1/dispatcher/agent-cards/:agentId
  * - PATCH /api/v1/dispatcher/agent-cards/:agentId
  * - GET /api/v1/dispatcher/teaching
+ * - GET /api/v1/dispatcher/setup/check-behavior
+ * - POST /api/v1/dispatcher/setup/status
+ * - POST /api/v1/dispatcher/setup/complete
+ * - POST /api/v1/dispatcher/setup/try-personality
  *
  * Delegates to the same host services as src/main/ipc/dispatcher-handlers.ts
  * with lazy service wrappers, strict input validation, secret redaction, and
  * authorization re-checks before and after every await.
  */
 import { cleanCardEdit, type AgentCardFields, type AgentCardView } from '../../shared/dispatcher-agent-card';
+import { isDispatcherBehavior, type DispatcherBehavior, type DispatcherBehaviorAuto } from '../../shared/dispatcher-behavior';
 import type { ConnectableAgent } from '../../shared/dispatcher-settings-page';
+import {
+  cleanSetupInput,
+  cleanTryItOutRequest,
+  type DispatcherSetupInput,
+  type DispatcherSetupStatus,
+  type TryItOutRequest,
+  type TryItOutResult,
+} from '../../shared/dispatcher-setup';
 import type { DispatcherTeaching } from '../../shared/dispatcher-teaching';
+import type { DispatcherState } from '../../shared/dispatcher-types';
 import {
   isSafeRemoteDispatcherId,
   type RemoteAgentCardResponse,
   type RemoteConnectableAgent,
   type RemoteConnectableAgentsResponse,
+  type RemoteDispatcherCheckBehaviorResponse,
+  type RemoteDispatcherSetupState,
+  type RemoteDispatcherSetupStateResponse,
   type RemoteDispatcherTeachingResponse,
+  type RemoteDispatcherTryPersonalityResponse,
 } from '../../shared/remote-dispatcher-parity';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import {
@@ -26,6 +44,8 @@ import {
   saveAgentCardEdit,
 } from './dispatcher/dispatcher-agent-card-source';
 import { listConnectableAgents } from './dispatcher/dispatcher-connected-agents';
+import * as dispatcherService from './dispatcher/dispatcher-service';
+import { checkDispatcherBehavior, tryDispatcherPersonality } from './dispatcher/dispatcher-setup';
 import { readDispatcherTeaching } from './dispatcher/dispatcher-teaching';
 
 export interface DispatcherParityReply {
@@ -38,6 +58,10 @@ export interface AnnexDispatcherParityHostDeps {
   readAgentCardView: (agentId: string) => Promise<AgentCardView | null>;
   saveAgentCardEdit: (agentId: string, fields: Partial<AgentCardFields>) => Promise<AgentCardView>;
   readDispatcherTeaching: () => Promise<DispatcherTeaching>;
+  checkDispatcherBehavior: (provider: string, level: DispatcherBehavior) => Promise<DispatcherBehaviorAuto>;
+  setDispatcherSetupStatus: (status: Exclude<DispatcherSetupStatus, 'pending'>) => Promise<DispatcherState>;
+  completeDispatcherSetup: (input: DispatcherSetupInput) => Promise<DispatcherState>;
+  tryDispatcherPersonality: (req: TryItOutRequest) => Promise<TryItOutResult>;
 }
 
 function getDefaultDeps(): AnnexDispatcherParityHostDeps {
@@ -46,6 +70,10 @@ function getDefaultDeps(): AnnexDispatcherParityHostDeps {
     readAgentCardView: (agentId) => readAgentCardView(agentId),
     saveAgentCardEdit: (agentId, fields) => saveAgentCardEdit(agentId, fields),
     readDispatcherTeaching: () => readDispatcherTeaching(),
+    checkDispatcherBehavior: (provider, level) => checkDispatcherBehavior(provider, level),
+    setDispatcherSetupStatus: (status) => dispatcherService.setDispatcherSetupStatus(status),
+    completeDispatcherSetup: (input) => dispatcherService.completeDispatcherSetup(input),
+    tryDispatcherPersonality: (req) => tryDispatcherPersonality(req),
   };
 }
 
@@ -100,6 +128,45 @@ export function sanitizeDispatcherTeachingForRemote(teaching: DispatcherTeaching
       ...(agent.purpose !== undefined && { purpose: redactSecretValues(agent.purpose) }),
     })),
   };
+}
+
+export function sanitizeDispatcherStateForRemote(state: DispatcherState): RemoteDispatcherSetupState {
+  return {
+    enabled: state.enabled,
+    savedOn: state.savedOn,
+    offReason: state.offReason,
+    classic: state.classic,
+    agentId: state.agentId,
+    chatAgentId: state.chatAgentId,
+    behavior: state.behavior,
+    models: state.models,
+    personality: {
+      preset: state.personality.preset,
+      text: redactSecretValues(state.personality.text),
+    },
+    setup: state.setup,
+    ...(state.providerPending !== undefined && { providerPending: state.providerPending }),
+    identity: state.config
+      ? {
+          name: state.config.name,
+          color: state.config.color,
+          emoji: state.config.emoji ?? null,
+          hasImageIcon: !!state.config.icon,
+        }
+      : null,
+  };
+}
+
+export function sanitizeTryItOutResultForRemote(result: TryItOutResult): TryItOutResult {
+  if (result.ok === true) return { ok: true, text: redactSecretValues(result.text) };
+  return { ok: false, error: redactSecretValues(result.error) };
+}
+
+const ALLOWED_SETUP_COMPLETE_KEYS = new Set(['name', 'color', 'image', 'provider', 'behavior', 'personality']);
+const ALLOWED_TRY_KEYS = new Set(['name', 'provider', 'behavior', 'personality']);
+
+function hasOnlyKeys(raw: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  return Object.keys(raw).every((k) => allowed.has(k));
 }
 
 const ALLOWED_CARD_KEYS = new Set(['purpose', 'contactWhen', 'owns']);
@@ -173,11 +240,101 @@ export function createAnnexDispatcherParityHost(deps: AnnexDispatcherParityHostD
     return { status: 200, body };
   }
 
+  async function checkBehaviorForRemote(
+    provider: unknown,
+    level: unknown,
+    authorized: () => boolean,
+  ): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isSafeRemoteDispatcherId(provider) || !isDispatcherBehavior(level)) return refuse(400, 'invalid_query');
+    const auto = await deps.checkDispatcherBehavior(provider, level);
+    if (!authorized()) return revoked();
+    const body: RemoteDispatcherCheckBehaviorResponse = { provider, level, auto };
+    return { status: 200, body };
+  }
+
+  async function setSetupStatusForRemote(
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || Object.keys(rawBody).length !== 1 || !('status' in rawBody)) {
+      return refuse(400, 'invalid_body');
+    }
+    const status = rawBody.status;
+    if (status !== 'later' && status !== 'done') return refuse(400, 'invalid_setup_status');
+    if (!authorized()) return revoked();
+    const next = await deps.setDispatcherSetupStatus(status);
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherSetupStateResponse = { state: sanitizeDispatcherStateForRemote(next) };
+    return { status: 200, body };
+  }
+
+  async function completeSetupForRemote(
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_SETUP_COMPLETE_KEYS)) {
+      return refuse(400, 'invalid_body');
+    }
+    let cleaned: DispatcherSetupInput;
+    try {
+      cleaned = cleanSetupInput(rawBody);
+    } catch (err) {
+      return refuse(400, 'invalid_setup_input', {
+        message: err instanceof Error ? err.message : 'Invalid setup input.',
+      });
+    }
+    if (!isSafeRemoteDispatcherId(cleaned.provider)) return refuse(400, 'invalid_setup_input');
+    if (!authorized()) return revoked();
+    let next: DispatcherState;
+    try {
+      next = await deps.completeDispatcherSetup(cleaned);
+    } catch (err) {
+      if (!authorized()) return revoked();
+      const message = err instanceof Error ? err.message : '';
+      if (message) return refuse(409, 'setup_complete_refused', { message: redactSecretValues(message) });
+      throw err;
+    }
+    if (!authorized()) return committedRevoked();
+    const body: RemoteDispatcherSetupStateResponse = { state: sanitizeDispatcherStateForRemote(next) };
+    return { status: 200, body };
+  }
+
+  async function tryPersonalityForRemote(
+    rawBody: unknown,
+    authorized: () => boolean,
+  ): Promise<DispatcherParityReply> {
+    if (!authorized()) return revoked();
+    if (!isPlainRecord(rawBody) || !hasOnlyKeys(rawBody, ALLOWED_TRY_KEYS)) {
+      return refuse(400, 'invalid_body');
+    }
+    let cleaned: TryItOutRequest;
+    try {
+      cleaned = cleanTryItOutRequest(rawBody);
+    } catch (err) {
+      return refuse(400, 'invalid_try_request', {
+        message: err instanceof Error ? err.message : 'Invalid try-personality request.',
+      });
+    }
+    if (!isSafeRemoteDispatcherId(cleaned.provider)) return refuse(400, 'invalid_try_request');
+    if (!authorized()) return revoked();
+    const raw = await deps.tryDispatcherPersonality(cleaned);
+    if (!authorized()) return revoked();
+    const body: RemoteDispatcherTryPersonalityResponse = { result: sanitizeTryItOutResultForRemote(raw) };
+    return { status: 200, body };
+  }
+
   return {
     listConnectableAgentsForRemote,
     readAgentCardForRemote,
     saveAgentCardForRemote,
     readTeachingForRemote,
+    checkBehaviorForRemote,
+    setSetupStatusForRemote,
+    completeSetupForRemote,
+    tryPersonalityForRemote,
   };
 }
 

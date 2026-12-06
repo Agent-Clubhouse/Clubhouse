@@ -16357,6 +16357,150 @@ describe('annex-server', () => {
       }
     });
   });
+
+  describe('remote dispatcher first-run setup parity routes (#4663)', () => {
+    it('serves check-behavior, setup status, complete setup and try-personality with role checks, validation, secret redaction and mid-request revocation', async () => {
+      const setupMod = await import('./dispatcher/dispatcher-setup');
+      const setupState = {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        savedOn: true,
+        offReason: null,
+        agentId: 'disp-work',
+        chatAgentId: 'disp-chat',
+        path: '/host/secret/dispatcher',
+        chatPath: '/host/secret/dispatcher-chat',
+        config: {
+          id: 'disp-work',
+          name: 'Helper',
+          color: 'indigo',
+          orchestrator: 'claude-code' as const,
+          worktreePath: '/host/secret/worktree',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        setup: { status: 'done' as const, upgrade: false },
+      };
+
+      const checkSpy = vi.spyOn(setupMod, 'checkDispatcherBehavior').mockResolvedValue({ ready: true });
+      const trySpy = vi.spyOn(setupMod, 'tryDispatcherPersonality').mockResolvedValue({
+        ok: true,
+        text: 'Reply without sk-secret1234567890123456',
+      });
+      const statusSpy = vi.spyOn(dispatcherMetadataService, 'setDispatcherSetupStatus').mockResolvedValue({
+        ...setupState,
+        setup: { status: 'later', upgrade: false },
+      });
+      const completeSpy = vi.spyOn(dispatcherMetadataService, 'completeDispatcherSetup').mockResolvedValue(setupState);
+
+      try {
+        const { port } = await startAndPair();
+        const validComplete = {
+          name: 'Helper',
+          color: 'indigo',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const validTry = {
+          name: 'Helper',
+          provider: 'claude-code',
+          behavior: 'standard',
+          personality: { preset: 'concise', text: 'Keep it brief.' },
+        };
+        const routes: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard', undefined],
+          ['POST', '/api/v1/dispatcher/setup/status', { status: 'later' }],
+          ['POST', '/api/v1/dispatcher/setup/complete', validComplete],
+          ['POST', '/api/v1/dispatcher/setup/try-personality', validTry],
+        ];
+
+        // Unpaired -> 401 on all 4 routes
+        for (const [method, route, body] of routes) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+
+        // Satellite / non-controller -> 403 on all 4 routes
+        vi.mocked(annexPeers.getPeer).mockReturnValue({ ...TEST_CONTROLLER, role: 'satellite' } as never);
+        for (const [method, route, body] of routes) {
+          expect((await request(port, method, route, body)).status, `satellite ${method} ${route}`).toBe(403);
+        }
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // Validation errors -> 400 / 413
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=bogus')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard&extra=1')).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'pending' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'done', extra: 1 })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, name: '   ' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/complete', { ...validComplete, extra: true })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, behavior: 'invalid' })).status).toBe(400);
+        expect((await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', { ...validTry, pad: 'x'.repeat(20_000) })).status).toBe(413);
+
+        // 1. Check behavior
+        const checkRes = await request(port, 'GET', '/api/v1/dispatcher/setup/check-behavior?provider=claude-code&level=standard');
+        expect(checkRes.status).toBe(200);
+        expect(checkSpy).toHaveBeenCalledWith('claude-code', 'standard');
+        expect(JSON.parse(checkRes.body)).toEqual({ provider: 'claude-code', level: 'standard', auto: { ready: true } });
+
+        // 2. Set setup status: omits raw host paths
+        const statusRes = await request(port, 'POST', '/api/v1/dispatcher/setup/status', { status: 'later' });
+        expect(statusRes.status).toBe(200);
+        expect(statusRes.body).not.toContain('/host/secret/');
+        expect(statusSpy).toHaveBeenCalledWith('later');
+        expect(JSON.parse(statusRes.body)).toMatchObject({
+          state: expect.objectContaining({ enabled: true, setup: { status: 'later', upgrade: false } }),
+        });
+
+        // 3. Complete setup: omits raw host paths and delegates cleaned input
+        const completeRes = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(completeRes.status).toBe(200);
+        expect(completeRes.body).not.toContain('/host/secret/');
+        expect(completeSpy).toHaveBeenCalledWith(expect.objectContaining({ name: 'Helper', color: 'indigo', provider: 'claude-code', behavior: 'standard' }));
+        expect(JSON.parse(completeRes.body)).toMatchObject({
+          state: expect.objectContaining({
+            enabled: true,
+            setup: { status: 'done', upgrade: false },
+            identity: { name: 'Helper', color: 'indigo', emoji: null, hasImageIcon: false },
+          }),
+        });
+
+        // 4. Try personality: redacts secrets in model reply
+        const tryRes = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(tryRes.status).toBe(200);
+        expect(tryRes.body).not.toContain('sk-secret1234567890123456');
+        expect(JSON.parse(tryRes.body)).toMatchObject({ result: { ok: true, text: expect.any(String) } });
+
+        // 5. Mid-request revocation on try-personality -> 403
+        trySpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return { ok: true, text: 'late output' };
+        });
+        const revokedTry = await request(port, 'POST', '/api/v1/dispatcher/setup/try-personality', validTry);
+        expect(revokedTry.status).toBe(403);
+        expect(revokedTry.body).not.toContain('late output');
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+
+        // 6. Mid-request revocation after complete-setup commit -> 409 committed
+        completeSpy.mockImplementationOnce(async () => {
+          vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
+          return setupState;
+        });
+        const revokedComplete = await request(port, 'POST', '/api/v1/dispatcher/setup/complete', validComplete);
+        expect(revokedComplete.status).toBe(409);
+        expect(JSON.parse(revokedComplete.body)).toEqual({
+          error: 'dispatcher_parity_committed_connection_changed',
+          committed: true,
+        });
+        vi.mocked(annexPeers.getPeer).mockReturnValue(TEST_CONTROLLER as never);
+      } finally {
+        checkSpy.mockRestore();
+        trySpy.mockRestore();
+        statusSpy.mockRestore();
+        completeSpy.mockRestore();
+      }
+    });
+  });
 });
 
 // #2208: a chat agent's hook status goes stale mid-turn; the snapshot follows its chat session.

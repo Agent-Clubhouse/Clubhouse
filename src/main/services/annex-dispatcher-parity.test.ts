@@ -1,13 +1,38 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DISPATCHER_OFF } from '../../shared/dispatcher-types';
 import { createAnnexDispatcherParityHost, type AnnexDispatcherParityHostDeps } from './annex-dispatcher-parity';
 import {
+  checkRemoteDispatcherBehavior,
+  completeRemoteDispatcherSetup,
   listRemoteConnectableAgents,
   readRemoteAgentCard,
   readRemoteDispatcherTeaching,
   saveRemoteAgentCard,
+  setRemoteDispatcherSetupStatus,
+  tryRemoteDispatcherPersonality,
   type DispatcherParityTransport,
 } from './annex-dispatcher-parity-client';
 import { AGENT_CARDS_UNAVAILABLE } from './dispatcher/dispatcher-agent-card-source';
+
+const SAMPLE_DISPATCHER_STATE = {
+  ...DISPATCHER_OFF,
+  enabled: true,
+  savedOn: true,
+  offReason: null,
+  agentId: 'disp-work',
+  chatAgentId: 'disp-chat',
+  path: '/host/secret/path',
+  chatPath: '/host/secret/chat-path',
+  config: {
+    id: 'disp-work',
+    name: 'Helper',
+    color: 'indigo',
+    orchestrator: 'claude-code' as const,
+    worktreePath: '/host/secret/wt',
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  setup: { status: 'done' as const, upgrade: false },
+};
 
 function makeDeps(overrides: Partial<AnnexDispatcherParityHostDeps> = {}): AnnexDispatcherParityHostDeps {
   return {
@@ -35,6 +60,13 @@ function makeDeps(overrides: Partial<AnnexDispatcherParityHostDeps> = {}): Annex
     readDispatcherTeaching: vi.fn(async () => ({
       agents: [{ id: 'durable-1', name: 'Scout', running: true, purpose: 'Uses token=sk-secret1234567890123456' }],
     })),
+    checkDispatcherBehavior: vi.fn(async () => ({ ready: true as const })),
+    setDispatcherSetupStatus: vi.fn(async (status) => ({
+      ...SAMPLE_DISPATCHER_STATE,
+      setup: { status, upgrade: false },
+    })),
+    completeDispatcherSetup: vi.fn(async () => SAMPLE_DISPATCHER_STATE),
+    tryDispatcherPersonality: vi.fn(async () => ({ ok: true as const, text: 'Hello sk-secret1234567890123456' })),
     ...overrides,
   };
 }
@@ -194,5 +226,105 @@ describe('annex-dispatcher-parity client (Slice 1)', () => {
     });
     await expect(saveRemoteAgentCard(committedTransport, 'fp-1', 'a1', { owns: 'x' }))
       .rejects.toThrow('dispatcher_parity_committed_connection_changed');
+  });
+});
+
+describe('annex-dispatcher-parity host & client (Slice 2: first-run setup)', () => {
+  const validComplete = {
+    name: 'Helper',
+    color: 'indigo',
+    provider: 'claude-code',
+    behavior: 'standard' as const,
+    personality: { preset: 'concise' as const, text: 'Keep it brief.' },
+  };
+  const validTry = {
+    name: 'Helper',
+    provider: 'claude-code',
+    behavior: 'standard' as const,
+    personality: { preset: 'concise' as const, text: 'Keep it brief.' },
+  };
+
+  it('validates inputs, strips host paths, redacts secrets and checks mid-request revocation', async () => {
+    const deps = makeDeps();
+    const host = createAnnexDispatcherParityHost(deps);
+
+    expect((await host.checkBehaviorForRemote('../bad', 'standard', () => true)).status).toBe(400);
+    expect((await host.checkBehaviorForRemote('claude-code', 'bogus', () => true)).status).toBe(400);
+    expect(await host.checkBehaviorForRemote('claude-code', 'standard', () => true)).toEqual({
+      status: 200,
+      body: { provider: 'claude-code', level: 'standard', auto: { ready: true } },
+    });
+
+    expect((await host.setSetupStatusForRemote({ status: 'pending' }, () => true)).status).toBe(400);
+    expect((await host.setSetupStatusForRemote({ status: 'done', extra: true }, () => true)).status).toBe(400);
+    const statusOk = await host.setSetupStatusForRemote({ status: 'later' }, () => true);
+    expect(statusOk.status).toBe(200);
+    expect(JSON.stringify(statusOk.body)).not.toContain('/host/secret/');
+
+    // Revoked before complete-setup -> never executes
+    expect((await host.completeSetupForRemote(validComplete, () => false)).status).toBe(403);
+    expect(deps.completeDispatcherSetup).not.toHaveBeenCalled();
+
+    // Post-commit revocation on complete-setup -> 409 committed
+    let allowed = true;
+    vi.mocked(deps.completeDispatcherSetup).mockImplementationOnce(async () => {
+      allowed = false;
+      return SAMPLE_DISPATCHER_STATE;
+    });
+    expect(await host.completeSetupForRemote(validComplete, () => allowed)).toEqual({
+      status: 409,
+      body: { error: 'dispatcher_parity_committed_connection_changed', committed: true },
+    });
+
+    // Try personality redacts secrets and checks post-await revocation
+    const tryOk = await host.tryPersonalityForRemote(validTry, () => true);
+    expect(tryOk.status).toBe(200);
+    expect(JSON.stringify(tryOk.body)).not.toContain('sk-secret1234567890123456');
+
+    allowed = true;
+    vi.mocked(deps.tryDispatcherPersonality).mockImplementationOnce(async () => {
+      allowed = false;
+      return { ok: true, text: 'late secret' };
+    });
+    expect((await host.tryPersonalityForRemote(validTry, () => allowed)).status).toBe(403);
+  });
+
+  it('client validates arguments, uses 70s timeout for try-personality, and rejects leaked host paths', async () => {
+    const host = createAnnexDispatcherParityHost(makeDeps());
+    const requests: Array<{ method: string; path: string; timeoutMs: number }> = [];
+    const transport: DispatcherParityTransport = async (_machine, req) => {
+      requests.push({ method: req.method, path: req.path, timeoutMs: req.timeoutMs });
+      if (req.path.startsWith('/api/v1/dispatcher/setup/check-behavior')) {
+        const res = await host.checkBehaviorForRemote('claude-code', 'standard', () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/setup/status') {
+        const res = await host.setSetupStatusForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/setup/complete') {
+        const res = await host.completeSetupForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      if (req.path === '/api/v1/dispatcher/setup/try-personality') {
+        const res = await host.tryPersonalityForRemote(JSON.parse(req.body ?? '{}'), () => true);
+        return { status: res.status, body: Buffer.from(JSON.stringify(res.body)) };
+      }
+      return { status: 404, body: Buffer.from('{}') };
+    };
+
+    expect(await checkRemoteDispatcherBehavior(transport, 'fp-1', 'claude-code', 'standard')).toEqual({ ready: true });
+    expect((await setRemoteDispatcherSetupStatus(transport, 'fp-1', 'later')).setup.status).toBe('later');
+    expect((await completeRemoteDispatcherSetup(transport, 'fp-1', validComplete)).setup.status).toBe('done');
+    expect((await tryRemoteDispatcherPersonality(transport, 'fp-1', validTry)).ok).toBe(true);
+    expect(requests.at(-1)?.timeoutMs).toBeGreaterThanOrEqual(70_000);
+
+    // Rejects a host response that leaks raw path fields
+    const leakyTransport: DispatcherParityTransport = async () => ({
+      status: 200,
+      body: Buffer.from(JSON.stringify({ state: SAMPLE_DISPATCHER_STATE })),
+    });
+    await expect(setRemoteDispatcherSetupStatus(leakyTransport, 'fp-1', 'done'))
+      .rejects.toThrow('Invalid Dispatcher setup state');
   });
 });

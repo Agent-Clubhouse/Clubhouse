@@ -354,6 +354,10 @@ it('backs the #4663 Slice 1 dispatcher cards, connectable-agents and teaching ch
     [IPC.DISPATCHER.GET_AGENT_CARD, 'GET', '/api/v1/dispatcher/agent-cards/agent', 'GET /api/v1/dispatcher/agent-cards/:id'],
     [IPC.DISPATCHER.SAVE_AGENT_CARD, 'PATCH', '/api/v1/dispatcher/agent-cards/agent', 'PATCH /api/v1/dispatcher/agent-cards/:id'],
     [IPC.DISPATCHER.GET_TEACHING, 'GET', '/api/v1/dispatcher/teaching', 'GET /api/v1/dispatcher/teaching'],
+    [IPC.DISPATCHER.CHECK_BEHAVIOR, 'GET', '/api/v1/dispatcher/setup/check-behavior', 'GET /api/v1/dispatcher/setup/check-behavior'],
+    [IPC.DISPATCHER.SET_SETUP_STATUS, 'POST', '/api/v1/dispatcher/setup/status', 'POST /api/v1/dispatcher/setup/status'],
+    [IPC.DISPATCHER.COMPLETE_SETUP, 'POST', '/api/v1/dispatcher/setup/complete', 'POST /api/v1/dispatcher/setup/complete'],
+    [IPC.DISPATCHER.TRY_PERSONALITY, 'POST', '/api/v1/dispatcher/setup/try-personality', 'POST /api/v1/dispatcher/setup/try-personality'],
   ];
   for (const [channel, method, routePath, template] of expected) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });

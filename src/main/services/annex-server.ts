@@ -5971,6 +5971,35 @@ const handleDispatcherTeachingRoute = dispatcherParityReadRoute(async (ctx, _mat
   return getAnnexDispatcherParity().readTeachingForRemote(authorized);
 }, 'dispatcher_teaching_failed');
 
+const handleDispatcherCheckBehaviorRoute = dispatcherParityReadRoute(async (ctx, _match, authorized) => {
+  const query = new URL(ctx.url, 'http://localhost').searchParams;
+  for (const key of query.keys()) {
+    if (key !== 'provider' && key !== 'level') return { status: 400, body: { error: 'invalid_query' } };
+  }
+  const providers = query.getAll('provider');
+  const levels = query.getAll('level');
+  if (providers.length !== 1 || levels.length !== 1) return { status: 400, body: { error: 'invalid_query' } };
+  return getAnnexDispatcherParity().checkBehaviorForRemote(providers[0], levels[0], authorized);
+}, 'dispatcher_check_behavior_failed');
+
+const handleDispatcherSetupStatusRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().setSetupStatusForRemote(body, authorized),
+  'dispatcher_setup_status_failed',
+  DISPATCHER_PARITY_LIMITS.maxSmallBodyBytes,
+);
+
+const handleDispatcherCompleteSetupRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().completeSetupForRemote(body, authorized),
+  'dispatcher_complete_setup_failed',
+  DISPATCHER_PARITY_LIMITS.maxSetupBodyBytes,
+);
+
+const handleDispatcherTryPersonalityRoute = dispatcherParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexDispatcherParity().tryPersonalityForRemote(body, authorized),
+  'dispatcher_try_personality_failed',
+  DISPATCHER_PARITY_LIMITS.maxCardBodyBytes,
+);
+
 let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
 function getAnnexAppParity() {
   return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
@@ -9017,6 +9046,10 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)(?:\?.*)?$/, handler: handleDispatcherAgentCardGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/dispatcher\/agent-cards\/([^/?]+)$/, handler: handleDispatcherAgentCardSaveRoute },
   { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/teaching(?:\?.*)?$/, handler: handleDispatcherTeachingRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/dispatcher\/setup\/check-behavior(?:\?.*)?$/, handler: handleDispatcherCheckBehaviorRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/status$/, handler: handleDispatcherSetupStatusRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/complete$/, handler: handleDispatcherCompleteSetupRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/dispatcher\/setup\/try-personality$/, handler: handleDispatcherTryPersonalityRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/]+)\/settings-details$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(details)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/agents\/([^/?]+)\/(changes)(\?.*)?$/, handler: handleAgentSettingsDetailsRoute },
