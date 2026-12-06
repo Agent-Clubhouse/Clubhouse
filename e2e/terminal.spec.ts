@@ -193,15 +193,46 @@ async function runTerminalCommand(shellTerminal: Locator, tag: string): Promise<
   return executeCommandAndVerifyOutput(shellTerminal, buildOutputCheckCommand(tag));
 }
 
-/** Set a shell-local variable in the active shell and verify real stdout output. */
+/**
+ * Set shell-local CLUBHOUSE_RESTART_PROBE to a unique suffix on its own command
+ * line, then run a separate subsequent command that prints a marker derived
+ * from that variable (proving the variable is actually live in the shell before
+ * restart, with visible typed echo before checking joined stdout absent).
+ */
 async function setRestartProbeAndEmitMarker(shellTerminal: Locator, tag: string): Promise<string> {
   const prefix = 'TERM_OUT_';
-  const typedSuffix = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
-  const expectedOutput = `${prefix}${typedSuffix}`;
-  const command = process.platform === 'win32'
-    ? `set "CLUBHOUSE_RESTART_PROBE=1" && echo ${prefix}^${typedSuffix}`
-    : `CLUBHOUSE_RESTART_PROBE=1; printf '%s%s\\n' ${prefix} ${typedSuffix}`;
-  return executeCommandAndVerifyOutput(shellTerminal, { command, typedSuffix, expectedOutput });
+  const probeValue = `${tag}_${++commandSeq}_${Date.now().toString(36)}`;
+  const expectedOutput = `${prefix}${probeValue}`;
+  const xtermRows = shellTerminal.locator('.xterm-rows');
+
+  const assignCommand = process.platform === 'win32'
+    ? `set "CLUBHOUSE_RESTART_PROBE=${probeValue}"`
+    : `CLUBHOUSE_RESTART_PROBE=${probeValue}`;
+  const readCommand = process.platform === 'win32'
+    ? `echo ${prefix}%CLUBHOUSE_RESTART_PROBE%`
+    : `printf '%s%s\\n' ${prefix} "$CLUBHOUSE_RESTART_PROBE"`;
+  const readEchoToken = process.platform === 'win32'
+    ? '%CLUBHOUSE_RESTART_PROBE%'
+    : '$CLUBHOUSE_RESTART_PROBE';
+
+  expect(assignCommand).not.toContain(expectedOutput);
+  expect(readCommand).not.toContain(expectedOutput);
+
+  await focusTerminal(shellTerminal);
+  await expect(xtermRows).not.toContainText(expectedOutput, { timeout: 5_000 });
+
+  // Line 1: assign CLUBHOUSE_RESTART_PROBE on its own command line.
+  await window.keyboard.type(assignCommand, { delay: 30 });
+  await expect(xtermRows).toContainText(probeValue, { timeout: 10_000 });
+  await expect(xtermRows).not.toContainText(expectedOutput);
+  await window.keyboard.press('Enter');
+
+  // Line 2: separate command deriving stdout from CLUBHOUSE_RESTART_PROBE.
+  return executeCommandAndVerifyOutput(shellTerminal, {
+    command: readCommand,
+    typedSuffix: readEchoToken,
+    expectedOutput,
+  });
 }
 
 /**
@@ -258,11 +289,20 @@ async function readTerminalLayoutMetrics(shellTerminal: Locator): Promise<Termin
     const hostRect = el.firstElementChild?.getBoundingClientRect();
     const screenRect = el.querySelector('.xterm-screen')?.getBoundingClientRect();
     const measureEl = Array.from(el.querySelectorAll('.xterm-char-measure-element')).find(
-      (node) => (node.textContent?.length ?? 0) > 0 && node.getBoundingClientRect().width > 0,
+      (node) => {
+        if (!(node instanceof HTMLElement)) return false;
+        if (node.closest('.xterm-width-cache-measure-container')) return false;
+        const text = node.textContent ?? '';
+        // Require xterm CharSizeService's normal measurement span: exactly one
+        // printable non-space ASCII glyph repeated 32 times, normal weight/style.
+        if (text.length !== 32 || !/^([!-~])\1{31}$/.test(text)) return false;
+        const style = globalThis.getComputedStyle(node);
+        const isNormalWeight = style.fontWeight === 'normal' || style.fontWeight === '400';
+        const isNormalStyle = style.fontStyle === 'normal';
+        return isNormalWeight && isNormalStyle && node.getBoundingClientRect().width > 0;
+      },
     );
-    const cellWidth = measureEl && measureEl.textContent
-      ? measureEl.getBoundingClientRect().width / measureEl.textContent.length
-      : 0;
+    const cellWidth = measureEl ? measureEl.getBoundingClientRect().width / 32 : 0;
     const rowCount = el.querySelectorAll('.xterm-rows > div').length;
     return {
       containerWidth: containerRect.width,
@@ -307,9 +347,9 @@ function assertTerminalFitted(metrics: TerminalLayoutMetrics) {
  * Wait until xterm's rendered screen fits its host container, optionally also
  * waiting until restored dimensions match `restoredFrom` (exact row count and
  * rendered screen height within 1px; screen width within 1px by default, or
- * within 1 measured character cell when `allowSingleColumnWidthQuantization` is
- * set for CDP viewport restore at a 1-column floor boundary while host width
- * itself restores within 1px).
+ * within 1px of zero or 1px of exactly one measured normal character cell when
+ * `allowSingleColumnWidthQuantization` is set for Test 4.2's CDP viewport
+ * restore while host width/height restore within 1px).
  */
 async function waitForTerminalFitted(
   shellTerminal: Locator,
@@ -327,9 +367,12 @@ async function waitForTerminalFitted(
         expect(Math.abs(latest.hostWidth - restoredFrom.hostWidth)).toBeLessThanOrEqual(1);
         expect(Math.abs(latest.hostHeight - restoredFrom.hostHeight)).toBeLessThanOrEqual(1);
         expect(latest.cellWidth).toBeGreaterThan(0);
-        expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(
-          Math.ceil(latest.cellWidth) + 1,
+        const widthDelta = Math.abs(latest.screenWidth - restoredFrom.screenWidth);
+        const distanceToExpectedDelta = Math.min(
+          widthDelta,
+          Math.abs(widthDelta - latest.cellWidth),
         );
+        expect(distanceToExpectedDelta).toBeLessThanOrEqual(1);
       } else {
         expect(Math.abs(latest.screenWidth - restoredFrom.screenWidth)).toBeLessThanOrEqual(1);
       }
