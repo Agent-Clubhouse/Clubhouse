@@ -564,6 +564,47 @@ describe('annex-client', () => {
         expect(asked).toHaveLength(6);
       });
     });
+
+    it('calls #4676 Annex settings and network-member parity routes and validates rename arguments before dialling', async () => {
+      const sampleSettings = {
+        enableServer: true,
+        enableClient: true,
+        deviceName: 'Studio Mac',
+        alias: 'Studio',
+        icon: 'computer',
+        color: 'indigo',
+        autoReconnect: true,
+      };
+      const sampleMembers = [
+        {
+          fingerprint: 'aa:bb:cc',
+          name: 'Laptop',
+          kind: 'desktop' as const,
+          connected: true,
+          memberCount: 2,
+          lastHeard: '2026-12-06T00:00:00.000Z',
+        },
+      ];
+      await host((route) => {
+        if (route === '/api/v1/annex/settings') return { settings: sampleSettings };
+        if (route === '/api/v1/annex/network-members') return { members: sampleMembers };
+        if (route === '/api/v1/annex/devices/rename') return { renamed: true };
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestAnnexSettings(fingerprint)).resolves.toEqual(sampleSettings);
+        await expect(annexClient.requestAnnexNetworkMembers(fingerprint)).resolves.toEqual(sampleMembers);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb:cc', 'Studio Pro')).resolves.toBe(true);
+        expect(asked).toEqual([
+          '/api/v1/annex/settings',
+          '/api/v1/annex/network-members',
+          '/api/v1/annex/devices/rename',
+        ]);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, '', 'Studio')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', '')).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestRenameAnnexDevice(fingerprint, 'aa:bb', 'x'.repeat(201))).rejects.toThrow(/invalid/i);
+        expect(asked).toHaveLength(3);
+      });
+    });
   });
 
   describe('remaining reverse consumers', () => {

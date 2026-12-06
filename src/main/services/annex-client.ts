@@ -4974,6 +4974,40 @@ export async function requestDeleteAppSoundPack(
   return await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId)) as RemoteDeleteSoundPackResponse;
 }
 
+// Remote Annex settings and network-member parity (#4676)
+
+export async function requestAnnexSettings(
+  fingerprint: string,
+): Promise<import('../../shared/types').AnnexSettings> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/settings') as {
+    settings: import('../../shared/types').AnnexSettings;
+  };
+  return res.settings;
+}
+
+export async function requestAnnexNetworkMembers(
+  fingerprint: string,
+): Promise<import('../../shared/types').AnnexNetworkMemberListing[]> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', '/api/v1/annex/network-members') as {
+    members: import('../../shared/types').AnnexNetworkMemberListing[];
+  };
+  return res.members;
+}
+
+export async function requestRenameAnnexDevice(
+  satelliteId: string,
+  deviceFingerprint: string,
+  name: string,
+): Promise<boolean> {
+  if (!deviceFingerprint || deviceFingerprint.length > 256) throw new Error('Invalid device fingerprint');
+  if (!name || name.length > 200) throw new Error('Invalid device name');
+  const res = await satelliteHttpsRequest(satelliteId, 'POST', '/api/v1/annex/devices/rename', {
+    fingerprint: deviceFingerprint,
+    name,
+  }) as { renamed: boolean };
+  return res.renamed === true;
+}
+
 // Read-only managed-library parity (#4662)
 
 export async function requestManagedLibraryParts(
