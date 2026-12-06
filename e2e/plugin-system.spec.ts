@@ -525,9 +525,10 @@ test.describe('Plugin Settings', () => {
   });
 
   test('navigating away and back preserves plugin settings state', async () => {
-    // Close settings and wait for the Plugins settings heading to unmount
+    // Close settings and wait for the Plugins settings view to unmount
     await closeSettingsView();
-    await expect(window.locator('h2:has-text("Plugins")')).toBeHidden({ timeout: 5_000 });
+    await expect(window.locator('h2', { hasText: /^Plugins$/ })).toBeHidden({ timeout: 5_000 });
+    await expect(window.getByTestId('plugin-row-canvas')).toBeHidden({ timeout: 5_000 });
 
     // Re-open settings and go to Plugins
     await openSettings(window);
