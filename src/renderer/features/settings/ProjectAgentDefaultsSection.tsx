@@ -217,8 +217,14 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const [breakdown, setBreakdown] = useState<ProjectConfigBreakdown | null>(null);
   const [removeTarget, setRemoveTarget] = useState<ProvenancedConfigItem | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const removeErrorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Bumped when a plugin item is removed, so the legacy section reads its values again.
   const [legacyReload, setLegacyReload] = useState(0);
+
+  useEffect(() => () => {
+    if (removeErrorTimer.current) clearTimeout(removeErrorTimer.current);
+  }, []);
 
   // Get known plugin IDs for orphan detection.
   // Select the raw plugins map (stable ref) and derive IDs in useMemo to avoid
@@ -296,17 +302,29 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
   const handleRemoveItem = async () => {
     if (!removeTarget) return;
     setRemoving(removeTarget.id);
+    setRemoveError(null);
+    if (removeErrorTimer.current) {
+      clearTimeout(removeErrorTimer.current);
+      removeErrorTimer.current = null;
+    }
     try {
       await window.clubhouse.agentSettings.removePluginInjectionItem(
         projectPath,
         removeTarget.id,
         expectedRemovalValueForItem(removeTarget),
       );
+    } catch (err) {
+      setRemoveError(ipcErrorMessage(err));
+      removeErrorTimer.current = setTimeout(() => {
+        setRemoveError(null);
+        removeErrorTimer.current = null;
+      }, 5000);
+    } finally {
       await refreshBreakdown();
       setLegacyReload((n) => n + 1);
-    } catch { /* ignore */ }
-    setRemoving(null);
-    setRemoveTarget(null);
+      setRemoving(null);
+      setRemoveTarget(null);
+    }
   };
 
   if (loadError && !loaded) {
@@ -358,6 +376,9 @@ function ProjectAgentDefaultsEditor({ projectPath }: Props) {
         )}
         {loadError && (
           <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t reload this project&apos;s settings. {loadError}</p>
+        )}
+        {removeError && (
+          <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t remove item. {removeError}</p>
         )}
 
         <SettingsField

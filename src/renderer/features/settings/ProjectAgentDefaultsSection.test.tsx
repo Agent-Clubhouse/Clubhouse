@@ -184,6 +184,25 @@ describe('ProjectAgentDefaultsSection', () => {
       await waitFor(() => expect(window.clubhouse.legacyDefaults.describe).toHaveBeenCalledTimes(2));
     });
 
+    it('refreshes the breakdown and shows an alert when removing a stale item fails (#4667 follow-up item 2)', async () => {
+      const getBreakdown = vi.fn()
+        .mockResolvedValueOnce(breakdown({
+          allowRules: [{ id: 'allow-rule:1', label: 'Bash(stale)', value: 'Bash(stale) /* plugin:foo */', provenance: { source: 'plugin', pluginId: 'foo' } }],
+        }))
+        .mockResolvedValueOnce(breakdown());
+      window.clubhouse.agentSettings.getProjectConfigBreakdown = getBreakdown;
+      window.clubhouse.agentSettings.removePluginInjectionItem = vi.fn().mockRejectedValue(new Error('HTTP 409 stale'));
+
+      renderSection();
+      expect(await screen.findByText('Bash(stale)')).toBeInTheDocument();
+      fireEvent.click(screen.getByLabelText('Remove this item'));
+      fireEvent.click(await screen.findByText('Remove'));
+
+      await waitFor(() => expect(getBreakdown).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('alert')).toHaveTextContent(/HTTP 409 stale/);
+      await waitFor(() => expect(screen.queryByText('Bash(stale)')).not.toBeInTheDocument());
+    });
+
     it('previews an import as parts and imports only when confirmed', async () => {
       window.clubhouse.legacyDefaults.previewImport = vi.fn().mockResolvedValue({
         parts: [{ kind: 'block', name: 'app legacy instructions', status: 'new' }, { kind: 'mcp', name: 'docs', status: 'in_library' }],

@@ -74,6 +74,27 @@ export function resolveAgentConfigTarget(
   return isRemote ? opts.projectId : project.path;
 }
 
+/** Per-plugin serialization queue for remote bookkeeping read-modify-writes. */
+const remoteBookkeepingQueues = new Map<string, Promise<unknown>>();
+
+function serializeRemoteBookkeeping<T>(queueKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = remoteBookkeepingQueues.get(queueKey) ?? Promise.resolve();
+  const next = prev.catch((): undefined => undefined).then(fn);
+  remoteBookkeepingQueues.set(queueKey, next);
+  void next.finally(() => {
+    if (remoteBookkeepingQueues.get(queueKey) === next) {
+      remoteBookkeepingQueues.delete(queueKey);
+    }
+  });
+  return next;
+}
+
+/** Shared rule extractor so local and remote getPermissionRules produce identical rule strings. */
+function extractPluginPermissionRules(rules: readonly string[], pluginId: string): string[] {
+  const tag = `/* plugin:${pluginId} */`;
+  return rules.filter((r) => r.includes(tag)).map((r) => r.replace(` ${tag}`, ''));
+}
+
 export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManifest): AgentConfigAPI {
   const { projectPath: defaultProjectPath, projectId: defaultProjectId, pluginId } = ctx;
 
@@ -100,30 +121,51 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
         });
         return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
       };
+      const withRemoteQueue = <T,>(key: string, fn: () => Promise<T>): Promise<T> =>
+        serializeRemoteBookkeeping(`${pluginId}:remote-${key}`, fn);
       return {
         async read(key: string): Promise<unknown> {
-          const map = await readRemoteMap(key);
-          return map[targetProjectPath] ?? null;
+          return withRemoteQueue(key, async () => {
+            const map = await readRemoteMap(key);
+            return map[targetProjectPath] ?? null;
+          });
         },
         async write(key: string, value: unknown): Promise<void> {
-          const map = await readRemoteMap(key);
-          map[targetProjectPath] = value;
-          await window.clubhouse.plugin.storageWrite({
-            pluginId: `_agentconfig:${pluginId}`,
-            scope: 'global',
-            key: `remote-${key}`,
-            value: map,
+          await withRemoteQueue(key, async () => {
+            const map = await readRemoteMap(key);
+            map[targetProjectPath] = value;
+            await window.clubhouse.plugin.storageWrite({
+              pluginId: `_agentconfig:${pluginId}`,
+              scope: 'global',
+              key: `remote-${key}`,
+              value: map,
+            });
+          });
+        },
+        async update<T>(key: string, updater: (prev: T | null) => T): Promise<void> {
+          await withRemoteQueue(key, async () => {
+            const map = await readRemoteMap(key);
+            const prev = (map[targetProjectPath] as T | undefined) ?? null;
+            map[targetProjectPath] = updater(prev);
+            await window.clubhouse.plugin.storageWrite({
+              pluginId: `_agentconfig:${pluginId}`,
+              scope: 'global',
+              key: `remote-${key}`,
+              value: map,
+            });
           });
         },
         async delete(key: string): Promise<void> {
-          const map = await readRemoteMap(key);
-          if (!(targetProjectPath in map)) return;
-          delete map[targetProjectPath];
-          await window.clubhouse.plugin.storageWrite({
-            pluginId: `_agentconfig:${pluginId}`,
-            scope: 'global',
-            key: `remote-${key}`,
-            value: map,
+          await withRemoteQueue(key, async () => {
+            const map = await readRemoteMap(key);
+            if (!(targetProjectPath in map)) return;
+            delete map[targetProjectPath];
+            await window.clubhouse.plugin.storageWrite({
+              pluginId: `_agentconfig:${pluginId}`,
+              scope: 'global',
+              key: `remote-${key}`,
+              value: map,
+            });
           });
         },
         async list(): Promise<string[]> {
@@ -135,7 +177,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
           for (const k of keys) {
             if (!k.startsWith('remote-')) continue;
             const logicalKey = k.slice('remote-'.length);
-            const map = await readRemoteMap(logicalKey);
+            const map = await withRemoteQueue(logicalKey, () => readRemoteMap(logicalKey));
             if (targetProjectPath in map) out.push(logicalKey);
           }
           return out;
@@ -148,6 +190,10 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       },
       async write(key: string, value: unknown): Promise<void> {
         await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value, projectPath: targetProjectPath });
+      },
+      async update<T>(key: string, updater: (prev: T | null) => T): Promise<void> {
+        const prev = (await window.clubhouse.plugin.storageRead({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath })) as T | null;
+        await window.clubhouse.plugin.storageWrite({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, value: updater(prev), projectPath: targetProjectPath });
       },
       async delete(key: string): Promise<void> {
         await window.clubhouse.plugin.storageDelete({ pluginId: `_agentconfig:${pluginId}`, scope: storageScope, key, projectPath: targetProjectPath });
@@ -182,11 +228,11 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const storage = storageFor(projectPath);
       const safeName = `${pluginSkillPrefix}${name}`;
       await window.clubhouse.agentSettings.writeSourceSkillContent(projectPath, safeName, content);
-      const skills = ((await storage.read('injected-skills')) as string[] | null) ?? [];
-      if (!skills.includes(safeName)) {
-        skills.push(safeName);
-        await storage.write('injected-skills', skills);
-      }
+      await storage.update<string[]>('injected-skills', (prev) => {
+        const skills = prev ? [...prev] : [];
+        if (!skills.includes(safeName)) skills.push(safeName);
+        return skills;
+      });
     },
 
     async removeSkill(name: string, opts?: AgentConfigTargetOptions): Promise<void> {
@@ -194,8 +240,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const storage = storageFor(projectPath);
       const safeName = `${pluginSkillPrefix}${name}`;
       await window.clubhouse.agentSettings.deleteSourceSkill(projectPath, safeName);
-      const skills = ((await storage.read('injected-skills')) as string[] | null) ?? [];
-      await storage.write('injected-skills', skills.filter((s) => s !== safeName));
+      await storage.update<string[]>('injected-skills', (prev) => (prev ?? []).filter((s) => s !== safeName));
     },
 
     async listInjectedSkills(opts?: AgentConfigTargetOptions): Promise<string[]> {
@@ -211,11 +256,11 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const storage = storageFor(projectPath);
       const safeName = `${pluginTemplatePrefix}${name}`;
       await window.clubhouse.agentSettings.writeSourceAgentTemplateContent(projectPath, safeName, content);
-      const templates = ((await storage.read('injected-templates')) as string[] | null) ?? [];
-      if (!templates.includes(safeName)) {
-        templates.push(safeName);
-        await storage.write('injected-templates', templates);
-      }
+      await storage.update<string[]>('injected-templates', (prev) => {
+        const templates = prev ? [...prev] : [];
+        if (!templates.includes(safeName)) templates.push(safeName);
+        return templates;
+      });
     },
 
     async removeAgentTemplate(name: string, opts?: AgentConfigTargetOptions): Promise<void> {
@@ -223,8 +268,7 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       const storage = storageFor(projectPath);
       const safeName = `${pluginTemplatePrefix}${name}`;
       await window.clubhouse.agentSettings.deleteSourceAgentTemplate(projectPath, safeName);
-      const templates = ((await storage.read('injected-templates')) as string[] | null) ?? [];
-      await storage.write('injected-templates', templates.filter((t) => t !== safeName));
+      await storage.update<string[]>('injected-templates', (prev) => (prev ?? []).filter((t) => t !== safeName));
     },
 
     async listInjectedAgentTemplates(opts?: AgentConfigTargetOptions): Promise<string[]> {
@@ -296,20 +340,15 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       if (isRemoteProjectId(projectPath)) {
         const breakdown: ProjectConfigBreakdown = await window.clubhouse.agentSettings.getProjectConfigBreakdown(projectPath, [pluginId]);
         return {
-          allow: breakdown.allowRules
-            .filter((item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId)
-            .map((item) => item.label),
-          deny: breakdown.denyRules
-            .filter((item) => item.provenance.source === 'plugin' && item.provenance.pluginId === pluginId)
-            .map((item) => item.label),
+          allow: extractPluginPermissionRules(breakdown.allowRules.map((item) => item.value), pluginId),
+          deny: extractPluginPermissionRules(breakdown.denyRules.map((item) => item.value), pluginId),
         };
       }
       const defaults = await window.clubhouse.agentSettings.readProjectAgentDefaults(projectPath);
       const existing = defaults.permissions || {};
-      const tag = `/* plugin:${pluginId} */`;
       return {
-        allow: (existing.allow || []).filter((r) => r.includes(tag)).map((r) => r.replace(` ${tag}`, '')),
-        deny: (existing.deny || []).filter((r) => r.includes(tag)).map((r) => r.replace(` ${tag}`, '')),
+        allow: extractPluginPermissionRules(existing.allow || [], pluginId),
+        deny: extractPluginPermissionRules(existing.deny || [], pluginId),
       };
     },
 

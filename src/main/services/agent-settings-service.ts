@@ -936,6 +936,67 @@ async function resolveSourceSubdirSegments(
   return ['.clubhouse', ...splitSafeRelativeSubdir(subdir, kind)];
 }
 
+/**
+ * Shared safe relative subdir splitter reusing #4865 validation.
+ */
+export function splitSafeEntrySubdir(subdir: string, kind: 'skill' | 'agent template'): string[] {
+  return splitSafeRelativeSubdir(subdir, kind);
+}
+
+/**
+ * Shared project source-directory resolver matching `writeSource*` / `deleteSource*`
+ * (`defaultSkillsPath || 'skills'` and `defaultAgentsPath || 'agent-templates'`, with `.bak` fallback).
+ */
+export async function resolveSourceEntryRootSegments(
+  projectPath: string,
+  kind: 'skill' | 'agent template',
+): Promise<string[]> {
+  return kind === 'skill'
+    ? resolveSourceSubdirSegments(projectPath, 'defaultSkillsPath', 'skills', 'skill')
+    : resolveSourceSubdirSegments(projectPath, 'defaultAgentsPath', 'agent-templates', 'agent template');
+}
+
+/**
+ * Verify that `entryName` under `baseDir / ...rootSegments` (when present) resolves strictly
+ * inside the canonical root with no symlinked ancestors or leaf, rechecking directory witness
+ * and target dev/ino identity (#4865). Returns the canonical root path, or null when absent.
+ */
+export async function assertSafeExistingEntryTarget(
+  baseDir: string,
+  rootSegments: readonly string[],
+  entryName: string,
+  kind: 'skill' | 'agent template',
+): Promise<string | null> {
+  assertSafeEntryName(entryName, kind);
+  const root = await resolveExistingRoot(baseDir, rootSegments, kind);
+  if (!root) return null;
+  const targetDir = path.join(root.canonicalRoot, entryName);
+  if (!isContainedPath(root.canonicalRoot, targetDir)) {
+    throw invalidEntryPath(kind);
+  }
+  try {
+    const st = await fsp.lstat(targetDir, { bigint: true });
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw invalidEntryPath(kind);
+    }
+    const realTarget = await fsp.realpath(targetDir);
+    if (realTarget !== targetDir || !isContainedPath(root.canonicalRoot, realTarget)) {
+      throw invalidEntryPath(kind);
+    }
+    await assertDirWitnessUnchanged(root.witness, kind);
+    const recheck = await fsp.lstat(targetDir, { bigint: true });
+    if (recheck.isSymbolicLink() || !recheck.isDirectory() || recheck.dev !== st.dev || recheck.ino !== st.ino) {
+      throw invalidEntryPath(kind);
+    }
+  } catch (err) {
+    if (!isEnoent(err)) {
+      if (err instanceof Error && err.message === `Invalid ${kind} path.`) throw err;
+      throw invalidEntryPath(kind);
+    }
+  }
+  return root.canonicalRoot;
+}
+
 export async function listSourceSkills(projectPath: string): Promise<SkillEntry[]> {
   let rootSegments: string[];
   try {

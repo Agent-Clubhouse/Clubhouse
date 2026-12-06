@@ -354,4 +354,66 @@ describe('annex agent config parity host service (#4667 PR 2)', () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  it('checks symlink containment in configured defaultSkillsPath/defaultAgentsPath dirs and symlinked ancestors (#4667 follow-up item 1)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-custom-subdir-'));
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'annex-custom-outside-'));
+    const customSkills = path.join(root, '.clubhouse', 'custom-skills');
+    const customAgents = path.join(root, '.clubhouse', 'custom-agents');
+    await fs.mkdir(customSkills, { recursive: true });
+    await fs.mkdir(customAgents, { recursive: true });
+    await fs.writeFile(
+      path.join(root, '.clubhouse', 'settings.json'),
+      JSON.stringify({ defaultSkillsPath: 'custom-skills', defaultAgentsPath: 'custom-agents' }),
+      'utf8',
+    );
+    await fs.symlink(outside, path.join(customSkills, 'plugin-demo-link'));
+    await fs.symlink(outside, path.join(customAgents, 'plugin-demo-bot'));
+
+    // Also test symlinked intermediate ancestor (.claude -> outside) on deleteSkillForRemote.
+    const outsideClaude = path.join(outside, 'claude-dir');
+    await fs.mkdir(path.join(outsideClaude, 'skills', 'review'), { recursive: true });
+    await fs.symlink(outsideClaude, path.join(root, '.claude'));
+
+    const removeMock = vi.fn(async () => true);
+    const deleteMock = vi.fn(async () => undefined);
+    const conventions = { configDir: '.claude', localInstructionsFile: 'CLAUDE.md', localSettingsFile: 'settings.local.json', mcpConfigFile: '.mcp.json', skillsDir: 'skills', agentTemplatesDir: 'agents' };
+    const deps: Partial<AgentConfigParityHostDeps> = {
+      getDurableConfig: vi.fn(async () => makeAgent({ worktreePath: root })),
+      resolveOrchestrator: vi.fn(async () => ({ id: 'claude-code', conventions })),
+      withAgentTransition: async (_id, fn) => fn(),
+      deleteSkill: deleteMock,
+      getProjectConfigBreakdown: vi.fn(async () => ({
+        userInstructions: '',
+        pluginInstructionBlocks: [],
+        allowRules: [],
+        denyRules: [],
+        skills: [{ id: 'skill:plugin-demo-link', label: 'plugin-demo-link', value: path.join(customSkills, 'plugin-demo-link'), provenance: { source: 'plugin' as const, pluginId: 'demo' } }],
+        agentTemplates: [{ id: 'agent-template:plugin-demo-bot', label: 'plugin-demo-bot', value: path.join(customAgents, 'plugin-demo-bot'), provenance: { source: 'plugin' as const, pluginId: 'demo' } }],
+        mcpServers: [],
+        orphanedPluginIds: [],
+      })),
+      removePluginInjectionItem: removeMock,
+    };
+
+    try {
+      await expect(
+        removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'skill:plugin-demo-link', 'plugin-demo-link'),
+      ).rejects.toMatchObject({ code: 'invalid_item_id', statusCode: 400 });
+
+      await expect(
+        removePluginInjectionItemForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-template:plugin-demo-bot', 'plugin-demo-bot'),
+      ).rejects.toMatchObject({ code: 'invalid_item_id', statusCode: 400 });
+
+      await expect(
+        deleteSkillForRemote(deps as AgentConfigParityHostDeps, { id: 'p1', path: root }, 'agent-1', 'review'),
+      ).rejects.toMatchObject({ code: 'invalid_skill_name', statusCode: 400 });
+
+      expect(removeMock).not.toHaveBeenCalled();
+      expect(deleteMock).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
 });

@@ -27,7 +27,12 @@ import { isProviderSkillName } from '../../shared/remote-agent-provider-skills';
 import { MANAGED_SKILLS_MANIFEST, skillsFolderOf } from '../../shared/skills-folder';
 import type { DurableAgentConfig, McpServerEntry, ProjectConfigBreakdown, ProvenancedConfigItem } from '../../shared/types';
 import { isSecretKey, REDACTED, redactSecretValues } from '../telemetry/diag-redaction';
-import type { SettingsConventions } from './agent-settings-service';
+import {
+  assertSafeExistingEntryTarget,
+  resolveSourceEntryRootSegments,
+  splitSafeEntrySubdir,
+  type SettingsConventions,
+} from './agent-settings-service';
 import { isSecretEnvName } from './asset-catalog/validation';
 import { PluginInjectionRemovalError, type RemovePluginInjectionOptions } from './config-provenance-service';
 
@@ -273,34 +278,6 @@ async function readManagedSkillNames(skillsDir: string): Promise<Set<string>> {
   }
 }
 
-/**
- * Verify `entryName` stays lexically inside `parentDir` and neither `parentDir` nor the
- * leaf entry is a symbolic link. Note: this checks parent and leaf `lstat` only; full
- * canonical-root ancestor verification and dev/ino pinning across deletion will reuse
- * the shared helper once #4865 lands on main.
- */
-async function assertContainedNonSymlinkTarget(parentDir: string, entryName: string, code: string): Promise<void> {
-  const resolvedParent = path.resolve(parentDir);
-  const resolvedTarget = path.resolve(resolvedParent, entryName);
-  const rel = path.relative(resolvedParent, resolvedTarget);
-  if (!rel || rel === '.' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel !== entryName) {
-    throw new AgentConfigParityError(code, 400);
-  }
-  for (const candidate of [resolvedParent, resolvedTarget]) {
-    try {
-      const stat = await fsp.lstat(candidate);
-      if (stat.isSymbolicLink()) {
-        throw new AgentConfigParityError(code, 400);
-      }
-    } catch (err) {
-      if (err instanceof AgentConfigParityError) throw err;
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && (err as NodeJS.ErrnoException).code !== 'ENOTDIR') {
-        throw err;
-      }
-    }
-  }
-}
-
 export async function deleteSkillForRemote(
   deps: AgentConfigParityHostDeps,
   project: AgentConfigParityProjectRef,
@@ -317,11 +294,18 @@ export async function deleteSkillForRemote(
     }
     const provider = await deps.resolveOrchestrator(project.path, agent.orchestrator);
     const worktreePath = agent.worktreePath || project.path;
-    const skillsDir = path.join(worktreePath, skillsFolderOf(provider.conventions));
-    await assertContainedNonSymlinkTarget(skillsDir, skillName, 'invalid_skill_name');
-    const managedNames = await readManagedSkillNames(skillsDir);
-    if (managedNames.has(skillName.toLowerCase())) {
-      throw new AgentConfigParityError('managed_skill_refused', 403);
+    let canonicalSkillsDir: string | null;
+    try {
+      const rootSegments = splitSafeEntrySubdir(skillsFolderOf(provider.conventions), 'skill');
+      canonicalSkillsDir = await assertSafeExistingEntryTarget(worktreePath, rootSegments, skillName, 'skill');
+    } catch {
+      throw new AgentConfigParityError('invalid_skill_name', 400);
+    }
+    if (canonicalSkillsDir) {
+      const managedNames = await readManagedSkillNames(canonicalSkillsDir);
+      if (managedNames.has(skillName.toLowerCase())) {
+        throw new AgentConfigParityError('managed_skill_refused', 403);
+      }
     }
     await deps.deleteSkill(worktreePath, skillName, provider.conventions);
     return {
@@ -404,10 +388,20 @@ export async function removePluginInjectionItemForRemote(
 
   if (itemId.startsWith('skill:')) {
     const skillName = itemId.slice('skill:'.length);
-    await assertContainedNonSymlinkTarget(path.join(project.path, '.clubhouse', 'skills'), skillName, 'invalid_item_id');
+    try {
+      const rootSegments = await resolveSourceEntryRootSegments(project.path, 'skill');
+      await assertSafeExistingEntryTarget(project.path, rootSegments, skillName, 'skill');
+    } catch {
+      throw new AgentConfigParityError('invalid_item_id', 400);
+    }
   } else if (itemId.startsWith('agent-template:')) {
     const templateName = itemId.slice('agent-template:'.length);
-    await assertContainedNonSymlinkTarget(path.join(project.path, '.clubhouse', 'agents'), `${templateName}.md`, 'invalid_item_id');
+    try {
+      const rootSegments = await resolveSourceEntryRootSegments(project.path, 'agent template');
+      await assertSafeExistingEntryTarget(project.path, rootSegments, templateName, 'agent template');
+    } catch {
+      throw new AgentConfigParityError('invalid_item_id', 400);
+    }
   }
 
   let removed: boolean;

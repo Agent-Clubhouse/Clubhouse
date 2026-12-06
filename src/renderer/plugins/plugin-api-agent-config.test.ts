@@ -196,4 +196,83 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
     expect(resolveAgentConfigTarget(undefined, '/local/repo', 'demo-plugin', manifest, 'local-p1'))
       .toBe('/local/repo');
   });
+
+  it('matches local getPermissionRules output exactly on remote targets (#4667 follow-up item 3)', async () => {
+    const rawAllow = ['  Bash(npm test) /* plugin:demo-plugin */', 'Bash(a) /* plugin:demo-plugin */ /* note */'];
+    const rawDeny = ['  Bash(rm -rf) /* plugin:demo-plugin */'];
+    window.clubhouse.agentSettings.readProjectAgentDefaults = vi.fn(async () => ({
+      permissions: { allow: rawAllow, deny: rawDeny },
+    }));
+    window.clubhouse.agentSettings.getProjectConfigBreakdown = vi.fn(async () => ({
+      userInstructions: '',
+      pluginInstructionBlocks: [],
+      allowRules: rawAllow.map((rule, i) => ({
+        id: `allow-rule:${i}`,
+        label: rule.replace(/\/\* plugin:[^ ]+ \*\//, '').trim(),
+        value: rule,
+        provenance: { source: 'plugin' as const, pluginId: 'demo-plugin' },
+      })),
+      denyRules: rawDeny.map((rule, i) => ({
+        id: `deny-rule:${i}`,
+        label: rule.replace(/\/\* plugin:[^ ]+ \*\//, '').trim(),
+        value: rule,
+        provenance: { source: 'plugin' as const, pluginId: 'demo-plugin' },
+      })),
+      skills: [],
+      agentTemplates: [],
+      mcpServers: [],
+      orphanedPluginIds: [],
+    }));
+
+    const localApi = createAgentConfigAPI({
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'local-p1',
+      projectPath: '/local/repo',
+      subscriptions: [],
+      settings: {} as never,
+    }, manifest);
+    const remoteApi = createAgentConfigAPI({
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'remote||aa:bb||proj-1',
+      projectPath: '/host/repo-1',
+      subscriptions: [],
+      settings: {} as never,
+    }, manifest);
+
+    expect(await remoteApi.getPermissionRules()).toEqual(await localApi.getPermissionRules());
+  });
+
+  it('serializes concurrent remote bookkeeping read-modify-writes per plugin (#4667 follow-up item 4)', async () => {
+    window.clubhouse.plugin.storageRead = vi.fn(async ({ key }) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return storageMap.get(key) ?? null;
+    });
+    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value }) => {
+      await new Promise((r) => setTimeout(r, 10));
+      storageMap.set(key, value);
+    });
+
+    const api = createAgentConfigAPI({
+      pluginId: 'demo-plugin',
+      pluginPath: '/plugins/demo',
+      scope: 'project',
+      projectId: 'remote||aa:bb||proj-1',
+      projectPath: '/host/repo-1',
+      subscriptions: [],
+      settings: {} as never,
+    }, manifest);
+
+    await Promise.all([
+      api.injectSkill('one', '# 1'),
+      api.injectSkill('two', '# 2'),
+      api.injectSkill('other', '# 3', { projectId: 'remote||aa:bb||proj-2' }),
+    ]);
+
+    expect((await api.listInjectedSkills()).sort()).toEqual(['one', 'two']);
+    expect(await api.listInjectedSkills({ projectId: 'remote||aa:bb||proj-2' })).toEqual(['other']);
+  });
 });
