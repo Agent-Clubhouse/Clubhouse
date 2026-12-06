@@ -13,6 +13,7 @@ import {
   type QuotaWindowName,
   type QuotaWindowView,
 } from './helper-routing';
+import { ANTIGRAVITY_PROVIDER_ID } from './providers/antigravity';
 import { sameReset } from './quota-pace';
 
 export const QUOTA_ALERT_VERSION = 1 as const;
@@ -56,7 +57,7 @@ export interface QuotaStallAlert {
     projectName?: string;
     orchestrates?: boolean;
   };
-  /** Provider CLI id (e.g., 'claude-code', 'codex-cli', 'antigravity-cli', 'copilot-cli'). */
+  /** Provider CLI id (see `PROVIDER_DESCRIPTORS` in `src/shared/providers/descriptors.ts`). */
   provider: string;
   /** 'exhausted' (stalled on quota/limit) vs 'near_limit' (approaching stall). */
   state: QuotaAlertState;
@@ -196,7 +197,7 @@ export function evaluateQuotaForAgent(
 
   // Remote helper-routing reads classify provider quota without a specific agent model;
   // also check any exact model-scoped window matching this agent's active model.
-  if (options.model && providerId !== 'antigravity-cli' && projected.modelWindows?.length) {
+  if (options.model && providerId !== ANTIGRAVITY_PROVIDER_ID && projected.modelWindows?.length) {
     const modelLower = options.model.trim().toLowerCase();
     for (const mw of projected.modelWindows) {
       if (!mw || typeof mw.name !== 'string' || mw.name.toLowerCase() !== modelLower) continue;
@@ -292,7 +293,7 @@ export function extractReadableWindows(
   pushWindow('weekly', projected.weekly);
   pushWindow('fiveHour', projected.fiveHour);
 
-  if (options.model && providerId !== 'antigravity-cli' && projected.modelWindows?.length) {
+  if (options.model && providerId !== ANTIGRAVITY_PROVIDER_ID && projected.modelWindows?.length) {
     const modelLower = options.model.trim().toLowerCase();
     for (const mw of projected.modelWindows) {
       if (!mw || typeof mw.name !== 'string' || mw.name.toLowerCase() !== modelLower) continue;
