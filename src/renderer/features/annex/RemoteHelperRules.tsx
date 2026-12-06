@@ -17,18 +17,19 @@ function snapshot(value: unknown): { serverTime: string; now: number; rules: Hel
 export function RemoteHelperRules({ host, connected, loading, value }: { host: string; connected: boolean; loading: boolean; value?: unknown }) {
   const read = snapshot(value);
   const winner = read && activeHelperAutoRule(read.rules, read.now);
-  return <section aria-label="Host scheduled provider preferences" className="space-y-2 text-xs">
-    <h3 className="text-sm font-medium">Scheduled provider preferences</h3>
-    {!connected ? <p role="status">Reconnect to read scheduled provider preferences.</p>
-      : loading ? <p role="status">Reading scheduled provider preferences on {host}…</p>
-        : !read ? <p role="status">Scheduled provider preferences are unavailable on {host}. Refresh host settings to read again.</p> : <>
-          <p>Host read on {host}: {read.serverTime}. States are at this read time.</p>
-          <p>For new Auto helpers only. The newest active rule wins, then its stable ID. A preferred provider must pass every limit, reserve and pressure check. Explicit provider and model choices still win.</p>
-          <p>{winner ? `Why this provider: rule ${winner.id} prefers ${providerName(winner.provider)} when eligible. If it is ineligible, Smart routing uses its usual selection.` : 'No active rule. Smart routing uses its usual selection.'}</p>
-          {!read.rules.length ? <p>No scheduled provider preferences were saved on this host at read time.</p> : <table aria-label={`Scheduled provider preferences on ${host}`} className="w-full text-left">
-            <thead><tr>{['Rule', 'Provider', 'State', 'UTC window', 'Display zone', 'Precedence'].map(label => <th key={label} scope="col" className="pr-3">{label}</th>)}</tr></thead>
+  return <section aria-label="Host routing rules" className="space-y-2 text-xs">
+    <h3 className="text-sm font-medium">Routing rules</h3>
+    {!connected ? <p role="status">Reconnect to read routing rules.</p>
+      : loading ? <p role="status">Reading routing rules on {host}…</p>
+        : !read ? <p role="status">Routing rules are unavailable on {host}. Refresh host settings to read again.</p> : <>
+          <p>Host read on {host} at {read.serverTime}. States are at this read time.</p>
+          <p>Rules guide new Auto helpers when eligible without overriding explicit provider or model choices.</p>
+          <p>{winner ? `Active rule ${winner.id} prefers ${providerName(winner.provider)} when eligible.` : 'No active rule, so Smart routing uses its usual selection.'}</p>
+          {!read.rules.length ? <p>No routing rules were saved on this host at read time.</p> : <table aria-label={`Routing rules on ${host}`} className="w-full text-left">
+            <thead><tr>{['Rule', 'Type', 'Provider', 'State', 'UTC window', 'Display zone', 'Precedence'].map(label => <th key={label} scope="col" className="pr-3">{label}</th>)}</tr></thead>
             <tbody>{read.rules.map(rule => <tr key={rule.id} className="border-t border-surface-0 align-top">
               <th scope="row" className="py-2 pr-3 font-normal">{rule.id}</th>
+              <td className="py-2 pr-3">Time window</td>
               <td className="py-2 pr-3">{providerName(rule.provider)}</td>
               <td className="py-2 pr-3">{helperAutoRuleStatus(rule, read.now)}</td>
               <td className="py-2 pr-3">{new Date(rule.startMs).toISOString()} to {new Date(rule.endMs).toISOString()}. End exclusive.</td>

@@ -378,7 +378,7 @@ describe('Helpers page with managed agents', () => {
     expect(screen.getByRole('heading', { name: 'Smart routing' })).toBeTruthy();
     expect(await screen.findByTestId('helper-presets-auto')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Smart routing and presets' })).toBeTruthy();
-    expect(screen.getByTestId('helper-presets-footer').textContent).toBe('Smart routing balances load across your CLIs. Built-in templates ask orchestrators to use it.');
+    expect(screen.getByTestId('helper-presets-footer').textContent).toBe('Smart routing balances plan use across your CLIs for orchestrators and built-in templates.');
   });
 
   it('offers no retired template for the default, but keeps one already chosen (D71)', async () => {

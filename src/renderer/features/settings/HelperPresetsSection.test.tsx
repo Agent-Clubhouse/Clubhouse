@@ -73,9 +73,8 @@ describe('HelperPresetsSection (#2671)', () => {
     app().getHelperRouting.mockResolvedValue(shown);
     render(<HelperPresetsSection />);
     await screen.findByTestId('helper-budget-enabled');
-    expect(screen.getByText(/Reserves never relax automatically/)).toBeTruthy();
-    expect(screen.getByText(/Burn pace is not measured/)).toBeTruthy();
-    expect(screen.getByText(/running or outside work can still use more/i)).toBeTruthy();
+    expect(screen.getByText(/Prefers eligible weekly budget within 48 hours of reset/)).toBeTruthy();
+    expect(screen.getByText(/respecting each CLI’s reserve/)).toBeTruthy();
     fireEvent.click(screen.getByTestId('helper-budget-enabled'));
     await waitFor(() => expect(app().updateHelperRouting).toHaveBeenCalledWith({ revision: 'r1.0', autoBudgetPolicy: defaultAutoBudgetPolicy() }));
   });
@@ -123,7 +122,44 @@ describe('HelperPresetsSection (#2671)', () => {
     render(<HelperPresetsSection />);
     fireEvent.click(await screen.findByTestId('helper-presets-auto'));
     await waitFor(() => expect(app().updateHelperRouting).toHaveBeenCalledWith({ revision: 'r1.0', auto: true }));
-    expect(screen.getByText(/balances plan use, not cost/)).toBeTruthy();
+    expect(screen.getByText(/Lets an orchestrator ask Clubhouse to/)).toBeTruthy();
+  });
+
+  it('loads an existing saved schedule under Routing rules and saves it back unchanged (#4745)', async () => {
+    const startMs = Date.parse('2027-01-15T08:00:00.123Z');
+    const endMs = Date.parse('2027-01-15T09:30:00.456Z');
+    const savedRule = {
+      id: 'sched-legacy-1',
+      provider: 'claude-code' as const,
+      startMs,
+      endMs,
+      createdAtMs: Date.parse('2027-01-15T07:00:00.000Z'),
+      zone: 'America/Los_Angeles',
+    };
+    const withSavedRule: HelperRoutingSettings = {
+      ...settings(),
+      autoRules: { rules: [savedRule], editable: true },
+    };
+    app().getHelperRouting.mockResolvedValue(withSavedRule);
+    app().updateHelperRouting.mockResolvedValue({ ok: true as const, settings: withSavedRule });
+    render(<HelperPresetsSection />);
+    const rulesSection = await screen.findByTestId('helper-auto-rules');
+    expect(rulesSection.textContent).toContain('Routing rules');
+    expect(screen.getByTestId('helper-auto-rule-sched-legacy-1-kind').textContent).toBe('Time window');
+    expect(screen.getByTestId('helper-auto-rule-sched-legacy-1').textContent).toContain('Active');
+    fireEvent.click(screen.getByLabelText('Edit rule sched-legacy-1'));
+    fireEvent.submit(screen.getByRole('form'));
+    await waitFor(() => expect(app().updateHelperRouting).toHaveBeenCalledWith({
+      revision: 'r1.0',
+      autoRule: {
+        operation: 'update',
+        id: 'sched-legacy-1',
+        provider: 'claude-code',
+        startMs,
+        endMs,
+        zone: 'America/Los_Angeles',
+      },
+    }));
   });
 
   it('keeps the providers in a fixed order however main lists them, before and after a save (#3186)', async () => {
@@ -154,7 +190,7 @@ describe('HelperPresetsSection (#2671)', () => {
     render(<HelperPresetsSection />);
     expect((await screen.findByTestId('helper-presets-claude-code-status')).textContent).toBe('Disabled, Available');
     expect(screen.getByTestId('helper-presets-copilot-cli-status').textContent).toBe('Enabled, Available');
-    expect(screen.getByTestId('helper-presets-claude-code-inactive').textContent).toBe('Claude Code is turned off in Agents & CLIs. Its presets are saved for later, and Smart routing does not pick it until that changes.');
+    expect(screen.getByTestId('helper-presets-claude-code-inactive').textContent).toBe('Claude Code is turned off in Agents & CLIs, so Smart routing skips it while keeping its saved presets.');
     expect(screen.queryByTestId('helper-presets-copilot-cli-inactive')).toBeNull();
     // Presets stay editable.
     expect(screen.getByTestId('helper-preset-claude-code-hard-model')).toBeTruthy();
@@ -198,7 +234,7 @@ describe('HelperPresetsSection (#2671)', () => {
     expect(screen.queryByTestId('helper-presets-other-cli')).toBeNull();
     expect(screen.queryByTestId('helper-presets-claude-code-not-candidate')).toBeNull();
     expect((screen.getByTestId('helper-preset-claude-code-hard-model') as HTMLSelectElement).value).toBe('opus');
-    expect(screen.getByText(/starting choices/)).toBeTruthy();
+    expect(screen.getByText(/starting model and effort/)).toBeTruthy();
   });
 
   it('shows the level a start really uses, even when the list gives the model none', async () => {
@@ -409,7 +445,7 @@ describe('HelperPresetsSection (#2671)', () => {
       expect(select('helper-preset-claude-code-maximum-model').selectedOptions[0].textContent).toBe('Same as Hard (Opus)');
       expect(select('helper-preset-claude-code-minimum-effort').value).toBe('high');
       expect((screen.getByTestId('helper-preset-claude-code-minimum-reset') as HTMLButtonElement).disabled).toBe(true);
-      expect(screen.getByText(/Until you pick one, they use Easy and Hard/)).toBeTruthy();
+      expect(screen.getByText(/Minimum and Maximum follow Easy and Hard until set/)).toBeTruthy();
       // The difficulties have no follow choice.
       expect([...select('helper-preset-claude-code-easy-model').options].map((o) => o.value)).toEqual(['opus', 'sonnet']);
     });
@@ -470,7 +506,7 @@ describe('HelperPresetsSection (#2671)', () => {
       expect((screen.getByTestId('helper-preset-copilot-cli-minimum-model') as HTMLSelectElement).selectedOptions[0].textContent).toBe('Same as Easy (Claude Sonnet 5.5)');
       expect((screen.getByTestId('helper-preset-copilot-cli-maximum-model') as HTMLSelectElement).selectedOptions[0].textContent).toBe('Same as Hard (Claude Sonnet 5.5)');
       expect(screen.queryByTestId('helper-presets-copilot-cli-not-candidate')).toBeNull();
-      expect(screen.getByText(/Copilot's quota is unknown/).textContent).toContain('even if another CLI');
+      expect(screen.getByText("Copilot's quota is unknown, so Smart routing picks it only when no other CLI is eligible.")).toBeTruthy();
       expect((screen.getByTestId('helper-preset-copilot-cli-hard-effort') as HTMLSelectElement).value).toBe('medium');
     });
 

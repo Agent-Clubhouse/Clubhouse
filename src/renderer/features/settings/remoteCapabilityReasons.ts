@@ -33,7 +33,7 @@ function plainCopyFromRemoteNote(raw: string, hostName: string): string {
     return `Read only from ${hostName}. Changing this setting remotely is not available yet.`;
   }
   if (lower.includes('no rule mutation') || lower.includes('no rule field')) {
-    return `Read only from ${hostName}. Adding, editing, or removing provider preference rules remotely is not available yet.`;
+    return `Read only from ${hostName}. Adding, editing, or removing routing rules remotely is not available yet.`;
   }
   if (lower.includes('no remote read or write') || lower.includes('no paired-host route reads or writes') || lower.includes('no paired-host route reads or changes')) {
     return `Not available remotely yet. Change this setting directly on ${hostName}.`;
