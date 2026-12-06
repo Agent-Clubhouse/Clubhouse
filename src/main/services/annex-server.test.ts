@@ -15543,6 +15543,105 @@ describe('annex-server', () => {
     });
   });
 
+  describe('remote managed-library read parity routes (#4662)', () => {
+    it('serves library and project inventory read routes for paired controllers and refuses unpaired callers', async () => {
+      const proj = { id: 'proj-managed-1', name: 'Repo', path: '/tmp/managed-repo' };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      const fakePart = {
+        id: 'part-1', kind: 'block' as const, name: 'Guide', description: 'Desc', builtin: false,
+        revision: 1, updatedAt: '2026-12-06T00:00:00.000Z',
+        usedBy: [{ projectPath: proj.path, projectName: proj.name, agentId: 'a1', agentName: 'A1', color: 'indigo', running: false }],
+        templates: [], preview: 'Hello', content: { kind: 'block' as const, content: 'Hello' },
+      };
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        listParts: vi.fn(async () => [fakePart]),
+        getPart: vi.fn(async () => fakePart),
+        consumers: vi.fn(async () => fakePart.usedBy),
+      } as never);
+      const excludesSpy = vi.spyOn(await import('./managed-agents/git-excludes'), 'managedRootExcludesInEffect').mockResolvedValue(['/CLAUDE.md']);
+      const partsSpy = vi.spyOn(await import('./managed-agents/project-parts'), 'projectPartsInventory').mockResolvedValue({
+        projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [],
+      });
+      const templatesSpy = vi.spyOn(await import('./managed-agents/project-templates'), 'allProjectTemplates').mockResolvedValue([
+        { projectPath: proj.path, projectId: proj.id, projectName: proj.name, items: [], gone: [], notes: [] },
+      ]);
+      try {
+        const { port } = await startAndPair();
+        const routes = [
+          '/api/v1/app/managed-library/parts?kind=block',
+          '/api/v1/app/managed-library/parts/part-1',
+          '/api/v1/app/managed-library/parts/part-1/consumers',
+          '/api/v1/app/managed-library/model-efforts?cli=unknown-cli',
+          '/api/v1/app/managed-library/project-templates',
+          `/api/v1/projects/${proj.id}/managed/git-excludes`,
+          `/api/v1/projects/${proj.id}/managed/parts`,
+        ];
+        for (const route of routes) {
+          const res = await request(port, 'GET', route);
+          expect(res.status, `paired GET ${route}`).toBe(200);
+          expect(res.body).not.toContain(proj.path);
+        }
+        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts?kind=bad')).status).toBe(400);
+        expect((await request(port, 'GET', '/api/v1/app/managed-library/parts/..%2Fbad')).status).toBe(400);
+        for (const route of routes) {
+          asUnpaired();
+          expect((await request(port, 'GET', route)).status, `unpaired GET ${route}`).toBe(401);
+        }
+      } finally {
+        svcSpy.mockRestore();
+        excludesSpy.mockRestore();
+        partsSpy.mockRestore();
+        templatesSpy.mockRestore();
+      }
+    });
+
+    it('serves agent preview and persona-copies read routes for paired controllers and refuses unpaired callers', async () => {
+      const proj = { id: 'proj-managed-2', name: 'Repo', path: '/tmp/managed-repo-2' };
+      const agent = { id: 'agent-m2', name: 'Builder', color: 'indigo', createdAt: '2026-12-06T00:00:00.000Z', orchestrator: 'claude-code' };
+      vi.mocked(projectStore.list).mockResolvedValue([proj] as never);
+      vi.mocked(agentConfigModule.getDurableConfig).mockResolvedValue(agent as never);
+      const svcSpy = vi.spyOn(managedAgentService, 'managedAgents').mockReturnValue({
+        personaCopies: vi.fn(async () => []),
+      } as never);
+      const previewSpy = vi.spyOn(await import('./managed-agents/delivery'), 'previewManagedSetup').mockResolvedValue({
+        instructions: 'ok', blocks: [], skills: [], mcps: [], missing: [],
+      });
+      const runningSpy = vi.spyOn(managedAgentService, 'runningSnapshotFor').mockResolvedValue(null);
+      const plainSpy = vi.spyOn(managedAgentService, 'previewPlain').mockResolvedValue({
+        instructions: { file: 'CLAUDE.md', exists: true, changedSince: false, addedLines: 0, before: null },
+        mcp: null, skills: [], excludesAdded: 0, token: 'a'.repeat(32),
+      });
+      const convertSpy = vi.spyOn(await import('./managed-agents/agents'), 'previewConvert').mockResolvedValue({
+        blocks: [], skills: [], mcps: [], notes: [],
+      });
+      try {
+        const { port } = await startAndPair();
+        const cases: Array<['GET' | 'POST', string, Record<string, unknown> | undefined]> = [
+          ['POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: 'Draft', setup: { blocks: [], skills: [], mcps: [] } }],
+          ['POST', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview`, {}],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-unmanage`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/preview-convert`, undefined],
+          ['GET', `/api/v1/projects/${proj.id}/agents/${agent.id}/managed/persona-copies`, undefined],
+        ];
+        for (const [method, route, body] of cases) {
+          const res = await request(port, method, route, body);
+          expect(res.status, `paired ${method} ${route}`).toBe(200);
+        }
+        expect((await request(port, 'POST', `/api/v1/projects/${proj.id}/managed/preview-draft`, { name: '' })).status).toBe(400);
+        for (const [method, route, body] of cases) {
+          asUnpaired();
+          expect((await request(port, method, route, body)).status, `unpaired ${method} ${route}`).toBe(401);
+        }
+      } finally {
+        svcSpy.mockRestore();
+        previewSpy.mockRestore();
+        runningSpy.mockRestore();
+        plainSpy.mockRestore();
+        convertSpy.mockRestore();
+      }
+    });
+  });
+
   describe('remote durable config routes (#4667)', () => {
     it('reads full saved config with redacted MCP secrets and merges partial writes without dropping legacy fields', async () => {
       const saved = {
