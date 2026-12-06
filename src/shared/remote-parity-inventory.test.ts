@@ -292,3 +292,19 @@ it('backs all 6 #4667 legacy-defaults channels with registered routes and teleme
     .map(([id]) => id);
   expect(remainingLegacy).toEqual([]);
 });
+
+it('backs the #4662 read-only managed-library and project inventory channels with registered host routes and telemetry templates', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.MANAGED.LIST_PARTS, 'GET', '/api/v1/app/managed-library/parts', 'GET /api/v1/app/managed-library/parts'],
+    [IPC.MANAGED.GET_PART, 'GET', '/api/v1/app/managed-library/parts/part', 'GET /api/v1/app/managed-library/parts/:id'],
+    [IPC.MANAGED.CONSUMERS, 'GET', '/api/v1/app/managed-library/parts/part/consumers', 'GET /api/v1/app/managed-library/parts/:id/consumers'],
+    [IPC.MANAGED.MODEL_EFFORTS, 'GET', '/api/v1/app/managed-library/model-efforts', 'GET /api/v1/app/managed-library/model-efforts'],
+    [IPC.MANAGED.PROJECT_TEMPLATES, 'GET', '/api/v1/app/managed-library/project-templates', 'GET /api/v1/app/managed-library/project-templates'],
+    [IPC.MANAGED.PROJECT_GIT_EXCLUDES, 'GET', '/api/v1/projects/project/managed/git-excludes', 'GET /api/v1/projects/:id/managed/git-excludes'],
+    [IPC.MANAGED.PROJECT_PARTS, 'GET', '/api/v1/projects/project/managed/parts', 'GET /api/v1/projects/:id/managed/parts'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+});

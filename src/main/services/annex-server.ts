@@ -339,6 +339,7 @@ import { GROUP_SCOPE_APPLY_PREFIX, GROUP_SCOPE_APPLY_LIMITS } from '../../shared
 import { GROUP_SCOPE_ERROR_PREFIX, GROUP_SCOPE_LIMITS, decodeGroupScopeQuery } from '../../shared/remote-group-scope';
 import { createAnnexNotificationSettingsRead } from './annex-notification-settings-host';
 import { createAnnexManagedLibraryRead } from './annex-managed-library-host';
+import type { ManagedReadsReply } from './annex-managed-reads';
 import { createAnnexAgentAppDefaultsRead } from './annex-agent-app-defaults-host';
 import { createAnnexOtherAppPreferencesRead } from './annex-other-app-preferences-host';
 import { combinePrivateReadAssertions, sendPrivateJson } from './annex-private-read';
@@ -5900,6 +5901,73 @@ const handleAppUpdateStatusGetRoute = appParityReadRoute(
   'update_status_read_failed',
 );
 
+let annexManagedReadsHost: ReturnType<typeof import('./annex-managed-reads').createDefaultAnnexManagedReadsHost> | null = null;
+async function getAnnexManagedReads() {
+  if (!annexManagedReadsHost) {
+    const mod = await import('./annex-managed-reads');
+    annexManagedReadsHost = mod.createDefaultAnnexManagedReadsHost();
+  }
+  return annexManagedReadsHost;
+}
+
+function managedReadRoute(
+  run: (ctx: AnnexRouteContext, match: RegExpMatchArray, authorized: () => boolean) => Promise<ManagedReadsReply>,
+  errorCode: string,
+) {
+  return Object.assign(async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    ctx.res.setHeader('Cache-Control', 'no-store');
+    if (ctx.requireMtls()) return;
+    const principal = { ...ctx.principal }, server = tlsServer, generation = serverGeneration;
+    const pairing = humanPairings.capture(principal.fingerprint);
+    const authorized = () => !!server && server === tlsServer && generation === serverGeneration && pairing.current()
+      && stillAuthorized(principal, authorizerDeps) && ctx.reauthorize().ok
+      && !ctx.req.aborted && !ctx.res.destroyed && reverseRequestLive(ctx.req);
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, () => {
+      if (!authorized()) throw new Error('managed_read_authorization_revoked');
+    });
+    ctx.assertRecoveryCurrent = current;
+    try {
+      const reply = await run(ctx, match, authorized);
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      sendPrivateJson(ctx.res, reply.status, reply.body, current);
+    } catch (err) {
+      // telemetry-exempt: never log raw host paths or managed part content.
+      if (!authorized()) { sendJson(ctx.res, 403, { error: 'authorization_revoked' }); return; }
+      appLog('core:annex', 'warn', 'Annex managed read failed', { meta: boundedErrorMeta(err) });
+      sendJson(ctx.res, 500, { error: errorCode });
+    }
+  }, { privateRead: true as const });
+}
+
+const handleManagedPartsListRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).listParts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_parts_list_failed',
+);
+const handleManagedPartGetRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).getPart(match[1], authorized),
+  'managed_part_read_failed',
+);
+const handleManagedPartConsumersRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).consumers(match[1], authorized),
+  'managed_part_consumers_failed',
+);
+const handleManagedModelEffortsRoute = managedReadRoute(
+  async (ctx, _match, authorized) => (await getAnnexManagedReads()).modelEfforts(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  'managed_model_efforts_failed',
+);
+const handleManagedProjectTemplatesRoute = managedReadRoute(
+  async (_ctx, _match, authorized) => (await getAnnexManagedReads()).projectTemplates(authorized),
+  'managed_project_templates_failed',
+);
+const handleManagedProjectGitExcludesRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectGitExcludes(match[1], authorized),
+  'managed_project_git_excludes_failed',
+);
+const handleManagedProjectPartsRoute = managedReadRoute(
+  async (_ctx, match, authorized) => (await getAnnexManagedReads()).projectParts(match[1], authorized),
+  'managed_project_parts_failed',
+);
+
 async function handleGroupProjectGetRoute(ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> {
   if (ctx.url.includes('/bulletin/')) return;
   const gpId = decodeURIComponent(match[1]);
@@ -8804,6 +8872,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'GET', pattern: /^\/api\/v1\/app\/sound-packs$/, handler: handleAppSoundPacksGetRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/app\/sound-packs\/([^/?]+)$/, handler: handleAppSoundPackDeleteRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/update-status$/, handler: handleAppUpdateStatusGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts(?:\?[^#]*)?$/, handler: handleManagedPartsListRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)$/, handler: handleManagedPartGetRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/parts\/([^/?]+)\/consumers$/, handler: handleManagedPartConsumersRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/model-efforts(?:\?[^#]*)?$/, handler: handleManagedModelEffortsRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/app\/managed-library\/project-templates$/, handler: handleManagedProjectTemplatesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/git-excludes$/, handler: handleManagedProjectGitExcludesRoute },
+  { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/managed\/parts$/, handler: handleManagedProjectPartsRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+?)(\?.*)?$/, handler: handleGroupProjectGetRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/digest(\?.*)?$/, handler: handleGroupProjectDigestRoute },
   { method: 'GET', pattern: /^\/api\/v1\/group-projects\/([^/]+)\/bulletin\/topics\/([^/?]+)(\?.*)?$/, handler: handleGroupProjectTopicRoute },

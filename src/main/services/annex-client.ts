@@ -97,6 +97,27 @@ import {
   type RemoteThemeSaveRequest,
   type RemoteUpdateStatusResponse,
 } from '../../shared/remote-app-parity';
+import {
+  isManagedPartKind,
+  isValidManagedCliId,
+  isValidManagedPartId,
+  MANAGED_PARTS_MAX_LIMIT,
+  MANAGED_PROJECT_TEMPLATES_PATH,
+  managedModelEffortsPath,
+  managedPartConsumersPath,
+  managedPartPath,
+  managedPartsListPath,
+  managedProjectGitExcludesPath,
+  managedProjectPartsPath,
+  type RemoteManagedConsumersResponse,
+  type RemoteManagedModelEffortsResponse,
+  type RemoteManagedPartResponse,
+  type RemoteManagedPartsListResponse,
+  type RemoteManagedProjectGitExcludesResponse,
+  type RemoteManagedProjectPartsResponse,
+  type RemoteManagedProjectTemplatesResponse,
+} from '../../shared/remote-managed-reads';
+import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import type { HelperAccessResolution, OrchestrationOffChoice, TurnOffOrchestrationResult } from '../../shared/orchestration-policy';
 import type { AgentGrantsView, GrantChange, GrantToolMap } from '../../shared/agent-grant-changes';
@@ -4901,6 +4922,49 @@ export async function requestDeleteAppSoundPack(
 ): Promise<RemoteDeleteSoundPackResponse> {
   if (!isValidSoundPackId(packId) || packId.startsWith('plugin:')) throw new Error('Invalid packId');
   return await satelliteHttpsRequest(fingerprint, 'DELETE', appSoundPackDeletePath(packId)) as RemoteDeleteSoundPackResponse;
+}
+
+// Read-only managed-library parity (#4662)
+
+export async function requestManagedLibraryParts(
+  fingerprint: string,
+  kind: ManagedPartKind,
+  options?: { offset?: number; limit?: number },
+): Promise<RemoteManagedPartsListResponse> {
+  if (!isManagedPartKind(kind)) throw new Error('Invalid managed part kind');
+  if (options?.offset !== undefined && (!Number.isSafeInteger(options.offset) || options.offset < 0)) throw new Error('Invalid offset');
+  if (options?.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > MANAGED_PARTS_MAX_LIMIT)) throw new Error('Invalid limit');
+  const route = options !== undefined ? managedPartsListPath(kind, options) : managedPartsListPath(kind);
+  return await satelliteHttpsRequest(fingerprint, 'GET', route) as RemoteManagedPartsListResponse;
+}
+
+export async function requestManagedLibraryPart(fingerprint: string, partId: string): Promise<RemoteManagedPartResponse> {
+  if (!isValidManagedPartId(partId)) throw new Error('Invalid managed partId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedPartPath(partId)) as RemoteManagedPartResponse;
+}
+
+export async function requestManagedLibraryPartConsumers(fingerprint: string, partId: string): Promise<RemoteManagedConsumersResponse> {
+  if (!isValidManagedPartId(partId)) throw new Error('Invalid managed partId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedPartConsumersPath(partId)) as RemoteManagedConsumersResponse;
+}
+
+export async function requestManagedModelEfforts(fingerprint: string, cli: string): Promise<RemoteManagedModelEffortsResponse> {
+  if (!isValidManagedCliId(cli)) throw new Error('Invalid cli');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedModelEffortsPath(cli)) as RemoteManagedModelEffortsResponse;
+}
+
+export async function requestManagedProjectTemplates(fingerprint: string): Promise<RemoteManagedProjectTemplatesResponse> {
+  return await satelliteHttpsRequest(fingerprint, 'GET', MANAGED_PROJECT_TEMPLATES_PATH) as RemoteManagedProjectTemplatesResponse;
+}
+
+export async function requestManagedProjectGitExcludes(fingerprint: string, projectId: string): Promise<RemoteManagedProjectGitExcludesResponse> {
+  assertParityId(projectId, 'projectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedProjectGitExcludesPath(projectId)) as RemoteManagedProjectGitExcludesResponse;
+}
+
+export async function requestManagedProjectParts(fingerprint: string, projectId: string): Promise<RemoteManagedProjectPartsResponse> {
+  assertParityId(projectId, 'projectId');
+  return await satelliteHttpsRequest(fingerprint, 'GET', managedProjectPartsPath(projectId)) as RemoteManagedProjectPartsResponse;
 }
 
 export interface PairResultForUi { success: boolean; error?: string; alias?: string; fingerprint?: string }
