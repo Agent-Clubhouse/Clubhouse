@@ -4,9 +4,11 @@ import type {
   AutoJoinPreview,
   GroupProject,
   GroupProjectCoverage,
+  GroupProjectCreateHost,
   GroupProjectMembershipView,
   GroupProjectOperations,
   GroupProjectRolesView,
+  RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import { withGroupWriteScope, assertGroupWriteCurrent, beforeGroupWriteEffect } from './group-project-write-authority';
 import { createAnnexGroupParityHost, createDefaultAnnexGroupParityHost, type AnnexGroupParityDeps } from './annex-group-parity';
@@ -89,6 +91,56 @@ function makeDeps(overrides: Partial<AnnexGroupParityDeps> = {}) {
       members: [{ agentId: 'a1', name: `Builder ${FAKE_TOKEN}`, kind: 'durable', via: 'auto' }],
       excluded: [],
     })),
+    addMember: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: false,
+      members: [{ agentId: 'a1', name: `Builder\u202E\u0007 ${FAKE_TOKEN}`, kind: 'durable', via: 'explicit', projectId: 'p1', projectName: 'Repo /Users/alice/repo' }],
+      excluded: [],
+    })),
+    excludeMember: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: false,
+      members: [],
+      excluded: [{ agentId: 'a1', name: 'Old\u2066\uFEFF', excludedAt: '2026-12-06T00:00:00.000Z' }],
+    })),
+    confirmUnlinkedMembers: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: true,
+      includeLinkedComputers: true,
+      coverageLeaving: [],
+      members: [],
+      excluded: [],
+    })),
+    setAutomaticMembership: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+      groupProjectId: 'gp_1',
+      managed: true,
+      autoJoin: false,
+      includeLinkedComputers: false,
+      automaticMembership: { scope: { level: 'project', projectId: 'p1', reach: 'network' }, projectName: 'Alpha\u202E', editable: true },
+      members: [],
+      excluded: [],
+    })),
+    listCreateHosts: vi.fn(async (): Promise<GroupProjectCreateHost[]> => ([
+      { machine: null, name: 'This computer', state: 'online' },
+      { machine: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99', name: `Studio\u202E\u0000 ${FAKE_TOKEN}`, state: 'offline', reason: `Studio\u202E is offline at /Users/alice/secret ${FAKE_TOKEN}` },
+    ])),
+    createOnHost: vi.fn(async (_host, _name, _options, _retryOf, commitGuard): Promise<RemoteCreateOutcome> => {
+      commitGuard.assertAuthorized();
+      commitGuard.onCommitted();
+      return {
+        requestId: 'rc_abc123',
+        host: 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99',
+        hostName: `Studio\u202E ${FAKE_TOKEN}`,
+        status: 'created',
+        groupProjectId: 'gp_remote_1',
+        project: makeProject({ id: 'gp_remote_1' }),
+      };
+    }),
     reconcileMembership: vi.fn(async () => undefined),
     setOwnGrant: vi.fn(async () => undefined),
     describeRoles: vi.fn(async (): Promise<GroupProjectRolesView> => ({
@@ -427,5 +479,168 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
       body: { error: 'authorization_revoked' },
     });
     expect(deps.setOwnGrant).not.toHaveBeenCalled();
+  });
+});
+
+describe('annex-group-parity (PR 3: membership writes and cross-host creation #4677)', () => {
+  const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+
+  it('handles add-member, exclude-member, confirm-unlinked-members and set-automatic-membership with strict validation and #4916 name sanitization', async () => {
+    const { host, deps } = makeDeps({
+      describeMembership: vi.fn(async (): Promise<GroupProjectMembershipView> => ({
+        groupProjectId: 'gp_1',
+        managed: true,
+        autoJoin: false,
+        includeLinkedComputers: false,
+        automaticMembership: { scope: { level: 'project', projectId: 'p1', reach: 'network' }, projectName: 'Alpha\u202E\u0007', editable: true },
+        members: [{ agentId: 'a1', name: `Builder\u202E\u0007 ${FAKE_TOKEN}`, kind: 'durable', via: 'explicit', projectId: 'p1', projectName: 'Repo /Users/alice/secret' }],
+        excluded: [{ agentId: 'a2', name: 'Old\u2066\uFEFF', excludedAt: '2026-12-06T00:00:00.000Z' }],
+      })),
+    });
+
+    const added = await host.addMember('gp_1', { agentId: `remote_1@${REMOTE_FP}` }, () => true);
+    expect(added.status).toBe(200);
+    expect(deps.addMember).toHaveBeenCalledWith('gp_1', `remote_1@${REMOTE_FP}`, { withinExclusive: true, skipReconcile: true });
+    expect(deps.reconcileMembership).toHaveBeenCalledTimes(1);
+    const addedBody = JSON.stringify(added.body);
+    expect(addedBody).not.toContain(FAKE_TOKEN);
+    expect(addedBody).not.toContain('/Users/alice/secret');
+    expect(addedBody).not.toContain('\u0007');
+    expect(addedBody).not.toMatch(/[\u202E\u2066\uFEFF]/);
+
+    const excluded = await host.excludeMember('gp_1', { agentId: 'a1' }, () => true);
+    expect(excluded.status).toBe(200);
+    expect(deps.excludeMember).toHaveBeenCalledWith('gp_1', 'a1', { withinExclusive: true, skipReconcile: true });
+
+    const confirmed = await host.confirmUnlinkedMembers('gp_1', { confirmLeaving: [`remote_1@${REMOTE_FP}`] }, () => true);
+    expect(confirmed.status).toBe(200);
+    expect(deps.confirmUnlinkedMembers).toHaveBeenCalledWith('gp_1', [`remote_1@${REMOTE_FP}`], { withinExclusive: true, skipReconcile: true });
+
+    const auto = await host.setAutomaticMembership('gp_1', { autoJoin: false, includeLinkedComputers: true }, () => true);
+    expect(auto.status).toBe(200);
+    expect(deps.setAutomaticMembership).toHaveBeenCalledWith('gp_1', { autoJoin: false, includeLinkedComputers: true }, { withinExclusive: true, skipReconcile: true });
+
+    // Strict keys, no default confirm, invalid addresses rejected.
+    expect((await host.addMember('gp_1', { agentId: 'a1', author: { label: 'user' } }, () => true)).status).toBe(400);
+    expect((await host.addMember('gp_1', { agentId: '../escape' }, () => true)).status).toBe(400);
+    expect((await host.addMember('gp_1', { agentId: 'a1@not-a-fingerprint' }, () => true)).status).toBe(400);
+    expect((await host.excludeMember('gp_1', {}, () => true)).status).toBe(400);
+    expect((await host.confirmUnlinkedMembers('gp_1', {}, () => true)).status).toBe(400);
+    expect((await host.confirmUnlinkedMembers('gp_1', { confirmLeaving: ['../bad'] }, () => true)).status).toBe(400);
+    expect((await host.setAutomaticMembership('gp_1', { autoJoin: true, includeLinkedComputers: false, excluded: ['a1'] }, () => true)).status).toBe(400);
+    expect((await host.setAutomaticMembership('gp_1', { autoJoin: true }, () => true)).status).toBe(400);
+  });
+
+  it('aborts membership writes with 403 before commit and returns 409 committed after partial commit', async () => {
+    let ok = true;
+    const { host } = makeDeps({
+      addMember: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        return { groupProjectId: id, managed: true, autoJoin: false, members: [], excluded: [] };
+      }),
+      excludeMember: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'membership');
+        ok = false;
+        assertGroupWriteCurrent(id);
+        return { groupProjectId: id, managed: true, autoJoin: false, members: [], excluded: [] };
+      }),
+      confirmUnlinkedMembers: vi.fn(async (id) => {
+        beforeGroupWriteEffect(id, 'membership');
+        ok = false;
+        return { groupProjectId: id, managed: true, autoJoin: false, members: [], excluded: [] };
+      }),
+      setAutomaticMembership: vi.fn(async (id) => {
+        await Promise.resolve();
+        ok = false;
+        assertGroupWriteCurrent(id);
+        return { groupProjectId: id, managed: true, autoJoin: false, members: [], excluded: [] };
+      }),
+    });
+
+    ok = true;
+    expect(await host.addMember('gp_1', { agentId: 'a1' }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.setAutomaticMembership('gp_1', { autoJoin: false, includeLinkedComputers: false }, () => ok)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    ok = true;
+    expect(await host.excludeMember('gp_1', { agentId: 'a1' }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+    ok = true;
+    expect(await host.confirmUnlinkedMembers('gp_1', { confirmLeaving: ['a1'] }, () => ok)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
+  });
+
+  it('lists sanitized create hosts and validates/fences create-on-host without trusting paths or remote author', async () => {
+    const { host, deps } = makeDeps();
+    const hostsReply = await host.listCreateHosts(() => true);
+    expect(hostsReply.status).toBe(200);
+    const hostsText = JSON.stringify(hostsReply.body);
+    expect(hostsText).not.toContain(FAKE_TOKEN);
+    expect(hostsText).not.toContain('/Users/alice/secret');
+    expect(hostsText).not.toContain('\u0000');
+    expect(hostsText).not.toContain('\u202E');
+
+    let readOk = true;
+    vi.mocked(deps.listCreateHosts).mockImplementationOnce(async () => { readOk = false; return []; });
+    expect(await host.listCreateHosts(() => readOk)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    const created = await host.createOnHost({
+      host: REMOTE_FP,
+      name: 'Release Crew',
+      options: { scope: { level: 'project', projectId: 'proj_1', reach: 'network' }, membership: { autoJoin: true, includeLinkedComputers: true, excluded: ['a1'] } },
+    }, () => true);
+    expect(created.status).toBe(200);
+    expect(created.committed).toBe(true);
+    const createdText = JSON.stringify(created.body);
+    expect(createdText).not.toContain('\u202E');
+    expect((created.body as { outcome: RemoteCreateOutcome }).outcome.hostName).not.toContain(FAKE_TOKEN);
+
+    // Retry without options succeeds.
+    const retried = await host.createOnHost({ host: REMOTE_FP, name: 'Release Crew', retryOf: 'rc_abc123' }, () => true);
+    expect(retried.status).toBe(200);
+
+    // Rejects remote author, arbitrary paths, local reach, forbidden #4916 name chars, non-fingerprint host.
+    expect((await host.createOnHost({ host: REMOTE_FP, name: 'Crew', options: { scope: { level: 'app', reach: 'network' } }, author: { kind: 'person' } }, () => true)).status).toBe(400);
+    expect((await host.createOnHost({ host: REMOTE_FP, name: 'Crew', options: { scope: { level: 'project', projectId: '/Users/alice/repo', reach: 'network' } } }, () => true)).status).toBe(400);
+    expect((await host.createOnHost({ host: REMOTE_FP, name: 'Crew', options: { scope: { level: 'app', reach: 'local' } } }, () => true)).status).toBe(400);
+    expect((await host.createOnHost({ host: REMOTE_FP, name: 'Bad\u202EName', options: { scope: { level: 'app', reach: 'network' } } }, () => true)).status).toBe(400);
+    expect((await host.createOnHost({ host: 'not-a-fp', name: 'Crew', options: { scope: { level: 'app', reach: 'network' } } }, () => true)).status).toBe(400);
+
+    // Pre-commit revocation -> 403; post-commit revocation -> 409 committed.
+    let writeOk = true;
+    vi.mocked(deps.createOnHost).mockImplementationOnce(async (_h, _n, _o, _r, guard) => {
+      writeOk = false;
+      guard.assertAuthorized();
+      throw new Error('unreachable');
+    });
+    expect(await host.createOnHost({
+      host: REMOTE_FP,
+      name: 'Blocked',
+      options: { scope: { level: 'app', reach: 'network' } },
+    }, () => writeOk)).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+
+    writeOk = true;
+    vi.mocked(deps.createOnHost).mockImplementationOnce(async (_h, _n, _o, _r, guard) => {
+      guard.assertAuthorized();
+      guard.onCommitted();
+      writeOk = false;
+      return { requestId: 'rc_2', host: REMOTE_FP, hostName: 'Studio', status: 'created', groupProjectId: 'gp_2', project: null };
+    });
+    expect(await host.createOnHost({
+      host: REMOTE_FP,
+      name: 'CommittedThenRevoked',
+      options: { scope: { level: 'app', reach: 'network' } },
+    }, () => writeOk)).toEqual({
+      status: 409,
+      body: { error: 'group_write_outcome_unknown', committed: true },
+      committed: true,
+    });
   });
 });

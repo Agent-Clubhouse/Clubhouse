@@ -1651,4 +1651,100 @@ describe('annex-group-parity host concurrency, multi-group reconcile and partial
       });
     } finally { touchSpy.mockRestore(); }
   });
+
+  it('serializes remote addMember, excludeMember, setAutomaticMembership and confirmUnlinkedMembers with pre-commit abort and post-commit 409 (#4677)', async () => {
+    const { createDefaultAnnexGroupParityHost } = await import('./annex-group-parity');
+    const parity = createDefaultAnnexGroupParityHost();
+
+    await start();
+    const gp = await createManagedGroupProject('ParityMem', { scope: { level: 'project', projectId: PROJ_A.id, reach: 'local' } });
+    const other = await createManagedGroupProject('ParityOther', { scope: { level: 'project', projectId: PROJ_B.id, reach: 'local' } });
+
+    // Exclude dev and verify serialized update + clean multi-group reconcile.
+    const exReply = await parity.excludeMember(gp.id, { agentId: 'dev' }, () => true);
+    expect(exReply.status).toBe(200);
+    expect(exReply.committed).toBe(true);
+    expect((await getMembership(gp.id)).excluded.map((e) => e.address)).toContain('dev');
+    expect(membersOf(gp.id)).toEqual(['lead']);
+    expect(membersOf(other.id)).toEqual(['other']);
+
+    // Add dev back via remote parity route.
+    const addReply = await parity.addMember(gp.id, { agentId: 'dev' }, () => true);
+    expect(addReply.status).toBe(200);
+    expect(addReply.committed).toBe(true);
+    expect((await getMembership(gp.id)).excluded).toEqual([]);
+    expect(membersOf(gp.id)).toEqual(['dev', 'lead']);
+
+    // Toggle automatic membership off via remote parity route.
+    const autoReply = await parity.setAutomaticMembership(gp.id, { autoJoin: false, includeLinkedComputers: false }, () => true);
+    expect(autoReply.status).toBe(200);
+    expect(autoReply.committed).toBe(true);
+    expect((await getMembership(gp.id)).autoJoin).toBe(false);
+
+    // Pre-commit revocation during awaited read before reserveSeq leaves disk untouched and returns 403.
+    const beforeAbort = await getMembership(gp.id);
+    let ok = true;
+    const origGet = groupProjectHost.get.bind(groupProjectHost);
+    const getSpy = vi.spyOn(groupProjectHost, 'get').mockImplementationOnce(async (id) => {
+      ok = false;
+      return origGet(id);
+    });
+    try {
+      const aborted = await parity.excludeMember(gp.id, { agentId: 'lead' }, () => ok);
+      expect(aborted).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+      expect(await getMembership(gp.id)).toEqual(beforeAbort);
+    } finally { getSpy.mockRestore(); }
+
+    // Revocation after fsync right before atomic rename still leaves membership untouched on disk
+    // while groupWritePrecondition reports 409 committed uncertainty.
+    const nodeFs = await import('node:fs');
+    let renameOk = true;
+    const origOpen = nodeFs.promises.open.bind(nodeFs.promises);
+    const openSpy = vi.spyOn(nodeFs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await origSync();
+        renameOk = false;
+      });
+      return handle;
+    });
+    try {
+      const midWrite = await parity.excludeMember(gp.id, { agentId: 'lead' }, () => renameOk);
+      expect(midWrite).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+      expect(await getMembership(gp.id)).toEqual(beforeAbort);
+    } finally { openSpy.mockRestore(); }
+
+    // Post-commit revocation (after membership write committed, during describeMembership) returns 409 committed.
+    const memMod = await import('./group-project-membership');
+    let postOk = true;
+    const origDescribe = memMod.describeMembership;
+    const descSpy = vi.spyOn(memMod, 'describeMembership').mockImplementationOnce(async (id) => {
+      postOk = false;
+      return origDescribe(id);
+    });
+    try {
+      const postCommit = await parity.excludeMember(gp.id, { agentId: 'lead' }, () => postOk);
+      expect(postCommit).toEqual({
+        status: 409,
+        body: { error: 'group_write_outcome_unknown', committed: true },
+        committed: true,
+      });
+      expect((await getMembership(gp.id)).excluded.map((e) => e.address)).toContain('lead');
+    } finally { descSpy.mockRestore(); }
+
+    // confirmUnlinkedMembers on a linked group removes unlinked automatic members with exact review.
+    await linkedGroup();
+    linkCopy();
+    await reconcileMembership();
+    fx.linkGroups = [];
+    const confirmReply = await parity.confirmUnlinkedMembers('gp_linked', { confirmLeaving: [remoteAddress('remote')] }, () => true);
+    expect(confirmReply.status).toBe(200);
+    expect(confirmReply.committed).toBe(true);
+    expect((await getMembership('gp_linked')).explicit.map((e) => e.address)).not.toContain(remoteAddress('remote'));
+  });
 });

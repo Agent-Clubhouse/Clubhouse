@@ -12,28 +12,40 @@ import type {
   AutoJoinPreview,
   GroupProject,
   GroupProjectCoverage,
+  GroupProjectCreateHost,
+  GroupProjectCreateOptions,
   GroupProjectMembershipOptions,
   GroupProjectMembershipView,
   GroupProjectOperations,
   GroupProjectRolesView,
   GroupProjectScope,
   GroupProjectScopeOptions,
+  RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
 import type { WriteAuthor } from '../../shared/group-project-network';
 import type { GroupWriteScope } from './group-project-write-authority';
+import type { RemoteCreateCommitGuard } from './group-project-remote-create';
 import {
   GROUP_PARITY_MAX_LIST_LIMIT,
   GROUP_PARITY_MAX_MESSAGE_BYTES,
   GROUP_PARITY_MAX_RESPONSE_BYTES,
   isGroupParityOwnGrant,
   isGroupParityOwnGrantMode,
+  isValidGroupAutomaticMembershipInput,
+  isValidGroupConfirmLeavingInput,
+  isValidGroupCreateHostTarget,
+  isValidGroupCreateName,
+  isValidGroupCreateOptionsInput,
+  isValidGroupCreateRequestId,
+  isValidGroupMemberAddress,
   isValidGroupMembershipOptionsInput,
   isValidGroupParityId,
   isValidGroupScopeInput,
   type GroupParityOwnGrant,
   type GroupParityOwnGrantMode,
 } from '../../shared/remote-group-parity';
+import { isForbiddenAnnexDeviceNameCode, sanitizeAnnexDeviceName } from '../../shared/annex-device-name';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 
 export interface GroupParityReply { status: number; body: unknown; committed?: boolean }
@@ -83,6 +95,18 @@ export interface AnnexGroupParityDeps {
   dismissRefusals: (id: string) => Promise<void>;
   setRetention: (id: string, maxPerTopic: number, maxTotal: number, options?: { withinExclusive?: boolean }) => Promise<number>;
   answerAutoJoinOffer: (id: string, accept: boolean, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  addMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  excludeMember: (id: string, agentId: string, options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  confirmUnlinkedMembers: (id: string, confirmLeaving: string[], options?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  setAutomaticMembership: (id: string, options: GroupProjectMembershipOptions, runOptions?: { withinExclusive?: boolean; skipReconcile?: boolean }) => Promise<GroupProjectMembershipView>;
+  listCreateHosts: () => Promise<GroupProjectCreateHost[]>;
+  createOnHost: (
+    host: string,
+    name: string,
+    options: GroupProjectCreateOptions | undefined,
+    retryOf: string | undefined,
+    commitGuard: RemoteCreateCommitGuard,
+  ) => Promise<RemoteCreateOutcome>;
   reconcileMembership: () => Promise<void>;
   setOwnGrant: (id: string, grant: GroupParityOwnGrant, mode: GroupParityOwnGrantMode, options: { author: WriteAuthor; withinExclusive?: boolean }) => Promise<void>;
   describeRoles: (id: string) => Promise<GroupProjectRolesView>;
@@ -123,6 +147,26 @@ function getDefaultDeps(): AnnexGroupParityDeps {
       const mod = await import('./group-project-membership');
       return options !== undefined ? mod.answerAutoJoinOffer(id, accept, options) : mod.answerAutoJoinOffer(id, accept);
     },
+    addMember: async (id, agentId, options) => {
+      const mod = await import('./group-project-membership');
+      return options !== undefined ? mod.addMember(id, agentId, options) : mod.addMember(id, agentId);
+    },
+    excludeMember: async (id, agentId, options) => {
+      const mod = await import('./group-project-membership');
+      return options !== undefined ? mod.excludeMember(id, agentId, options) : mod.excludeMember(id, agentId);
+    },
+    confirmUnlinkedMembers: async (id, confirmLeaving, options) => {
+      const mod = await import('./group-project-membership');
+      return options !== undefined ? mod.confirmUnlinkedMembers(id, confirmLeaving, options) : mod.confirmUnlinkedMembers(id, confirmLeaving);
+    },
+    setAutomaticMembership: async (id, options, runOptions) => {
+      const mod = await import('./group-project-membership');
+      return runOptions !== undefined ? mod.setAutomaticMembership(id, options, runOptions) : mod.setAutomaticMembership(id, options);
+    },
+    listCreateHosts: async () => (await import('./group-project-remote-create')).groupProjectRemoteCreate.listHosts(),
+    createOnHost: async (host, name, options, retryOf, commitGuard) => (
+      await import('./group-project-remote-create')
+    ).groupProjectRemoteCreate.createOn(host, name, options, retryOf, { kind: 'person' }, commitGuard),
     reconcileMembership: async () => (await import('./group-project-membership')).reconcileAutoJoinMembership(),
     setOwnGrant: async (id, grant, mode, options) => {
       await (await import('./group-project-roles')).setOwnGrant(id, grant, mode, options);
@@ -182,16 +226,47 @@ function sanitizeText(text: string): string {
   return noPosix.replace(EMBEDDED_WIN_PATH_RE, (_m, lead: string, abs: string) => `${lead}${sanitizeDisplayPath(abs)}`);
 }
 
+function stripForbiddenNameChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isForbiddenAnnexDeviceNameCode(code)) continue;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i++;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) continue;
+    out += text[i];
+  }
+  return out;
+}
+
+function sanitizeMemberName(name: string): string {
+  return sanitizeAnnexDeviceName(sanitizeText(name));
+}
+
+function sanitizeDeviceName(name: string, fallback = ''): string {
+  return sanitizeAnnexDeviceName(sanitizeText(name)) || fallback;
+}
+
+function sanitizeReasonText(reason: string): string {
+  return stripForbiddenNameChars(sanitizeText(reason));
+}
+
 function sanitizeGroupProject(gp: GroupProject): GroupProject {
   // Preserve user-authored name, description and instructions verbatim so remote read -> edit -> save
   // never corrupts instructions; sanitize only host-derived fields (hostName and refusal reasons).
   return {
     ...gp,
-    ...(gp.hostName !== undefined && { hostName: sanitizeText(gp.hostName) }),
+    ...(gp.hostName !== undefined && { hostName: sanitizeDeviceName(gp.hostName) }),
     ...(gp.network && {
       network: {
         ...gp.network,
-        refusals: gp.network.refusals.map((r) => ({ ...r, reason: sanitizeText(r.reason) })),
+        refusals: gp.network.refusals.map((r) => ({ ...r, reason: sanitizeReasonText(r.reason) })),
       },
     }),
   };
@@ -202,27 +277,39 @@ function sanitizeOperations(ops: GroupProjectOperations): GroupProjectOperations
     ...ops,
     operations: ops.operations.map((op) => ({
       ...op,
-      outcome: 'reason' in op.outcome ? { ...op.outcome, reason: sanitizeText(op.outcome.reason) } : op.outcome,
+      outcome: 'reason' in op.outcome ? { ...op.outcome, reason: sanitizeReasonText(op.outcome.reason) } : op.outcome,
     })),
+  };
+}
+
+function sanitizeResolvedMember<T extends { name: string; projectName?: string }>(member: T): T {
+  return {
+    ...member,
+    name: sanitizeMemberName(member.name),
+    ...(member.projectName !== undefined && { projectName: sanitizeReasonText(member.projectName) }),
   };
 }
 
 function sanitizeMembership(view: GroupProjectMembershipView): GroupProjectMembershipView {
   return {
     ...view,
-    ...(view.deferred !== undefined && { deferred: sanitizeText(view.deferred) }),
-    members: view.members.map((m) => ({
-      ...m,
-      name: sanitizeText(m.name),
-      ...(m.projectName !== undefined && { projectName: sanitizeText(m.projectName) }),
-    })),
-    excluded: view.excluded.map((e) => ({ ...e, name: sanitizeText(e.name) })),
+    ...(view.deferred !== undefined && { deferred: sanitizeReasonText(view.deferred) }),
+    ...(view.automaticMembership && {
+      automaticMembership: {
+        ...view.automaticMembership,
+        projectName: sanitizeMemberName(view.automaticMembership.projectName),
+      },
+    }),
+    members: view.members.map(sanitizeResolvedMember),
+    excluded: view.excluded.map((e) => ({ ...e, name: sanitizeMemberName(e.name) })),
     ...(view.coverageLeaving && {
-      coverageLeaving: view.coverageLeaving.map((m) => ({
-        ...m,
-        name: sanitizeText(m.name),
-        ...(m.projectName !== undefined && { projectName: sanitizeText(m.projectName) }),
-      })),
+      coverageLeaving: view.coverageLeaving.map(sanitizeResolvedMember),
+    }),
+    ...(view.autoJoinOffer && {
+      autoJoinOffer: {
+        ...view.autoJoinOffer,
+        wouldJoin: view.autoJoinOffer.wouldJoin.map(sanitizeResolvedMember),
+      },
     }),
   };
 }
@@ -230,17 +317,42 @@ function sanitizeMembership(view: GroupProjectMembershipView): GroupProjectMembe
 function sanitizeAutoJoinPreview(preview: AutoJoinPreview): AutoJoinPreview {
   return {
     ...preview,
-    wouldJoin: preview.wouldJoin.map((m) => ({
-      ...m,
-      name: sanitizeText(m.name),
-      ...(m.projectName !== undefined && { projectName: sanitizeText(m.projectName) }),
-    })),
+    wouldJoin: preview.wouldJoin.map(sanitizeResolvedMember),
     unreadableProjects: preview.unreadableProjects.map((p) => ({
       ...p,
-      name: sanitizeText(p.name),
-      reason: sanitizeText(p.reason),
+      name: sanitizeReasonText(p.name),
+      ...(p.reason !== undefined && { reason: sanitizeReasonText(p.reason) }),
     })),
+    ...(preview.lastSeen && {
+      lastSeen: preview.lastSeen.map((m) => ({
+        ...sanitizeResolvedMember(m),
+        machineName: sanitizeDeviceName(m.machineName, 'another computer'),
+      })),
+    }),
   };
+}
+
+function sanitizeCreateHost(host: GroupProjectCreateHost): GroupProjectCreateHost {
+  return {
+    ...host,
+    name: sanitizeDeviceName(host.name, host.machine === null ? 'This computer' : 'another computer'),
+    ...(host.reason !== undefined && { reason: sanitizeReasonText(host.reason) }),
+  };
+}
+
+function sanitizeCreateOutcome(outcome: RemoteCreateOutcome): RemoteCreateOutcome {
+  const hostName = sanitizeDeviceName(outcome.hostName, 'another computer');
+  if (outcome.status === 'created') {
+    return {
+      ...outcome,
+      hostName,
+      project: outcome.project ? sanitizeGroupProject(outcome.project) : null,
+    };
+  }
+  if (outcome.status === 'waiting') {
+    return { ...outcome, hostName };
+  }
+  return { ...outcome, hostName, reason: sanitizeReasonText(outcome.reason) };
 }
 
 function mapGroupError(err: unknown): GroupParityReply | null {
@@ -250,12 +362,21 @@ function mapGroupError(err: unknown): GroupParityReply | null {
   if (name === 'GroupProjectHostError' && typeof code === 'string') {
     const status = code === 'not_found' ? 404
       : code === 'refused' ? 403
-        : code === 'not_host' || code === 'network_unavailable' ? 409 : 400;
+        : code === 'not_host' || code === 'network_unavailable' || code === 'changed' || code === 'read_only' ? 409 : 400;
     return refuse(status, code);
   }
   if (name === 'GroupProjectScopeError' && typeof code === 'string') {
     return refuse(code === 'network_unavailable' ? 409 : 400, code);
   }
+  if (name === 'GroupProjectNetworkError') return refuse(400, 'invalid_body');
+  if (err.message === 'That agent does not exist here.') return refuse(404, 'agent_not_found');
+  if (err.message === 'A quick agent joins a group project only on the machine that hosts it.') return refuse(409, 'not_host');
+  if (err.message === 'Review who leaves the unlinked project copy before changing automatic membership.') return refuse(409, 'unlinked_members_pending');
+  if (/could not be (verified|checked)/i.test(err.message)) return refuse(409, 'inventory_unavailable');
+  if (err.message === 'Invalid automatic membership options.') return refuse(400, 'invalid_body');
+  if (err.message === 'That create request is no longer saved here. Start a new one.') return refuse(404, 'request_not_found');
+  if (err.message === 'A group project hosted on another computer must be shared with your network.') return refuse(400, 'invalid_scope');
+  if (err.message === 'This computer has no Annex Network identity.') return refuse(409, 'network_unavailable');
   if (/does not exist\.$/i.test(err.message)) return refuse(404, 'group_project_not_found');
   return null;
 }
@@ -568,6 +689,120 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     }
   }
 
+  async function runMembershipWrite(
+    id: string,
+    authorized: () => boolean,
+    mutate: () => Promise<unknown>,
+  ): Promise<GroupParityReply> {
+    const assertAuthorized = makeAssertAuthorized(authorized);
+    const scope: GroupWriteScope = { groupProjectId: id, active: true, effects: new Set(), check: assertAuthorized };
+    try {
+      await deps.exclusive(id, () => deps.withGroupWriteScope(scope, mutate));
+      await deps.reconcileMembership();
+      const membership = await deps.describeMembership(id);
+      if (!authorized()) return scope.effects.size > 0 ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ membership: sanitizeMembership(membership) });
+      return scope.effects.size > 0 ? { ...reply, committed: true } : reply;
+    } catch (err) {
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (scope.effects.size > 0) return outcomeUnknown();
+      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function addMember(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId') || !isValidGroupMemberAddress(body.agentId)) {
+      return refuse(400, 'invalid_body');
+    }
+    const agentId = body.agentId;
+    return runMembershipWrite(id, authorized, () => deps.addMember(id, agentId, { withinExclusive: true, skipReconcile: true }));
+  }
+
+  async function excludeMember(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'agentId') || !isValidGroupMemberAddress(body.agentId)) {
+      return refuse(400, 'invalid_body');
+    }
+    const agentId = body.agentId;
+    return runMembershipWrite(id, authorized, () => deps.excludeMember(id, agentId, { withinExclusive: true, skipReconcile: true }));
+  }
+
+  async function confirmUnlinkedMembers(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'confirmLeaving') || !isValidGroupConfirmLeavingInput(body.confirmLeaving)) {
+      return refuse(400, 'invalid_body');
+    }
+    const confirmLeaving = body.confirmLeaving;
+    return runMembershipWrite(id, authorized, () => deps.confirmUnlinkedMembers(id, confirmLeaving, { withinExclusive: true, skipReconcile: true }));
+  }
+
+  async function setAutomaticMembership(idRaw: string, body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    const id = decodeSegment(idRaw);
+    if (!id || !isValidGroupParityId(id)) return refuse(400, 'invalid_id');
+    if (!isValidGroupAutomaticMembershipInput(body)) return refuse(400, 'invalid_body');
+    const options: GroupProjectMembershipOptions = { autoJoin: body.autoJoin, includeLinkedComputers: body.includeLinkedComputers };
+    return runMembershipWrite(id, authorized, () => deps.setAutomaticMembership(id, options, { withinExclusive: true, skipReconcile: true }));
+  }
+
+  async function listCreateHosts(authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    try {
+      const hosts = (await deps.listCreateHosts()).map(sanitizeCreateHost);
+      if (!authorized()) return revoked();
+      return cappedOk({ hosts });
+    } catch (err) {
+      // telemetry-exempt: domain errors map to bounded HTTP status; unexpected errors rethrow to annex-server.
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
+  async function createOnHost(body: unknown, authorized: () => boolean): Promise<GroupParityReply> {
+    if (!authorized()) return revoked();
+    if (!isRecord(body) || Object.keys(body).some((k) => k !== 'host' && k !== 'name' && k !== 'options' && k !== 'retryOf')) {
+      return refuse(400, 'invalid_body');
+    }
+    if (!isValidGroupCreateHostTarget(body.host) || !isValidGroupCreateName(body.name)) return refuse(400, 'invalid_body');
+    let options: GroupProjectCreateOptions | undefined;
+    if (body.options !== undefined) {
+      if (!isValidGroupCreateOptionsInput(body.options)) return refuse(400, 'invalid_body');
+      options = body.options;
+    }
+    let retryOf: string | undefined;
+    if (body.retryOf !== undefined) {
+      if (!isValidGroupCreateRequestId(body.retryOf)) return refuse(400, 'invalid_body');
+      retryOf = body.retryOf;
+    }
+    if (retryOf === undefined && (!options?.scope || options.scope.reach !== 'network')) {
+      return refuse(400, 'invalid_body');
+    }
+    const assertAuthorized = makeAssertAuthorized(authorized);
+    let committed = false;
+    const commitGuard: RemoteCreateCommitGuard = {
+      assertAuthorized,
+      onCommitted: () => { committed = true; },
+    };
+    try {
+      const outcome = await deps.createOnHost(body.host, body.name, options, retryOf, commitGuard);
+      if (!authorized()) return committed ? outcomeUnknown() : revoked();
+      const reply = cappedOk({ outcome: sanitizeCreateOutcome(outcome) });
+      return committed ? { ...reply, committed: true } : reply;
+    } catch (err) {
+      // telemetry-exempt: admitted effects report outcome_unknown; pre-effect revocations and domain errors map to bounded HTTP status.
+      if (committed) return outcomeUnknown();
+      if (err instanceof GroupParityAuthorizationRevokedError) return revoked();
+      return mapGroupError(err) ?? (() => { throw err; })();
+    }
+  }
+
   return {
     listGroups,
     getGroup,
@@ -584,6 +819,12 @@ export function createAnnexGroupParityHost(deps: AnnexGroupParityDeps = getDefau
     injectMessage,
     answerAutoJoinOffer,
     setOwnGrant,
+    addMember,
+    excludeMember,
+    confirmUnlinkedMembers,
+    setAutomaticMembership,
+    listCreateHosts,
+    createOnHost,
   };
 }
 

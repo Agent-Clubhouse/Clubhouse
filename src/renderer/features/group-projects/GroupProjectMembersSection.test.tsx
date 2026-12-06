@@ -230,3 +230,40 @@ describe('coverage in Members (#3549)', () => {
     expect(screen.queryByTestId('coverage-summary')).not.toBeInTheDocument();
   });
 });
+
+describe('GroupProjectMembersSection remote host paths (#4677)', () => {
+  it('routes add, exclude, automatic membership and confirm-unlinked through annexClient when satelliteId is provided', async () => {
+    const leaving = [{ agentId: 'remote@machine', name: 'Remote', kind: 'durable' as const, via: 'auto' as const, projectName: 'Alpha on Laptop' }];
+    vi.spyOn(window.clubhouse.groupProject, 'listMembers').mockResolvedValue(view({
+      automaticMembership,
+      includeLinkedComputers: true,
+      coverageLeaving: leaving,
+    }));
+    const add = vi.spyOn(window.clubhouse.annexClient, 'gpAddMember').mockResolvedValue(view({ automaticMembership }));
+    const exclude = vi.spyOn(window.clubhouse.annexClient, 'gpExcludeMember').mockResolvedValue(view({ automaticMembership }));
+    const confirm = vi.spyOn(window.clubhouse.annexClient, 'gpConfirmUnlinkedMembers').mockResolvedValue(view({ automaticMembership, coverageLeaving: [] }));
+    const setAuto = vi.spyOn(window.clubhouse.annexClient, 'gpSetAutomaticMembership').mockResolvedValue(view({ automaticMembership, autoJoin: false }));
+
+    const { rerender } = render(<GroupProjectMembersSection groupProjectId="gp1" satelliteId="sat-fp" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Exclude lead' }));
+    await waitFor(() => expect(exclude).toHaveBeenCalledWith('sat-fp', 'gp1', 'lead'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include dev again' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith('sat-fp', 'gp1', 'dev'));
+
+    // Re-render with pending unlinked leaving members and verify explicit confirm click routes remotely.
+    vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view({ automaticMembership, coverageLeaving: leaving }));
+    rerender(<GroupProjectMembersSection groupProjectId="gp2" satelliteId="sat-fp" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Review linked membership' }));
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Apply and remove 1' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith('sat-fp', 'gp2', ['remote@machine']));
+
+    // Re-render without coverageLeaving so automatic membership apply button is enabled.
+    vi.mocked(window.clubhouse.groupProject.listMembers).mockResolvedValue(view({ automaticMembership, includeLinkedComputers: true }));
+    rerender(<GroupProjectMembersSection groupProjectId="gp3" satelliteId="sat-fp" />);
+    fireEvent.click(await screen.findByLabelText('Start with every agent in Alpha'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply automatic membership' }));
+    await waitFor(() => expect(setAuto).toHaveBeenCalledWith('sat-fp', 'gp3', { autoJoin: false, includeLinkedComputers: true }));
+  });
+});

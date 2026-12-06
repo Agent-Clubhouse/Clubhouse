@@ -424,3 +424,36 @@ it('uses a plain project label throughout the form when a local project name is 
   expect(screen.getByLabelText('Start with every agent in This project')).toBeChecked();
   expect(screen.queryByText(/proj_1771095672646_hidden/)).not.toBeInTheDocument();
 });
+
+it('routes createHosts and createOnHost through annexClient when satelliteId is provided (#4677)', async () => {
+  const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+  vi.mocked(window.clubhouse.groupProject.scopeOptions).mockResolvedValue({ network: { available: true } });
+  const gpCreateHosts = vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockResolvedValue([
+    { machine: null, name: 'This computer', state: 'online' },
+    { machine: REMOTE_FP, name: 'Studio', state: 'online' },
+  ]);
+  const gpCreateOnHost = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockResolvedValue({
+    requestId: 'rc_ui1',
+    host: REMOTE_FP,
+    hostName: 'Studio',
+    status: 'created',
+    groupProjectId: 'gp_remote_ui',
+    project: null,
+  });
+
+  render(<CreateGroupProject defaultScope={{ level: 'app', reach: 'network' }} satelliteId="sat-fp" />);
+  await waitFor(() => expect(gpCreateHosts).toHaveBeenCalledWith('sat-fp'));
+  const hostRadio = await screen.findByLabelText(/Studio/);
+  fireEvent.click(hostRadio);
+  fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Remote Squad' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
+  await waitFor(() => expect(gpCreateOnHost).toHaveBeenCalledWith(
+    'sat-fp',
+    REMOTE_FP,
+    'Remote Squad',
+    {
+      scope: { level: 'app', reach: 'network' },
+      membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] },
+    },
+  ));
+});

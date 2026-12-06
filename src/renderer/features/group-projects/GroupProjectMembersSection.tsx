@@ -25,7 +25,7 @@ function names(members: ResolvedGroupProjectMember[]): string {
   return members.map((m) => `${m.name}${m.projectName ? ` (${m.projectName})` : ''}`).join(', ');
 }
 
-export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId: string }) {
+export function GroupProjectMembersSection({ groupProjectId, satelliteId = null }: { groupProjectId: string; satelliteId?: string | null }) {
   const currentGroup = useRef(groupProjectId);
   currentGroup.current = groupProjectId;
   const [view, setView] = useState<GroupProjectMembershipView | null>(null);
@@ -81,6 +81,21 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
   };
 
   const api = window.clubhouse.groupProject;
+  const addMemberAction = (agentId: string) => satelliteId
+    ? window.clubhouse.annexClient.gpAddMember(satelliteId, groupProjectId, agentId)
+    : api.addMember(groupProjectId, agentId);
+  const excludeMemberAction = (agentId: string) => satelliteId
+    ? window.clubhouse.annexClient.gpExcludeMember(satelliteId, groupProjectId, agentId)
+    : api.excludeMember(groupProjectId, agentId);
+  const confirmUnlinkedAction = (confirmLeaving: string[]) => satelliteId
+    ? window.clubhouse.annexClient.gpConfirmUnlinkedMembers(satelliteId, groupProjectId, confirmLeaving)
+    : api.confirmUnlinkedMembers(groupProjectId, confirmLeaving);
+  const setAutomaticAction = (options: GroupProjectMembershipOptions) => satelliteId
+    ? window.clubhouse.annexClient.gpSetAutomaticMembership(satelliteId, groupProjectId, {
+        autoJoin: options.autoJoin,
+        includeLinkedComputers: options.includeLinkedComputers,
+      })
+    : api.setAutomaticMembership(groupProjectId, options);
   const reviewAutomatic = async (options: GroupProjectMembershipOptions) => {
     if (!view?.automaticMembership) return;
     setBusy(true);
@@ -137,7 +152,7 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
               <p className={settingsHelp}>{!review.options.autoJoin ? 'Current members stay. New agents stop joining automatically.' : view.includeLinkedComputers && !review.options.includeLinkedComputers ? 'Current members stay. Agents on linked computers stop joining automatically. Agents in this project on this computer keep joining.' : `Agents who would join: ${names(review.preview.wouldJoin.filter((agent) => !view.members.some((m) => m.agentId === agent.agentId))) || 'None now'}.`}</p>
               {review.preview.unreadableProjects.length > 0 && <p className={settingsHelp}>Could not check: {review.preview.unreadableProjects.map((p) => p.name).join(', ')}. The preview may be incomplete.</p>}
               {!!view.coverageLeaving?.length && <p className={settingsHelp}>Review who leaves the unlinked project copy before changing automatic membership.</p>}
-              <Button disabled={busy || !!view.coverageLeaving?.length} onClick={() => void act(async () => { const result = await api.setAutomaticMembership(groupProjectId, review.options); if (currentGroup.current === groupProjectId) setReview(null); return result; }, 'Not changed.')}>Apply automatic membership</Button>
+              <Button disabled={busy || !!view.coverageLeaving?.length} onClick={() => void act(async () => { const result = await setAutomaticAction(review.options); if (currentGroup.current === groupProjectId) setReview(null); return result; }, 'Not changed.')}>Apply automatic membership</Button>
               <Button disabled={busy} onClick={() => setReview(null)}>Cancel</Button>
             </div>}
             {!!view.coverageLeaving?.length && <div className="flex flex-col items-start gap-2">
@@ -147,7 +162,7 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
             {unlinkReview && <div role="region" aria-label="Linked membership review" className="flex flex-col items-start gap-2">
               <p className={settingsHelp}>These members leave: {unlinkReview.map((member) => `${member.name}${member.projectName ? ` (${member.projectName})` : ''}`).join(', ')}.</p>
               <Button disabled={busy} onClick={() => void act(async () => {
-                try { return await api.confirmUnlinkedMembers(groupProjectId, unlinkReview.map((m) => m.agentId)); }
+                try { return await confirmUnlinkedAction(unlinkReview.map((m) => m.agentId)); }
                 finally { if (currentGroup.current === groupProjectId) { setUnlinkReview(null); void load(); } }
               }, 'Membership not changed. Review again.')}>Apply and remove {unlinkReview.length}</Button>
               <Button disabled={busy} onClick={() => setUnlinkReview(null)}>Cancel</Button>
@@ -170,7 +185,7 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
               </div>
             )}
             {roster?.status === 'available'
-              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => api.excludeMember(groupProjectId, agentId), 'Not changed.')} />
+              ? <RosterMembers roster={roster} view={view} busy={busy} onRemove={(agentId) => void act(() => excludeMemberAction(agentId), 'Not changed.')} />
               : <>
             {copy && (
               <p className={settingsHelp} data-testid="members-local-only">
@@ -192,7 +207,7 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
                       <Button
                         disabled={busy}
                         aria-label={`${member.kind === 'durable' ? 'Exclude' : 'Remove'} ${member.name}`}
-                        onClick={() => void act(() => api.excludeMember(groupProjectId, member.agentId), 'Not changed.')}
+                        onClick={() => void act(() => excludeMemberAction(member.agentId), 'Not changed.')}
                       >
                         {member.kind === 'durable' ? 'Exclude' : 'Remove'}
                       </Button>
@@ -211,7 +226,7 @@ export function GroupProjectMembersSection({ groupProjectId }: { groupProjectId:
                       <Button
                         disabled={busy}
                         aria-label={`Include ${entry.name} again`}
-                        onClick={() => void act(() => api.addMember(groupProjectId, entry.agentId), 'Not changed.')}
+                        onClick={() => void act(() => addMemberAction(entry.agentId), 'Not changed.')}
                       >
                         Include again
                       </Button>

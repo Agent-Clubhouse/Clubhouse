@@ -596,4 +596,54 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     await retry(A, B, asked.requestId);
     expect(await as(B, () => B.host!.groupProjectHost.get(existing.id))).toEqual(before);
   });
+
+  it('fences createOn commitGuard before disk rename (403, no write or send) and reports committed after disk/network commit (#4677)', async () => {
+    const nodeFs = await import('node:fs');
+    const origOpen = nodeFs.promises.open.bind(nodeFs.promises);
+    let authorized = true;
+    let committed = false;
+    const openSpy = vi.spyOn(nodeFs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await origOpen(...args);
+      const origSync = handle.sync.bind(handle);
+      vi.spyOn(handle, 'sync').mockImplementationOnce(async () => {
+        await origSync();
+        authorized = false;
+      });
+      return handle;
+    });
+    const createOpts = { scope: { level: 'app' as const, reach: 'network' as const }, membership: { autoJoin: false, includeLinkedComputers: false, excluded: [] as string[] } };
+    try {
+      await expect(as(A, () => A.remote!.groupProjectRemoteCreate.createOn(
+        B.fp,
+        'Aborted Before Rename',
+        createOpts,
+        undefined,
+        { kind: 'person' },
+        {
+          assertAuthorized: () => { if (!authorized) throw new Error('authorization_revoked'); },
+          onCommitted: () => { committed = true; },
+        },
+      ))).rejects.toThrow('authorization_revoked');
+      expect(committed).toBe(false);
+      expect(await hosted(B)).toEqual([]);
+    } finally { openSpy.mockRestore(); }
+
+    // Once saveSent commits, committed is marked true and creation completes on B.
+    authorized = true;
+    committed = false;
+    const outcome = await as(A, () => A.remote!.groupProjectRemoteCreate.createOn(
+      B.fp,
+      'Committed Create',
+      createOpts,
+      undefined,
+      { kind: 'person' },
+      {
+        assertAuthorized: () => { if (!authorized) throw new Error('authorization_revoked'); },
+        onCommitted: () => { committed = true; },
+      },
+    ));
+    expect(committed).toBe(true);
+    expect(outcome.status).toBe('created');
+    expect((await hosted(B)).map((p) => p.name)).toContain('Committed Create');
+  });
 });

@@ -18,11 +18,13 @@ import { CoverageSummary } from './CoverageSummary';
 /** Notifications within this window share one preview read. */
 const PREVIEW_REFRESH_MS = 100;
 
-export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel }: {
+export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: 'local' }, onCreated, onCancel, satelliteId = null }: {
   /** The scope the form starts on: the project view supplies its project, the hub the whole app. */
   defaultScope?: GroupProjectScope;
   onCreated?: (project: GroupProject) => void;
   onCancel?: () => void;
+  /** When set, lists hosts and sends cross-host creates through the selected paired desktop controller IPC. */
+  satelliteId?: string | null;
 }) {
   const create = useGroupProjectStore((s) => s.create);
   const createOnHost = useGroupProjectStore((s) => s.createOnHost);
@@ -65,13 +67,15 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const loadHosts = useCallback(async () => {
     setHostsError(null);
     try {
-      setHosts(await window.clubhouse.groupProject.createHosts());
+      setHosts(satelliteId
+        ? await window.clubhouse.annexClient.gpCreateHosts(satelliteId)
+        : await window.clubhouse.groupProject.createHosts());
     } catch (err) {
       // telemetry-exempt: shown beside the host choice with Check again
       setHosts(null);
       setHostsError(ipcErrorMessage(err));
     }
-  }, []);
+  }, [satelliteId]);
   useEffect(() => { if (network) void loadHosts(); }, [network, loadHosts]);
 
   /** A changed draft is a new request: the old id is dropped unless it is still waiting. */
@@ -122,7 +126,11 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     setCreating(true);
     setError(null);
     try {
-      const outcome = await createOnHost(draft.host, draft.name, draft.options, retryOf);
+      const outcome = satelliteId
+        ? (retryOf !== undefined
+            ? await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options, retryOf)
+            : await window.clubhouse.annexClient.gpCreateOnHost(satelliteId, draft.host, draft.name, draft.options))
+        : await createOnHost(draft.host, draft.name, draft.options, retryOf);
       // A failed check while approval waits changes nothing: the request may still be approved there.
       if (remoteRef.current?.status === 'waiting' && (outcome.status === 'unreachable' || outcome.status === 'busy')) {
         setPollProblem(outcome.reason);
@@ -144,7 +152,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       pending.current = false;
       setCreating(false);
     }
-  }, [createOnHost, onCreated]);
+  }, [createOnHost, onCreated, satelliteId]);
 
   // While approval waits on the host, ask again now and then with the same request id.
   const waitingId = remote?.status === 'waiting' ? remote.requestId : null;

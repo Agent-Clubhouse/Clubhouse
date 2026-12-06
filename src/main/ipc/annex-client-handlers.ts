@@ -1127,6 +1127,83 @@ export function registerAnnexClientHandlers(): void {
       return annexClient.requestGroupProjectSetRole(satelliteId, groupProjectId, agentId, role, mode, revision, humanRoleWindow(event));
     },
   ));
+  // Group Project parity: membership writes and cross-host creation (#4677)
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_ADD_MEMBER, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
+    async (event, satelliteId, groupProjectId, agentId) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = await annexClient.requestGroupParityAddMember(satelliteId, groupProjectId, agentId);
+      return res.membership;
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 }), stringArg({ maxLength: 300 })],
+    async (event, satelliteId, groupProjectId, agentId) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = await annexClient.requestGroupParityExcludeMember(satelliteId, groupProjectId, agentId);
+      return res.membership;
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 }), objectArg<{ confirmLeaving: string[] }>({
+      validate: (v) => {
+        if (Object.keys(v).some((k) => k !== 'confirmLeaving')) {
+          throw new Error('Unexpected fields in confirmUnlinkedMembers options.');
+        }
+        const confirmed = (v as { confirmLeaving?: unknown }).confirmLeaving;
+        if (!Array.isArray(confirmed) || confirmed.some((address) => typeof address !== 'string')) {
+          throw new Error('confirmLeaving must be a list of member addresses.');
+        }
+      },
+    })],
+    async (event, satelliteId, groupProjectId, options) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = await annexClient.requestGroupParityConfirmUnlinkedMembers(satelliteId, groupProjectId, options.confirmLeaving);
+      return res.membership;
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, withValidatedArgs(
+    [stringArg(), stringArg({ maxLength: 200 }), objectArg<{ autoJoin: boolean; includeLinkedComputers: boolean }>({
+      validate: (v) => {
+        if (Object.keys(v).some((k) => k !== 'autoJoin' && k !== 'includeLinkedComputers')
+          || typeof v.autoJoin !== 'boolean'
+          || typeof v.includeLinkedComputers !== 'boolean') {
+          throw new Error('Invalid automatic membership options.');
+        }
+      },
+    })],
+    async (event, satelliteId, groupProjectId, options) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = await annexClient.requestGroupParitySetAutomaticMembership(satelliteId, groupProjectId, options);
+      return res.membership;
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, withValidatedArgs(
+    [stringArg()],
+    async (event, satelliteId) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = await annexClient.requestGroupParityCreateHosts(satelliteId);
+      return res.hosts;
+    },
+  ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, withValidatedArgs(
+    [
+      stringArg(),
+      stringArg({ maxLength: 256 }),
+      stringArg({ maxLength: 200 }),
+      objectArg<import('../../shared/group-project-types').GroupProjectCreateOptions>({ optional: true }),
+      stringArg({ optional: true, maxLength: 128 }),
+    ],
+    async (event, satelliteId, host, name, options, retryOf) => {
+      assertParityHumanWindow(event, 'group_parity_human_window_required');
+      const res = retryOf !== undefined
+        ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options, retryOf)
+        : options !== undefined
+          ? await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name, options)
+          : await annexClient.requestGroupParityCreateOnHost(satelliteId, host, name);
+      return res.outcome;
+    },
+  ));
   ipcMain.handle(IPC.ANNEX_CLIENT.HOST_AVAILABILITY, async (event, rawTarget: unknown, rawChange?: unknown) => {
     const frame = event.senderFrame;
     const controller = new AbortController();
