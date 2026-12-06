@@ -21,7 +21,6 @@ import {
   type RemoteThemeResponse,
 } from '../../../shared/remote-app-parity';
 import { ACCESS_LEVELS, accessLabel, type AccessLevel } from '../../../shared/agent-access';
-import { PROVIDER_DESCRIPTORS } from '../../../shared/providers/descriptors';
 import { LOG_RETENTION_TIERS, type LogLevel, type LogRetention, type SoundPackInfo, type SpawnMode } from '../../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays } from '../../../shared/usage-summary';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
@@ -216,7 +215,7 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
     }, `Could not update hook server setting on ${hostName}.`);
   };
 
-  const knownProviders = Object.values(PROVIDER_DESCRIPTORS);
+  const knownProviders = orchestrators?.registeredProviders ?? [];
   const busy = controller.busy || loadingExtra || savingExtra;
 
   return (

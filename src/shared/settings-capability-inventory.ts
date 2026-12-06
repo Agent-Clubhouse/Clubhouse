@@ -280,7 +280,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/RemotePairingRecoveryPanel.tsx","sha256":"587ca0e26ed7e8e45940d0fffceab6fd46a5fe292c35fdaeeb2b63642dd171e3"},
     {"file":"src/renderer/features/settings/RemotePluginMarketplaceDialog.tsx","sha256":"1b3bd87d4cfa42a9e014b1512f16f806912a0440921c2e249c2aa29940b341af"},
     {"file":"src/renderer/features/settings/RemoteProjectSettingsView.tsx","sha256":"0d7922592468584ea9ed9566ca330bd312d953d6431bf17a281e8c5bfc2c35a2"},
-    {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"1321a65343c13fdafbfeb1699f7bd6f452ceba5e0c0977abe312e6a15d158e7f"},
+    {"file":"src/renderer/features/settings/RemoteSettingsPages.tsx","sha256":"213cec6d0792aa0426388e79053fded7682b6ed8d8b2329f35067440fff1bf34"},
     {"file":"src/renderer/features/settings/RemoteSmartRoutingSettingsView.tsx","sha256":"8613958d75dd574cab46ef14c42da7179cf129853c155ace104e6fe336d1a5aa"},
     {"file":"src/renderer/features/settings/RemoteSoundPackImport.tsx","sha256":"029fca50cd0cfbda16286bff778f7cac3aee317e3fe42f549298d3e706fba810"},
     {"file":"src/renderer/features/settings/RemoteStartupStatusPanel.tsx","sha256":"5821c5e11c9a7122d349c9f47adff3f911651d8bc48fdc7ebf7c78c9e0936299"},

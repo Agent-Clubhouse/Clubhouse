@@ -129,8 +129,14 @@ export interface RemoteOrchestratorSettings {
   autoDetected?: boolean;
 }
 
+export interface RemoteRegisteredOrchestrator {
+  id: string;
+  displayName: string;
+}
+
 export interface RemoteOrchestratorSettingsResponse {
   settings: RemoteOrchestratorSettings;
+  registeredProviders: RemoteRegisteredOrchestrator[];
   revision: string;
 }
 
@@ -195,8 +201,7 @@ export interface RemoteThemeSaveRequest {
 
 export interface RemoteOrchestratorSettingsPatch {
   expectedRevision: string;
-  enabled?: string[];
-  hookServerEnabled?: Record<string, boolean>;
+  enabled: string[];
 }
 
 export interface RemoteOrchestratorHookServerRequest {

@@ -98,6 +98,10 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       hookServerEnabled: { ...orchestratorState.hookServerEnabled },
       autoDetected: orchestratorState.autoDetected,
     })),
+    getRegisteredProviders: vi.fn(() => [
+      { id: 'claude-code', displayName: 'Claude Code' },
+      { id: 'codex-cli', displayName: 'Codex CLI' },
+    ]),
     updateOrchestratorSettingsChecked: vi.fn(async (partial, _isAvailable, precondition?: SettingsCommitPrecondition) => {
       precondition?.check();
       orchestratorState = { ...orchestratorState, ...partial };
@@ -634,5 +638,135 @@ describe('annex-app-parity host handlers', () => {
       status: 409,
       body: { error: 'sound_pack_busy', message: 'Wait for the active sound pack import to finish before deleting.' },
     });
+  });
+
+  it('refuses hookServerEnabled in PATCH /app/orchestrators and preserves saved hookServerEnabled keys (#4879 fix 1)', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readOrchestratorSettings(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    // hookServerEnabled is not accepted on PATCH /app/orchestrators
+    const rejected = await host.saveOrchestratorSettings(
+      { expectedRevision, hookServerEnabled: { 'codex-cli': true } },
+      () => true,
+    );
+    expect(rejected).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(deps.updateOrchestratorSettingsChecked).not.toHaveBeenCalled();
+
+    // Updating enabled keeps existing hookServerEnabled keys intact
+    const saved = await host.saveOrchestratorSettings(
+      { expectedRevision, enabled: ['claude-code', 'codex-cli'] },
+      () => true,
+    );
+    expect(saved.status).toBe(200);
+    expect((saved.body as { settings: { hookServerEnabled?: Record<string, boolean> } }).settings.hookServerEnabled)
+      .toEqual({ 'claude-code': true });
+  });
+
+  it('refuses unregistered orchestrator ids on write and returns registeredProviders on read (#4879 fix 2)', async () => {
+    const deps = makeDeps();
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readOrchestratorSettings(() => true);
+    expect(read.status).toBe(200);
+    expect((read.body as { registeredProviders?: unknown }).registeredProviders).toEqual([
+      { id: 'claude-code', displayName: 'Claude Code' },
+      { id: 'codex-cli', displayName: 'Codex CLI' },
+    ]);
+
+    const expectedRevision = (read.body as { revision: string }).revision;
+    const enableUnregistered = await host.saveOrchestratorSettings(
+      { expectedRevision, enabled: ['claude-code', 'antigravity-cli'] },
+      () => true,
+    );
+    expect(enableUnregistered).toEqual({ status: 400, body: { error: 'unknown_orchestrator' } });
+    expect(deps.updateOrchestratorSettingsChecked).not.toHaveBeenCalled();
+
+    const hookUnregistered = await host.setOrchestratorHookServer(
+      { expectedRevision, orchestratorId: 'antigravity-cli', enabled: true },
+      () => true,
+    );
+    expect(hookUnregistered).toEqual({ status: 400, body: { error: 'unknown_orchestrator' } });
+    expect(deps.setOrchestratorHookServerEnabled).not.toHaveBeenCalled();
+  });
+
+  it('re-checks authorization inside the sound pack delete critical section before deleting (#4879 fix 3)', async () => {
+    let authed = true;
+    let deletedOnDisk = false;
+    const deps = makeDeps({
+      deleteSoundPack: vi.fn(async (_packId: string, assertAuthorized?: () => void) => {
+        authed = false;
+        assertAuthorized?.();
+        deletedOnDisk = true;
+        return true;
+      }) as AnnexAppParityDeps['deleteSoundPack'],
+    });
+    const host = createAnnexAppParityHost(deps);
+    const reply = await host.deleteSoundPack('retro', undefined, () => authed);
+    expect(reply).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
+    expect(deletedOnDisk).toBe(false);
+  });
+
+  it('returns committed shape when post-commit theme broadcast throws (#4879 fix 5)', async () => {
+    const deps = makeDeps({
+      broadcastThemeChangedToAnnex: vi.fn(() => { throw new Error('broadcast_failed'); }),
+    });
+    const host = createAnnexAppParityHost(deps);
+    const read = await host.readTheme(() => true);
+    const expectedRevision = (read.body as { revision: string }).revision;
+
+    const reply = await host.saveTheme({ expectedRevision, themeId: 'dracula' }, () => true);
+    expect(reply).toEqual({
+      status: 409,
+      body: { error: 'settings_committed_side_effect_failed', committed: true },
+    });
+  });
+
+  it('clears normalized path variants such as trailing slashes in headless and session overrides (#4879 fix 6)', async () => {
+    let headlessState = {
+      enabled: true,
+      defaultMode: 'headless' as const,
+      projectOverrides: { '/abs/proj-1/': 'interactive' as const, '/abs/unregistered': 'headless' as const },
+    };
+    let sessionState = {
+      promptForName: true,
+      projectOverrides: { '/abs/proj-1/': false, '/abs/unregistered': true },
+    };
+    const deps = makeDeps({
+      peekSettings: (file) => (
+        file === 'headless-settings.json' ? { ...headlessState } : { ...sessionState }
+      ),
+      getHeadlessSettings: () => ({ ...headlessState, projectOverrides: { ...headlessState.projectOverrides } }),
+      updateHeadlessSettings: vi.fn(async (fn, precondition) => {
+        precondition?.check();
+        headlessState = fn(headlessState) as typeof headlessState;
+        return headlessState;
+      }),
+      getSessionSettings: () => ({ ...sessionState, projectOverrides: { ...sessionState.projectOverrides } }),
+      updateSessionSettings: vi.fn(async (fn, precondition) => {
+        precondition?.check();
+        sessionState = fn(sessionState) as typeof sessionState;
+        return sessionState;
+      }),
+    });
+    const host = createAnnexAppParityHost(deps);
+
+    const hRead = await host.readHeadlessSettings(() => true);
+    expect((hRead.body as { projectOverridesById: Record<string, string> }).projectOverridesById).toEqual({ 'proj-1': 'interactive' });
+    const hCleared = await host.saveHeadlessSettings(
+      { expectedRevision: (hRead.body as { revision: string }).revision, projectOverridesById: { 'proj-1': null } },
+      () => true,
+    );
+    expect(hCleared.status).toBe(200);
+    expect(headlessState.projectOverrides).toEqual({ '/abs/unregistered': 'headless' });
+
+    const sRead = await host.readSessionSettings(() => true);
+    expect((sRead.body as { projectOverridesById: Record<string, boolean> }).projectOverridesById).toEqual({ 'proj-1': false });
+    const sCleared = await host.saveSessionSettings(
+      { expectedRevision: (sRead.body as { revision: string }).revision, projectOverridesById: { 'proj-1': null } },
+      () => true,
+    );
+    expect(sCleared.status).toBe(200);
+    expect(sessionState.projectOverrides).toEqual({ '/abs/unregistered': true });
   });
 });

@@ -1048,13 +1048,24 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     }));
     displayView.unmount();
 
-    // Default access on Agents & CLIs
+    // Default access & registered-only providers on Agents & CLIs
     window.clubhouse.annexClient.appGetDefaultAccess = vi.fn(async () => ({ level: 'ask' as const, revision: rev1 }));
     window.clubhouse.annexClient.appSetDefaultAccess = vi.fn(async () => ({ level: 'auto' as const, revision: rev2 }));
+    window.clubhouse.annexClient.appGetOrchestratorSettings = vi.fn(async () => ({
+      settings: { enabled: ['claude-code'] },
+      registeredProviders: [
+        { id: 'claude-code', displayName: 'Claude Code' },
+        { id: 'codex-cli', displayName: 'Codex CLI' },
+      ],
+      revision: rev1,
+    }));
 
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'orchestrators' });
     const orchView = render(<MainContentView />);
     const accessSelect = await screen.findByLabelText('Default access');
+    expect(screen.getByLabelText('Enable Claude Code')).toBeInTheDocument();
+    expect(screen.getByLabelText('Enable Codex CLI')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Enable Antigravity')).not.toBeInTheDocument();
     fireEvent.change(accessSelect, { target: { value: 'auto' } });
     await waitFor(() => expect(window.clubhouse.annexClient.appSetDefaultAccess).toHaveBeenCalledWith('fp-mini', {
       expectedRevision: rev1,

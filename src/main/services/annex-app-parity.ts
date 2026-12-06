@@ -56,7 +56,7 @@ import {
 } from '../../shared/types';
 import { USAGE_SUMMARY_DAYS, type UsageSummary, type UsageSummaryDays, type UsageSummaryOptions } from '../../shared/usage-summary';
 import { BUILTIN_THEMES } from '../../renderer/themes';
-import { getProvider } from '../orchestrators';
+import { getAllProviders, getProvider } from '../orchestrators';
 import { getDiagNamespaces } from '../telemetry/diag';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { settingsChanged, themeChanged } from '../telemetry/feature-events';
@@ -112,6 +112,7 @@ export interface AnnexAppParityDeps {
   getBuiltinThemes: () => ReadonlyArray<{ id: string; name: string; type: 'dark' | 'light' }>;
   getPluginThemes: () => PluginThemeSummary[];
   getOrchestratorSettings: () => orchestratorSettings.OrchestratorSettings;
+  getRegisteredProviders: () => ReadonlyArray<{ id: string; displayName: string }>;
   updateOrchestratorSettingsChecked: (
     partial: Partial<orchestratorSettings.OrchestratorSettings>,
     isAvailable: (id: string) => Promise<boolean>,
@@ -149,7 +150,7 @@ export interface AnnexAppParityDeps {
   readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => Promise<UsageSummary>;
   maskSyntheticQuotaView: typeof maskSyntheticQuotaView;
   getAllSoundPacks: () => Promise<SoundPackInfo[]>;
-  deleteSoundPack: (packId: string) => Promise<boolean>;
+  deleteSoundPack: (packId: string, assertAuthorized?: () => void) => Promise<boolean>;
   getUpdateStatus: () => UpdateStatus;
   getUpdateSettings: () => UpdateSettings;
   getAppVersion: () => string;
@@ -158,50 +159,53 @@ export interface AnnexAppParityDeps {
   broadcastSnapshotRefresh: () => void;
 }
 
-const DEFAULT_DEPS: AnnexAppParityDeps = {
-  peekSettings: (filename) => peekStoredSettingsSync(filename, { maxBytes: 64 * 1024 }),
-  getLoggingSettings: () => logSettings.getSettings(),
-  updateLoggingSettings: (fn, precondition) => logSettings.updateSettings(fn, precondition),
-  syncLocalRecording: () => syncLocalRecording(),
-  getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
-  getThemeSettings: () => themeService.getSettings(),
-  updateThemeSettings: (fn, precondition) => themeService.updateSettings(fn, precondition),
-  recordThemeChanged: (themeId) => themeChanged(themeId),
-  broadcastThemeChangedToWindows: () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
-  broadcastThemeChangedToAnnex: () => {},
-  getBuiltinThemes: () => Object.values(BUILTIN_THEMES).map((t) => ({ id: t.id, name: t.name, type: t.type })),
-  getPluginThemes: () => getPluginThemes(),
-  getOrchestratorSettings: () => orchestratorSettings.getSettings(),
-  updateOrchestratorSettingsChecked: (partial, isAvailable, precondition) =>
-    orchestratorSettings.updateSettingsChecked(partial, isAvailable, precondition),
-  isOrchestratorAvailable: async (id) => (await getProvider(id)?.checkAvailability())?.available === true,
-  setOrchestratorHookServerEnabled: (orchestratorId, enabled, precondition) =>
-    orchestratorSettings.setHookServerEnabled(orchestratorId, enabled, precondition),
-  onOrchestratorHookServerChanged: (orchestratorId, enabled) => onOrchestratorHookServerChanged(orchestratorId, enabled),
-  getHeadlessSettings: () => headlessSettings.getSettings(),
-  updateHeadlessSettings: (fn, precondition) => headlessSettings.updateSettings(fn, precondition),
-  getDefaultAccess: () => freeAgentSettings.getDefaultAccess(),
-  setDefaultAccess: (level, precondition) => freeAgentSettings.setDefaultAccess(level, precondition),
-  getOrchestrationSettings: () => orchestrationSettings.getSettings(),
-  saveOrchestrationSettings: (settings, options) => orchestrationSettings.saveSettings(settings, options),
-  broadcastOrchestrationSettingsChanged: (settings) => broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, settings),
-  getSessionSettings: () => sessionSettings.getSettings(),
-  updateSessionSettings: (fn, precondition) => sessionSettings.updateSettings(fn, precondition),
-  getExperimentalSettingsForRenderer: () => experimentalSettings.getSettingsForRenderer(),
-  isExperimentalSettingsUnreadable: () => experimentalSettings.savedSettingsUnreadable(),
-  isPreviewEligible: () => isPreviewEligible(),
-  listProjects: () => projectStore.list(),
-  readUsageSummary: (days, options) => readUsageSummary(days, options),
-  maskSyntheticQuotaView,
-  getAllSoundPacks: () => soundService.getAllSoundPacks(),
-  deleteSoundPack: (packId) => soundService.deleteSoundPack(packId),
-  getUpdateStatus: () => autoUpdateService.getStatus(),
-  getUpdateSettings: () => autoUpdateService.getSettings(),
-  getAppVersion: () => app.getVersion(),
-  getSelfUpdateUnsupportedReason: () => autoUpdateService.getSelfUpdateUnsupportedReason(),
-  recordSettingsChanged: (section) => settingsChanged(section),
-  broadcastSnapshotRefresh: () => {},
-};
+function getDefaultDeps(): AnnexAppParityDeps {
+  return {
+    peekSettings: (filename) => peekStoredSettingsSync(filename, { maxBytes: 64 * 1024 }),
+    getLoggingSettings: () => logSettings.getSettings(),
+    updateLoggingSettings: (fn, precondition) => logSettings.updateSettings(fn, precondition),
+    syncLocalRecording: () => syncLocalRecording(),
+    getLogNamespaces: () => listLogNamespaces(getDiagNamespaces()),
+    getThemeSettings: () => themeService.getSettings(),
+    updateThemeSettings: (fn, precondition) => themeService.updateSettings(fn, precondition),
+    recordThemeChanged: (themeId) => themeChanged(themeId),
+    broadcastThemeChangedToWindows: () => broadcastToAllWindows(IPC.APP.THEME_CHANGED),
+    broadcastThemeChangedToAnnex: () => {},
+    getBuiltinThemes: () => Object.values(BUILTIN_THEMES).map((t) => ({ id: t.id, name: t.name, type: t.type })),
+    getPluginThemes: () => getPluginThemes(),
+    getOrchestratorSettings: () => orchestratorSettings.getSettings(),
+    getRegisteredProviders: () => getAllProviders().map((p) => ({ id: p.id, displayName: p.displayName })),
+    updateOrchestratorSettingsChecked: (partial, isAvailable, precondition) =>
+      orchestratorSettings.updateSettingsChecked(partial, isAvailable, precondition),
+    isOrchestratorAvailable: async (id) => (await getProvider(id)?.checkAvailability())?.available === true,
+    setOrchestratorHookServerEnabled: (orchestratorId, enabled, precondition) =>
+      orchestratorSettings.setHookServerEnabled(orchestratorId, enabled, precondition),
+    onOrchestratorHookServerChanged: (orchestratorId, enabled) => onOrchestratorHookServerChanged(orchestratorId, enabled),
+    getHeadlessSettings: () => headlessSettings.getSettings(),
+    updateHeadlessSettings: (fn, precondition) => headlessSettings.updateSettings(fn, precondition),
+    getDefaultAccess: () => freeAgentSettings.getDefaultAccess(),
+    setDefaultAccess: (level, precondition) => freeAgentSettings.setDefaultAccess(level, precondition),
+    getOrchestrationSettings: () => orchestrationSettings.getSettings(),
+    saveOrchestrationSettings: (settings, options) => orchestrationSettings.saveSettings(settings, options),
+    broadcastOrchestrationSettingsChanged: (settings) => broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, settings),
+    getSessionSettings: () => sessionSettings.getSettings(),
+    updateSessionSettings: (fn, precondition) => sessionSettings.updateSettings(fn, precondition),
+    getExperimentalSettingsForRenderer: () => experimentalSettings.getSettingsForRenderer(),
+    isExperimentalSettingsUnreadable: () => experimentalSettings.savedSettingsUnreadable(),
+    isPreviewEligible: () => isPreviewEligible(),
+    listProjects: () => projectStore.list(),
+    readUsageSummary: (days, options) => readUsageSummary(days, options),
+    maskSyntheticQuotaView: (...args) => maskSyntheticQuotaView(...args),
+    getAllSoundPacks: () => soundService.getAllSoundPacks(),
+    deleteSoundPack: (packId, assertAuthorized) => soundService.deleteSoundPack(packId, assertAuthorized),
+    getUpdateStatus: () => autoUpdateService.getStatus(),
+    getUpdateSettings: () => autoUpdateService.getSettings(),
+    getAppVersion: () => app.getVersion(),
+    getSelfUpdateUnsupportedReason: () => autoUpdateService.getSelfUpdateUnsupportedReason(),
+    recordSettingsChanged: (section) => settingsChanged(section),
+    broadcastSnapshotRefresh: () => {},
+  };
+}
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -262,6 +266,15 @@ function normalizeProjectKey(p: string): string {
   return process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
 }
 
+function deleteNormalizedProjectKeys(overrides: Record<string, unknown>, targetPath: string): void {
+  const normalizedTarget = normalizeProjectKey(targetPath);
+  for (const existingKey of Object.keys(overrides)) {
+    if (normalizeProjectKey(existingKey) === normalizedTarget) {
+      delete overrides[existingKey];
+    }
+  }
+}
+
 function safeHttpUrl(url: string | null | undefined): string | null {
   if (typeof url !== 'string' || !url) return null;
   try {
@@ -284,7 +297,7 @@ function sanitizeSoundPack(pack: SoundPackInfo): SoundPackInfo {
   };
 }
 
-export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS) {
+export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDeps()) {
   async function readLoggingSettings(authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
     const raw = deps.peekSettings('logging-settings.json');
@@ -443,6 +456,7 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     const revision = settingsFileRevision(raw);
     if (revision === null) return refuse(409, 'settings_unreadable');
     const settings = deps.getOrchestratorSettings();
+    const registeredProviders = deps.getRegisteredProviders().map((p) => ({ id: p.id, displayName: p.displayName }));
     if (!authorized()) return revoked();
     const body: RemoteOrchestratorSettingsResponse = {
       settings: {
@@ -450,6 +464,7 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
         ...(settings.hookServerEnabled !== undefined && { hookServerEnabled: { ...settings.hookServerEnabled } }),
         ...(settings.autoDetected !== undefined && { autoDetected: settings.autoDetected }),
       },
+      registeredProviders,
       revision,
     };
     return { status: 200, body };
@@ -658,12 +673,18 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
     try {
       precondition.check();
       await deps.updateThemeSettings((current) => ({ ...current, themeId }), precondition);
-      deps.recordThemeChanged(themeId);
-      deps.broadcastThemeChangedToWindows();
-      deps.broadcastThemeChangedToAnnex();
     } catch (err) {
       if (err instanceof AppParityRefusal) return refuse(err.status, err.code, err.message !== err.code ? err.message : undefined);
       throw err;
+    }
+
+    try {
+      deps.recordThemeChanged(themeId);
+      deps.broadcastThemeChangedToWindows();
+      deps.broadcastThemeChangedToAnnex();
+    } catch {
+      // telemetry-exempt: theme already committed to disk; report committed state rather than 500.
+      return { status: 409, body: { error: 'settings_committed_side_effect_failed', committed: true } };
     }
 
     if (!authorized()) {
@@ -674,50 +695,32 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
 
   async function saveOrchestratorSettings(rawBody: unknown, authorized: () => boolean): Promise<AppParityReply> {
     if (!authorized()) return revoked();
-    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'enabled', 'hookServerEnabled']))) {
+    if (!isPlainRecord(rawBody) || !hasOnlyBodyKeys(rawBody, new Set(['expectedRevision', 'enabled']))) {
       return refuse(400, 'invalid_body');
     }
     if (!isValidAppParityRevision(rawBody.expectedRevision)) return refuse(400, 'invalid_body');
     const expectedRevision = rawBody.expectedRevision;
 
-    const partial: Partial<orchestratorSettings.OrchestratorSettings> = {};
-    let hasChange = false;
-    if ('enabled' in rawBody) {
-      if (!Array.isArray(rawBody.enabled) || rawBody.enabled.length > MAX_ORCHESTRATOR_ENTRIES) {
-        return refuse(400, 'invalid_body');
-      }
-      const enabledList: string[] = [];
-      const seen = new Set<string>();
-      for (const item of rawBody.enabled) {
-        if (!isValidOrchestratorId(item)) return refuse(400, 'invalid_body');
-        if (!seen.has(item)) {
-          seen.add(item);
-          enabledList.push(item);
-        }
-      }
-      partial.enabled = enabledList;
-      hasChange = true;
+    if (!Array.isArray(rawBody.enabled) || rawBody.enabled.length > MAX_ORCHESTRATOR_ENTRIES) {
+      return refuse(400, 'invalid_body');
     }
-    if ('hookServerEnabled' in rawBody) {
-      if (!isPlainRecord(rawBody.hookServerEnabled)) return refuse(400, 'invalid_body');
-      const entries = Object.entries(rawBody.hookServerEnabled);
-      if (entries.length > MAX_ORCHESTRATOR_ENTRIES) return refuse(400, 'invalid_body');
-      const hooks: Record<string, boolean> = {};
-      for (const [id, val] of entries) {
-        if (FORBIDDEN_KEYS.has(id) || !isValidOrchestratorId(id) || typeof val !== 'boolean') {
-          return refuse(400, 'invalid_body');
-        }
-        hooks[id] = val;
+    const registeredIds = new Set(deps.getRegisteredProviders().map((p) => p.id));
+    const savedEnabled = new Set(deps.getOrchestratorSettings().enabled ?? []);
+    const enabledList: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawBody.enabled) {
+      if (!isValidOrchestratorId(item)) return refuse(400, 'invalid_body');
+      if (!registeredIds.has(item) && !savedEnabled.has(item)) return refuse(400, 'unknown_orchestrator');
+      if (!seen.has(item)) {
+        seen.add(item);
+        enabledList.push(item);
       }
-      partial.hookServerEnabled = hooks;
-      hasChange = true;
     }
-    if (!hasChange) return refuse(400, 'invalid_body');
 
     const precondition = makeRevisionPrecondition('orchestrator-settings.json', expectedRevision, authorized);
     try {
       precondition.check();
-      await deps.updateOrchestratorSettingsChecked(partial, deps.isOrchestratorAvailable, precondition);
+      await deps.updateOrchestratorSettingsChecked({ enabled: enabledList }, deps.isOrchestratorAvailable, precondition);
       deps.recordSettingsChanged('orchestrators');
       deps.broadcastSnapshotRefresh();
     } catch (err) {
@@ -745,6 +748,10 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
       return refuse(400, 'invalid_body');
     }
     const { expectedRevision, orchestratorId, enabled } = rawBody;
+    const registeredIds = new Set(deps.getRegisteredProviders().map((p) => p.id));
+    if (!registeredIds.has(orchestratorId)) {
+      return refuse(400, 'unknown_orchestrator');
+    }
     const precondition = makeRevisionPrecondition('orchestrator-settings.json', expectedRevision, authorized);
     try {
       precondition.check();
@@ -818,8 +825,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
       await deps.updateHeadlessSettings((current) => {
         const nextOverrides = current.projectOverrides ? { ...current.projectOverrides } : {};
         for (const [projectPath, mode] of resolvedOverrides) {
-          if (mode === null) delete nextOverrides[projectPath];
-          else nextOverrides[projectPath] = mode;
+          deleteNormalizedProjectKeys(nextOverrides, projectPath);
+          if (mode !== null) nextOverrides[projectPath] = mode;
         }
         return {
           ...current,
@@ -967,8 +974,8 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
       await deps.updateSessionSettings((current) => {
         const nextOverrides = current.projectOverrides ? { ...current.projectOverrides } : {};
         for (const [projectPath, val] of resolvedOverrides) {
-          if (val === null) delete nextOverrides[projectPath];
-          else nextOverrides[projectPath] = val;
+          deleteNormalizedProjectKeys(nextOverrides, projectPath);
+          if (val !== null) nextOverrides[projectPath] = val;
         }
         return {
           ...current,
@@ -1006,8 +1013,11 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = DEFAULT_DEPS
 
     let deleted: boolean;
     try {
-      deleted = await deps.deleteSoundPack(packId);
+      deleted = await deps.deleteSoundPack(packId, () => {
+        if (!authorized()) throw new AppParityRefusal(403, 'authorization_revoked');
+      });
     } catch (err) {
+      if (err instanceof AppParityRefusal) return refuse(err.status, err.code);
       if (err instanceof SoundPackNotPublishedError) {
         return refuse(409, 'sound_pack_busy', 'Wait for the active sound pack import to finish before deleting.');
       }
@@ -1055,10 +1065,8 @@ export function createDefaultAnnexAppParityHost(callbacks: {
   broadcastThemeChanged: () => void;
 }) {
   return createAnnexAppParityHost({
-    ...DEFAULT_DEPS,
+    ...getDefaultDeps(),
     broadcastSnapshotRefresh: callbacks.broadcastSnapshotRefresh,
     broadcastThemeChangedToAnnex: callbacks.broadcastThemeChanged,
   });
 }
-
-export const annexAppParity = createAnnexAppParityHost();

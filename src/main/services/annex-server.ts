@@ -5270,93 +5270,96 @@ function appParityWriteRoute(
   }, { privateRead: true as const });
 }
 
-const annexAppParity = createDefaultAnnexAppParityHost({
-  broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
-  broadcastThemeChanged: () => broadcastThemeChanged(),
-});
+let annexAppParityHost: ReturnType<typeof createDefaultAnnexAppParityHost> | null = null;
+function getAnnexAppParity() {
+  return (annexAppParityHost ??= createDefaultAnnexAppParityHost({
+    broadcastSnapshotRefresh: () => broadcastSnapshotRefresh(),
+    broadcastThemeChanged: () => broadcastThemeChanged(),
+  }));
+}
 
 const handleAppLoggingSettingsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readLoggingSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readLoggingSettings(authorized),
   'logging_settings_read_failed',
 );
 const handleAppLoggingSettingsPatchRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveLoggingSettings(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveLoggingSettings(body, authorized),
   'logging_settings_write_failed',
 );
 const handleAppLoggingNamespacesRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readLoggingNamespaces(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readLoggingNamespaces(authorized),
   'logging_namespaces_failed',
 );
 const handleAppThemeGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readTheme(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readTheme(authorized),
   'theme_read_failed',
 );
 const handleAppThemeSaveRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveTheme(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveTheme(body, authorized),
   'theme_write_failed',
 );
 const handleAppOrchestratorsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readOrchestratorSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readOrchestratorSettings(authorized),
   'orchestrator_settings_read_failed',
 );
 const handleAppOrchestratorsPatchRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveOrchestratorSettings(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveOrchestratorSettings(body, authorized),
   'orchestrator_settings_write_failed',
 );
 const handleAppOrchestratorHookServerRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.setOrchestratorHookServer(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().setOrchestratorHookServer(body, authorized),
   'orchestrator_hook_server_failed',
 );
 const handleAppHeadlessSettingsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readHeadlessSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readHeadlessSettings(authorized),
   'headless_settings_read_failed',
 );
 const handleAppHeadlessSettingsPatchRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveHeadlessSettings(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveHeadlessSettings(body, authorized),
   'headless_settings_write_failed',
 );
 const handleAppDefaultAccessGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readDefaultAccess(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readDefaultAccess(authorized),
   'default_access_read_failed',
 );
 const handleAppDefaultAccessSetRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.setDefaultAccess(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().setDefaultAccess(body, authorized),
   'default_access_write_failed',
 );
 const handleAppOrchestrationSettingsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readOrchestrationSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readOrchestrationSettings(authorized),
   'orchestration_settings_read_failed',
 );
 const handleAppOrchestrationSettingsPatchRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveOrchestrationSettings(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveOrchestrationSettings(body, authorized),
   'orchestration_settings_write_failed',
 );
 const handleAppSessionSettingsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readSessionSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readSessionSettings(authorized),
   'session_settings_read_failed',
 );
 const handleAppSessionSettingsPatchRoute = appParityWriteRoute(
-  (_ctx, _match, body, authorized) => annexAppParity.saveSessionSettings(body, authorized),
+  (_ctx, _match, body, authorized) => getAnnexAppParity().saveSessionSettings(body, authorized),
   'session_settings_write_failed',
 );
 const handleAppExperimentalSettingsGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readExperimentalSettings(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readExperimentalSettings(authorized),
   'experimental_settings_read_failed',
 );
 const handleAppUsageSummaryGetRoute = appParityReadRoute(
-  (ctx, _match, authorized) => annexAppParity.readUsageSummary(new URL(ctx.url, 'http://localhost').searchParams, authorized),
+  (ctx, _match, authorized) => getAnnexAppParity().readUsageSummary(new URL(ctx.url, 'http://localhost').searchParams, authorized),
   'usage_summary_failed',
 );
 const handleAppSoundPacksGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readSoundPacks(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readSoundPacks(authorized),
   'sound_packs_read_failed',
 );
 const handleAppSoundPackDeleteRoute = appParityWriteRoute(
-  (_ctx, match, body, authorized) => annexAppParity.deleteSoundPack(match[1], body, authorized),
+  (_ctx, match, body, authorized) => getAnnexAppParity().deleteSoundPack(match[1], body, authorized),
   'sound_pack_delete_failed',
 );
 const handleAppUpdateStatusGetRoute = appParityReadRoute(
-  (_ctx, _match, authorized) => annexAppParity.readUpdateStatus(authorized),
+  (_ctx, _match, authorized) => getAnnexAppParity().readUpdateStatus(authorized),
   'update_status_read_failed',
 );
 
