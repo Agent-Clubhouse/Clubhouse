@@ -354,6 +354,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:dispatcher', 'warn', 'The quota stall monitor did not start', { meta: { code: codeOf(err) } });
     }
+    // Deterministic host-owned Scribe inactivity alerts (#4753, part of #4748).
+    try {
+      const { startScribeInactivityEngine } = await import('./services/scribe/inactivity-alerts');
+      if (!startupLifetime.signal.aborted) stopScribeInactivityEngine = startScribeInactivityEngine();
+    } catch (err) {
+      appLog('core:scribe', 'warn', 'The Scribe inactivity engine did not start', { meta: { code: codeOf(err) } });
+    }
     startDevicePresence();
     publishAppStarted();
   }).catch((err) => {
@@ -382,6 +389,11 @@ app.on('ready', async () => {
     } catch { /* annex client may not be loaded */ }
     // The network may have changed while asleep: advertise again on it (#1921).
     try { annexServer.republishAdvertisement(); } catch { /* telemetry-exempt: Annex may not be running */ }
+    // Reconcile persisted Scribe inactivity waits against live awake targets (#4753).
+    try {
+      const { notifyScribeInactivityResume } = require('./services/scribe/inactivity-alerts');
+      notifyScribeInactivityResume();
+    } catch { /* telemetry-exempt: Scribe inactivity engine may not be loaded */ }
   });
 
   appLog('core:startup', 'info', `Clubhouse v${app.getVersion()} starting`, {
@@ -572,12 +584,15 @@ app.on('activate', async () => {
 // Quit, the update restart and the app restart share one shutdown (#2053);
 // this is what it stops first, before the agents.
 let stopQuotaStallMonitor: (() => void) | null = null;
+let stopScribeInactivityEngine: (() => void) | null = null;
 setShutdownBegin(() => {
   startupCanCreateWindow = false;
   startupLifetime.abort();
   blockStartup();
   stopQuotaStallMonitor?.();
   stopQuotaStallMonitor = null;
+  stopScribeInactivityEngine?.();
+  stopScribeInactivityEngine = null;
   stopDevicePresence();
   stopUpdateChecks();
   stopPeriodicPluginUpdateChecks();

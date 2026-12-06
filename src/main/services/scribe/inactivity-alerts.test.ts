@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ChatEvent } from '../../../shared/chat';
-import type { AppEvent } from '../app-event-bus';
-import type {
-  ScribeCollectedEvent,
+import {
   ScribeEventCollector,
-  ScribeTarget,
-  ScribeTargetRegistration,
+  type ScribeCollectedEvent,
+  type ScribeTarget,
+  type ScribeTargetRegistration,
 } from './event-collector';
+import { emitLocalQueueTransition } from './queue-telemetry';
+import { onAppEvent, publishAppEvent, type AppEvent } from '../app-event-bus';
 import {
   ScribeInactivityEngine,
   DEFAULT_RECONNECT_GRACE_MS,
@@ -574,12 +575,14 @@ describe('ScribeInactivityEngine (#4753)', () => {
       h.clock.advance(2 * 60_000);
       h.localPendingInteraction.set('agent-q', { question: false, permission: false });
       h.emitChat({
-        id: 'ev-1',
+        v: 2,
         agentId: 'agent-q',
-        timestamp: h.clock.now(),
+        sessionId: 'sess-1',
+        seq: 1,
+        ts: h.clock.now(),
         type: 'question_resolved',
-        data: { requestId: 'req-1', status: 'answered' },
-      } as ChatEvent);
+        data: { requestId: 'req-1', answers: {} },
+      });
 
       h.clock.advance(10 * 60_000);
       expect(h.emittedAlerts).toHaveLength(0);
@@ -935,6 +938,139 @@ describe('ScribeInactivityEngine (#4753)', () => {
       expect(h.deliveredToDispatcher).toHaveLength(1);
       expect(h.emittedAlerts[0].summary.length).toBeLessThanOrEqual(MAX_ALERT_SUMMARY_CHARS);
       expect(h.emittedAlerts[0].summary).not.toContain('sk-ant-api03-1234567890abcdef1234567890');
+    });
+
+    it('supports registerScribeAlerts with default targets, pendingPermission scrubbing, and unregisterScribeRules', () => {
+      const h = createHarness();
+      h.engine.start();
+      h.runningLocal.set('agent-p', { name: 'ops', projectId: 'proj-a' });
+      h.localPendingInteraction.set('agent-p', { question: false, permission: true });
+
+      h.engine.registerScribeAlerts(
+        'scribe-ops',
+        [{ kind: 'agent', agentId: 'agent-p' }],
+        [
+          { id: 'perm-wait', kind: 'waiting_input', thresholdMinutes: 4 },
+          { id: 'stall', kind: 'no_progress', thresholdMinutes: 20 },
+        ],
+        'Ops watch',
+      );
+      expect(h.engine.listRules()).toHaveLength(2);
+
+      h.emitCollected({
+        type: 'agent.waiting',
+        agentId: 'agent-p',
+        via: 'chat',
+        reason: 'permission',
+        pendingQuestion: null,
+        pendingPermission: {
+          title: 'Run shell command',
+          toolName: 'Bash',
+          detail: 'curl -H "Authorization: Bearer supersecretvalue12345" https://example.com',
+        },
+        usage: null,
+      });
+
+      h.clock.advance(4 * 60_000);
+      expect(h.emittedAlerts).toHaveLength(1);
+      expect(h.emittedAlerts[0].alertKind).toBe('waiting_input');
+      expect(h.emittedAlerts[0].waitingReason).toBe('permission');
+      expect(h.emittedAlerts[0].pendingPermission?.detail).not.toContain('supersecretvalue12345');
+      expect(h.emittedAlerts[0].summary).not.toContain('supersecretvalue12345');
+
+      expect(h.engine.unregisterScribeRules('scribe-ops')).toBe(2);
+      expect(h.engine.hasActiveRules()).toBe(false);
+    });
+  });
+
+  describe('integration with real ScribeEventCollector', () => {
+    it('consumes live app-event-bus and queue telemetry events through ScribeEventCollector without tokens', () => {
+      const clock = new FakeClock();
+      const storage = createMemoryStorage();
+      const runningLocal = new Set<string>(['agent-live']);
+      const delivered: InactivityAlertDeliveryInput[] = [];
+
+      const collector = new ScribeEventCollector({
+        now: () => clock.now(),
+        machineId: () => LOCAL_MACHINE_ID,
+        onAppEvent,
+        onChatEvent: () => () => {},
+        onProjectsChanged: () => () => {},
+        listProjects: async () => [{ id: 'proj-live', path: '/repo' }],
+        projectPathKey: (p) => p,
+        knownAgent: (id) => (id === 'agent-live' ? { name: 'live-worker', projectPath: '/repo' } : undefined),
+        getRegistration: () => undefined,
+        registeredAt: () => null,
+        peekDurableConfig: () => null,
+        getLedgerEntry: () => undefined,
+        getChatDriver: () => undefined,
+        getDisposeChecks: async () => ({ dirty: 0, unpushed: 0, unmerged: 0 }),
+        transcriptExists: () => false,
+        readChatTranscriptTail: async () => [],
+      });
+
+      const engine = new ScribeInactivityEngine({
+        clock,
+        storage,
+        collector,
+        localMachineId: () => LOCAL_MACHINE_ID,
+        onAppEvent,
+        onChatEvent: () => () => {},
+        listAwakeTargets: () => [
+          { agentId: 'agent-live', machineId: LOCAL_MACHINE_ID, remote: false, projectId: 'proj-live', name: 'live-worker' },
+        ],
+        isLocalAgentRunning: (id) => runningLocal.has(id),
+        isRemoteAgentRunning: () => undefined,
+        isRemoteHostOnline: () => undefined,
+        hasLocalPendingInteraction: () => true,
+        isLocalMessageStillQueued: () => true,
+        agentName: (id) => (id === 'agent-live' ? 'live-worker' : null),
+        deliverToDispatcherController: async (input) => {
+          delivered.push(input);
+          return { delivered: true, woke: false };
+        },
+      });
+
+      engine.start();
+      engine.registerScribeAlerts(
+        'scribe-live',
+        [{ kind: 'agent', agentId: 'agent-live' }],
+        [
+          { id: 'np', kind: 'no_progress', thresholdMinutes: 5 },
+          { id: 'q', kind: 'queue_unpicked', thresholdMinutes: 2 },
+        ],
+      );
+
+      expect(collector.hasActiveRegistrations()).toBe(true);
+
+      // Emit a real local queue transition -> arms queue_unpicked through ScribeEventCollector.
+      emitLocalQueueTransition({
+        agentId: 'agent-live',
+        status: 'queued',
+        messageId: 'q-live-1',
+        source: 'agent',
+        queuedAt: clock.now(),
+        at: clock.now(),
+        waitedMs: 0,
+        queueDepth: 1,
+        messageCount: 1,
+      });
+
+      clock.advance(2 * 60_000);
+      expect(delivered.map((d) => d.alert.alertKind)).toEqual(['queue_unpicked']);
+      expect(delivered[0].alert.messageId).toBe('q-live-1');
+
+      // Publish a real app-event-bus turn.ended -> resets no_progress timer.
+      publishAppEvent({ type: 'turn.ended', agentId: 'agent-live', via: 'chat', outcome: 'completed', at: clock.now() });
+      clock.advance(4 * 60_000);
+      expect(delivered).toHaveLength(1);
+
+      clock.advance(60_000);
+      expect(delivered).toHaveLength(2);
+      expect(delivered[1].alert.alertKind).toBe('no_progress');
+
+      engine.stop();
+      collector.reset();
     });
   });
 });
