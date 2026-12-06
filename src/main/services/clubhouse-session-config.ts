@@ -1133,7 +1133,7 @@ export function filterSessionConfigSide(relPath: string, raw: Buffer | string | 
   let text: string;
   if (Buffer.isBuffer(raw)) {
     const decoded = decodeSessionConfigBuffer(raw);
-    if (!decoded.ok) return { kind: 'refuse', reason: decoded.reason };
+    if (decoded.ok === false) return { kind: 'refuse', reason: decoded.reason };
     text = decoded.text;
   } else {
     if (Buffer.byteLength(raw, 'utf8') > MAX_SESSION_CONFIG_BYTES) {

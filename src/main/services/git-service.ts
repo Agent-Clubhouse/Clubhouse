@@ -1664,7 +1664,7 @@ export async function getBranchFilePatch(
       if (isSessionConfigPath(repoRel) && res.newText !== undefined) {
         const filtered = filterSessionConfigSide(repoRel, res.newText);
         if (filtered.kind === 'refuse') throw new SessionConfigRefusalError(filtered.reason, repoRel);
-        if (filtered.kind === 'omit') return {};
+        if (filtered.kind === 'omit' || filtered.kind === 'absent') return {};
         return { ...res, newText: filtered.content };
       }
       return res;
@@ -1689,7 +1689,7 @@ export async function getBranchFilePatch(
       if (filtered.kind === 'refuse') {
         throw new SessionConfigRefusalError(filtered.reason, repoRel);
       }
-      if (filtered.kind === 'omit') return {};
+      if (filtered.kind === 'omit' || filtered.kind === 'absent') return {};
       if (Buffer.byteLength(filtered.content, 'utf8') > BRANCH_PATCH_MAX_BYTES) return { tooLarge: true };
       return { newText: filtered.content };
     }

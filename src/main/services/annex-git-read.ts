@@ -266,6 +266,7 @@ async function readWorking(spot: Spot, repoRel: string): Promise<{ text: string 
       const sessionPath = resolvedIsSession ? spot.relative : repoRel;
       const filtered = filterSessionConfigSide(sessionPath, read.bytes);
       if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
+      if (filtered.kind === 'absent') return { text: null };
       // When `repoRel` itself is a session config path, `getFileDiff` reconciles
       // both sides together (preserving tracked empty skeletons). When only the
       // symlink-resolved target is a session config path, return sanitized text now.
@@ -376,7 +377,7 @@ async function readUntrackedPatch(spot: Spot, cwdRel: string, repoRel: string): 
       if (isSession) {
         const filtered = filterSessionConfigSide(repoRel, read.bytes);
         if (filtered.kind === 'refuse') return refuseSessionConfig(filtered.reason);
-        if (filtered.kind === 'omit') return { patch: {} };
+        if (filtered.kind === 'omit' || filtered.kind === 'absent') return { patch: {} };
         return { patch: { newText: filtered.content } };
       }
       return read.bytes.includes(0)
