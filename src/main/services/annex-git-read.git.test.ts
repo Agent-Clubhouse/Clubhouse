@@ -2,10 +2,21 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { removeTestTempDir } from '../../../test/temp-dir';
+import * as gitService from './git-service';
 import { resolveCommitSha } from './git-service';
-import { readDiffSinceCommit, readGithubRepo, readHeadSha, readNumstat, readWorktrees } from './annex-git-read';
+import {
+  MAX_REMOTE_NUMSTAT_BYTES,
+  MAX_REMOTE_NUMSTAT_ENTRIES,
+  MAX_REMOTE_WORKTREES,
+  MAX_REMOTE_WORKTREES_BYTES,
+  readDiffSinceCommit,
+  readGithubRepo,
+  readHeadSha,
+  readNumstat,
+  readWorktrees,
+} from './annex-git-read';
 
 describe('run reads for a paired controller (#4669)', () => {
   let root: string, repo: string, start: string, head: string, tagObject: string;
@@ -105,13 +116,50 @@ describe('run reads for a paired controller (#4669)', () => {
   it('counts lines against the start commit and reports HEAD', async () => {
     const since = await readNumstat(repo, start.slice(0, 12));
     expect(since.status).toBe(200);
-    expect(since.body).toEqual(expect.arrayContaining([
+    const sinceBody = since.body as { entries: Array<{ path: string; added: number; removed: number; binary: boolean }>; truncated?: boolean };
+    expect(sinceBody.truncated).toBeUndefined();
+    expect(sinceBody.entries).toEqual(expect.arrayContaining([
       { path: 'a.txt', added: 2, removed: 0, binary: false },
       { path: 'gone.txt', added: 0, removed: 1, binary: false },
     ]));
-    expect((await readNumstat(repo, null)).body).toEqual(expect.arrayContaining([{ path: 'a.txt', added: 1, removed: 0, binary: false }]));
+    const againstHead = (await readNumstat(repo, null)).body as { entries: Array<{ path: string; added: number; removed: number; binary: boolean }>; truncated?: boolean };
+    expect(againstHead.truncated).toBeUndefined();
+    expect(againstHead.entries).toEqual(expect.arrayContaining([{ path: 'a.txt', added: 1, removed: 0, binary: false }]));
     expect(await readHeadSha(repo)).toEqual({ status: 200, body: { sha: head } });
     expect(await readHeadSha(join(root, 'outside'))).toEqual({ status: 200, body: { sha: null } });
+  });
+
+  it('caps readNumstat by item count and UTF-8 JSON bytes and marks truncated (#4669)', async () => {
+    const manyItems = Array.from({ length: MAX_REMOTE_NUMSTAT_ENTRIES + 5 }, (_, i) => ({
+      path: `f${i}.ts`, added: 1, removed: 0, binary: false,
+    }));
+    const spy = vi.spyOn(gitService, 'getDiffNumstat').mockResolvedValueOnce(manyItems);
+    try {
+      const reply = await readNumstat(repo, null);
+      expect(reply.status).toBe(200);
+      const body = reply.body as { entries: unknown[]; truncated?: boolean };
+      expect(body.entries).toHaveLength(MAX_REMOTE_NUMSTAT_ENTRIES);
+      expect(body.truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_NUMSTAT_BYTES);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const hugePaths = Array.from({ length: 120 }, (_, i) => ({
+      path: `${'a'.repeat(8_000)}-${i}.ts`, added: 1, removed: 0, binary: false,
+    }));
+    const byteSpy = vi.spyOn(gitService, 'getDiffNumstat').mockResolvedValueOnce(hugePaths);
+    try {
+      const reply = await readNumstat(repo, null);
+      expect(reply.status).toBe(200);
+      const body = reply.body as { entries: unknown[]; truncated?: boolean };
+      expect(body.entries.length).toBeGreaterThan(0);
+      expect(body.entries.length).toBeLessThan(hugePaths.length);
+      expect(body.truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_NUMSTAT_BYTES);
+    } finally {
+      byteSpy.mockRestore();
+    }
   });
 
   it('lists worktrees, naming the agent that owns one, in the spelling it registered', async () => {
@@ -120,12 +168,46 @@ describe('run reads for a paired controller (#4669)', () => {
       { id: 'plain' }, { id: 'missing', worktreePath: join(root, 'nope') },
       { id: 'owner', worktreePath: alias }, { id: 'second', worktreePath: join(root, 'agent-tree') },
     ]);
-    const entries = reply.body as Array<{ label: string; branch: string; agentId?: string; agentRoot?: string }>;
+    const body = reply.body as { entries: Array<{ label: string; branch: string; agentId?: string; agentRoot?: string }>; truncated?: boolean };
     expect(reply.status).toBe(200);
-    expect(entries.map((e) => [e.label, e.agentId, e.agentRoot])).toEqual(expect.arrayContaining([
+    expect(body.truncated).toBeUndefined();
+    expect(body.entries.map((e) => [e.label, e.agentId, e.agentRoot])).toEqual(expect.arrayContaining([
       ['repo', undefined, undefined], ['agent-tree', 'owner', alias], ['loose-tree', undefined, undefined],
     ]));
-    expect(entries).toHaveLength(3);
+    expect(body.entries).toHaveLength(3);
+  });
+
+  it('caps readWorktrees by item count and UTF-8 JSON bytes and marks truncated (#4669)', async () => {
+    const manyWorktrees = Array.from({ length: MAX_REMOTE_WORKTREES + 4 }, (_, i) => ({
+      path: `/wt/${i}`, label: `wt-${i}`, branch: `branch-${i}`, isBare: false,
+    }));
+    const spy = vi.spyOn(gitService, 'listWorktrees').mockResolvedValueOnce(manyWorktrees);
+    try {
+      const reply = await readWorktrees(repo, []);
+      expect(reply.status).toBe(200);
+      const body = reply.body as { entries: unknown[]; truncated?: boolean };
+      expect(body.entries).toHaveLength(MAX_REMOTE_WORKTREES);
+      expect(body.truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const hugeWorktrees = Array.from({ length: 64 }, (_, i) => ({
+      path: `/wt/${'p'.repeat(8_000)}-${i}`, label: `wt-${i}`, branch: 'main', isBare: false,
+    }));
+    const byteSpy = vi.spyOn(gitService, 'listWorktrees').mockResolvedValueOnce(hugeWorktrees);
+    try {
+      const reply = await readWorktrees(repo, []);
+      expect(reply.status).toBe(200);
+      const body = reply.body as { entries: unknown[]; truncated?: boolean };
+      expect(body.entries.length).toBeGreaterThan(0);
+      expect(body.entries.length).toBeLessThan(hugeWorktrees.length);
+      expect(body.truncated).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(body), 'utf-8')).toBeLessThanOrEqual(MAX_REMOTE_WORKTREES_BYTES);
+    } finally {
+      byteSpy.mockRestore();
+    }
   });
 
   it('names the GitHub repository without the remote’s address', async () => {

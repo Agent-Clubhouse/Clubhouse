@@ -193,6 +193,7 @@ import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
 import { cachedRepoKeys } from './project-repo-keys';
 import { NETWORK_MESSAGE_MAX_BYTES, NETWORK_PROTOCOL_VERSION, parseNetworkMessage, phoneMemberRecord } from '../../shared/annex-network-protocol';
 import { parseAgentAddress, routeOf } from '../../shared/agent-address';
+import { createDiagRedactor } from '../telemetry/diag-redaction';
 import * as annexEventBus from './annex-event-bus';
 import * as annexSettings from './annex-settings';
 import { annexNetworkProfile } from './annex-network-profile';
@@ -4472,9 +4473,66 @@ async function handleGitDiffRoute(ctx: AnnexRouteContext, match: RegExpMatchArra
   }
 }
 
+const MAX_GIT_ERROR_REPLY_CHARS = 256;
+
+function redactGitErrorMessage(raw: string): string {
+  const redactor = createDiagRedactor({ homeDir: os.homedir() });
+  let out = redactor.text(raw)
+    // Quoted absolute / home-anchored paths (may contain spaces).
+    .replace(/'(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^'\r\n]*'/gi, "'<path>'")
+    .replace(/"(?:<home>|\/(?!\/)|[A-Za-z]:[\\/]|\\\\)[^"\r\n]*"/gi, '"<path>"')
+    // Unquoted home-anchored, file://, Windows/UNC, and Unix absolute paths.
+    .replace(/<home>[^\s"'`<>|;:,)}\]]*/gi, '<path>')
+    .replace(/\bfile:\/\/[^\s"'`<>|;:,)}\]]+/gi, '<path>')
+    .replace(/(?:^|(?<=[\s"'=([,:]))[A-Za-z]:[\\/][^\s"'`<>|;:,)}\]]+/g, '<path>')
+    .replace(/(?:^|(?<=[\s"'=([,:]))\\\\[^\s"'`<>|;:,)}\]]+/g, '<path>')
+    .replace(/(?:^|(?<=[\s"'=([,:]))\/(?!\/)[^\s"'`<>|;:,)}\]]+/g, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (out.length > MAX_GIT_ERROR_REPLY_CHARS) {
+    out = `${out.slice(0, MAX_GIT_ERROR_REPLY_CHARS)}…`;
+  }
+  return out;
+}
+
+function formatGitFailure(err: unknown, fallback: string): gitRead.GitReadReply {
+  const code = err && typeof err === 'object' && 'code' in err ? (err as { code?: unknown }).code : undefined;
+  const killed = err && typeof err === 'object' && 'killed' in err ? (err as { killed?: unknown }).killed === true : false;
+  const msg = err instanceof Error ? err.message : '';
+
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || /maxBuffer/i.test(msg)) {
+    return { status: 413, body: { error: 'git_output_too_large' } };
+  }
+  if (code === 'ETIMEDOUT' || killed) {
+    return { status: 504, body: { error: 'git_timeout' } };
+  }
+  if (code === 'EACCES' || code === 'EPERM') {
+    return { status: 403, body: { error: 'git_permission_denied' } };
+  }
+  if (/not a git repository/i.test(msg)) {
+    return { status: 409, body: { error: 'not_git_repo' } };
+  }
+  if (/index\.lock|Unable to create .*\.lock/i.test(msg)) {
+    return { status: 409, body: { error: 'git_repo_locked' } };
+  }
+  if (/unknown revision|bad revision|bad object|not a valid object name/i.test(msg)) {
+    return { status: 404, body: { error: 'commit_not_found' } };
+  }
+  if (/ambiguous argument/i.test(msg)) {
+    return { status: 400, body: { error: 'invalid_ref' } };
+  }
+  if (code === 'ENOENT') {
+    return { status: 500, body: { error: 'git_not_available' } };
+  }
+
+  const redacted = msg ? redactGitErrorMessage(msg) : '';
+  return { status: 500, body: { error: redacted || fallback } };
+}
+
 /** A failure is answered under the same check as a result: Git's message is no more public than its output. */
 function sendGitFailure(ctx: AnnexRouteContext, err: unknown, fallback: string): void {
-  sendGitRead(ctx, { status: 500, body: { error: err instanceof Error ? err.message : fallback } });
+  appLog('core:annex', 'warn', 'Remote git read failed', { meta: { fallback, ...boundedErrorMeta(err) } });
+  sendGitRead(ctx, formatGitFailure(err, fallback));
 }
 
 /** A read that took more git after the target check answers only a peer that is still allowed. */
@@ -9664,7 +9722,12 @@ function socketStillPaired(ws: WebSocket): boolean {
 }
 
 function handleWsMessage(ws: WebSocket, data: string): void {
-  if (!socketStillPaired(ws)) return;
+  if (!socketStillPaired(ws)) {
+    if (wsAuthTypes.get(ws) === 'mtls' && ws.readyState === WebSocket.OPEN) {
+      ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
+    }
+    return;
+  }
   // `tc`: optional W3C traceparent from a controller with telemetry on (spec §7).
   let msg: { type?: string; payload?: Record<string, unknown>; since?: number; epoch?: unknown; tc?: unknown };
   try {
@@ -9789,6 +9852,11 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       }
       if (isOtherControllersShell(ws, agentId)) {
         sendPtyError(ws, 'pty:input', 'session_not_found', { agentId });
+        break;
+      }
+      // Recheck live mTLS + controlsThisMachine authorization immediately before each write, with no await in between (#4669).
+      if (!socketStillPaired(ws) || !controlStillAllowed(ws)) {
+        if (ws.readyState === WebSocket.OPEN) ws.close(PEER_REVOKED_CLOSE_CODE, 'peer_not_paired');
         break;
       }
       if (binary) ptyManager.writeBinary(agentId, inputData);
