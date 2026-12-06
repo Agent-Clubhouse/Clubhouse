@@ -1,0 +1,319 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DurableAgentConfig } from '../../shared/types';
+import type { DurableAgentAutoSelectionResult } from '../../shared/agent-auto-routing';
+
+const M = vi.hoisted(() => ({
+  durableConfig: null as DurableAgentConfig | null,
+  resolveWake: vi.fn<(args: unknown) => Promise<DurableAgentAutoSelectionResult>>(),
+  noteSwitch: vi.fn(),
+  chatStarts: [] as Array<{ providerId: string; model?: string; effort?: string; contextWindow?: string; resume?: boolean }>,
+  chatOutcome: 'chat' as 'chat' | 'failed',
+  contextWindowForLaunch: vi.fn(async () => ({ value: '1m' })),
+  updateDurableConfig: vi.fn(async () => {}),
+}));
+
+vi.mock('./durable-agent-auto-routing', () => ({
+  resolveDurableAgentWakeProvider: (...args: unknown[]) => M.resolveWake(args[0]),
+  noteDurableAgentAutoSwitch: (...args: unknown[]) => M.noteSwitch(...args),
+}));
+
+vi.mock('./config-pipeline', () => ({
+  stripClubhouseHooksFromFile: vi.fn(async () => false),
+  snapshotFile: vi.fn(),
+  restoreForAgent: vi.fn(),
+  getHooksConfigPath: vi.fn(() => null),
+  restoreAll: vi.fn(),
+}));
+vi.mock('./pty-manager', () => ({
+  spawn: vi.fn(),
+  gracefulKill: vi.fn(),
+  isRunning: vi.fn(() => false),
+  processIdentity: vi.fn(() => undefined),
+}));
+vi.mock('./headless-manager', () => ({
+  spawnHeadless: vi.fn(),
+  kill: vi.fn(),
+  isHeadless: vi.fn(() => false),
+  hasPid: () => true,
+}));
+vi.mock('./headless-settings', () => ({ getSpawnMode: vi.fn(() => 'interactive') }));
+vi.mock('./hook-server', () => ({ portEnv: vi.fn(() => ({})), waitReady: vi.fn(async () => 0) }));
+vi.mock('./mcp-bridge-starter', () => ({ ensureMcpBridge: vi.fn(async () => {}) }));
+vi.mock('./clubhouse-mcp/bridge-server', () => ({
+  waitReady: vi.fn(async () => 12345),
+  getCurrentAgentConnection: vi.fn(() => undefined),
+}));
+vi.mock('./context-window', () => ({ contextWindowForLaunch: (...args: unknown[]) => M.contextWindowForLaunch(...args) }));
+vi.mock('./provider-profiles-removed', () => ({ removedProfileStateDirs: vi.fn(async () => []) }));
+vi.mock('./agent-config', () => ({
+  initializeDurableProject: vi.fn(async () => {}),
+  getSessionHistory: vi.fn(async () => []),
+  removeSessionEntries: vi.fn(async () => {}),
+  getDurableConfig: vi.fn(async () => M.durableConfig),
+  peekCachedDurableConfig: () => M.durableConfig,
+  addSessionEntry: vi.fn(async () => {}),
+  updateSessionId: vi.fn(async () => {}),
+  updateDurableConfig: (...args: unknown[]) => M.updateDurableConfig(...args),
+}));
+vi.mock('./agent-settings-service', () => ({
+  readProjectAgentDefaults: vi.fn(async () => ({})),
+  readCommandPrefix: vi.fn(async () => undefined),
+  readLaunchWrapper: vi.fn(async () => undefined),
+  readDefaultMcps: vi.fn(async () => []),
+  readMcpConfigs: vi.fn(async () => ({})),
+  readCopilotHooksConfig: vi.fn(async () => undefined),
+}));
+vi.mock('./free-agent-settings', () => ({
+  getPermissionMode: vi.fn(() => 'auto'),
+  agentAccess: vi.fn(() => 'auto'),
+  accessForNewAgent: vi.fn(() => 'auto'),
+}));
+vi.mock('./chat-runtime-settings', () => ({
+  isChatEnabled: vi.fn(() => true),
+  resolveRuntimeMode: vi.fn(() => ({ mode: 'chat', driver: 'sdk' })),
+}));
+vi.mock('./agent-runtime/chat-spawn', () => ({
+  tryStartChatAgent: vi.fn(async (params: { model?: string; effort?: string; contextWindow?: string; resume?: boolean }, provider: { id: string }) => {
+    M.chatStarts.push({
+      providerId: provider.id,
+      model: params.model,
+      effort: params.effort,
+      contextWindow: params.contextWindow,
+      resume: params.resume,
+    });
+    return M.chatOutcome;
+  }),
+  announceChatStartFailure: vi.fn(),
+  cancelChatStart: vi.fn(),
+}));
+vi.mock('./agent-runtime', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./agent-runtime')>(),
+  getAgentRuntime: vi.fn(() => undefined),
+  isSessionNotFound: vi.fn(() => false),
+  takeChatStartFailure: vi.fn(() => undefined),
+}));
+vi.mock('./agent-runtime/chat-notices', () => ({
+  noteNextStartNotice: vi.fn(),
+}));
+vi.mock('./clubhouse-mcp/mcp-call-gate', () => ({
+  setMcpCaller: vi.fn(),
+  setMcpCallerQuick: vi.fn(),
+  setMcpCallerUnreadable: vi.fn(),
+  syncOrchestrationGate: vi.fn(async () => {}),
+  syncDispatcherGate: vi.fn(async () => {}),
+}));
+vi.mock('../orchestrators', () => {
+  const mkProvider = (id: string) => ({
+    id,
+    displayName: id,
+    conventions: { settingsFormat: 'json', mcpConfigFile: '.mcp.json' },
+    checkAvailability: vi.fn(async () => ({ available: true })),
+    getCapabilities: () => ({ permissions: true, headless: false, sessionHistory: true }),
+    getDefaultPermissions: () => [],
+    hasSession: vi.fn(async () => true),
+  });
+  const providers: Record<string, ReturnType<typeof mkProvider>> = {
+    'claude-code': mkProvider('claude-code'),
+    'codex-cli': mkProvider('codex-cli'),
+  };
+  return {
+    getProvider: (id: string) => providers[id],
+    getAllProviders: () => Object.values(providers),
+    isSessionCapable: () => true,
+    isHeadlessCapable: () => false,
+    isHookCapable: () => false,
+  };
+});
+vi.mock('./agent-registry', () => {
+  const map = new Map<string, Record<string, unknown>>();
+  return {
+    agentRegistry: {
+      register: (id: string, rec: Record<string, unknown>) => map.set(id, rec),
+      get: (id: string) => map.get(id),
+      untrack: (id: string) => map.delete(id),
+      setRuntime: vi.fn(),
+      setLaunchCap: vi.fn(),
+      setNonce: vi.fn(),
+    },
+    resolveOrchestrator: vi.fn(async (_projectPath: string, requested?: string) => {
+      const id = requested || 'claude-code';
+      return {
+        id,
+        displayName: id,
+        conventions: { settingsFormat: 'json', mcpConfigFile: '.mcp.json' },
+        checkAvailability: vi.fn(async () => ({ available: true })),
+        getCapabilities: () => ({ permissions: true, headless: false, sessionHistory: true }),
+        getDefaultPermissions: () => [],
+        hasSession: vi.fn(async () => true),
+      };
+    }),
+    readProjectOrchestrator: vi.fn(async () => 'claude-code'),
+    getAgentProjectPath: vi.fn(),
+    getAgentOrchestrator: vi.fn(),
+    getAgentNonce: vi.fn(),
+    untrackAgent: vi.fn((id: string) => map.delete(id)),
+  };
+});
+
+import { spawnAgent, withDurableAutoWakeSelection } from './agent-system';
+
+describe('durable agent fresh-session Auto wake integration (#4766)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    M.chatStarts = [];
+    M.chatOutcome = 'chat';
+    M.durableConfig = {
+      id: 'agent-1',
+      name: 'Lead',
+      color: 'indigo',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      orchestrator: 'claude-code',
+      model: 'opus',
+      effort: 'high',
+      contextWindow: '1m',
+      autoRouting: {
+        enabled: true,
+        providerOrder: ['claude-code', 'codex-cli'],
+        level: 'hard',
+      },
+    };
+  });
+
+  it('withDurableAutoWakeSelection applies switch provider/model/effort and clears stale model/effort on default/null', () => {
+    const base = {
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable' as const,
+      orchestrator: 'claude-code', model: 'opus', effort: 'high', resume: false,
+    };
+
+    const stay = withDurableAutoWakeSelection(base, {
+      action: 'stay', provider: 'claude-code', reason: 'current_healthy', policyVersion: 1, evaluations: [],
+    });
+    expect(stay).toEqual({ params: base, autoSwitched: false });
+
+    const switched = withDurableAutoWakeSelection(base, {
+      action: 'switch', provider: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', level: 'hard',
+      presetSource: 'builtin_mapping', verified: true, reason: 'current_quota_exhausted', policyVersion: 1, evaluations: [],
+    });
+    expect(switched.autoSwitched).toBe(true);
+    expect(switched.params).toMatchObject({
+      orchestrator: 'codex-cli', model: 'gpt-6.1-sol', effort: 'high', resume: false, sessionId: undefined,
+    });
+
+    const defaultModel = withDurableAutoWakeSelection(base, {
+      action: 'switch', provider: 'antigravity-cli', model: 'default', effort: null, level: 'medium',
+      presetSource: 'builtin_mapping', verified: true, reason: 'current_quota_exhausted', policyVersion: 1, evaluations: [],
+    });
+    expect(defaultModel.params.model).toBeUndefined();
+    expect(defaultModel.params.effort).toBeUndefined();
+  });
+
+  it('uses Auto selection on fresh wake without bleeding old model/effort/contextWindow or mutating agents.json', async () => {
+    M.resolveWake.mockResolvedValue({
+      action: 'switch',
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      policyVersion: 1,
+      evaluations: [],
+    });
+
+    await spawnAgent({
+      agentId: 'agent-1',
+      projectPath: '/proj',
+      cwd: '/proj',
+      kind: 'durable',
+      orchestrator: 'claude-code',
+      model: 'opus',
+      resume: false,
+    });
+
+    expect(M.resolveWake).toHaveBeenCalledTimes(1);
+    expect(M.chatStarts).toEqual([{
+      providerId: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      contextWindow: undefined,
+      resume: false,
+    }]);
+    expect(M.contextWindowForLaunch).not.toHaveBeenCalled();
+    expect(M.updateDurableConfig).not.toHaveBeenCalled();
+    expect(M.noteSwitch).toHaveBeenCalledWith('agent-1');
+  });
+
+  it('does not record a switch cooldown if the Auto-selected start fails', async () => {
+    M.chatOutcome = 'failed';
+    M.resolveWake.mockResolvedValue({
+      action: 'switch',
+      provider: 'codex-cli',
+      model: 'gpt-6.1-sol',
+      effort: 'high',
+      level: 'hard',
+      presetSource: 'builtin_mapping',
+      verified: true,
+      reason: 'current_quota_exhausted',
+      policyVersion: 1,
+      evaluations: [],
+    });
+
+    await spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'claude-code', model: 'opus', resume: false,
+    });
+
+    expect(M.noteSwitch).not.toHaveBeenCalled();
+  });
+
+  it('is completely inert when autoRouting is off, on resume, for helpers, or during pending providerMove bootstrap', async () => {
+    // 1. Off by default
+    M.durableConfig = { ...M.durableConfig!, autoRouting: undefined };
+    await spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'claude-code', model: 'opus', resume: false,
+    });
+    expect(M.resolveWake).not.toHaveBeenCalled();
+    expect(M.chatStarts[0]).toMatchObject({ providerId: 'claude-code', model: 'opus', effort: 'high', contextWindow: '1m' });
+
+    // 2. Resume of an existing session never switches provider
+    M.durableConfig = {
+      ...M.durableConfig!,
+      lastSessionId: 'sess-1',
+      autoRouting: { enabled: true, providerOrder: ['claude-code', 'codex-cli'], level: 'hard' },
+    };
+    await spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'claude-code', model: 'opus', resume: true, sessionId: 'sess-1',
+    });
+    expect(M.resolveWake).not.toHaveBeenCalled();
+
+    // 3. Helper agents (parentAgentId set) are excluded from durable Auto routing
+    M.durableConfig = { ...M.durableConfig!, parentAgentId: 'lead-1' };
+    await spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'claude-code', model: 'opus', resume: false,
+    });
+    expect(M.resolveWake).not.toHaveBeenCalled();
+
+    // 4. Pending Dispatcher providerMove bootstrap is preserved on wake
+    M.durableConfig = {
+      ...M.durableConfig!,
+      parentAgentId: undefined,
+      providerMove: {
+        previousProvider: 'claude-code',
+        targetProvider: 'codex-cli',
+        reason: 'quota_stall',
+        movedAt: '2026-12-05T12:00:00.000Z',
+        bootstrapPending: true,
+      },
+      orchestrator: 'codex-cli',
+    };
+    await spawnAgent({
+      agentId: 'agent-1', projectPath: '/proj', cwd: '/proj', kind: 'durable',
+      orchestrator: 'codex-cli', resume: false,
+    });
+    expect(M.resolveWake).not.toHaveBeenCalled();
+  });
+});
