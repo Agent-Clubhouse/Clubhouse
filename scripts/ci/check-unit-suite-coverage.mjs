@@ -1,13 +1,22 @@
 // File discovery only: no tests, setup hooks, provider calls or native apps run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
+
+/**
+ * Bounded real-I/O family currently classified into the named `io` project (#4526):
+ * cohesive `*.git.test.ts` suites that spawn real `git` under `src/main/` and share
+ * `main`'s exact aliases (`ws` mocked) and `setupFiles`.
+ */
+export const COVERED_IO_FAMILY_PATTERN = /\.git\.test\.ts$/;
+export const REAL_GIT_EXEC_PATTERN = /(?:execFile|spawn)(?:Sync)?\s*\(\s*['"]git['"]/;
+
 export const expectedHeavy = {
   transfer: [
     'main:src/main/services/agent-runtime/checkpoints.test.ts',
@@ -22,16 +31,162 @@ export const expectedHeavy = {
   ],
   producer: [
     'integration:test/annex-v2/handoff-producer-admission.test.ts',
+    'io:src/main/services/git-watcher.git.test.ts',
     'main:src/main/services/annex-server.test.ts',
     'main:src/main/services/clubhouse-mcp/tools/project-import-tools.test.ts',
     'main:src/main/services/git-service.branch.test.ts',
-    'main:src/main/services/git-watcher.git.test.ts',
     'main:src/main/services/handoff-git-bundle.test.ts',
     'main:src/main/services/handoff-git-receive.test.ts',
     'main:src/main/services/handoff-transfer-integration.test.ts',
     'main:src/main/services/project-import/service.test.ts',
   ],
 };
+
+/** @param {string} value */
+function escapeRegex(value) {
+  return value.replace(/[.+^$|()[\]\\]/g, '\\$&');
+}
+
+/**
+ * Deterministic POSIX glob matcher for Vitest project include/exclude patterns.
+ * Supports literal paths, `**`, `*`, `?`, and single-level `{a,b}` alternation.
+ * @param {string} file
+ * @param {string} pattern
+ * @returns {boolean}
+ */
+export function matchesProjectPattern(file, pattern) {
+  const normalizedFile = file.replaceAll('\\', '/').replace(/^\.\//, '');
+  const normalizedPattern = pattern.replaceAll('\\', '/').replace(/^\.\//, '');
+  let re = '^';
+  for (let i = 0; i < normalizedPattern.length; i += 1) {
+    if (normalizedPattern.startsWith('**/', i)) {
+      re += '(?:.*/)?';
+      i += 2;
+    } else if (normalizedPattern.startsWith('**', i)) {
+      re += '.*';
+      i += 1;
+    } else if (normalizedPattern[i] === '*') {
+      re += '[^/]*';
+    } else if (normalizedPattern[i] === '?') {
+      re += '[^/]';
+    } else if (normalizedPattern[i] === '{') {
+      const end = normalizedPattern.indexOf('}', i + 1);
+      if (end > i) {
+        const alts = normalizedPattern.slice(i + 1, end).split(',').map(escapeRegex);
+        re += `(?:${alts.join('|')})`;
+        i = end;
+      } else {
+        re += '\\{';
+      }
+    } else {
+      re += escapeRegex(normalizedPattern[i]);
+    }
+  }
+  re += '$';
+  return new RegExp(re).test(normalizedFile);
+}
+
+/**
+ * Evaluates a Vitest projects config array against repo-relative test file paths.
+ * @param {Array<{ test: { name: string, include?: string[], exclude?: string[] } }>} projects
+ * @param {string[]} allFiles
+ * @returns {string[]}
+ */
+export function selectProjectFiles(projects, allFiles) {
+  /** @type {string[]} */
+  const selected = [];
+  for (const project of projects) {
+    const includes = project.test.include ?? [];
+    const excludes = project.test.exclude ?? [];
+    for (const file of allFiles) {
+      if (
+        includes.some((pattern) => matchesProjectPattern(file, pattern))
+        && !excludes.some((pattern) => matchesProjectPattern(file, pattern))
+      ) {
+        selected.push(`${project.test.name}:${file}`);
+      }
+    }
+  }
+  return selected.sort();
+}
+
+/**
+ * Walks repository test directories (`src`, `scripts`, `test`) and returns sorted
+ * POSIX repo-relative paths for all `*.test.ts` and `*.test.tsx` files.
+ * @param {string} [baseRoot]
+ * @returns {string[]}
+ */
+export function listRepoTestFiles(baseRoot = root) {
+  /** @type {string[]} */
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'out' || entry.name === 'dist' || entry.name === '.webpack' || entry.name === '.clubhouse') {
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && /\.test\.tsx?$/.test(entry.name)) {
+        found.push(path.relative(baseRoot, full).split(path.sep).join('/'));
+      }
+    }
+  };
+  for (const top of ['src', 'scripts', 'test']) {
+    walk(path.join(baseRoot, top));
+  }
+  return found.sort();
+}
+
+/**
+ * Enforces omission, overlap, and real-git evidence controls for the covered `io`
+ * suite family (`*.git.test.ts`).
+ * @param {string[]} entries Sorted `${project}:${file}` entries from default discovery.
+ * @param {{ allTestFiles?: string[], readSource?: (file: string) => string }} [options]
+ * @returns {string[]}
+ */
+export function assertIoFamilyInventory(entries, options = {}) {
+  const byFile = new Map();
+  /** @type {string[]} */
+  const ioFiles = [];
+  for (const entry of entries) {
+    const sep = entry.indexOf(':');
+    assert.ok(sep > 0, `Invalid project/file entry: ${entry}`);
+    const projectName = entry.slice(0, sep);
+    const file = entry.slice(sep + 1);
+    const prev = byFile.get(file);
+    assert.equal(prev, undefined, `Duplicate project assignment for ${file}: ${prev} and ${projectName}`);
+    byFile.set(file, projectName);
+    if (projectName === 'io') {
+      assert.ok(
+        COVERED_IO_FAMILY_PATTERN.test(file),
+        `File ${file} is in project io without matching covered family ${COVERED_IO_FAMILY_PATTERN}`,
+      );
+      ioFiles.push(file);
+    } else if (COVERED_IO_FAMILY_PATTERN.test(file)) {
+      assert.fail(`Covered real-git file ${file} must belong to project io, found in ${projectName}`);
+    }
+  }
+  assert.ok(ioFiles.length > 0, 'Project io must cover at least one tracked real-git test file');
+  if (options.allTestFiles) {
+    const ioSet = new Set(ioFiles);
+    for (const file of options.allTestFiles) {
+      if (COVERED_IO_FAMILY_PATTERN.test(file)) {
+        assert.ok(ioSet.has(file), `Covered real-git file ${file} was omitted from project io`);
+      }
+    }
+  }
+  if (options.readSource) {
+    for (const file of ioFiles) {
+      const source = options.readSource(file);
+      assert.ok(
+        REAL_GIT_EXEC_PATTERN.test(source),
+        `File ${file} in project io does not show a real git execution call (${REAL_GIT_EXEC_PATTERN})`,
+      );
+    }
+  }
+  return ioFiles.sort();
+}
 
 export function keys(entries) {
   assert.ok(Array.isArray(entries), 'Vitest must return a file list');
@@ -65,6 +220,10 @@ function main() {
     if (process.argv[2]) {
       assert.deepEqual(all, keys(JSON.parse(readFileSync(process.argv[2], 'utf8'))), 'Default discovery changed from the captured baseline');
     }
+    const ioFiles = assertIoFamilyInventory(all, {
+      allTestFiles: listRepoTestFiles(root),
+      readSource: (file) => readFileSync(path.join(root, file), 'utf8'),
+    });
     const wrapper = ['--config=vitest.windows-unit.config.ts'];
     assert.deepEqual(list('wrapper-default', wrapper), all, 'The Windows wrapper default must match static standard discovery');
     const original = [1, 2].map(shard => list(`original-${shard}`, [`--shard=${shard}/2`]));
@@ -76,7 +235,7 @@ function main() {
     });
     assertPartition(all, original, 'Original shards');
     assertPartition(all, [...pooled, ...heavy], 'Pooled shards plus isolated suites');
-    console.log(`PASS: ${all.length} current project/files; original=${original.map(files => files.length).join('+')}; pooled=${pooled.map(files => files.length).join('+')}; isolated=${heavy.map(files => files.length).join('+')}; no omissions or overlaps.`);
+    console.log(`PASS: ${all.length} current project/files (io=${ioFiles.length}); original=${original.map(files => files.length).join('+')}; pooled=${pooled.map(files => files.length).join('+')}; isolated=${heavy.map(files => files.length).join('+')}; no omissions or overlaps.`);
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
   }
