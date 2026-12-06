@@ -12,7 +12,6 @@ import {
   createAnnexManagedWritesHost,
   MANAGED_PARITY_COMMITTED_ERROR,
   sanitizeManagedErrorMessage,
-  type AnnexManagedWritesDeps,
 } from './annex-managed-writes';
 import {
   addRemoteProjectPart,
