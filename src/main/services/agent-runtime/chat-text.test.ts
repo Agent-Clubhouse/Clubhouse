@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ChatEvent, ChatEventDataMap, ChatEventType } from '../../../shared/chat';
 import { CHAT_CONTRACT_VERSION } from '../../../shared/chat';
 import { chatEventsToText } from './chat-text';
+import { scrubInteractionText, summarizeQuestionEvent } from './pending-interaction-summary';
 
 let seq = 0;
 function ev<T extends ChatEventType>(type: T, data: ChatEventDataMap[T]): ChatEvent {
@@ -265,5 +266,36 @@ describe('chatEventsToText', () => {
     expect(headerLine).toMatch(/^\[question\] \(routed to Orchestrator-Z+/);
     expect(headerLine.length).toBeLessThan(260);
     expect(headerLine).toContain('truncated');
+  });
+
+  it('scrubs 200k-char identifier, quoted, and dotted runs in linear time without ReDoS while still redacting secrets (#4751)', () => {
+    const adversarial = [
+      'a'.repeat(200_000),
+      `"${'b'.repeat(200_000)}"`,
+      'c.'.repeat(100_000),
+      'DB_PASSWORD=hunter2 GITHUB_TOKEN=raw_gh_123 {"openaiApiKey":"raw_oa_123"} Authorization: Token raw_tok_123 Auth: Choose flow.',
+    ].join(' ');
+
+    const t0 = performance.now();
+    const out = scrubInteractionText(adversarial);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(500);
+    expect(out).toContain('Auth: Choose flow.');
+    expect(out).not.toContain('hunter2');
+    expect(out).not.toContain('raw_gh_123');
+    expect(out).not.toContain('raw_oa_123');
+    expect(out).not.toContain('raw_tok_123');
+
+    // Defense in depth: pre-cut before scrubbing preserves truncated flag on huge prompts.
+    const hugePrompt = 'a'.repeat(200_000);
+    const t1 = performance.now();
+    const summary = summarizeQuestionEvent(ev('question', {
+      requestId: 'q-redos',
+      questions: [{ id: 'q1', prompt: hugePrompt, allowFreeText: true }],
+    }) as Extract<ChatEvent, { type: 'question' }>);
+    expect(performance.now() - t1).toBeLessThan(500);
+    expect(summary?.truncated).toBe(true);
+    expect(summary?.questions[0].prompt).toContain('truncated');
   });
 });

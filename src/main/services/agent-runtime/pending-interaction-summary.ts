@@ -61,6 +61,10 @@ export interface PendingPermissionSummary {
 }
 
 const SECRET_ASSIGNMENT_NAME = String.raw`(?:(?:access|refresh|id|auth|session|bearer)[_-]?)?token|(?:client[_-]?)?secret(?:[_-]?key)?|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|authorization|cookie|account[_-]?key|shared[_-]?access[_-]?key|pwd`;
+/** Anchored at the end of a captured key name so assignment/JSON scans stay strictly linear O(n). */
+const SECRET_KEY_SUFFIX_RE = new RegExp(`(?:${SECRET_ASSIGNMENT_NAME})$`, 'i');
+const QUOTED_JSON_PAIR_RE = /(["'])([A-Za-z0-9_-]+)\1(\s*:\s*)(["'])(?:(?!\4)[^\n])*\4/g;
+const ENV_ASSIGNMENT_RE = /(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(\s*=\s*)(?:(["'])(?:(?!\3)[^\n])*\3|(?![<"'])[^\s"'&,;}]+)/g;
 
 /**
  * High-confidence secret patterns safe for agent-authored natural language:
@@ -68,20 +72,15 @@ const SECRET_ASSIGNMENT_NAME = String.raw`(?:(?:access|refresh|id|auth|session|b
  * URL userinfo, CLI secret flags, prefixed `KEY=value` assignments, and
  * prefixed/camelCase quoted JSON secret fields without mangling ordinary prose
  * such as "Auth: Choose authentication flow" or "Token: standard OAuth flow".
+ * Every pattern is anchored/bounded so scanning runs in linear O(n) time.
  */
 const PROSE_SECRET_RES: Array<[RegExp, string]> = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   [/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, `$1 ${REDACTED}`],
   [/\b(authorization\s*:\s*(?:token|api[_-]?key)\s+)(["'])(?:(?!\2)[^\n])*\2/gi, `$1$2${REDACTED}$2`],
   [/\b(authorization\s*:\s*(?:token|api[_-]?key)\s+)(?![<"'])[^\s"'&,;}]+/gi, `$1${REDACTED}`],
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:"']+:[^\s/@"']+@/gi, `$1${REDACTED}@`],
+  [/(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^\s/@:"']+:[^\s/@"']+@/gi, `$1${REDACTED}@`],
   [/(--(?:api[_-]?key|token|password|secret|auth[_-]?token))(\s+|=)(?!<)\S+/gi, `$1$2${REDACTED}`],
-  // Quoted JSON / structured key-value (including prefixed and camelCase keys):
-  // `"db_password": "secret"`, `"githubToken": "abc"`, `"openaiApiKey": "xyz"`
-  [new RegExp(`(["'][A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})["']\\s*:\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
-  // Explicit `KEY=value` assignments (including prefixed env vars like DB_PASSWORD=, GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=)
-  [new RegExp(`([A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(["'])(?:(?!\\2)[^\\n])*\\2`, 'gi'), `$1$2${REDACTED}$2`],
-  [new RegExp(`([A-Za-z0-9_-]*(?:${SECRET_ASSIGNMENT_NAME})\\s*=\\s*)(?![<"'])[^\\s"'&,;}]+`, 'gi'), `$1${REDACTED}`],
   // Well-known token and key formats (diag-redaction + handoff-secrets)
   [/\bsk-(?:(?:proj|svcacct|ant-api\d{2})-)?[A-Za-z0-9_-]{16,}/g, REDACTED],
   [/\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g, REDACTED],
@@ -95,17 +94,59 @@ const PROSE_SECRET_RES: Array<[RegExp, string]> = [
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
 ];
 
+function isSecretAssignmentKey(key: string): boolean {
+  // Check only the tail so even an unusually long key tests in constant time.
+  const tail = key.length > 64 ? key.slice(-64) : key;
+  return SECRET_KEY_SUFFIX_RE.test(tail);
+}
+
 /** Scrub secrets from agent-authored prose while keeping normal phrasing as the user sees it. */
 export function scrubInteractionText(input: string): string {
   if (!input) return input;
   let out = input;
+  // Quoted JSON / structured key-value (including prefixed and camelCase keys):
+  // `"db_password": "secret"`, `"githubToken": "abc"`, `"openaiApiKey": "xyz"`
+  out = out.replace(QUOTED_JSON_PAIR_RE, (match, keyQuote: string, key: string, sep: string, valQuote: string) =>
+    (isSecretAssignmentKey(key) ? `${keyQuote}${key}${keyQuote}${sep}${valQuote}${REDACTED}${valQuote}` : match));
+  // Explicit `KEY=value` assignments (including prefixed env vars like DB_PASSWORD=, GITHUB_TOKEN=, AWS_SECRET_ACCESS_KEY=)
+  out = out.replace(ENV_ASSIGNMENT_RE, (match, key: string, sep: string, valQuote?: string) => {
+    if (!isSecretAssignmentKey(key)) return match;
+    return valQuote ? `${key}${sep}${valQuote}${REDACTED}${valQuote}` : `${key}${sep}${REDACTED}`;
+  });
   for (const [re, sub] of PROSE_SECRET_RES) out = out.replace(re, sub);
   return out;
 }
 
+const PRE_SCRUB_SLACK = 256;
+
+/**
+ * Defense in depth: pre-slice huge strings to a small multiple of `maxChars`
+ * before running regex scrubbers so a secret crossing `maxChars` is still
+ * whole when scrubbed, while preserving the `truncated` flag.
+ */
+function scrubAndBound(
+  input: string,
+  maxChars: number,
+  scrubber: (value: string) => string = scrubInteractionText,
+): { text: string; truncated: boolean } {
+  if (!input) return { text: input, truncated: false };
+  const preCutLimit = Math.max(maxChars * 2, maxChars + PRE_SCRUB_SLACK);
+  const preTruncated = input.length > preCutLimit;
+  let slice = preTruncated ? input.slice(0, preCutLimit) : input;
+  if (preTruncated && slice.length > 0 && slice.charCodeAt(slice.length - 1) >= 0xd800 && slice.charCodeAt(slice.length - 1) <= 0xdbff) {
+    slice = slice.slice(0, -1);
+  }
+  const scrubbed = scrubber(slice);
+  const bounded = boundText(scrubbed, maxChars);
+  if (preTruncated && !bounded.truncated) {
+    return { text: `${bounded.text}${TRUNCATED_SUFFIX}`, truncated: true };
+  }
+  return bounded;
+}
+
 /** Scrub and bound a routedTo agent display name for rendered transcripts and summaries. */
 export function formatRoutedToName(name: string): string {
-  return boundText(scrubInteractionText(name), MAX_HEADER_CHARS).text;
+  return scrubAndBound(name, MAX_HEADER_CHARS).text;
 }
 
 /** Scrub secrets from structured tool/permission details (commands, headers, rawInput). */
@@ -136,8 +177,8 @@ export interface FormatQuestionLinesOptions {
 export function formatQuestionLines(questions: readonly ChatQuestion[], opts: FormatQuestionLinesOptions = {}): string[] {
   const { scrub = false, bounded = false, showFreeTextWithoutOptions = false } = opts;
   const clean = (value: string, maxChars: number): string => {
-    const scrubbed = scrub ? scrubInteractionText(value) : value;
-    return bounded ? boundText(scrubbed, maxChars).text : scrubbed;
+    if (bounded) return scrub ? scrubAndBound(value, maxChars).text : boundText(value, maxChars).text;
+    return scrub ? scrubInteractionText(value) : value;
   };
   const limit = bounded ? MAX_QUESTIONS_PER_EVENT : questions.length;
   const kept = questions.slice(0, limit);
@@ -186,11 +227,11 @@ export function formatQuestionResolvedLines(
   for (const [key, rawValue] of entries.slice(0, MAX_QUESTIONS_PER_EVENT)) {
     const question = priorQuestions?.find((q) => q.id === key);
     const labelSource = question?.header || question?.prompt || key;
-    const label = boundText(scrubInteractionText(labelSource), MAX_HEADER_CHARS).text;
+    const label = scrubAndBound(labelSource, MAX_HEADER_CHARS).text;
     const values = Array.isArray(rawValue) ? rawValue : [rawValue];
     const renderedValues = values
       .slice(0, MAX_OPTIONS_PER_QUESTION)
-      .map((v) => quote(boundText(scrubInteractionText(resolveOptionLabel(question, String(v))), MAX_ANSWER_CHARS).text));
+      .map((v) => quote(scrubAndBound(resolveOptionLabel(question, String(v)), MAX_ANSWER_CHARS).text));
     if (values.length > MAX_OPTIONS_PER_QUESTION) {
       renderedValues.push(`(+${values.length - MAX_OPTIONS_PER_QUESTION} more)`);
     }
@@ -209,7 +250,7 @@ export function formatQuestionResolvedLines(
 
 function redactRawInput(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined) return undefined;
-  if (typeof value === 'string') return boundText(scrubStructuredDetail(value), MAX_DETAIL_CHARS).text;
+  if (typeof value === 'string') return scrubAndBound(value, MAX_DETAIL_CHARS, scrubStructuredDetail).text;
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (depth >= 2) return '[…]';
   if (Array.isArray(value)) {
@@ -246,8 +287,7 @@ function summarizeContentBlocks(blocks: readonly ToolCallContent[] | undefined):
 function buildPermissionDetail(data: ChatEventDataMap['permission_request']): { detail?: string; truncated: boolean } {
   const fromContent = summarizeContentBlocks(data.content);
   if (fromContent) {
-    const scrubbed = scrubStructuredDetail(fromContent);
-    const bounded = boundText(scrubbed, MAX_DETAIL_CHARS);
+    const bounded = scrubAndBound(fromContent, MAX_DETAIL_CHARS, scrubStructuredDetail);
     return { detail: bounded.text, truncated: bounded.truncated };
   }
   if (data.rawInput !== undefined) {
@@ -255,7 +295,7 @@ function buildPermissionDetail(data: ChatEventDataMap['permission_request']): { 
     if (redacted !== undefined) {
       const serialized = typeof redacted === 'string' ? redacted : JSON.stringify(redacted);
       if (serialized && serialized !== '{}') {
-        const bounded = boundText(scrubStructuredDetail(serialized), MAX_DETAIL_CHARS);
+        const bounded = scrubAndBound(serialized, MAX_DETAIL_CHARS, scrubStructuredDetail);
         return { detail: bounded.text, truncated: bounded.truncated };
       }
     }
@@ -265,16 +305,16 @@ function buildPermissionDetail(data: ChatEventDataMap['permission_request']): { 
 
 /** Format a permission_request event as bounded, secret-scrubbed plain-text lines (strictly read-only). */
 export function formatPermissionRequestLines(data: ChatEventDataMap['permission_request']): string[] {
-  const title = boundText(scrubStructuredDetail(data.title ?? 'Permission requested'), MAX_TITLE_CHARS).text;
+  const title = scrubAndBound(data.title ?? 'Permission requested', MAX_TITLE_CHARS, scrubStructuredDetail).text;
   const lines = [`[needs permission] ${title}`];
   if (data.description) {
-    const desc = boundText(scrubStructuredDetail(data.description), MAX_DESCRIPTION_CHARS).text;
+    const desc = scrubAndBound(data.description, MAX_DESCRIPTION_CHARS, scrubStructuredDetail).text;
     if (desc && desc !== title) lines.push(`  ${desc}`);
   }
   if (data.reason?.summary) {
-    const summary = boundText(scrubStructuredDetail(data.reason.summary), MAX_REASON_CHARS).text;
+    const summary = scrubAndBound(data.reason.summary, MAX_REASON_CHARS, scrubStructuredDetail).text;
     const reasonDetail = data.reason.detail && data.reason.detail !== data.reason.summary
-      ? ` (${boundText(scrubStructuredDetail(data.reason.detail), MAX_REASON_CHARS).text})`
+      ? ` (${scrubAndBound(data.reason.detail, MAX_REASON_CHARS, scrubStructuredDetail).text})`
       : '';
     lines.push(`  Reason: ${summary}${reasonDetail}`);
   }
@@ -337,7 +377,7 @@ export function summarizeQuestionEvent(
 
   let routedName: string | undefined;
   if (typeof event.data.routedTo?.name === 'string' && event.data.routedTo.name) {
-    const charBounded = boundText(scrubInteractionText(event.data.routedTo.name), MAX_HEADER_CHARS);
+    const charBounded = scrubAndBound(event.data.routedTo.name, MAX_HEADER_CHARS);
     const byteBounded = boundStringToJsonBytes(charBounded.text, Math.min(512, Math.max(64, Math.floor(maxBytes / 8))));
     if (charBounded.truncated || byteBounded.truncated) truncated = true;
     routedName = byteBounded.text || undefined;
@@ -347,12 +387,12 @@ export function summarizeQuestionEvent(
   for (let qi = 0; qi < keptQuestions.length; qi++) {
     const q = keptQuestions[qi];
     const remainingAfterThis = rawQuestions.length - (qi + 1);
-    const promptRes = boundText(scrubInteractionText(String(q.prompt ?? '')), MAX_PROMPT_CHARS);
+    const promptRes = scrubAndBound(String(q.prompt ?? ''), MAX_PROMPT_CHARS);
     let itemTruncated = promptRes.truncated;
 
     let header: string | undefined;
     if (typeof q.header === 'string' && q.header) {
-      const headerRes = boundText(scrubInteractionText(q.header), MAX_HEADER_CHARS);
+      const headerRes = scrubAndBound(q.header, MAX_HEADER_CHARS);
       if (headerRes.truncated) itemTruncated = true;
       header = headerRes.text;
     }
@@ -408,11 +448,11 @@ export function summarizeQuestionEvent(
       const fittedOptions: PendingQuestionOptionSummary[] = [];
       for (let oi = 0; oi < keptOpts.length; oi++) {
         const o = keptOpts[oi];
-        const labelRes = boundText(scrubInteractionText(String(o.label ?? '')), MAX_OPTION_LABEL_CHARS);
+        const labelRes = scrubAndBound(String(o.label ?? ''), MAX_OPTION_LABEL_CHARS);
         let optTruncated = labelRes.truncated;
         let description: string | undefined;
         if (typeof o.description === 'string' && o.description) {
-          const descRes = boundText(scrubInteractionText(o.description), MAX_OPTION_DESC_CHARS);
+          const descRes = scrubAndBound(o.description, MAX_OPTION_DESC_CHARS);
           if (descRes.truncated) optTruncated = true;
           description = descRes.text;
         }
@@ -466,19 +506,19 @@ export function summarizePermissionRequest(
   const data = event.data;
   if (!data || typeof data.title !== 'string' || !data.title) return undefined;
   let truncated = false;
-  const titleRes = boundText(scrubStructuredDetail(data.title), MAX_TITLE_CHARS);
+  const titleRes = scrubAndBound(data.title, MAX_TITLE_CHARS, scrubStructuredDetail);
   if (titleRes.truncated) truncated = true;
 
   let description: string | undefined;
   if (typeof data.description === 'string' && data.description) {
-    const descRes = boundText(scrubStructuredDetail(data.description), MAX_DESCRIPTION_CHARS);
+    const descRes = scrubAndBound(data.description, MAX_DESCRIPTION_CHARS, scrubStructuredDetail);
     if (descRes.truncated) truncated = true;
     if (descRes.text !== titleRes.text) description = descRes.text;
   }
 
   let reason: string | undefined;
   if (typeof data.reason?.summary === 'string' && data.reason.summary) {
-    const reasonRes = boundText(scrubStructuredDetail(data.reason.summary), MAX_REASON_CHARS);
+    const reasonRes = scrubAndBound(data.reason.summary, MAX_REASON_CHARS, scrubStructuredDetail);
     if (reasonRes.truncated) truncated = true;
     reason = reasonRes.text;
   }
@@ -487,7 +527,7 @@ export function summarizePermissionRequest(
   if (detailRes.truncated) truncated = true;
 
   const toolName = typeof data.toolName === 'string' && data.toolName
-    ? boundText(scrubStructuredDetail(data.toolName), MAX_HEADER_CHARS).text
+    ? scrubAndBound(data.toolName, MAX_HEADER_CHARS, scrubStructuredDetail).text
     : undefined;
 
   const summary: PendingPermissionSummary = {
