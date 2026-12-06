@@ -648,12 +648,26 @@ describe('annex-server', () => {
         const acted: string[] = [];
         let release!: () => void;
         let holdNext = true;
-        vi.mocked(ptyManagerModule.spawnShell).mockImplementation((async (id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
-          if (holdNext) { holdNext = false; await new Promise<void>((resolve) => { release = resolve; }); }
-          opts?.beforeSpawn?.();
-          acted.push(`replace-and-spawn:${id}`);
+        let held: Promise<void> | undefined;
+        vi.mocked(ptyManagerModule.spawnShell).mockImplementation(((id: string, _cwd: string, opts?: { beforeSpawn?: () => void }) => {
+          const run = (async () => {
+            if (holdNext) { holdNext = false; await new Promise<void>((resolve) => { release = resolve; }); }
+            opts?.beforeSpawn?.();
+            acted.push(`replace-and-spawn:${id}`);
+          })();
+          held ??= run;
+          return run;
         }) as never);
-        return { acted, release: () => release() };
+        return {
+          acted,
+          release: () => release(),
+          /**
+           * Resolves once the held (first) spawn's own promise has settled. Its handler awaited that
+           * promise at the call, before this registers, so the handler's synchronous continuation (its
+           * catch or its after-spawn tail) has already run by the time this resolves.
+           */
+          heldSpawnSettled: () => held!.then(() => undefined, () => undefined),
+        };
       }
 
         it('A disconnects mid-spawn and B starts the same id: A\'s spawn never replaces B\'s shell', async () => {
@@ -668,7 +682,7 @@ describe('annex-server', () => {
           b.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
           await vi.waitFor(() => expect(sent(b).some((f) => f.type === 'pty:spawn-shell:ack')).toBe(true));
           leaf.release();
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await leaf.heldSpawnSettled();
           expect(leaf.acted).toEqual(['replace-and-spawn:X']);
           expect(annexServer._testing.shellOwners.get('X')).toBe(b);
           const onData = vi.mocked(annexEventBus.onPtyData).mock.calls.at(-1)![0];
@@ -687,7 +701,7 @@ describe('annex-server', () => {
           a.emit('message', JSON.stringify({ type: 'pty:spawn-shell', payload: { sessionId: 'X', projectId: 'p' } }));
           await vi.waitFor(() => expect(sent(a).some((f) => f.type === 'pty:spawn-shell:ack')).toBe(true));
           leaf.release();
-          await new Promise((resolve) => setTimeout(resolve, 20));
+          await leaf.heldSpawnSettled();
           expect(leaf.acted).toEqual(['replace-and-spawn:X']);
           expect(annexServer._testing.shellOwners.get('X')).toBe(a);
         });
