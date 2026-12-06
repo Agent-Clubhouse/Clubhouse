@@ -6,9 +6,9 @@
  * infinite re-render console errors.
  *
  * Issue #233 — Consolidated from smoke.spec.ts + PR #257. Runs on the new
- * layout, and on classic in the Classic layout E2E job (#2843).
+ * layout through its existing E2E shard and macOS smoke selectors.
  */
-import { test, expect, _electron as electron, Page } from '@playwright/test';
+import { test, expect, _electron as electron, Page, ConsoleMessage } from '@playwright/test';
 import { launchApp } from './launch';
 import {
   FIXTURE_SMOKE,
@@ -24,6 +24,7 @@ import {
   selectProject,
 } from './smoke-helpers';
 import { isNewLayout } from './layout';
+import { replayCompleteStartupHistory } from './startup-history';
 
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let window: Page;
@@ -33,13 +34,63 @@ const consoleErrors: string[] = [];
 
 test.beforeAll(async () => {
   ({ electronApp, window } = await launchApp({ preserveFirstLoad: true }));
-  await assertRunLayout(window);
-
-  window.on('console', (msg) => {
-    if (msg.type() === 'error') {
-      consoleErrors.push(msg.text());
-    }
+  const startupConsoleErrors: string[] = [];
+  const startupPageErrors: string[] = [];
+  let startup = true;
+  // The launch primitive returns after load. Include the default first page as
+  // well as the selected renderer; its buffered history covers that early gap.
+  const pages = [...new Set([await electronApp.firstWindow(), window])];
+  const collectors = pages.map(page => {
+    const seenMessages = new Set<string>();
+    const seenErrors = new Set<string>();
+    const consoleMessage = (message: ConsoleMessage) => {
+      if (message.type() !== 'error') return;
+      const location = message.location();
+      const key = JSON.stringify([message.timestamp(), message.text(), location.url, location.lineNumber, location.columnNumber]);
+      if (seenMessages.has(key)) return;
+      seenMessages.add(key);
+      if (page === window) consoleErrors.push(message.text());
+      if (startup) startupConsoleErrors.push(message.text());
+    };
+    const pageError = (error: Error) => {
+      const key = JSON.stringify([error.name, error.message, error.stack]);
+      if (seenErrors.has(key)) return;
+      seenErrors.add(key);
+      if (startup) startupPageErrors.push(error.message);
+    };
+    // Attach all live listeners before any asynchronous history request; merging
+    // by stable message/error fields deduplicates overlap with those listeners.
+    page.on('console', consoleMessage);
+    page.on('pageerror', pageError);
+    return { page, consoleMessage, pageError };
   });
+  const root = window.locator('#root');
+  await expect(root).toBeVisible({ timeout: 10_000 });
+  const initialContent = await root.evaluate((el: HTMLElement) => ({ children: el.children.length, text: el.innerText.trim() }));
+  expect(initialContent.children).toBeGreaterThan(0);
+  expect(initialContent.text.length).toBeGreaterThan(0);
+  for (const collector of collectors) {
+    const [messages, errors] = await Promise.all([
+      collector.page.consoleMessages({ filter: 'all' }),
+      collector.page.pageErrors({ filter: 'all' }),
+    ]);
+    replayCompleteStartupHistory(messages, errors, collector.consoleMessage, collector.pageError);
+  }
+  await assertRunLayout(window);
+  // Preserve app-launch's deferred-startup negative-observation window. The
+  // boundary ends here, before any navigation; later guards keep their scope.
+  await window.waitForTimeout(2_000);
+  startup = false;
+  for (const collector of collectors) {
+    collector.page.off('pageerror', collector.pageError);
+    if (collector.page !== window) collector.page.off('console', collector.consoleMessage);
+  }
+  const criticalErrors = startupConsoleErrors.filter(
+    e => !e.includes('DevTools') && !e.includes('source map') &&
+      !e.includes('favicon') && !e.includes('Autofill'),
+  );
+  expect(criticalErrors).toEqual([]);
+  expect(startupPageErrors).toEqual([]);
 });
 
 test.afterAll(async () => {
