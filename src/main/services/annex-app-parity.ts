@@ -1227,8 +1227,13 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
         : refuse(409, 'feedback_connect_failed');
     }
 
+    const validInviteShape = /^[A-Za-z0-9_-]{43}$/.test(invitation.trim());
     const committed = result.connected === true
-      || (passedPreCommitCheck && (result.status.notice === 'connection-uncertain' || result.status.notice === 'enrollment-response-rejected'));
+      || (passedPreCommitCheck && validInviteShape && (
+        result.status.notice === 'access-required'
+        || result.status.notice === 'connection-uncertain'
+        || result.status.notice === 'enrollment-response-rejected'
+      ));
     if (!authorized()) {
       return committed
         ? committedRevoked('feedback_committed_connection_changed')

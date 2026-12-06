@@ -1333,5 +1333,37 @@ describe('annex-app-parity host handlers', () => {
       body: { error: 'feedback_committed_connection_changed', committed: true },
       committed: true,
     });
+
+    // Denied valid-shape invite that persists access-required marks committed and returns 409 (not 403) on auth drop
+    const deniedStatus: FeedbackStatus = {
+      ...deps.getStoppedFeedbackStatus(),
+      started: true,
+      state: 'access-required',
+      notice: 'access-required',
+    };
+    const deniedHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        assertAuthorized?.();
+        return { connected: false, status: deniedStatus };
+      }),
+    }));
+    const deniedOk = await deniedHost.connectFeedback({ invitation: placeholderInvite }, () => true);
+    expect(deniedOk.status).toBe(200);
+    expect(deniedOk.committed).toBe(true);
+    expect((deniedOk.body as { connected: boolean; status: FeedbackStatus }).connected).toBe(false);
+
+    const deniedRevokedHost = createAnnexAppParityHost(makeDeps({
+      connectFeedback: vi.fn(async (_inv, assertAuthorized) => {
+        assertAuthorized?.();
+        authed = false;
+        return { connected: false, status: deniedStatus };
+      }),
+    }));
+    authed = true;
+    expect(await deniedRevokedHost.connectFeedback({ invitation: placeholderInvite }, () => authed)).toEqual({
+      status: 409,
+      body: { error: 'feedback_committed_connection_changed', committed: true },
+      committed: true,
+    });
   });
 });
