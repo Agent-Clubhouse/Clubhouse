@@ -2,11 +2,13 @@ import { useOperationReceipt } from '../../../utils/use-operation-receipt';
 import React, { useEffect, useState, useCallback, useRef, useMemo, useSyncExternalStore } from 'react';
 import type { PluginContext, PluginAPI, PluginModule } from '../../../../shared/plugin-types';
 import type { GitInfo, GitLogEntry, GitStatusFile } from '../../../../shared/types';
+import type { RemoteWorktreeEntry } from '../../../../shared/remote-worktree';
 import { GitStatusReadError } from './GitStatusReadError';
-import { gitState, gitStateFor, resetScopedGitState } from './state';
+import { gitState, gitStateFor, gitWorktreeSelection, resetScopedGitState } from './state';
 import { GitCanvasWidget } from './GitCanvasWidget';
 import { useGitScope } from './useGitScope';
-import { createGitOps } from './remote-git';
+import { createGitOps, isRemoteProjectId, parseRemoteGitProject } from './remote-git';
+import { listRemoteWorktrees, selectableWorktrees, unownedWorktrees } from '../canvas/remote-worktrees';
 
 const GIT_POLL_INTERVAL_MS = 3000;
 
@@ -83,26 +85,57 @@ function useGitState(gitState: ReturnType<typeof gitStateFor>) {
   };
 }
 
+function useSelectedGitWorktree(projectId: string | undefined): string | null {
+  const subscribe = useCallback((cb: () => void) => gitWorktreeSelection.subscribe(cb), []);
+  const get = useCallback(() => gitWorktreeSelection.get(projectId), [projectId]);
+  return useSyncExternalStore(subscribe, get);
+}
+
 // ── Sidebar Panel ────────────────────────────────────────────────────
 
 export function SidebarPanel({ api }: { api: PluginAPI }) {
   const scope = useGitScope(api.context.projectId);
-  const targetKey = JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
-  return h(ScopedSidebarPanel, { api, key: targetKey, targetKey });
+  const remote = !!(api.context.projectId && isRemoteProjectId(api.context.projectId));
+  const selectedWorktreeId = useSelectedGitWorktree(remote ? api.context.projectId : undefined);
+  const targetKey = selectedWorktreeId
+    ? JSON.stringify([api.context.projectId, 'worktree', selectedWorktreeId])
+    : JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
+  return h(ScopedSidebarPanel, { api, key: targetKey, targetKey, selectedWorktreeId });
 }
 
-function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: string }) {
+function ScopedSidebarPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
   const gitState = gitStateFor(targetKey);
   const { gitInfo, commitLog, commitMessage, expandedSections } = useGitState(gitState);
   const projectId = api.context.projectId;
-  // New chrome: the repository follows the sidebar selection (agent worktree or project root).
+  // New chrome: the repository follows the sidebar selection (agent worktree or project root),
+  // or an explicit host worktree selector override for remote projects (including unowned worktrees).
   const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const git = useMemo(() => createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked), [projectPath, projectId, scope?.agentId, scope?.blocked]);
+  const [remoteWorktrees, setRemoteWorktrees] = useState<RemoteWorktreeEntry[]>([]);
+  const remoteTarget = useMemo(() => parseRemoteGitProject(projectId), [projectId]);
+
+  const git = useMemo(
+    () => selectedWorktreeId
+      ? createGitOps(projectPath, projectId, undefined, false, selectedWorktreeId)
+      : createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked),
+    [projectPath, projectId, scope?.agentId, scope?.blocked, selectedWorktreeId],
+  );
 
   const currentGit = useRef(git);
   currentGit.current = git;
+
+  const fetchRemoteWorktrees = useCallback(() => {
+    if (!remoteTarget) { setRemoteWorktrees([]); return; }
+    let active = true;
+    listRemoteWorktrees(remoteTarget.satelliteId, remoteTarget.origProjectId)
+      .then((entries) => { if (active) setRemoteWorktrees(entries); })
+      .catch(() => { if (active) setRemoteWorktrees([]); });
+    return () => { active = false; };
+  }, [remoteTarget]);
+
+  // Fetch host worktrees before git log/info polling so selection options populate cleanly.
+  useEffect(() => fetchRemoteWorktrees(), [fetchRemoteWorktrees]);
 
   // A different repository (scope change) invalidates the selected file and commit.
   const lastRepoRef = useRef(projectPath);
@@ -144,10 +177,10 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
   }, [fetchGitInfo, fetchLog]);
 
   useEffect(() => {
-    const refresh = () => { fetchGitInfo(); fetchLog(); };
+    const refresh = () => { fetchRemoteWorktrees(); fetchGitInfo(); fetchLog(); };
     refreshAction = refresh;
     return () => { if (refreshAction === refresh) refreshAction = null; };
-  }, [fetchGitInfo, fetchLog]);
+  }, [fetchRemoteWorktrees, fetchGitInfo, fetchLog]);
 
   const receipt = useOperationReceipt(targetKey);
 
@@ -185,12 +218,42 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
   const handleStash = () => receipt.run(() => git.stash(), fetchGitInfo);
   const handleStashPop = () => receipt.run(() => git.stashPop(), fetchGitInfo);
 
+  const selectable = useMemo(() => selectableWorktrees(remoteWorktrees), [remoteWorktrees]);
+  const showWorktreeSelector = !!remoteTarget && (selectable.length > 1 || unownedWorktrees(remoteWorktrees).length > 0 || !!selectedWorktreeId);
+
+  const worktreeSelectorBar = showWorktreeSelector && h('div', { className: 'px-3 py-1.5 border-b border-surface-0 flex items-center gap-1.5' },
+    h('select', {
+      className: 'w-full h-7 px-1.5 text-xs bg-ctp-base text-ctp-subtext1 border border-surface-1 rounded-md cursor-pointer truncate focus-ring',
+      value: selectedWorktreeId ?? '',
+      onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+        if (projectId) gitWorktreeSelection.set(projectId, e.target.value || null);
+      },
+      'aria-label': 'Switch worktree',
+      'data-testid': 'git-worktree-selector',
+    },
+      h('option', { value: '' }, scope?.label && !scope.blocked ? `Current (${scope.label})` : 'Project root'),
+      ...selectable.map((wt) =>
+        h('option', {
+          key: wt.worktreeId,
+          value: wt.worktreeId,
+          title: wt.displayPath || wt.path,
+        }, `${wt.isMain ? '/ (main)' : wt.label}${wt.branch ? ` [${wt.branch}]` : ''}`),
+      ),
+    ),
+  );
+
   if (!gitInfo) {
-    return h('div', { className: 'flex items-center justify-center h-full text-ctp-subtext0 text-xs' }, receipt.message || 'Loading git status...');
+    return h('div', { className: 'flex flex-col h-full bg-ctp-mantle' },
+      worktreeSelectorBar,
+      h('div', { className: 'flex flex-1 items-center justify-center text-ctp-subtext0 text-xs' }, receipt.message || 'Loading git status...'),
+    );
   }
 
   if (!gitInfo.hasGit) {
-    return h('div', { className: 'flex items-center justify-center h-full text-ctp-overlay0 text-xs p-4 text-center' }, 'Not a git repository');
+    return h('div', { className: 'flex flex-col h-full bg-ctp-mantle' },
+      worktreeSelectorBar,
+      h('div', { className: 'flex flex-1 items-center justify-center text-ctp-overlay0 text-xs p-4 text-center' }, 'Not a git repository'),
+    );
   }
 
   const status = gitInfo.statusError ? [] : gitInfo.status;
@@ -199,6 +262,7 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
   const untracked = status.filter((f) => f.status === '??' || f.status === '?');
 
   return h('div', { className: 'flex flex-col h-full bg-ctp-mantle overflow-y-auto', 'data-testid': 'git-sidebar-panel' },
+    worktreeSelectorBar,
     receipt.message && h('div', { role: 'status', className: 'px-3 py-2 text-xs text-ctp-warning', 'data-testid': 'git-operation-outcome' },
       receipt.message,
       receipt.pending && h('button', { className: 'ml-2 underline', disabled: receipt.busy, onClick: receipt.check }, 'Check outcome'),
@@ -305,18 +369,28 @@ function ScopedSidebarPanel({ api, targetKey }: { api: PluginAPI; targetKey: str
 
 export function MainPanel({ api }: { api: PluginAPI }) {
   const scope = useGitScope(api.context.projectId);
-  const targetKey = JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
-  return h(ScopedMainPanel, { api, key: targetKey, targetKey });
+  const remote = !!(api.context.projectId && isRemoteProjectId(api.context.projectId));
+  const selectedWorktreeId = useSelectedGitWorktree(remote ? api.context.projectId : undefined);
+  const targetKey = selectedWorktreeId
+    ? JSON.stringify([api.context.projectId, 'worktree', selectedWorktreeId])
+    : JSON.stringify([api.context.projectId, scope?.agentId, scope?.cwd ?? api.context.projectPath, scope?.blocked]);
+  return h(ScopedMainPanel, { api, key: targetKey, targetKey, selectedWorktreeId });
 }
 
-function ScopedMainPanel({ api, targetKey }: { api: PluginAPI; targetKey: string }) {
+function ScopedMainPanel({ api, targetKey, selectedWorktreeId }: { api: PluginAPI; targetKey: string; selectedWorktreeId: string | null }) {
   const gitState = gitStateFor(targetKey);
   const { gitInfo, selectedFile, selectedCommit, selectedCommitFiles } = useGitState(gitState);
   const projectId = api.context.projectId;
-  // New chrome: the repository follows the sidebar selection (agent worktree or project root).
+  // New chrome: the repository follows the sidebar selection (agent worktree or project root),
+  // or an explicit remote worktree selector choice.
   const scope = useGitScope(projectId);
   const projectPath = scope?.cwd ?? (api.context.projectPath || '');
-  const git = useMemo(() => createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked), [projectPath, projectId, scope?.agentId, scope?.blocked]);
+  const git = useMemo(
+    () => selectedWorktreeId
+      ? createGitOps(projectPath, projectId, undefined, false, selectedWorktreeId)
+      : createGitOps(projectPath, projectId, scope?.agentId, scope?.blocked),
+    [projectPath, projectId, scope?.agentId, scope?.blocked, selectedWorktreeId],
+  );
   const [diffData, setDiffData] = useState<{ original: string; modified: string } | null>(null);
   const [loading, setLoading] = useState(false);
   // Tracks which (file, staged) combo is currently displayed. Used to distinguish

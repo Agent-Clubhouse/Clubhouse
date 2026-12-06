@@ -70,6 +70,31 @@ describe('canvas cards of a remote project’s worktrees (#4669)', () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 
+  it('opens an unowned host worktree terminal via opaque worktreeId when the host provides one (#4669)', async () => {
+    const looseId = `wt_${'d'.repeat(24)}`;
+    gitOperation.mockResolvedValue([
+      { path: '~/repo', displayPath: '~/repo', label: 'repo', branch: 'main', isBare: false, isMain: true, worktreeId: `wt_${'e'.repeat(24)}` },
+      { path: '/host/loose', displayPath: '~/loose', label: 'loose', branch: 'loose-branch', isBare: false, isMain: false, worktreeId: looseId },
+    ]);
+    const spawn = terminal('/host/loose');
+    await waitFor(() => expect(spawn).toHaveBeenCalledWith('sat', 'canvas-widget-terminal:t', 'project', undefined, looseId));
+  });
+
+  it('lists unowned host worktrees in the remote TerminalCanvasWidget picker keyed by worktreeId (#4669)', async () => {
+    const looseId = `wt_${'f'.repeat(24)}`;
+    gitOperation.mockResolvedValue({
+      entries: [
+        { path: '~/repo', displayPath: '~/repo', label: 'repo', branch: 'main', isBare: false, isMain: true, worktreeId: `wt_${'0'.repeat(24)}` },
+        { path: '~/loose', displayPath: '~/loose', label: 'loose', branch: 'loose-branch', isBare: false, isMain: false, worktreeId: looseId },
+      ],
+      truncated: false,
+    });
+    const update = vi.fn();
+    render(<TerminalCanvasWidget widgetId="t2" api={mockApi()} metadata={{ projectId }} onUpdateMetadata={update} size={{ width: 500, height: 400 }} />);
+    fireEvent.click(await screen.findByText('loose'));
+    expect(update).toHaveBeenCalledWith({ cwd: '__remote__', shellAgentId: null, worktreeId: looseId });
+  });
+
   it('sends a remote card’s binary input to the host unconverted', async () => {
     const send = vi.fn().mockResolvedValue(undefined);
     window.clubhouse.annexClient.ptyInputBinary = send as never;

@@ -3,6 +3,13 @@ import { useAgentStore } from '../stores/agentStore';
 import { useAnnexClientStore } from '../stores/annexClientStore';
 export { isRemoteProjectId } from '../stores/remoteProjectStore';
 
+export function parseRemoteTerminalProject(projectId: string | undefined): { satelliteId: string; origProjectId: string } | null {
+  if (!projectId) return null;
+  const parsed = parseNamespacedId(projectId);
+  if (!parsed || !parsed.satelliteId || !parsed.agentId || parsed.agentId.includes('||')) return null;
+  return { satelliteId: parsed.satelliteId, origProjectId: parsed.agentId };
+}
+
 /** An original host ID only when both namespaced identities belong to this project. */
 export function remoteTerminalAgentId(projectId: string, agent: { id: string; projectId?: string } | undefined): string | undefined {
   const project = parseNamespacedId(projectId);

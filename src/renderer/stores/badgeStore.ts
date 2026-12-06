@@ -124,12 +124,17 @@ export const useBadgeStore = create<BadgeState>((set, get) => ({
 
   setBadge(source, type, value, target) {
     const id = badgeId(source, target);
+    const existing = get().badges[id];
+    if (existing && existing.type === type && existing.value === value && targetsMatch(existing.target, target)) {
+      return;
+    }
     const badge: Badge = { id, source, type, value, target };
     set((s) => ({ badges: { ...s.badges, [id]: badge } }));
     invalidateBadgeCaches();
   },
 
   clearBadge(id) {
+    if (!(id in get().badges)) return;
     set((s) => {
       const { [id]: _, ...rest } = s.badges;
       return { badges: rest };
@@ -252,6 +257,32 @@ export const useBadgeStore = create<BadgeState>((set, get) => ({
 // These are initialized lazily to avoid circular imports.
 // Tracks unsubscribe functions so re-initialization (e.g. HMR) is safe.
 
+/**
+ * Subscribe to badge and badge-settings stores and sync the native dock badge
+ * only when the computed dock count actually changes.
+ */
+export function initDockBadgeSync(): () => void {
+  let lastSentDockCount: number | undefined;
+  const syncDockBadge = () => {
+    const count = useBadgeStore.getState().getDockCount();
+    if (count === lastSentDockCount) return;
+    try {
+      const setDockBadge = window.clubhouse?.app?.setDockBadge;
+      if (!setDockBadge) return;
+      setDockBadge(count);
+      lastSentDockCount = count;
+    } catch {
+      // Preload bridge may not be available in tests
+    }
+  };
+  const unsubBadges = useBadgeStore.subscribe(syncDockBadge);
+  const unsubSettings = useBadgeSettingsStore.subscribe(syncDockBadge);
+  return () => {
+    unsubBadges();
+    unsubSettings();
+  };
+}
+
 let sideEffectUnsubs: Array<() => void> = [];
 
 export function initBadgeSideEffects(): void {
@@ -295,16 +326,7 @@ export function initBadgeSideEffects(): void {
   }));
 
   // Dock badge sync — recalculate when badges OR badge settings change
-  const syncDockBadge = () => {
-    const count = useBadgeStore.getState().getDockCount();
-    try {
-      window.clubhouse?.app?.setDockBadge?.(count);
-    } catch {
-      // Preload bridge may not be available in tests
-    }
-  };
-  sideEffectUnsubs.push(useBadgeStore.subscribe(syncDockBadge));
-  sideEffectUnsubs.push(useBadgeSettingsStore.subscribe(syncDockBadge));
+  sideEffectUnsubs.push(initDockBadgeSync());
 
   // Core agent badge: show dot on Agents tab when any agent needs attention
   const { useAgentStore } = require('./agentStore');

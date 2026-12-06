@@ -706,6 +706,8 @@ export const IPC = {
     APP_DELETE_SOUND_PACK: 'annex-client:app-delete-sound-pack',
     APP_GET_UPDATE_STATUS: 'annex-client:app-get-update-status',
     APP_GET_FEEDBACK_STATUS: 'annex-client:app-get-feedback-status',
+    APP_CONNECT_FEEDBACK: 'annex-client:app-connect-feedback',
+    APP_DISCONNECT_FEEDBACK: 'annex-client:app-disconnect-feedback',
     APP_RELEASE_HELD_FEEDBACK: 'annex-client:app-release-held-feedback',
     APP_CLEAR_HELD_FEEDBACK: 'annex-client:app-clear-held-feedback',
     APP_GET_TELEMETRY_STATUS: 'annex-client:app-get-telemetry-status',

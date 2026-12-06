@@ -17,11 +17,24 @@
  * No OpenTelemetry imports: part of the main bundle.
  */
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { IPC } from '../../shared/ipc-channels';
 import { ATTR } from '../../shared/telemetry/attributes';
 import { replaySpan, telemetryLevel } from './facade';
 import { errorTypeOf } from './types';
 
 type Listener = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
+
+/**
+ * High-frequency idempotent channels whose repeated identical successful calls
+ * (same first argument as the last recorded success) are suppressed from
+ * Detailed IPC telemetry so they cannot rotate out local incident evidence.
+ * Value changes and all errors still record; arguments are never exported.
+ */
+const DEDUPED_IPC_CHANNELS = new Set<string>([
+  IPC.APP.SET_DOCK_BADGE,
+]);
+
+const UNSET = Symbol('unset');
 
 let installed = false;
 
@@ -43,6 +56,17 @@ function isPromiseLike(v: unknown): v is PromiseLike<unknown> {
 /** Wrap a handler so Detailed-level telemetry times each invoke. Exported for tests. */
 export function timedHandler(channel: string, listener: Listener): Listener {
   const attrs = [ATTR.ipcChannel(channel)];
+  const dedupeByValue = DEDUPED_IPC_CHANNELS.has(channel);
+  let lastRecordedValue: unknown = UNSET;
+
+  const recordSuccess = (startMs: number, firstArg: unknown): void => {
+    if (dedupeByValue) {
+      if (Object.is(firstArg, lastRecordedValue)) return;
+      lastRecordedValue = firstArg;
+    }
+    record(attrs, startMs);
+  };
+
   return (event, ...args) => {
     if (telemetryLevel() !== 'detailed') return listener(event, ...args);
     const startMs = Date.now();
@@ -55,10 +79,13 @@ export function timedHandler(channel: string, listener: Listener): Listener {
     }
     if (isPromiseLike(result)) {
       // Observe without changing what the renderer receives.
-      Promise.resolve(result).then(() => record(attrs, startMs), (err) => record(attrs, startMs, err, true));
+      Promise.resolve(result).then(
+        () => recordSuccess(startMs, args[0]),
+        (err) => record(attrs, startMs, err, true),
+      );
       return result;
     }
-    record(attrs, startMs);
+    recordSuccess(startMs, args[0]);
     return result;
   };
 }

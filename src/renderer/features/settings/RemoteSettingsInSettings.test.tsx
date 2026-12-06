@@ -1119,7 +1119,24 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
       },
       received: [],
     };
+    const disconnectedStatus = {
+      ...connectedStatus,
+      state: 'disconnected' as const,
+      connected: false,
+      enrolled: false,
+      canCapture: false,
+      expiresAt: null,
+    };
     window.clubhouse.annexClient.appGetFeedbackStatus = vi.fn(async () => connectedStatus);
+    window.clubhouse.annexClient.appDisconnectFeedback = vi.fn(async () => ({
+      forgotten: true,
+      revoked: true,
+      status: disconnectedStatus,
+    }));
+    window.clubhouse.annexClient.appConnectFeedback = vi.fn(async () => ({
+      connected: true,
+      status: connectedStatus,
+    }));
     window.clubhouse.annexClient.appReleaseHeldFeedback = vi.fn(async () => ({
       released: 1,
       remaining: 0,
@@ -1130,10 +1147,8 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     useUIStore.setState({ explorerTab: 'settings', settingsContext: 'app', settingsSubPage: 'feedback' });
     const fbView = render(<MainContentView />);
     expect(await screen.findByTestId('remote-feedback-connected')).toBeInTheDocument();
-    expect(screen.getByText(/Connect or disconnect on the host computer/)).toBeInTheDocument();
-    expect(screen.queryByLabelText('Invitation')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Connect' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Connect or disconnect on the host computer/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     const confirmDialog = await screen.findByTestId('feedback-held-confirm');
@@ -1141,6 +1156,22 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const sendButtons = screen.getAllByRole('button', { name: 'Send' });
     fireEvent.click(sendButtons[sendButtons.length - 1]);
     await waitFor(() => expect(window.clubhouse.annexClient.appReleaseHeldFeedback).toHaveBeenCalledWith('fp-mini', 'r'.repeat(64)));
+
+    // Disconnect transitions to password-style invitation input
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(window.clubhouse.annexClient.appDisconnectFeedback).toHaveBeenCalledWith('fp-mini'));
+    const inviteInput = await screen.findByLabelText('Invitation') as HTMLInputElement;
+    expect(inviteInput.type).toBe('password');
+    expect(screen.queryByText(/Connect or disconnect on the host computer/)).not.toBeInTheDocument();
+
+    // Submitting clears the input immediately and connects on the host without echoing the invitation
+    const placeholderInvite = 'A'.repeat(43);
+    fireEvent.change(inviteInput, { target: { value: placeholderInvite } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+    expect(inviteInput.value).toBe('');
+    await waitFor(() => expect(window.clubhouse.annexClient.appConnectFeedback).toHaveBeenCalledWith('fp-mini', placeholderInvite));
+    expect(await screen.findByTestId('remote-feedback-connected')).toBeInTheDocument();
+    expect(screen.queryByText(placeholderInvite)).not.toBeInTheDocument();
     fbView.unmount();
   });
 

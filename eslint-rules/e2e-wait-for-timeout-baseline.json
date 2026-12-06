@@ -19,7 +19,6 @@
     "e2e/layout-default.spec.ts": 1,
     "e2e/navigation.spec.ts": 1,
     "e2e/plugin-system.spec.ts": 2,
-    "e2e/popout-window.spec.ts": 5,
     "e2e/rail-pin.spec.ts": 3,
     "e2e/smoke-agent-lifecycle.spec.ts": 1,
     "e2e/smoke-blank-screen.spec.ts": 4,

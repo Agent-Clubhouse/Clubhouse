@@ -25,6 +25,10 @@ import { addProject, assertRunLayout, projectIdFor, revealAgent } from './smoke-
 let electronApp: Awaited<ReturnType<typeof electron.launch>>;
 let mainWindow: Page;
 
+// Page handles for pop-outs created by createPopout, keyed by window id, so a
+// close can wait for that exact window rather than a fixed delay.
+const popoutPages = new Map<number, Page>();
+
 // Use project-b to avoid sharing agents.json with agent-list-ui.spec.ts
 // (both suites run in parallel and would conflict on the same fixture).
 const FIXTURE_DIR = path.resolve(__dirname, 'fixtures/project-b');
@@ -53,17 +57,51 @@ function writeAgentsJson(
 }
 
 /**
+ * The Electron BrowserWindow id behind a Page, or null when the page is
+ * closed, a DevTools window, destroyed, or not backed by a BrowserWindow.
+ * Ids never change for a window, so a found id is cached.
+ */
+const browserWindowIds = new WeakMap<Page, number>();
+async function browserWindowIdOf(page: Page): Promise<number | null> {
+  const cached = browserWindowIds.get(page);
+  if (cached !== undefined) return cached;
+  if (page.isClosed() || page.url().startsWith('devtools://')) return null;
+  const handle = await electronApp.browserWindow(page).catch(() => null);
+  if (!handle) return null;
+  try {
+    const id = await handle.evaluate((w) => (w.isDestroyed() ? null : w.id));
+    if (id !== null) browserWindowIds.set(page, id);
+    return id;
+  } catch {
+    return null;
+  } finally {
+    await handle.dispose().catch(() => {});
+  }
+}
+
+/** Prove the BrowserWindow itself is destroyed, not just dropped from LIST_POPOUTS. */
+async function expectBrowserWindowDestroyed(windowId: number): Promise<void> {
+  await expect
+    .poll(
+      () => electronApp.evaluate(({ BrowserWindow }, id) => {
+        const win = BrowserWindow.fromId(id);
+        return win === null || win.isDestroyed();
+      }, windowId),
+      { timeout: 10_000, message: `BrowserWindow ${windowId} is destroyed` },
+    )
+    .toBe(true);
+}
+
+/**
  * Create a pop-out window and return its Page handle.
  *
- * Starts listening for the 'window' event BEFORE triggering creation to
- * avoid a race where the window opens before we're listening.
- *
- * DevTools windows auto-open in unpackaged Electron builds, so when a
- * popout BrowserWindow is created, two windows appear: the renderer and
- * its DevTools.  The DevTools URL is initially empty (not `devtools://`)
- * and only navigates later, so the URL-based predicate in waitForEvent
- * can match the wrong window.  We handle this by waiting for load and
- * then falling back to the next window if we accidentally captured DevTools.
+ * The Page is bound to the BrowserWindow id CREATE_POPOUT returned, so the
+ * DevTools window auto-opened in unpackaged builds, earlier pop-outs and the
+ * main window can never be taken for it. The 'window' listener is attached
+ * before the IPC call and every poll also scans electronApp.windows(), so a
+ * window opened before or after the listener started is still found. If the
+ * window is created but never binds, it is closed and proven destroyed
+ * before the original error is rethrown.
  */
 async function createPopout(params: {
   type: 'agent' | 'canvas';
@@ -71,35 +109,50 @@ async function createPopout(params: {
   projectId?: string;
   title?: string;
 }): Promise<{ page: Page; windowId: number }> {
-  const existingPages = new Set(electronApp.windows());
+  const observed = new Set<Page>();
+  const onWindow = (opened: Page) => { observed.add(opened); };
+  electronApp.on('window', onWindow);
+  try {
+    const windowId: number = await mainWindow.evaluate(
+      (p) => (window as any).clubhouse.window.createPopout(p),
+      params,
+    );
 
-  const popoutPromise = electronApp.waitForEvent('window', {
-    predicate: (page: Page) => !existingPages.has(page),
-    timeout: 15_000,
-  });
+    try {
+      const match: { page?: Page } = {};
+      await expect
+        .poll(async () => {
+          for (const candidate of new Set([...electronApp.windows(), ...observed])) {
+            if (candidate.isClosed() || candidate.url().startsWith('devtools://')) continue;
+            if ((await browserWindowIdOf(candidate)) === windowId) {
+              match.page = candidate;
+              return true;
+            }
+          }
+          return false;
+        }, { timeout: 15_000, message: `a Page for pop-out BrowserWindow ${windowId}` })
+        .toBe(true);
 
-  const windowId = await mainWindow.evaluate(
-    (p) => (window as any).clubhouse.window.createPopout(p),
-    params,
-  );
+      const page = match.page!;
+      popoutPages.set(windowId, page);
+      page.once('close', () => {
+        if (popoutPages.get(windowId) === page) popoutPages.delete(windowId);
+      });
 
-  let page = await popoutPromise;
-  await page.waitForLoadState('load');
-
-  // DevTools may not have a devtools:// URL initially — verify the popout
-  // by checking for its test id. If we caught DevTools, wait for the real one.
-  const isPopout = await page.locator('[data-testid="popout-window"]')
-    .isVisible({ timeout: 5_000 }).catch(() => false);
-  if (!isPopout) {
-    existingPages.add(page);
-    page = await electronApp.waitForEvent('window', {
-      predicate: (p: Page) => !existingPages.has(p),
-      timeout: 10_000,
-    });
-    await page.waitForLoadState('load');
+      await page.waitForLoadState('load');
+      await expect(page.locator('[data-testid="popout-window"]')).toBeVisible({ timeout: 10_000 });
+      return { page, windowId };
+    } catch (error) {
+      // Created but not usable: close exactly that window, without masking the failure.
+      await mainWindow
+        .evaluate((id) => (window as any).clubhouse.window.closePopout(id), windowId)
+        .then(() => expectBrowserWindowDestroyed(windowId))
+        .catch(() => {});
+      throw error;
+    }
+  } finally {
+    electronApp.off('window', onWindow);
   }
-
-  return { page, windowId };
 }
 
 /**
@@ -128,11 +181,131 @@ async function listPopouts(): Promise<Array<{ windowId: number; params: any }>> 
   );
 }
 
+/**
+ * Wait for a Page 'close' event with a bounded timer. The listener and timer
+ * are always released by cancel(), and a timeout rejection that nobody has
+ * awaited yet is not left unhandled.
+ */
+function watchPageClose(page: Page, timeoutMs: number): { promise: Promise<void>; cancel: () => void } {
+  let onClose: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<void>((resolve, reject) => {
+    onClose = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      page.off('close', onClose);
+      reject(new Error(`Pop-out page did not close within ${timeoutMs}ms`));
+    }, timeoutMs);
+    page.once('close', onClose);
+  });
+  promise.catch(() => {});
+  return {
+    promise,
+    cancel: () => {
+      clearTimeout(timer);
+      page.off('close', onClose);
+    },
+  };
+}
+
+/**
+ * Close a pop-out and wait until that exact window is really gone. Verifies it
+ * was listed (and, when createPopout bound a Page, open and a known Electron
+ * window) before closing, and watches the Page 'close' event from before the
+ * IPC call so it cannot be missed. Afterwards it proves the BrowserWindow is
+ * destroyed (BrowserWindow.fromId), then that it left LIST_POPOUTS and the
+ * Electron window list. LIST_POPOUTS alone is not a close barrier: the main
+ * process drops its entry synchronously inside CLOSE_POPOUT, before the window
+ * has closed. A pop-out with no bound Page is proven destroyed the same way.
+ */
+async function closePopoutAndWait(windowId: number): Promise<void> {
+  const page = popoutPages.get(windowId);
+
+  expect((await listPopouts()).some((p) => p.windowId === windowId)).toBe(true);
+  if (page) {
+    expect(page.isClosed()).toBe(false);
+    expect(electronApp.windows()).toContain(page);
+  }
+
+  const closeWatch = page ? watchPageClose(page, 10_000) : null;
+  try {
+    await mainWindow.evaluate(
+      (id) => (window as any).clubhouse.window.closePopout(id),
+      windowId,
+    );
+    await closeWatch?.promise;
+    await expectBrowserWindowDestroyed(windowId);
+  } finally {
+    closeWatch?.cancel();
+  }
+
+  await expect
+    .poll(async () => (await listPopouts()).some((p) => p.windowId === windowId), {
+      timeout: 5_000,
+    })
+    .toBe(false);
+  if (page) {
+    expect(page.isClosed()).toBe(true);
+    expect(electronApp.windows()).not.toContain(page);
+  }
+}
+
+/**
+ * Wait for every still-tracked pop-out to be fully closed and destroyed.
+ * Earlier tests close theirs without waiting, so this lets a "no pop-outs
+ * remain" check observe the windows actually gone. Pages leave the map when
+ * they close, so only windows that are still open or closing are waited on.
+ */
+async function waitForTrackedPopoutsClosed(): Promise<void> {
+  const pending = [...popoutPages.entries()]
+    .filter(([, page]) => !page.isClosed())
+    .map(([windowId, page]) => ({ windowId, watch: watchPageClose(page, 10_000) }));
+  try {
+    await Promise.all(pending.map((p) => p.watch.promise));
+  } finally {
+    for (const p of pending) p.watch.cancel();
+  }
+  for (const { windowId } of pending) await expectBrowserWindowDestroyed(windowId);
+}
+
+const POPPED_OUT_PLACEHOLDER = '[data-testid="popped-out-placeholder"]';
+
+/** Select an agent in the main window and wait until it is the active one. */
+async function selectMainAgent(agentId: string) {
+  const row = await revealAgent(mainWindow, agentId, 10_000);
+  await row.click();
+  await expect(row).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+  return row;
+}
+
+/**
+ * With the main window's active agent popped out its pane shows the popped-out
+ * placeholder naming that agent (MainContentView, via usePopouts).
+ */
+async function expectPlaceholderFor(agentName: string) {
+  const placeholder = mainWindow.locator(POPPED_OUT_PLACEHOLDER);
+  await expect(placeholder).toBeVisible({ timeout: 10_000 });
+  await expect(placeholder).toContainText(agentName);
+}
+
+/**
+ * After the pop-out closes the main window's usePopouts refresh has committed:
+ * the placeholder is gone and the agent's own view is back. Positive renderer
+ * completion, so the checks after it do not race the refresh.
+ */
+async function expectAgentViewRestored() {
+  await expect(mainWindow.locator(POPPED_OUT_PLACEHOLDER)).toHaveCount(0, { timeout: 10_000 });
+  await expect(mainWindow.locator('[data-testid="wake-button"]')).toBeVisible({ timeout: 5_000 });
+}
+
 // ---------------------------------------------------------------------------
 // Setup / Teardown
 // ---------------------------------------------------------------------------
 
 test.beforeAll(async () => {
+  popoutPages.clear();
   writeAgentsJson([
     { id: 'popout_agent_1', name: 'alpha-popout', color: 'indigo' },
     { id: 'popout_agent_2', name: 'beta-popout', color: 'green' },
@@ -147,6 +320,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
+  popoutPages.clear();
   if (fs.existsSync(AGENTS_JSON)) {
     fs.writeFileSync(AGENTS_JSON, '[]', 'utf-8');
   }
@@ -279,14 +453,8 @@ test.describe('Pop-out Lifecycle', () => {
     let popouts = await listPopouts();
     expect(popouts.some((p) => p.windowId === windowId)).toBe(true);
 
-    // Close it
-    await mainWindow.evaluate(
-      (id) => (window as any).clubhouse.window.closePopout(id),
-      windowId,
-    );
-
-    // Give the close event time to propagate
-    await mainWindow.waitForTimeout(500);
+    // Close it and wait for that window to actually close
+    await closePopoutAndWait(windowId);
 
     // Should be gone
     popouts = await listPopouts();
@@ -608,6 +776,9 @@ test.describe('Main Window Independence', () => {
     };
     await expectAgentRows();
 
+    // Make the target the active agent, so its pane shows the popped-out placeholder.
+    await selectMainAgent('popout_agent_1');
+
     const projectId = await getProjectId();
     const { page, windowId } = await createPopout({
       type: 'agent',
@@ -618,14 +789,11 @@ test.describe('Main Window Independence', () => {
     await expect(page.locator('[data-testid="popout-syncing"]')).not.toBeVisible({
       timeout: 10_000,
     });
+    await expectPlaceholderFor('alpha-popout');
 
-    // Close the pop-out
-    await mainWindow.evaluate(
-      (id) => (window as any).clubhouse.window.closePopout(id),
-      windowId,
-    );
-
-    await mainWindow.waitForTimeout(500);
+    // Close the pop-out and wait for that window to actually close
+    await closePopoutAndWait(windowId);
+    await expectAgentViewRestored();
 
     // Main window agents should still be intact
     await expectAgentRows();
@@ -633,6 +801,8 @@ test.describe('Main Window Independence', () => {
 
   test('closing pop-out does not remove agents from main window store', async () => {
     const projectId = await getProjectId();
+
+    await selectMainAgent('popout_agent_1');
 
     // Get agent count before
     const countBefore = await mainWindow.evaluate(() =>
@@ -650,13 +820,11 @@ test.describe('Main Window Independence', () => {
     await expect(page.locator('[data-testid="popout-window"]')).toBeVisible({
       timeout: 10_000,
     });
+    await expectPlaceholderFor('alpha-popout');
 
-    // Close pop-out
-    await mainWindow.evaluate(
-      (id) => (window as any).clubhouse.window.closePopout(id),
-      windowId,
-    );
-    await mainWindow.waitForTimeout(500);
+    // Close pop-out and wait for that window to actually close
+    await closePopoutAndWait(windowId);
+    await expectAgentViewRestored();
 
     // Agent count should be unchanged
     const countAfter = await mainWindow.evaluate(() =>
@@ -671,8 +839,8 @@ test.describe('Main Window Independence', () => {
   test('main window UI remains interactive after pop-out closes', async () => {
     const projectId = await getProjectId();
 
-    // Verify agents are visible before pop-out
-    await revealAgent(mainWindow, 'popout_agent_1', 10_000);
+    // Verify agents are visible before pop-out, with the target active
+    await selectMainAgent('popout_agent_1');
 
     const { page, windowId } = await createPopout({
       type: 'agent',
@@ -683,12 +851,10 @@ test.describe('Main Window Independence', () => {
     await expect(page.locator('[data-testid="popout-window"]')).toBeVisible({
       timeout: 10_000,
     });
+    await expectPlaceholderFor('alpha-popout');
 
-    await mainWindow.evaluate(
-      (id) => (window as any).clubhouse.window.closePopout(id),
-      windowId,
-    );
-    await mainWindow.waitForTimeout(500);
+    await closePopoutAndWait(windowId);
+    await expectAgentViewRestored();
 
     // Agent list should still be visible and interactable. Both layouts keep
     // the agent-list test id: the agent list on classic, the project tree on
@@ -782,12 +948,11 @@ test.describe('IPC Relay Integrity', () => {
     // Ensure all pop-outs are closed first
     const existing = await listPopouts();
     for (const p of existing) {
-      await mainWindow.evaluate(
-        (id) => (window as any).clubhouse.window.closePopout(id),
-        p.windowId,
-      );
+      // Without a bound Page this proves the BrowserWindow destroyed instead.
+      await closePopoutAndWait(p.windowId);
     }
-    await mainWindow.waitForTimeout(500);
+    // Earlier tests close theirs without waiting; let every window finish closing.
+    await waitForTrackedPopoutsClosed();
 
     const popouts = await listPopouts();
     expect(popouts).toEqual([]);
