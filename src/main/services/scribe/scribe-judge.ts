@@ -137,6 +137,8 @@ export const MIN_BUDGET_DURATION_MS = 10_000;
 export const MIN_BUDGET_TOKENS = 1_000;
 /** Default upper bound to wait for a provider to emit at least one numeric usage figure before aborting. */
 export const DEFAULT_USAGE_MISSING_TIMEOUT_MS = 60_000;
+/** Bounded wait for an in-flight `spawnAgent` call during disposal before proceeding to kill/dispose. */
+export const DEFAULT_SPAWN_DISPOSE_WAIT_MS = 20_000;
 export const MAX_CONCURRENT_JUDGE_RUNS = 2;
 export const MAX_JUDGE_PROMPT_BYTES = 48 * 1024;
 export const MAX_JUDGE_OUTPUT_BYTES = 128 * 1024;
@@ -2160,15 +2162,34 @@ export async function defaultLaunchJudgeHelper(req: ScribeJudgeLaunchRequest): P
   });
 }
 
-export async function defaultDisposeJudgeHelper(helperAgentId: string): Promise<void> {
-  // Wait for any in-flight spawnAgent call to settle before checking isAgentRunning
-  // so abort/stop disposal cannot race ahead of a starting process.
+export async function defaultDisposeJudgeHelper(
+  helperAgentId: string,
+  options: {
+    spawnWaitMs?: number;
+    clock?: Pick<ScribeJudgeClock, 'setTimeout' | 'clearTimeout'>;
+  } = {},
+): Promise<void> {
+  // Wait for any in-flight spawnAgent call for a bounded duration before checking
+  // isAgentRunning so a stalled spawn cannot wedge run teardown or concurrency slots.
   const pendingSpawn = inFlightJudgeSpawns.get(helperAgentId);
   if (pendingSpawn) {
+    const waitMs = options.spawnWaitMs ?? DEFAULT_SPAWN_DISPOSE_WAIT_MS;
+    const timerClock = options.clock ?? {
+      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+      clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    };
+    let waitHandle: unknown = null;
     try {
-      await pendingSpawn;
+      await Promise.race([
+        pendingSpawn,
+        new Promise<void>((resolve) => {
+          waitHandle = timerClock.setTimeout(resolve, waitMs);
+        }),
+      ]);
     } catch {
       // telemetry-exempt: spawn rejection is already handled by the launcher
+    } finally {
+      if (waitHandle !== null) timerClock.clearTimeout(waitHandle);
     }
   }
   // Defense in depth: refuse to dispose anything not verified as a Scribe judge helper.
@@ -2187,7 +2208,13 @@ export async function defaultDisposeJudgeHelper(helperAgentId: string): Promise<
   } catch {
     // telemetry-exempt: best-effort stop before disposal
   }
-  await agentConfig.disposeHelper(helpersStorePath, helperAgentId);
+  const disposeRes = await agentConfig.disposeHelper(helpersStorePath, helperAgentId);
+  if (disposeRes && disposeRes.ok === false) {
+    const msg = typeof disposeRes.message === 'string' ? disposeRes.message.trim() : '';
+    if (!/already deleted|not found/i.test(msg)) {
+      throw new Error(`Failed to dispose Scribe judge helper "${helperAgentId}": ${msg || 'dispose_failed'}`);
+    }
+  }
 }
 
 /**
@@ -2214,12 +2241,13 @@ export async function defaultCleanupJudgeWorkDir(workDir: string): Promise<void>
 }
 
 export function createDefaultScribeJudgeDeps(): ScribeJudgeDeps {
+  const clock: ScribeJudgeClock = {
+    now: () => Date.now(),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
   return {
-    clock: {
-      now: () => Date.now(),
-      setTimeout: (fn, ms) => setTimeout(fn, ms),
-      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-    },
+    clock,
     store: getScribeStore(),
     activeHelperStore: new ScribeActiveJudgeHelperStore(getScribeRootPath()),
     onChatEvent,
@@ -2233,7 +2261,7 @@ export function createDefaultScribeJudgeDeps(): ScribeJudgeDeps {
     checkExecutionPolicyAllowed: defaultCheckJudgeExecutionPolicy,
     verifyScribeHelper: defaultVerifyScribeJudgeHelperInStore,
     launchJudgeHelper: defaultLaunchJudgeHelper,
-    disposeJudgeHelper: defaultDisposeJudgeHelper,
+    disposeJudgeHelper: (helperId) => defaultDisposeJudgeHelper(helperId, { clock }),
     ensureWorkDir: defaultEnsureJudgeWorkDir,
     cleanupWorkDir: defaultCleanupJudgeWorkDir,
     agentDisplayName: (agentId) => knownAgent(agentId)?.name,

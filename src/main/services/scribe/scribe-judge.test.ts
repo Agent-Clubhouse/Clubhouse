@@ -957,4 +957,63 @@ describe('ScribeJudgeEngine (#4758 PR B — zero-token synthetic tests)', () => 
     expect(stopDisposed).toContain('in-flight-judge-1');
     expect((await diskStore.list()).map((e) => e.helperAgentId)).toEqual(['orphan-unknown']);
   });
+
+  it('releases concurrency slots after a never-settling spawn is aborted and preserves persisted entries when dispose throws (#4897 final #1 & #2)', async () => {
+    const scribeRoot = path.join(tmpBase, 'scribe');
+    const diskStore = new ScribeActiveJudgeHelperStore(scribeRoot);
+
+    // 1. Never-settling spawn + abort with failing dispose: run MUST return, slot MUST release,
+    //    AND persisted entry MUST remain on disk because dispose threw!
+    let shouldFailDispose = true;
+    let shouldStallLaunch = true;
+    const engine = new ScribeJudgeEngine(makeDeps({
+      activeHelperStore: diskStore,
+      verifyScribeHelper: async () => 'scribe_judge',
+      disposeJudgeHelper: async () => {
+        if (shouldFailDispose) throw new Error('Failed to dispose Scribe judge helper: EBUSY');
+      },
+      launchJudgeHelper: async (req) => {
+        req.onHelperSpawned?.(`judge-${req.runId}`);
+        if (shouldStallLaunch) {
+          return new Promise<ScribeJudgeLaunchResult>(() => {});
+        }
+        return {
+          helperAgentId: `judge-${req.runId}`,
+          completed: true,
+          output: { headline: 'Recovered', summary: 'Slot was released cleanly.', proposals: [] },
+        };
+      },
+    }));
+
+    const stalledRun1 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
+    const stalledRun2 = engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
+    for (let i = 0; i < 40 && (await diskStore.list()).length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // Abort both stalled runs while both concurrency slots are occupied.
+    engine.stop();
+    const [r1, r2] = await Promise.all([stalledRun1, stalledRun2]);
+    expect(r1.status).toBe('failed');
+    expect(r2.status).toBe('failed');
+
+    // Because dispose threw, BOTH helpers MUST stay persisted for startup reaping!
+    const persistedAfterFailedDispose = (await diskStore.list()).map((e) => e.helperAgentId);
+    expect(persistedAfterFailedDispose).toHaveLength(2);
+
+    // Reaping while dispose still throws MUST keep both persisted entries intact.
+    await engine.reapOrphanedHelpers();
+    expect((await diskStore.list()).map((e) => e.helperAgentId)).toHaveLength(2);
+
+    // Once dispose succeeds, reaping clears both entries cleanly.
+    shouldFailDispose = false;
+    await engine.reapOrphanedHelpers();
+    expect(await diskStore.list()).toEqual([]);
+
+    // Concurrency slots were released by the aborted stalled runs -> a new run succeeds immediately!
+    shouldStallLaunch = false;
+    const r3 = await engine.runSynthesis({ initiator: 'mcp_agent', callerAgentId: 'dispatcher' });
+    expect(r3.status).toBe('completed');
+    expect(r3.headline).toBe('Recovered');
+  });
 });

@@ -269,6 +269,79 @@ describe('defaultLaunchJudgeHelper & defaultDisposeJudgeHelper (#4758 PR B)', ()
     expect(disposeHelperMock).toHaveBeenCalledWith('/tmp/fake-dispatcher-helpers', 'judge-inflight-1');
   });
 
+  it('bounds the in-flight spawn wait in defaultDisposeJudgeHelper so a stalled spawnAgent never wedges disposal (#4897 final #1)', async () => {
+    const controller = new AbortController();
+    beginDurableCreationMock.mockResolvedValueOnce({ done: Promise.resolve({ id: 'judge-stalled-1' }) });
+    getDurableConfigMock.mockResolvedValue({
+      id: 'judge-stalled-1',
+      name: 'scribe-judge-syn-stalled',
+      scribe: true,
+      scribeJudge: true,
+    });
+    // Never-settling spawnAgent promise (e.g. wedged MCP bridge or Codex boot).
+    spawnAgentMock.mockImplementationOnce(() => new Promise<void>(() => {}));
+    disposeHelperMock.mockResolvedValueOnce({ ok: true, message: 'Deleted' });
+
+    const launchPromise = defaultLaunchJudgeHelper(makeLaunchReq({ signal: controller.signal }));
+    for (let i = 0; i < 30 && spawnAgentMock.mock.calls.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    controller.abort('aborted_stalled_spawn');
+    const launchRes = await launchPromise;
+    expect(launchRes.completed).toBe(false);
+    expect(launchRes.error).toBe('judge_aborted');
+
+    let scheduledWaitFn: (() => void) | null = null;
+    let scheduledWaitMs = 0;
+    const fakeClock = {
+      setTimeout: (fn: () => void, ms: number) => {
+        scheduledWaitFn = fn;
+        scheduledWaitMs = ms;
+        return 1;
+      },
+      clearTimeout: vi.fn(),
+    };
+
+    let disposeFinished = false;
+    const disposePromise = defaultDisposeJudgeHelper('judge-stalled-1', {
+      spawnWaitMs: 20_000,
+      clock: fakeClock,
+    }).then(() => {
+      disposeFinished = true;
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scheduledWaitMs).toBe(20_000);
+    expect(scheduledWaitFn).not.toBeNull();
+    expect(disposeFinished).toBe(false);
+
+    // Firing the bounded wait timer unblocks disposal without waiting forever for spawnAgent.
+    scheduledWaitFn!();
+    await disposePromise;
+    expect(disposeFinished).toBe(true);
+    expect(disposeHelperMock).toHaveBeenCalledWith('/tmp/fake-dispatcher-helpers', 'judge-stalled-1');
+  });
+
+  it('throws on disposeHelper ok:false except Agent not found / Already deleted (#4897 final #2)', async () => {
+    getDurableConfigMock.mockResolvedValue({
+      id: 'judge-dispose-res',
+      name: 'scribe-judge-syn-1',
+      scribe: true,
+      scribeJudge: true,
+    });
+
+    // Real disposal failure -> MUST throw so callers keep persisted entry for startup reaping.
+    disposeHelperMock.mockResolvedValueOnce({ ok: false, message: 'worktree locked (EBUSY)' });
+    await expect(defaultDisposeJudgeHelper('judge-dispose-res')).rejects.toThrow(/worktree locked/i);
+
+    // Already gone -> treated as success.
+    disposeHelperMock.mockResolvedValueOnce({ ok: false, message: 'Agent not found' });
+    await expect(defaultDisposeJudgeHelper('judge-dispose-res')).resolves.toBeUndefined();
+
+    disposeHelperMock.mockResolvedValueOnce({ ok: false, message: 'Already deleted' });
+    await expect(defaultDisposeJudgeHelper('judge-dispose-res')).resolves.toBeUndefined();
+  });
+
   it('returns completed:false on missing/unparseable structured output instead of silently falling back', async () => {
     spawnAgentMock.mockImplementation(async () => {
       emitChat({
