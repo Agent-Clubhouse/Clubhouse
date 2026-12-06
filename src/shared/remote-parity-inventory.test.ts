@@ -469,3 +469,18 @@ it('backs the #4677 group-project write parity channels and leaves only the 6 wa
     IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP,
   ].sort());
 });
+
+it('backs #4668 chat local image import and handshake retry with registered routes and telemetry templates, leaving only chat:stage-attachment for product review', () => {
+  const expected: ReadonlyArray<[string, string, string, string]> = [
+    [IPC.CHAT.IMPORT_LOCAL_IMAGE, 'POST', '/api/v1/mobile/agents/agent/import-local-image', 'POST /api/v1/mobile/agents/:id/import-local-image'],
+    [IPC.CHAT.RETRY_HANDSHAKE, 'POST', '/api/v1/mobile/agents/agent/retry-handshake', 'POST /api/v1/mobile/agents/:id/retry-handshake'],
+  ];
+  for (const [channel, method, routePath, template] of expected) {
+    expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
+    expect(ATTR.annexRoute(template as Parameters<typeof ATTR.annexRoute>[0]).value).toBe(template);
+  }
+  const remaining4668 = Object.entries(REMOTE_PARITY_INVENTORY)
+    .filter(([, row]) => row.kind === 'legacy-unclassified' && row.reason.includes('#4668'))
+    .map(([id]) => id);
+  expect(remaining4668).toEqual([IPC.CHAT.STAGE_ATTACHMENT]);
+});

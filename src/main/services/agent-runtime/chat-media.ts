@@ -97,8 +97,13 @@ export function isNetworkOrDevicePath(p: string): boolean {
   return /^[\\/]{2}/.test(p) || (process.platform !== 'win32' && /^\/net(\/|$)/.test(p));
 }
 
+export interface StoreMediaCommitFence {
+  beforeCommit: () => void;
+  onCommitted?: () => void;
+}
+
 /** Store image bytes for an agent; undefined unless they sniff as a supported image under the cap. */
-export async function storeMedia(agentId: string, bytes: Uint8Array): Promise<ChatImage | undefined> {
+export async function storeMedia(agentId: string, bytes: Uint8Array, commit?: StoreMediaCommitFence): Promise<ChatImage | undefined> {
   if (!bytes.byteLength || bytes.byteLength > CHAT_MEDIA_MAX_BYTES) return undefined;
   const mimeType = sniffMediaType(bytes);
   if (!mimeType) return undefined;
@@ -112,14 +117,26 @@ export async function storeMedia(agentId: string, bytes: Uint8Array): Promise<Ch
   const file = path.join(dir, mediaRef);
   // An existing copy is marked used first, so a prune running now keeps it; one
   // removed in between is written again.
-  if (!fs.existsSync(file) || !await touchChatMedia(file)) {
+  let reused = false;
+  if (fs.existsSync(file)) {
+    commit?.beforeCommit();
+    reused = await touchChatMedia(file);
+    if (reused) commit?.onCommitted?.();
+  }
+  if (!reused) {
+    commit?.beforeCommit();
     await fsp.mkdir(dir, { recursive: true });
     const temp = `${file}.${randomUUID()}.tmp`;
+    let renamed = false;
     try {
+      commit?.beforeCommit();
       await fsp.writeFile(temp, bytes);
+      commit?.beforeCommit();
       await fsp.rename(temp, file);
+      renamed = true;
+      commit?.onCommitted?.();
     } finally {
-      await fsp.rm(temp, { force: true });
+      if (!renamed) await fsp.rm(temp, { force: true });
     }
     scheduleChatMediaPrune();
   }

@@ -69,16 +69,73 @@ async function isRailPinned(): Promise<boolean> {
   return fill === 'currentColor';
 }
 
+/** Locate the rail's own resize divider (adjacent to rail-container, distinct from panel dividers). */
+function railResizeDivider() {
+  return window.locator('[data-testid="rail-container"] + [data-testid="resize-divider"]');
+}
+
+/** Wait for the rail pin button icon and adjacent rail resize divider to reflect pinned state. */
+async function waitForRailPinState(pinned: boolean) {
+  const pinSvg = window.locator('[data-testid="rail-pin-button"] svg');
+  await expect(pinSvg).toHaveAttribute('fill', pinned ? 'currentColor' : 'none', {
+    timeout: 5_000,
+  });
+  if (pinned) {
+    await expect(railResizeDivider()).toBeVisible({ timeout: 5_000 });
+  } else {
+    await expect(railResizeDivider()).toHaveCount(0, { timeout: 5_000 });
+  }
+}
+
+/** Wait for the rail width transition and CSS grid column to settle at target geometry. */
+async function waitForRailGeometrySettled(mode: 'collapsed' | 'pinned') {
+  const railOuter = window.locator('[data-testid="rail-container"]');
+  await expect(async () => {
+    const state = await railOuter.evaluate((outer) => {
+      const inner = outer.firstElementChild as HTMLElement | null;
+      if (!inner) return null;
+      const view = inner.ownerDocument.defaultView!;
+      const targetWidth = Number.parseFloat(inner.style.width);
+      return {
+        targetWidth,
+        innerWidth: inner.getBoundingClientRect().width,
+        outerWidth: outer.getBoundingClientRect().width,
+        position: view.getComputedStyle(inner).position,
+        animating: inner.getAnimations().some((anim) => anim.playState === 'running' || anim.pending),
+      };
+    });
+    expect(state).not.toBeNull();
+    expect(Number.isFinite(state!.targetWidth)).toBe(true);
+    expect(state!.animating).toBe(false);
+    expect(Math.abs(state!.innerWidth - state!.targetWidth)).toBeLessThanOrEqual(1);
+    expect(Math.abs(state!.outerWidth - state!.targetWidth)).toBeLessThanOrEqual(1);
+    if (mode === 'collapsed') {
+      expect(state!.targetWidth).toBeLessThan(100);
+      expect(state!.position).not.toBe('absolute');
+    } else {
+      expect(state!.targetWidth).toBeGreaterThanOrEqual(140);
+    }
+  }).toPass({ timeout: 5_000 });
+}
+
+/** Read persisted panel sizes from localStorage. */
+async function getPersistedPanelSizes(): Promise<{ railPinned?: boolean } | null> {
+  return window.evaluate(() => {
+    const raw = localStorage.getItem('clubhouse_panel_sizes');
+    return raw ? (JSON.parse(raw) as { railPinned?: boolean }) : null;
+  });
+}
+
 /** Ensure rail is unpinned — click pin button if currently pinned */
 async function ensureUnpinned() {
   if (await isRailPinned()) {
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
-    await window.waitForTimeout(100);
+    await waitForRailPinState(false);
   }
   // Move mouse away to let any hover state collapse
   await moveMouseAway();
-  await window.waitForTimeout(400);
+  await waitForRailGeometrySettled('collapsed');
 }
 
 // ---------------------------------------------------------------------------
@@ -160,10 +217,13 @@ test.describe('Rail Pin Feature', () => {
     await hoverRailUntilExpanded();
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
+    await expect(pinBtn.locator('svg')).toHaveAttribute('fill', 'currentColor', {
+      timeout: 5_000,
+    });
     await moveMouseAway();
-    await window.waitForTimeout(300);
 
     // A resize divider should now be in the DOM adjacent to the rail
+    await expect(railResizeDivider()).toBeVisible({ timeout: 5_000 });
     const dividers = window.locator('[data-testid="resize-divider"]');
     const count = await dividers.count();
     // At least one divider should exist (the rail one)
@@ -175,8 +235,9 @@ test.describe('Rail Pin Feature', () => {
     await hoverRailUntilExpanded();
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
+    await waitForRailPinState(true);
     await moveMouseAway();
-    await window.waitForTimeout(300);
+    await waitForRailGeometrySettled('pinned');
 
     const widthBefore = await getInnerRailWidth();
 
@@ -217,7 +278,7 @@ test.describe('Rail Pin Feature', () => {
 
     // Now unpin by clicking pin again (it's visible because rail is pinned open)
     await pinBtn.click();
-    await window.waitForTimeout(100);
+    await waitForRailPinState(false);
 
     // Move mouse away — rail should collapse
     await moveMouseAway();
@@ -232,18 +293,19 @@ test.describe('Rail Pin Feature', () => {
   test('pin state persists in localStorage', async () => {
     // Pin the rail
     await hoverRailUntilExpanded();
+    await expect.poll(
+      async () => (await getPersistedPanelSizes())?.railPinned ?? null,
+      { timeout: 5_000 },
+    ).not.toBe(true);
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
-    await window.waitForTimeout(500);
 
     // Check localStorage (persist is debounced to 300ms)
-    const persisted = await window.evaluate(() => {
-      const raw = localStorage.getItem('clubhouse_panel_sizes');
-      return raw ? JSON.parse(raw) : null;
-    });
-
-    expect(persisted).not.toBeNull();
-    expect(persisted.railPinned).toBe(true);
+    await expect(async () => {
+      const persisted = await getPersistedPanelSizes();
+      expect(persisted).not.toBeNull();
+      expect(persisted!.railPinned).toBe(true);
+    }).toPass({ timeout: 5_000 });
   });
 
   test('pinned rail does not use overlay positioning', async () => {
@@ -251,8 +313,9 @@ test.describe('Rail Pin Feature', () => {
     await hoverRailUntilExpanded();
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
+    await waitForRailPinState(true);
     await moveMouseAway();
-    await window.waitForTimeout(300);
+    await waitForRailGeometrySettled('pinned');
 
     // The inner rail should not have position: absolute
     const railOuter = window.locator('[data-testid="rail-container"]');
@@ -268,12 +331,10 @@ test.describe('Rail Pin Feature', () => {
     await hoverRailUntilExpanded();
     const pinBtn = window.locator('[data-testid="rail-pin-button"]');
     await pinBtn.click();
-    await window.waitForTimeout(200);
 
     // Check SVG fill attribute
     const svg = pinBtn.locator('svg');
-    const fill = await svg.getAttribute('fill');
-    expect(fill).toBe('currentColor');
+    await expect(svg).toHaveAttribute('fill', 'currentColor', { timeout: 5_000 });
   });
 
   test('pin button shows outline icon when unpinned', async () => {

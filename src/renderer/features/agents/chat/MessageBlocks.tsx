@@ -90,8 +90,9 @@ export function Markdown({ text, streaming = false, className = '' }: { text: st
     }
     // The rebuilt DOM has no card hosts yet: drop the old cards (pausing them).
     scanMedia(root);
-    // Local images wait too, then load as they near the viewport.
-    if (rich && !streaming) return hydrateLocalImages(root, remote ? null : mediaAgent);
+    // Local images wait too, then load as they near the viewport. A remote chat imports on its host through its namespaced id (#4668).
+    const localImageAgent = mediaAgent && (isRemoteAgentId(mediaAgent) || !remote) ? mediaAgent : null;
+    if (rich && !streaming) return hydrateLocalImages(root, localImageAgent);
     return undefined;
   }, [html, rich, richLinks, fileAgent, streaming, mediaAgent, remote, scanMedia]);
   if (rich || richLinks) {

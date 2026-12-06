@@ -212,16 +212,25 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
       allTestFiles: repoTestFiles,
       readSource: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
     });
+    expect(ioFiles).toContain('src/main/services/agent-runtime/checkpoint-tracker.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/agent-runtime/checkpoints.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/agent-runtime/checkpoints.session-config.git.test.ts');
+    expect(ioFiles).not.toContain('src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts');
     expect(ioFiles).toContain('src/main/services/git-watcher.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-host-transfer.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-git-receive.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-secret-snapshot.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-snapshot-stream.git.test.ts');
+    expect(poolKeys).not.toContain('io:src/main/services/agent-runtime/checkpoints.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/git-watcher.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/handoff-git-receive.git.test.ts');
+    expect(poolKeys).toContain('io:src/main/services/agent-runtime/checkpoint-tracker.git.test.ts');
+    expect(poolKeys).toContain('io:src/main/services/agent-runtime/checkpoints.session-config.git.test.ts');
+    expect(poolKeys).toContain('main:src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts');
     expect(poolKeys).toContain('io:src/main/services/handoff-secret-snapshot.git.test.ts');
     expect(poolKeys).toContain('io:src/main/services/handoff-snapshot-stream.git.test.ts');
+    expect(transferKeys).toContain('io:src/main/services/agent-runtime/checkpoints.git.test.ts');
     expect(transferKeys).toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
     expect(producerKeys).toContain('io:src/main/services/git-watcher.git.test.ts');
     expect(producerKeys).toContain('io:src/main/services/handoff-git-receive.git.test.ts');
@@ -229,12 +238,16 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
 
   it('rejects planted omissions, misclassifications, overlaps, and non-git strays in the io inventory guard', () => {
     const validEntries = [
+      'io:src/main/services/agent-runtime/checkpoints.git.test.ts',
       'io:src/main/services/git-watcher.git.test.ts',
       'io:src/main/services/handoff-host-transfer.git.test.ts',
+      'main:src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts',
       'main:src/main/services/annex-server.test.ts',
       'main:src/main/services/handoff-host.test.ts',
     ];
     const sources: Record<string, string> = {
+      'src/main/services/agent-runtime/checkpoints.git.test.ts': "import { execFileSync } from 'child_process';\nexecFileSync('git', ['init']);",
+      'src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts': "import { describe } from 'vitest';\nimport { CheckpointFixtureLifetime } from '../../../../test/checkpoint-fixture-lifetime';",
       'src/main/services/git-watcher.git.test.ts': "import { execFileSync } from 'node:child_process';\nexecFileSync('git', ['status']);",
       'src/main/services/handoff-host-transfer.git.test.ts': "import { execFile } from 'child_process';\npromisify(execFile)('git', ['init']);",
       'src/main/services/handoff-apply.git.test.ts': "import { execFile } from 'child_process';\nconst exec = promisify(execFile);\nexec('git', ['status']);",
@@ -246,6 +259,8 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     expect(
       assertIoFamilyInventory(validEntries, {
         allTestFiles: [
+          'src/main/services/agent-runtime/checkpoints.git.test.ts',
+          'src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts',
           'src/main/services/git-watcher.git.test.ts',
           'src/main/services/handoff-host-transfer.git.test.ts',
           'src/main/services/annex-server.test.ts',
@@ -254,23 +269,28 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
         readSource: readRealGit,
       }),
     ).toEqual([
+      'src/main/services/agent-runtime/checkpoints.git.test.ts',
       'src/main/services/git-watcher.git.test.ts',
       'src/main/services/handoff-host-transfer.git.test.ts',
     ]);
 
     // Positive controls: direct execFileSync, promisify(execFile), promisified exec, and test/git-fixture imports.
+    expect(hasRealGitEvidence(sources['src/main/services/agent-runtime/checkpoints.git.test.ts'])).toBe(true);
     expect(hasRealGitEvidence(sources['src/main/services/git-watcher.git.test.ts'])).toBe(true);
     expect(hasRealGitEvidence(sources['src/main/services/handoff-host-transfer.git.test.ts'])).toBe(true);
     expect(hasRealGitEvidence(sources['src/main/services/handoff-apply.git.test.ts'])).toBe(true);
     expect(hasRealGitEvidence("import { copyGitFixture } from '../../../test/git-fixture';")).toBe(true);
 
-    // Negative controls: string literals without child_process/fixture import and non-git binaries must not match.
+    // Negative controls: fake-producer checkpoint sibling, string literals without child_process/fixture import, and non-git binaries must not match.
+    expect(hasRealGitEvidence(sources['src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts'])).toBe(false);
     expect(hasRealGitEvidence(sources['src/main/services/handoff-host.test.ts'])).toBe(false);
     expect(hasRealGitEvidence("import { execFile } from 'child_process';\nconst exec = promisify(execFile);\nexec('icacls.exe', ['/grant']);")).toBe(false);
 
     // Planted omission: covered *.git.test.ts file exists on disk but is omitted from io discovery.
     expect(() => assertIoFamilyInventory(validEntries, {
       allTestFiles: [
+        'src/main/services/agent-runtime/checkpoints.git.test.ts',
+        'src/main/services/agent-runtime/checkpoint-fixture-lifetime.test.ts',
         'src/main/services/git-watcher.git.test.ts',
         'src/main/services/handoff-host-transfer.git.test.ts',
         'src/main/services/annex-server.test.ts',
@@ -297,6 +317,30 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
           : readRealGit(file)
       ),
     })).toThrow(/Real-git handoff suite .* must be classified as \*\.git\.test\.ts in project io/);
+
+    // Planted family-scoped leak: real-git agent-runtime/checkpoint*.test.ts file left in main instead of *.git.test.ts in io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/agent-runtime/checkpoint-leaked.test.ts',
+    ], {
+      readSource: (file) => (
+        file === 'src/main/services/agent-runtime/checkpoint-leaked.test.ts'
+          ? "import { execFileSync } from 'child_process';\nexecFileSync('git', ['status']);"
+          : readRealGit(file)
+      ),
+    })).toThrow(/Real-git checkpoint suite .* must be classified as \*\.git\.test\.ts in project io/);
+
+    // Scoped-guard control: real-git suites outside the covered handoff/checkpoint families are not swept globally.
+    expect(assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/agent-runtime/unrelated.test.ts',
+    ], {
+      readSource: (file) => (
+        file === 'src/main/services/agent-runtime/unrelated.test.ts'
+          ? "import { execFileSync } from 'child_process';\nexecFileSync('git', ['status']);"
+          : readRealGit(file)
+      ),
+    })).toEqual(['src/main/services/git-watcher.git.test.ts']);
 
     // Planted overlap: file discovered by both main and io.
     expect(() => assertIoFamilyInventory([

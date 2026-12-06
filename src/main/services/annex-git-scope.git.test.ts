@@ -255,7 +255,7 @@ describe('git reads scoped to a project folder (#4709)', () => {
 
       const numstat = await gitRead.readNumstat(cwd, branchStart, owningProject);
       expect(numstat.status).toBe(200);
-      const numstatPaths = (numstat.body as Array<{ path: string }>).map((e) => e.path);
+      const numstatPaths = (numstat.body as { entries: Array<{ path: string }> }).entries.map((e) => e.path);
       expect(numstatPaths).toEqual(expect.arrayContaining(['sub/nested.txt', 'sub/same.txt', 'sub/untracked.txt']));
       expect(numstatPaths.every((p) => p.startsWith('sub/'))).toBe(true);
 
@@ -485,7 +485,7 @@ describe('git reads scoped to a project folder (#4709)', () => {
 
       const numstat = await gitRead.readNumstat(targetFolder, baseSha);
       expect(numstat.status).toBe(200);
-      expect((numstat.body as Array<{ path: string }>).map((e) => e.path)).toEqual([`${projectDir}/inside.txt`]);
+      expect((numstat.body as { entries: Array<{ path: string }> }).entries.map((e) => e.path)).toEqual([`${projectDir}/inside.txt`]);
 
       const branchChanges = await gitRead.readBranchChanges(targetFolder, 'main', true);
       expect(branchChanges.status).toBe(200);
