@@ -161,12 +161,16 @@ function useRepositoryImportsState(
     setActionNotice(null);
     try {
       if (receipt) {
-        const result = await window.clubhouse.project.reviewImportRetirement(receipt.plan.agentId, receipt.id, receipt.plan.destination);
+        const result = machine
+          ? await window.clubhouse.annexClient.projectImportRetireReview(machine, receipt.plan.agentId, receipt.id, receipt.plan.destination)
+          : await window.clubhouse.project.reviewImportRetirement(receipt.plan.agentId, receipt.id, receipt.plan.destination);
         if (currentMachine.current !== machine) return;
         if (result.ok === true) setRetirementReview(result.value);
         else setActionError(result.message);
       } else if (retirementReview) {
-        const result = await window.clubhouse.project.retireImport(retirementReview.id);
+        const result = machine
+          ? await window.clubhouse.annexClient.projectImportRetire(machine, retirementReview.id)
+          : await window.clubhouse.project.retireImport(retirementReview.id);
         if (currentMachine.current !== machine) return;
         setRetirementReview(null);
         if (result.ok === true) {
@@ -219,7 +223,7 @@ function RepositoryImportsContent({
           {machine ? `No imports recorded on ${hostLabel}.` : 'No repository imports recorded on this computer.'}
         </p>
       )}
-      {state.retirementReview && !machine && (
+      {state.retirementReview && (
         <div className="flex flex-col gap-2 border p-3" data-testid="import-retirement-review">
           <strong>Retire this failed pre-clone import claim?</strong>
           <p>Caller: {state.retirementReview.agentId}; import: {state.retirementReview.importId}</p>
@@ -250,7 +254,7 @@ function RepositoryImportsContent({
                 {state.pendingCancels[r.id] ? 'Retry cancellation after approval' : 'Cancel this import'}
               </Button>
             )}
-            {!machine && !r.cloneCompleted && !r.projectId && !r.agentCreation && (!ACTIVE.has(r.phase) || r.retirement) && (
+            {!r.cloneCompleted && !r.projectId && !r.agentCreation && (!ACTIVE.has(r.phase) || r.retirement) && (
               <Button disabled={state.busy !== null} onClick={() => void state.retirement(r)}>
                 {r.retirement ? 'Review retirement outcome' : 'Review retirement'}
               </Button>

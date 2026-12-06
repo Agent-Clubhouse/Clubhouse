@@ -5689,6 +5689,34 @@ const handleProjectStateApplyRoute = projectParityWriteRoute(
   (_ctx, _match, body, authorized) => getAnnexProjectParity().applyProjectState(body, authorized),
   'project_state_apply_failed',
 );
+const handleProjectWriteLaunchWrapperRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().writeLaunchWrapper(match[1], body, authorized),
+  'project_write_launch_wrapper_failed',
+);
+const handleProjectWriteMcpCatalogRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().writeMcpCatalog(match[1], body, authorized),
+  'project_write_mcp_catalog_failed',
+);
+const handleProjectWriteDefaultMcpsRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().writeDefaultMcps(match[1], body, authorized),
+  'project_write_default_mcps_failed',
+);
+const handleProjectLinksApplyRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().applyProjectLinks(body, authorized),
+  'project_links_apply_failed',
+);
+const handleProjectResetRoute = projectParityWriteRoute(
+  (_ctx, match, body, authorized) => getAnnexProjectParity().resetProject(match[1], body, authorized),
+  'project_reset_failed',
+);
+const handleProjectImportRetireReviewRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().reviewImportRetirement(body, authorized),
+  'project_import_retire_review_failed',
+);
+const handleProjectImportRetireRoute = projectParityWriteRoute(
+  (_ctx, _match, body, authorized) => getAnnexProjectParity().retireImport(body, authorized),
+  'project_import_retire_failed',
+);
 
 const handleAgentHelpersRoute = agentParityReadRoute(
   (ctx, match, authorized) => annexAgentParity.readHelpers(match[1], match[2], new URL(ctx.url, 'http://localhost').searchParams, authorized),
@@ -10535,6 +10563,13 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/reorder$/, handler: handleProjectReorderRoute },
   { method: 'GET', pattern: /^\/api\/v1\/projects\/([^/?]+)\/clubhouse-files$/, handler: handleProjectClubhouseFilesRoute },
   { method: 'POST', pattern: /^\/api\/v1\/projects\/state$/, handler: handleProjectStateApplyRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/launch-wrapper$/, handler: handleProjectWriteLaunchWrapperRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/mcp-catalog$/, handler: handleProjectWriteMcpCatalogRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/default-mcps$/, handler: handleProjectWriteDefaultMcpsRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/links$/, handler: handleProjectLinksApplyRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/reset$/, handler: handleProjectResetRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/imports\/retire-review$/, handler: handleProjectImportRetireReviewRoute },
+  { method: 'POST', pattern: /^\/api\/v1\/projects\/imports\/retire$/, handler: handleProjectImportRetireRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsGetRoute },
   { method: 'PATCH', pattern: /^\/api\/v1\/app\/logging\/settings$/, handler: handleAppLoggingSettingsPatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/app\/logging\/namespaces$/, handler: handleAppLoggingNamespacesRoute },

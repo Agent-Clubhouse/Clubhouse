@@ -640,33 +640,54 @@ export class ProjectImportService {
     return review;
   }
 
-  async retireForUser(reviewId: string): Promise<ImportStatus> {
+  async retireForUser(
+    reviewId: string,
+    hooks?: { precondition?: () => void; onCommitted?: () => void },
+  ): Promise<ImportStatus> {
     if (this.starting) throw new ImportError('import_busy', 'Wait for the current import validation to finish.');
     this.starting = true;
+    let committed = false;
     try {
+      hooks?.precondition?.();
       const approved = this.retirementReviews.get(reviewId);
       if (!approved || approved.expiresAt <= this.deps.now()) throw new ImportError('retirement_review_required', 'Review this exact retirement in Repository imports again.');
       const { review } = approved;
       const receipt = await this.retirementReceipt(review.agentId, review.importId, review.destination);
+      hooks?.precondition?.();
       if (JSON.stringify(receipt) !== approved.receipt) throw new ImportError('retirement_changed', 'Import history changed since review. Review the exact outcome again.');
       const assertCurrent = () => {
+        if (!committed) hooks?.precondition?.();
         if (this.retirementDirectory(receipt) !== review.directoryIdentity) throw new ImportError('retirement_changed', 'The reviewed destination identity changed. No project was adopted.');
       };
+      const storeHooks = hooks
+        ? {
+            precondition: () => { if (!committed) hooks.precondition?.(); },
+            onCommitted: () => { committed = true; hooks.onCommitted?.(); },
+          }
+        : undefined;
       const retirement: ImportRetirement = receipt.retirement ?? { ...review, reviewedAt: this.deps.now(), phase: 'pending' };
       await projectStore.retireRepositoryImport(review, async () => {
-        const committed = await this.deps.store.update((state) => {
+        const update = (state: import('./types').ImportState) => {
           const current = state.receipts.find((r) => r.id === receipt.id);
           if (!current || JSON.stringify(current) !== approved.receipt) throw new ImportError('retirement_changed', 'History changed before the retirement journal committed.');
           current.retirement = retirement;
-        });
+        };
+        const committedState = storeHooks
+          ? await this.deps.store.update(update, storeHooks)
+          : await this.deps.store.update(update);
         this.terminal.delete(receipt.id);
-        return this.deps.store.retirementCommitWitness(committed);
+        return this.deps.store.retirementCommitWitness(committedState);
       }, assertCurrent);
-      await this.deps.store.update((state) => {
+      const finalize = (state: import('./types').ImportState) => {
         const current = state.receipts.find((r) => r.id === receipt.id);
         if (!current?.retirement || current.retirement.id !== review.id) throw new ImportError('retirement_changed', 'The durable retirement journal is unavailable.');
         current.retirement.phase = 'completed';
-      });
+      };
+      if (storeHooks && !committed) {
+        await this.deps.store.update(finalize, storeHooks);
+      } else {
+        await this.deps.store.update(finalize);
+      }
       this.terminal.delete(receipt.id);
       this.retirementReviews.delete(reviewId);
       return this.status(review.agentId, review.importId);

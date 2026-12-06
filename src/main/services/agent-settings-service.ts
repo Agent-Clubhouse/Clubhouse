@@ -868,15 +868,24 @@ async function settingsMutation<T>(projectPath: string, run: () => Promise<T>): 
 
 // Every read-modify-write shares this queue, including source-folder discovery.
 const settingsWrites = new Map<string, Promise<void>>();
-function updateSettings<T>(projectPath: string, update: (settings: ProjectSettings) => T | Promise<T>): Promise<T> {
+function updateSettings<T>(
+  projectPath: string,
+  update: (settings: ProjectSettings) => T | Promise<T>,
+  precondition?: () => void,
+): Promise<T> {
   const key = projectSettingsKey(projectPath);
   return settingsMutation(projectPath, () => {
     const previous = settingsWrites.get(key);
     const run = async () => {
+      precondition?.();
       const settings = await readSettings(projectPath);
+      precondition?.();
       const value = await update(settings);
       // null means the caller found nothing to change.
-      if (value !== null) await writeSettings(projectPath, settings);
+      if (value !== null) {
+        if (precondition) await writeSettings(projectPath, settings, precondition);
+        else await writeSettings(projectPath, settings);
+      }
       return value;
     };
     const result = previous ? previous.then(run) : run();
@@ -887,7 +896,8 @@ function updateSettings<T>(projectPath: string, update: (settings: ProjectSettin
   });
 }
 
-async function writeSettings(projectPath: string, settings: ProjectSettings): Promise<void> {
+async function writeSettings(projectPath: string, settings: ProjectSettings, precondition?: () => void): Promise<void> {
+  precondition?.();
   const dir = path.join(projectPath, '.clubhouse');
   const file = path.join(dir, 'settings.json');
   await fsp.mkdir(dir, { recursive: true });
@@ -901,11 +911,20 @@ async function writeSettings(projectPath: string, settings: ProjectSettings): Pr
     // telemetry-exempt: never replace a recoverable backup with unreadable live bytes.
     unreadable = !isEnoent(err);
   }
+  precondition?.();
   // The backup and recovery copies below must not be committable by `git add -A` (#3623).
   if (readable || unreadable) await ensureLocalExcludesOnce(projectPath);
+  precondition?.();
   if (readable) await fsp.copyFile(file, `${file}.bak`);
   else if (unreadable) backupUnreadableFile(file);
-  await replaceFile(file, JSON.stringify(settings, null, 2), undefined);
+  if (precondition) {
+    await replaceFile(file, JSON.stringify(settings, null, 2), undefined, {
+      prepare: async () => {},
+      check: precondition,
+    });
+  } else {
+    await replaceFile(file, JSON.stringify(settings, null, 2), undefined);
+  }
 }
 
 async function resolveSourceSubdirSegments(
@@ -1583,32 +1602,44 @@ export async function readDefaultMcps(projectPath: string, options: { strict?: b
  * Write the launch wrapper config to .clubhouse/settings.json.
  * Pass undefined to remove the wrapper.
  */
-export async function writeLaunchWrapper(projectPath: string, wrapper: LaunchWrapperConfig | undefined): Promise<void> {
+export async function writeLaunchWrapper(
+  projectPath: string,
+  wrapper: LaunchWrapperConfig | undefined,
+  precondition?: () => void,
+): Promise<void> {
   await updateSettings(projectPath, (settings) => {
     if (wrapper) {
       settings.launchWrapper = wrapper;
     } else {
       delete settings.launchWrapper;
     }
-  });
+  }, precondition);
 }
 
 /**
  * Write the MCP catalog to .clubhouse/settings.json.
  */
-export async function writeMcpCatalog(projectPath: string, catalog: McpCatalogEntry[]): Promise<void> {
+export async function writeMcpCatalog(
+  projectPath: string,
+  catalog: McpCatalogEntry[],
+  precondition?: () => void,
+): Promise<void> {
   await updateSettings(projectPath, (settings) => {
     settings.mcpCatalog = catalog;
-  });
+  }, precondition);
 }
 
 /**
  * Write project default MCP IDs to .clubhouse/settings.json.
  */
-export async function writeDefaultMcps(projectPath: string, mcpIds: string[]): Promise<void> {
+export async function writeDefaultMcps(
+  projectPath: string,
+  mcpIds: string[],
+  precondition?: () => void,
+): Promise<void> {
   await updateSettings(projectPath, (settings) => {
     settings.defaultMcps = mcpIds;
-  });
+  }, precondition);
 }
 
 /**

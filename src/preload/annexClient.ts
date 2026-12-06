@@ -464,5 +464,23 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_UPDATE_PROJECT_TEMPLATE, satelliteId, projectId, templateId, input),
   managedKeepProjectTemplate: (satelliteId: string, projectId: string, templateId: string, input: import('../shared/remote-managed-writes').RemoteKeepProjectTemplateInput): Promise<void> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.MANAGED_KEEP_PROJECT_TEMPLATE, satelliteId, projectId, templateId, input),
+  projectClubhouseFiles: (satelliteId: string, projectId: string): Promise<string[]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES, satelliteId, projectId),
+  projectWriteLaunchWrapper: (satelliteId: string, projectId: string, wrapper: import('../shared/types').LaunchWrapperConfig | null): Promise<import('../shared/remote-project-management').RemoteLaunchWrapperWriteResult> =>
+    wrapper === null
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, satelliteId, projectId)
+      : ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER, satelliteId, projectId, wrapper),
+  projectWriteMcpCatalog: (satelliteId: string, projectId: string, catalog: import('../shared/types').McpCatalogEntry[]): Promise<{ count: number }> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG, satelliteId, projectId, catalog),
+  projectWriteDefaultMcps: (satelliteId: string, projectId: string, mcpIds: string[]): Promise<string[]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS, satelliteId, projectId, mcpIds),
+  projectLinksApply: (satelliteId: string, op: import('../shared/project-links').ProjectLinksOp): Promise<import('../shared/project-links').ProjectLinksView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY, satelliteId, op),
+  projectReset: (satelliteId: string, projectId: string, confirmName: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_RESET, satelliteId, projectId, confirmName),
+  projectImportRetireReview: (satelliteId: string, agentId: string, importId: string, destination: string): Promise<import('../shared/project-import').ImportUserResult<import('../shared/project-import').ImportRetirementReview>> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW, satelliteId, agentId, importId, destination),
+  projectImportRetire: (satelliteId: string, reviewId: string): Promise<import('../shared/project-import').ImportUserResult<import('../shared/project-import').ImportStatus>> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE, satelliteId, reviewId),
   },
 };

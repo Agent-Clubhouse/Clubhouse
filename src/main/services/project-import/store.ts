@@ -313,12 +313,18 @@ export class ImportStore {
     return (await this.read()).state;
   }
 
-  update(fn: (state: ImportState) => void): Promise<ImportState> {
+  update(
+    fn: (state: ImportState) => void,
+    hooks?: { precondition?: () => void; onCommitted?: () => void },
+  ): Promise<ImportState> {
     const operation = this.queue.then(async () => {
+      hooks?.precondition?.();
       const { state, seal: original } = await this.read();
+      hooks?.precondition?.();
       fn(state);
       const body = encodeImportState(state);
       decodeImportState(body);
+      hooks?.precondition?.();
       try { await fsp.mkdir(path.dirname(this.file), { recursive: true }); } catch {
         // telemetry-exempt: parent creation diagnostics remain private.
         throw historyUnavailable('temp_seal', 'parent');
@@ -384,9 +390,11 @@ export class ImportStore {
           if (fileSignature(current) === fileSignature(verifiedOriginal!.stat)) break;
           if (attempt === 1) throw historyUnavailable(category, 'final_churn', ['ctimeNs']);
         }
+        hooks?.precondition?.();
         stage = 'rename';
         await fsp.rename(temp, this.file);
         committed = true;
+        hooks?.onCommitted?.();
       } catch (error) {
         // telemetry-exempt: cleanup only the exact owned staged bytes; preserve unexpected state.
         failure = error instanceof ImportError ? error : historyUnavailable(category, `${stage}_io`);

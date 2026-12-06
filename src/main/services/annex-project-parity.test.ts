@@ -31,6 +31,58 @@ function makeDeps(overrides: Partial<AnnexProjectParityDeps> = {}): AnnexProject
     isProjectStateReady: vi.fn(() => true),
     applyProjectStateChange: vi.fn(() => true),
     getProjectState: vi.fn(() => ({ ...DEFAULT_PROJECT_STATE, idleDays: 14 })),
+    writeLaunchWrapper: vi.fn(async (_projectPath, _wrapper, precondition) => {
+      precondition?.();
+    }),
+    writeMcpCatalog: vi.fn(async (_projectPath, _catalog, precondition) => {
+      precondition?.();
+    }),
+    writeDefaultMcps: vi.fn(async (_projectPath, _mcpIds, precondition) => {
+      precondition?.();
+    }),
+    applyProjectLinks: vi.fn(async (_op, current) => {
+      if (!current()) throw new Error('Project link pairing changed.');
+      return { view: { revision: 1, links: [['proj_a', 'proj_b']], keptSeparate: [] }, committed: true };
+    }),
+    clubhouseDirExists: vi.fn(async () => true),
+    resetProject: vi.fn(async (_projectPath, precondition) => {
+      precondition?.();
+    }),
+    reviewImportRetirement: vi.fn(async (agentId, importId, destination) => ({
+      ok: true as const,
+      value: {
+        id: 'review-tok-1',
+        importId,
+        agentId,
+        destination,
+        directoryIdentity: '1:55',
+        outcome: { phase: 'failed' as const, failedAt: 'initializing' as const, reason: 'history_unavailable' },
+      },
+    })),
+    retireImport: vi.fn(async (reviewId, hooks) => {
+      hooks?.precondition?.();
+      hooks?.onCommitted?.();
+      return {
+        ok: true as const,
+        value: {
+          id: 'imp-1',
+          plan: {
+            id: 'plan-1', agentId: 'dispatcher', url: 'https://github.com/org/repo.git',
+            destination: '/projects/repo', parent: '/projects', parentIdentity: '1:2',
+            branch: 'main', defaultBranch: 'main', commit: 'a'.repeat(40), headCommit: 'a'.repeat(40),
+            createdAt: 0, expiresAt: 1000, effects: [],
+          },
+          phase: 'failed' as const, updatedAt: 10, cloneCompleted: false,
+          agentCreated: false as const, agentStarted: false as const,
+          recovery: 'Import claim retired.',
+          retirement: {
+            id: reviewId, importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
+            outcome: { phase: 'failed' as const, failedAt: 'initializing' as const, reason: 'history_unavailable' },
+            reviewedAt: 10, phase: 'completed' as const,
+          },
+        },
+      };
+    }),
     broadcastSnapshotRefresh: vi.fn(),
     ...overrides,
   };
@@ -407,5 +459,253 @@ describe('annex-project-parity host handlers (#4675)', () => {
     expect(unpinRes.status).toBe(200);
     expect((unpinRes.body as { state: { pinnedProjectIds: string[] } }).state.pinnedProjectIds).not.toContain('proj_real_1');
     await projectStateStore.flushProjectStateForTests();
+  });
+
+  it('writes launch wrapper with env stored only and never echoed in reply, and clears on null', async () => {
+    const deps = makeDeps();
+    const host = createAnnexProjectParityHost(deps);
+    const wrapper = {
+      binary: 'devwrap',
+      separator: '--',
+      orchestratorMap: { 'claude-code': { subcommand: 'claude' } },
+      env: { API_TOKEN: 'super-secret-value-123', REGION: 'us-west-2' },
+      contributingPluginId: 'demo-plugin',
+    };
+    const res = await host.writeLaunchWrapper('proj_a', { wrapper }, () => true);
+    expect(res).toEqual({
+      status: 200,
+      body: {
+        ok: true,
+        configured: true,
+        binary: 'devwrap',
+        separator: '--',
+        envNames: ['API_TOKEN', 'REGION'],
+        hasEnv: true,
+      },
+      committed: true,
+    });
+    expect(JSON.stringify(res)).not.toContain('super-secret-value-123');
+    expect(JSON.stringify(res)).not.toContain('us-west-2');
+    expect(deps.writeLaunchWrapper).toHaveBeenCalledWith(PROJECT_A.path, wrapper, expect.any(Function));
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    const clearRes = await host.writeLaunchWrapper('proj_a', { wrapper: null }, () => true);
+    expect(clearRes).toEqual({ status: 200, body: { ok: true, configured: false }, committed: true });
+    expect(deps.writeLaunchWrapper).toHaveBeenLastCalledWith(PROJECT_A.path, undefined, expect.any(Function));
+
+    // Rejects unknown keys, missing required fields, and invalid env keys.
+    expect(await host.writeLaunchWrapper('proj_a', { wrapper, extra: 1 }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.writeLaunchWrapper('proj_a', { wrapper: { binary: '', separator: '--', orchestratorMap: {} } }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.writeLaunchWrapper('proj_a', { wrapper: { binary: 'w', separator: '--', orchestratorMap: {}, env: { 'BAD=KEY': 'v' } } }, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.writeLaunchWrapper('../bad', { wrapper: null }, () => true)).toEqual({ status: 400, body: { error: 'invalid_id' } });
+    expect(await host.writeLaunchWrapper('missing', { wrapper: null }, () => true)).toEqual({ status: 404, body: { error: 'project_not_found' } });
+  });
+
+  it('writes MCP catalog and default MCPs with strict validation and commit-time revocation semantics', async () => {
+    const deps = makeDeps();
+    const host = createAnnexProjectParityHost(deps);
+    const catalog = [{ id: 'ado', name: 'Azure DevOps', description: 'Work items' }];
+    expect(await host.writeMcpCatalog('proj_a', { catalog }, () => true)).toEqual({
+      status: 200,
+      body: { ok: true, count: 1 },
+      committed: true,
+    });
+    expect(await host.writeDefaultMcps('proj_a', { mcpIds: ['ado', 'custom-id'] }, () => true)).toEqual({
+      status: 200,
+      body: { ok: true, mcpIds: ['ado', 'custom-id'] },
+      committed: true,
+    });
+    expect(await host.writeMcpCatalog('proj_a', { catalog: [{ id: 'dup', name: 'A', description: '' }, { id: 'dup', name: 'B', description: '' }] }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+    expect(await host.writeDefaultMcps('proj_a', { mcpIds: [''] }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+
+    // Mid-await revocation before commit returns 403; post-commit returns 409 committed.
+    let allowed = true;
+    const preRevokeDeps = makeDeps({
+      writeMcpCatalog: vi.fn(async (_p, _c, precondition) => {
+        allowed = false;
+        precondition?.();
+      }),
+    });
+    expect(await createAnnexProjectParityHost(preRevokeDeps).writeMcpCatalog('proj_a', { catalog }, () => allowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(preRevokeDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    let postAllowed = true;
+    const postRevokeDeps = makeDeps({
+      writeDefaultMcps: vi.fn(async (_p, _ids, precondition) => {
+        precondition?.();
+        postAllowed = false;
+      }),
+    });
+    expect(await createAnnexProjectParityHost(postRevokeDeps).writeDefaultMcps('proj_a', { mcpIds: ['ado'] }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+    });
+    expect(postRevokeDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies project links remotely with strict op keys, pairing precondition, and post-commit 409', async () => {
+    const deps = makeDeps();
+    const host = createAnnexProjectParityHost(deps);
+    const op = { type: 'link' as const, a: 'proj_a', b: 'proj_b' };
+    expect(await host.applyProjectLinks({ op }, () => true)).toEqual({
+      status: 200,
+      body: { view: { revision: 1, links: [['proj_a', 'proj_b']], keptSeparate: [] } },
+      committed: true,
+    });
+    expect(await host.applyProjectLinks({ op: { type: 'unlink', a: 'proj_a', b: 'extra' } }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+    expect(await host.applyProjectLinks({ op, extra: true }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+
+    let postAllowed = true;
+    const postDeps = makeDeps({
+      applyProjectLinks: vi.fn(async (_o, current) => {
+        expect(current()).toBe(true);
+        postAllowed = false;
+        return { view: { revision: 2, links: [], keptSeparate: [] }, committed: true };
+      }),
+    });
+    expect(await createAnnexProjectParityHost(postDeps).applyProjectLinks({ op }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+    });
+    expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets .clubhouse without closing, requires exact project name confirmation, and handles revocation', async () => {
+    const deps = makeDeps();
+    const host = createAnnexProjectParityHost(deps);
+
+    // Requires exact project name (displayName || name).
+    expect(await host.resetProject('proj_a', {}, () => true)).toEqual({ status: 400, body: { error: 'invalid_body' } });
+    expect(await host.resetProject('proj_a', { confirmName: 'Alpha' }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'confirmation_required' },
+    });
+    expect(deps.resetProject).not.toHaveBeenCalled();
+
+    const okRes = await host.resetProject('proj_a', { confirmName: 'Alpha 🚀 (main)' }, () => true);
+    expect(okRes).toEqual({ status: 200, body: { ok: true }, committed: true });
+    expect(deps.resetProject).toHaveBeenCalledWith(PROJECT_A.path, expect.any(Function));
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    // Missing .clubhouse returns { ok: true } without invoking resetProject.
+    const missingDeps = makeDeps({ clubhouseDirExists: vi.fn(async () => false) });
+    expect(await createAnnexProjectParityHost(missingDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => true)).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(missingDeps.resetProject).not.toHaveBeenCalled();
+
+    // rm failure returns { ok: false } without leaking host path.
+    const failDeps = makeDeps({
+      resetProject: vi.fn(async () => {
+        throw new Error('EACCES: /Users/secret/beta/.clubhouse');
+      }),
+    });
+    const failRes = await createAnnexProjectParityHost(failDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => true);
+    expect(failRes).toEqual({ status: 200, body: { ok: false } });
+    expect(JSON.stringify(failRes)).not.toContain('/Users/secret');
+
+    // Pre-commit revocation returns 403; post-commit returns 409 committed.
+    let preAllowed = true;
+    const preDeps = makeDeps({
+      resetProject: vi.fn(async (_p, precondition) => {
+        preAllowed = false;
+        precondition?.();
+      }),
+    });
+    expect(await createAnnexProjectParityHost(preDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => preAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+
+    let postAllowed = true;
+    const postDeps = makeDeps({
+      resetProject: vi.fn(async (_p, precondition) => {
+        precondition?.();
+        postAllowed = false;
+      }),
+    });
+    expect(await createAnnexProjectParityHost(postDeps).resetProject('proj_b', { confirmName: 'Beta' }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+    });
+    expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('reviews and confirms pre-clone import retirement with commit-time revocation handling', async () => {
+    const deps = makeDeps();
+    const host = createAnnexProjectParityHost(deps);
+
+    const reviewRes = await host.reviewImportRetirement(
+      { agentId: 'dispatcher', importId: 'imp-1', destination: '/projects/repo' },
+      () => true,
+    );
+    expect(reviewRes.status).toBe(200);
+    expect(reviewRes.body).toMatchObject({ ok: true, value: { id: 'review-tok-1', importId: 'imp-1' } });
+
+    const retireRes = await host.retireImport({ reviewId: 'review-tok-1' }, () => true);
+    expect(retireRes.status).toBe(200);
+    expect(retireRes.committed).toBe(true);
+    expect(retireRes.body).toMatchObject({ ok: true, value: { id: 'imp-1', retirement: { id: 'review-tok-1', phase: 'completed' } } });
+    expect(deps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
+
+    // Strict keys on review and retire.
+    expect(await host.reviewImportRetirement({ agentId: 'a', importId: 'i', destination: '/p', extra: 1 }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+    expect(await host.retireImport({ reviewId: '' }, () => true)).toEqual({
+      status: 400,
+      body: { error: 'invalid_body' },
+    });
+
+    // Pre-commit revocation returns 403; post-commit returns 409 committed.
+    let preAllowed = true;
+    const preDeps = makeDeps({
+      retireImport: vi.fn(async (_id, hooks) => {
+        preAllowed = false;
+        try {
+          hooks?.precondition?.();
+        } catch {
+          return { ok: false as const, reason: 'authorization_revoked', message: 'Revoked' };
+        }
+        return { ok: false as const, reason: 'unexpected', message: 'unexpected' };
+      }),
+    });
+    expect(await createAnnexProjectParityHost(preDeps).retireImport({ reviewId: 'review-tok-1' }, () => preAllowed)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(preDeps.broadcastSnapshotRefresh).not.toHaveBeenCalled();
+
+    let postAllowed = true;
+    const postDeps = makeDeps({
+      retireImport: vi.fn(async (reviewId, hooks) => {
+        hooks?.precondition?.();
+        hooks?.onCommitted?.();
+        postAllowed = false;
+        return deps.retireImport(reviewId);
+      }),
+    });
+    expect(await createAnnexProjectParityHost(postDeps).retireImport({ reviewId: 'review-tok-1' }, () => postAllowed)).toEqual({
+      status: 409,
+      body: { error: 'authorization_revoked_after_commit', committed: true },
+    });
+    expect(postDeps.broadcastSnapshotRefresh).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AGENT_COLORS } from '../../../shared/name-generator';
 import {
   REMOTE_PROJECT_ICON_MAX_BYTES,
@@ -10,6 +10,8 @@ import type { SettingsSubPage } from '../../../shared/types';
 import { parseNamespacedId, useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useUIStore } from '../../stores/uiStore';
 import { Button } from '../../components/Button';
+import { Modal } from '../../components/Modal';
+import { Spinner } from '../../components/Spinner';
 import { RemoteProjectMaintenance } from '../projects/RemoteProjectMaintenance';
 import { RemoteHandoffProjectSettings } from './RemoteHandoffProjectSettings';
 import {
@@ -20,6 +22,7 @@ import {
   settingsError,
   settingsHelp,
   settingsInput,
+  settingsLabel,
 } from './SettingsLayout';
 import { remoteSurfaceReason } from './remoteCapabilityReasons';
 
@@ -126,6 +129,8 @@ function RemoteProjectGeneralView({
   const [operationId, setOperationId] = useState(() => crypto.randomUUID());
   const [pendingCommand, setPendingCommand] = useState<{ operation: ProjectManagementOperation; input: Record<string, unknown> } | null>(null);
   const [savedComputer, setSavedComputer] = useState<string | null>(null);
+  const [showResetKeepOpen, setShowResetKeepOpen] = useState(false);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
   const epochRef = useRef(0);
 
   const syncFromProject = (project: RemoteProjectSettings) => {
@@ -142,6 +147,8 @@ function RemoteProjectGeneralView({
     setResult(null);
     setPendingCommand(null);
     setSavedComputer(null);
+    setResetNotice(null);
+    setShowResetKeepOpen(false);
     setLoaded(false);
     setSettings(null);
     setIcon(undefined);
@@ -319,20 +326,171 @@ function RemoteProjectGeneralView({
 
             <SettingsSection title="Defaults and maintenance">
               <SettingsBlock>
-                <RemoteProjectMaintenance
-                  machine={machine}
-                  projectId={settings.id}
-                  computer={hostName}
-                  disabled={locked}
-                  onResetDone={() => useUIStore.getState().setSettingsContext('app')}
-                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <RemoteProjectMaintenance
+                    machine={machine}
+                    projectId={settings.id}
+                    computer={hostName}
+                    disabled={locked}
+                    onResetDone={() => useUIStore.getState().setSettingsContext('app')}
+                  />
+                  <Button
+                    kind="danger"
+                    disabled={locked}
+                    onClick={() => {
+                      setResetNotice(null);
+                      setShowResetKeepOpen(true);
+                    }}
+                  >
+                    Reset .clubhouse (keep open)…
+                  </Button>
+                </div>
+                {resetNotice && <p role="status" className={`${settingsHelp} mt-2`}>{resetNotice}</p>}
               </SettingsBlock>
             </SettingsSection>
+
+            {showResetKeepOpen && (
+              <RemoteResetKeepOpenDialog
+                machine={machine}
+                projectId={settings.id}
+                projectName={settings.displayName || settings.name}
+                hostName={hostName}
+                onDone={() => {
+                  setShowResetKeepOpen(false);
+                  setResetNotice(`Reset .clubhouse on ${hostName}. The project remains open.`);
+                }}
+                onCancel={() => setShowResetKeepOpen(false)}
+              />
+            )}
           </>
         )}
       </div>
 
       <RemoteHandoffProjectSettings projectId={namespacedId} />
     </div>
+  );
+}
+
+function RemoteResetKeepOpenDialog({
+  machine,
+  projectId,
+  projectName,
+  hostName,
+  onDone,
+  onCancel,
+}: {
+  machine: string;
+  projectId: string;
+  projectName: string;
+  hostName: string;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const [files, setFiles] = useState<string[]>([]);
+  const [confirmText, setConfirmText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [resetting, setResetting] = useState(false);
+  const [listFailed, setListFailed] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
+
+  const loadFiles = useCallback(() => {
+    setLoading(true);
+    return window.clubhouse.annexClient.projectClubhouseFiles(machine, projectId).then(
+      (result: string[]) => { setFiles(result); setListFailed(false); },
+      // telemetry-exempt: show a fixed line; host paths and raw IPC errors stay private.
+      () => setListFailed(true),
+    ).finally(() => setLoading(false));
+  }, [machine, projectId]);
+
+  useEffect(() => { void loadFiles(); }, [loadFiles]);
+
+  const canConfirm = !resetting && confirmText === projectName;
+
+  const handleConfirm = async () => {
+    if (!canConfirm) return;
+    setResetting(true);
+    setDeleteFailed(false);
+    try {
+      const ok = await window.clubhouse.annexClient.projectReset(machine, projectId, confirmText);
+      if (ok) {
+        onDone();
+        return;
+      }
+      setDeleteFailed(true);
+      await loadFiles();
+    } catch {
+      // telemetry-exempt: fixed error line keeps host paths and raw IPC errors private.
+      setDeleteFailed(true);
+      await loadFiles();
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={true}
+      busy={resetting}
+      onClose={onCancel}
+      title={`Reset .clubhouse on ${hostName}`}
+      width="w-[440px] max-w-[calc(100vw-2rem)]"
+      footer={
+        <>
+          <Button onClick={onCancel} disabled={resetting} kind="ghost">
+            Cancel
+          </Button>
+          <Button onClick={() => void handleConfirm()} disabled={!canConfirm} kind="danger-solid">
+            Delete .clubhouse/ (keep open)
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <p className="text-[13px] text-ctp-subtext1">
+          Permanently delete .clubhouse on {hostName} (including agents, their worktrees and any uncommitted work in them, canvases, saved connections and settings). The project remains open and other files stay.
+        </p>
+
+        <div>
+          <div className={settingsLabel}>{deleteFailed ? 'Files left in .clubhouse/' : 'Files to delete in .clubhouse/'}</div>
+          <div className="max-h-40 overflow-y-auto rounded-md bg-ctp-crust border border-surface-0 px-2.5 py-2">
+            {loading ? (
+              <span className="flex items-center gap-2 text-xs text-ctp-overlay1"><Spinner size="xs" />Loading…</span>
+            ) : listFailed ? (
+              <span className="text-xs text-ctp-overlay1">Couldn&apos;t list the files.</span>
+            ) : files.length === 0 ? (
+              <span className="text-xs text-ctp-overlay1">{deleteFailed ? 'No files could be listed in .clubhouse/' : 'No .clubhouse/ directory found'}</span>
+            ) : (
+              <ul className="space-y-0.5">
+                {files.map((f) => (
+                  <li key={f} className="text-xs font-mono text-ctp-subtext1">{f}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="remote-reset-keep-open-confirm" className={settingsLabel}>
+            Type <span className="font-mono text-ctp-text">{projectName}</span> to confirm
+          </label>
+          <input
+            id="remote-reset-keep-open-confirm"
+            type="text"
+            value={confirmText}
+            disabled={resetting}
+            onChange={(e) => setConfirmText(e.target.value)}
+            placeholder={projectName}
+            className={`${settingsInput} w-full`}
+            autoFocus
+          />
+        </div>
+
+        {deleteFailed && (
+          <p role="alert" className="text-[13px] text-ctp-error">
+            Couldn&apos;t delete .clubhouse on {hostName}. Some files may already be deleted.
+          </p>
+        )}
+      </div>
+    </Modal>
   );
 }

@@ -631,6 +631,65 @@ describe('annex-client', () => {
       });
     });
 
+    it('calls #4675 project write parity routes, enforces input validation, rejects malformed shapes, and rejects echoed env', async () => {
+      await host((route) => {
+        if (route === '/api/v1/projects/p1/launch-wrapper') {
+          return { ok: true, configured: true, binary: 'wrap', separator: '--', envNames: ['TOKEN'], hasEnv: true };
+        }
+        if (route === '/api/v1/projects/p1/mcp-catalog') return { ok: true, count: 1 };
+        if (route === '/api/v1/projects/p1/default-mcps') return { ok: true, mcpIds: ['ado'] };
+        if (route === '/api/v1/projects/links') return { view: { revision: 2, links: [['p1', 'p2']], keptSeparate: [] } };
+        if (route === '/api/v1/projects/p1/reset') return { ok: true };
+        if (route === '/api/v1/projects/imports/retire-review') {
+          return {
+            ok: true,
+            value: {
+              id: 'rev-1', importId: 'imp-1', agentId: 'dispatcher', destination: '/projects/repo',
+              outcome: { phase: 'failed', failedAt: 'initializing', reason: 'history_unavailable' },
+            },
+          };
+        }
+        if (route === '/api/v1/projects/imports/retire') {
+          return {
+            ok: true,
+            value: {
+              id: 'imp-1', plan: { destination: '/projects/repo' }, phase: 'failed', recovery: 'Retired.',
+            },
+          };
+        }
+        return {};
+      }, async (asked) => {
+        await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, 'p1', {
+          binary: 'wrap', separator: '--', orchestratorMap: {}, env: { TOKEN: 'secret' },
+        })).resolves.toEqual({ configured: true, binary: 'wrap', separator: '--', envNames: ['TOKEN'], hasEnv: true });
+        await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [{ id: 'ado', name: 'ADO', description: 'Boards' }])).resolves.toEqual({ count: 1 });
+        await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', ['ado'])).resolves.toEqual(['ado']);
+        await expect(annexClient.requestProjectLinksApply(fingerprint, { type: 'link', a: 'p1', b: 'p2' })).resolves.toEqual({ revision: 2, links: [['p1', 'p2']], keptSeparate: [] });
+        await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Project One')).resolves.toBe(true);
+        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/projects/repo')).resolves.toMatchObject({ ok: true, value: { id: 'rev-1' } });
+        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).resolves.toMatchObject({ ok: true, value: { id: 'imp-1' } });
+
+        // Client-side validation rejects malformed inputs before dialling.
+        await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, '../bad', null)).rejects.toThrow(/invalid/i);
+        await expect(annexClient.requestProjectReset(fingerprint, 'p1', '')).rejects.toThrow(/invalid project reset confirmation/i);
+        await expect(annexClient.requestProjectImportRetire(fingerprint, '')).rejects.toThrow(/invalid import retirement confirmation/i);
+        expect(asked).toHaveLength(7);
+      });
+
+      // Rejects malformed responses and any response echoing an `env` field.
+      await host(() => ({ ok: true, configured: true, binary: 'w', separator: '--', envNames: [], hasEnv: true, env: { LEAK: 'x' } }), async () => {
+        await expect(annexClient.requestProjectWriteLaunchWrapper(fingerprint, 'p1', null)).rejects.toThrow(/invalid project write-launch-wrapper/i);
+      });
+      await host(() => ({ unexpected: true }), async () => {
+        await expect(annexClient.requestProjectWriteMcpCatalog(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-mcp-catalog/i);
+        await expect(annexClient.requestProjectWriteDefaultMcps(fingerprint, 'p1', [])).rejects.toThrow(/invalid project write-default-mcps/i);
+        await expect(annexClient.requestProjectLinksApply(fingerprint, { type: 'unlink', a: 'p1' })).rejects.toThrow(/invalid project links/i);
+        await expect(annexClient.requestProjectReset(fingerprint, 'p1', 'Alpha')).rejects.toThrow(/invalid project reset/i);
+        await expect(annexClient.requestProjectImportRetireReview(fingerprint, 'dispatcher', 'imp-1', '/p')).rejects.toThrow(/invalid project import-retire-review/i);
+        await expect(annexClient.requestProjectImportRetire(fingerprint, 'rev-1')).rejects.toThrow(/invalid project import-retire/i);
+      });
+    });
+
     it('calls #4676 Annex settings and network-member parity routes, preserves truncated, and shape-checks replies', async () => {
       const sampleSettings = {
         enableServer: true,

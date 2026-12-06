@@ -88,6 +88,14 @@ vi.mock('../services/annex-client', () => ({
   requestAddProjectTemplate: vi.fn(async () => ({ id: 'tmpl-1', name: 'Starter', builtin: false })),
   requestUpdateProjectTemplate: vi.fn(async () => ({ failed: [] })),
   requestKeepProjectTemplate: vi.fn(async () => undefined),
+  requestProjectClubhouseFiles: vi.fn(async () => ['agents.json']),
+  requestProjectWriteLaunchWrapper: vi.fn(async () => ({ configured: false })),
+  requestProjectWriteMcpCatalog: vi.fn(async () => ({ count: 0 })),
+  requestProjectWriteDefaultMcps: vi.fn(async () => []),
+  requestProjectLinksApply: vi.fn(async () => ({ revision: 1, links: [], keptSeparate: [] })),
+  requestProjectReset: vi.fn(async () => true),
+  requestProjectImportRetireReview: vi.fn(async () => ({ ok: true, value: { id: 'rev-1' } })),
+  requestProjectImportRetire: vi.fn(async () => ({ ok: true, value: { id: 'imp-1' } })),
   requestManagedSkills: vi.fn(async () => ({})), reviewManagedSkills: vi.fn(async () => ({})), submitManagedSkills: vi.fn(async () => ({})), requestManagedSkillsOutcome: vi.fn(async () => ({})),
   requestManagedMcps: vi.fn(async () => ({})), reviewManagedMcps: vi.fn(async () => ({})), submitManagedMcps: vi.fn(async () => ({})), requestManagedMcpsOutcome: vi.fn(async () => ({})),
   requestManagedParts: vi.fn(async () => ({})), reviewManagedParts: vi.fn(async () => ({})), submitManagedParts: vi.fn(async () => ({})), requestManagedPartsOutcome: vi.fn(async () => ({})),
@@ -1810,6 +1818,64 @@ describe('annex-client-handlers', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
     await expect(handlers.get(IPC.ANNEX_CLIENT.MANAGED_ADD_PROJECT_TEMPLATE)!(event, 'host', 'p1', addTplTrue))
       .rejects.toThrow('managed_parity_human_window_required');
+  });
+
+  it('registers #4675 project parity handlers behind assertParityHumanWindow with no default confirm', async () => {
+    const mainFrame = { id: 1 };
+    const event = { sender: { mainFrame }, senderFrame: mainFrame };
+    const subFrameEvent = { sender: { mainFrame }, senderFrame: { id: 2 } };
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_CLUBHOUSE_FILES)!(event, 'host', 'p1');
+    expect(annexClient.requestProjectClubhouseFiles).toHaveBeenCalledExactlyOnceWith('host', 'p1');
+
+    const wrapper = { binary: 'wrap', separator: '--', orchestratorMap: {} };
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER)!(event, 'host', 'p1', wrapper);
+    expect(annexClient.requestProjectWriteLaunchWrapper).toHaveBeenLastCalledWith('host', 'p1', wrapper);
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER)!(event, 'host', 'p1');
+    expect(annexClient.requestProjectWriteLaunchWrapper).toHaveBeenLastCalledWith('host', 'p1', null);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_LAUNCH_WRAPPER)!(subFrameEvent, 'host', 'p1', wrapper))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    const catalog = [{ id: 'ado', name: 'ADO', description: '' }];
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG)!(event, 'host', 'p1', catalog);
+    expect(annexClient.requestProjectWriteMcpCatalog).toHaveBeenCalledExactlyOnceWith('host', 'p1', catalog);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_MCP_CATALOG)!(subFrameEvent, 'host', 'p1', catalog))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS)!(event, 'host', 'p1', ['ado']);
+    expect(annexClient.requestProjectWriteDefaultMcps).toHaveBeenCalledExactlyOnceWith('host', 'p1', ['ado']);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_WRITE_DEFAULT_MCPS)!(subFrameEvent, 'host', 'p1', ['ado']))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    const linkOp = { type: 'link', a: 'p1', b: 'p2' };
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY)!(event, 'host', linkOp);
+    expect(annexClient.requestProjectLinksApply).toHaveBeenCalledExactlyOnceWith('host', linkOp);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_LINKS_APPLY)!(subFrameEvent, 'host', linkOp))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', 'Alpha');
+    expect(annexClient.requestProjectReset).toHaveBeenCalledExactlyOnceWith('host', 'p1', 'Alpha');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', ''))
+      .toThrow('arg3 must be at least 1 character');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(subFrameEvent, 'host', 'p1', 'Alpha'))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(event, 'host', 'dispatcher', 'imp-1', '/p');
+    expect(annexClient.requestProjectImportRetireReview).toHaveBeenCalledExactlyOnceWith('host', 'dispatcher', 'imp-1', '/p');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE_REVIEW)!(subFrameEvent, 'host', 'dispatcher', 'imp-1', '/p'))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    await handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', 'rev-1');
+    expect(annexClient.requestProjectImportRetire).toHaveBeenCalledExactlyOnceWith('host', 'rev-1');
+    expect(() => handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(event, 'host', ''))
+      .toThrow('arg2 must be at least 1 character');
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_IMPORT_RETIRE)!(subFrameEvent, 'host', 'rev-1'))
+      .rejects.toThrow('project_parity_human_window_required');
+
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
+    await expect(handlers.get(IPC.ANNEX_CLIENT.PROJECT_RESET)!(event, 'host', 'p1', 'Alpha'))
+      .rejects.toThrow('project_parity_human_window_required');
   });
 
 });

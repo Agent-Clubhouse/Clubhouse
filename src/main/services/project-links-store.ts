@@ -90,7 +90,7 @@ export class ProjectLinksStore {
     return () => { this.listeners.delete(listener); };
   }
   private update(change: (state: Saved) => Saved, source?: string, current: () => boolean = () => true,
-    binding: { bind: boolean; relinked?: (previous: Saved, next: Saved) => ProjectLinkRecord[] } = { bind: true }): Promise<ProjectLinksView> {
+    binding: { bind: boolean; relinked?: (previous: Saved, next: Saved) => ProjectLinkRecord[]; onCommitted?: () => void } = { bind: true }): Promise<ProjectLinksView> {
     const work = async () => {
       if (!current()) throw new Error('Project link pairing changed.');
       const previous = this.get(), next = change(previous);
@@ -100,6 +100,7 @@ export class ProjectLinksStore {
           this.options.bind(next.records.filter((r) => !before.has(projectLinkPairKey(...r.projects))), binding.relinked?.(previous, next) ?? []);
         }
         await this.options.save(next, current);
+        binding.onCommitted?.();
         this.state = next;
         this.revision++;
         for (const listener of this.listeners) {
@@ -138,7 +139,7 @@ export class ProjectLinksStore {
    * window made it, so a pair they link again that was made under an ended
    * pairing is bound to the pairing as it is now. An agent's link never is.
    */
-  apply(raw: unknown, current?: () => boolean, byPerson = false): Promise<ProjectLinksView> {
+  apply(raw: unknown, current?: () => boolean, byPerson = false, onCommitted?: () => void): Promise<ProjectLinksView> {
     const op = parseProjectLinksOp(raw);
     return this.update((state) => {
       const self = this.options.self();
@@ -146,7 +147,7 @@ export class ProjectLinksStore {
       // Groups come from the links that act, so linking an inactive pair again is a change.
       const records = applyProjectLinksOp(state.records, op, self, (this.options.now ?? Date.now)(), state.records.filter(this.acts));
       return records === state.records ? state : { ...state, records };
-    }, undefined, current, { bind: true, relinked: (previous, next) => {
+    }, undefined, current, { bind: true, onCommitted, relinked: (previous, next) => {
       if (!byPerson || op.type !== 'link') return [];
       const was = new Map(previous.records.map((r) => [projectLinkPairKey(...r.projects), r]));
       return next.records.filter((r) => { const old = was.get(projectLinkPairKey(...r.projects)); return r.linked && !!old && old !== r; });
@@ -230,6 +231,24 @@ export async function changeProjectLinks(raw: unknown): Promise<ProjectLinksView
   const view = await projectLinksStore().apply(raw, current, origin.surface === 'ui' && !origin.actorId);
   await auditChanged('app', 'annex.project_links');
   return view;
+}
+/**
+ * Apply a project link operation on behalf of a verified paired human controller
+ * (mTLS + controlsThisMachine + withSettingsSurface). Rechecks `current()` at commit.
+ */
+export async function changeProjectLinksFromController(
+  raw: unknown,
+  current: () => boolean,
+): Promise<{ view: ProjectLinksView; committed: boolean }> {
+  const origin = currentSettingsOrigin();
+  if ((origin.surface !== 'annex_desktop' && origin.surface !== 'mobile') || !origin.actorId) {
+    throw new Error('Only a paired controller can apply remote project links.');
+  }
+  if (!current()) throw new Error('Project link pairing changed.');
+  let committed = false;
+  const view = await projectLinksStore().apply(raw, current, true, () => { committed = true; });
+  await auditChanged('app', 'annex.project_links');
+  return { view, committed };
 }
 /** Undefined while the legacy mirror has not been imported, so old handoff checks can still use it. */
 export function sharedHandoffProjectsLinked(local: string, sourceMachine: string, sourceProject: string, localSource: boolean): boolean | undefined {

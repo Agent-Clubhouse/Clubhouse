@@ -177,8 +177,11 @@ it('lists and requests cancellation only for the exact host import receipt/desti
 it('reviews wrapper removal separately and preserves unrelated settings', async () => {
   const dir = folder(); const project = await store.add(dir); fs.mkdirSync(path.join(dir, '.clubhouse'));
   const file = path.join(dir, '.clubhouse', 'settings.json');
-  const original = JSON.stringify({ launchWrapper: { binary: 'wrapper', separator: '--', orchestratorMap: {} }, mcpCatalog: [{ id: 'known', name: 'Known', description: '' }], defaultMcps: ['known'], wrapperCatalogSnapshot: { lastSeenCatalog: [], lastSeenAt: '2026-01-01T00:00:00Z' }, unrelated: 'keep' });
+  const original = JSON.stringify({ launchWrapper: { binary: 'wrapper', separator: '--', orchestratorMap: {}, env: { SECRET_KEY: 'do-not-echo-in-defaults' } }, mcpCatalog: [{ id: 'known', name: 'Known', description: '' }], defaultMcps: ['known'], wrapperCatalogSnapshot: { lastSeenCatalog: [], lastSeenAt: '2026-01-01T00:00:00Z' }, unrelated: 'keep' });
   fs.writeFileSync(file, original);
+  const readDefaults = await invoke('defaults', project.id);
+  expect(readDefaults.defaults?.wrapper).toEqual({ binary: 'wrapper', separator: '--', orchestratorMap: {} });
+  expect(JSON.stringify(readDefaults)).not.toContain('do-not-echo-in-defaults');
   expect((await invoke('save-defaults', project.id, { operationId: 'mixed-removal', patch: { removeWrapper: true, defaultMcps: [] } })).reason).toBe('invalid_defaults');
   const input = { operationId: 'remove-wrapper', patch: { removeWrapper: true } };
   const review = await invoke('save-defaults', project.id, input); expect(review.status).toBe('needs_approval'); expect(fs.readFileSync(file, 'utf8')).toBe(original);

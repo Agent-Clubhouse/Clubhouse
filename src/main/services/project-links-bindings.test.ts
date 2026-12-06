@@ -15,7 +15,7 @@ vi.mock('./annex-identity', () => ({ getIdentity: () => ({ fingerprint: Array(16
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import {
-  _resetProjectLinksStoreForTesting, changeProjectLinks, hydrateProjectLinks, inspectSharedHandoffProjectsLinked, projectLinksStore, sharedHandoffProjectsLinked,
+  _resetProjectLinksStoreForTesting, changeProjectLinks, changeProjectLinksFromController, hydrateProjectLinks, inspectSharedHandoffProjectsLinked, projectLinksStore, sharedHandoffProjectsLinked,
 } from './project-links-store';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { withSettingsSurface } from './settings-audit';
@@ -178,5 +178,26 @@ describe('linking a group again that mixes new and earlier pairs', () => {
     await expect(asPerson(linkOp)).rejects.toThrow('isn’t paired now');
     expect(projectLinksStore().records()).toEqual(saved);
     expect(fs.readFileSync(path.join(state.base, 'pairing-bindings.json'), 'utf8')).toBe(ledger);
+  });
+});
+
+describe('remote controller project links apply (#4675)', () => {
+  it('applies project links from a verified paired controller and aborts without writing when revoked before commit', async () => {
+    const res = await withSettingsSurface('annex_desktop', OTHER, () => changeProjectLinksFromController(linkOp, () => true));
+    expect(res.committed).toBe(true);
+    expect(res.view.links).toEqual([['mine', theirs].sort()]);
+    expect(linkedHere()).toBe(true);
+
+    // Non-controller surfaces are refused.
+    for (const [surface, actor] of [['ui', undefined], ['mcp', 'dispatcher'], ['system', undefined]] as const) {
+      await expect(withSettingsSurface(surface, actor, () => changeProjectLinksFromController({ type: 'unlink', a: 'mine' }, () => true)))
+        .rejects.toThrow('Only a paired controller');
+    }
+
+    // Revoked precondition before commit writes nothing.
+    const before = projectLinksStore().records();
+    await expect(withSettingsSurface('annex_desktop', OTHER, () => changeProjectLinksFromController({ type: 'unlink', a: 'mine' }, () => false)))
+      .rejects.toThrow('Project link pairing changed.');
+    expect(projectLinksStore().records()).toEqual(before);
   });
 });

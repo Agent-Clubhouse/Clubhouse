@@ -5,11 +5,11 @@ import type {
   AgentConfigTargetOptions,
   PluginPermission,
 } from '../../shared/plugin-types';
-import type { ProjectConfigBreakdown } from '../../shared/types';
+import type { LaunchWrapperConfig, ProjectConfigBreakdown } from '../../shared/types';
 import { hasPermission, handlePermissionViolation } from './plugin-api-shared';
 import { usePluginStore } from './plugin-store';
 import { useProjectStore } from '../stores/projectStore';
-import { isRemoteProjectId, useRemoteProjectStore } from '../stores/remoteProjectStore';
+import { isRemoteProjectId, parseNamespacedId, useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { rendererLog } from './renderer-logger';
 import { pluginDiagNamespace } from '../../shared/telemetry/diag';
 
@@ -403,8 +403,28 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
       refreshCommandId?: string;
       contributingPluginId?: string;
     }): Promise<void> {
-      if ((defaultProjectId && isRemoteProjectId(defaultProjectId)) || (ctx.projectPath && isRemoteProjectId(ctx.projectPath))) {
-        throw new Error('contributeWrapperPreset is not supported for remote projects');
+      const remoteProjectId = (defaultProjectId && isRemoteProjectId(defaultProjectId))
+        ? defaultProjectId
+        : (ctx.projectPath && isRemoteProjectId(ctx.projectPath))
+          ? ctx.projectPath
+          : null;
+      if (remoteProjectId) {
+        const parsed = parseNamespacedId(remoteProjectId);
+        if (!parsed) throw new Error(`Invalid remote project: ${remoteProjectId}`);
+        const wrapper: LaunchWrapperConfig = {
+          binary: preset.binary,
+          separator: preset.separator,
+          orchestratorMap: preset.orchestratorMap,
+          ...(preset.env !== undefined ? { env: preset.env } : {}),
+          ...(preset.refreshCommandId !== undefined ? { refreshCommandId: preset.refreshCommandId } : {}),
+          contributingPluginId: preset.contributingPluginId ?? pluginId,
+        };
+        await window.clubhouse.annexClient.projectWriteLaunchWrapper(parsed.satelliteId, parsed.agentId, wrapper);
+        await window.clubhouse.annexClient.projectWriteMcpCatalog(parsed.satelliteId, parsed.agentId, preset.mcpCatalog);
+        if (preset.defaultMcps) {
+          await window.clubhouse.annexClient.projectWriteDefaultMcps(parsed.satelliteId, parsed.agentId, preset.defaultMcps);
+        }
+        return;
       }
       const projectPath = ctx.projectPath;
       if (!projectPath) throw new Error('contributeWrapperPreset requires a project context');
@@ -425,7 +445,12 @@ export function createAgentConfigAPI(ctx: PluginContext, manifest?: PluginManife
     async removeWrapperPreset(opts?: AgentConfigTargetOptions): Promise<void> {
       const projectPath = resolveTarget(opts);
       if (isRemoteProjectId(projectPath)) {
-        throw new Error('removeWrapperPreset is not supported for remote projects');
+        const parsed = parseNamespacedId(projectPath);
+        if (!parsed) throw new Error(`Invalid remote project: ${projectPath}`);
+        await window.clubhouse.annexClient.projectWriteLaunchWrapper(parsed.satelliteId, parsed.agentId, null);
+        await window.clubhouse.annexClient.projectWriteMcpCatalog(parsed.satelliteId, parsed.agentId, []);
+        await window.clubhouse.annexClient.projectWriteDefaultMcps(parsed.satelliteId, parsed.agentId, []);
+        return;
       }
       await window.clubhouse.project.writeLaunchWrapper(projectPath, undefined);
       await window.clubhouse.project.writeMcpCatalog(projectPath, []);
