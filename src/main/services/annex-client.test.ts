@@ -6923,6 +6923,97 @@ describe('annex-client', () => {
       });
     });
 
+    describe('group-project membership writes and create-on-host parity (#4677)', () => {
+      const REMOTE_FP = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99';
+      const validMembership = {
+        membership: {
+          groupProjectId: 'gp_1',
+          managed: true,
+          autoJoin: false,
+          includeLinkedComputers: false,
+          members: [{ agentId: 'a1', name: 'Lead', kind: 'durable', via: 'explicit' }],
+          excluded: [],
+        },
+      };
+      const validHosts = {
+        hosts: [
+          { machine: null, name: 'This computer', state: 'online' },
+          { machine: REMOTE_FP, name: 'Studio', state: 'online' },
+        ],
+      };
+      const validOutcome = {
+        outcome: {
+          requestId: 'rc_1',
+          host: REMOTE_FP,
+          hostName: 'Studio',
+          status: 'created',
+          groupProjectId: 'gp_remote',
+          project: null,
+        },
+      };
+
+      it('routes all 6 group-project parity endpoints with pre-dial validation and omits undefined fields', async () => {
+        answers.push(
+          { status: 200, body: validMembership },
+          { status: 200, body: validMembership },
+          { status: 200, body: validMembership },
+          { status: 200, body: validMembership },
+          { status: 200, body: validHosts },
+          { status: 200, body: validOutcome },
+          { status: 200, body: validOutcome },
+        );
+
+        expect(await annexClient.requestGroupParityAddMember(FP, 'gp_1', `a1@${REMOTE_FP}`)).toEqual(validMembership);
+        expect(await annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1')).toEqual(validMembership);
+        expect(await annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', [`a1@${REMOTE_FP}`])).toEqual(validMembership);
+        expect(await annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: false, includeLinkedComputers: true })).toEqual(validMembership);
+        expect(await annexClient.requestGroupParityCreateHosts(FP)).toEqual(validHosts);
+        expect(await annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'network' } })).toEqual(validOutcome);
+        expect(await annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', undefined, 'rc_1')).toEqual(validOutcome);
+
+        expect(requests.map((r) => [r.method, new URL(r.url).pathname])).toEqual([
+          ['POST', '/api/v1/group-projects/gp_1/members/add'],
+          ['POST', '/api/v1/group-projects/gp_1/members/exclude'],
+          ['POST', '/api/v1/group-projects/gp_1/members/confirm-unlinked'],
+          ['POST', '/api/v1/group-projects/gp_1/automatic-membership'],
+          ['GET', '/api/v1/group-projects/create-hosts'],
+          ['POST', '/api/v1/group-projects/create-on-host'],
+          ['POST', '/api/v1/group-projects/create-on-host'],
+        ]);
+        expect(requests[5].body).toEqual({ host: REMOTE_FP, name: 'Squad', options: { scope: { level: 'app', reach: 'network' } } });
+        expect(requests[6].body).toEqual({ host: REMOTE_FP, name: 'Squad', retryOf: 'rc_1' });
+
+        // Pre-dial rejections do not send any HTTP request.
+        await expect(annexClient.requestGroupParityAddMember(FP, '../bad', 'a1')).rejects.toThrow('Invalid groupProjectId');
+        await expect(annexClient.requestGroupParityAddMember(FP, 'gp_1', '../escape')).rejects.toThrow('Invalid agentId');
+        await expect(annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1@not-a-fp')).rejects.toThrow('Invalid agentId');
+        await expect(annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', ['../bad'])).rejects.toThrow('Invalid confirmLeaving');
+        await expect(annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: true, includeLinkedComputers: false, extra: 1 } as never)).rejects.toThrow('Invalid automatic membership options');
+        await expect(annexClient.requestGroupParityCreateOnHost(FP, 'bad-host', 'Squad', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid host');
+        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Bad\u202EName', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid group project name');
+        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'local' } })).rejects.toThrow('Invalid network scope');
+        expect(requests).toHaveLength(7);
+      });
+
+      it('rejects malformed server reply shapes on all 6 group-project parity endpoints', async () => {
+        answers.push(
+          { status: 200, body: { membership: { groupProjectId: 'gp_1', managed: 'yes' } } },
+          { status: 200, body: { membership: null } },
+          { status: 200, body: { bogus: true } },
+          { status: 200, body: { membership: { groupProjectId: 'gp_1', managed: true, autoJoin: true, members: 'bad', excluded: [] } } },
+          { status: 200, body: { hosts: [{ machine: null, name: 'This computer', state: 'bogus' }] } },
+          { status: 200, body: { outcome: { requestId: 'rc_1', host: REMOTE_FP, hostName: 'Studio', status: 'created', groupProjectId: 123, project: null } } },
+        );
+
+        await expect(annexClient.requestGroupParityAddMember(FP, 'gp_1', 'a1')).rejects.toThrow('Invalid group-project add-member response');
+        await expect(annexClient.requestGroupParityExcludeMember(FP, 'gp_1', 'a1')).rejects.toThrow('Invalid group-project exclude-member response');
+        await expect(annexClient.requestGroupParityConfirmUnlinkedMembers(FP, 'gp_1', ['a1'])).rejects.toThrow('Invalid group-project confirm-unlinked-members response');
+        await expect(annexClient.requestGroupParitySetAutomaticMembership(FP, 'gp_1', { autoJoin: false, includeLinkedComputers: false })).rejects.toThrow('Invalid group-project automatic-membership response');
+        await expect(annexClient.requestGroupParityCreateHosts(FP)).rejects.toThrow('Invalid group-project create-hosts response');
+        await expect(annexClient.requestGroupParityCreateOnHost(FP, REMOTE_FP, 'Squad', { scope: { level: 'app', reach: 'network' } })).rejects.toThrow('Invalid group-project create-on-host response');
+      });
+    });
+
     describe('private agent app defaults read', () => {
       const document = () => { const controller = new AbortController(); return { controller, scope: { nonce: '1'.repeat(32), signal: controller.signal, current() { if (controller.signal.aborted) throw new Error('retired_window'); } } }; };
       it('uses GET only and validates a bounded unavailable reply without substituting defaults', async () => {

@@ -201,15 +201,21 @@ import {
 import type { ManagedAgentSetup, ManagedPersonaCopiesRemoval, ManagedTemplate, ProjectPartReview } from '../../shared/managed-agents-types';
 import type { ManagedPartKind } from '../../shared/managed-agents-types';
 import {
+  GROUP_PARITY_CREATE_HOSTS_PATH,
+  GROUP_PARITY_CREATE_ON_HOST_PATH,
   GROUP_PARITY_INJECT_MESSAGE_PATH,
   GROUP_PARITY_MAX_LIST_LIMIT,
   GROUP_PARITY_MAX_MESSAGE_BYTES,
   GROUP_PARITY_PREVIEW_AUTO_JOIN_PATH,
   GROUP_PARITY_SCOPE_OPTIONS_PATH,
+  groupParityAddMemberPath,
   groupParityAutoJoinOfferPath,
+  groupParityAutomaticMembershipPath,
+  groupParityConfirmUnlinkedMembersPath,
   groupParityCoveragePath,
   groupParityDismissRefusalsPath,
   groupParityEstimateTrimPath,
+  groupParityExcludeMemberPath,
   groupParityHostViewPath,
   groupParityListPath,
   groupParityMembersPath,
@@ -219,6 +225,16 @@ import {
   groupParityRosterPath,
   isGroupParityOwnGrant,
   isGroupParityOwnGrantMode,
+  isRemoteGroupCreateHostsResponse,
+  isRemoteGroupCreateOnHostResponse,
+  isRemoteGroupMembersResponse,
+  isValidGroupAutomaticMembershipInput,
+  isValidGroupConfirmLeavingInput,
+  isValidGroupCreateHostTarget,
+  isValidGroupCreateName,
+  isValidGroupCreateOptionsInput,
+  isValidGroupCreateRequestId,
+  isValidGroupMemberAddress,
   isValidGroupMembershipOptionsInput,
   isValidGroupParityId,
   isValidGroupScopeInput,
@@ -226,6 +242,8 @@ import {
   type GroupParityOwnGrantMode,
   type RemoteGroupAnswerAutoJoinOfferResponse,
   type RemoteGroupCoverageResponse,
+  type RemoteGroupCreateHostsResponse,
+  type RemoteGroupCreateOnHostResponse,
   type RemoteGroupDismissRefusalsResponse,
   type RemoteGroupEstimateTrimResponse,
   type RemoteGroupHostViewResponse,
@@ -240,7 +258,7 @@ import {
   type RemoteGroupScopeOptionsResponse,
   type RemoteGroupSetOwnGrantResponse,
 } from '../../shared/remote-group-parity';
-import type { GroupProjectMembershipOptions } from '../../shared/group-project-types';
+import type { GroupProjectCreateOptions, GroupProjectMembershipOptions } from '../../shared/group-project-types';
 import {
   GOOBERS_PARITY_CONNECT_PATH,
   GOOBERS_PARITY_DAEMON_START_PATH,
@@ -6980,6 +6998,88 @@ export async function requestGroupParitySetOwnGrant(
   if (!isGroupParityOwnGrant(grant)) throw new Error('Invalid grant');
   if (!isGroupParityOwnGrantMode(mode)) throw new Error('Invalid mode');
   return await satelliteHttpsRequest(fingerprint, 'POST', groupParityOwnGrantsPath(groupProjectId), { grant, mode }) as RemoteGroupSetOwnGrantResponse;
+}
+
+export async function requestGroupParityAddMember(
+  fingerprint: string,
+  groupProjectId: string,
+  agentId: string,
+): Promise<RemoteGroupMembersResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isValidGroupMemberAddress(agentId)) throw new Error('Invalid agentId');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', groupParityAddMemberPath(groupProjectId), { agentId });
+  if (!isRemoteGroupMembersResponse(res)) throw new Error('Invalid group-project add-member response');
+  return res;
+}
+
+export async function requestGroupParityExcludeMember(
+  fingerprint: string,
+  groupProjectId: string,
+  agentId: string,
+): Promise<RemoteGroupMembersResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isValidGroupMemberAddress(agentId)) throw new Error('Invalid agentId');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', groupParityExcludeMemberPath(groupProjectId), { agentId });
+  if (!isRemoteGroupMembersResponse(res)) throw new Error('Invalid group-project exclude-member response');
+  return res;
+}
+
+export async function requestGroupParityConfirmUnlinkedMembers(
+  fingerprint: string,
+  groupProjectId: string,
+  confirmLeaving: string[],
+): Promise<RemoteGroupMembersResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isValidGroupConfirmLeavingInput(confirmLeaving)) throw new Error('Invalid confirmLeaving');
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', groupParityConfirmUnlinkedMembersPath(groupProjectId), { confirmLeaving });
+  if (!isRemoteGroupMembersResponse(res)) throw new Error('Invalid group-project confirm-unlinked-members response');
+  return res;
+}
+
+export async function requestGroupParitySetAutomaticMembership(
+  fingerprint: string,
+  groupProjectId: string,
+  options: { autoJoin: boolean; includeLinkedComputers: boolean },
+): Promise<RemoteGroupMembersResponse> {
+  if (!isValidGroupParityId(groupProjectId)) throw new Error('Invalid groupProjectId');
+  if (!isValidGroupAutomaticMembershipInput(options)) throw new Error('Invalid automatic membership options');
+  const res = await satelliteHttpsRequest(
+    fingerprint,
+    'POST',
+    groupParityAutomaticMembershipPath(groupProjectId),
+    { autoJoin: options.autoJoin, includeLinkedComputers: options.includeLinkedComputers },
+  );
+  if (!isRemoteGroupMembersResponse(res)) throw new Error('Invalid group-project automatic-membership response');
+  return res;
+}
+
+export async function requestGroupParityCreateHosts(fingerprint: string): Promise<RemoteGroupCreateHostsResponse> {
+  const res = await satelliteHttpsRequest(fingerprint, 'GET', GROUP_PARITY_CREATE_HOSTS_PATH);
+  if (!isRemoteGroupCreateHostsResponse(res)) throw new Error('Invalid group-project create-hosts response');
+  return res;
+}
+
+export async function requestGroupParityCreateOnHost(
+  fingerprint: string,
+  host: string,
+  name: string,
+  options?: GroupProjectCreateOptions,
+  retryOf?: string,
+): Promise<RemoteGroupCreateOnHostResponse> {
+  if (!isValidGroupCreateHostTarget(host)) throw new Error('Invalid host');
+  if (!isValidGroupCreateName(name)) throw new Error('Invalid group project name');
+  if (options !== undefined && !isValidGroupCreateOptionsInput(options)) throw new Error('Invalid create options');
+  if (retryOf !== undefined && !isValidGroupCreateRequestId(retryOf)) throw new Error('Invalid retryOf');
+  if (retryOf === undefined && (!options?.scope || options.scope.reach !== 'network')) throw new Error('Invalid network scope');
+  const body: Record<string, unknown> = {
+    host,
+    name,
+    ...(options !== undefined ? { options } : {}),
+    ...(retryOf !== undefined ? { retryOf } : {}),
+  };
+  const res = await satelliteHttpsRequest(fingerprint, 'POST', GROUP_PARITY_CREATE_ON_HOST_PATH, body);
+  if (!isRemoteGroupCreateOnHostResponse(res)) throw new Error('Invalid group-project create-on-host response');
+  return res;
 }
 
 // Goobers instance remote parity (#4685)

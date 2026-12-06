@@ -528,13 +528,25 @@ it('backs the #4677 read-only group-project parity channels with registered rout
   }
 });
 
-it('backs the #4677 group-project write parity channels and leaves only the 6 waiver-gated channels unclassified', () => {
+it('backs all #4677 group-project write and create parity channels with registered routes and telemetry templates and leaves zero unclassified group-project:* channels', () => {
   const remoteWrites: ReadonlyArray<[string, string, string, string]> = [
     [IPC.GROUP_PROJECT.DISMISS_REFUSALS, 'POST', '/api/v1/group-projects/gp/dismiss-refusals', 'POST /api/v1/group-projects/:id/dismiss-refusals'],
     [IPC.GROUP_PROJECT.SAVE_RETENTION_CONFIG, 'POST', '/api/v1/group-projects/gp/retention', 'POST /api/v1/group-projects/:id/retention'],
     [IPC.GROUP_PROJECT.INJECT_MESSAGE, 'POST', '/api/v1/group-projects/inject-message', 'POST /api/v1/group-projects/inject-message'],
     [IPC.GROUP_PROJECT.ANSWER_AUTO_JOIN_OFFER, 'POST', '/api/v1/group-projects/gp/auto-join-offer', 'POST /api/v1/group-projects/:id/auto-join-offer'],
     [IPC.GROUP_PROJECT.SET_OWN_GRANT, 'POST', '/api/v1/group-projects/gp/own-grants', 'POST /api/v1/group-projects/:id/own-grants'],
+    [IPC.GROUP_PROJECT.ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add', 'POST /api/v1/group-projects/:id/members/add'],
+    [IPC.GROUP_PROJECT.EXCLUDE_MEMBER, 'POST', '/api/v1/group-projects/gp/members/exclude', 'POST /api/v1/group-projects/:id/members/exclude'],
+    [IPC.GROUP_PROJECT.CONFIRM_UNLINKED_MEMBERS, 'POST', '/api/v1/group-projects/gp/members/confirm-unlinked', 'POST /api/v1/group-projects/:id/members/confirm-unlinked'],
+    [IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership', 'POST /api/v1/group-projects/:id/automatic-membership'],
+    [IPC.GROUP_PROJECT.CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts', 'GET /api/v1/group-projects/create-hosts'],
+    [IPC.GROUP_PROJECT.CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host', 'POST /api/v1/group-projects/create-on-host'],
+    [IPC.ANNEX_CLIENT.GP_ADD_MEMBER, 'POST', '/api/v1/group-projects/gp/members/add', 'POST /api/v1/group-projects/:id/members/add'],
+    [IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, 'POST', '/api/v1/group-projects/gp/members/exclude', 'POST /api/v1/group-projects/:id/members/exclude'],
+    [IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, 'POST', '/api/v1/group-projects/gp/members/confirm-unlinked', 'POST /api/v1/group-projects/:id/members/confirm-unlinked'],
+    [IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, 'POST', '/api/v1/group-projects/gp/automatic-membership', 'POST /api/v1/group-projects/:id/automatic-membership'],
+    [IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, 'GET', '/api/v1/group-projects/create-hosts', 'GET /api/v1/group-projects/create-hosts'],
+    [IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, 'POST', '/api/v1/group-projects/create-on-host', 'POST /api/v1/group-projects/create-on-host'],
   ];
   for (const [channel, method, routePath, template] of remoteWrites) {
     expect(REMOTE_PARITY_INVENTORY[channel], channel).toMatchObject({ kind: 'remote', equivalent: { route: { method, path: routePath } } });
@@ -544,14 +556,7 @@ it('backs the #4677 group-project write parity channels and leaves only the 6 wa
     .filter(([id, row]) => id.startsWith('group-project:') && row.kind === 'legacy-unclassified')
     .map(([id]) => id)
     .sort();
-  expect(remaining).toEqual([
-    IPC.GROUP_PROJECT.ADD_MEMBER,
-    IPC.GROUP_PROJECT.CONFIRM_UNLINKED_MEMBERS,
-    IPC.GROUP_PROJECT.CREATE_HOSTS,
-    IPC.GROUP_PROJECT.CREATE_ON_HOST,
-    IPC.GROUP_PROJECT.EXCLUDE_MEMBER,
-    IPC.GROUP_PROJECT.SET_AUTOMATIC_MEMBERSHIP,
-  ].sort());
+  expect(remaining).toEqual([]);
 });
 
 it('backs #4668 chat local image import and handshake retry with registered routes and telemetry templates, leaving only chat:stage-attachment for product review', () => {

@@ -1,4 +1,11 @@
 import type { HumanGroupRolesView } from '../shared/human-group-roles';
+import type {
+  GroupProjectCreateHost,
+  GroupProjectCreateOptions,
+  GroupProjectMembershipOptions,
+  GroupProjectMembershipView,
+  RemoteCreateOutcome,
+} from '../shared/group-project-types';
 import type { RemoteFileWatchIntent, RemoteFileWatchUpdate } from '../shared/remote-file-watch';
 import type { CheckpointTarget, CheckpointView, CheckpointChange, CheckpointAdmission, CheckpointReceipt } from '../shared/remote-checkpoint-operation';
 import type { AgentSessionResumeResult } from '../shared/agent-session-resume';
@@ -349,6 +356,22 @@ export const annexClient = {
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_GET_ROLES, satelliteId, groupProjectId),
   gpSetRole: (satelliteId: string, groupProjectId: string, agentId: string, role: 'lead' | 'admin', mode: 'allow' | 'ask' | 'off', revision: string): Promise<HumanGroupRolesView> =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_ROLE, satelliteId, groupProjectId, agentId, role, mode, revision),
+  gpAddMember: (satelliteId: string, groupProjectId: string, agentId: string): Promise<GroupProjectMembershipView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_ADD_MEMBER, satelliteId, groupProjectId, agentId),
+  gpExcludeMember: (satelliteId: string, groupProjectId: string, agentId: string): Promise<GroupProjectMembershipView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_EXCLUDE_MEMBER, satelliteId, groupProjectId, agentId),
+  gpConfirmUnlinkedMembers: (satelliteId: string, groupProjectId: string, confirmLeaving: string[]): Promise<GroupProjectMembershipView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CONFIRM_UNLINKED_MEMBERS, satelliteId, groupProjectId, { confirmLeaving }),
+  gpSetAutomaticMembership: (satelliteId: string, groupProjectId: string, options: Pick<GroupProjectMembershipOptions, 'autoJoin' | 'includeLinkedComputers'>): Promise<GroupProjectMembershipView> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_SET_AUTOMATIC_MEMBERSHIP, satelliteId, groupProjectId, options),
+  gpCreateHosts: (satelliteId: string): Promise<GroupProjectCreateHost[]> =>
+    ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_HOSTS, satelliteId),
+  gpCreateOnHost: (satelliteId: string, host: string, name: string, options?: GroupProjectCreateOptions, retryOf?: string): Promise<RemoteCreateOutcome> =>
+    retryOf !== undefined
+      ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name, options, retryOf)
+      : options !== undefined
+        ? ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name, options)
+        : ipcRenderer.invoke(IPC.ANNEX_CLIENT.GP_CREATE_ON_HOST, satelliteId, host, name),
   forgetSatellite: (fingerprint: string) =>
     ipcRenderer.invoke(IPC.ANNEX_CLIENT.FORGET_SATELLITE, fingerprint),
   /** A host name or address to reach a satellite at, such as its tailnet name; empty clears it (#3058). */
