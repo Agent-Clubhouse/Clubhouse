@@ -268,7 +268,7 @@ async function ensureProjectView() {
   const isVisible = await projBtn.isVisible({ timeout: 3_000 }).catch(() => false);
   if (isVisible) {
     await projBtn.click();
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-plugins');
   }
 }
 
@@ -359,7 +359,6 @@ test.describe('Built-in Plugin Loading', () => {
     await addProject(electronApp, window, FIXTURE_PLUGINS);
     // The tabs (the title bar's, on the new layout) are the active project's.
     await assertActiveProject(window, 'project-plugins');
-    await window.waitForTimeout(1_000);
 
     // Plugin tabs should appear after the core "Agents" tab
     // Canvas has scope 'dual' with a tab contribution
@@ -447,8 +446,9 @@ test.describe('Built-in Plugin Loading', () => {
       }
     }
 
-    // After rapid switching, UI should still be valid
-    await window.waitForTimeout(500);
+    // After rapid switching, the final tab (Files) should be active and mounted
+    await expect(window.getByTestId('explorer-tab-plugin:files')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(window.getByTestId('files-more-btn')).toBeVisible({ timeout: 10_000 });
     await assertNotBlankScreen(window);
   });
 });
@@ -525,9 +525,10 @@ test.describe('Plugin Settings', () => {
   });
 
   test('navigating away and back preserves plugin settings state', async () => {
-    // Close settings
+    // Close settings and wait for the Plugins settings view to unmount
     await closeSettingsView();
-    await window.waitForTimeout(500);
+    await expect(window.locator('h2', { hasText: /^Plugins$/ })).toBeHidden({ timeout: 5_000 });
+    await expect(window.getByTestId('plugin-row-canvas')).toBeHidden({ timeout: 5_000 });
 
     // Re-open settings and go to Plugins
     await openSettings(window);
@@ -761,9 +762,8 @@ test.describe('Plugin Store State Integrity', () => {
     // Ensure we start on a project view
     await ensureProjectView();
 
-    // Navigate to settings
+    // Navigate to settings (openSettings waits for settings UI to appear)
     await openSettings(window);
-    await window.waitForTimeout(500);
 
     // Navigate back to the project by clicking the project button
     // (closeSettings toggles the nav button, but we need to explicitly
@@ -783,19 +783,28 @@ test.describe('Plugin Store State Integrity', () => {
 
     // Rapidly toggle settings 3 times. The settings button is in the sidebar
     // footer on both layouts, so it stays put while Settings opens and closes.
+    const newLayout = await isNewLayout(window);
+    const settingsBtn = window.locator('[data-testid="nav-settings"]');
+    const settingsNav = window.getByTestId('settings-nav');
+    const titleBar = window.locator('[data-testid="title-bar"]').first();
     for (let i = 0; i < 3; i++) {
-      const settingsBtn = window.locator('[data-testid="nav-settings"]');
       await settingsBtn.click();
-      await window.waitForTimeout(200);
+      if (newLayout) {
+        await expect(settingsNav).toBeVisible({ timeout: 5_000 });
+      } else {
+        await expect(titleBar).toContainText('Settings', { timeout: 5_000 });
+      }
       await settingsBtn.click();
-      await window.waitForTimeout(200);
+      if (newLayout) {
+        await expect(settingsNav).toBeHidden({ timeout: 5_000 });
+      } else {
+        await expect(titleBar).not.toContainText('Settings', { timeout: 5_000 });
+      }
     }
 
     // Ensure we're back on project view after rapid toggling
     await ensureProjectView();
-
-    // Wait for UI to settle
-    await window.waitForTimeout(1_000);
+    await assertActiveProject(window, 'project-plugins');
 
     // Plugin tabs should still be intact
     await expectProjectTab('plugin:canvas');
@@ -817,60 +826,68 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
 
   test('add a second project for switching tests', async () => {
     await addProject(electronApp, window, FIXTURE_B);
-    await window.waitForTimeout(1_000);
     await assertActiveProject(window, 'project-b');
   });
 
   test('set Canvas tab active on project-plugins, switch to project-b, switch back — no blank screen', async () => {
     // Navigate to project-plugins and click Canvas tab
     await selectProject(window, 'project-plugins');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:canvas');
     const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
+    const canvasPanel = window.getByTestId('canvas-panel');
     await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 
-    // Switch to project-b
+    // Switch to project-b (defaults to Agents tab; Canvas panel unmounts)
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(1_000);
+    await assertActiveProject(window, 'project-b');
+    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(canvasPanel).toBeHidden({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
-    // Switch back to project-plugins — Canvas tab should restore
+    // Switch back to project-plugins — Canvas tab and panel should restore
     await selectProject(window, 'project-plugins');
-    await window.waitForTimeout(1_500);
-    await assertNotBlankScreen(window);
-
-    // Canvas tab should still be active (restored from saved state)
+    await assertActiveProject(window, 'project-plugins');
     await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
+    await assertNotBlankScreen(window);
   });
 
   test('set Terminal tab active on project-plugins, switch to project-b, switch back — no blank screen', async () => {
     // Navigate to project-plugins and click Terminal tab
     await selectProject(window, 'project-plugins');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:terminal');
     const termTab = window.locator('[data-testid="explorer-tab-plugin:terminal"]');
+    const termPanel = window.getByTestId('terminal-main-panel');
     await expect(termTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(termPanel).toBeVisible({ timeout: 10_000 });
 
-    // Switch to project-b
+    // Switch to project-b (defaults to Agents tab; Terminal panel unmounts)
     await selectProject(window, 'project-b');
-    await window.waitForTimeout(1_000);
+    await assertActiveProject(window, 'project-b');
+    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(termPanel).toBeHidden({ timeout: 5_000 });
     await assertNotBlankScreen(window);
 
-    // Switch back to project-plugins — Terminal tab should restore
+    // Switch back to project-plugins — Terminal tab and panel should restore
     await selectProject(window, 'project-plugins');
-    await window.waitForTimeout(1_500);
-    await assertNotBlankScreen(window);
-
-    // Terminal tab should still be active
+    await assertActiveProject(window, 'project-plugins');
     await expect(termTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(termPanel).toBeVisible({ timeout: 10_000 });
+    await assertNotBlankScreen(window);
   });
 
   test('rapid project switching with plugin tab active does not blank screen', async () => {
     // Set Canvas tab active on project-plugins
     await selectProject(window, 'project-plugins');
-    await window.waitForTimeout(500);
+    await assertActiveProject(window, 'project-plugins');
     await clickTab('explorer-tab-plugin:canvas');
-    await expect(window.locator('[data-testid="explorer-tab-plugin:canvas"]')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    const canvasTab = window.locator('[data-testid="explorer-tab-plugin:canvas"]');
+    const canvasPanel = window.getByTestId('canvas-panel');
+    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
 
     // The sidebar buttons: rail icons on classic, tree rows on the new layout,
     // where Canvas keeps the tree showing.
@@ -883,10 +900,14 @@ test.describe('Plugin Tab Restore on Project Switch', () => {
       await projPlugins.click();
     }
 
-    // Wait for all transitions to settle
+    // Residual settle window: rapid clicks fire overlapping async handleProjectSwitch
+    // IPC chains in App.tsx after restoreProjectView() synchronously sets canvasTab active;
+    // no DOM event signals all superseded/final async switch effects have settled.
     await window.waitForTimeout(2_000);
-    await assertNotBlankScreen(window);
     await assertActiveProject(window, 'project-plugins');
+    await expect(canvasTab).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(canvasPanel).toBeVisible({ timeout: 10_000 });
+    await assertNotBlankScreen(window);
   });
 });
 
@@ -909,15 +930,22 @@ test.describe('Plugin System Console Errors (Part F)', () => {
     // Ensure we're on project view first
     await ensureProjectView();
 
-    // Navigate through plugin tabs to trigger any deferred errors
+    // Navigate through plugin tabs, waiting for each view to mount and run effects
     await clickTab('explorer-tab-plugin:canvas');
-    await window.waitForTimeout(300);
+    await expect(window.getByTestId('explorer-tab-plugin:canvas')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(window.getByTestId('canvas-panel')).toBeVisible({ timeout: 10_000 });
+
     await clickTab('explorer-tab-plugin:terminal');
-    await window.waitForTimeout(300);
+    await expect(window.getByTestId('explorer-tab-plugin:terminal')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(window.getByTestId('terminal-main-panel')).toBeVisible({ timeout: 10_000 });
+
     await clickTab('explorer-tab-plugin:files');
-    await window.waitForTimeout(300);
+    await expect(window.getByTestId('explorer-tab-plugin:files')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(window.getByTestId('files-more-btn')).toBeVisible({ timeout: 10_000 });
+
     await clickTab('explorer-tab-agents');
-    await window.waitForTimeout(300);
+    await expect(window.getByTestId('explorer-tab-agents')).toHaveAttribute('data-active', 'true', { timeout: 5_000 });
+    await expect(window.getByTestId('files-more-btn')).toBeHidden({ timeout: 5_000 });
 
     // Open and close marketplace
     await openSettings(window);
@@ -930,7 +958,8 @@ test.describe('Plugin System Console Errors (Part F)', () => {
     await expect(window.locator('[data-testid="marketplace-dialog"]')).toBeHidden({ timeout: 5_000 });
     await closeSettingsView();
 
-    // Wait for any deferred errors
+    // Residual observation window: checks for the absence of deferred async
+    // console errors after tab/settings/marketplace teardown (no completion event exists).
     await window.waitForTimeout(2_000);
   });
 
