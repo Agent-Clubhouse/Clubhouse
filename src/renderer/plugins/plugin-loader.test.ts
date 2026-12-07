@@ -1892,7 +1892,7 @@ describe('plugin-loader', () => {
       expect(getActiveContext('perm-escalate')).toBeUndefined();
     });
 
-    it('re-activates without pending-approval when update only adds storage permission (#1682)', async () => {
+    it('blocks activation and requires approval when update newly adds storage permission (#4939, #1682)', async () => {
       const mod: PluginModule = { activate: vi.fn() };
       mockDynamicImport.mockResolvedValue(mod);
 
@@ -1915,9 +1915,37 @@ describe('plugin-loader', () => {
       await hotReloadPlugin('storage-add');
 
       const entry = usePluginStore.getState().plugins['storage-add'];
+      expect(entry.status).toBe('pending-approval');
+      expect(entry.pendingPermissions).toEqual(['storage']);
+      expect(getActiveContext('storage-add')).toBeUndefined();
+    });
+
+    it('re-activates without prompting when a plugin already declared storage and adds no new permissions', async () => {
+      const mod: PluginModule = { activate: vi.fn() };
+      mockDynamicImport.mockResolvedValue(mod);
+
+      const manifest = makeManifest({ id: 'storage-existing', scope: 'app', permissions: ['commands', 'storage'] });
+      usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/storage-existing', 'registered');
+      usePluginStore.getState().enableApp('storage-existing');
+      await activatePlugin('storage-existing');
+
+      mockPlugin.discoverCommunity.mockResolvedValue([
+        {
+          manifest: makeManifest({
+            id: 'storage-existing', scope: 'app', version: '2.0.0',
+            permissions: ['commands', 'storage'],
+          }),
+          pluginPath: '/plugins/storage-existing',
+          fromMarketplace: false,
+        },
+      ]);
+
+      await hotReloadPlugin('storage-existing');
+
+      const entry = usePluginStore.getState().plugins['storage-existing'];
       expect(entry.status).toBe('activated');
       expect(entry.pendingPermissions).toBeUndefined();
-      expect(getActiveContext('storage-add')).toBeDefined();
+      expect(getActiveContext('storage-existing')).toBeDefined();
     });
 
     it('blocks activation when update adds annex permission', async () => {
