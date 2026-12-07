@@ -85,7 +85,50 @@ describe('GptLiveVoiceSession', () => {
     fake.emit({ type: 'session.delegation.created', delegationId: 'item_1', target: 'client' });
     off();
     fake.emit({ type: 'session.paused' });
-    expect(seen).toEqual([{ type: 'transcript', speaker: 'person', delta: 'status?' }, { type: 'delegation', id: 'item_1' }]);
+    expect(seen).toEqual([{ type: 'speech_started' }, { type: 'transcript', speaker: 'person', delta: 'status?' }, { type: 'delegation', id: 'item_1' }]);
+  });
+
+  it('says the person started speaking once per utterance, before its words', () => {
+    const fake = new FakeLive();
+    const seen: VoiceEvent[] = [];
+    new GptLiveVoiceSession(fake).onEvent((e) => seen.push(e));
+    const heard = (delta: string) => fake.emit({ type: 'session.input_transcript.delta', delta });
+    heard('what is ');
+    heard('running');
+    fake.emit({ type: 'session.delegation.created', delegationId: 'item_1', target: 'client' });
+    heard('and ');
+    fake.emit({ type: 'session.output_transcript.delta', delta: 'Checking.' });
+    // Talking over the voice: a new start.
+    heard('wait');
+    heard(' stop');
+    fake.emit({ type: 'session.paused' });
+    // Speech wakes it from standby: that is the start; the words that follow are not another.
+    fake.emit({ type: 'session.resumed' });
+    heard('hello');
+    expect(seen.map((e) => (e.type === 'transcript' ? `${e.speaker}:${e.delta}` : e.type === 'mode' ? `mode:${e.mode}` : e.type))).toEqual([
+      'speech_started', 'person:what is ', 'person:running', 'delegation',
+      'speech_started', 'person:and ', 'voice:Checking.',
+      'speech_started', 'person:wait', 'person: stop', 'mode:standby',
+      'speech_started', 'mode:active', 'person:hello',
+    ]);
+  });
+
+  it('tracks speech for each listener on its own', () => {
+    const fake = new FakeLive();
+    const session = new GptLiveVoiceSession(fake);
+    const first: VoiceEvent[] = [];
+    session.onEvent((e) => first.push(e));
+    fake.emit({ type: 'session.input_transcript.delta', delta: 'hi' });
+    const second: VoiceEvent[] = [];
+    session.onEvent((e) => second.push(e));
+    fake.emit({ type: 'session.input_transcript.delta', delta: ' there' });
+    expect(first.filter((e) => e.type === 'speech_started')).toHaveLength(1);
+    expect(second[0]).toEqual({ type: 'speech_started' });
+  });
+
+  it('has no cancelSpeech: GPT-Live stops speech only at the client', () => {
+    expect((new GptLiveVoiceSession(new FakeLive()) as { cancelSpeech?: unknown }).cancelSpeech).toBeUndefined();
+    expect(GPT_LIVE_DESCRIPTOR.supportsCancelSpeech).toBe(false);
   });
 
   it('speaks interim and final answers alike, as commentary on the delegation', () => {

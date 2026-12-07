@@ -894,6 +894,103 @@ describe('news from turns nobody on the call started', () => {
   });
 });
 
+describe('barge-in: the person talks over the voice', () => {
+  function reportIn(text: string): void {
+    otherTurn('mcp');
+    endTurn(text);
+  }
+  async function ask(id: string, words: string, calls: number): Promise<void> {
+    live.hear(words);
+    live.delegate(id);
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(calls));
+  }
+
+  it('keeps queued news for the next answer, which comes after the person has spoken', async () => {
+    startBridge();
+    reportIn('helper-3 finished the docs.');
+    live.speechStarted();
+    await ask('item_1', 'what now', 1);
+    expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} helper-3 finished the docs. ${CHECKING_LINE}`]);
+  });
+
+  it('on a backend that can announce, news waits while the person speaks, and is said with the next answer', async () => {
+    startBridge({ supportsAnnounce: true });
+    live.speechStarted();
+    reportIn('helper-3 finished the docs.');
+    publish(questionEvent('dispatcher'));
+    expect(live.announced).toEqual([]);
+    coordinator.pending.pendingQuestionIds = ['q-1'];
+    await ask('item_1', 'what now', 1);
+    expect(live.linesFor('item_1')[0]).toBe(`${NEWS_INTRO} helper-3 finished the docs. ${NEEDS_YOU_LINE} ${CHECKING_LINE}`);
+    for (const text of QUESTION_TEXT) expect(everythingVoiceWrote()).not.toContain(text);
+    // Once the voice has spoken, news is announced at once again.
+    coordinator.pending.pendingQuestionIds = [];
+    reportIn('helper-4 is done.');
+    expect(live.announced).toEqual(['helper-4 is done.']);
+  });
+
+  it('forgets work waiting for a progress line and puts the next one a full gap away', async () => {
+    startBridge();
+    await ask('item_1', 'run the tests', 1);
+    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    nowMs = 5_000;
+    live.speechStarted();
+    expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
+    nowMs = PROGRESS_FIRST_MS;
+    publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    nowMs = 5_000;
+    fireTick();
+    // The read seen after the person spoke is said; the command before it was forgotten.
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
+  });
+
+  it('never cancels the Dispatcher\'s work: the delegation stays open, nothing is sent, and its answer still comes', async () => {
+    const bridge = startBridge({ supportsCancelSpeech: true });
+    await ask('item_1', 'ship it', 1);
+    live.speechStarted();
+    expect(bridge.pending).toEqual(['item_1']);
+    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+    expect(timeouts()[0].cleared).toBe(false);
+    expectNothingAnswered();
+    endTurn('Shipped.');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Shipped.']);
+  });
+
+  it('on a backend that can stop speech, stops a line the bridge gave since the person last spoke, once', async () => {
+    startBridge({ supportsCancelSpeech: true });
+    live.speechStarted();
+    expect(live.cancelled).toBe(0);
+    await ask('item_1', 'status', 1);
+    live.speechStarted();
+    live.speechStarted();
+    expect(live.cancelled).toBe(1);
+  });
+
+  it('on a backend that cannot (GPT-Live), stops nothing', async () => {
+    startBridge();
+    await ask('item_1', 'status', 1);
+    live.speechStarted();
+    expect(live.cancelled).toBe(0);
+  });
+
+  it('when stopping speech fails, it is logged and the call goes on', async () => {
+    live.cancelSpeech = () => { throw new Error('ended'); };
+    const bridge = startBridge({ supportsCancelSpeech: true });
+    await ask('item_1', 'status', 1);
+    expect(() => live.speechStarted()).not.toThrow();
+    expect(bridge.pending).toEqual(['item_1']);
+  });
+
+  it('does nothing after the call stops', async () => {
+    const bridge = startBridge({ supportsCancelSpeech: true });
+    await ask('item_1', 'status', 1);
+    await bridge.stop();
+    live.speechStarted();
+    expect(live.cancelled).toBe(0);
+  });
+});
+
 describe('what voice will not send', () => {
   it.each(['/clear', '  /compact now', '\u200B/model opus', '\uFF0Fclear', '\n\t/help', '\u200E/clear', '\u202B/clear', '\u2067\u200F /clear'])('a slash command (%j) is refused and never sent', async (words) => {
     startBridge();

@@ -118,7 +118,7 @@ const SPOKEN_MAX_CHARS = 1_200;
 const SPEAKABLE_INPUT_MAX = 8 * 1024;
 
 /** The part of a backend session the bridge uses. */
-export type VoiceBridgeSession = Pick<VoiceBackendSession, 'onEvent' | 'onClosed' | 'answer' | 'announce'>;
+export type VoiceBridgeSession = Pick<VoiceBackendSession, 'onEvent' | 'onClosed' | 'answer' | 'announce' | 'cancelSpeech'>;
 
 export interface VoiceBridgeOptions {
   timeoutMs?: number;
@@ -128,6 +128,8 @@ export interface VoiceBridgeOptions {
   now?: () => number;
   /** The backend's supportsAnnounce: news is spoken at once instead of waiting for the next answer. */
   supportsAnnounce?: boolean;
+  /** The backend's supportsCancelSpeech: a line the person talks over is stopped. */
+  supportsCancelSpeech?: boolean;
   log?: typeof appLog;
 }
 
@@ -221,6 +223,11 @@ export class VoiceDispatcherBridge {
   private readonly clearTimer: (handle: unknown) => void;
   private readonly now: () => number;
   private readonly supportsAnnounce: boolean;
+  private readonly supportsCancelSpeech: boolean;
+  /** The bridge gave the voice something to say since the person last started speaking. */
+  private spokeSinceSpeech = false;
+  /** The person is speaking: from speech_started until the voice speaks or delegates. */
+  private personSpeaking = false;
   private readonly log: typeof appLog;
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
@@ -229,6 +236,7 @@ export class VoiceDispatcherBridge {
     this.clearTimer = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.now = options.now ?? (() => performance.now());
     this.supportsAnnounce = options.supportsAnnounce === true;
+    this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -267,10 +275,15 @@ export class VoiceDispatcherBridge {
         } else {
           if (this.heard) this.heardComplete = true;
           this.said += event.delta;
+          this.personSpeaking = false;
         }
         break;
       case 'delegation':
+        this.personSpeaking = false;
         this.delegate(event.id);
+        break;
+      case 'speech_started':
+        this.bargeIn();
         break;
       default:
         break;
@@ -444,6 +457,35 @@ export class VoiceDispatcherBridge {
     this.sayProgress(d, d.work ?? PROGRESS_LINES.working);
   }
 
+  /**
+   * The person started speaking: the voice yields. Work waiting for a
+   * progress line is forgotten, and the next progress line is a full gap
+   * away. News is not announced over them: it waits for the next answer,
+   * which comes after they finish (every delegation starts with the person
+   * speaking, so news is kept, not dropped). On a backend with
+   * supportsCancelSpeech, a line the bridge gave since the person last spoke
+   * is stopped. Delegations stay open and the Dispatcher's work goes on:
+   * nothing is cancelled or sent.
+   */
+  private bargeIn(): void {
+    this.personSpeaking = true;
+    const at = this.now();
+    for (const d of this.queue) {
+      d.work = null;
+      d.nextProgressAt = Math.max(d.nextProgressAt, at + PROGRESS_GAP_MS);
+      this.scheduleTick(d);
+    }
+    const spoke = this.spokeSinceSpeech;
+    this.spokeSinceSpeech = false;
+    if (!spoke || !this.supportsCancelSpeech || !this.session.cancelSpeech) return;
+    try {
+      this.session.cancelSpeech();
+    } catch (err) {
+      // telemetry-exempt: logged by kind; the line plays out.
+      this.log(NS, 'warn', 'Voice could not stop speaking', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+  }
+
   /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
   private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
     if (!turnId) return;
@@ -470,9 +512,10 @@ export class VoiceDispatcherBridge {
    * False when it can't (GPT-Live) or the session refused: the news waits.
    */
   private announce(text: string): boolean {
-    if (!this.supportsAnnounce || !this.session.announce) return false;
+    if (!this.supportsAnnounce || !this.session.announce || this.personSpeaking) return false;
     try {
       this.session.announce(text);
+      this.spokeSinceSpeech = true;
       return true;
     } catch (err) {
       // telemetry-exempt: logged by kind; the news waits for the next answer instead.
@@ -518,6 +561,7 @@ export class VoiceDispatcherBridge {
   private speak(d: Delegation, line: string, kind: VoiceAnswerKind): void {
     try {
       this.session.answer(d.id, line, kind);
+      this.spokeSinceSpeech = true;
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; the chat still has the answer.
       this.log(NS, 'warn', 'Voice could not speak for a delegation', { meta: { kind: err instanceof Error ? err.name : typeof err } });

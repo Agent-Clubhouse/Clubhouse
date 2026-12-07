@@ -32,7 +32,7 @@ import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
-import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
@@ -135,17 +135,19 @@ describe('startVoiceSession', () => {
   });
 
   it.each([
-    ['a backend that cannot announce', FAKE_VOICE_INFO, false],
-    ['a backend that can', FAKE_ANNOUNCING_VOICE_INFO, true],
-  ] as const)('tells the bridge, from the descriptor, whether %s', async (_name, info, supportsAnnounce) => {
+    ['a backend that can do neither', FAKE_VOICE_INFO, false, false],
+    ['a backend that can announce', FAKE_ANNOUNCING_VOICE_INFO, true, false],
+    ['a backend that can stop speech', FAKE_CANCELLING_VOICE_INFO, false, true],
+  ] as const)('tells the bridge, from the descriptor, what it can do: %s', async (_name, info, supportsAnnounce, supportsCancelSpeech) => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce });
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
   });
 
-  it('GPT-Live cannot announce, so its news waits for the next answer', () => {
+  it('GPT-Live can neither announce nor stop speech from main', () => {
     expect(GPT_LIVE_DESCRIPTOR.supportsAnnounce).toBe(false);
+    expect(GPT_LIVE_DESCRIPTOR.supportsCancelSpeech).toBe(false);
   });
 
   it("uses the build's backend (GPT-Live), with its own wording and standby time, when no other is set", async () => {
