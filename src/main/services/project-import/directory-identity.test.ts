@@ -46,6 +46,15 @@ const DISTINCT_INO_D = (0x0040n << 48n) | 0x0000_0000_3000n;
 const PARENT_INO_A = (0x0080n << 48n) | 0x0000_0000_4000n;
 const PARENT_INO_B = (0x0080n << 48n) | 0x0000_0000_4001n;
 const PARENT_INO_C = (0x0080n << 48n) | 0x0000_0000_5000n;
+// NTFS IDs whose sequence number is 0x8000 or above are at least 2^63: libuv reports them
+// unsigned, Number Stats round that unsigned value, and bigint Stats hold it as negative int64.
+const HIGH_INO_A = (0x8001n << 48n) | 0x0000_0000_1000n;
+const HIGH_INO_C = (0x8001n << 48n) | 0x0000_0000_2000n;
+const HIGH_INO_D = (0x8001n << 48n) | 0x0000_0000_3000n;
+const HIGH_PARENT = (0x8002n << 48n) | 0x0000_0000_4000n;
+const asBigIntStat = (unsigned: bigint) => BigInt.asIntN(64, unsigned);
+/** The unmarked identity an older build wrote from Number Stats, independent of the helper under test. */
+const olderBuildIdentity = (dev: bigint, unsigned: bigint) => `${Number(dev)}:${Number(unsigned)}`;
 
 function normalizePathKey(target: fs.PathLike): string {
   const resolved = path.resolve(String(target));
@@ -60,7 +69,7 @@ function withBigIntIds<T extends fs.Stats | fs.BigIntStats | undefined>(
   if (!stat || !override) return stat;
   return Object.assign(Object.create(stat), bigint
     ? { dev: override.dev, ino: override.ino }
-    : { dev: Number(override.dev), ino: Number(override.ino) }) as T;
+    : { dev: Number(BigInt.asUintN(64, override.dev)), ino: Number(BigInt.asUintN(64, override.ino)) }) as T;
 }
 
 interface StatOverrides {
@@ -244,8 +253,9 @@ describe('exact bigint directory identity helpers (#5008)', () => {
       matches: true,
     });
 
+    // Bigint Stats hold libuv's unsigned IDs as signed int64; older builds recorded the unsigned Number.
     expect(directoryIdentity(negative)).toBe('bigint:-1:-2');
-    expect(legacyDirectoryIdentity(negative)).toBe('-1:-2');
+    expect(legacyDirectoryIdentity(negative)).toBe(`${2 ** 64}:${2 ** 64}`);
     expect(compareDirectoryIdentity(negative, 'bigint:-1:-2')).toEqual({
       valid: true,
       markerPresent: true,
@@ -253,12 +263,20 @@ describe('exact bigint directory identity helpers (#5008)', () => {
       numberEqual: true,
       matches: true,
     });
+    expect(compareDirectoryIdentity(negative, `${2 ** 64}:${2 ** 64}`)).toEqual({
+      valid: true,
+      markerPresent: false,
+      exactEqual: false,
+      numberEqual: true,
+      matches: true,
+    });
+    // No older build could record a negative Number ID, so this unmarked value never matches.
     expect(compareDirectoryIdentity(negative, '-1:-2')).toEqual({
       valid: true,
       markerPresent: false,
       exactEqual: true,
-      numberEqual: true,
-      matches: true,
+      numberEqual: false,
+      matches: false,
     });
 
     expect(legacyDirectoryIdentity(zeroDev)).toBe('0:55');
@@ -781,5 +799,84 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
 
     overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C });
     await expect(service.projectForAgent('dispatcher', legacyReceipt.id)).rejects.toMatchObject({ reason: 'owned_directory_changed' });
+  });
+
+  it('matches a legacy receipt for an ID at or above 2^63, so the import-created directory stays ineligible', async () => {
+    const { parent, destination, store } = makeCaseDirs();
+    fs.mkdirSync(destination);
+    expect(asBigIntStat(HIGH_INO_A)).toBeLessThan(0n);
+    installStatOverrides({
+      byPath: new Map([
+        [normalizePathKey(parent), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_PARENT) }],
+        [normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_A) }],
+      ]),
+    });
+    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, HIGH_PARENT));
+    const receipt: ImportReceipt = {
+      id: randomUUID(),
+      plan,
+      phase: 'failed',
+      failedAt: 'initializing',
+      reason: 'git_failed',
+      updatedAt: 2_000,
+      directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_A),
+      cloneCompleted: false,
+      agentCreated: false,
+      agentStarted: false,
+    };
+    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+
+    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
+    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
+      reason: 'retirement_ineligible',
+    });
+    assertContentFreeRefusalLog({ markerPresent: false, exactEqual: false, numberEqual: true });
+  });
+
+  it('keeps legacy same-directory checks exact for IDs at or above 2^63: the same directory passes, a different one refuses', async () => {
+    const { parent, destination, store } = makeCaseDirs();
+    fs.mkdirSync(destination);
+    const overrides: StatOverrides = {
+      byPath: new Map([
+        [normalizePathKey(parent), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_PARENT) }],
+        [normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) }],
+      ]),
+    };
+    installStatOverrides(overrides);
+    const importId = randomUUID();
+    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, HIGH_PARENT));
+    const pending: ImportReceipt = {
+      id: importId,
+      plan,
+      phase: 'failed',
+      failedAt: 'initializing',
+      reason: 'git_failed',
+      updatedAt: 2_000,
+      directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_A),
+      cloneCompleted: false,
+      agentCreated: false,
+      agentStarted: false,
+      retirement: {
+        id: randomUUID(),
+        importId,
+        agentId: 'dispatcher',
+        destination,
+        directoryIdentity: olderBuildIdentity(NTFS_DEV, HIGH_INO_C),
+        outcome: { phase: 'failed', reason: 'git_failed', failedAt: 'initializing' },
+        reviewedAt: 3_000,
+        phase: 'pending',
+      },
+    };
+    await store.update((state) => { state.plans.push(plan); state.receipts.push(pending); });
+    await projectStore.reserveRepositoryImport(destination, importId, 'dispatcher');
+    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
+    const review = await service.reviewRetirementForUser('dispatcher', importId, destination);
+
+    overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_D) });
+    await expect(service.retireForUser(review.id)).rejects.toMatchObject({ reason: 'retirement_changed' });
+
+    overrides.byPath.set(normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_C) });
+    expect((await service.retireForUser(review.id)).retirement?.phase).toBe('completed');
   });
 });
