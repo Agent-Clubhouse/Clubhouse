@@ -11194,40 +11194,6 @@ describe('annex-server', () => {
     });
   });
 
-  describe('WebSocket findProjectById promise chains have .catch() (CQ-01)', () => {
-    let source: string;
-
-    beforeAll(() => {
-      const fs = require('fs');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-    });
-
-    it('agent:spawn handler catches findProjectById rejection', () => {
-      const block = source.slice(
-        source.indexOf("case 'agent:spawn':"),
-        source.indexOf("case 'agent:wake':"),
-      );
-      expect(block).toContain('findProjectById');
-      expect(block).toContain('.catch(');
-      expect(block).toContain('appLog');
-    });
-
-    it('agent:reorder handler catches findProjectById rejection', () => {
-      // agent:reorder is the last case before the closing brace
-      const block = source.slice(
-        source.indexOf("case 'agent:reorder':"),
-        source.indexOf("case 'agent:reorder':") + 1500,
-      );
-      expect(block).toContain('findProjectById');
-      expect(block).toContain('.catch(');
-      expect(block).toContain('appLog');
-    });
-  });
-
   // -------------------------------------------------------------------------
   // Mission 30: Canvas wire inclusion in snapshot
   // -------------------------------------------------------------------------
@@ -15293,6 +15259,22 @@ describe('annex-server', () => {
           sub.client({ type: 'agent:kill', payload: { agentId: 'nobody' } });
           await vi.waitFor(() => expect(sub.frames().some((f) => f.type === 'error' && (f.payload as { message?: string }).message === 'agent_not_found')).toBe(true));
         }, 15_000);
+
+        it.each([
+          ['agent:spawn', { projectId: 'p', prompt: 'hi' }],
+          ['agent:reorder', { projectId: 'p', orderedIds: ['b', 'a'] }],
+        ])('%s whose project lookup rejects is logged and answered internal_error, and nothing is changed (CQ-01)', async (type, payload) => {
+          const sub = await ready();
+          const before = sub.frames().length;
+          vi.mocked(agentSystem.spawnAgent).mockClear();
+          vi.mocked(agentConfigModule.reorderDurable).mockClear();
+          vi.mocked(projectStore.list).mockRejectedValueOnce(new Error('registry unreadable'));
+          sub.client({ type, payload });
+          await vi.waitFor(() => expect(sub.frames().slice(before)).toEqual([{ type: 'error', payload: { message: 'internal_error' } }]));
+          expect(appLog).toHaveBeenCalledWith('core:annex', 'error', `${type} lookup failed`, expect.anything());
+          expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+          expect(agentConfigModule.reorderDurable).not.toHaveBeenCalled();
+        });
 
         it('agent:spawn over reverse creates nothing a direct controller could not: unknown project refused, known project spawned exactly as direct', async () => {
           const sub = await ready();
