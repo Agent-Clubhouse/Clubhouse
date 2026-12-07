@@ -273,7 +273,7 @@ vi.mock('./log-service', () => ({
 vi.mock('./project-store', async (original) => ({
   peekProjectsChecked: (await original<typeof import('./project-store')>()).peekProjectsChecked,
   projectRegistryMutationState: vi.fn(() => ({ generation: 0, pending: false })),
-  list: vi.fn().mockReturnValue([]),
+  list: vi.fn(() => []),
   reorder: vi.fn(async () => []),
   readIconData: vi.fn().mockReturnValue(null),
   iconFilePath: vi.fn(),
@@ -282,7 +282,7 @@ vi.mock('./project-store', async (original) => ({
 
 // Mock agent-config
 vi.mock('./agent-config', () => {
-  const listDurable = vi.fn().mockReturnValue([]);
+  const listDurable = vi.fn((_projectPath: string): { id: string; createdAt: string; disposedAt?: string }[] => []);
   return {
   listDurable,
   reorderDurable: vi.fn(async () => []),
@@ -301,12 +301,12 @@ vi.mock('./agent-config', () => {
   }),
   readAgentIconData: vi.fn().mockReturnValue(null),
   agentIconFilePath: vi.fn(),
-  createDurable: vi.fn().mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' }),
-  deleteForce: vi.fn().mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' }),
-  deleteUnregister: vi.fn().mockResolvedValue({ ok: true, message: 'Removed from agents list' }),
-  deleteCommitAndPush: vi.fn().mockResolvedValue({ ok: true, message: 'Committed and pushed' }),
-  deleteWithCleanupBranch: vi.fn().mockResolvedValue({ ok: true, message: 'Cleanup branch created' }),
-  getWorktreeStatus: vi.fn().mockResolvedValue({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true }),
+  createDurable: vi.fn(async () => ({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' })),
+  deleteForce: vi.fn(async () => ({ ok: true, message: 'Deleted the agent and its worktree' })),
+  deleteUnregister: vi.fn(async () => ({ ok: true, message: 'Removed' })),
+  deleteCommitAndPush: vi.fn(async () => ({ ok: true, message: 'Committed' })),
+  deleteWithCleanupBranch: vi.fn(async () => ({ ok: true, message: 'Cleaned' })),
+  getWorktreeStatus: vi.fn(async () => ({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true })),
   getDisposeChecks: vi.fn().mockResolvedValue({ dirty: 0, unpushed: 0, unmerged: 0 }),
   resolveHelpersForDelete: vi.fn().mockResolvedValue({ ok: true, message: 'No helpers', helperIds: [] }),
   getBackupInfo: vi.fn().mockResolvedValue(null),
@@ -356,7 +356,7 @@ vi.mock('./clubhouse-mcp/tool-registry', async (importOriginal) => {
 
 // The delete service (#3199): its own tests cover settling helpers and stopping the agent.
 vi.mock('./agent-delete', () => ({
-  deleteAgent: vi.fn(),
+  deleteAgent: vi.fn(async () => ({ ok: true, message: 'Deleted the agent and its worktree', deleted: true })),
   isAgentDeleteMode: (v: unknown) => ['commit-push', 'cleanup-branch', 'save-patch', 'force', 'unregister'].includes(v as string),
 }));
 
@@ -383,28 +383,13 @@ vi.mock('./file-service', () => ({
   readFile: vi.fn(async () => ''),
 }));
 
-// Mock annex-identity
-vi.mock('./annex-identity', () => ({
-  // No identity yet as far as the Annex Network hello goes: it then sends none.
-  getIdentity: vi.fn().mockReturnValue(null),
-  getOrCreateIdentity: vi.fn().mockReturnValue({
-    publicKey: 'fake-public-key',
-    privateKey: 'fake-private-key',
-    fingerprint: 'AA:BB:CC:DD',
-  }),
-  getPublicIdentity: vi.fn().mockReturnValue({
-    publicKey: 'fake-public-key',
-    fingerprint: 'AA:BB:CC:DD',
-  }),
-  computeFingerprint: vi.fn().mockReturnValue('AA:BB:CC:DD'),
-}));
-
 // Mock annex-tls: the suite runs a real TLS server with throwaway credentials, and
 // these say which paired peer each connection is (see TEST_CONTROLLER below).
 vi.mock('./annex-tls', () => ({
-  createTlsServerOptions: vi.fn(),
-  extractPeerFingerprint: vi.fn().mockReturnValue(null),
-  extractPeerCertificateFingerprint: vi.fn().mockReturnValue(undefined),
+  // Credentials are still generated on first use, when a server is first created.
+  createTlsServerOptions: vi.fn(() => ({ ...suiteCredentials(), requestCert: true, rejectUnauthorized: false })),
+  extractPeerFingerprint: vi.fn(() => TEST_CONTROLLER.fingerprint),
+  extractPeerCertificateFingerprint: vi.fn(() => TEST_CONTROLLER.tlsCertificateFingerprint),
   extractPeerCertificateDer: vi.fn().mockReturnValue(undefined),
   verifyCertBinding: vi.fn().mockReturnValue(false),
   getCertificateFingerprint: vi.fn().mockReturnValue(undefined),
@@ -422,17 +407,18 @@ vi.mock('./annex-peers', async (importOriginal) => ({
   trustOf: (await importOriginal<typeof import('./annex-peers')>()).trustOf,
   controlsThisMachine: (p?: { role?: string; networkPending?: boolean } | null) => !p?.networkPending && (p?.role === 'controller' || p?.role === 'member'),
   controlledFromHere: (p?: { role?: string; kind?: string } | null) => p?.role === 'satellite' || (p?.role === 'member' && p.kind !== 'phone'),
-  checkBruteForce: vi.fn().mockReturnValue({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 }),
+  checkBruteForce: vi.fn(() => ({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 })),
   recordFailedAttempt: vi.fn(),
   recordSuccessfulAttempt: vi.fn(),
   forgiveFailedAttempt: vi.fn(),
   addPeer: vi.fn(),
-  getPeer: vi.fn().mockReturnValue(null),
+  getPeer: vi.fn((fp: string) => (fp === TEST_CONTROLLER.fingerprint ? { ...TEST_CONTROLLER } : undefined)),
   updateLastSeen: vi.fn(),
   recordClientInfo: vi.fn(),
   readClientInfo: vi.fn(() => null),
   recordLastSeen: vi.fn(),
-  listPeers: vi.fn().mockReturnValue([]),
+  // The snapshot lists other computers' Dispatchers (#3349): none unless a test pairs one.
+  listPeers: vi.fn(() => []),
   listPeersForDisplay: vi.fn().mockReturnValue([]),
   removePeer: vi.fn(),
   removeAllPeers: vi.fn(),
@@ -448,10 +434,10 @@ vi.mock('./annex-peers', async (importOriginal) => ({
 // Mock annex-event-bus
 vi.mock('./annex-event-bus', () => ({
   setActive: vi.fn(),
-  onPtyData: vi.fn().mockReturnValue(() => {}),
-  onHookEvent: vi.fn().mockReturnValue(() => {}),
-  onPtyExit: vi.fn().mockReturnValue(() => {}),
-  onAgentSpawned: vi.fn().mockReturnValue(() => {}),
+  onPtyData: vi.fn(() => () => {}),
+  onHookEvent: vi.fn(() => () => {}),
+  onPtyExit: vi.fn(() => () => {}),
+  onAgentSpawned: vi.fn(() => () => {}),
   onGroupProjectChanged: vi.fn().mockReturnValue(() => {}),
   onBulletinMessage: vi.fn().mockReturnValue(() => {}),
   emitGroupProjectChanged: vi.fn(),
@@ -511,7 +497,7 @@ vi.mock('./annex-settings', async original => ({
   settingsFromPrimary: (await original<typeof import('./annex-settings')>()).settingsFromPrimary,
   peekStatusSettings: () => null,
   networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
-  getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
+  getSettings: vi.fn(() => ({ enabled: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false })),
   saveSettings: vi.fn(),
   updateSettings: vi.fn(),
   getLastPorts: vi.fn(() => ({ mainPort: 0, pairingPort: 0 })),
@@ -536,17 +522,16 @@ vi.mock('./plugin-storage', async (original) => ({
 vi.mock('./annex-identity', () => ({
   // No identity yet as far as the Annex Network hello goes: it then sends none.
   getIdentity: vi.fn().mockReturnValue(null),
-  getOrCreateIdentity: vi.fn().mockReturnValue({
-    publicKey: 'mock-public-key',
-    privateKey: 'mock-private-key',
-    fingerprint: 'aa:bb:cc',
-    createdAt: '2025-01-01T00:00:00.000Z',
-  }),
-  getPublicIdentity: vi.fn().mockReturnValue({
-    publicKey: 'mock-public-key',
-    fingerprint: 'aa:bb:cc',
-  }),
-  computeFingerprint: vi.fn().mockReturnValue('dd:ee:ff'),
+  getOrCreateIdentity: vi.fn(() => ({
+    publicKey: 'fake-public-key',
+    privateKey: 'fake-private-key',
+    fingerprint: 'AA:BB:CC:DD',
+  })),
+  getPublicIdentity: vi.fn(() => ({
+    publicKey: 'fake-public-key',
+    fingerprint: 'AA:BB:CC:DD',
+  })),
+  computeFingerprint: vi.fn(() => 'dd:ee:ff'),
 }));
 
 // Mock agent-system
@@ -908,40 +893,6 @@ describe('annex-server', () => {
 
   beforeEach(() => {
     deletePatchCommandFixture.enabled = false;
-    // Re-apply mock return values after mockReset clears them
-    vi.mocked(annexSettings.getSettings).mockReturnValue({ enabled: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false });
-    vi.mocked(annexIdentity.computeFingerprint).mockReturnValue('dd:ee:ff');
-    vi.mocked(projectStore.list).mockReturnValue([]);
-    vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
-    vi.mocked(agentConfigModule.createDurable).mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' } as any);
-    vi.mocked(agentConfigModule.deleteForce).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree' });
-    vi.mocked(deleteAgent).mockResolvedValue({ ok: true, message: 'Deleted the agent and its worktree', deleted: true });
-    vi.mocked(agentConfigModule.deleteUnregister).mockResolvedValue({ ok: true, message: 'Removed' });
-    vi.mocked(agentConfigModule.deleteCommitAndPush).mockResolvedValue({ ok: true, message: 'Committed' });
-    vi.mocked(agentConfigModule.deleteWithCleanupBranch).mockResolvedValue({ ok: true, message: 'Cleaned' });
-    vi.mocked(agentConfigModule.getWorktreeStatus).mockResolvedValue({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true } as any);
-
-    // Re-apply mocks for annex-identity, annex-tls, annex-peers, annex-event-bus
-    vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue({
-      publicKey: 'fake-public-key',
-      privateKey: 'fake-private-key',
-      fingerprint: 'AA:BB:CC:DD',
-    } as any);
-    vi.mocked(annexIdentity.getPublicIdentity).mockReturnValue({
-      publicKey: 'fake-public-key',
-      fingerprint: 'AA:BB:CC:DD',
-    } as any);
-    vi.mocked(annexTls.createTlsServerOptions).mockImplementation(() => ({ ...suiteCredentials(), requestCert: true, rejectUnauthorized: false }));
-    vi.mocked(annexTls.extractPeerFingerprint).mockReturnValue(TEST_CONTROLLER.fingerprint);
-    vi.mocked(annexTls.extractPeerCertificateFingerprint).mockReturnValue(TEST_CONTROLLER.tlsCertificateFingerprint);
-    vi.mocked(annexPeers.getPeer).mockImplementation((fp: string) => (fp === TEST_CONTROLLER.fingerprint ? { ...TEST_CONTROLLER } : undefined) as any);
-    vi.mocked(annexPeers.checkBruteForce).mockReturnValue({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 } as any);
-    // The snapshot lists other computers' Dispatchers (#3349): none unless a test pairs one.
-    vi.mocked(annexPeers.listPeers).mockReturnValue([]);
-    vi.mocked(annexEventBus.onPtyData).mockReturnValue(() => {});
-    vi.mocked(annexEventBus.onHookEvent).mockReturnValue(() => {});
-    vi.mocked(annexEventBus.onPtyExit).mockReturnValue(() => {});
-    vi.mocked(annexEventBus.onAgentSpawned).mockReturnValue(() => {});
   });
 
   afterEach(() => {
