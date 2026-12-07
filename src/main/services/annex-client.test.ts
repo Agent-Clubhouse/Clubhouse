@@ -4081,6 +4081,17 @@ describe('annex-client', () => {
 
   });
 
+  // Settles once the next satellite socket's synchronous `open` handler has run.
+  // Call it before discovery so the notification can't be missed.
+  function nextSatelliteConnection(): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = annexClient.onSatelliteConnected(() => {
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Bug fix: sendToSatellite returns { sent, error } (1c)
   // -------------------------------------------------------------------------
@@ -4130,9 +4141,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection();
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const result = annexClient.sendToSatellite('PP:QQ:RR:SS', { type: 'pty:input', payload: { data: 'test' } });
       expect(result.sent).toBe(false);
@@ -4176,9 +4188,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection();
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const result = annexClient.sendToSatellite('PP:QQ:RR:SS', { type: 'test' });
       expect(result.sent).toBe(true);
@@ -4209,9 +4222,10 @@ describe('annex-client', () => {
         this.removeListener = vi.fn();
         return this;
       } as any);
+      const connected = nextSatelliteConnection();
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const tc = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
       const flows: string[] = [];
@@ -4282,9 +4296,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection();
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       vi.mocked(appLog).mockClear();
 
