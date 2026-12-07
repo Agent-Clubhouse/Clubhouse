@@ -390,8 +390,13 @@ jobs:
       # Scheduled Linux shards run with V8 coverage instrumentation (#4530); their
       # nightly slow-file durations are therefore noncomparable to uncovered PR/main
       # or Windows benchmarks.
+      # When the Linux copilot-sdk-chunk leg runs (e2e selected, not the daily
+      # run), it owns the two webpack chunk guards, and these shards skip them by
+      # describe name (#4725). `--exclude` doesn't reach vitest.config.ts's
+      # projects, so it would run them twice. Keep the condition in step with the
+      # guard step there: scripts/ci/chunk-guard-routing.test.ts.
       - id: unit
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} ${{ runner.os == 'Linux' && github.event_name != 'schedule' && needs.changes.outputs.e2e == 'true' && contains(fromJSON(needs.changes.outputs.os_build), 'ubuntu-latest') && '--testNamePattern="^(?!(Claude Agent SDK chunk|telemetry chunk size) > )"' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -922,7 +927,8 @@ jobs:
           node-version: '22.23.4'
           cache: npm
       # Foreground, so the log shows what koffi's install script did.
-      - run: npm ci --foreground-scripts
+      - id: install
+        run: npm ci --foreground-scripts
       # koffi isn't optional: its script falls back to a CMake build when the
       # prebuilt binary doesn't load, and fails the install if it can't compile.
       - name: Check koffi used its prebuilt binary
@@ -934,6 +940,18 @@ jobs:
           if [ -n "$(find node_modules/koffi -type d -name build)" ]; then echo "::error::koffi was compiled from source"; exit 1; fi
       # Runtime handshake is separately authorized QA; CI checks the bundle statically.
       - run: node scripts/check-copilot-sdk-chunk.mjs --static-only
+      # The Claude SDK and telemetry chunk guards, moved off the Linux unit
+      # shards for these events (#4725). They run even if a check above failed.
+      - id: chunk-guards
+        name: Claude SDK and telemetry chunk guards (Linux)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && github.event_name != 'schedule' }}
+        run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+      # Named like a unit artifact, so the failure reporter reads it the same way.
+      - uses: actions/upload-artifact@v7
+        if: ${{ (success() || failure()) && steps.chunk-guards.outcome != 'skipped' }}
+        with:
+          name: test-results-${{ matrix.os }}-chunk-guards
+          path: test-results.xml
 
   # macOS job 1 of 2: every code PR, ~3 min. The unit tests for code that
   # behaves differently on macOS (Squirrel.Mac apply, keychain, login shell,
@@ -1222,6 +1240,8 @@ jobs:
               match = re.fullmatch(r'Heavy Unit Tests \(windows-latest, (transfer|producer)\)', name)
               if match:
                   return 'test-results-windows-latest-heavy-' + match[1]
+              if name == 'Copilot SDK chunk (ubuntu-latest)':
+                  return 'test-results-ubuntu-latest-chunk-guards'
               match = re.fullmatch(r'Stable-mode E2E Tests \(([a-z0-9-]+)\)', name)
               if match:
                   return 'stable-e2e-traces-' + match[1]
@@ -1308,7 +1328,10 @@ jobs:
                       paths.update(found)
                       while len(paths) > MAX_PATHS + 1:
                           paths.remove(max(paths))
-                      readable += bool(reports)
+                      # The chunk job also has non-test steps: a report with no
+                      # failed case doesn't account for that job's failure.
+                      mixed = name.endswith('-chunk-guards')
+                      readable += bool(reports) and (not mixed or bool(found or skipped))
                   except Exception:
                       # Missing/expired/malformed/over-budget evidence never suppresses the issue.
                       continue

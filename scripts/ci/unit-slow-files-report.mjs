@@ -444,6 +444,11 @@ function compareProject(a, b) {
   return a.localeCompare(b);
 }
 
+/** A suite in which Vitest skipped every test, so the file didn't execute. */
+function isWhollySkipped(suite) {
+  return suite.tests > 0 && suite.skipped >= suite.tests && suite.failures === 0 && suite.errors === 0;
+}
+
 /**
  * Aggregates parsed JUnit sources into an OS- and project-grouped report with
  * honest missing-data, duplicate, failure, and retry treatment.
@@ -484,6 +489,11 @@ export function buildReport({
       let invalidTimeCount = 0;
       let flakySuiteCount = 0;
       let retryMetadataPresent = false;
+      // Files the Linux chunk job ran while the unit shards skipped them (#4725).
+      // The shard's skipped entry is not a second execution of the file.
+      const ranInChunkJob = new Set(osSources
+        .filter((source) => source.job === 'chunk-guards')
+        .flatMap((source) => source.suites.filter((suite) => !isWhollySkipped(suite)).map((suite) => suite.file)));
 
       const sourceSummaries = osSources.map((source) => {
         invalidTimeCount += source.invalidTimeSuites.length;
@@ -502,6 +512,7 @@ export function buildReport({
           sourceErrors += suite.errors;
           sourceSkipped += suite.skipped;
           sourceTimeSec += suite.timeSec;
+          if (isWhollySkipped(suite) && ranInChunkJob.has(suite.file)) continue;
 
           const existing = byFile.get(suite.file);
           if (!existing) {

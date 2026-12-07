@@ -144,9 +144,22 @@ See CONTRIBUTING.md, "Testing".
 
 ## The Copilot SDK chunk
 
-The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. Nothing depends on the job, so it can't lengthen the long pole.
+The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. Nothing depends on the job, so it can't lengthen the long pole. Its Linux leg also runs [the Claude SDK and telemetry chunk guards](#the-claude-sdk-and-telemetry-chunk-guards).
 
 It runs on Linux and Windows for any change that affects the app, and on macOS only with `full-ci` or a manual run. A bump of `@microsoft/copilot-sdk` should carry `full-ci`.
+
+## The Claude SDK and telemetry chunk guards
+
+`scripts/check-claude-sdk-chunk.test.ts` and `scripts/check-telemetry-chunk-size.test.ts` each build the main bundle, and run on Linux. Where they run depends on the run (#4725):
+
+| Run | Job |
+|---|---|
+| E2E selected, except the daily run (code PRs, pushes to `main`, `full-ci`, manual) | `Copilot SDK chunk (ubuntu-latest)`, in its own step |
+| Unit-test-only change (no E2E), and the daily run | the Linux unit shards, as before |
+
+In the first case the shards skip the two suites by describe name (`--testNamePattern`), so their JUnit lists both as skipped and each file stays in the same shard. A CLI `--exclude` doesn't reach the projects in `vitest.config.ts`. The pattern matches a top-level `describe` named exactly `Claude Agent SDK chunk` or `telemetry chunk size`, so don't reuse either name. `scripts/ci/chunk-guard-routing.test.ts` holds the two conditions, the names and the files together.
+
+The guard step runs after the Copilot check, even if that failed, as long as `npm ci` passed. It uploads `test-results-ubuntu-latest-chunk-guards`, which the main-failure report reads. A failure in the job's other steps leaves that report with no failed case, so it isn't counted as evidence for the failure. Windows and macOS never ran these guards by default; their `CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1` and `CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1` overrides and local `npm test` are unchanged.
 
 ## Paths Windows can't check out
 

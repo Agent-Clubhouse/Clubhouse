@@ -337,6 +337,28 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(md).toContain('Vitest JUnit XML does not record per-test retry counts');
     });
 
+    it('does not count a shard-skipped chunk guard as a second run of the file the chunk job ran (#4725)', () => {
+      const guard = 'scripts/check-claude-sdk-chunk.test.ts';
+      const skipped = `  <testsuite name="${guard}" tests="1" failures="0" errors="0" skipped="1" time="0"></testsuite>`;
+      const ran = `  <testsuite name="${guard}" tests="1" failures="0" errors="0" skipped="0" time="90.0"></testsuite>`;
+      const shard = parseJunitXml(junitXml([skipped]), { os: 'ubuntu-latest', job: 'unit-shard-1', artifactName: 'test-results-ubuntu-latest-1' });
+      const chunkMeta = classifyUnitArtifactName('test-results-ubuntu-latest-chunk-guards');
+      expect(chunkMeta?.job).toBe('chunk-guards');
+
+      for (const sources of [[shard, parseJunitXml(junitXml([ran]), chunkMeta!)], [parseJunitXml(junitXml([ran]), chunkMeta!), shard]]) {
+        const [ubuntu] = buildReport({ sources, scope: 'unified' }).osReports;
+        expect(ubuntu.duplicates).toEqual([]);
+        expect([ubuntu.fileCount, ubuntu.testCount, ubuntu.skippedCount]).toEqual([1, 1, 0]);
+        expect(ubuntu.topSlowFiles.map((f) => [f.sourceJob, f.timeSec, f.skipped])).toEqual([['chunk-guards', 90, 0]]);
+        // The shard's own row still says what it skipped.
+        expect(ubuntu.sources.find((s) => s.job === 'unit-shard-1')?.skippedCount).toBe(1);
+      }
+
+      // Without the chunk job's result the skip stays visible as a skip.
+      const [alone] = buildReport({ sources: [shard], scope: 'unified' }).osReports;
+      expect([alone.fileCount, alone.skippedCount]).toEqual([1, 1]);
+    });
+
     it('treats a missing single JUnit file honestly as partial-job-incomplete and exits 0', () => {
       const missingPath = path.join(tempDir, 'does-not-exist.xml');
       const summaryPath = path.join(tempDir, 'step-summary.md');

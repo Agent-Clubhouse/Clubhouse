@@ -176,6 +176,35 @@ it('bounds artifact requests and emitted paths, with explicit truncated coverage
   expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(12000);
 });
 
+const chunkJob = 'Copilot SDK chunk (ubuntu-latest)';
+const chunkArtifact = 'test-results-ubuntu-latest-chunk-guards';
+const guard = 'scripts/check-claude-sdk-chunk.test.ts';
+
+it('attributes a failing chunk guard to the Linux chunk job, not to the shard that skipped it', () => {
+  const result = collect([chunkJob, ubuntu], [
+    { name: chunkArtifact, entries: { 'test-results.xml': xml(failed(guard)) } },
+    { name: 'test-results-ubuntu-latest-1', entries: { 'test-results.xml': xml(`<testcase classname="${guard}"><skipped/></testcase>`) } },
+  ]);
+  expect(result.output.match(/^- `.*`$/gm)).toEqual([`- \`${guard}\``]);
+  expect(result.output).toContain('Coverage: 2/2');
+  const shardOnly = collect([ubuntu], [{ name: 'test-results-ubuntu-latest-1', entries: { 'test-results.xml': xml(`<testcase classname="${guard}"><skipped/></testcase>`) } }]);
+  expect(shardOnly.output).not.toContain(guard);
+});
+
+it('does not count passing guard JUnit as evidence for a Copilot-only failure', () => {
+  const result = collect([chunkJob], [{ name: chunkArtifact, entries: { 'test-results.xml': xml(`<testcase classname="${guard}"></testcase>`) } }]);
+  expect(result.loads).toEqual([1]);
+  expect(result.output).toContain('Coverage: 0/1');
+  expect(result.output).toContain('not a passing result');
+  expect(result.output).not.toContain(guard);
+});
+
+it('leaves the Windows chunk leg unmapped', () => {
+  const result = collect(['Copilot SDK chunk (windows-2022)'], [{ name: chunkArtifact, entries: { 'test-results.xml': xml(failed(guard)) } }]);
+  expect(result.loads).toEqual([]);
+  expect(result.output).toContain('Coverage: 0/1');
+});
+
 it('keeps failure-only reporting, existing permissions and issue updates with an evidence fallback', () => {
   const job = workflow.slice(workflow.indexOf('  report-main-failure:'));
   expect(job).toContain("contains(needs.*.result, 'failure')");
