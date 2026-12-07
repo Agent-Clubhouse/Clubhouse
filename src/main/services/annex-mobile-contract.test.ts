@@ -5165,7 +5165,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     W.providers = Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli'].map((id) => [id, {
       id,
       checkAvailability: async () => ({ available: true }),
-      listModels: async () => ({ models: [], source: 'fallback', via: 'static', fetchedAt: NOW }),
+      listModels: async (): Promise<object> => ({ models: [], source: 'fallback', via: 'static', fetchedAt: NOW }),
       ...(id === 'codex-cli' && { readPlanQuota: async () => ({ kind: 'windows', windows: [
         { name: 'week', usedPercent: 41, resetsAt: NOW + 3 * 86_400_000, asOf: NOW }, { name: '5h', usedPercent: 12, resetsAt: fiveHourReset, asOf: NOW },
       ] }) }),
