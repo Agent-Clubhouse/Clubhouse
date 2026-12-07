@@ -57,6 +57,7 @@ import { usePluginStore } from '../plugin-store';
 import {
   activatePlugin,
   deactivatePlugin,
+  getActiveContext,
   hotReloadPlugin,
   approvePluginPermissions,
   rejectPluginPermissions,
@@ -398,25 +399,41 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     sim2.cleanup();
   });
 
-  it('tears down frame and marks plugin errored when watchdog sends ISOLATED_RETIRED', async () => {
+  it('tears down frame, cleans activeContexts/subscriptions, bumps contextRevision, and allows retryPluginActivation after watchdog retirement', async () => {
     _setPluginIsolationEnabledForTests(true);
 
     const manifest = makeCommunityManifest({ id: 'busy-plugin' });
     usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/busy-plugin', 'registered');
-    const origin = 'clubhouse-plugin-sandbox://p-busy00000001';
-    mockPlugin.isolatedActivate.mockResolvedValue({
-      activationId: 'act-busy-1',
-      opaqueHost: 'p-busy00000001',
-      origin,
-      runtimeUrl: `${origin}/runtime.html`,
-      entryUrl: `${origin}/v1/dist/main.js`,
-      dataDir: '/data/busy-plugin/files',
-      workspaceRoot: '/data/busy-plugin/workspace',
+    let seq = 0;
+    mockPlugin.isolatedActivate.mockImplementation(async () => {
+      seq += 1;
+      const host = `p-busy0000000${seq}`;
+      const origin = `clubhouse-plugin-sandbox://${host}`;
+      return {
+        activationId: `act-busy-${seq}`,
+        opaqueHost: host,
+        origin,
+        runtimeUrl: `${origin}/runtime.html`,
+        entryUrl: `${origin}/v${seq}/dist/main.js`,
+        dataDir: '/data/busy-plugin/files',
+        workspaceRoot: '/data/busy-plugin/workspace',
+      };
     });
 
-    const sim = simulateIsolatedFrameHandshake({ activationId: 'act-busy-1', origin, outcome: 'ok' });
+    const sim1 = simulateIsolatedFrameHandshake({
+      activationId: 'act-busy-1',
+      origin: 'clubhouse-plugin-sandbox://p-busy00000001',
+      outcome: 'ok',
+    });
     await activatePlugin('busy-plugin');
-    sim.cleanup();
+    sim1.cleanup();
+
+    const activeCtx = getActiveContext('busy-plugin');
+    expect(activeCtx).toBeDefined();
+    const disposedOrder: string[] = [];
+    activeCtx!.subscriptions.push({ dispose: () => disposedOrder.push('sub-1') });
+    activeCtx!.subscriptions.push({ dispose: () => disposedOrder.push('sub-2') });
+    const revBeforeRetire = usePluginStore.getState().contextRevision;
 
     expect(pluginFrameHost.hasActiveFrame('busy-plugin')).toBe(true);
     for (const cb of retiredCallbacks) {
@@ -430,13 +447,30 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
 
     expect(pluginFrameHost.hasActiveFrame('busy-plugin')).toBe(false);
     expect(document.querySelector('iframe[data-activation-id="act-busy-1"]')).toBeNull();
+    expect(getActiveContext('busy-plugin')).toBeUndefined();
+    expect(disposedOrder).toEqual(['sub-2', 'sub-1']);
+    expect(usePluginStore.getState().contextRevision).toBe(revBeforeRetire + 1);
     expect(usePluginStore.getState().plugins['busy-plugin'].status).toBe('errored');
     expect(usePluginStore.getState().plugins['busy-plugin'].error).toBe(
       'Isolated plugin stopped responding and was retired.',
     );
+
+    // Manual retry succeeds cleanly because activeContexts was cleaned up on retirement
+    const sim2 = simulateIsolatedFrameHandshake({
+      activationId: 'act-busy-2',
+      origin: 'clubhouse-plugin-sandbox://p-busy00000002',
+      outcome: 'ok',
+    });
+    expect(retryPluginActivation('busy-plugin')).toBe(true);
+    await vi.waitFor(() => {
+      expect(usePluginStore.getState().plugins['busy-plugin'].status).toBe('activated');
+    });
+    sim2.cleanup();
+    expect(getActiveContext('busy-plugin')).toBeDefined();
+    expect(pluginFrameHost.hasActiveFrame('busy-plugin')).toBe(true);
   });
 
-  it('mirrors pending-approval state to main broker during hot-reload escalation and approve/reject when gate is on', async () => {
+  it('mirrors pending-approval on escalation and approve, but keeps broker blocked on reject when gate is on', async () => {
     _setPluginIsolationEnabledForTests(true);
 
     const manifest = makeCommunityManifest({ id: 'escalate-plugin', permissions: [] });
@@ -458,11 +492,13 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     expect(usePluginStore.getState().plugins['escalate-plugin'].status).toBe('pending-approval');
     expect(mockPlugin.setPendingApproval).toHaveBeenCalledWith('escalate-plugin', true);
 
+    // Rejecting permissions must NOT clear the pending block in PluginBroker
     mockPlugin.setPendingApproval.mockClear();
     rejectPluginPermissions('escalate-plugin');
-    expect(mockPlugin.setPendingApproval).toHaveBeenCalledWith('escalate-plugin', false);
+    expect(usePluginStore.getState().plugins['escalate-plugin'].status).toBe('disabled');
+    expect(mockPlugin.setPendingApproval).not.toHaveBeenCalled();
 
-    // Re-enter pending-approval and approve
+    // Re-enter pending-approval and approve (human approval clears the block)
     usePluginStore.getState().registerPlugin(updatedManifest, 'community', '/plugins/escalate-plugin', 'pending-approval');
     usePluginStore.getState().setPendingPermissions('escalate-plugin', ['process']);
     const origin = 'clubhouse-plugin-sandbox://p-appr00000001';
@@ -482,5 +518,42 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
 
     expect(mockPlugin.setPendingApproval).toHaveBeenCalledWith('escalate-plugin', false);
     expect(usePluginStore.getState().plugins['escalate-plugin'].status).toBe('activated');
+  });
+
+  it('makes ZERO setPendingApproval calls across storage escalation, reject, and approve when gate is off', async () => {
+    expect(isPluginIsolationEnabled()).toBe(false);
+
+    const manifest = makeCommunityManifest({ id: 'storage-escalate', permissions: [] });
+    usePluginStore.getState().registerPlugin(manifest, 'community', '/plugins/storage-escalate', 'registered');
+    usePluginStore.getState().enableApp('storage-escalate');
+
+    // Escalate with 'storage' (elevated under #4983)
+    const updatedManifest = makeCommunityManifest({
+      id: 'storage-escalate',
+      version: '2.0.0',
+      permissions: ['storage'],
+      contributes: { help: {} },
+    });
+    mockPlugin.discoverCommunity.mockResolvedValue([
+      { manifest: updatedManifest, pluginPath: '/plugins/storage-escalate', fromMarketplace: false },
+    ]);
+
+    await hotReloadPlugin('storage-escalate');
+    expect(usePluginStore.getState().plugins['storage-escalate'].status).toBe('pending-approval');
+    expect(usePluginStore.getState().plugins['storage-escalate'].pendingPermissions).toEqual(['storage']);
+
+    rejectPluginPermissions('storage-escalate');
+    expect(usePluginStore.getState().plugins['storage-escalate'].status).toBe('disabled');
+
+    // Re-enter pending-approval and approve in-realm
+    usePluginStore.getState().registerPlugin(updatedManifest, 'community', '/plugins/storage-escalate', 'pending-approval');
+    usePluginStore.getState().setPendingPermissions('storage-escalate', ['storage']);
+    vi.mocked(dynamicImportModule).mockResolvedValue({ activate: vi.fn() });
+    await approvePluginPermissions('storage-escalate');
+
+    expect(usePluginStore.getState().plugins['storage-escalate'].status).toBe('activated');
+    expect(dynamicImportModule).toHaveBeenCalledTimes(1);
+    expect(mockPlugin.setPendingApproval).not.toHaveBeenCalled();
+    expect(mockPlugin.isolatedActivate).not.toHaveBeenCalled();
   });
 });

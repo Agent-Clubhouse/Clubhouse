@@ -177,10 +177,9 @@ const privilegedSchemes: Electron.CustomScheme[] = [
       stream: true,
     },
   },
-  // Standard + secure scheme for isolated plugin OOPIFs (#4939 step 4).
-  // Protocol handler, host CSP allowance, and frame navigation remain dormant
-  // in production until the internal isolation gate is enabled.
-  {
+];
+if (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled()) {
+  privilegedSchemes.push({
     scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME,
     privileges: {
       standard: true,
@@ -189,8 +188,8 @@ const privilegedSchemes: Electron.CustomScheme[] = [
       corsEnabled: true,
       stream: true,
     },
-  },
-];
+  });
+}
 protocol.registerSchemesAsPrivileged(privilegedSchemes);
 
 // Catch-all handlers for truly unexpected errors. Lines logged before the

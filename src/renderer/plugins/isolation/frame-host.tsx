@@ -58,6 +58,7 @@ export interface ActivateIsolatedPluginOptions {
     permission: PluginPermission,
     apiName: string,
   ) => void;
+  readonly onFrameRetired?: (contextKey: string, pluginId: string) => void;
 }
 
 interface ActiveFrameRecord {
@@ -73,6 +74,7 @@ interface ActiveFrameRecord {
     permission: PluginPermission,
     apiName: string,
   ) => void;
+  readonly onFrameRetired?: (contextKey: string, pluginId: string) => void;
   deactivateResolve?: () => void;
 }
 
@@ -280,6 +282,7 @@ export class PluginFrameHostManager {
     }
 
     this.removeFrameRecord(record);
+    record.onFrameRetired?.(record.contextKey, record.pluginId);
     usePluginStore.getState().setPluginStatus(event.pluginId, 'errored', event.message);
   }
 
@@ -333,6 +336,7 @@ export class PluginFrameHostManager {
       entryUrl: prep.entryUrl,
       iframe,
       onPermissionViolation: options.onPermissionViolation,
+      onFrameRetired: options.onFrameRetired,
     };
 
     let readyResolve!: () => void;

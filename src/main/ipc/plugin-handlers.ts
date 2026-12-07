@@ -15,11 +15,13 @@ import * as safeMode from '../services/safe-mode';
 import { realPathWithinRoot } from '../plugin-protocol';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
+import { isValidPluginId } from '../../shared/manifest-validator';
 import { pluginBroker, type PluginBroker } from '../services/plugin-broker';
 import {
   activateIsolatedPlugin,
   deactivateIsolatedPlugin,
   deactivateIsolatedPluginByPluginId,
+  isPluginIsolatedRuntimeEnabled,
   shutdownPluginIsolatedRuntime,
 } from '../services/plugin-isolation-runtime';
 import {
@@ -263,12 +265,20 @@ export function registerPluginHandlers(): void {
     validate: (req, argName) => {
       stringArg()(req.activationId, `${argName}.activationId`);
       optional(stringArg())(req.pluginId, `${argName}.pluginId`);
+      if (req.pluginId !== undefined && !isValidPluginId(req.pluginId)) {
+        throw new Error(`${argName}.pluginId must be a valid plugin ID`);
+      }
     },
   })], (_event, req) => {
+    if (!isPluginIsolatedRuntimeEnabled()) return false;
     return deactivateIsolatedPlugin(req.activationId, 'manual');
   }, IPC.PLUGIN.ISOLATED_DEACTIVATE));
 
   ipcMain.handle(IPC.PLUGIN.SET_PENDING_APPROVAL, withHostValidatedArgs([stringArg(), booleanArg()], (_event, pluginId: string, pending: boolean) => {
+    if (!isValidPluginId(pluginId)) {
+      throw new Error('arg1 must be a valid plugin ID');
+    }
+    if (!isPluginIsolatedRuntimeEnabled()) return 0;
     const revoked = pluginBroker.setPluginPendingApproval(pluginId, pending);
     if (pending) {
       deactivateIsolatedPluginByPluginId(pluginId, 'pending_approval');

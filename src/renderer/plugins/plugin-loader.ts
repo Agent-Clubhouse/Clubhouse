@@ -38,6 +38,25 @@ function declaredApiVersion(rawManifest: unknown): number {
 
 const activeContexts = new Map<string, PluginContext>();
 
+/** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
+function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
+  const ctx = activeContexts.get(contextKey);
+  if (!ctx) return;
+  const subs = [...ctx.subscriptions].reverse();
+  ctx.subscriptions = [];
+  for (const sub of subs) {
+    try {
+      sub.dispose();
+    } catch (err) {
+      rendererLog('core:plugins', 'error', `Error disposing subscription for ${pluginId}`, {
+        meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+  activeContexts.delete(contextKey);
+  usePluginStore.getState().bumpContextRevision();
+}
+
 // ── Activation timeouts ───────────────────────────────────────────────
 // Activation awaits several IPC round-trips into the main process. If the
 // main process is busy (e.g. mid app-update) one of those can hang forever,
@@ -709,6 +728,7 @@ async function activatePluginNow(
               projectPath,
               signal,
               onPermissionViolation: handlePermissionViolation,
+              onFrameRetired: cleanupRetiredIsolatedContext,
             });
           },
         );
@@ -1231,9 +1251,6 @@ export function rejectPluginPermissions(pluginId: string): void {
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'disabled', 'New permissions were not approved');
-  if (isPluginIsolationEnabled()) {
-    void window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
-  }
 
   rendererLog('core:plugins', 'info', `Permissions rejected for ${pluginId}, plugin disabled`);
 }

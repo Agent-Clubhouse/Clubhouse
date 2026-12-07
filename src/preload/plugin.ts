@@ -73,15 +73,19 @@ export const plugin = {
     ipcRenderer.invoke(IPC.PLUGIN.ISOLATED_ACTIVATE, req),
   /** Host-only: tear down an isolated plugin runtime activation (#4939 step 4, dormant). */
   isolatedDeactivate: (req: IsolatedPluginDeactivateRequest): Promise<boolean> =>
-    ipcRenderer.invoke(IPC.PLUGIN.ISOLATED_DEACTIVATE, req),
+    process.argv.includes(PLUGIN_ISOLATED_RUNTIME_ARG)
+      ? ipcRenderer.invoke(IPC.PLUGIN.ISOLATED_DEACTIVATE, req)
+      : Promise.resolve(false),
   /** Host-only: subscribe to main-side watchdog retirement notifications (#4939 step 4, dormant). */
   onIsolatedRetired: (callback: (event: IsolatedPluginRetiredEvent) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, payload: IsolatedPluginRetiredEvent) => callback(payload);
     ipcRenderer.on(IPC.PLUGIN.ISOLATED_RETIRED, listener);
     return () => { ipcRenderer.removeListener(IPC.PLUGIN.ISOLATED_RETIRED, listener); };
   },
-  /** Host-only: mirror a plugin's pending-approval state to main's PluginBroker (#4939 step 4). */
+  /** Host-only: mirror a plugin's pending-approval state to main's PluginBroker (#4939 step 4, dormant). */
   setPendingApproval: (pluginId: string, pending: boolean): Promise<number> =>
-    ipcRenderer.invoke(IPC.PLUGIN.SET_PENDING_APPROVAL, pluginId, pending),
+    process.argv.includes(PLUGIN_ISOLATED_RUNTIME_ARG)
+      ? ipcRenderer.invoke(IPC.PLUGIN.SET_PENDING_APPROVAL, pluginId, pending)
+      : Promise.resolve(0),
   },
 };

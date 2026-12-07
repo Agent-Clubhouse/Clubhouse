@@ -4,6 +4,7 @@
  * lifecycle hook wiring (#4939 step 4).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createHash } from 'crypto';
 import * as path from 'path';
 
 const {
@@ -60,6 +61,8 @@ vi.mock('./plugin-discovery', () => ({
 import {
   PLUGIN_ISOLATION_ENABLED_BY_DEFAULT,
   PLUGIN_ISOLATED_RUNTIME_ENV,
+  RUNTIME_IMPORT_MAP_JSON,
+  RUNTIME_IMPORT_MAP_SHA256,
   isPluginIsolatedRuntimeEnabled,
   installPluginIsolatedRuntime,
   handleIsolatedSandboxRequest,
@@ -152,7 +155,6 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
       readFile: async (p: string) => `// served: ${path.basename(p)}`,
       loadBootstrap: async () => '// bootstrap-bundle',
       loadShim: async (file: string) => `// shim: ${file}`,
-      generateNonce: () => 'test-nonce-1234',
     };
 
     // 1. Unknown host -> 404
@@ -162,19 +164,26 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
     );
     expect(unknownRes.status).toBe(404);
 
-    // 2. /runtime.html -> CSP + nonce import map + external bootstrap script
+    // 2. /runtime.html -> CSP with static sha256 hash (no readable nonce) + import map + external bootstrap script
+    const expectedSha256 = createHash('sha256')
+      .update(RUNTIME_IMPORT_MAP_JSON, 'utf8')
+      .digest('base64');
+    expect(RUNTIME_IMPORT_MAP_SHA256).toBe(expectedSha256);
+
     const docRes = await handleIsolatedSandboxRequest(reg.runtimeUrl, deps);
     expect(docRes.status).toBe(200);
     const docCsp = docRes.headers.get('content-security-policy')!;
     expect(docCsp).toContain("default-src 'self'");
+    expect(docCsp).toContain(`'sha256-${expectedSha256}'`);
     expect(docCsp).toContain("connect-src 'none'");
     expect(docCsp).toContain("frame-src 'none'");
     expect(docCsp).toContain("object-src 'none'");
-    expect(docCsp).toContain("'nonce-test-nonce-1234'");
+    expect(docCsp).not.toContain('nonce-');
     expect(docCsp).not.toContain('unsafe-inline');
     expect(docCsp).not.toContain('unsafe-eval');
     const html = await docRes.text();
-    expect(html).toContain('type="importmap" nonce="test-nonce-1234"');
+    expect(html).toContain(`<script type="importmap">${RUNTIME_IMPORT_MAP_JSON}</script>`);
+    expect(html).not.toContain('nonce=');
     expect(html).toContain(PLUGIN_SANDBOX_SHIM_PATHS.react);
     expect(html).toContain(PLUGIN_SANDBOX_SHIM_PATHS['react-dom']);
     expect(html).toContain(PLUGIN_SANDBOX_SHIM_PATHS['react/jsx-runtime']);

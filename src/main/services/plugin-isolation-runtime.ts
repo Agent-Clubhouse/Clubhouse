@@ -17,7 +17,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { app, net, session, type Session, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isValidPluginId } from '../../shared/manifest-validator';
@@ -72,7 +72,7 @@ export function isPluginIsolatedRuntimeEnabled(): boolean {
   return Boolean(app && !app.isPackaged && process.env[PLUGIN_ISOLATED_RUNTIME_ENV] === '1');
 }
 
-const RUNTIME_IMPORT_MAP_JSON = JSON.stringify({
+export const RUNTIME_IMPORT_MAP_JSON = JSON.stringify({
   imports: {
     react: PLUGIN_SANDBOX_SHIM_PATHS.react,
     'react-dom': PLUGIN_SANDBOX_SHIM_PATHS['react-dom'],
@@ -80,6 +80,11 @@ const RUNTIME_IMPORT_MAP_JSON = JSON.stringify({
     'react/jsx-runtime': PLUGIN_SANDBOX_SHIM_PATHS['react/jsx-runtime'],
   },
 });
+
+/** Static SHA-256 base64 digest of `RUNTIME_IMPORT_MAP_JSON` for CSP `script-src 'sha256-...'`. */
+export const RUNTIME_IMPORT_MAP_SHA256 = createHash('sha256')
+  .update(RUNTIME_IMPORT_MAP_JSON, 'utf8')
+  .digest('base64');
 
 const SHIM_PATH_TO_FILENAME: Readonly<Record<string, string>> = {
   [PLUGIN_SANDBOX_SHIM_PATHS.react]: 'react.js',
@@ -90,15 +95,16 @@ const SHIM_PATH_TO_FILENAME: Readonly<Record<string, string>> = {
 
 /**
  * Build the HTML document served at `clubhouse-plugin-sandbox://<opaque-host>/runtime.html`.
- * Contains ONLY the nonce-authorized import map and the external bootstrap script.
+ * Contains ONLY the SHA-256-hash-authorized import map and the external bootstrap script
+ * (no `nonce` attribute that plugin code could read to inject inline scripts).
  */
-export function buildPluginSandboxRuntimeHtml(nonce: string): string {
+export function buildPluginSandboxRuntimeHtml(): string {
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <title>clubhouse-plugin-runtime</title>
-<script type="importmap" nonce="${nonce}">${RUNTIME_IMPORT_MAP_JSON}</script>
+<script type="importmap">${RUNTIME_IMPORT_MAP_JSON}</script>
 </head>
 <body>
 <div id="plugin-runtime-root"></div>
@@ -207,7 +213,6 @@ export interface HandleSandboxRequestDeps {
   readonly readFile?: (p: string) => Promise<string>;
   readonly loadBootstrap?: () => Promise<string>;
   readonly loadShim?: (filename: string) => Promise<string>;
-  readonly generateNonce?: () => string;
 }
 
 /**
@@ -241,9 +246,8 @@ export async function handleIsolatedSandboxRequest(
 
   // 1. Runtime bootstrap HTML document
   if (parsed.pathname === PLUGIN_SANDBOX_RUNTIME_PATH) {
-    const nonce = (deps.generateNonce ?? (() => randomBytes(16).toString('base64url')))();
-    return new Response(buildPluginSandboxRuntimeHtml(nonce), {
-      headers: pluginSandboxRuntimeDocumentResponseHeaders(nonce),
+    return new Response(buildPluginSandboxRuntimeHtml(), {
+      headers: pluginSandboxRuntimeDocumentResponseHeaders(RUNTIME_IMPORT_MAP_SHA256),
     });
   }
 

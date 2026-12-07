@@ -86,13 +86,16 @@ import { IPC } from '../../shared/ipc-channels';
 import { registerPluginHandlers } from '../ipc/plugin-handlers';
 import { installTestHostEntryUrl, wrapTestHostHandler } from '../ipc/__test-utils__/mock-host-event';
 import { pluginBroker } from './plugin-broker';
+import { PLUGIN_ISOLATED_RUNTIME_ENV } from './plugin-isolation-runtime';
 import * as safeMode from './safe-mode';
 
 describe('PluginBroker lifecycle hook wiring (#4939 step 4)', () => {
   let handlers: Map<string, (...args: any[]) => any>;
+  const prevEnv = process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
     installTestHostEntryUrl();
     handlers = new Map();
     mockHandle.mockImplementation((channel: string, handler: any) => {
@@ -102,6 +105,8 @@ describe('PluginBroker lifecycle hook wiring (#4939 step 4)', () => {
   });
 
   afterEach(() => {
+    if (prevEnv === undefined) delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
+    else process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = prevEnv;
     delete process.env.CLUBHOUSE_SAFE_MODE;
     safeMode.handleSafeModeStartup(false);
     pluginBroker.setEnabled(false);
@@ -114,7 +119,27 @@ describe('PluginBroker lifecycle hook wiring (#4939 step 4)', () => {
     expect(spy).toHaveBeenCalledWith('demo-plugin');
   });
 
-  it('calls pluginBroker.setPluginPendingApproval when IPC.PLUGIN.SET_PENDING_APPROVAL runs', async () => {
+  it('keeps SET_PENDING_APPROVAL and ISOLATED_DEACTIVATE dormant with zero mutation when gate is off, and validates pluginId', async () => {
+    const setPendingSpy = vi.spyOn(pluginBroker, 'setPluginPendingApproval');
+
+    // Dormant: returns 0 / false with no broker mutation
+    expect(handlers.get(IPC.PLUGIN.SET_PENDING_APPROVAL)!({}, 'demo-plugin', true)).toBe(0);
+    expect(handlers.get(IPC.PLUGIN.ISOLATED_DEACTIVATE)!({}, { activationId: 'act-1', pluginId: 'demo-plugin' })).toBe(false);
+    expect(setPendingSpy).not.toHaveBeenCalled();
+
+    // Verify pendingApprovalPlugins was not mutated by the dormant call
+    const internalPending = (pluginBroker as unknown as { pendingApprovalPlugins: Set<string> }).pendingApprovalPlugins;
+    expect(internalPending.has('demo-plugin')).toBe(false);
+
+    // Invalid pluginIds are rejected by validation even while dormant
+    expect(() => handlers.get(IPC.PLUGIN.SET_PENDING_APPROVAL)!({}, '../evil', true)).toThrow(/valid plugin ID/);
+    expect(() => handlers.get(IPC.PLUGIN.SET_PENDING_APPROVAL)!({}, '_system', true)).toThrow(/valid plugin ID/);
+    expect(() => handlers.get(IPC.PLUGIN.ISOLATED_DEACTIVATE)!({}, { activationId: 'act-1', pluginId: 'BAD_ID' })).toThrow(/valid plugin ID/);
+    expect(setPendingSpy).not.toHaveBeenCalled();
+  });
+
+  it('calls pluginBroker.setPluginPendingApproval when IPC.PLUGIN.SET_PENDING_APPROVAL runs with gate enabled', async () => {
+    process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = '1';
     const spy = vi.spyOn(pluginBroker, 'setPluginPendingApproval');
     await handlers.get(IPC.PLUGIN.SET_PENDING_APPROVAL)!({}, 'demo-plugin', true);
     expect(spy).toHaveBeenCalledWith('demo-plugin', true);

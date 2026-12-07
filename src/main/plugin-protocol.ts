@@ -55,15 +55,16 @@ export function pluginSandboxDocumentResponseHeaders(): Record<string, string> {
 
 /**
  * Response headers for the isolated plugin runtime bootstrap document
- * (`/runtime.html`). Uses a per-response nonce solely so the static
- * `<script type="importmap" nonce="...">` tag parses under CSP without
- * enabling `'unsafe-inline'` or `'unsafe-eval'`.
+ * (`/runtime.html`). Uses a static `'sha256-...'` hash of the exact static
+ * import-map JSON so `<script type="importmap">` parses under CSP without
+ * enabling `'unsafe-inline'`, `'unsafe-eval'`, or any readable per-document
+ * `'nonce-...'` token.
  */
-export function pluginSandboxRuntimeDocumentResponseHeaders(nonce: string): Record<string, string> {
+export function pluginSandboxRuntimeDocumentResponseHeaders(importMapSha256: string): Record<string, string> {
   return {
     'content-type': 'text/html; charset=utf-8',
     'content-security-policy':
-      `default-src 'self'; script-src 'self' 'nonce-${nonce}'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`,
+      `default-src 'self'; script-src 'self' 'sha256-${importMapSha256}'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`,
   };
 }
 

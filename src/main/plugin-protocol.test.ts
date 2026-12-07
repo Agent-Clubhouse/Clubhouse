@@ -6,6 +6,7 @@ import {
   pluginModuleResponseHeaders,
   PLUGIN_SANDBOX_CSP,
   pluginSandboxDocumentResponseHeaders,
+  pluginSandboxRuntimeDocumentResponseHeaders,
   pluginSandboxScriptResponseHeaders,
 } from './plugin-protocol';
 import { buildPluginModuleUrl } from '../shared/plugin-protocol-url';
@@ -41,6 +42,13 @@ describe('pluginSandboxDocumentResponseHeaders / pluginSandboxScriptResponseHead
     expect(PLUGIN_SANDBOX_CSP).toContain("object-src 'none'");
     expect(PLUGIN_SANDBOX_CSP).not.toContain('unsafe-inline');
     expect(PLUGIN_SANDBOX_CSP).not.toContain('unsafe-eval');
+
+    const runtimeHeaders = pluginSandboxRuntimeDocumentResponseHeaders('abc123base64hash=');
+    expect(runtimeHeaders['content-type']).toMatch(/text\/html/);
+    expect(runtimeHeaders['content-security-policy']).toContain("script-src 'self' 'sha256-abc123base64hash='");
+    expect(runtimeHeaders['content-security-policy']).not.toContain('nonce-');
+    expect(runtimeHeaders['content-security-policy']).not.toContain('unsafe-inline');
+    expect(runtimeHeaders['content-security-policy']).not.toContain('unsafe-eval');
   });
 });
 
