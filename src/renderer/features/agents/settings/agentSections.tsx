@@ -50,6 +50,8 @@ export function AgentRuntimeFields({ agent, projectPath, cli, runtime, managed, 
       {showAutoRouting && (
         <AutoRoutingSection
           config={runtime.autoRouting}
+          readState={runtime.autoRoutingRead}
+          onReadAgain={runtime.reloadAutoRouting}
           lastSwitch={runtime.lastAutoSwitch}
           onUpdate={runtime.saveAutoRouting}
           currentProvider={cli.id}

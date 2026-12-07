@@ -32,7 +32,7 @@ const runtime = (over: Partial<RuntimeSettings> = {}): RuntimeSettings => ({
   chooseModel: vi.fn(), editCustomModel: vi.fn(), saveCustomModel: vi.fn(), contextOptions: null, contextWindow: undefined,
   contextWindowNotice: undefined, chooseContextWindow: vi.fn(), viewOffered: false, view: '', viewReady: true, viewLoadFailed: false,
   reloadView: vi.fn(), chooseView: vi.fn(), access: 'ask', accessRuntime: undefined, chooseAccess: vi.fn(), executionPolicy: {},
-  changeExecutionPolicy: vi.fn(), autoRouting: null, lastAutoSwitch: null, saveAutoRouting: vi.fn(), persona: '', modelStatus: undefined, contextWindowStatus: undefined, viewStatus: undefined,
+  changeExecutionPolicy: vi.fn(), autoRouting: null, lastAutoSwitch: null, autoRoutingRead: 'ok', reloadAutoRouting: vi.fn(), saveAutoRouting: vi.fn(), persona: '', modelStatus: undefined, contextWindowStatus: undefined, viewStatus: undefined,
   accessStatus: undefined, executionPolicyStatus: undefined, ...over,
 });
 

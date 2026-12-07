@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isAccessLevel, isLegacyFreeAgent, type AccessLevel, type AccessRuntime } from '../../../../shared/agent-access';
 import {
   normalizeDurableAgentAutoRouting,
@@ -8,12 +8,13 @@ import {
 import type { AgentRuntimeMode } from '../../../../shared/chat';
 import type { ExecutionPolicy } from '../../../../shared/execution-policy';
 import { isGraduatedFlagOn } from '../../../../shared/graduated-flags';
-import type { Agent, DurableConfigUpdates } from '../../../../shared/types';
+import type { Agent, DurableAgentConfig, DurableConfigUpdates } from '../../../../shared/types';
 import { reportChromeActionFailed } from '../../../chrome/telemetry';
 import { useContextWindowOptions } from '../../../hooks/useContextWindowOptions';
 import { useToastStore } from '../../../stores/toastStore';
 import { useCliChangeConfirm } from '../useCliChangeConfirm';
 import { patchShownAgent } from './agentWrites';
+import type { AutoRoutingReadState } from './AutoRoutingSection';
 import type { AgentCli } from './useAgentCli';
 import type { useAgentConfigRead } from './useAgentConfigRead';
 import { SAVE_UNCONFIRMED, type useConfirmedSave } from './useConfirmedSave';
@@ -114,6 +115,29 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
   const [executionPolicy, setExecutionPolicy] = useState<ExecutionPolicy>({});
   const [autoRouting, setAutoRouting] = useState<DurableAgentAutoRouting | null>(null);
   const [lastAutoSwitch, setLastAutoSwitch] = useState<DurableAgentAutoSwitchRecord | null>(null);
+  // Auto routing saves its whole object, so it's editable only while the latest read of this agent worked (#5085).
+  // A read that worked and found none is "not configured"; a rejected read or no record is "couldn't read".
+  const configTarget = JSON.stringify([projectPath, agent.id]);
+  const [autoLoadedTarget, setAutoLoadedTarget] = useState('');
+  const [autoFailedTarget, setAutoFailedTarget] = useState('');
+  const [autoReadAttempt, setAutoReadAttempt] = useState(0);
+  const autoReadSeq = useRef(0);
+
+  /** Starts a read of Auto routing. Only the latest one's answer counts; pass null when it failed. */
+  const watchAutoRouting = () => {
+    const request = ++autoReadSeq.current;
+    return (config: DurableAgentConfig | null | undefined) => {
+      if (request !== autoReadSeq.current) return;
+      if (!config) {
+        setAutoFailedTarget(configTarget);
+        return;
+      }
+      setAutoRouting(normalizeDurableAgentAutoRouting(config.autoRouting));
+      setLastAutoSwitch(config.lastAutoSwitch ?? null);
+      setAutoLoadedTarget(configTarget);
+      setAutoFailedTarget('');
+    };
+  };
 
   // The saved next-start choice (#2660). Main can clear it on a new model or CLI, so it's read back after those.
   const [contextWindow, setContextWindow] = useState<string | undefined>();
@@ -139,15 +163,19 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
     const read = () => {
       const request = ++seq;
       const fresh = saves.watch();
+      const readAutoRouting = watchAutoRouting();
       void readConfig(projectPath, agent.id).then(config => {
-        if (!alive || request !== seq || !config) return;
+        if (!alive || request !== seq) return;
+        readAutoRouting(config);
+        if (!config) return;
         if (fresh('access') && isAccessLevel(config.access)) setAccess(config.access);
         if (fresh('contextWindow')) {
           setContextWindow(config.contextWindow); setContextWindowNotice(config.contextWindowNotice);
         }
-        setAutoRouting(normalizeDurableAgentAutoRouting(config.autoRouting));
-        setLastAutoSwitch(config.lastAutoSwitch ?? null);
-      }).catch(() => { /* telemetry-exempt: retain the last confirmed values on refresh failure. */ });
+      }).catch(() => {
+        // telemetry-exempt: the rows retain the last confirmed values; Auto routing says it couldn't read and locks.
+        if (alive && request === seq) readAutoRouting(null);
+      });
     };
     const off = window.clubhouse.managed?.onChanged?.(read);
     return () => { alive = false; off?.(); };
@@ -171,7 +199,6 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
   // when Chat is on.
   const [viewOffered, setViewOffered] = useState(false);
   const [view, setView] = useState<AgentRuntimeMode | ''>('');
-  const viewTarget = JSON.stringify([projectPath, agent.id]);
   const [viewLoadedTarget, setViewLoadedTarget] = useState('');
   const [viewLoadFailed, setViewLoadFailed] = useState(false);
   const [viewLoadAttempt, setViewLoadAttempt] = useState(0);
@@ -197,7 +224,7 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
         if (cancelled) return;
         setPersona(config?.persona ?? '');
         if (fresh('runtimeMode')) setView(config?.runtimeMode ?? '');
-        setViewLoadedTarget(viewTarget);
+        setViewLoadedTarget(configTarget);
       } catch {
         // telemetry-exempt: do not offer an unknown rollback value after a failed read.
         if (!cancelled) setViewLoadFailed(true);
@@ -211,25 +238,27 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
     if (!projectPath) return;
     let alive = true;
     const fresh = saves.watch();
+    const readAutoRouting = watchAutoRouting();
     (async () => {
       try {
         const config = await readConfig(projectPath, agent.id);
         if (!alive) return;
+        readAutoRouting(config);
         // Sync agent model from disk — disk is the source of truth. Classification
         // into known-vs-custom is left to the effect that waits on the model list.
         if (fresh('model')) setSavedModel(config?.model || 'default');
         if (fresh('executionPolicy')) setExecutionPolicy({ sandbox: config?.sandbox, approvalPolicy: config?.approvalPolicy });
         if (fresh('access')) setAccess(config?.access ?? (config?.freeAgentMode ? 'auto' : 'ask'));
-        setAutoRouting(normalizeDurableAgentAutoRouting(config?.autoRouting));
-        setLastAutoSwitch(config?.lastAutoSwitch ?? null);
       } catch {
-        // telemetry-exempt: the rows keep what they show; saving still validates in main.
+        // telemetry-exempt: the rows keep what they show and saving still validates in main;
+        // Auto routing says it couldn't read and locks.
+        if (alive) readAutoRouting(null);
       }
     })();
     return () => { alive = false; };
-  }, [projectPath, agent.id, refreshKey, rereadKey]);
+  }, [projectPath, agent.id, refreshKey, rereadKey, autoReadAttempt]);
 
-  const viewReady = viewLoadedTarget === viewTarget;
+  const viewReady = viewLoadedTarget === configTarget;
   const chooseView = (value: AgentRuntimeMode | '') => {
     if (isRunning || !viewReady) return;
     saves.save<AgentRuntimeMode | ''>('runtimeMode', {
@@ -318,8 +347,11 @@ export function useRuntimeSettings({ agent, projectPath, cli, managed, refreshKe
     chooseAccess,
     executionPolicy,
     changeExecutionPolicy,
-    autoRouting,
-    lastAutoSwitch,
+    autoRouting: autoLoadedTarget === configTarget ? autoRouting : null,
+    lastAutoSwitch: autoLoadedTarget === configTarget ? lastAutoSwitch : null,
+    autoRoutingRead: (autoFailedTarget === configTarget ? 'failed'
+      : autoLoadedTarget === configTarget ? 'ok' : 'loading') as AutoRoutingReadState,
+    reloadAutoRouting: () => setAutoReadAttempt((n) => n + 1),
     saveAutoRouting,
     persona,
     modelStatus: saves.status('model'),
