@@ -26,18 +26,82 @@ export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
     && (v.key === 'found' || v.key === 'missing');
 }
 
+/**
+ * What the person is told about the voice backend this build uses, and what
+ * the usage estimate prices it at. Backend-specific words and numbers live
+ * here only; the disclosure, the usage meter and its display read them.
+ */
+export interface VoiceBackendInfo {
+  /** Who receives the audio and bills for it, as the person knows them. */
+  provider: string;
+  /** The environment variable the key comes from. */
+  keyEnvName: string;
+  /** Estimated price per minute while a call is active, in US dollars. */
+  activePerMin: number;
+  /** Estimated price per minute while a call waits in standby, in US dollars. */
+  standbyPerMin: number;
+  /** Seconds of quiet before the backend moves a call to standby. */
+  standbyAfterS: number;
+}
+
+/**
+ * GPT-Live. Prices from OpenAI's API pricing page (GPT-Live); used only to
+ * estimate cost for display, nothing stops on them. 60 s is the most quiet
+ * GPT-Live allows before standby.
+ */
+export const VOICE_BACKEND: VoiceBackendInfo = Object.freeze({
+  provider: 'OpenAI',
+  keyEnvName: VOICE_KEY_ENV_NAME,
+  activePerMin: 0.05,
+  standbyPerMin: 0.02,
+  standbyAfterS: 60,
+});
+
+/** Seconds of silence before the backend puts a session in standby. */
+export const VOICE_STANDBY_AFTER_S = VOICE_BACKEND.standbyAfterS;
+
+/** A call that stays in standby (no speech) this many minutes ends. Clubhouse's rule, for any backend. */
+export const VOICE_STANDBY_END_MINUTES = 5;
+
+/** Today's voice use on this computer, for display only. */
+export interface VoiceUsageToday {
+  /** Minutes of session time today, active and standby together. */
+  minutes: number;
+  /** Estimated cost in US dollars at VOICE_BACKEND's rates. */
+  dollars: number;
+}
+
+export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2
+    && typeof v.minutes === 'number' && Number.isFinite(v.minutes) && v.minutes >= 0
+    && typeof v.dollars === 'number' && Number.isFinite(v.dollars) && v.dollars >= 0;
+}
+
+/**
+ * Raise this when the disclosure's text changes in substance: everyone sees
+ * it again before their next start.
+ */
+export const VOICE_DISCLOSURE_VERSION = 2;
+
+/** What voice:prepare answers: the window may now ask for the microphone once, or why not. */
+export type VoicePrepareResult =
+  | { ok: true }
+  | { ok: false; code: 'off' | 'disclosure'; message: string };
+
 /** Longest offer SDP the renderer may send. */
 export const VOICE_OFFER_MAX_CHARS = 64 * 1024;
 
-/** Why a voice session ended. The first three are Clubhouse's; the rest come from OpenAI's session.closed. */
+/** Why a voice session ended. The first four are Clubhouse's; the rest come from OpenAI's session.closed. */
 export const VOICE_END_REASONS = [
-  'stopped', 'window_closed', 'turned_off',
+  'stopped', 'window_closed', 'turned_off', 'idle',
   'close_requested', 'expired', 'content', 'remote_hangup', 'connection_lost', 'other',
 ] as const;
 export type VoiceEndReason = (typeof VOICE_END_REASONS)[number];
 
 export const VOICE_START_ERROR_CODES = [
-  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'cancelled', 'failed',
+  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'cancelled', 'disclosure', 'failed',
 ] as const;
 export type VoiceStartErrorCode = (typeof VOICE_START_ERROR_CODES)[number];
 

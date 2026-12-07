@@ -269,6 +269,20 @@ describe('DispatcherView', () => {
     onChanged.mockRestore();
   });
 
+  it.each([
+    ['running', { status: 'running' }, true],
+    ['sleeping', { status: 'sleeping' }, false],
+    ['failed', { status: 'error' }, false],
+    ['headless', { status: 'running', headless: true }, false],
+  ] as const)('while popped out, offers voice only for a running chat (%s)', async (_name, overrides, shown) => {
+    const list = vi.spyOn(window.clubhouse.window, 'listPopouts').mockResolvedValue([{ windowId: 7, params: { type: 'agent', agentId: 'disp' } }] as never);
+    await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher(overrides as never) } }); });
+    await renderSettled(<DispatcherView />);
+    expect(await screen.findByTestId('popped-out-placeholder')).toBeTruthy();
+    expect(!!screen.queryByTestId('voice-controls-stub')).toBe(shown);
+    list.mockRestore();
+  });
+
   it('still shows setup while its chat is popped out', async () => {
     const list = vi.spyOn(window.clubhouse.window, 'listPopouts').mockResolvedValue([{ windowId: 7, params: { type: 'agent', agentId: 'disp' } }] as never);
     await act(async () => { useAgentStore.setState({ agents: { disp: dispatcher({ status: 'running' }) } }); });

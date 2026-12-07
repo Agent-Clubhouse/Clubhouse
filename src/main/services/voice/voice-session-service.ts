@@ -10,12 +10,14 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceEndReason, VoiceSessionEnded } from '../../../shared/voice';
+import { VOICE_STANDBY_AFTER_S, type VoiceEndReason, type VoiceSessionEnded, type VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import { createLiveSession, type LiveSession } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
+import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
+import { isVoiceDisclosureAccepted } from './disclosure';
 
 const NS = 'voice:bridge';
 
@@ -32,7 +34,7 @@ export const VOICE_INSTRUCTIONS = [
   'Keep replies short and plain. Never read out code, file paths or option lists.',
 ].join(' ');
 
-export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled';
+export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
 
 export class VoiceServiceError extends Error {
   constructor(readonly code: VoiceServiceErrorCode, message: string) {
@@ -44,6 +46,7 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: LiveSession;
   bridge: VoiceDispatcherBridge;
+  meter: VoiceUsageMeter;
   /** Set once, by whichever end comes first. */
   ended: boolean;
 }
@@ -60,9 +63,21 @@ export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void
   return () => { endedListeners.delete(listener); };
 }
 
+let usageDeps: VoiceUsageDeps = {};
+/** For tests: the meter's clocks, timers and store. */
+export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
+  usageDeps = deps;
+}
+
+/** Today's voice use on this computer, including a call in progress. For display only. */
+export function getVoiceUsageToday(): VoiceUsageToday {
+  return active ? active.meter.today() : readVoiceUsageToday(usageDeps);
+}
+
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.meter.stop();
   if (active === current) active = null;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
@@ -82,11 +97,16 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
   if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
+  if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   starting = true;
   cancelStart = false;
   try {
     // No deps: the OpenAI endpoint, fetch, socket and key resolution are main's own.
-    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS });
+    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS, idleTimeoutS: VOICE_STANDBY_AFTER_S });
+    // Billing starts when the session is created, so the meter does too. A call
+    // left in standby ends the way Stop does, with its own reason.
+    const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, usageDeps);
+    meter.start();
     try {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       await session.attach();
@@ -94,15 +114,27 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
     } catch (err) {
       // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
       await session.close();
+      meter.stop();
       throw err;
     }
     const bridge = new VoiceDispatcherBridge(session, port);
-    const current: Active = { session, bridge, ended: false };
+    const current: Active = { session, bridge, meter, ended: false };
     active = current;
+    session.onEvent((event) => {
+      if (event.type === 'session.paused') meter.setMode('standby');
+      else if (event.type === 'session.resumed') meter.setMode('active');
+    });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
       ended(current, closed.reason);
     });
+    // It can close between attach and here (OpenAI ending it, or the socket dropping): don't answer ok for an ended call.
+    if (session.status === 'closed') ended(current, 'connection_lost');
+    if (current.ended) {
+      await current.bridge.stop();
+      await session.close();
+      throw new VoiceServiceError('cancelled', 'Voice ended while it started.');
+    }
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
     starting = false;

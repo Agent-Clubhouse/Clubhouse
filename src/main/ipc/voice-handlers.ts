@@ -8,15 +8,17 @@
  *   (voice-session-service). The answer is the SDP answer and session id, or
  *   a code and a scrubbed message.
  * - Stop, and the end of a session: the window that started a session hears
- *   when it ends, however it ends, and closing that window ends it.
+ *   when it ends, however it ends. Its page going away (the window closing,
+ *   reloading or navigating, or its renderer dying) ends it.
  */
 import { ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
   VOICE_OFFER_MAX_CHARS, VOICE_START_ERROR_CODES,
-  type VoiceStartErrorCode, type VoiceStartResult,
+  type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
-import { checkVoiceKeyAgain, getVoiceKeyStatus } from '../services/voice/voice-credentials';
+import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { grantMicToken } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
 import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -45,20 +47,64 @@ export function _resetVoiceOwnerForTesting(): void {
   owner = null;
 }
 
-/** Tell the window that started a session when it ends, and end it if that window closes. */
+/**
+ * Calls onLeave once when the page in this window goes away while the
+ * webContents stays: it closes, reloads, navigates to another document or its
+ * renderer dies. A same-document navigation (a route or hash change) keeps
+ * the page. Returns a function that stops watching.
+ */
+function watchPageLeave(sender: WebContents, onLeave: () => void): () => void {
+  let done = false;
+  const leave = (): void => {
+    if (done) return;
+    done = true;
+    off();
+    onLeave();
+  };
+  // Electron passes a details object first; older builds passed (url, isInPlace, isMainFrame) after the event.
+  const onNavigate = (details: unknown, _url?: unknown, legacyInPlace?: unknown, legacyMainFrame?: unknown): void => {
+    const d = (details ?? {}) as { isMainFrame?: unknown; isSameDocument?: unknown };
+    const mainFrame = typeof d.isMainFrame === 'boolean' ? d.isMainFrame : legacyMainFrame === true;
+    const sameDocument = typeof d.isSameDocument === 'boolean' ? d.isSameDocument : legacyInPlace === true;
+    if (mainFrame && !sameDocument) leave();
+  };
+  function off(): void {
+    sender.removeListener('destroyed', leave);
+    sender.removeListener('render-process-gone', leave);
+    sender.removeListener('did-start-navigation', onNavigate);
+  }
+  if (sender.isDestroyed()) {
+    leave();
+    return () => undefined;
+  }
+  sender.once('destroyed', leave);
+  sender.once('render-process-gone', leave);
+  sender.on('did-start-navigation', onNavigate);
+  return () => { done = true; off(); };
+}
+
+/**
+ * Tell the window that started a session when it ends, and end it if that
+ * window's page goes away: closed, reloaded or navigated. A reload keeps the
+ * same webContents, so 'destroyed' alone would leave the session and its
+ * owner behind the new page.
+ */
 async function follow(sender: WebContents, sessionId: string): Promise<void> {
   const service = await voiceService();
-  const onDestroyed = (): void => { void service.stopVoiceSession('window_closed', sessionId); };
+  let offLeave: () => void = () => undefined;
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
     off();
-    sender.removeListener('destroyed', onDestroyed);
-    if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended);
+    offLeave();
+    // Sent on the next turn: an end can come from inside a navigation event of this same window.
+    setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
-  // The window can close while main was still starting the session.
-  if (sender.isDestroyed()) onDestroyed();
-  else sender.once('destroyed', onDestroyed);
+  // The page can already be gone if it left while main was still starting the session.
+  offLeave = watchPageLeave(sender, () => {
+    if (owner?.sessionId === sessionId) owner = null;
+    void service.stopVoiceSession('window_closed', sessionId);
+  });
 }
 
 export function registerVoiceHandlers(): void {
@@ -76,14 +122,30 @@ export function registerVoiceHandlers(): void {
       // One session at a time, so one owner: a second start is refused as busy by the service.
       const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null };
       if (claim) owner = claim;
+      // A page that leaves while its session starts cancels the start; nothing is left to stop it.
+      let pageLeft = false;
+      const offLeave: () => void = claim
+        ? watchPageLeave(event.sender, () => {
+          pageLeft = true;
+          if (owner === claim) owner = null;
+          void voiceService().then((s) => s.stopVoiceSession('window_closed'));
+        })
+        : (): void => undefined;
       try {
         const service = await voiceService();
         // The offer alone: no endpoint, dependency or credential comes from the renderer.
         const started = await service.startVoiceSession(offerSdp);
+        offLeave();
+        if (pageLeft) {
+          // It finished starting anyway: end it, since no page owns it.
+          await service.stopVoiceSession('window_closed', started.sessionId);
+          return { ok: false, code: 'cancelled', message: 'Voice was stopped while it started.' };
+        }
         if (claim && owner === claim) claim.sessionId = started.sessionId;
         await follow(event.sender, started.sessionId);
         return { ok: true, sessionId: started.sessionId, answerSdp: started.answerSdp };
       } catch (err) {
+        offLeave();
         if (claim && owner === claim) owner = null;
         // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
         return failure(err);
@@ -103,5 +165,30 @@ export function registerVoiceHandlers(): void {
       await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
     },
     IPC.VOICE.STOP_SESSION,
+  ));
+  // The only way a window gets to ask for the microphone: voice on, its
+  // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
+  ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
+    async (event): Promise<VoicePrepareResult> => {
+      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
+      const { isVoiceDisclosureAccepted } = await import('../services/voice/disclosure');
+      if (!isVoiceDisclosureAccepted()) return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
+      grantMicToken(event.sender.id);
+      return { ok: true };
+    },
+    IPC.VOICE.PREPARE,
+  ));
+  ipcMain.handle(IPC.VOICE.GET_USAGE, withHostSender(
+    async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday(),
+    IPC.VOICE.GET_USAGE,
+  ));
+  ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
+    async (): Promise<boolean> => (await import('../services/voice/disclosure')).isVoiceDisclosureAccepted(),
+    IPC.VOICE.GET_DISCLOSURE,
+  ));
+  // Takes no argument: the renderer can only say it was accepted, for the text this build shows.
+  ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
+    async (): Promise<void> => { await (await import('../services/voice/disclosure')).acceptVoiceDisclosure(); },
+    IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
 }

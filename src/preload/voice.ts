@@ -1,6 +1,6 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { VoiceKeyStatus, VoiceSessionEnded, VoiceStartResult } from '../shared/voice';
+import type { VoiceKeyStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key: a
@@ -19,6 +19,15 @@ export const voice = {
     /** Ends the session this window started: that one only, when its id is given. */
     stopSession: (sessionId?: string): Promise<void> =>
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
+    isDisclosureAccepted: (): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
+    acceptDisclosure: (): Promise<void> =>
+      ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE),
+    /** Just before asking for the microphone: lets this window ask once, if voice is on and its disclosure accepted. */
+    prepare: (): Promise<VoicePrepareResult> =>
+      ipcRenderer.invoke(IPC.VOICE.PREPARE),
+    getUsage: (): Promise<VoiceUsageToday> =>
+      ipcRenderer.invoke(IPC.VOICE.GET_USAGE),
     onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);

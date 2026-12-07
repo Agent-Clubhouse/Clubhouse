@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../../components/Button';
 import { browserVoiceDeps, useVoiceCall, useVoiceFlag } from './useVoiceCall';
-import type { VoiceCallDeps } from './voice-call';
+import type { VoiceCallDeps, VoicePhase } from './voice-call';
+import { isVoiceUsageToday, type VoiceUsageToday } from '../../../../shared/voice';
+import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from './VoiceDisclosure';
 
 interface Props {
   deps?: () => VoiceCallDeps;
+  /** Where the disclosure answer is kept; main's, unless a test gives one. */
+  disclosure?: VoiceDisclosureStore;
   /** The Dispatcher chat is in its own window: what is said shows there. */
   poppedOut?: boolean;
 }
@@ -15,7 +19,7 @@ interface Props {
  * call and says so. While a microphone track is live, "Microphone on" shows
  * beside the button, and nothing else can turn it off.
  */
-export function VoiceControls({ deps, poppedOut = false }: Props) {
+export function VoiceControls({ deps, poppedOut = false, disclosure }: Props) {
   const on = useVoiceFlag();
   const [turnedOff, setTurnedOff] = useState(false);
   const wasOn = useRef(false);
@@ -23,7 +27,7 @@ export function VoiceControls({ deps, poppedOut = false }: Props) {
     if (on) { wasOn.current = true; setTurnedOff(false); }
     else if (on === false && wasOn.current) { wasOn.current = false; setTurnedOff(true); }
   }, [on]);
-  if (on) return <VoiceCallControls deps={deps} poppedOut={poppedOut} />;
+  if (on) return <VoiceCallControls deps={deps} poppedOut={poppedOut} disclosure={disclosure} />;
   if (!turnedOff) return null;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="voice-controls">
@@ -32,15 +36,72 @@ export function VoiceControls({ deps, poppedOut = false }: Props) {
   );
 }
 
-function VoiceCallControls({ deps, poppedOut }: { deps?: () => VoiceCallDeps; poppedOut: boolean }) {
+/** Read today's use again this often while a call is live. */
+const USAGE_REFRESH_MS = 30_000;
+
+/**
+ * Today's voice minutes and estimated cost, from main: read when the controls
+ * show, when a call starts or ends, and every 30 s while one is live. For
+ * display only; null until read, or if it can't be.
+ */
+function useVoiceUsage(phase: VoicePhase): VoiceUsageToday | null {
+  const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      Promise.resolve()
+        .then(() => window.clubhouse.voice.getUsage())
+        .then((u) => { if (live) setUsage(isVoiceUsageToday(u) ? u : null); })
+        // telemetry-exempt: the estimate is display only; without it the line is hidden.
+        .catch(() => { if (live) setUsage(null); });
+    };
+    if (phase === 'starting') return () => { live = false; };
+    read();
+    const timer = phase === 'live' ? setInterval(read, USAGE_REFRESH_MS) : null;
+    return () => { live = false; if (timer) clearInterval(timer); };
+  }, [phase]);
+  return usage;
+}
+
+function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => VoiceCallDeps; poppedOut: boolean; disclosure?: VoiceDisclosureStore }) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const { state, start, stop } = useVoiceCall(deps ?? (() => browserVoiceDeps(() => audio.current)));
   const { phase, micLive, error } = state;
+  const store = useRef(disclosure ?? browserVoiceDisclosure()).current;
+  const [asking, setAsking] = useState(false);
+  const [disclosureError, setDisclosureError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  // The microphone is asked for only once the disclosure is accepted.
+  const begin = () => {
+    setDisclosureError(null);
+    Promise.resolve()
+      .then(() => store.isAccepted())
+      .catch(() => false)
+      .then((accepted) => {
+        if (!mounted.current) return;
+        if (accepted) start();
+        else setAsking(true);
+      });
+  };
+  const accept = () => {
+    setAsking(false);
+    Promise.resolve()
+      .then(() => store.accept())
+      .then(
+        () => { if (mounted.current) start(); },
+        () => { if (mounted.current) setDisclosureError("Voice couldn't save your answer. Try again."); },
+      );
+  };
+
+  const usage = useVoiceUsage(phase);
+  const shownError = disclosureError ?? error;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="voice-controls">
       {poppedOut && <span className="text-xs text-ctp-subtext0" data-testid="voice-popout-note">What you say shows in the Dispatcher&apos;s own window.</span>}
       {phase === 'idle' ? (
-        <Button onClick={start} data-testid="voice-start">Talk to the Dispatcher</Button>
+        <Button onClick={begin} data-testid="voice-start">Talk to the Dispatcher</Button>
       ) : (
         <Button onClick={stop} data-testid="voice-stop">{phase === 'starting' ? 'Cancel' : 'Stop talking'}</Button>
       )}
@@ -51,8 +112,14 @@ function VoiceCallControls({ deps, poppedOut }: { deps?: () => VoiceCallDeps; po
           Microphone on
         </span>
       )}
-      {error && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{error}</span>}
+      {shownError && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{shownError}</span>}
+      {usage && (
+        <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums" data-testid="voice-usage">
+          Today: {Math.round(usage.minutes)} min, about ${usage.dollars.toFixed(2)}
+        </span>
+      )}
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
+      <VoiceDisclosure open={asking} onAccept={accept} onCancel={() => setAsking(false)} />
     </div>
   );
 }

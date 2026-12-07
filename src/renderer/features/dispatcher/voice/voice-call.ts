@@ -2,18 +2,19 @@
  * One voice call with the Dispatcher, in this window: the microphone, the
  * WebRTC connection to OpenAI and the session in main.
  *
- * - The microphone is asked for only when the person starts a call.
+ * - The microphone is asked for only when the person starts a call, after
+ *   main has let this window ask once (voice:prepare).
  * - Main gets this window's offer SDP and nothing else, and answers the SDP
  *   answer and a session id. The key never reaches the renderer.
  * - Every way a call ends goes through end(), which stops every microphone
  *   track and closes the connection: Stop, main's notice that the session
- *   ended (idle, a limit, OpenAI closing it, the flag or the Dispatcher turned
+ *   ended (standby too long, OpenAI closing it, the flag or the Dispatcher turned
  *   off, the window that owns it closing), a connection that fails, an error
  *   while starting, the view unmounting and the window going away.
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import type { VoiceSessionEnded, VoiceStartResult } from '../../../../shared/voice';
+import type { VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -26,6 +27,8 @@ export interface VoiceCallState {
 }
 
 export interface VoiceCallDeps {
+  /** Asks main to let this window ask for the microphone once. */
+  prepare(): Promise<VoicePrepareResult>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   createPeer(): RTCPeerConnection;
   /** Plays the Dispatcher's voice. */
@@ -44,6 +47,7 @@ const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
   content: 'Voice ended by OpenAI.',
   connection_lost: 'Voice lost its connection.',
   remote_hangup: 'Voice lost its connection.',
+  idle: 'Voice ended after a few quiet minutes.',
 };
 
 export class VoiceCall {
@@ -79,6 +83,10 @@ export class VoiceCall {
     });
     const current = () => generation === this.generation;
     try {
+      // Main lets this window ask for the microphone once, only with voice on and its disclosure accepted.
+      const prepared = await this.deps.prepare();
+      if (!current()) return;
+      if (prepared.ok === false) { this.end({ tellMain: false, error: prepared.message }); return; }
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;

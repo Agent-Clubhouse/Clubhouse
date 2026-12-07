@@ -1044,6 +1044,18 @@ export const IPC = {
     SESSION_ENDED: 'voice:session-ended',
     /** Main → every window: the voice flag was saved, on or off (a boolean). */
     FLAG_CHANGED: 'voice:flag-changed',
+    /** Whether the voice disclosure was accepted for its current text. Answers a boolean. */
+    GET_DISCLOSURE: 'voice:get-disclosure',
+    /** Renderer → main: the person accepted the voice disclosure. Takes nothing. */
+    ACCEPT_DISCLOSURE: 'voice:accept-disclosure',
+    /**
+     * Renderer → main, just before asking for the microphone: with voice on and
+     * its disclosure accepted, this window may ask once in the next 30 s.
+     * Takes nothing; answers a VoicePrepareResult.
+     */
+    PREPARE: 'voice:prepare',
+    /** Today's voice minutes and estimated cost on this computer, for display. Takes nothing. */
+    GET_USAGE: 'voice:get-usage',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',
