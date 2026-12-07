@@ -5191,8 +5191,8 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       expect(saved.body.result.providers['codex-cli'].quota).toEqual(cooledQuota);
       revision = saved.body.result.revision;
     }
-    for (const [commandId, scope] of [['cmd_cooldown_stale', { scope: 'app' }], ['cmd_cooldown_stale_project', { scope: 'project', projectId: 'proj_app' }]] as const) {
-      const refused = await update(commandId, { ...scope, revision: cooled.revision, auto: null });
+    for (const [commandId, fields] of [['cmd_cooldown_stale', { scope: 'app', auto: false }], ['cmd_cooldown_stale_project', { scope: 'project', projectId: 'proj_app', auto: null }]] as const) {
+      const refused = await update(commandId, { ...fields, revision: cooled.revision });
       expect(refused).toMatchObject({ status: 409, body: { error: { code: 'helper_routing_stale' } } });
       expect(refused.body.settings.providers['codex-cli'].quota).toEqual(cooledQuota);
     }
