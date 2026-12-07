@@ -139,7 +139,8 @@ export type RemoteCreateRefusal = 'refused' | 'declined' | 'expired' | 'busy';
 export type RemoteCreateAnswer =
   | { v: 1; requestId: string; status: 'created'; groupProjectId: string }
   | { v: 1; requestId: string; status: 'waiting'; expiresAt: string }
-  | { v: 1; requestId: string; status: RemoteCreateRefusal; reason: string };
+  /** `maybeCreated`: the host may have made it and can't confirm yet (#5094). Older readers drop it. */
+  | { v: 1; requestId: string; status: RemoteCreateRefusal; reason: string; maybeCreated?: true };
 
 export interface RemoteCreateCapabilities { v: 1; remoteCreate: number }
 
@@ -426,7 +427,7 @@ export function readRemoteCreateAnswer(raw: unknown, requestId: string): RemoteC
   if (raw.status === 'created' && isString(raw.groupProjectId) && SAFE_ID.test(raw.groupProjectId)) return { v: 1, requestId, status: 'created', groupProjectId: raw.groupProjectId };
   if (raw.status === 'waiting' && isString(raw.expiresAt) && Number.isFinite(Date.parse(raw.expiresAt))) return { v: 1, requestId, status: 'waiting', expiresAt: raw.expiresAt };
   if ((raw.status === 'refused' || raw.status === 'declined' || raw.status === 'expired' || raw.status === 'busy') && isString(raw.reason)) {
-    return { v: 1, requestId, status: raw.status, reason: raw.reason.slice(0, 1000) };
+    return { v: 1, requestId, status: raw.status, reason: raw.reason.slice(0, 1000), ...(raw.maybeCreated === true ? { maybeCreated: true as const } : {}) };
   }
   fail('create answer');
 }

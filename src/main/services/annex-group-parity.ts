@@ -8,19 +8,20 @@
  */
 import * as path from 'path';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
-import type {
-  AutoJoinPreview,
-  GroupProject,
-  GroupProjectCoverage,
-  GroupProjectCreateHost,
-  GroupProjectCreateOptions,
-  GroupProjectMembershipOptions,
-  GroupProjectMembershipView,
-  GroupProjectOperations,
-  GroupProjectRolesView,
-  GroupProjectScope,
-  GroupProjectScopeOptions,
-  RemoteCreateOutcome,
+import {
+  GROUP_CREATE_REQUEST_MISSING_MESSAGE,
+  type AutoJoinPreview,
+  type GroupProject,
+  type GroupProjectCoverage,
+  type GroupProjectCreateHost,
+  type GroupProjectCreateOptions,
+  type GroupProjectMembershipOptions,
+  type GroupProjectMembershipView,
+  type GroupProjectOperations,
+  type GroupProjectRolesView,
+  type GroupProjectScope,
+  type GroupProjectScopeOptions,
+  type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import type { PasteSubmitTiming } from '../orchestrators';
 import type { WriteAuthor } from '../../shared/group-project-network';
@@ -374,7 +375,7 @@ function mapGroupError(err: unknown): GroupParityReply | null {
   if (err.message === 'Review who leaves the unlinked project copy before changing automatic membership.') return refuse(409, 'unlinked_members_pending');
   if (/could not be (verified|checked)/i.test(err.message)) return refuse(409, 'inventory_unavailable');
   if (err.message === 'Invalid automatic membership options.') return refuse(400, 'invalid_body');
-  if (err.message === 'That create request is no longer saved here. Start a new one.') return refuse(404, 'request_not_found');
+  if (err.message === GROUP_CREATE_REQUEST_MISSING_MESSAGE) return refuse(404, 'request_not_found');
   if (err.message === 'A group project hosted on another computer must be shared with your network.') return refuse(400, 'invalid_scope');
   if (err.message === 'This computer has no Annex Network identity.') return refuse(409, 'network_unavailable');
   if (/does not exist\.$/i.test(err.message)) return refuse(404, 'group_project_not_found');

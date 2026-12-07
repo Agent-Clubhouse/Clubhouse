@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import type {
-  AutoJoinPreview, GroupProject, GroupProjectCreateHost, GroupProjectCreateOptions, GroupProjectScope, RemoteCreateOutcome,
+import {
+  GROUP_CREATE_REQUEST_MISSING_MESSAGE,
+  type AutoJoinPreview, type GroupProject, type GroupProjectCreateHost, type GroupProjectCreateOptions, type GroupProjectScope, type RemoteCreateOutcome,
 } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
@@ -65,7 +66,11 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
   const [pollProblem, setPollProblem] = useState<string | null>(null);
   const remoteRef = useRef(remote);
   remoteRef.current = remote;
-  const remoteDraft = useRef<{ host: string; name: string; options: GroupProjectCreateOptions } | null>(null);
+  /** #5094: a send that may have been applied. No new request is made until it's checked or given up. */
+  const [unknown, setUnknown] = useState<UnknownOutcome | null>(null);
+  const unknownRef = useRef(unknown);
+  unknownRef.current = unknown;
+  const remoteDraft = useRef<{ host: string; hostName: string; name: string; options: GroupProjectCreateOptions } | null>(null);
   const satelliteRef = useRef(satelliteId);
   satelliteRef.current = satelliteId;
   const targetGen = useRef(0);
@@ -79,12 +84,14 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     activeRequestId.current++;
     pending.current = false;
     remoteRef.current = null;
+    unknownRef.current = null;
     remoteDraft.current = null;
     setCreating(false);
     setHost(null);
     setHosts(null);
     setHostsError(null);
     setRemote(null);
+    setUnknown(null);
     setPollProblem(null);
     setError(null);
     setCreated(false);
@@ -174,6 +181,18 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         return;
       }
       setPollProblem(null);
+      // Nor does a check that didn't reach an answer about an unknown outcome.
+      const unsettled = unknownRef.current;
+      if (unsettled && (outcome.status === 'unreachable' || outcome.status === 'busy' || outcome.status === 'unsupported')) {
+        setUnknown({ ...unsettled, checkProblem: outcome.reason });
+        return;
+      }
+      if (outcome.status !== 'created' && outcome.status !== 'waiting' && outcome.maybeCreated) {
+        setRemote(null);
+        setUnknown({ requestId: outcome.requestId, hostName: outcome.hostName || draft.hostName, reason: outcome.reason });
+        return;
+      }
+      setUnknown(null);
       setRemote(outcome);
       if (outcome.status === 'created') {
         remoteDraft.current = null;
@@ -182,10 +201,25 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
         if (outcome.project) onCreated?.(outcome.project);
       }
     } catch (err) {
-      // telemetry-exempt: shown inline; the draft is kept
+      // telemetry-exempt: shown in the form, as a failed check, an unknown outcome or "Not created."; a rejection here can follow a creation, and the draft lasts only while the form is mounted
       if (isStale()) return;
-      if (remoteRef.current?.status === 'waiting') setPollProblem(ipcErrorMessage(err));
-      else setError(`Not created. ${ipcErrorMessage(err)}`);
+      const message = ipcErrorMessage(err);
+      if (retryOf !== undefined && (message.includes(GROUP_CREATE_REQUEST_MISSING_MESSAGE) || message.includes('request_not_found'))) {
+        // Asking again can never answer: stop, including the approval poll.
+        setRemote(null);
+        setPollProblem(null);
+        setUnknown({ hostName: draft.hostName, reason: '', gone: true });
+      } else if (remoteRef.current?.status === 'waiting') {
+        setPollProblem(message);
+      } else if (unknownRef.current) {
+        setUnknown({ ...unknownRef.current, checkProblem: message });
+      } else if (sat && !refusedBeforeSending(message)) {
+        // The paired desktop may have passed it on, and its request id never got here.
+        setUnknown({ requestId: retryOf, hostName: draft.hostName, reason: message });
+      } else {
+        // On this computer a new request throws only before it's sent.
+        setError(`Not created. ${message}`);
+      }
     } finally {
       if (activeRequestId.current === reqId) {
         pending.current = false;
@@ -209,7 +243,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending.current) return;
+    // A new request while the last one may still be applied could make a second group project.
+    if (pending.current || unknownRef.current || remoteRef.current?.status === 'waiting') return;
     const trimmed = name.trim();
     if (!trimmed) {
       setError('Not created. Enter a group project name.');
@@ -222,7 +257,7 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     } };
     if (network && host) {
       setCreated(false);
-      remoteDraft.current = { host, name: trimmed, options };
+      remoteDraft.current = { host, hostName: hosts?.find((h) => h.machine === host)?.name ?? 'That computer', name: trimmed, options };
       setRemote(null);
       await sendRemote();
       return;
@@ -235,6 +270,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
     setCreating(true);
     setError(null);
     setCreated(false);
+    const known = new Set(useGroupProjectStore.getState().projects.map((p) => p.id));
+    const startedAt = Date.now();
     try {
       const project = await create(trimmed, options);
       if (isStale()) return;
@@ -242,9 +279,21 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
       setCreated(true);
       onCreated?.(project);
     } catch (err) {
-      // telemetry-exempt: the failed creation is shown inline and its draft is retained.
+      // telemetry-exempt: shown inline after re-reading the list, since the group project may exist; the draft lasts only while the form is mounted
       if (isStale()) return;
-      setError(`Not created. ${ipcErrorMessage(err)}`);
+      const message = ipcErrorMessage(err);
+      // Setup runs after the group project is saved, so a failure doesn't say it wasn't made.
+      await useGroupProjectStore.getState().loadProjects();
+      if (isStale()) return;
+      const { projects: listed, loadError } = useGroupProjectStore.getState();
+      if (loadError) {
+        setError(`Outcome unknown. The group project list couldn't be read, so look for ${trimmed} there before creating it again. ${message}`);
+      } else if (listed.some((p) => !known.has(p.id) && p.name === trimmed && Date.parse(p.createdAt) >= startedAt)) {
+        setName('');
+        setError(`${trimmed} was created, but setting it up didn't finish. ${message}`);
+      } else {
+        setError(`Not created. ${message}`);
+      }
     } finally {
       if (activeRequestId.current === reqId) {
         pending.current = false;
@@ -255,7 +304,8 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
 
   const hostName = remote?.hostName || hosts?.find((h) => h.machine === host)?.name || 'that computer';
   const waiting = remote?.status === 'waiting';
-  const locked = creating || waiting;
+  const locked = creating || waiting || !!unknown;
+  const startOver = () => { setUnknown(null); setRemote(null); setPollProblem(null); setError(null); remoteDraft.current = null; };
 
   return (
     <SettingsSection title="Create a group project">
@@ -329,7 +379,9 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
             onRetry={() => void sendRemote(remote.requestId)}
             onHere={() => { setHost(null); setRemote(null); setPollProblem(null); remoteDraft.current = null; }}
             onStartOver={() => { setRemote(null); setPollProblem(null); remoteDraft.current = null; }} />}
-          {created && <p role="status" className={settingsHelp}>{remote?.status === 'created' ? `Created on ${hostName}.` : 'Created.'} Open it from the list.</p>}
+          {unknown && <UnknownStatus outcome={unknown} busy={creating}
+            onCheck={() => void sendRemote(unknown.requestId)} onStartOver={startOver} />}
+          {created&& <p role="status" className={settingsHelp}>{remote?.status === 'created' ? `Created on ${hostName}.` : 'Created.'} Open it from the list.</p>}
         </form>
       </SettingsBlock>
     </SettingsSection>
@@ -338,6 +390,49 @@ export function CreateGroupProjectForm({ defaultScope = { level: 'app', reach: '
 
 /** How often a waiting create asks its host again. */
 const APPROVAL_POLL_MS = 15_000;
+
+/** #5094: what's known about a send that may have been applied. */
+interface UnknownOutcome {
+  /** What "Check again" sends. Absent when this form never learned it. */
+  requestId?: string;
+  hostName: string;
+  reason: string;
+  /** The saved request no longer exists, so it can never be checked. */
+  gone?: true;
+  /** The last check didn't settle it. */
+  checkProblem?: string;
+}
+
+/** A paired desktop's 4xx refusal means it didn't act, unless it says the write may have happened. */
+function refusedBeforeSending(message: string): boolean {
+  return /^HTTP 4\d\d/.test(message) && !message.includes('group_write_outcome_unknown');
+}
+
+/** An outcome nobody here knows: check the same request, or give it up on purpose. */
+function UnknownStatus({ outcome, busy, onCheck, onStartOver }: {
+  outcome: UnknownOutcome;
+  busy: boolean;
+  onCheck: () => void;
+  onStartOver: () => void;
+}) {
+  const { requestId, hostName, reason, gone, checkProblem } = outcome;
+  const look = 'Look in the group project list before starting over.';
+  return (
+    <div role="alert" data-testid="create-outcome-unknown" className="flex flex-col items-start gap-1">
+      <p className={settingsError}>
+        {gone
+          ? `Outcome unknown. This create request is no longer saved here, so it can't be checked. ${hostName} may have created it. ${look}`
+          : `Outcome unknown. ${hostName} may have created it. ${reason}`}
+      </p>
+      {!gone && !requestId && <p className={settingsHelp}>This form can't check it. {look}</p>}
+      {checkProblem && <p className={settingsError}>Couldn't check just now. {checkProblem}</p>}
+      <div className="flex items-center gap-2">
+        {requestId && <Button onClick={onCheck} disabled={busy}>Check again</Button>}
+        <Button onClick={onStartOver} disabled={busy}>Start over</Button>
+      </div>
+    </div>
+  );
+}
 
 /** #3547: the computer that hosts the new group project. Only online computers that support it can be chosen. */
 function HostChoice({ hosts, error, value, disabled, onChange, onReload }: {

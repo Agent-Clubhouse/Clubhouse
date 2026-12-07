@@ -30,9 +30,15 @@ export interface GroupProjectCreateHost {
 export type RemoteCreateOutcome = { requestId: string; host: string; hostName: string } & (
   | { status: 'created'; groupProjectId: string; project: GroupProject | null }
   | { status: 'waiting'; expiresAt: string }
-  /** `unreachable`: not answered, nothing queued. `unsupported`: that computer needs an update. */
-  | { status: 'refused' | 'declined' | 'expired' | 'busy' | 'unreachable' | 'unsupported'; reason: string }
+  /**
+   * `unreachable`: not answered, nothing queued. `unsupported`: that computer needs an update.
+   * `maybeCreated`: this answer doesn't rule out that the host created it (#5094).
+   */
+  | { status: 'refused' | 'declined' | 'expired' | 'busy' | 'unreachable' | 'unsupported'; reason: string; maybeCreated?: true }
 );
+
+/** A retry of a create request this computer no longer has. It can't be checked again (#5094). */
+export const GROUP_CREATE_REQUEST_MISSING_MESSAGE = 'That create request is no longer saved here. Start a new one.';
 
 /** Ongoing membership for new project groups. Exclusions are host-relative addresses. */
 export interface GroupProjectMembershipOptions {

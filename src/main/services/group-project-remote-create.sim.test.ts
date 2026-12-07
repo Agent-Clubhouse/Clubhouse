@@ -277,6 +277,27 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(lost).toMatchObject({ status: 'unreachable', maybeCreated: true });
     down.add('Studio');
     expect(await ask(A, B, 'Offline')).not.toHaveProperty('maybeCreated');
+    // A retry that can't be sent says nothing about what the first send did.
+    expect(await retry(A, B, lost.requestId)).toMatchObject({ reason: 'Studio is offline. Nothing is queued.' });
+    down.delete('Studio');
+    A.remote!.groupProjectRemoteCreate.setLink({ ...createLinkFor(A), post: async () => ({ status: 500, body: {} }) });
+    const failed = await ask(A, B, 'Server error');
+    expect(failed).toMatchObject({ status: 'unreachable', maybeCreated: true });
+    expect(JSON.stringify(failed)).not.toContain('Nothing was created');
+  });
+
+  it('a create that fails after the group is registered isn’t answered as nothing created (#5094)', async () => {
+    const host = B.host!.groupProjectHost;
+    const real = host.create.bind(host);
+    const create = vi.spyOn(host, 'create').mockImplementationOnce(async (...args) => {
+      await real(...args);
+      throw new Error('disk full');
+    });
+    const asked = await ask(A, B, 'Half made');
+    create.mockRestore();
+    expect(asked).toMatchObject({ status: 'busy', maybeCreated: true });
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
+    expect(await hosted(B)).toHaveLength(1);
   });
 
   it('the host’s created answer stands when this computer can’t record it (#5094)', async () => {
