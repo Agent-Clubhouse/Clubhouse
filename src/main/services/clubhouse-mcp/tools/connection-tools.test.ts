@@ -122,6 +122,7 @@ import {
   type PersistedBinding,
 } from '../../persisted-bindings';
 import {
+  addConnections,
   connectionsStorePath,
   orchestratorConnectionSource,
   readConnections,
@@ -178,6 +179,23 @@ function watchWithRebuilds() {
     check();
   });
   return { stop, rebuilt };
+}
+
+/**
+ * A pass that drops nothing never calls back. Give it one ownerless entry to
+ * drop: the watcher then calls back, only after it has checked every project.
+ */
+const addStaleEntry = () => addConnections(projectPath, [
+  { ownerId: 'durable_gone', agentId: 'durable_gone', targetId: 'durable_h1', targetKind: 'agent', createdAt: '' },
+]);
+
+/** Watch without rebuilding, which could restore a lost binding; `passed` resolves on the callback. */
+function watchForPass() {
+  let stop!: () => void;
+  const passed = new Promise<void>((resolve) => {
+    stop = watchOrchestratorConnections(() => resolve());
+  });
+  return { stop, passed };
 }
 
 async function call(tool: string, args: Record<string, unknown>, caller = 'durable_lead') {
@@ -1118,10 +1136,11 @@ describe('a helper in another project (#2513)', () => {
   it('does not prune the connection when either project\'s agents change', async () => {
     await call('connect_agents', { from: 'lead', to: 'far' });
     await call('add_to_group_project', { project: (await call('create_group_project', { name: 'Raid' })).text.match(/id (gp_\d+)/)![1], helper: 'far' });
-    const { stop } = watchWithRebuilds();
+    await addStaleEntry();
+    const { stop, passed } = watchForPass();
     setAgents(configs.get(projectPath)!.map((a) => ({ ...a, lastSessionId: 'x' } as DurableAgentConfig)));
     setFar(configs.get(farPath)!.map((a) => ({ ...a, lastSessionId: 'y' } as DurableAgentConfig)));
-    await new Promise((r) => setTimeout(r, 150));
+    await passed;
     stop();
     // The membership is in the group project's record (#3357), not the orchestrator store.
     expect((await readConnections(projectPath)).map(pairKey).sort()).toEqual(['durable_lead->durable_far']);
@@ -1142,9 +1161,10 @@ describe('a helper in another project (#2513)', () => {
     await call('connect_agents', { from: 'lead', to: 'far' });
     fs.rmSync(farPath, { recursive: true, force: true });
     configs.delete(farPath);
-    const { stop } = watchWithRebuilds();
+    await addStaleEntry();
+    const { stop, passed } = watchForPass();
     setAgents(configs.get(projectPath)!.map((a) => ({ ...a, lastSessionId: 'x' } as DurableAgentConfig)));
-    await new Promise((r) => setTimeout(r, 150));
+    await passed;
     stop();
     await rebuildPersistedBindings();
     expect((await readConnections(projectPath)).map(pairKey)).toEqual(['durable_lead->durable_far']);
