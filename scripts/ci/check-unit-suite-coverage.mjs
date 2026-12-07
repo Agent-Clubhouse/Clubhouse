@@ -62,10 +62,10 @@ export const expectedHeavy = {
     'io:src/main/services/handoff-host-transfer.git.test.ts',
     'io:src/main/services/handoff-preparations.git.test.ts',
     'io:src/main/services/handoff-snapshot.git.test.ts',
+    'io:src/main/services/read-only-repository-changes.git.test.ts',
     'main:src/main/services/annex-agent-calls.test.ts',
     'main:src/main/services/framebriar/feedback-service.sdk.test.ts',
     'main:src/main/services/group-project-network.sim.test.ts',
-    'main:src/main/services/read-only-repository-changes.test.ts',
   ],
   producer: [
     'integration:test/annex-v2/handoff-producer-admission.test.ts',
