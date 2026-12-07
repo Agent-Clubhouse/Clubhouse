@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getPath: vi.fn(() => '/tmp/clubhouse-plugin-handlers-test') },
@@ -62,9 +62,11 @@ import type { PluginManifest } from '../../shared/plugin-types';
 
 describe('plugin-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
+  const originalIsolatedRuntimeEnv = process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
     installTestHostEntryUrl();
     vi.mocked(pluginManifestRegistry.getManifest).mockReturnValue({
       id: 'p1', permissions: ['storage', 'files'],
@@ -74,6 +76,11 @@ describe('plugin-handlers', () => {
       handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerPluginHandlers();
+  });
+
+  afterEach(() => {
+    if (originalIsolatedRuntimeEnv === undefined) delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
+    else process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = originalIsolatedRuntimeEnv;
   });
 
   it('waits for trusted manifest discovery before authorizing startup data calls', async () => {
