@@ -153,7 +153,7 @@ export function SoundPackImportPanel({ host, label, generation, connected, api =
       : o.receipt?.state === 'pending' ? 'Import pending on the host.' : 'Import outcome unknown.';
   return <section aria-label={`Import sounds to ${label}`} className="mt-3 text-xs space-y-2">
     <p>Import named MP3, WAV or OGG event files from this computer to {label}. Existing sound choices stay as they are.</p>
-    {!connected && <p>Host offline. Your draft and original outcome are retained.</p>}
+    {!connected && <p>Host offline. {session.draft ? 'Your draft and original outcome are retained.' : 'Your original outcome is retained.'}</p>}
     {session.error && <p role="alert">{session.error}</p>}
     {active && session.supported === false && <p>This host cannot currently publish sound packs safely. Use its local folder picker.</p>}
     <button type="button" disabled={busy} onClick={() => void refresh(true)}>{session.intent ? 'Review current host packs for a separate import' : 'Read host packs'}</button>
@@ -166,9 +166,10 @@ export function SoundPackImportPanel({ host, label, generation, connected, api =
       {pack && (pack.replaceable ? <label><input aria-label="Replace existing host pack" type="checkbox" checked={session.replace} disabled={busy} onChange={e => update(s => ({ ...s, replace: e.target.checked }))} />Replace the existing {pack.packId} pack reviewed on {label}.</label>
         : <p>This existing pack cannot be replaced by this importer. Use its host’s local picker.</p>)}
       <button type="button" disabled={busy || !session.name || !session.draft || !!session.intent && !session.fresh || !!pack && (!pack.replaceable || !session.replace) || fullHistory(session)} onClick={() => void submit()}>Import to {label}</button>
-      <button type="button" disabled={busy} onClick={() => update(s => ({ ...s, draft: undefined }))}>Clear chosen files</button>
     </>}
     {session.draft && (!active || !session.catalog) && <p>Your chosen files are retained. Read current host packs before a separate import.</p>}
+    {/* Local only: it needs no connection or pack read, and sends nothing. Off while a request could still use the draft. */}
+    {session.draft && <button type="button" disabled={!!session.busy} onClick={() => update(s => ({ ...s, draft: undefined }))}>Clear chosen files</button>}
   </section>;
 }
 
