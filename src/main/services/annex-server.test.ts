@@ -830,7 +830,7 @@ function setupHostPickFixture() {
   });
 }
 
-const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
+const { suiteCredentials, request, startAndPair, waitForListeners, asUnpaired } = createAnnexServerTestHarness({
   annexServer,
   annexSettings,
   annexTls,
@@ -6495,7 +6495,7 @@ describe('annex-server', () => {
       const peers = new Map<string, import('../../shared/types').AnnexPeer>();
       vi.mocked(annexPeers.addPeer).mockImplementation((peer) => { peers.set(peer.fingerprint, peer); });
       vi.mocked(annexPeers.getPeer).mockImplementation((fp) => peers.get(fp));
-      annexServer.start(); await new Promise((resolve) => setTimeout(resolve, 100));
+      annexServer.start(); await waitForListeners();
       const status = annexServer.getStatus();
       const send = (method: string, route: string, body: Buffer | object | undefined, opts: { client?: { cert: string; key: string } | null; headers?: Record<string, string> } = {}) =>
         new Promise<{ status: number; body: any; headers: Record<string, unknown> }>((resolve, reject) => {
@@ -6588,7 +6588,7 @@ describe('annex-server', () => {
       const peers = new Map<string, import('../../shared/types').AnnexPeer>();
       vi.mocked(annexPeers.addPeer).mockImplementation((peer) => { peers.set(peer.fingerprint, peer); });
       vi.mocked(annexPeers.getPeer).mockImplementation((fp) => peers.get(fp));
-      annexServer.start(); await new Promise((resolve) => setTimeout(resolve, 100));
+      annexServer.start(); await waitForListeners();
       const status = annexServer.getStatus();
       const send = (method: string, route: string, body: Buffer | object | undefined, opts: { client?: { cert: string; key: string } | null; headers?: Record<string, string> } = {}) =>
         new Promise<{ status: number; body: any; headers: Record<string, unknown> }>((resolve, reject) => {
@@ -6858,7 +6858,7 @@ describe('annex-server', () => {
       const peers = new Map<string, import('../../shared/types').AnnexPeer>();
       vi.mocked(annexPeers.addPeer).mockImplementation((peer) => { peers.set(peer.fingerprint, peer); });
       vi.mocked(annexPeers.getPeer).mockImplementation((fp) => peers.get(fp));
-      annexServer.start(); await new Promise((resolve) => setTimeout(resolve, 100));
+      annexServer.start(); await waitForListeners();
       const status = annexServer.getStatus();
       const secureRequest = (method: string, route: string, body: object | undefined, client = credentials) => new Promise<{ status: number; body: any }>((resolve, reject) => {
         const req = https.request({ host: '127.0.0.1', port: status.port, path: route, method, ...client,
@@ -7051,7 +7051,7 @@ describe('annex-server', () => {
 
   it('starts and stops without error', async () => {
     annexServer.start();
-    await new Promise((r) => setTimeout(r, 100));
+    await waitForListeners();
     const status = annexServer.getStatus();
     expect(status.port).toBeGreaterThan(0);
     expect(status.pin).toMatch(/^\d{6}$/);
@@ -9354,7 +9354,7 @@ describe('annex-server', () => {
       vi.mocked(projectStore.list).mockReturnValue([]);
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
       annexServer.start();
-      await new Promise((r) => setTimeout(r, 50));
+      await waitForListeners();
     });
 
     function attach(ws: { emit: (event: string, data: string) => void }) {
@@ -9943,19 +9943,17 @@ describe('annex-server', () => {
 
   describe('server-side heartbeat', () => {
     it('starts heartbeat interval when server starts', async () => {
-      annexServer.start();
-      await new Promise((r) => setTimeout(r, 100));
-
       const { _testing } = await import('./annex-server');
+      annexServer.start();
       expect(_testing.heartbeatInterval).not.toBeNull();
+      await waitForListeners();
     });
 
     it('clears heartbeat interval on server stop', async () => {
-      annexServer.start();
-      await new Promise((r) => setTimeout(r, 100));
-
       const { _testing } = await import('./annex-server');
+      annexServer.start();
       expect(_testing.heartbeatInterval).not.toBeNull();
+      await waitForListeners();
 
       annexServer.stop();
       expect(_testing.heartbeatInterval).toBeNull();

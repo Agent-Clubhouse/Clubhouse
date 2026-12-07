@@ -105,10 +105,19 @@ export function createAnnexServerTestHarness(deps: AnnexServerHarnessDeps) {
     return { port: status.port, token: 'ignored-bearer', pin: status.pin };
   }
 
+  /** Both listeners bind before their ports are published, so these ports are the startup-ready signal. */
+  async function waitForListeners(): Promise<void> {
+    await vi.waitFor(() => {
+      const status = deps.annexServer.getStatus();
+      expect(status.port).toBeGreaterThan(0);
+      expect(status.pairingPort).toBeGreaterThan(0);
+    }, { timeout: 10_000 });
+  }
+
   /** The next connection presents no paired identity. */
   function asUnpaired(): void {
     vi.mocked(deps.annexTls.extractPeerFingerprint).mockReturnValueOnce(null);
   }
 
-  return { suiteCredentials, request, startAndPair, asUnpaired };
+  return { suiteCredentials, request, startAndPair, waitForListeners, asUnpaired };
 }
