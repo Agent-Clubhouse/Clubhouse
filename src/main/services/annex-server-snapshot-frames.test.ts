@@ -2058,23 +2058,39 @@ describe('annex-server', () => {
 
     it('does not count output as a race, or every refresh would be dropped while an agent streams', async () => {
       vi.mocked(projectStore.list).mockClear();
-      const read = holdNextStorageRead();
-      annexServer.broadcastSnapshotRefresh();
-      await vi.waitFor(() => expect(read.admitted).toBe(true));
-      publish();
-      _eventReplay.pushEvent('pty:data', { agentId: 'a', data: 'x' });
-      read.finish(null);
-      await new Promise((r) => setTimeout(r, 400));
-      expect(projectStore.list).toHaveBeenCalledTimes(1);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockClear();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const read = holdNextStorageRead();
+        annexServer.broadcastSnapshotRefresh();
+        await vi.waitFor(() => expect(read.admitted).toBe(true));
+        publish();
+        _eventReplay.pushEvent('pty:data', { agentId: 'a', data: 'x' });
+        read.finish(null);
+        // Assembly reads the manifests, then the build settles in the same turn, arming any follow-up.
+        await vi.waitFor(() => expect(pluginManifestRegistry.listAllManifests).toHaveBeenCalled());
+        await vi.advanceTimersByTimeAsync(400);
+        expect(projectStore.list).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('runs one refresh at a time, so an older build can\'t arrive after a newer one', async () => {
       vi.mocked(projectStore.list).mockClear();
-      for (let i = 0; i < 5; i++) annexServer.broadcastSnapshotRefresh();
-      expect(projectStore.list).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalledTimes(2));
-      await new Promise((r) => setTimeout(r, 50));
-      expect(projectStore.list).toHaveBeenCalledTimes(2);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockClear();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        for (let i = 0; i < 5; i++) annexServer.broadcastSnapshotRefresh();
+        expect(projectStore.list).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalledTimes(2));
+        // Wait for the second build to assemble too: only once it settles could a third start.
+        await vi.waitFor(() => expect(pluginManifestRegistry.listAllManifests).toHaveBeenCalledTimes(2));
+        await vi.advanceTimersByTimeAsync(50);
+        expect(projectStore.list).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('sends nothing to a socket that closed during the build', async () => {

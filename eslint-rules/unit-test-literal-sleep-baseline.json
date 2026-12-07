@@ -33,7 +33,7 @@
     "src/main/services/annex-mobile-contract.test.ts": 1,
     "src/main/services/annex-recipient-control.test.ts": 1,
     "src/main/services/annex-server-controller-terminals.test.ts": 1,
-    "src/main/services/annex-server-snapshot-frames.test.ts": 7,
+    "src/main/services/annex-server-snapshot-frames.test.ts": 5,
     "src/main/services/annex-server.test.ts": 16,
     "src/main/services/annex-tls.test.ts": 2,
     "src/main/services/app-event-sources.test.ts": 1,
