@@ -10,6 +10,7 @@ import { requireDisableDescription } from './eslint-rules/require-disable-descri
 import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
 import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
+import { VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -321,6 +322,47 @@ export default tseslint.config(
     plugins: { 'clubhouse-errors': { rules: { 'no-message-literal-match': noMessageLiteralMatch } } },
     rules: {
       'clubhouse-errors/no-message-literal-match': ['error', { baseline: loadMessageLiteralMatchBaseline() }],
+    },
+  },
+  {
+    // Experimental voice never answers an approval or a Needs-you item: only a
+    // person's click does. Code under src/main/services/voice can't import an
+    // approval, grant or permission path, or call a method that answers one.
+    // voice-approval-boundary.test.ts checks the same with the import graph.
+    // This block repeats the OpenTelemetry restriction below, since a later
+    // no-restricted-imports entry replaces an earlier one for the same files.
+    files: ['src/main/services/voice/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'electron', importNames: ['ipcMain', 'ipcRenderer'], message: 'Voice has no IPC of its own; it cannot reach permission or question answers.' },
+          ],
+          patterns: [
+            {
+              regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: `MemberExpression[property.name=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          selector: `MemberExpression[property.name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
+          message: 'Voice must not use the permission or question answer channels.',
+        },
+      ],
     },
   },
   {

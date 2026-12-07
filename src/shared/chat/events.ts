@@ -74,16 +74,23 @@ export type ChatEventType = (typeof CHAT_EVENT_TYPES)[number];
 
 // ── Shared value types ──────────────────────────────────────────────────────
 
-/** Where a user message came from. Chat renders all of them; telemetry tags them. */
-export type MessageSource =
-  | 'user'           // typed in the composer
-  | 'mission'        // the agent's initial mission
-  | 'mcp'            // Clubhouse MCP send_message / send_file from another agent
-  | 'shoulder_tap'   // legacy transcript source (no longer emitted)
-  | 'group_project'  // group-project notice / inject
-  | 'annex'          // a remote Annex client
-  | 'system'         // Clubhouse itself (e.g. "continued from terminal" context)
-  | 'action';        // an Action step (#2918)
+/**
+ * Where a user message came from. Chat renders all of them; telemetry tags them.
+ *
+ * - user: typed in the composer
+ * - mission: the agent's initial mission
+ * - mcp: Clubhouse MCP send_message / send_file from another agent
+ * - shoulder_tap: legacy transcript source (no longer emitted)
+ * - group_project: group-project notice / inject
+ * - annex: a remote Annex client
+ * - system: Clubhouse itself (e.g. "continued from terminal" context)
+ * - action: an Action step (#2918)
+ * - voice: spoken to the Dispatcher in experimental voice chat. Shown as the
+ *   person's own words, but never 'user': nothing that checks for a typed
+ *   message, and no approval, accepts it.
+ */
+export const MESSAGE_SOURCES = ['user', 'mission', 'mcp', 'shoulder_tap', 'group_project', 'annex', 'system', 'action', 'voice'] as const;
+export type MessageSource = (typeof MESSAGE_SOURCES)[number];
 
 /** The agent that sent a message. The name is its name at the time, for when the agent is gone. */
 export interface MessageSender {

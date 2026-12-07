@@ -118,6 +118,7 @@ const SOURCE_LABELS: Partial<Record<UserMessageItem['source'], string>> = {
   mission: 'Task',
   shoulder_tap: 'Urgent message',
   annex: 'From another device',
+  voice: 'Spoken',
 };
 
 /** A message from another agent starts folded to a short preview, under its sender and above "Show more", unless it's a single short line (#2664, #3614). */
