@@ -82,7 +82,7 @@ vi.mock('../group-project-host', async () =>
   (await import('../__tests__/group-project-host-passthrough')).passthroughHostModule());
 vi.mock('../clubhouse-mcp/tools/annex-network-tools', () => ({ setAnnexNetworkToolHost: vi.fn() }));
 vi.mock('../annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
-vi.mock('../annex-devices', () => ({ listDevices: () => [], removeDevice: () => false }));
+vi.mock('../annex-devices', () => ({ listDevices: (): ReturnType<typeof import('../annex-devices').listDevices> => [], removeDevice: () => false }));
 vi.mock('../annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
 vi.mock('../agent-runtime/chat-files', async (importOriginal) => ({
   ...await importOriginal<typeof import('../agent-runtime/chat-files')>(),
@@ -219,7 +219,7 @@ vi.mock('../clubhouse-mcp/binding-manager', () => ({
 }));
 vi.mock('../annex-settings', async (original) => ({
   settingsFromPrimary: (await original<typeof import('../annex-settings')>()).settingsFromPrimary,
-  peekStatusSettings: () => null,
+  peekStatusSettings: (): ReturnType<typeof import('../annex-settings').peekStatusSettings> => null,
   networkEnabled: (s?: { networkEnabled?: boolean }) => s?.networkEnabled !== false,
   getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
   saveSettings: vi.fn(),
