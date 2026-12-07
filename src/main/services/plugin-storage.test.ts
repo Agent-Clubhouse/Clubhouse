@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import * as os from 'os';
 import * as path from 'path';
+import { app } from 'electron';
 
 vi.mock('fs/promises', () => ({
   readFile: vi.fn(),
@@ -23,8 +23,7 @@ import {
   mkdirPlugin,
 } from './plugin-storage';
 
-// electron mock provides app.getPath('home') → path.join(os.tmpdir(), 'clubhouse-test-home')
-const GLOBAL_BASE = path.join(os.tmpdir(), 'clubhouse-test-home', '.clubhouse', 'plugin-data');
+const GLOBAL_BASE = path.join(app.getPath('home'), '.clubhouse', 'plugin-data');
 
 function fsError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });

@@ -53,8 +53,8 @@ import {
   getCommunityPluginsDir,
 } from './plugin-discovery';
 
-const PLUGINS_DIR = path.join(os.tmpdir(), 'clubhouse-test-home', '.clubhouse', 'plugins');
-const PLUGIN_DATA_DIR = path.join(os.tmpdir(), 'clubhouse-test-home', '.clubhouse', 'plugin-data');
+const PLUGINS_DIR = path.join(app.getPath('home'), '.clubhouse', 'plugins');
+const PLUGIN_DATA_DIR = path.join(app.getPath('home'), '.clubhouse', 'plugin-data');
 
 describe('plugin-discovery', () => {
   beforeEach(() => {

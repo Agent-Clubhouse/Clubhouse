@@ -95,7 +95,7 @@ export const createUnitTestConfig = (mode = 'test') => defineConfig({
   plugins: [rawMarkdown()],
   test: {
     ...sharedTestConfig,
-    globalSetup: ['./test/global-setup.ts'],
+    globalSetup: ['./test/global-setup.ts', './test/app-paths-global-setup.ts'],
     // Coverage runs only when `--coverage` is passed (nightly Linux Validate, #4530).
     // No thresholds are declared until real merged floors are observed from scheduled runs.
     coverage: {

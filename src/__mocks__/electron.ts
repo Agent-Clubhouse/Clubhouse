@@ -2,8 +2,18 @@
 import * as os from 'os';
 import * as path from 'path';
 
+/**
+ * A folder per worker, so test files running together don't share saved state,
+ * under the run's root (test/app-paths-global-setup.ts). A config without that
+ * setup gets a root per process. Tests build expected paths from `app.getPath`.
+ */
+// Read once, so a test that replaces process.env keeps the same paths.
+const runRoot = process.env.CLUBHOUSE_TEST_APP_ROOT;
+const worker = `w${process.env.VITEST_WORKER_ID ?? 0}`;
+const testPath = (name: string) => path.join(runRoot ?? path.join(os.tmpdir(), `cht-${process.pid}`), worker, `clubhouse-test-${name}`);
+
 export const app = {
-  getPath: (name: string) => path.join(os.tmpdir(), `clubhouse-test-${name}`),
+  getPath: testPath,
   isPackaged: false,
   getName: () => 'clubhouse-test',
   getVersion: () => '0.0.0-test',
