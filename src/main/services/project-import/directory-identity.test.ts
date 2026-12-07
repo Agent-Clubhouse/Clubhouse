@@ -184,12 +184,14 @@ describe('exact bigint directory identity helpers (#5008)', () => {
 
     // New marked identity distinguishes the two colliding directories.
     expect(compareDirectoryIdentity(statB, exactA)).toEqual({
+      valid: true,
       markerPresent: true,
       exactEqual: false,
       numberEqual: true,
       matches: false,
     });
     expect(compareDirectoryIdentity(statA, exactA)).toEqual({
+      valid: true,
       markerPresent: true,
       exactEqual: true,
       numberEqual: true,
@@ -198,18 +200,77 @@ describe('exact bigint directory identity helpers (#5008)', () => {
 
     // Legacy unmarked identity keeps legacy Number rounding behavior (collision still matches).
     expect(compareDirectoryIdentity(statB, legacyA)).toEqual({
+      valid: true,
       markerPresent: false,
       exactEqual: false,
       numberEqual: true,
       matches: true,
     });
     expect(compareDirectoryIdentity(statA, legacyA)).toEqual({
+      valid: true,
       markerPresent: false,
       exactEqual: true,
       numberEqual: true,
       matches: true,
     });
     expect(compareDirectoryIdentity(statC, legacyA)).toEqual({
+      valid: true,
+      markerPresent: false,
+      exactEqual: false,
+      numberEqual: false,
+      matches: false,
+    });
+  });
+
+  it('handles 0n and negative dev/ino and rejects non-canonical bigint:-0:55', () => {
+    const zero = { dev: 0n, ino: 0n };
+    const zeroDev = { dev: 0n, ino: 55n };
+    const negative = { dev: -1n, ino: -2n };
+
+    expect(directoryIdentity(zero)).toBe('bigint:0:0');
+    expect(legacyDirectoryIdentity(zero)).toBe('0:0');
+    expect(compareDirectoryIdentity(zero, 'bigint:0:0')).toEqual({
+      valid: true,
+      markerPresent: true,
+      exactEqual: true,
+      numberEqual: true,
+      matches: true,
+    });
+    expect(compareDirectoryIdentity(zero, '0:0')).toEqual({
+      valid: true,
+      markerPresent: false,
+      exactEqual: true,
+      numberEqual: true,
+      matches: true,
+    });
+
+    expect(directoryIdentity(negative)).toBe('bigint:-1:-2');
+    expect(legacyDirectoryIdentity(negative)).toBe('-1:-2');
+    expect(compareDirectoryIdentity(negative, 'bigint:-1:-2')).toEqual({
+      valid: true,
+      markerPresent: true,
+      exactEqual: true,
+      numberEqual: true,
+      matches: true,
+    });
+    expect(compareDirectoryIdentity(negative, '-1:-2')).toEqual({
+      valid: true,
+      markerPresent: false,
+      exactEqual: true,
+      numberEqual: true,
+      matches: true,
+    });
+
+    expect(legacyDirectoryIdentity(zeroDev)).toBe('0:55');
+    expect(compareDirectoryIdentity(zeroDev, 'bigint:-0:55')).toEqual({
+      valid: false,
+      markerPresent: true,
+      exactEqual: false,
+      numberEqual: false,
+      matches: false,
+    });
+    expect(compareDirectoryIdentity(zeroDev, '-0:55')).toEqual({
+      valid: false,
       markerPresent: false,
       exactEqual: false,
       numberEqual: false,
@@ -219,7 +280,10 @@ describe('exact bigint directory identity helpers (#5008)', () => {
 
   it('fails closed on missing, empty, or malformed recorded identities', () => {
     const stat = { dev: 1n, ino: 55n };
-    for (const recorded of [undefined, '', 'bigint:', 'bigint:1', 'bigint:01:55', 'bigint:not:numbers', 'invalid']) {
+    for (const recorded of [undefined, '', 'bigint:', 'bigint:1', 'bigint:01:55', 'bigint:-0:55', 'bigint:not:numbers', 'v2:1:55', '01:55', '-0:55', 'invalid']) {
+      const comparison = compareDirectoryIdentity(stat, recorded);
+      expect(comparison.valid).toBe(false);
+      expect(comparison.matches).toBe(false);
       expect(matchesDirectoryIdentity(stat, recorded)).toBe(false);
     }
   });
@@ -323,6 +387,63 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     if (preview.status === 'ready') {
       expect(preview.plan.parentIdentity).toBe(directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
     }
+  });
+
+  it('refuses start() for a legacy unmarked plan with placement_changed so mixed-format receipts are never created', async () => {
+    const { parent, destination, store } = makeCaseDirs();
+    installStatOverrides({
+      byPath: new Map([[normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }]]),
+    });
+
+    const legacyPlan = makePlan(parent, destination, legacyDirectoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
+    await store.update((state) => { state.plans.push(legacyPlan); });
+
+    const authorize = vi.fn(async () => ({ kind: 'approved' as const, assertCurrent: async () => {} }));
+    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
+
+    await expect(service.start('dispatcher', legacyPlan.id, destination, authorize)).rejects.toMatchObject({
+      reason: 'placement_changed',
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect((await store.get()).receipts).toHaveLength(0);
+  });
+
+  it.each([
+    { label: 'bad bigint prefix', recordedIdentity: 'bigint:not:numbers', markerPresent: true },
+    { label: 'non-canonical bigint:-0', recordedIdentity: 'bigint:-0:55', markerPresent: true },
+    { label: 'unknown marker', recordedIdentity: 'v2:1:55', markerPresent: false },
+    { label: 'unparseable value', recordedIdentity: 'unparseable', markerPresent: false },
+  ])('refuses retirement at :626 with retirement_ineligible for malformed/unrecognized recordedIdentity ($label)', async ({ recordedIdentity, markerPresent }) => {
+    const { parent, destination, store } = makeCaseDirs();
+    fs.mkdirSync(destination);
+    installStatOverrides({
+      byPath: new Map([
+        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
+        [normalizePathKey(destination), { dev: NTFS_DEV, ino: DISTINCT_INO_C }],
+      ]),
+    });
+
+    const plan = makePlan(parent, destination, directoryIdentity({ dev: NTFS_DEV, ino: PARENT_INO_A }));
+    const receipt: ImportReceipt = {
+      id: randomUUID(),
+      plan,
+      phase: 'failed',
+      failedAt: 'initializing',
+      reason: 'git_failed',
+      updatedAt: 2_000,
+      directoryIdentity: recordedIdentity,
+      cloneCompleted: false,
+      agentCreated: false,
+      agentStarted: false,
+    };
+    await store.update((state) => { state.plans.push(plan); state.receipts.push(receipt); });
+    await projectStore.reserveRepositoryImport(destination, receipt.id, 'dispatcher');
+
+    const service = new ProjectImportService({ store, git: stubGit(), listProjects: async () => [], now: () => 5_000 });
+    await expect(service.reviewRetirementForUser('dispatcher', receipt.id, destination)).rejects.toMatchObject({
+      reason: 'retirement_ineligible',
+    });
+    assertContentFreeRefusalLog({ markerPresent, exactEqual: false, numberEqual: false });
   });
 
   it('allows retirement for a new receipt when destination collides in Number but differs in bigint', async () => {

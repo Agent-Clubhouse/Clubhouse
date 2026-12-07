@@ -155,7 +155,7 @@ export class ProjectImportService {
     };
   }
 
-  private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string; parentStat: fs.BigIntStats }> {
+  private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string }> {
     if (!path.isAbsolute(input) || input.length > 4096 || containsControlCharacters(input)) {
       throw new ImportError('invalid_destination', 'Choose an explicit absolute destination, with an existing parent folder. Clubhouse does not choose a hidden import root.');
     }
@@ -168,7 +168,7 @@ export class ProjectImportService {
     const parent = await fsp.realpath(parentCheck.path);
     const parentStat = await fsp.stat(parent, { bigint: true });
     const destination = path.join(parent, path.basename(resolved));
-    return { destination, parent, parentIdentity: directoryIdentity(parentStat), parentStat };
+    return { destination, parent, parentIdentity: directoryIdentity(parentStat) };
   }
 
   private async existingProject(url: string, destination: string): Promise<Project | undefined> {
@@ -188,8 +188,7 @@ export class ProjectImportService {
   async preview(agentId: string, input: ImportInput) {
     const url = validateGithubUrl(input.url);
     const requested = input.branch === undefined ? undefined : validateImportBranch(input.branch);
-    const { destination, parent, parentIdentity } = await this.placement(input.destination);
-    const placement = { destination, parent, parentIdentity };
+    const placement = await this.placement(input.destination);
     const existing = await this.existingProject(url, placement.destination);
     if (existing) {
       return {
@@ -238,7 +237,7 @@ export class ProjectImportService {
     if (this.deps.now() >= plan.expiresAt) throw new ImportError('plan_expired', 'The preview expired. Preview again and obtain fresh approval; nothing was created.');
     if (validateGithubUrl(plan.url) !== plan.url) throw new ImportError('plan_changed', 'Repository identity changed. Preview and approve again.');
     const placement = await this.placement(plan.destination);
-    if (placement.destination !== plan.destination || placement.parent !== plan.parent || !matchesDirectoryIdentity(placement.parentStat, plan.parentIdentity)) {
+    if (placement.destination !== plan.destination || placement.parent !== plan.parent || placement.parentIdentity !== plan.parentIdentity) {
       throw new ImportError('placement_changed', 'The destination parent changed after preview. Preview and approve the new placement before importing.');
     }
     if (await this.existingProject(plan.url, plan.destination)) throw new ImportError('project_changed', 'A matching project appeared after preview. Open/reuse it instead; no import was started.');
@@ -432,7 +431,7 @@ export class ProjectImportService {
     try {
       signal.throwIfAborted();
       const currentPlacement = await this.placement(destination);
-      if (!matchesDirectoryIdentity(currentPlacement.parentStat, receipt.plan.parentIdentity) || currentPlacement.destination !== destination) {
+      if (currentPlacement.parentIdentity !== receipt.plan.parentIdentity || currentPlacement.destination !== destination) {
         throw new ImportError('placement_changed', 'The approved parent changed before directory creation. No checkout was started.');
       }
       await this.validateRemote(receipt.plan, signal);
@@ -628,7 +627,7 @@ export class ProjectImportService {
     const recordedIdentity = (this.terminal.get(importId) ?? receipt).directoryIdentity;
     if (!receipt.retirement && stat && recordedIdentity !== undefined) {
       const match = compareDirectoryIdentity(stat, recordedIdentity);
-      if (match.matches) {
+      if (!match.valid || match.matches) {
         appLog('core:project', 'warn', 'Import retirement refused: destination matches recorded directory identity', {
           meta: {
             markerPresent: match.markerPresent,
