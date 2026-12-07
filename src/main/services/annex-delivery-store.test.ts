@@ -123,13 +123,21 @@ describe('durable Annex delivery store', () => {
     const original = fs.promises.rename;
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => { await gate; return original(from, to); });
+    let enter!: () => void;
+    const entered = new Promise<void>((resolve) => { enter = resolve; });
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => { enter(); await gate; return original(from, to); });
     const saving = store.update((file) => { file.inbox.push(receipt(1, Date.now())); });
-    await vi.waitFor(() => expect(fs.promises.rename).toHaveBeenCalled());
-    expect(store.get().inbox).toHaveLength(0);
-    expect(createAnnexDeliveryStore('commit.json').get().inbox).toHaveLength(0);
-    release();
+    try {
+      // The real open, write and fsync come first, so only the test's own timeout bounds them.
+      await Promise.race([entered, saving.then(() => { throw new Error('write settled without reaching rename'); })]);
+      expect(store.get().inbox).toHaveLength(0);
+      expect(createAnnexDeliveryStore('commit.json').get().inbox).toHaveLength(0);
+    } finally {
+      release();
+      await Promise.allSettled([saving]);
+    }
     await saving;
+    expect(store.get().inbox).toHaveLength(1);
     expect(createAnnexDeliveryStore('commit.json').get().inbox).toHaveLength(1);
   });
 
