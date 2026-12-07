@@ -31,7 +31,8 @@ export interface VoiceCallDeps {
   /** Plays the Dispatcher's voice. */
   playRemote(stream: MediaStream | null): void;
   startSession(offerSdp: string): Promise<VoiceStartResult>;
-  stopSession(): Promise<void>;
+  /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
+  stopSession(sessionId?: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
 }
 
@@ -103,7 +104,7 @@ export class VoiceCall {
       }
       if (!current()) {
         // Ended while main was starting it: end that session too.
-        this.tellMainToStop();
+        this.tellMainToStop(result.sessionId);
         return;
       }
       this.sessionId = result.sessionId;
@@ -144,15 +145,15 @@ export class VoiceCall {
     }
     this.peer = null;
     this.deps.playRemote(null);
-    if (tellMain && wasActive) this.tellMainToStop();
+    if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, error });
   }
 
   /** Never throws, even if the bridge to main is already gone. */
-  private tellMainToStop(): void {
+  private tellMainToStop(sessionId?: string): void {
     try {
-      void Promise.resolve(this.deps.stopSession()).catch((): void => undefined);
+      void Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
     } catch {
       // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
     }

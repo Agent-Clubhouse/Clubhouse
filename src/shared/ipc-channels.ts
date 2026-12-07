@@ -1038,10 +1038,12 @@ export const IPC = {
     CHECK_KEY_AGAIN: 'voice:check-key-again',
     /** Renderer → main: the WebRTC offer SDP, and nothing else. Answers a VoiceStartResult. */
     START_SESSION: 'voice:start-session',
-    /** Renderer → main: end the voice session. */
+    /** Renderer → main: end the voice session this window started, by its id when it has one. */
     STOP_SESSION: 'voice:stop-session',
     /** Main → the window that started it: the session ended (VoiceSessionEnded). */
     SESSION_ENDED: 'voice:session-ended',
+    /** Main → every window: the voice flag was saved, on or off (a boolean). */
+    FLAG_CHANGED: 'voice:flag-changed',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

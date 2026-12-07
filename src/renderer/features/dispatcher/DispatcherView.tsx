@@ -133,9 +133,11 @@ export function DispatcherView() {
 
   const popout = agentId ? findAgentPopout(agentId) : undefined;
   if (agent && popout) {
+    // Voice stays in this window, outside Inspect, with a note that its talk shows in the popped-out chat.
     return (
-      <div className="relative h-full bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        {withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}
+      <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
+        <VoiceControls poppedOut />
+        <div className="flex-1 min-h-0">{withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}</div>
       </div>
     );
   }
@@ -160,32 +162,31 @@ export function DispatcherView() {
   let pane: React.ReactNode;
   if (agent.status === 'sleeping' || agent.status === 'error') pane = <SleepingAgent agent={agent} details />;
   else if (agent.headless) pane = <HeadlessAgentView agent={agent} />;
-  else {
-    // Experimental voice (shown only with its flag on) sits above this computer's running Dispatcher chat.
-    pane = (
-      <div className="h-full flex flex-col">
-        <VoiceControls />
-        <div className="flex-1 min-h-0"><AgentRuntimePane key={agent.id} agent={agent} terminal={<AgentTerminal agentId={agent.id} focused={focused} />} /></div>
-      </div>
-    );
-  }
+  else pane = <AgentRuntimePane key={agent.id} agent={agent} terminal={<AgentTerminal agentId={agent.id} focused={focused} />} />;
 
-  if (agent.status === 'sleeping' || agent.status === 'error' || agent.headless) {
+  const notRunning = agent.status === 'sleeping' || agent.status === 'error' || agent.headless;
+  if (notRunning) {
     pane = <div className="h-full flex flex-col"><div className="flex-shrink-0 px-7"><RemoteApprovals /></div><div className="flex-1 min-h-0">{pane}</div></div>;
   }
+
+  // Experimental voice (shown only with its flag on) sits above this computer's
+  // running Dispatcher chat, outside Inspect, so the microphone indicator shows on every tab.
+  const voice = notRunning ? null : <VoiceControls />;
 
   if (setupStatus === 'later') {
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
         <SetupOffer name={agent.name} />
+        {voice}
         <div className="flex-1 min-h-0">{withInspect(pane)}</div>
       </div>
     );
   }
 
   return (
-    <div className="relative h-full bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-      {withInspect(pane)}
+    <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
+      {voice}
+      <div className="flex-1 min-h-0">{withInspect(pane)}</div>
     </div>
   );
 }

@@ -34,12 +34,24 @@ function failure(err: unknown): VoiceStartResult {
   return { ok: false, code: 'failed', message: "Voice couldn't start." };
 }
 
+/**
+ * The window that started the current session (or is starting one), and the
+ * session's id once it has one. Only that window can stop it.
+ */
+let owner: { senderId: number; sessionId: string | null } | null = null;
+
+/** For tests: forget the owning window. */
+export function _resetVoiceOwnerForTesting(): void {
+  owner = null;
+}
+
 /** Tell the window that started a session when it ends, and end it if that window closes. */
 async function follow(sender: WebContents, sessionId: string): Promise<void> {
   const service = await voiceService();
   const onDestroyed = (): void => { void service.stopVoiceSession('window_closed', sessionId); };
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
+    if (owner?.sessionId === sessionId) owner = null;
     off();
     sender.removeListener('destroyed', onDestroyed);
     if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended);
@@ -61,21 +73,35 @@ export function registerVoiceHandlers(): void {
   ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: VOICE_OFFER_MAX_CHARS })],
     async (event, offerSdp): Promise<VoiceStartResult> => {
+      // One session at a time, so one owner: a second start is refused as busy by the service.
+      const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null };
+      if (claim) owner = claim;
       try {
         const service = await voiceService();
         // The offer alone: no endpoint, dependency or credential comes from the renderer.
         const started = await service.startVoiceSession(offerSdp);
+        if (claim && owner === claim) claim.sessionId = started.sessionId;
         await follow(event.sender, started.sessionId);
         return { ok: true, sessionId: started.sessionId, answerSdp: started.answerSdp };
       } catch (err) {
+        if (claim && owner === claim) owner = null;
         // telemetry-exempt: answered to the renderer as a code and a scrubbed message; unexpected kinds are logged.
         return failure(err);
       }
     },
     IPC.VOICE.START_SESSION,
   ));
-  ipcMain.handle(IPC.VOICE.STOP_SESSION, withHostSender(
-    async () => { await (await voiceService()).stopVoiceSession('stopped'); },
+  // Only the window that started the session can stop it. With the session's
+  // id, only that session stops; without one (Cancel while it starts) the
+  // owner's session or start is ended.
+  ipcMain.handle(IPC.VOICE.STOP_SESSION, withHostValidatedArgs(
+    [stringArg({ maxLength: 200, optional: true })],
+    async (event, sessionId): Promise<void> => {
+      const current = owner;
+      if (!current || current.senderId !== event.sender.id) return;
+      if (sessionId !== undefined && current.sessionId !== null && sessionId !== current.sessionId) return;
+      await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
+    },
     IPC.VOICE.STOP_SESSION,
   ));
 }

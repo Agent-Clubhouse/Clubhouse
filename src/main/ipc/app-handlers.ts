@@ -54,6 +54,7 @@ import { newChromeEnabled, usesTitleBarOverlay } from '../window-chrome';
 import { OPEN_EXTERNAL_ALLOWED_PROTOCOLS } from '../navigation-guard';
 import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-tour-state';
 import type { WelcomeTourState } from '../../shared/welcome-tour';
+import { VOICE_DISPATCHER_FLAG } from '../../shared/voice';
 
 export function registerAppHandlers(): void {
   ipcMain.handle(IPC.APP.OPEN_EXTERNAL_URL, withHostValidatedArgs(
@@ -500,9 +501,10 @@ export function registerAppHandlers(): void {
       // Loaded on use: the service pulls in the agent system.
       const dispatcher = await import('../services/dispatcher/dispatcher-service');
       await dispatcher.onExperimentalSettingsChanged();
-      // Voice ends if its flag or the Dispatcher was turned off.
+      // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
       const voice = await import('../services/voice/voice-session-service');
       await voice.onVoiceSettingsChanged();
+      broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true);
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));
 

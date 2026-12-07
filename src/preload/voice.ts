@@ -16,12 +16,19 @@ export const voice = {
     /** Only the offer SDP crosses to main. */
     startSession: (offerSdp: string): Promise<VoiceStartResult> =>
       ipcRenderer.invoke(IPC.VOICE.START_SESSION, String(offerSdp)),
-    stopSession: (): Promise<void> =>
-      ipcRenderer.invoke(IPC.VOICE.STOP_SESSION),
+    /** Ends the session this window started: that one only, when its id is given. */
+    stopSession: (sessionId?: string): Promise<void> =>
+      sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
     onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDED, listener); };
+    },
+    /** The voice flag was saved, in any window. */
+    onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, enabled: unknown) => callback(enabled === true);
+      ipcRenderer.on(IPC.VOICE.FLAG_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.FLAG_CHANGED, listener); };
     },
   },
 };

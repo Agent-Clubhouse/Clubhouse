@@ -27,7 +27,7 @@ vi.mock('../services/voice/voice-session-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceStartResult } from '../../shared/voice';
-import { registerVoiceHandlers } from './voice-handlers';
+import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from './voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
@@ -55,6 +55,7 @@ beforeEach(() => {
   svc.start.mockReset();
   svc.stop.mockClear();
   svc.endedListeners.clear();
+  _resetVoiceOwnerForTesting();
 });
 
 describe('voice:start-session', () => {
@@ -142,8 +143,55 @@ describe('voice:start-session', () => {
 });
 
 describe('voice:stop-session', () => {
-  it('stops the session as the person asked', async () => {
-    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent());
-    expect(svc.stop).toHaveBeenCalledWith('stopped');
+  async function startFrom(id: number) {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id }), OFFER);
+  }
+
+  it('stops the session its own window started, by its id', async () => {
+    await startFrom(1);
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }), 'live_1');
+    expect(svc.stop).toHaveBeenCalledWith('stopped', 'live_1');
+  });
+
+  it('stops the owner\'s session when its window gives no id', async () => {
+    await startFrom(1);
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }));
+    expect(svc.stop).toHaveBeenCalledWith('stopped', 'live_1');
+  });
+
+  it('ignores another window, and an id that isn\'t the session\'s', async () => {
+    await startFrom(1);
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 2 }), 'live_1');
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 2 }));
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }), 'live_other');
+    expect(svc.stop).not.toHaveBeenCalled();
+  });
+
+  it('does nothing with no session, and nothing after the session ended', async () => {
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }));
+    await startFrom(1);
+    emitEnded('live_1', 'expired');
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }));
+    expect(svc.stop).not.toHaveBeenCalled();
+  });
+
+  it('cancels a start still in progress from the window that began it, and only from it', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    svc.start.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const started = handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 1 }), OFFER);
+    await vi.waitFor(() => expect(svc.start).toHaveBeenCalled());
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 2 }));
+    expect(svc.stop).not.toHaveBeenCalled();
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }));
+    expect(svc.stop).toHaveBeenCalledWith('stopped', undefined);
+    finish({ sessionId: 'live_1', answerSdp: ANSWER });
+    await started;
+  });
+
+  it('refuses a session id that isn\'t a short string', async () => {
+    await startFrom(1);
+    await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }), { id: 'live_1' }))).rejects.toThrow();
+    expect(svc.stop).not.toHaveBeenCalled();
   });
 });

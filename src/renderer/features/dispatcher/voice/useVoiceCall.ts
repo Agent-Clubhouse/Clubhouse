@@ -15,7 +15,7 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
     },
     startSession: (offerSdp) => window.clubhouse.voice.startSession(offerSdp),
-    stopSession: () => window.clubhouse.voice.stopSession(),
+    stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
   };
 }
@@ -44,16 +44,27 @@ export function useVoiceCall(deps: () => VoiceCallDeps): { state: VoiceCallState
   return { state, start: () => { void call.start(); }, stop: () => call.stop() };
 }
 
-/** The voice flag as saved, read when the view mounts. Null until read; a failed read is off. */
+/**
+ * The voice flag as saved: read when the view mounts, then followed as it is
+ * saved in any window. Null until read; a failed read is off.
+ */
 export function useVoiceFlag(): boolean | null {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
+    // A save that lands after the first read wins over it.
+    let heard = false;
+    let off: (() => void) | undefined;
+    try {
+      off = window.clubhouse.voice.onFlagChanged((enabled) => { heard = true; if (live) setOn(enabled); });
+    } catch {
+      // telemetry-exempt: an older preload without the notice; the flag is read once below.
+    }
     Promise.resolve()
       .then(() => window.clubhouse.app.getExperimentalSettings())
-      .then((s) => { if (live) setOn(s?.[VOICE_DISPATCHER_FLAG] === true); })
-      .catch(() => { if (live) setOn(false); });
-    return () => { live = false; };
+      .then((s) => { if (live && !heard) setOn(s?.[VOICE_DISPATCHER_FLAG] === true); })
+      .catch(() => { if (live && !heard) setOn(false); });
+    return () => { live = false; off?.(); };
   }, []);
   return on;
 }

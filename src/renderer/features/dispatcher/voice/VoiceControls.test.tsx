@@ -15,7 +15,13 @@ const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.pus
 const startSession = vi.fn(async (_offer: string) => ({ ok: true as const, sessionId: 'live_1', answerSdp: FAKE_ANSWER }));
 const stopSession = vi.fn(async () => undefined);
 const ended = new Set<(e: VoiceSessionEnded) => void>();
+const flagListeners = new Set<(enabled: boolean) => void>();
 let flag = true;
+/** Main's notice that the voice flag was saved, as every window hears it. */
+function saveFlag(enabled: boolean) {
+  flag = enabled;
+  act(() => { for (const l of [...flagListeners]) l(enabled); });
+}
 
 function install() {
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
@@ -28,6 +34,7 @@ function install() {
     voice: {
       getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
+      onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
     },
   };
 }
@@ -53,6 +60,7 @@ beforeEach(() => {
   streams.length = 0;
   peers.length = 0;
   ended.clear();
+  flagListeners.clear();
   getUserMedia.mockClear();
   startSession.mockClear();
   stopSession.mockClear();
@@ -92,7 +100,35 @@ describe('VoiceControls', () => {
     expect(liveTracks()).toHaveLength(0);
     expect(indicator()).toBeNull();
     expect(peers[0].close).toHaveBeenCalled();
-    expect(stopSession).toHaveBeenCalled();
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+  });
+
+  it('follows the flag as it is saved: turning it off ends the call and says so', async () => {
+    render(<VoiceControls />);
+    await talk();
+    saveFlag(false);
+    expect(liveTracks()).toHaveLength(0);
+    expect(indicator()).toBeNull();
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+    expect(screen.getByTestId('voice-turned-off')).toHaveTextContent('Voice was turned off.');
+    expect(screen.queryByTestId('voice-start')).toBeNull();
+    saveFlag(true);
+    expect(await screen.findByTestId('voice-start')).toBeInTheDocument();
+    expect(screen.queryByTestId('voice-turned-off')).toBeNull();
+  });
+
+  it('appears when the flag is turned on after the view opened', async () => {
+    flag = false;
+    const { container } = render(<VoiceControls />);
+    await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
+    saveFlag(true);
+    expect(await screen.findByTestId('voice-start')).toBeInTheDocument();
+  });
+
+  it('says where the talk shows when the chat is in its own window', async () => {
+    render(<VoiceControls poppedOut />);
+    expect(await screen.findByTestId('voice-popout-note')).toHaveTextContent("What you say shows in the Dispatcher's own window.");
   });
 
   it.each(['expired', 'turned_off', 'window_closed', 'connection_lost', 'content'] as const)('main ending the session (%s) turns them off', async (reason) => {
