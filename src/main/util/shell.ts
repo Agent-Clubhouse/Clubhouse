@@ -79,6 +79,23 @@ export function preWarmShellEnvironment(): void {
   });
 }
 
+/**
+ * Read the login shell's environment again, for one caller, without touching
+ * the cache everything else uses: other consumers keep the environment
+ * Clubhouse started with. Null when the shell can't be read. On Windows there
+ * is no login shell to read: a variable set after launch reaches Clubhouse
+ * only on restart, so this returns null there.
+ */
+export function readLoginShellEnvironmentUncached(): Promise<Record<string, string> | null> {
+  if (process.platform === 'win32') return Promise.resolve(null);
+  const shell = process.env.SHELL || '/bin/zsh';
+  return new Promise((resolve) => {
+    execFile(shell, ['-ilc', 'env'], { encoding: 'utf-8', timeout: 5000 }, (err, stdout) => {
+      resolve(err ? null : cleanInheritedEnv({ ...process.env, ...parseEnvOutput(stdout) } as Record<string, string>));
+    });
+  });
+}
+
 /** Clear the cached shell environment so the next getShellEnvironment() call
  *  re-sources the user's login shell.  Useful when env vars may have changed
  *  since the app launched (e.g. user added an API key to their shell config). */

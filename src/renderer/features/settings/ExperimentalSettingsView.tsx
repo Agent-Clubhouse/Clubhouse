@@ -4,6 +4,8 @@ import { SettingsPage, SettingsSection, SettingsField, settingsError, SETTING_NO
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
+import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VoiceKeySection } from './VoiceKeySection';
 
 /** Feature definitions for the experimental settings page. */
 export const EXPERIMENTAL_FEATURES: Array<{
@@ -25,6 +27,10 @@ export const EXPERIMENTAL_FEATURES: Array<{
     id: ANTIGRAVITY_EXPERIMENTAL_FLAG,
     label: 'Antigravity CLI',
     description: 'Lists Google\'s Antigravity CLI (agy) under CLIs in Agents & CLIs, where you can turn it on. Its agents run in Chat or Terminal view. Clubhouse never turns it on or picks it for you. Requires app restart.',
+  },  {
+    id: VOICE_DISPATCHER_FLAG,
+    label: 'Voice with the Dispatcher',
+    description: 'Early groundwork for talking with the Dispatcher by voice through OpenAI. For now it only shows whether OPENAI_API_KEY is set in your environment; nothing listens or sends audio yet.',
   },
 ];
 
@@ -96,6 +102,8 @@ export function ExperimentalSettingsView() {
           </SettingsField>
         ))}
       </SettingsSection>
+
+      {settings[VOICE_DISPATCHER_FLAG] && <VoiceKeySection />}
 
       <SettingsSection title="Apply changes">
         <SettingsField label="Restart Clubhouse" help="Restart Clubhouse to apply experimental feature changes.">
