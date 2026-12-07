@@ -1448,7 +1448,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(project.response.status).toBe(200);
     expect(missing.response.status).toBe(404);
     fixtures.set('canvas-route.json', { project, app, none, missing });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('chat snapshots and sessions', async () => {
     const live = await exchange('GET', '/api/v1/mobile/agents/durable_chat/chat');
@@ -3120,7 +3120,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
     W.providers = {};
     vi.mocked(Date.now).mockRestore();
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('an opened delivery chip reports expiry after cleanup on desktop and mobile', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'delivery-chip-'));
@@ -3141,7 +3141,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       getPath.mockRestore();
       fs.rmSync(root, { recursive: true, force: true });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('chat stat metadata and shared detection rules (#4318)', async () => {
     fixtures.set('chat-file-detection.json', JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'chat-file-detection.json'), 'utf8')));
@@ -3169,7 +3169,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       agentNotFound: await exchange('GET', '/api/v1/mobile/agents/missing/stat?path=a.md'),
       contentMissing, contentRefused, disabled,
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('chat links: a file, a folder and its listing, missing and refused (#3208)', async () => {
     const route = (href: string) => `/api/v1/mobile/agents/durable_chat/link?href=${encodeURIComponent(href)}`;
@@ -3189,7 +3189,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       invalidQuery: await exchange('GET', '/api/v1/mobile/agents/durable_chat/link?href=a&href=b'),
       agentNotFound: await exchange('GET', `/api/v1/mobile/agents/missing/link?href=${encodeURIComponent('docs/')}`),
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reviewed and legacy pairing revocation', async () => {
     const fingerprint = 'mobile-fixture-identity', original = W.peers.get(fingerprint)!;
@@ -3459,7 +3459,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
 
     W.durables[DISPATCHER_PATH][0] = saved;
     W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
-  }, TEST_TIMEOUT_MS);
+  });
 
   afterAll(() => {
     if (W.iconDir) fs.rmSync(W.iconDir, { recursive: true, force: true });
@@ -3480,7 +3480,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       note: 'canvas:state with no state: ignore it, or fetch through snapshotTruncation.canvasPaths. frame:omitted: advance your cursor. It only stands in for agent text, never an approval, question, queue change or status.',
       canvasMarker: projectMarker, appCanvasMarker: appMarker, omitted: { ...omitted, seq: '<the seq the event would have had>' },
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('large tool output: a preview, live and on replay', async () => {
     const ws = await connect();
@@ -3505,7 +3505,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         content: [{ ...frame.payload.event.data.content[0], output: `first line\n\n${note.replace(/\d+ bytes/, '4000000 bytes')}\nlast line\n` }],
       } } } },
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
 
   it('large permission requests: preview, refused approve, deny', async () => {
@@ -3548,7 +3548,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       deny: { status: deny.status, body: { ...deny.body, epoch: '<epoch>', commandId: '<commandId>' } },
     });
     registerChatRuntime(chatRuntime('durable_chat', 'sess_live', CHAT_CAPS, LIVE_TRANSCRIPT, true) as never);
-  }, TEST_TIMEOUT_MS);
+  });
 
 
   it('refuses approve through a real command when the options have changed since the phone was sent them', async () => {
@@ -3568,7 +3568,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     const denied = await send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId: 'cmd_changed_deny', type: 'chat.permission', ...chat, requestId: 'perm_1', optionId: deny.optionId });
     expect(denied.status).toBe(200);
     registerChatRuntime(runtime as never);
-  }, TEST_TIMEOUT_MS);
+  });
 
 
   it('does not offer a deny a request does not have', async () => {
@@ -3586,7 +3586,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     expect(approve.status).toBe(409);
     expect(approve.body.error.message).toBe('This request is too large to review here. Review it on the desktop.');
     registerChatRuntime(chatRuntime('durable_chat', 'sess_live', CHAT_CAPS, LIVE_TRANSCRIPT, true) as never);
-  }, TEST_TIMEOUT_MS);
+  });
 
 
   it('the whole of an event: fetch a large permission request, then approve it with reviewedDigest (#2731)', async () => {
@@ -3633,7 +3633,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     } finally {
       registerChatRuntime(chatRuntime('durable_chat', 'sess_live', CHAT_CAPS, LIVE_TRANSCRIPT, true) as never);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
 
   it('chat pages: bounded on bytes, and pending all or nothing', async () => {
@@ -3745,7 +3745,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       omittedQuestion: { note: 'A question in history too large for any page. Not pending, so nothing to answer.', event: stub },
       queuedRow: { note: 'A row named by queuedMessageIds, in front of a tail that does not reach it. nextBeforeSeq does not count it.', firstEvents: withQueued.body.events.slice(0, 2).map((e: any) => ({ seq: e.seq, type: e.type, ...(e.type === 'user_message' && { data: e.data }) })), nextBeforeSeq: '<the seq of the second event>', queuedMessageIds: withQueued.body.queuedMessageIds },
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   describe('a Dispatcher that is off', () => {
     // Clubhouse MCP is never why it is off (D69): it always runs.
@@ -3801,7 +3801,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         states[name] = { capabilities, 'dispatcher:changed': changed, snapshot };
       }
       fixtures.set('dispatcher-off-states.json', { direction: 'desktop-to-phone', note: 'The fields added while the Dispatcher is off, the same in all three payloads.', states });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('accepts exactly what it advertises, and holds the payload limits', async () => {
       const session = { agentId: 'durable_dispatcher', sessionId: 'sess_dispatch' };
@@ -3868,7 +3868,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       fixtures.set('dispatcher-off-routes.json', { note: 'What each state accepts for the Dispatcher\'s id. An accepted command can still answer with its own rules.', cases });
       W.running.delete('durable_dispatcher');
       W.dispatcher = { enabled: false, newLayout: true, running: false, classicUnsaved: false };
-    }, TEST_TIMEOUT_MS);
+    });
   });
 
   it('guided provider flow keeps stop, save and start separate', async () => {
