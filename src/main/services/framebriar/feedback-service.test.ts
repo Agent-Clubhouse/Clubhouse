@@ -1021,6 +1021,28 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     }
   }
 
+  /**
+   * Resolves on the first service change (or right away) where check() holds. It has no budget of
+   * its own: the test's timeout bounds it, and the abort lets the caller's finally shut down.
+   */
+  async function onServiceState(service: FeedbackService, signal: AbortSignal, check: () => boolean): Promise<void> {
+    let unsubscribe = () => {};
+    let abort = () => {};
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const test = () => { if (check()) resolve(); };
+        abort = () => reject(new Error('Timed out'));
+        if (signal.aborted) return abort();
+        signal.addEventListener('abort', abort, { once: true });
+        unsubscribe = service.onChange(test);
+        test();
+      });
+    } finally {
+      unsubscribe();
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   it('preserves the shared incident fixture across old-service hold, restart and capable delivery', withTestPhaseDiagnostic('sdk-incident', async (diagnostic) => {
     const old = server();
     const value = structuredClone(incidentFixture.incident);
@@ -1065,7 +1087,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     } finally { await diagnostic.step('sdk.shutdown', () => sdk.shutdown()); }
   }));
 
-  it('connects with an invitation, then delivers feedback with and without a screenshot', withTestPhaseDiagnostic('sdk-send', async (diagnostic) => {
+  it('connects with an invitation, then delivers feedback with and without a screenshot', (context) => withTestPhaseDiagnostic('sdk-send', async (diagnostic) => {
     const srv = server();
     const s = new FeedbackService({
       safeStorage, dataDir, appVersion: '0.42.0-beta.1', isOnline: () => true,
@@ -1095,8 +1117,8 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
       expect(withShot.status).toBe('saved-local');
       const textOnly = await diagnostic.step('service.send-text', async () => s.send({ draftId: (await diagnostic.step('service.capture', () => s.captureDraft(async () => PNG))).draftId, notes: 'text only', includeScreenshot: false }));
 
-      // A receipt can arrive just before the outbox removes the report: wait for both.
-      await diagnostic.step('poll.receipts-and-removal', () => until(() => {
+      // A receipt can arrive before the outbox publishes its new count: wait for both.
+      await diagnostic.step('wait.receipts-and-removal', () => onServiceState(s, context.signal, () => {
         diagnostic.increment('polls');
         diagnostic.note('reports', srv.reports.size);
         diagnostic.note('receivedWithShot', s.status().received.includes(withShot.id));
@@ -1120,7 +1142,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     } finally {
       await diagnostic.step('service.shutdown', () => s.shutdown());
     }
-  }));
+  })(context));
 
   it.each([
     ['async', asyncOnlySafeStorage],
