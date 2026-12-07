@@ -1,13 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import defaultConfig, { createUnitTestConfig, ioProjectInclude } from '../../vitest.config';
+import defaultConfig, { createUnitTestConfig, ioProjectInclude, ioSocketFiles } from '../../vitest.config';
 import windowsUnitConfig from '../../vitest.windows-unit.config';
 import {
   assertIoFamilyInventory,
   assertPartition,
   expectedHeavy,
   hasRealGitEvidence,
+  IO_SOCKET_FILES,
   listRepoTestFiles,
   selectProjectFiles,
 } from './check-unit-suite-coverage.mjs';
@@ -55,13 +56,14 @@ function heavyKeysFromConfig(mode: string): string[] {
 
 function matchesProjectDefault(projectName: string, file: string): boolean {
   if (projectName === 'io') {
-    return file.startsWith('src/main/') && file.endsWith('.git.test.ts');
+    return file.startsWith('src/main/') && (file.endsWith('.git.test.ts') || IO_SOCKET_FILES.includes(file));
   }
   if (projectName === 'main') {
     return (
       (file.startsWith('src/main/') || file.startsWith('scripts/'))
       && file.endsWith('.test.ts')
       && !(file.startsWith('src/main/') && file.endsWith('.git.test.ts'))
+      && !IO_SOCKET_FILES.includes(file)
     );
   }
   if (projectName === 'integration') {
@@ -211,6 +213,7 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     const ioFiles = assertIoFamilyInventory(defaultKeys, {
       allTestFiles: repoTestFiles,
       readSource: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
+      socketFiles: IO_SOCKET_FILES,
     });
     expect(ioFiles).toContain('src/main/services/agent-runtime/checkpoint-tracker.git.test.ts');
     expect(ioFiles).toContain('src/main/services/agent-runtime/checkpoints.git.test.ts');
@@ -242,6 +245,79 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     expect(transferKeys).toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
     expect(producerKeys).toContain('io:src/main/services/git-watcher.git.test.ts');
     expect(producerKeys).toContain('io:src/main/services/handoff-git-receive.git.test.ts');
+  });
+
+  it('classifies exactly the six reviewed real-socket suites into io once each and keeps them in the Windows pool (#4526)', () => {
+    const reviewed = [
+      'src/main/services/cli-endpoint.test.ts',
+      'src/main/services/clubhouse-mcp/bridge-env-auth.test.ts',
+      'src/main/services/goobers-event-stream.test.ts',
+      'src/main/services/hook-server.test.ts',
+      'src/main/services/html-preview-network.test.ts',
+      'src/main/telemetry/telemetry-egress.test.ts',
+    ];
+    // One list feeds the Vitest config, this guard and the slow-file report.
+    expect(IO_SOCKET_FILES).toEqual(reviewed);
+    expect(ioSocketFiles).toEqual(IO_SOCKET_FILES);
+    expect(ioProjectInclude).toEqual(['src/main/**/*.git.test.ts', ...IO_SOCKET_FILES]);
+
+    const repoTestFiles = listRepoTestFiles(ROOT);
+    const defaultKeys = selectProjectFiles(projectsOf(defaultConfig), repoTestFiles);
+    const poolKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-pool')), repoTestFiles);
+    const transferKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-heavy-transfer')), repoTestFiles);
+    const producerKeys = selectProjectFiles(projectsOf(createUnitTestConfig('unit-heavy-producer')), repoTestFiles);
+    const heavyKeys = Object.values(expectedHeavy).flat();
+    for (const file of reviewed) {
+      expect(existsSync(path.join(ROOT, file)), `${file} must exist on disk`).toBe(true);
+      // Exactly once in standard discovery, and only as io: never also in main.
+      expect(defaultKeys.filter((key) => key.endsWith(`:${file}`)), file).toEqual([`io:${file}`]);
+      expect(poolKeys.filter((key) => key.endsWith(`:${file}`)), file).toEqual([`io:${file}`]);
+      expect(classifyVitestProject(file), file).toBe('io');
+      // These suites are not isolated heavy files: the pooled shards keep them, the heavy jobs do not.
+      expect(heavyKeys.some((key) => key.endsWith(`:${file}`)), file).toBe(false);
+      expect(transferKeys.some((key) => key.endsWith(`:${file}`)), file).toBe(false);
+      expect(producerKeys.some((key) => key.endsWith(`:${file}`)), file).toBe(false);
+    }
+    const ioKeys = defaultKeys.filter((key) => key.startsWith('io:'));
+    expect(ioKeys.filter((key) => !key.endsWith('.git.test.ts')).map((key) => key.slice(3))).toEqual(reviewed);
+  });
+
+  it('rejects an omitted, misplaced, stray or malformed real-socket io file without loosening the git guard (#4526)', () => {
+    const socket = ['src/main/services/cli-endpoint.test.ts', 'src/main/services/hook-server.test.ts'];
+    const gitFile = 'src/main/services/git-watcher.git.test.ts';
+    const readSource = (file: string) => (
+      file === gitFile ? "import { execFileSync } from 'child_process';\nexecFileSync('git', ['status']);" : "import { describe } from 'vitest';"
+    );
+    const valid = [`io:${gitFile}`, ...socket.map((file) => `io:${file}`), 'main:src/main/services/annex-server.test.ts'];
+    const allTestFiles = [gitFile, ...socket, 'src/main/services/annex-server.test.ts'];
+
+    // Listed files need no real-git evidence and are returned with the git files.
+    expect(assertIoFamilyInventory(valid, { allTestFiles, readSource, socketFiles: socket })).toEqual([socket[0], gitFile, socket[1]]);
+
+    // Omission: a listed file is not in io at all.
+    expect(() => assertIoFamilyInventory(valid.filter((key) => key !== `io:${socket[1]}`), { readSource, socketFiles: socket }))
+      .toThrow(/Covered socket file .* was omitted from project io/);
+    // Misclassification: a listed file landed in main.
+    expect(() => assertIoFamilyInventory([`io:${gitFile}`, `io:${socket[0]}`, `main:${socket[1]}`], { readSource, socketFiles: socket }))
+      .toThrow(/Covered socket file .* must belong to project io, found in main/);
+    // Overlap: a listed file selected by both projects.
+    expect(() => assertIoFamilyInventory([...valid, `main:${socket[0]}`], { readSource, socketFiles: socket }))
+      .toThrow(/Duplicate project assignment/);
+    // Stray: an io file that is neither git-family nor listed, with or without the list.
+    expect(() => assertIoFamilyInventory([...valid, 'io:src/main/services/annex-server.test.ts'].filter((key) => key !== 'main:src/main/services/annex-server.test.ts'), { readSource, socketFiles: socket }))
+      .toThrow(/without matching covered family/);
+    expect(() => assertIoFamilyInventory(valid, { readSource }))
+      .toThrow(/without matching covered family/);
+    // A non-listed io file with no real-git evidence is still rejected (the list does not exempt it).
+    expect(() => assertIoFamilyInventory([`io:${gitFile}`, ...socket.map((file) => `io:${file}`), 'io:src/main/services/mocked-only.git.test.ts'], { readSource, socketFiles: socket }))
+      .toThrow(/does not show real git execution evidence/);
+    // Malformed list: duplicate, unsorted, git-suffixed, outside src/main, or not on disk.
+    expect(() => assertIoFamilyInventory(valid, { readSource, socketFiles: [socket[0], socket[0]] })).toThrow(/duplicate paths/);
+    expect(() => assertIoFamilyInventory(valid, { readSource, socketFiles: [socket[1], socket[0]] })).toThrow(/UTF-16 sorted/);
+    expect(() => assertIoFamilyInventory(valid, { readSource, socketFiles: [gitFile] })).toThrow(/outside the \*\.git\.test\.ts family/);
+    expect(() => assertIoFamilyInventory(valid, { readSource, socketFiles: ['test/annex-v2/fake-member.test.ts'] })).toThrow(/must be a src\/main/);
+    expect(() => assertIoFamilyInventory([...valid, 'io:src/main/services/gone.test.ts'], { allTestFiles, readSource, socketFiles: [...socket, 'src/main/services/gone.test.ts'].sort() }))
+      .toThrow(/does not exist as a test file/);
   });
 
   it('rejects planted omissions, misclassifications, overlaps, and non-git strays in the io inventory guard', () => {

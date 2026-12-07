@@ -4,7 +4,8 @@
 // directories), groups by OS and Vitest project, treats missing/malformed data,
 // failures, duplicates and retries honestly, and writes a Markdown summary.
 // Non-gating: vitest.config.ts currently classifies only the cohesive real-git
-// family (src/main/**/*.git.test.ts) into `io` (partial classification), so the
+// family (src/main/**/*.git.test.ts) and the listed real-socket suites
+// (scripts/ci/io-socket-suites.json) into `io` (partial classification), so the
 // #4526 non-io >30s fail threshold remains explicitly deferred (report-only).
 
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -14,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_TOP = 30;
 export const DEFAULT_SLOW_THRESHOLD_SEC = 30;
 export const DEFAULT_FLOOR_THRESHOLD_SEC = 120;
+
+const IO_SOCKET_FILES = new Set(JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'io-socket-suites.json'), 'utf8')).files);
 
 export const PROJECT_ORDER = ['main', 'io', 'renderer', 'shared', 'preload', 'integration', 'unknown'];
 export const OS_ORDER = ['ubuntu-latest', 'windows-latest', 'macos-latest'];
@@ -63,7 +66,7 @@ export function classifyVitestProject(filePath, explicitProject) {
     return explicitProject.trim();
   }
   const normalized = normalizeTestFilePath(filePath);
-  if (/^src\/main\/.*\.git\.test\.ts$/.test(normalized)) return 'io';
+  if (/^src\/main\/.*\.git\.test\.ts$/.test(normalized) || IO_SOCKET_FILES.has(normalized)) return 'io';
   if (/^(?:src\/main|scripts)\/.*\.test\.ts$/.test(normalized)) return 'main';
   if (/^src\/renderer\/.*\.test\.tsx?$/.test(normalized)) return 'renderer';
   if (/^src\/shared\/.*\.test\.ts$/.test(normalized)) return 'shared';
@@ -690,7 +693,7 @@ export function buildReport({
     );
   }
   caveats.push(
-    `Deferred gate (#4526): vitest.config.ts currently classifies only the cohesive real-git family (\`src/main/**/*.git.test.ts\`) into \`io\` (partial classification), so the non-\`io\` >${slowThresholdSec}s failure threshold remains deferred (report-only; counts >=${slowThresholdSec}s and >=${floorThresholdSec}s are informational).`,
+    `Deferred gate (#4526): vitest.config.ts currently classifies only the cohesive real-git family (\`src/main/**/*.git.test.ts\`) and the listed real-socket suites into \`io\` (partial classification), so the non-\`io\` >${slowThresholdSec}s failure threshold remains deferred (report-only; counts >=${slowThresholdSec}s and >=${floorThresholdSec}s are informational).`,
   );
 
   return {

@@ -56,7 +56,13 @@ const integrationAliases = {
 // median in Windows shard 2/2, distributed across transfer and producer (9 each).
 // Cohesive real-git suites under src/main/ are classified into the named `io`
 // project (#4526) while keeping main's exact aliases, setupFiles and timeouts.
-export const ioProjectInclude = ['src/main/**/*.git.test.ts'];
+// So are the whole-file real-socket suites listed once in
+// scripts/ci/io-socket-suites.json; the unit-suite guard and the slow-file report
+// read the same file.
+export const ioSocketFiles: string[] = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'scripts/ci/io-socket-suites.json'), 'utf-8'),
+).files;
+export const ioProjectInclude = ['src/main/**/*.git.test.ts', ...ioSocketFiles];
 
 const heavyTransferMainFiles = [
   'src/main/services/annex-agent-calls.test.ts',
