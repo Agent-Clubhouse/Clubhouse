@@ -1167,43 +1167,39 @@ describe('BridgeServer', () => {
         inputSchema: { type: 'object' },
       }, vi.fn());
 
-      // Connect SSE
+      // Connect SSE, then change a binding once the stream is open. One deadline covers both.
       const events: string[] = [];
-      let onConnected!: () => void;
-      const connected = new Promise<void>((resolve) => { onConnected = resolve; });
-      const ssePromise = new Promise<void>((resolve) => {
-        const req = http.request({
-          hostname: '127.0.0.1',
-          port,
-          path: '/mcp/agent-1/events',
-          method: 'GET',
-          headers: { 'X-Clubhouse-Nonce': 'test-nonce' },
-        }, (res) => {
-          // The server registers the stream before its response can arrive.
-          onConnected();
-          res.on('data', (chunk) => {
-            const data = chunk.toString();
-            events.push(data);
-            // After receiving the notification, resolve
-            if (data.includes('list_changed')) {
-              res.destroy();
-              resolve();
+      let req!: http.ClientRequest;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          deadline = setTimeout(() => reject(new Error('SSE timeout')), 2000);
+          req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/mcp/agent-1/events',
+            method: 'GET',
+            headers: { 'X-Clubhouse-Nonce': 'test-nonce' },
+          }, (res) => {
+            if (res.statusCode !== 200) {
+              reject(new Error(`SSE status ${res.statusCode}`));
+              return;
             }
+            res.on('data', (chunk) => {
+              const data = chunk.toString();
+              events.push(data);
+              if (data.includes('list_changed')) resolve();
+            });
+            // The server registers the stream before its response can arrive.
+            bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
           });
+          req.on('error', reject);
+          req.end();
         });
-        req.on('error', () => {}); // Ignore close errors
-        req.end();
-      });
-
-      await connected;
-
-      // Trigger binding change
-      bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
-
-      await Promise.race([
-        ssePromise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE timeout')), 2000)),
-      ]);
+      } finally {
+        clearTimeout(deadline);
+        req.destroy();
+      }
 
       const hasNotification = events.some(e => e.includes('list_changed'));
       expect(hasNotification).toBe(true);
