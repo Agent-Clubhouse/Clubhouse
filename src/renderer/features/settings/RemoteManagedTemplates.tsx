@@ -23,6 +23,7 @@ const port: TemplatesPort = {
 const blank = (): TemplateDraft => ({ name: '', description: '', setup: { blocks: [], skills: [], mcps: [CLUBHOUSE_MCP_PART_ID] }, settings: {} });
 const consumerKey = (v: { projectId: string; agentId: string }) => JSON.stringify([v.projectId, v.agentId]);
 const ignore = (_busy: boolean) => {};
+const APPLIED_NOT_REFRESHED = 'The host applied this action, but the refresh failed. Check the original outcome to refresh again. Nothing will be sent again.';
 /** No local managed hooks, provider catalog, dispatch, activation or tool approvals. */
 export function ManagedTemplatesField({ host, name, current = () => true, onBusy = ignore, api = port }: { host: string; name: string; current?(): boolean; onBusy?(value: boolean): void; api?: TemplatesPort }) {
   const [target, select] = useState<TemplateTarget>({}), identity = JSON.stringify(target), owner = useRef({ identity, token: Symbol() }), mounted = useRef(true), working = useRef(false);
@@ -86,24 +87,30 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
         submit: admission => api.submit(host, target, admission), status: operation => api.status(host, target, operation),
       });
       await reconcile(t, { operation: admission.operation, action }, receipt);
-    } catch (reason) { /* telemetry-exempt: retain the original ID; a private native error never enters the view. */
+    } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, may have reached the host with no known outcome, or applied but not refreshed). Any original ID is kept; private error text never enters the view. */
       if (live(t)) {
-        const editable = reason instanceof ReviewedOperationError && !reason.posted && ['managed_templates_invalid', 'managed_templates_name_taken', 'managed_templates_not_applied'].includes(reason.code ?? '');
+        // The reviewed operation wraps its own failures, so anything else is the read after an applied receipt.
+        const failed = reason instanceof ReviewedOperationError ? reason : undefined;
+        const editable = !!failed && !failed.posted && ['managed_templates_invalid', 'managed_templates_name_taken', 'managed_templates_not_applied'].includes(failed.code ?? '');
         if (editable) block(false);
-        setError(editable ? 'The host refused this draft. Check its name, parts and settings; your draft is still here.' : 'The host did not confirm this template action. Read its original outcome; it will not be sent again.');
+        setError(!failed ? APPLIED_NOT_REFRESHED
+          : editable ? 'The host refused this draft. Check its name, parts and settings; your draft is still here.'
+          : failed.posted ? 'This action may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.'
+          : 'The host review did not finish, so this action was not sent. Read the host template again before you try again.');
       }
     } finally { if (live(t)) { working.current = false; setBusy(false); setPreview(undefined); } }
   };
   const reviewPush = async () => {
-    if (!source || locked || working.current || !valid || !live(token)) return; const t = token, change = request('push'); working.current = true; setBusy(true); setError('');
+    if (!source || locked || working.current || !valid || !live(token)) return; const t = token, change = request('push'); working.current = true; setBusy(true); setError(''); setPreview(undefined);
     try { const admission = await api.review(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); if (live(t)) setPreview({ admission, change }); }
-    catch { /* telemetry-exempt: no native writes occurred and no approval is inferred from a failure. */ if (live(t)) setError('The host refused this push preview. Read the current template and consumer settings before trying a new preview.'); }
+    catch { /* telemetry-exempt: the preview step failed before any native write. The earlier preview is already gone and no approval is inferred. */ if (live(t)) setError('The host refused this push preview. Read the current template and consumer settings before trying a new preview.'); }
     finally { if (live(t)) { working.current = false; setBusy(false); } }
   };
   const status = async () => {
     if (!original || busy || working.current || !live(token)) return; const t = token; working.current = true; setBusy(true);
-    try { await reconcile(t, original, await api.status(host, target, original.operation)); }
-    catch { /* telemetry-exempt: original outcome stays uncertain, and recovery is GET-only. */ if (live(t)) setError('The original outcome is unavailable. Nothing was sent again.'); }
+    let receipt: TemplateReceipt | undefined;
+    try { receipt = await api.status(host, target, original.operation); if (live(t)) setError(''); await reconcile(t, original, receipt); }
+    catch { /* telemetry-exempt: with a receipt, the read after an applied result failed; without one, the check itself did. A known applied result is still reported as applied, the ID is kept and recovery is GET-only. */ if (live(t)) setError(receipt ? APPLIED_NOT_REFRESHED : original.receipt?.applied === true ? 'The host applied this action, but the outcome check failed. Nothing was sent again.' : 'The outcome check failed. Nothing was sent again.'); }
     finally { if (live(t)) { working.current = false; setBusy(false); } }
   };
   return <SettingsSection title={`Templates on ${name}`}>
@@ -139,6 +146,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
     {preview && <section aria-label="Reviewed template push"><p>Reviewed changes:</p><ul>{preview.admission.summary.changes.map((c, i) => <li key={i}>{c}</li>)}</ul><ul>{preview.admission.summary.requiredAccess.map(c => <li key={consumerKey(c)}>{source?.consumers?.find(v => consumerKey(v) === consumerKey(c))?.name} · required authority: {c.access}</li>)}</ul><Button disabled={locked} onClick={() => { void send('push', preview); }}>Apply reviewed template push</Button></section>}
     <Button kind="quiet" disabled={busy || pending || knownCopy} onClick={() => { if (working.current || !live(token)) return; const t = token; working.current = true; setBusy(true); void read(t).finally(() => { if (live(t)) { working.current = false; setBusy(false); } }); }}>{dirty ? 'Discard draft and read host template' : 'Read host template again'}</Button>
     {original && <Button kind="quiet" disabled={busy} onClick={() => { void status(); }}>Check original template outcome</Button>}
+    {pending && <p>If you reconnect or leave this screen, you can no longer check this outcome here.</p>}
     {knownCopy && <Button disabled={busy} onClick={() => { const id = original?.receipt?.result?.templateId; if (id && live(token)) select({ templateId: id }); }}>Inspect recorded template</Button>}
     {!!original?.receipt?.result?.consumers.length && <ul aria-label="Recorded template consumer outcomes">{original.receipt.result.consumers.map(c => <li key={consumerKey(c)}>{source?.consumers?.find(v => consumerKey(v) === consumerKey(c))?.name ?? c.agentId} · {source?.consumers?.find(v => consumerKey(v) === consumerKey(c))?.project ?? c.projectId}: setup {c.setup}, settings {c.settings}, persistence {c.persistence}</li>)}</ul>}
     {error && <p role={source ? 'alert' : 'status'}>{error}</p>}{notice && <p role="status">{notice}</p>}
