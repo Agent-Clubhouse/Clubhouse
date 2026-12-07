@@ -57,7 +57,7 @@ beforeEach(async () => {
   await fsp.writeFile(path.join(base, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01T00:00:00.000Z' }] }));
   f.grants.mockImplementation((agentId, grants, guard) => updateAgentGrantChanges(agentId, saved => withTemplateGrants(saved, grants), guard));
 });
-afterEach(async () => { await opened?.close(); opened = undefined; clearAgentConfigCache(); resetAllSettingsStoresForTests(); await fsp.rm(f.home, { recursive: true, force: true }); });
+afterEach(async () => { vi.useRealTimers(); await opened?.close();opened = undefined; clearAgentConfigCache(); resetAllSettingsStoresForTests(); await fsp.rm(f.home, { recursive: true, force: true }); });
 it('reads only primary template/library metadata without warming agent caches or writing', async () => {
   const before = await fsp.readFile(primary, 'utf8'), source = await open();
   expect(source.template?.id).toBe(id); expect(source.consumers).toHaveLength(2); expect(peekCachedDurableConfig(root, 'one')).toBeNull();
@@ -337,6 +337,9 @@ it('keeps an earlier consumer project committed while retiring only the later re
     await actual.writeFile(...args);
     if (String(args[0]).startsWith(secondPrimary + '.tmp.') && String(args[1]).includes('new-model')) { retired = true; active = false; }
   });
+  // Only the push's own ordered drains may write. A slow run otherwise lets the 100ms debounce start the second
+  // project's refused write, which apply does not await and the flush below would then join and reject with (#5139).
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   expect(await source.apply(change, current, authority)).toMatchObject({ applied: true, result: { complete: false } }); expect(retired).toBe(true);
   expect(JSON.parse(await fsp.readFile(primary, 'utf8'))[0].model).toBe('new-model'); expect(JSON.parse(await fsp.readFile(secondPrimary, 'utf8'))[0].model).toBe('old-model');
   expect(peekCachedDurableConfig(root, 'one')?.model).toBe('new-model'); expect(peekCachedDurableConfig(secondRoot, 'two')?.model).toBe('old-model');
