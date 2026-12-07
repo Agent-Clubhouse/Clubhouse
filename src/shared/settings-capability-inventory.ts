@@ -255,7 +255,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx","sha256":"da23818b3f8f43fcc705c7b6ee536dd6467d7d71bede7473155e9cb09c1f6324"},
     {"file":"src/renderer/features/settings/LoggingSettingsView.tsx","sha256":"101980b5ec88b44a8fbe1a0190386b4aa787dcaa9b82d9d597d5a72c5269b7ca"},
     {"file":"src/renderer/features/settings/NotificationSettingsView.tsx","sha256":"be0f889996b189ecb99e12976da47fe799582b030785faea6d006ed162c774e6"},
-    {"file":"src/renderer/features/settings/OrchestratorSettingsView.tsx","sha256":"1e16f4a9406c8f21c4923310a2324c3b0484bdffea69eaba8de0c98553da20a8"},
+    {"file":"src/renderer/features/settings/OrchestratorSettingsView.tsx","sha256":"4c0d7a9afdbefb74731fc31ba65fdc40031afb0400df7d8973c2d218f64f9837"},
     {"file":"src/renderer/features/settings/PairingWizard.tsx","sha256":"dbb4554a6c2892a666e29ed138099c874be009f98955141295791dbe7b8146ea"},
     {"file":"src/renderer/features/settings/PluginDetailSettings.tsx","sha256":"b5a70ce62a8f24d96a1eb70e5a623ad370660bb6ff9d8018ce43f91b8d451ba3"},
     {"file":"src/renderer/features/settings/PluginListSettings.tsx","sha256":"62b164a52db7569f9955c51c3721b66fa99206a05ba75dd0fec8332000b4f2b0"},

@@ -497,14 +497,23 @@ export function registerAppHandlers(): void {
     async (_event, settings) => {
       await experimentalSettings.saveSettings(settings);
       settingsChanged('experimental');
+      // The save is committed. A follow-up that fails is logged, not thrown, so it
+      // doesn't read as a failed save or stop the ones after it.
+      const followUp = async (name: string, run: () => unknown) => {
+        try {
+          await run();
+        } catch (err) {
+          appLog('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
+            meta: { followUp: name, errorType: err instanceof Error ? err.name : typeof err },
+          });
+        }
+      };
       // A saved `dispatcher` may have flipped: create it, or stop it (#2535).
       // Loaded on use: the service pulls in the agent system.
-      const dispatcher = await import('../services/dispatcher/dispatcher-service');
-      await dispatcher.onExperimentalSettingsChanged();
+      await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
       // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
-      const voice = await import('../services/voice/voice-session-service');
-      await voice.onVoiceSettingsChanged();
-      broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true);
+      await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+      await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));
 
