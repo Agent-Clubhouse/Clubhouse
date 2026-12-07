@@ -15,6 +15,7 @@ const fakeRuntime = (open = false): FakeRuntime => ({ kind: 'chat', open, isRunn
 const fx = vi.hoisted(() => ({
   gp: { id: 'g', metadata: {} as Record<string, unknown>, host: { machine: 'host' } },
   members: [{ address: 'dev', name: 'dev' }] as Array<{ address: string; name: string }>,
+  memberReads: 0,
   bindings: [{ agentId: 'dev', targetKind: 'group-project', targetId: 'g' }] as Array<{ agentId: string; targetKind: string; targetId: string }>,
   listeners: new Set<(change: GroupProjectChange) => void>(),
   decision: 'allow',
@@ -65,7 +66,7 @@ vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: {
   getBindingsForAgent: (agent: string) => fx.bindings.filter((b) => b.agentId === agent),
 } }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
-  get: async () => fx.gp,
+  get: async () => { fx.memberReads++; return fx.gp; },
   resolveMembers: async () => fx.members,
   localAgentId: (_g: unknown, a: string) => a === 'dev' || a === 'sender' ? a : null,
   onChange: (listener: (change: GroupProjectChange) => void) => { fx.listeners.add(listener); return () => { fx.listeners.delete(listener); }; },
@@ -81,12 +82,20 @@ import { wakeForGroupPost } from './group-project-wake';
 const emit = (part: GroupProjectChange['part']) => { for (const l of [...fx.listeners]) l({ groupProjectId: 'g', seq: 1, part }); };
 /** An urgent post to dev's inbox that also @mentions dev: one direct notice. */
 const wakeForMention = (sender = 'sender') => wakeForGroupPost('g', 'dev', 'dev', '[URGENT] @dev please look at the build', [], [sender], ['post-1']);
+/** Emit a change and wait until the wake's recheck has read the group project and settled. */
+const emitAndSettle = async (part: GroupProjectChange['part']) => {
+  const reads = fx.memberReads;
+  const watched = fx.listeners.size > 0;
+  emit(part);
+  if (watched) await vi.waitFor(() => expect(fx.memberReads).toBe(reads + 1));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
 const stages = () => fx.appLog.mock.calls.filter((c) => c[0] === 'core:group-project').map((c) => (c[3] as { meta: { stage: string } }).meta.stage);
 
 beforeEach(() => {
   vi.clearAllMocks();
   fx.gp.metadata = {}; fx.decision = 'allow';
-  fx.members = [{ address: 'dev', name: 'dev' }];
+  fx.members = [{ address: 'dev', name: 'dev' }]; fx.memberReads = 0;
   fx.bindings = [{ agentId: 'dev', targetKind: 'group-project', targetId: 'g' }];
   fx.listeners.clear(); fx.runtimes.clear(); fx.inputs = [];
   fx.afterOpen = undefined; fx.spawnOutcome = { runtime: 'chat', resumed: true };
@@ -139,7 +148,7 @@ describe('group-post wake through wake_agent (#5115)', () => {
   });
 
   it('a record change that still admits the wake delivers once its recheck finished', async () => {
-    fx.afterOpen = async () => { emit('record'); await new Promise((r) => setTimeout(r, 0)); };
+    fx.afterOpen = () => emitAndSettle('record');
     expect(await wakeForMention()).toBe(true);
   });
 
@@ -159,7 +168,7 @@ describe('group-post wake through wake_agent (#5115)', () => {
       await refusedBeforeInput();
     });
     it('membership removed and its recheck already finished', async () => {
-      fx.afterOpen = async () => { fx.members = []; emit('membership'); await new Promise((r) => setTimeout(r, 0)); };
+      fx.afterOpen = () => { fx.members = []; return emitAndSettle('membership'); };
       await refusedBeforeInput();
     });
     it.each(['wake', 'deliver'])('the group project %s grant turned off', async (grant) => {
@@ -167,7 +176,7 @@ describe('group-post wake through wake_agent (#5115)', () => {
       await refusedBeforeInput();
     });
     it.each(['wake', 'deliver'])('the group project %s grant turned off and its recheck already finished', async (grant) => {
-      fx.afterOpen = async () => { fx.gp.metadata[grant] = 'off'; emit('record'); await new Promise((r) => setTimeout(r, 0)); };
+      fx.afterOpen = () => { fx.gp.metadata[grant] = 'off'; return emitAndSettle('record'); };
       await refusedBeforeInput();
     });
     it('the group project was deleted', async () => {
