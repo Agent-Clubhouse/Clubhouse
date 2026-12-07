@@ -34,12 +34,56 @@ import {
   VoiceDispatcherBridge, speakable, type VoiceLiveSession,
 } from './dispatcher-bridge';
 
+/**
+ * The chat agent's turns, as the real runtime reports them: a message sent
+ * with no turn running starts one (turn_started, then its user_message stamped
+ * with that turn); a queued message's user_message is stamped with whatever
+ * turn is running, and its own turn starts later (queue_state dispatching,
+ * then turn_started).
+ */
+const sim = { turn: null as string | null, n: 0, queued: [] as string[] };
+type SendResult = { delivery: string; messageId?: string };
+async function simSend(content: unknown, options: { source: string; delivery: string }): Promise<SendResult> {
+  const messageId = `vm${++sim.n}`;
+  const queued = options.delivery === 'queued' || (options.delivery === 'auto' && sim.turn !== null);
+  if (!queued) {
+    sim.turn = `turn-${messageId}`;
+    publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
+  } else {
+    sim.queued.push(messageId);
+  }
+  publish(chatEvent('dispatcher-chat', 'user_message', { messageId, content, source: options.source, delivery: queued ? 'queued' : 'prompt' } as never, sim.turn ?? undefined));
+  return { delivery: queued ? 'queued' : 'prompt', messageId };
+}
+/** A turn someone typed (or anything not from voice) is running. */
+function typedTurn(): string {
+  sim.turn = `typed-${++sim.n}`;
+  publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
+  return sim.turn;
+}
+/** The running turn says something and ends. */
+function endTurn(text?: string): void {
+  const turnId = sim.turn ?? undefined;
+  if (text) publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: `a-${++sim.n}`, text }, turnId));
+  publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never, turnId));
+  sim.turn = null;
+}
+/** The next queued message is delivered: its own turn starts. */
+function deliverQueued(): string {
+  const messageId = sim.queued.shift()!;
+  publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'dispatching' } }));
+  sim.turn = `turn-${messageId}`;
+  publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
+  publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'delivered' } }));
+  return sim.turn;
+}
+
 /** Every way a runtime can answer something, spied, beside what voice may use. */
 function fakeRuntime() {
   return {
     kind: 'chat' as const,
     pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[], hasActiveTurn: false },
-    sendMessage: vi.fn(async (_content: unknown, _options: { source: string; delivery: string }): Promise<undefined> => undefined),
+    sendMessage: vi.fn(simSend),
     addNotice: vi.fn(async () => undefined),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
     respondPermission: vi.fn(),
@@ -67,8 +111,8 @@ class FakeLive implements VoiceLiveSession {
 }
 
 let seq = 0;
-function chatEvent<T extends ChatEventType>(agentId: string, type: T, data: Extract<ChatEvent, { type: T }>['data']): ChatEvent {
-  return { v: 1, agentId, sessionId: 's1', seq: ++seq, ts: Date.now(), type, data } as unknown as ChatEvent;
+function chatEvent<T extends ChatEventType>(agentId: string, type: T, data: Extract<ChatEvent, { type: T }>['data'], turnId?: string): ChatEvent {
+  return { v: 1, agentId, sessionId: 's1', seq: ++seq, ts: Date.now(), type, data, ...(turnId && { turnId }) } as unknown as ChatEvent;
 }
 function publish(event: ChatEvent) { for (const l of bus) l(event); }
 
@@ -128,6 +172,9 @@ beforeEach(() => {
   ids.coordinator = 'dispatcher';
   ids.enabled = true;
   bus.clear();
+  sim.turn = null;
+  sim.n = 0;
+  sim.queued = [];
   grantAnswers.answerGrantRequest.mockClear();
   grantAnswers.answerRemoteGrantRequest.mockClear();
   live = new FakeLive();
@@ -213,9 +260,8 @@ describe('a Needs-you item is spoken only as "this needs you in Clubhouse"', () 
     live.hear('what is left to do');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: `Choose: ${OPTION_LABELS[0]} or ${OPTION_LABELS[1]}` }));
     chat.pending.pendingPermissionIds = ['perm-1'];
-    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    endTurn(`Choose: ${OPTION_LABELS[0]} or ${OPTION_LABELS[1]}`);
     await settle();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
     expect(JSON.stringify(live.spoken)).not.toContain(OPTION_LABELS[0]);
@@ -233,11 +279,11 @@ describe('the Dispatcher round trip', () => {
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
     expect(timers).toHaveLength(1);
 
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'sub', text: 'subagent noise', subagentId: 'x' }));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Two **helpers** are running: `alpha` and [beta](https://x).' }));
-    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'c1', text: 'coordinator text' }));
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'sub', text: 'subagent noise', subagentId: 'x' }, sim.turn!));
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Two **helpers** are running: `alpha` and [beta](https://x).' }, sim.turn!));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'c1', text: 'coordinator text' }, 'coord-turn'));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
-    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    endTurn();
 
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running: alpha and beta.']);
     expect(bridge.pending).toEqual([]);
@@ -248,7 +294,7 @@ describe('the Dispatcher round trip', () => {
 
   it('says it is checking before the message is even accepted', async () => {
     let accept: () => void = () => undefined;
-    chat.sendMessage.mockImplementationOnce(() => new Promise<undefined>((resolve) => { accept = () => resolve(undefined); }));
+    chat.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { accept = () => resolve({ delivery: 'prompt' }); }));
     startBridge();
     live.hear('status?');
     live.delegate('item_1');
@@ -261,19 +307,18 @@ describe('the Dispatcher round trip', () => {
     live.hear('start the release');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    chat.pending.hasActiveTurn = true;
+    chat.pending.hasActiveTurn = !!sim.turn;
     live.hear('and also run the tests');
     live.delegate('item_2');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
     expect(chat.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued' }]);
     expect(bridge.pending).toEqual(['item_1', 'item_2']);
 
-    // Answers go to the delegations in order.
+    // Each answer goes to the delegation whose message started that turn.
     chat.pending.hasActiveTurn = false;
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Release started.' }));
-    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
-    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm2', text: 'Tests are running.' }));
-    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    endTurn('Release started.');
+    deliverQueued();
+    endTurn('Tests are running.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Release started.']);
     expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Tests are running.']);
   });
@@ -347,7 +392,81 @@ describe('the Dispatcher round trip', () => {
   });
 });
 
+describe('answers belong to the turn their own message started', () => {
+  it('a voice message queued behind a typed turn gets its own answer, not the typed one', async () => {
+    startBridge();
+    typedTurn();
+    chat.pending.hasActiveTurn = true;
+    live.hear('what did the release do');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+
+    // The typed turn answers someone else, and may describe another agent's approval.
+    endTurn('Typed answer: helper-7 is waiting for you to approve a push.');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+
+    chat.pending.hasActiveTurn = false;
+    deliverQueued();
+    endTurn('The release shipped two fixes.');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The release shipped two fixes.']);
+    expect(JSON.stringify(live.spoken)).not.toContain('helper-7');
+  });
+
+  it('a late answer after a timeout is dropped, not given to the next delegation', async () => {
+    const bridge = startBridge();
+    live.hear('do a long thing');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(timers).toHaveLength(1));
+    timers[0].fn();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+
+    chat.pending.hasActiveTurn = true;
+    live.hear('and how are the tests');
+    live.delegate('item_2');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
+    endTurn('The long thing is done.');
+    expect(live.linesFor('item_2')).toEqual([CHECKING_LINE]);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+
+    chat.pending.hasActiveTurn = false;
+    deliverQueued();
+    endTurn('Tests pass.');
+    expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Tests pass.']);
+    expect(bridge.pending).toEqual([]);
+  });
+
+  it('two quick delegations are sent in the order they were made', async () => {
+    let noted: () => void = () => undefined;
+    chat.addNotice.mockImplementationOnce(() => new Promise<undefined>((resolve) => { noted = () => resolve(undefined); }));
+    startBridge();
+    live.hear('first thing');
+    live.say('Okay.');
+    live.delegate('item_1');
+    live.hear('second thing');
+    live.delegate('item_2');
+    await settle();
+    noted();
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
+    expect(chat.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
+  });
+});
+
 describe('speakable', () => {
+  it('keeps up with adversarial text (128 KB of brackets)', () => {
+    const started = performance.now();
+    speakable('['.repeat(128 * 1024));
+    speakable('!['.repeat(64 * 1024));
+    speakable('[a](' .repeat(32 * 1024));
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
+  it('keeps up with 1 MB of adversarial text', () => {
+    const started = performance.now();
+    for (const unit of ['[', '![', '[a](', '`', '```', '*_~']) speakable(unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
+    expect(performance.now() - started).toBeLessThan(100);
+  });
+
   it('drops markdown and code and cuts long text', () => {
     expect(speakable('# Done\n```ts\nconst x = 1;\n```\n- **one**')).toBe('Done (code in Clubhouse) - one');
     expect(speakable('a'.repeat(2000))).toMatch(/… The rest is in Clubhouse\.$/);
