@@ -7,6 +7,7 @@ import * as canvasModule from './main';
 import { createMockContext, createMockAPI } from '../../testing';
 import { useUIStore } from '../../../stores/uiStore';
 import * as logger from '../../renderer-logger';
+import * as agentCardQueue from './agent-card-queue';
 import { queueAgentCard } from './agent-card-queue';
 import { useRemoteProjectStore } from '../../../stores/remoteProjectStore';
 
@@ -1099,17 +1100,24 @@ describe('canvas main', () => {
     });
 
     it('keeps a placed card when the canvas unmounts again right away (before the autosave debounce)', async () => {
-      const { store, storage, mountAndLoad } = setup('proj-card-queue-fast-unmount');
+      const { store, storage, mount, mountAndLoad } = setup('proj-card-queue-fast-unmount');
       const first = await mountAndLoad();
       const parent = await addParent(store, storage);
       first.unmount();
 
       queueAgentCard(store, { canvasId: store.getState().activeCanvasId, parentViewId: parent.id, fallback: { position: parent.position, size: parent.size }, agentId: 'agent-1' });
-      const second = await mountAndLoad();
-      await waitFor(() => expect(placedFor(store, 'agent-1')).toBeDefined());
-      // New agent again straight away: the page replaces the pane well inside 500 ms.
-      await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
-      second.unmount();
+      // Hold the clock so the autosave debounce cannot fire before the unmount.
+      vi.useFakeTimers();
+      try {
+        const second = mount();
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        expect(placedFor(store, 'agent-1')).toBeDefined();
+        // New agent again straight away: the page replaces the pane well inside 500 ms.
+        await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+        second.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
 
       await mountAndLoad();
       expect(placedFor(store, 'agent-1')).toBeDefined();
@@ -1229,10 +1237,16 @@ describe('canvas main', () => {
       first.unmount(); // flushes the pending save, which is now stuck writing
 
       const readsBefore = storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length;
-      const second = await act(async () => render(React.createElement(canvasModule.MainPanel, { api: setup('proj-card-queue-inflight', storage).api })));
-      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
-      // The remount hasn't read the canvas while the save is still writing.
-      expect(storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length).toBe(readsBefore);
+      let second!: ReturnType<typeof render>;
+      vi.useFakeTimers();
+      try {
+        second = await act(async () => render(React.createElement(canvasModule.MainPanel, { api: setup('proj-card-queue-inflight', storage).api })));
+        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+        // The remount hasn't read the canvas while the save is still writing.
+        expect(storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length).toBe(readsBefore);
+      } finally {
+        vi.useRealTimers();
+      }
 
       release();
       await waitFor(() => expect(storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length).toBeGreaterThan(readsBefore));
@@ -1275,10 +1289,12 @@ describe('canvas main', () => {
       agents.push({ id: 'agent-e2e', name: 'gallant-swift', kind: 'durable', status: 'sleeping', projectId, color: 'emerald' });
       onCreated('agent-e2e');
 
+      const takeCards = vi.spyOn(agentCardQueue, 'takeAgentCards');
       const second = await mountAndLoad();
       const findCard = () => store.getState().canvases.flatMap((c) => c.views.map((v) => ({ canvasId: c.id, view: v })))
         .find(({ view }) => (view as { agentId?: string }).agentId === 'agent-e2e');
-      await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      // The reloaded canvas has checked the queue with the other canvas active.
+      await waitFor(() => expect(takeCards).toHaveBeenCalledWith(store, otherCanvas, expect.any(Array)));
       expect(findCard()).toBeUndefined(); // not on the canvas that happens to be active
 
       act(() => { store.getState().setActiveCanvas(parentCanvas); });
@@ -1314,26 +1330,33 @@ describe('canvas main', () => {
     await waitFor(() => expect(store.getState().loaded).toBe(true));
     // Local canvas on disk, then a local change whose save is still pending.
     await act(async () => { store.getState().addView('agent', { x: 0, y: 0 }); await store.getState().saveCanvas(storage); });
-    act(() => { store.getState().addView('agent', { x: 600, y: 0 }); });
+    // Hold the clock so this change's debounced save is still pending at the switch.
+    vi.useFakeTimers();
+    try {
+      act(() => { store.getState().addView('agent', { x: 600, y: 0 }); });
 
-    act(() => {
-      useRemoteProjectStore.setState({
-        remoteAppCanvasState: {
-          'sat-1': {
-            canvases: [{ id: 'REMOTE-CANVAS', name: 'Remote', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0 }],
-            activeCanvasId: 'REMOTE-CANVAS',
+      act(() => {
+        useRemoteProjectStore.setState({
+          remoteAppCanvasState: {
+            'sat-1': {
+              canvases: [{ id: 'REMOTE-CANVAS', name: 'Remote', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0 }],
+              activeCanvasId: 'REMOTE-CANVAS',
+            },
           },
-        },
+        });
+        useUIStore.setState({ activeHostId: 'sat-1' });
       });
-      useUIStore.setState({ activeHostId: 'sat-1' });
-    });
-    await waitFor(() => expect(store.getState().activeCanvasId).toBe('REMOTE-CANVAS'));
-    expect(store.getState().remoteSource?.hostId).toBe('sat-1');
-    expect(store.getState().remoteSource?.snapshot).toBe(useRemoteProjectStore.getState().remoteAppCanvasState['sat-1']);
-    // Past the autosave debounce, then away from the canvas (which flushes).
-    await act(async () => { await new Promise((r) => setTimeout(r, 650)); });
-    view.unmount();
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(store.getState().activeCanvasId).toBe('REMOTE-CANVAS');
+      expect(store.getState().remoteSource?.hostId).toBe('sat-1');
+      expect(store.getState().remoteSource?.snapshot).toBe(useRemoteProjectStore.getState().remoteAppCanvasState['sat-1']);
+      // Past the autosave debounce, then away from the canvas (which flushes).
+      await act(async () => { await vi.advanceTimersByTimeAsync(650); });
+      view.unmount();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    } finally {
+      vi.useRealTimers();
+    }
 
     for (const key of ['canvas-instances', 'canvas-instances-backup', 'canvas-active-id']) {
       expect(JSON.stringify(files.get(key) ?? null)).not.toContain('REMOTE-CANVAS');
