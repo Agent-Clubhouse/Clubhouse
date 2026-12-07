@@ -12,12 +12,12 @@ The rules, in short:
 
 | Trigger | Linux (and Windows where noted) | macOS |
 |---|---|---|
-| PR, docs only | nothing (`paths-ignore`) | nothing |
+| PR, docs only | nothing (`paths-ignore`; markdown directly under `.github/` isn't on that list, see [Deciding what a change needs](#deciding-what-a-change-needs)) | nothing |
 | PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (Linux: 2 shards; Windows: 2 pooled shards + 2 isolated heavy jobs); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (6 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
-| PR touching only unit tests | lint, workflow lint, Codex schema drift, typecheck, unit | macOS unit |
+| PR touching only unit tests (native add-on tests excepted) | lint, workflow lint, Codex schema drift, typecheck, unit | macOS unit |
 | Dependabot PR | as a code PR, plus the Linux package smoke test | as a code PR. Electron and native-module bumps trigger macOS build |
-| `full-ci` label, manual dispatch | everything | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
-| Push to `main` | everything the push's own diff selects, plus the Linux package smoke test. A docs-only or unit-test-only push gets no build, E2E or Copilot SDK chunk jobs | macOS unit, plus macOS build if the push is macOS-relevant |
+| `full-ci` label, manual dispatch | everything, including the Linux package smoke test | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
+| Push to `main` | everything the push's own diff selects, plus the Linux package smoke test. A push whose diff doesn't select E2E (for example only docs, unit tests or stable-candidate files) gets no build, E2E or Copilot SDK chunk jobs | macOS unit, plus macOS build if the push is macOS-relevant |
 | Daily (cron 07:00 UTC) | everything, plus nightly Linux V8 coverage blobs merged by `coverage-summary` (`vitest --merge-reports`, #4530) and non-gating per-job slow unit-file step summaries (`scripts/ci/unit-slow-files-report.mjs`, partial visibility per job; #4810; scheduled Linux durations include V8 coverage instrumentation and are not comparable to uncovered benchmarks) | macOS unit and macOS build (when not paused). This catches runner-image and Xcode drift that no change would trigger, for about 12 macOS minutes a day. |
 | `stable-candidate.yml`, dispatched by hand | Linux and Windows package and launch | macOS package and launch. Nothing else runs, and nothing in Validate starts it |
 
@@ -47,7 +47,7 @@ A PR is **Windows-relevant** when it changes `.github/workflows/`, `scripts/ci/`
 
 **Labels:** only the `full-ci` label starts a run. Any other label gets its own concurrency group, so it can't cancel a run in progress, and it stops at the `changes` job.
 
-**Concurrency:** `validate.yml` groups runs by ref and event. A new push to a PR cancels that PR's in-progress run. Pushes to `main` share one group with `cancel-in-progress: false`, so one run executes and at most one waits; a newer push replaces the waiting run, which ends `cancelled` without starting a job. Scheduled runs use their own group and never queue behind a `main` push. Per-SHA coverage on `main` is therefore not guaranteed: a commit that lands while another is waiting may never get a run. The next run checks out a tree that contains it, so lint, typecheck and unit tests cover the combined code, but the Plan step classifies only that run's own push (`before` to the new head). If that push is docs-only or unit-test-only, the replaced commit's app change gets no E2E until a later app-changing push or the daily run: on 2026-12-07 UTC the pending run for `741677ad7` (app code) was replaced, and the test-only `f00d7a144` ran without E2E. We keep this because it bounds runner use and never kills a `main` run that is already in flight. On 2026-12-06 `1bee1955b`, `c8684884a` and `036cd381a` queued behind `74579f411` and were cancelled with no jobs started, while `977a40d17` ran in full.
+**Concurrency:** `validate.yml` groups runs by ref and event. A new push to a PR cancels that PR's in-progress run. Pushes to `main` share one group with `cancel-in-progress: false`, so one run executes and at most one waits; a newer push replaces the waiting run, which ends `cancelled` without starting a job. Scheduled runs use their own group and never queue behind a `main` push. Per-SHA coverage on `main` is therefore not guaranteed: a commit that lands while another is waiting may never get a run. The next run checks out a tree that contains it, so lint, typecheck and unit tests cover the combined code, but the Plan step classifies only that run's own push (`before` to the new head). If that push's diff doesn't select E2E, the replaced commit's app change gets no E2E until a later app-changing push or the daily run: on 2026-12-07 UTC the pending run for `741677ad7` (app code) was replaced, and the test-only `f00d7a144` ran without E2E. We keep this because it bounds runner use and never kills a `main` run that is already in flight. On 2026-12-06 `1bee1955b`, `c8684884a` and `036cd381a` queued behind `74579f411` and were cancelled with no jobs started, while `977a40d17` ran in full.
 
 ## Windows unit isolation
 
@@ -96,8 +96,8 @@ also remains identical. Use the normal local test gate for this check.
 
 The `changes` job classifies the diff with `node scripts/ci/classify-changes.mjs`. For a PR it diffs the base against the head; for a push to main it diffs `before` against the new head. With no usable base, for example a new branch, it runs everything. The step summary prints the decision and the reason.
 
-- **Docs-only:** everything under `docs/`, top-level `*.md`, `.github` templates, or `LICENSE`. `paths-ignore` skips these PRs before any runner starts. Markdown under `src/` is bundled app content, so it doesn't count as docs.
-- **E2E:** every change except docs and unit tests (`*.test.ts(x)`, `__fixtures__`, `__mocks__`, `test/`). A helper under `test/` that an E2E file imports counts as an E2E change.
+- **Docs-only:** everything under `docs/`, top-level `*.md`, `.github/ISSUE_TEMPLATE/`, markdown directly under `.github/`, or `LICENSE`. The PR trigger's `paths-ignore` lists all of these except markdown directly under `.github/`. A PR whose files are all on that list starts no runner. One that touches markdown directly under `.github/` still starts Validate, and if the rest is docs too, the classifier selects no E2E and no macOS build. Pushes have no `paths-ignore`. Markdown under `src/` is bundled app content, so it doesn't count as docs.
+- **E2E:** every change except docs, unit tests (`*.test.ts(x)`, `__fixtures__`, `__mocks__`, `test/`) and stable-candidate-only files. Two kinds of test change still select it: a helper under `test/` that an E2E file imports, and a native add-on test (`*.linux-native.test.ts`, `*.windows-native.test.ts`), which needs the build job's add-on. The stable-candidate-only files are `.github/workflows/stable-candidate.yml`, `scripts/ci/stable-candidate.mjs`, `scripts/ci/stable-candidate-lib.mjs` and `scripts/ci/stable-candidate.test.ts`; they select neither E2E nor the macOS build.
 - **macOS build:** any one of these.
   - **A packaging input:** `forge.config.ts`, `entitlements.plist`, `scripts/fix-node-pty.js` or `.icns` icons.
   - **Window and app chrome:** `src/main/menu.ts` (the app menu) and anything under `src/renderer/chrome/`.
@@ -203,7 +203,11 @@ This section describes the jobs as configured. Both are skipped while macOS is p
 
 The table below shows where every behaviour the old macOS legs tested is covered now. "Before" is the PR matrix before #1984, which ran typecheck, unit, E2E and Annex E2E on macOS for every PR.
 
-Where a row says Windows runs "every PR", read it as: on every push to `main`, daily, and on Windows-relevant or `full-ci` PRs ("Where Windows and macOS run").
+Where a Linux or Windows row says "every PR", the Plan step still selects by job:
+
+- **Linux typecheck and unit tests:** every PR that `paths-ignore` doesn't skip.
+- **E2E rows** (core, Annex, Chat, Stable mode, layout default, Classic): only where E2E is selected. A PR or a push to `main` selects it from its own diff, so a docs, unit-test-only or stable-candidate-only change gets none ([Deciding what a change needs](#deciding-what-a-change-needs)). `full-ci`, manual and daily runs always select it.
+- **Windows jobs:** only on Windows-relevant or `full-ci` PRs, pushes to `main`, manual runs and the daily run ("Where Windows and macOS run"). Windows E2E needs E2E selected as well.
 
 | Previously tested on macOS, on every PR | Now covered by | Why that's equivalent |
 |---|---|---|
@@ -268,19 +272,19 @@ Times are active job execution (`started_at` to `completed_at`). Median per-job 
 | `Unit + Component Tests` (shard 1/2, 2/2) | Linux | 9.1 / 10.2 / 12.9 (1/2); 8.6 / 12.1 / 13.3 (2/2) | Standard config, 2 shards; typical PR long pole |
 | `Heavy Unit Tests` (`producer`, `transfer`) | Windows | 7.8 / 11.6 / 12.1 (`producer`); 6.5 / 9.5 / 11.5 (`transfer`) | 9 files each, `--maxWorkers=2` |
 | `Build app` | Windows / Linux | 4.8 / 6.4 / 7.4 (W); 3.9 / 5.5 / 6.0 (L) | Runs once per OS (`CLUBHOUSE_STANDALONE_TYPECHECK=1`) |
-| `Linux Package Smoke Test` | Linux | 5.6 / 6.4 / 7.6 | `main`, daily, `full-ci`, Dependabot only |
+| `Linux Package Smoke Test` | Linux | 5.6 / 6.4 / 7.6 | `main`, daily, manual, `full-ci`, Dependabot only |
 | `E2E Tests` (3 shards) | Windows / Linux | 3.2–5.8, shard meds 4.4–4.6 (W); 3.0–4.5, shard meds 3.3–4.0 (L) | 36 specs at the sampled commits (`e2e/e2e-shards.mjs`) |
-| `Annex E2E Tests` (6 shards) | Windows / Linux | 2.6–4.9, shard 1/6 med 4.1, 2–6/6 meds 3.3–3.5 (W); 1.5–3.2, shard 1/6 med 3.0, 2–6/6 meds 1.7–2.4 (L) | 24 specs; shard 1/6 is solo `agents-across-machines.spec.ts` |
+| `Annex E2E Tests` (6 shards) | Windows / Linux | 2.6–4.9, shard 1/6 med 4.1, 2–6/6 meds 3.3–3.5 (W); 1.5–3.2, shard 1/6 med 3.0, 2–6/6 meds 1.7–2.4 (L) | 24 specs at the sampled commits (23 as of 2026-12-07); shard 1/6 is solo `agents-across-machines.spec.ts` |
 | `Chat E2E Tests` (3 shards) | Windows / Linux | 2.8–4.4, shard meds 3.3–3.8 (W); 1.7–2.9, shard meds 2.1–2.8 (L) | 22 specs (`e2e/chat-shards.mjs`) |
 | `Stable-mode E2E Tests` | Windows / Linux | 2.2 / 2.7 / 3.2 (W); 1.8 / 1.9 / 2.6 (L) | 2 specs (`stable-mode`, `layout-default`) |
-| `Classic layout E2E Tests` (1 shard) | Windows / Linux | 2.2 / 2.8 / 3.2 (W); 1.9 / 2.1 / 2.3 (L) | 6 specs (`e2e/classic-specs.mjs`) |
+| `Classic layout E2E Tests` (1 shard) | Windows / Linux | 2.2 / 2.8 / 3.2 (W); 1.9 / 2.1 / 2.3 (L) | 6 specs at the sampled commits (7 as of 2026-12-07; `e2e/classic-specs.mjs`) |
 | `Copilot SDK chunk` | Windows / Linux | 2.2 / 2.6 / 3.0 (W); 2.2 / 2.5 / 2.6 (L) | Static bundle + staged native check; skips Electron download |
 | `Typecheck + API surface` | Linux | 1.1 / 2.7 / 3.3 | Pre-warm `47586846960`–`47597888025`: `2.4–3.3 min` (`144–195s`); first warm post-#4817 `main` run `47599128354`: **1.1 min (67s)** (warm PR `47600495422`: **1.2 min, 69s**) |
 | `ESLint (errors only)` | Linux | 0.7 / 0.7 / 2.0 | Warm cache: `0.7–0.9 min` (`39–55s`; PR sample `0.7–0.9 min`); cold rebuild on `47599128354` (#4822 changed ESLint rules): **2.0 min (121s)** |
 | `Codex app-server schema drift` | Linux | 0.25 / 0.28 / 0.30 | Vendored binding check |
 | `Plan the run` / `Workflow lint (actionlint)` | Linux | 0.23 / 0.24 / 0.30 (`Plan`); 0.10 / 0.15 / 0.23 (`actionlint`) | Fast gating setup and workflow lint |
 
-Compared with the 2026-10-16 baseline below (~560 unit files, ~28 E2E specs), the test suite has grown to **2,077 unit files** (the count recorded in the earlier documentation snapshot; the current count and how it is made are in the [Coverage map](#coverage-map)) and **87 E2E specs** across more parallel E2E jobs (including 6 Annex shards, 3 Chat shards, Stable-mode and Classic layout). Total runner-minutes are therefore higher (`~69` Linux runner-min on an ordinary PR; `~181` Linux+Windows runner-min on `main`), and **unit shards (~10–13 min)**—rather than `build` + E2E—are now the typical wall-clock long pole.
+Compared with the 2026-10-16 baseline below (~560 unit files, ~28 E2E specs), the test suite has grown to **2,077 unit files** (the count recorded in the earlier documentation snapshot; the current count and how it is made are in the [Coverage map](#coverage-map)) and **88 E2E specs** at the sampled `main` commits (87 as of 2026-12-07) across more parallel E2E jobs (including 6 Annex shards, 3 Chat shards, Stable-mode and Classic layout). Total runner-minutes are therefore higher (`~69` Linux runner-min on an ordinary PR; `~181` Linux+Windows runner-min on `main`), and **unit shards (~10–13 min)**—rather than `build` + E2E—are now the typical wall-clock long pole.
 
 ## Historical baseline (2026-10-16, pre-#1984 / #1984 transition)
 
@@ -389,7 +393,7 @@ The job is green only if every result ran and passed. If CDP can't connect, `mai
 
 **Artifact:** results, provenance and logs for 7 days, checked to hold no app, archive or installer.
 
-**CI budget:** nothing depends on it, so it can't lengthen the long pole. It costs one macOS job per dispatch, of up to 45 minutes. A PR touching only its files runs lint, workflow lint, typecheck and unit tests, with no E2E and no macOS build.
+**CI budget:** nothing depends on it, so it can't lengthen the long pole. It costs one macOS job per dispatch, of up to 45 minutes. A PR touching only the [stable-candidate-only files](#deciding-what-a-change-needs) runs lint, workflow lint, Codex schema drift, typecheck and unit tests, Windows unit jobs included (those paths are Windows-relevant), with no E2E and no macOS build.
 
 ## Unsigned desktop integration artifacts
 
