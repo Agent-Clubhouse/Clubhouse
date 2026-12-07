@@ -103,6 +103,33 @@ describe('GroupProjectDetailsSection outcomes', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Not saved. Studio Mac refused this change');
     expect(screen.getByLabelText('Name')).toHaveValue('Nope');
   });
+
+  it('a change whose outcome is unknown never says "Not saved.", and reads its status again (#5076)', async () => {
+    useGroupProjectStore.setState({ projects: [copy], loaded: true, loadError: null, operations: {} });
+    let sent = false;
+    const read = vi.spyOn(api(), 'getOperations').mockImplementation(async () => ({
+      operations: sent ? [{ ...waiting(), outcome: { status: 'unknown' as const, since, reason: 'unconfirmed' } }] : [], omittedQueued: 0,
+    }));
+    // As it arrives over IPC: the error's name and message only, never its code.
+    vi.spyOn(api(), 'update').mockImplementation(async () => {
+      sent = true;
+      throw new Error("Error invoking remote method 'group-project:update': GroupProjectHostError: The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.");
+    });
+    render(<GroupProjectDetailsSection project={copy} />);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    const before = read.mock.calls.length;
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Release 2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Outcome unknown. The host may have applied this change.');
+    expect(alert).not.toHaveTextContent(/Not saved|GroupProjectHostError|remote method/);
+    expect(await screen.findByText('Details change: Unknown')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Dismiss unknown details change' })).toBeInTheDocument();
+    expect(read.mock.calls.length).toBeGreaterThan(before);
+    expect(read).toHaveBeenLastCalledWith(GP);
+    expect(screen.getByLabelText('Name')).toHaveValue('Release 2');
+  });
 });
 
 describe('GroupProjectDetailsSection scope on a copy (#3999)', () => {
