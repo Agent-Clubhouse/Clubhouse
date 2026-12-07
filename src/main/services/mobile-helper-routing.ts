@@ -81,6 +81,17 @@ async function agentUse(agentId: string, info: AgentLookup): Promise<HelperRouti
 }
 
 /**
+ * The settings as a phone may see them: a local cooldown's reset is never sent as
+ * the provider's `resetsAt`. Every response that carries settings goes through here.
+ */
+function forPhone(settings: HelperRoutingSettings): HelperRoutingSettings {
+  const providers = Object.fromEntries(
+    Object.entries(settings.providers).map(([providerId, entry]) => [providerId, { ...entry, quota: maskSyntheticQuotaView(providerId, entry.quota) }]),
+  );
+  return { ...settings, providers };
+}
+
+/**
  * The route's body. No `agentId` or `projectId` reads app-wide. Either way every
  * label family comes back, so a client can cache them once per revision.
  * `projectId` or `agentId` adds that project's Auto setting; model lists are the CLI's own.
@@ -99,16 +110,15 @@ export async function mobileHelperRouting(options: { projectPath?: string; agent
       ...(options.agent && policy && { agent: { config: options.agent.config, policy } }),
     },
   });
-  // Never export a local fallback cooldown reset over Annex as a provider-reported resetsAt.
+  const masked = forPhone(raw);
   const providers = Object.fromEntries(
-    Object.entries(raw.providers).map(([providerId, entry]) => {
-      const quota = maskSyntheticQuotaView(providerId, entry.quota);
+    Object.entries(masked.providers).map(([providerId, entry]) => {
       // From the masked view, so a window whose reset is only a local cooldown gets none.
-      const projections = providerQuotaProjections(providerId, quota);
-      return [providerId, { ...entry, quota, ...(Object.keys(projections).length > 0 && { projections }) }];
+      const projections = providerQuotaProjections(providerId, entry.quota);
+      return [providerId, { ...entry, ...(Object.keys(projections).length > 0 && { projections }) }];
     }),
   );
-  const settings: HelperRoutingSettings = { ...raw, providers };
+  const settings: HelperRoutingSettings = { ...masked, providers };
   if (!options.agentId) return settings;
   return { ...settings, agent: await agentUse(options.agentId, options.agent) };
 }
@@ -137,14 +147,14 @@ export async function runHelperRoutingUpdate(
   }
   assertAuthorized();
   try {
-    return await updateHelperPresets(
+    return forPhone(await updateHelperPresets(
       { revision: command.revision, cells: command.cells, reset: command.reset, ...(command.auto !== undefined && { auto: command.auto }), ...(command.copilotAuto !== undefined && { copilotAuto: command.copilotAuto }), ...(command.autoBudgetPolicy !== undefined && { autoBudgetPolicy: command.autoBudgetPolicy }) },
       { surface: 'mobile', ...(projectPath && { projectPath }) },
-    );
+    ));
   } catch (err) {
     if (!(err instanceof HelperRoutingError)) throw err;
     throw new MobileControlError(err.code, STATUS[err.code], 'rejected', err.message,
-      err.settings ? { revision: err.settings.revision, settings: err.settings } : undefined);
+      err.settings ? { revision: err.settings.revision, settings: forPhone(err.settings) } : undefined);
   }
 }
 

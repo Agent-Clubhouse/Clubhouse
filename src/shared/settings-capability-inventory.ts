@@ -379,7 +379,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/cli-install.ts","sha256":"762d10b03a2b515b95713b1c1afe80f067f0767068b23bdae32f30ff4b326e2a"},
     {"file":"src/main/services/annex-helper-settings-host.ts","sha256":"84e1cceada7f1f045862221ed8bb0d80fcb97d6d13aa49897a6da90175290abe"},
     {"file":"src/main/services/annex-helper-settings.ts","sha256":"bad7b0c30a2aa0b0d8449119d5d38c3a4e2e7bf8a51650caa1b7c79e55d73b06"},
-    {"file":"src/main/services/mobile-helper-routing.ts","sha256":"f377fb99a79a90b75b7ecfbb3072b48c2a85c4f50932058abf7f9610c26a3f19"},
+    {"file":"src/main/services/mobile-helper-routing.ts","sha256":"c07dcdc2ad2edc5cb9c1be868703e6839d64a9ac8f15a54fd6c92b563eb16f35"},
     {"file":"src/main/services/clubhouse-mcp/tools/helper-preset-tools.ts","sha256":"7cf18214ba858e27f37e48e81477b7453844c02e1974dfa8157880b57db9cfb0"},
     {"file":"src/main/services/disposed-helper-cleanup.ts","sha256":"2f7eafa13ed7d798c1c44da9b139fef6bea45230a3e0069909fc83bb4551c281"},
     {"file":"src/main/services/dispatcher-federation-lead.ts","sha256":"daef364130bbbff1811b1a14226550cce90777ce68ae0b2b1c6484db6e773e25"},
