@@ -385,7 +385,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher-federation-lead.ts","sha256":"46fdd9c3a7ccf7085a6848bd7cdff35e85d46f49f08a49cbcc4146ddc6fde558"},
     {"file":"src/main/services/agent-provider-control.ts","sha256":"d2b5866dd00daf7de997cc2855cd3c96605e81eb56d1d49ff9b9daaac2022ed2"},
     {"file":"src/main/services/orchestration-policy.ts","sha256":"6920fee2d6a46e7c39f2031de2d2ae06aba2bd78a442bb460ae67666dfc39d66"},
-    {"file":"src/main/services/dispatcher/dispatcher-settings.ts","sha256":"c486d35ee4689e96c5bc0a05448db59400a456811ca9d4e472cdd319b07f4e91"},
+    {"file":"src/main/services/dispatcher/dispatcher-settings.ts","sha256":"a36fe8b2d308013c0fd75a9813821af2435b682bd875dadbd851743b0db8dd52"},
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"d893253e7e5859a0fc47c2fee8a16ba43ac0e7a0993ee247011352386f0fcbad"},
     {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"c930b56653fbb4206335d8298e1819cf4c63f875283de6a21976c8fae9e3e96f"},
