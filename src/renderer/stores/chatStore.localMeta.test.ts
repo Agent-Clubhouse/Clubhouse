@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { ChatCapabilities, ChatEvent, ChatEventDataMap, ChatEventType, ChatRuntimeSessionMeta } from '../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
-import { holdChatItems, releaseUnviewedChatItems, resetChatItemHolders, setChatItemRelease, useChatStore, withLocalSessionMeta, createChatViewState } from './chatStore';
+import { holdChatItems, releaseUnviewedChatItems, resetChatItemHolders, setChatItemRelease, useChatStore, withLocalSessionMeta, withRemoteMeta, createChatViewState } from './chatStore';
 
 /**
  * A long local session read from the end (#4550 pages) can start after its
@@ -119,5 +119,14 @@ describe('local chat page cut after its session_started', () => {
     expect(filled.capabilities).toEqual(CAPS);
     const started = { ...page, driver: 'claude_agent_sdk' as const, capabilities: { ...CAPS, images: false } };
     expect(withLocalSessionMeta(started, meta()).capabilities?.images).toBe(false);
+  });
+
+  it("replaces a remote page's partial capabilities when the page has no session_started, and keeps a started page's", () => {
+    const remoteCaps = { ...CAPS } as unknown as Record<string, unknown>;
+    // session_info merged over MINIMAL: not MINIMAL itself, but still images:false.
+    const partial = { ...createChatViewState(AGENT), sessionId: 's1', capabilities: { ...MINIMAL_CHAT_CAPABILITIES, steer: true } };
+    expect(withRemoteMeta(partial, { sessionId: 's1', capabilities: remoteCaps }).capabilities?.images).toBe(true);
+    const started = { ...partial, driver: 'claude_agent_sdk' as const, capabilities: { ...CAPS, images: false } };
+    expect(withRemoteMeta(started, { sessionId: 's1', capabilities: remoteCaps }).capabilities?.images).toBe(false);
   });
 });

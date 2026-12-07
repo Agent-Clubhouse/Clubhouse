@@ -1337,7 +1337,7 @@ export function resetChatItemHolders(): void {
  * capabilities and slash commands from before the page, and the picker lists.
  * What the events did carry wins.
  */
-function withRemoteMeta(state: ChatViewState, meta: RemoteChatMeta): ChatViewState {
+export function withRemoteMeta(state: ChatViewState, meta: RemoteChatMeta): ChatViewState {
   const controls = meta.chatControls ?? {};
   const next = { ...state };
   if (!state.sessionId && meta.sessionId) next.sessionId = meta.sessionId;
