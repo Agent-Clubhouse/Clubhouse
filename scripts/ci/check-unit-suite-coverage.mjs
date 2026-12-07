@@ -12,15 +12,19 @@ const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
 /**
  * Bounded real-I/O family currently classified into the named `io` project (#4526):
  * cohesive `*.git.test.ts` suites under `src/main/` (including the real-Git
- * `handoff-*` and `agent-runtime/checkpoint*` families) that spawn real `git`
+ * `handoff-*`, `agent-runtime/checkpoint*` and `agent-creation*` families) that spawn real `git`
  * and share `main`'s exact aliases (`ws` mocked) and `setupFiles`.
  */
 export const COVERED_IO_FAMILY_PATTERN = /\.git\.test\.ts$/;
 export const COVERED_HANDOFF_FAMILY_PATTERN = /^src\/main\/services\/handoff-.*\.test\.ts$/;
 export const COVERED_CHECKPOINT_FAMILY_PATTERN = /^src\/main\/services\/agent-runtime\/checkpoint.*\.test\.ts$/;
+// `agent-creation.test.ts` (mocked `child_process`) is a family member that must stay in `main`;
+// only the exact `agent-creation` stem or `agent-creation-`/`agent-creation.` prefixes belong here.
+export const COVERED_AGENT_CREATION_FAMILY_PATTERN = /^src\/main\/services\/agent-creation(?:[-.][^/]*)?\.test\.ts$/;
 const COVERED_REAL_GIT_FAMILIES = [
   { name: 'handoff', pattern: COVERED_HANDOFF_FAMILY_PATTERN },
   { name: 'checkpoint', pattern: COVERED_CHECKPOINT_FAMILY_PATTERN },
+  { name: 'agent-creation', pattern: COVERED_AGENT_CREATION_FAMILY_PATTERN },
 ];
 export const REAL_GIT_IMPORT_PATTERN = /(?:from\s+|import\s*\(\s*)['"](?:node:)?child_process['"]|from\s+['"][^'"]*test\/git-fixture['"]/;
 export const REAL_GIT_EXEC_PATTERN = /(?:(?:execFile|spawn)(?:Sync)?|promisify\s*\(\s*execFile\s*\))\s*\(\s*['"]git['"]|\b(?:exec|execute)(?:Sync)?\s*\(\s*['"`]git(?:\b|['"`])|from\s+['"][^'"]*test\/git-fixture['"]/;

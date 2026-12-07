@@ -221,6 +221,14 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     expect(ioFiles).toContain('src/main/services/handoff-git-receive.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-secret-snapshot.git.test.ts');
     expect(ioFiles).toContain('src/main/services/handoff-snapshot-stream.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/agent-creation-defaults.git.test.ts');
+    expect(ioFiles).toContain('src/main/services/agent-creation-gitignore.git.test.ts');
+    expect(ioFiles).not.toContain('src/main/services/agent-creation.test.ts');
+    expect(defaultKeys).toContain('io:src/main/services/agent-creation-defaults.git.test.ts');
+    expect(defaultKeys).toContain('io:src/main/services/agent-creation-gitignore.git.test.ts');
+    expect(defaultKeys).toContain('main:src/main/services/agent-creation.test.ts');
+    expect(poolKeys).toContain('io:src/main/services/agent-creation-defaults.git.test.ts');
+    expect(poolKeys).toContain('main:src/main/services/agent-creation.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/agent-runtime/checkpoints.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/git-watcher.git.test.ts');
     expect(poolKeys).not.toContain('io:src/main/services/handoff-host-transfer.git.test.ts');
@@ -329,6 +337,34 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
           : readRealGit(file)
       ),
     })).toThrow(/Real-git checkpoint suite .* must be classified as \*\.git\.test\.ts in project io/);
+
+    // Planted family-scoped leak: real-git agent-creation*.test.ts file left in main instead of *.git.test.ts in io.
+    expect(() => assertIoFamilyInventory([
+      'io:src/main/services/git-watcher.git.test.ts',
+      'main:src/main/services/agent-creation-leaked.test.ts',
+    ], {
+      readSource: (file) => (
+        file === 'src/main/services/agent-creation-leaked.test.ts'
+          ? "import { execFileSync } from 'child_process';\nexecFileSync('git', ['init']);"
+          : readRealGit(file)
+      ),
+    })).toThrow(/Real-git agent-creation suite .* must be classified as \*\.git\.test\.ts in project io/);
+
+    // Family controls: the mocked sibling (child_process import + mock, no real git call), a sibling that only
+    // mentions git in text, and a similarly named file outside the family must stay in main without failing.
+    const agentCreationControls: Record<string, string> = {
+      'src/main/services/agent-creation.test.ts': "import { vi } from 'vitest';\nvi.mock('child_process', () => ({\n  execFile: vi.fn((_file: string, args: string[], opts: object, cb: () => void) => cb()),\n}));\nimport { execFile } from 'child_process';\nexpect(vi.mocked(execFile).mock.calls[0][0]).toBe('git');",
+      'src/main/services/agent-creation-notes.test.ts': "const note = \"execFileSync('git', ['worktree', 'add'])\";\nconst other = 'git init';",
+      'src/main/services/agent-creation-service-extra.test.ts': "import { vi } from 'vitest';\nvi.mock('child_process');\nconst msg = 'git worktree add failed';",
+      'src/main/services/agent-creations.test.ts': "import { execFileSync } from 'child_process';\nexecFileSync('git', ['init']);",
+    };
+    expect(assertIoFamilyInventory([
+      'io:src/main/services/agent-creation-defaults.git.test.ts',
+      ...Object.keys(agentCreationControls).map((file) => `main:${file}`),
+    ], {
+      readSource: (file) => agentCreationControls[file] ?? readRealGit(file),
+    })).toEqual(['src/main/services/agent-creation-defaults.git.test.ts']);
+    expect(hasRealGitEvidence(agentCreationControls['src/main/services/agent-creation.test.ts'])).toBe(false);
 
     // Scoped-guard control: real-git suites outside the covered handoff/checkpoint families are not swept globally.
     expect(assertIoFamilyInventory([
