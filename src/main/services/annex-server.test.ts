@@ -5380,8 +5380,10 @@ describe('annex-server', () => {
       if (auth === 'mtls') annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
       annexServer._testing.wss!.emit('connection', ws);
       await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      // What the first frame was, for a case that needs the real snapshot rather than a failed build's error.
+      const firstFrameType = JSON.parse(ws.send.mock.calls[0][0]).type as string;
       ws.send.mockClear();
-      return ws;
+      return Object.assign(ws, { firstFrameType });
     }
 
     it('binds telemetry hello identities to one authenticated socket and ignores bearer/legacy input', async () => {
@@ -5466,7 +5468,15 @@ describe('annex-server', () => {
     });
 
     it('refreshes the snapshot only after the woken agent registers as running, then acknowledges the wake (#4519)', async () => {
+      // A snapshot build reads these, and the suite's mock reset leaves them returning nothing.
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
       const ws = await connect();
+      // A failed first build would hold this socket's frames back and block later snapshots.
+      expect(ws.firstFrameType).toBe('snapshot');
       const { wss } = annexServer._testing;
       wss!.clients.add(ws as never);
       try {
