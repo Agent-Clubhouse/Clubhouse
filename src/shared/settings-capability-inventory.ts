@@ -324,7 +324,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
   "contractSources": [
     {"file":"src/shared/provider-usage.ts","sha256":"b30242ce11b6ba7ef2fc27fb9c1732a99f26dc5747dd2a0ec7927dcc2a658047"},
     {"file":"src/main/services/provider-usage.ts","sha256":"602c9e4531f24aaf8702511f75d836cad97df4c2ea79b9fa4e4f14370aefe2ec"},
-    {"file":"src/main/services/usage-summary.ts","sha256":"0f106fbb43c44431d52efadb89aff852d6c1c06924ad4ca8df6029d546933e31"},
+    {"file":"src/main/services/usage-summary.ts","sha256":"110ea1435a9386065379157caae9988a38c6e3cf263619b5ffd6ff1f7f7a1893"},
     {"file":"src/main/services/provider-quota.ts","sha256":"7c078d0680ff93d57caf25acc0497e01eee8a5c89a9a193806e1925b5a4b5c05"},
     {"file":"src/main/services/helper-routing.ts","sha256":"be67e8f3143e1daf7db9c35d42237871bef1fa20e87134e46b622ca854ae657b"},
     {"file":"src/main/services/clubhouse-mcp/tools/provider-usage-tools.ts","sha256":"e5e961216955b807319f69b684a7d15a90b97b4cda82e312e3f46859d8698920"},
@@ -379,7 +379,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/cli-install.ts","sha256":"762d10b03a2b515b95713b1c1afe80f067f0767068b23bdae32f30ff4b326e2a"},
     {"file":"src/main/services/annex-helper-settings-host.ts","sha256":"84e1cceada7f1f045862221ed8bb0d80fcb97d6d13aa49897a6da90175290abe"},
     {"file":"src/main/services/annex-helper-settings.ts","sha256":"bad7b0c30a2aa0b0d8449119d5d38c3a4e2e7bf8a51650caa1b7c79e55d73b06"},
-    {"file":"src/main/services/mobile-helper-routing.ts","sha256":"f2486bca09f519b42d4f594a92cf345248cf39b138146bb38edcad96af6a9536"},
+    {"file":"src/main/services/mobile-helper-routing.ts","sha256":"f377fb99a79a90b75b7ecfbb3072b48c2a85c4f50932058abf7f9610c26a3f19"},
     {"file":"src/main/services/clubhouse-mcp/tools/helper-preset-tools.ts","sha256":"7cf18214ba858e27f37e48e81477b7453844c02e1974dfa8157880b57db9cfb0"},
     {"file":"src/main/services/disposed-helper-cleanup.ts","sha256":"2f7eafa13ed7d798c1c44da9b139fef6bea45230a3e0069909fc83bb4551c281"},
     {"file":"src/main/services/dispatcher-federation-lead.ts","sha256":"daef364130bbbff1811b1a14226550cce90777ce68ae0b2b1c6484db6e773e25"},

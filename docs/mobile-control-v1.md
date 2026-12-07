@@ -1277,7 +1277,7 @@ Rejections:
 
 ## Helper presets
 
-The model and effort a `difficulty` picks on each CLI (#2671), as Settings > Smart routing edits them. Fixtures: `helper-routing.json`, `helper-routing-helper.json`, `helper-routing-changed.json`, `commands/helperRouting.update.json`. The design, and what later stages add, is in `docs/helper-auto-routing.md`.
+The model and effort a `difficulty` picks on each CLI (#2671), as Settings > Smart routing edits them. Fixtures: `helper-routing.json`, `helper-routing-helper.json`, `helper-routing-changed.json`, `helper-routing-projections.json`, `commands/helperRouting.update.json`. The design, and what later stages add, is in `docs/helper-auto-routing.md`.
 
 Gate on `helperRouting` in capabilities. It lists only what works now, so don't offer anything it doesn't list. Offer Auto only when `modes` has `auto`.
 
@@ -1353,6 +1353,23 @@ The thresholds are starting proposals, not measured values. `known` means under 
 - Also fetch on returning to the foreground.
 
 A read still going returns `not_read` after at most 3 seconds, with a short `refreshAfterSeconds`. A refresh still going returns the last reading, with `0`. Fetching can't cause extra CLI reads: they are shared and cached for 5 minutes per provider, with a minute's wait after a failure. `helper-routing-quota.json` has whole responses for these under `fullResponses`, with the delay each one gives.
+
+### Usage projections
+
+Where each plan limit ends up at its recent burn rate (#5044), as Settings > Usage says it. A provider's entry has `projections` only when the desktop has one to give. Don't compute your own. Fixture: `helper-routing-projections.json`.
+
+```json
+"providers":{"codex-cli":{"quota":{…},"projections":{
+  "weekly":[{"lookback":"2h","newestAt":1800025200000,"outcome":"runs_out","earlyMs":219600000},{"lookback":"24h","newestAt":1800025200000,"outcome":"runs_out","earlyMs":221076923.0769043}],
+  "fiveHour":[{"lookback":"2h","newestAt":1800025200000,"outcome":"left","leftPercent":82}]}}}
+```
+
+- **Keys** match windows in the same entry's `quota`: `weekly`, `fiveHour`, `model:<name>` for a `modelWindows` entry, and `bucket:<group>|<window>|<bucket>` for a `buckets` entry. With `buckets`, only bucket keys appear. `otherWindows` never has one. Ignore a key you don't know.
+- **Each list** has one or two entries, one per `lookback` (`2h`, `24h`) with enough readings. `outcome` is `runs_out`, with `earlyMs`, how many milliseconds before the window's reset the limit would be reached (it can be fractional, so decode a number, not an integer; under 5 minutes, the desktop says about at the reset), or `left`, with `leftPercent` unused at the reset.
+- **newestAt** is epoch milliseconds, the newest reading behind it. Stop showing it 30 minutes later, measuring from `serverTime` as for `asOf` below, and once its window has reset.
+- **Absent** field, key or list: nothing to say, from too few readings, a limit already reached, a window with no percent or reset, or an older desktop. It is not a sign of spare capacity.
+
+Only this GET sends it. `helperRouting.update`'s result and a refusal's `settings` don't, so after replacing the page's data with those, fetch again to get them. Reading it needs nothing beyond the GET itself.
 
 ### Smart routing
 

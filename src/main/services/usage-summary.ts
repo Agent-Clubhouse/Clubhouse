@@ -3,13 +3,15 @@
  * lines of the local log folder, through the same aggregator as
  * scripts/usage-rollup.mjs, and each provider's plan limits through
  * provider-quota.ts (token-free, cached; nothing is read for a provider
- * whose limits can't be). Nothing here is exported or sent anywhere.
+ * whose limits can't be). Nothing here is exported; a paired client can read the
+ * summary, and the projections also come with its helper-routing read (#5044).
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import { createInterface } from 'readline';
 import { PROVIDER_DESCRIPTORS } from '../../shared/providers/descriptors';
-import { quotaBars, quotaProjections } from '../../shared/quota-pace';
+import type { QuotaView } from '../../shared/helper-routing';
+import { quotaBars, quotaProjections, type QuotaProjection } from '../../shared/quota-pace';
 import { rollupUsage } from '../../shared/usage-rollup.mjs';
 import type { UsageSummary, UsageSummaryDays, UsageSummaryProvider } from '../../shared/usage-summary';
 import { getLogDir } from '../telemetry/local-control';
@@ -68,6 +70,15 @@ export async function readUsageRecords(dir: string, since?: string): Promise<unk
   return out;
 }
 
+/**
+ * The burn-rate projections of one provider's reading, by window key
+ * (quota-pace.ts). Empty with too few readings. Settings > Usage and a phone's
+ * helper-routing read (#5044) both get theirs here, so they say the same.
+ */
+export function providerQuotaProjections(providerId: string, quota: QuotaView | undefined, history: typeof quotaHistory = quotaHistory, now: number = Date.now()): Record<string, QuotaProjection[]> {
+  return quota ? quotaProjections(quotaBars(quota), history(providerId), now) : {};
+}
+
 export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: string; now?: number; refreshQuota?: boolean; readQuota?: typeof readProviderQuota; windowTimes?: typeof peekQuotaWindowTimes; history?: typeof quotaHistory; linesRecorded?: boolean } = {}): Promise<UsageSummary> {
   const now = deps.now ?? Date.now();
   const since = new Date(now - (days - 1) * DAY_MS).toISOString().slice(0, 10);
@@ -91,7 +102,7 @@ export async function readUsageSummary(days: UsageSummaryDays, deps: { dir?: str
     const times = quota ? windowTimes(d.id) : {};
     const windowReadAt = Object.fromEntries(bars.flatMap((b) => (times[b.key] === undefined ? [] : [[b.key, new Date(times[b.key]).toISOString()]])));
     // Timed after the read, which may just have added a reading.
-    const projections = quota ? quotaProjections(bars, history(d.id), deps.now ?? Date.now()) : {};
+    const projections = providerQuotaProjections(d.id, quota, history, deps.now ?? Date.now());
     return {
       id: d.id, name: d.displayName, quotaKind, ...(quota && { quota }),
       ...(Object.keys(windowReadAt).length > 0 && { windowReadAt }),

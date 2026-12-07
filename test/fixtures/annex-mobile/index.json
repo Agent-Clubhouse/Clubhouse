@@ -94,6 +94,7 @@
     "helper-routing-auto.json",
     "helper-routing-changed.json",
     "helper-routing-helper.json",
+    "helper-routing-projections.json",
     "helper-routing-quota.json",
     "helper-routing.json",
     "icon-images.json",
