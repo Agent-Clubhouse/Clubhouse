@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { FolderSettingsPanel, clearFolderSettingIntentsForTesting, type FolderSettingsPort } from './RemoteFolderSettings';
 import type { FolderSettingRow } from '../../../shared/remote-folder-setting';
@@ -92,6 +92,7 @@ it('holds a new save for an unresolved setting, across remounts, until the origi
   await type('/host/second');
   const [held, free] = screen.getAllByRole('button', { name: 'Save on Studio Mac' });
   expect(held).toBeDisabled(); expect(screen.getByText(HELD)).toBeTruthy(); expect(screen.getByText(RELOAD)).toBeTruthy();
+  expect(screen.getByText(HELD).textContent?.trim()).toBe('Check the original outcome before saving this setting again. If it cannot be checked, reload the app to save again.');
   fireEvent.change(screen.getByLabelText('Dirs: Output for My project on Studio Mac'), { target: { value: '/host/other' } });
   expect(free).toBeEnabled();
   await check(); await screen.findByText(/The host applied the folder change/, undefined, WAIT);
@@ -136,6 +137,58 @@ it('keeps an applied result on screen when the read after a status check fails',
   await save(); await screen.findByText(MAY_HAVE_REACHED, undefined, WAIT);
   applyThenFailRead(); await check();
   await screen.findByText(READ_FAILED, undefined, WAIT); expect(screen.queryByText(MAY_HAVE_REACHED)).toBeNull();
+});
+
+/** The read that follows the next applied save stays open until the returned function fails it. */
+const holdNextResultRead = () => {
+  let fail!: (error: Error) => void;
+  vi.mocked(api.submit).mockImplementationOnce(async (_h, _t, a) => {
+    vi.mocked(api.read).mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    return receipt(a.operation);
+  });
+  return () => act(async () => fail(new Error('private read text')));
+};
+const readAgain = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Read folder settings again' })); });
+
+it('keeps the result when a manual read succeeds and the earlier read after the save then fails', async () => {
+  const failResultRead = holdNextResultRead();
+  render(<FolderSettingsPanel {...props()} />);
+  await save(); await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2), WAIT);
+  await readAgain(); expect(api.read).toHaveBeenCalledTimes(3);
+  await failResultRead();
+  expect(screen.getByText(READ_FAILED)).toBeTruthy(); expect(screen.getByRole('alert').textContent).toContain('could not be read');
+});
+
+it('keeps both results when two rows save close together and the first read fails last', async () => {
+  rows = [goobers, { target: { kind: 'plugin.directory', pluginId: 'dirs', scope: 'proj', key: 'dir' }, label: 'Dirs: Output', scope: 'My project', value: '', revision: 'e'.repeat(64) }];
+  vi.mocked(api.submit).mockImplementation(async (_h, _t, a) => receipt(a.operation));
+  const failResultRead = holdNextResultRead();
+  render(<FolderSettingsPanel {...props()} />);
+  await type('/host/instance');
+  const [first, second] = screen.getAllByRole('button', { name: 'Save on Studio Mac' });
+  fireEvent.click(first); await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2), WAIT);
+  fireEvent.change(screen.getByLabelText('Dirs: Output for My project on Studio Mac'), { target: { value: '/host/other' } });
+  fireEvent.click(second); await waitFor(() => expect(api.read).toHaveBeenCalledTimes(3), WAIT);
+  await waitFor(() => expect(screen.getAllByText(/The host applied the folder change/)).toHaveLength(2), WAIT);
+  await failResultRead();
+  expect(screen.getAllByText(READ_FAILED)).toHaveLength(2);
+});
+
+it('keeps the result when a manual read fails while the read after the save is still open', async () => {
+  const failResultRead = holdNextResultRead();
+  render(<FolderSettingsPanel {...props()} />);
+  await save(); await waitFor(() => expect(api.read).toHaveBeenCalledTimes(2), WAIT);
+  vi.mocked(api.read).mockRejectedValueOnce(new Error('offline')); await readAgain();
+  expect(screen.getByText(READ_FAILED)).toBeTruthy();
+  await failResultRead(); expect(screen.getByText(READ_FAILED)).toBeTruthy();
+});
+
+it('does not blame the host for a change this app finds invalid', async () => {
+  vi.mocked(api.review).mockRejectedValueOnce(new Error("Error invoking remote method 'x': Error: folder_setting_invalid"));
+  render(<FolderSettingsPanel {...props()} />);
+  await save();
+  expect((await screen.findByRole('alert', undefined, WAIT)).textContent?.trim()).toBe('Not sent. This folder path is not valid.');
+  expect(api.submit).not.toHaveBeenCalled();
 });
 
 it('still clears the rows when a read with no result to show fails', async () => {

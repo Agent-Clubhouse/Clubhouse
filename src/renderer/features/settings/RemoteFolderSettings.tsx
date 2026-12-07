@@ -75,6 +75,8 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
       // `posted` includes a submit this app refused before sending, so it cannot claim the change was sent.
       if (failed?.posted) setError('This change may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.');
       else if (!failed?.code || /_(busy|invalid_response|transport_retired)$/.test(failed.code)) setError('The host review did not finish, so this change was not sent. Read the current host state and choose again.');
+      // This app refuses an invalid change before the host is contacted, so the host is not named.
+      else if (failed.code === 'folder_setting_invalid') setError('Not sent. This folder path is not valid.');
       else setError(`Not sent. ${describeRefusal(failed.code, 'folder')}`);
     } finally { if (live(t)) setBusy(false); }
   };
@@ -98,7 +100,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
       {row.check && <span className={row.check.ok ? 'text-ctp-success' : 'text-ctp-error'}> {row.check.ok ? 'The host found a Goobers instance root here.' : row.check.message ?? 'The host did not find a Goobers instance root here.'}</span>}
       {message && <span role="status"> {message}{stale && ' Reading the settings again failed.'}</span>}
       {error && <span role="alert" className="text-ctp-error"> {error}</span>}
-      {held && !busy && <span> Check the original outcome before saving this setting again.</span>}
+      {held && !busy && <span> Check the original outcome before saving this setting again. If it cannot be checked, reload the app to save again.</span>}
       {unresolved && <span> If you reload the app, you can no longer check this outcome.</span>}</span>}>
     <input id={id} type="text" value={draft} placeholder={`Path on ${label}`} disabled={busy || !connected} maxLength={4096}
       onChange={e => setDraft(e.target.value)} className={`${settingsInput} w-[240px] font-mono`} aria-label={`${row.label}${row.scope === 'App' ? '' : ` for ${row.scope}`} on ${label}`} />
@@ -111,24 +113,29 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
   host: string; label: string; generation: string; connected: boolean; api?: FolderSettingsPort;
 }) {
   const [view, setView] = useState<FolderSettingsView>();
-  // The rows a result was reported on. If the read after it fails they stay on screen, not saveable, so the result does too.
+  // The last rows read, kept on screen (not saveable) when a read fails while a reported result is still being read back.
   const [kept, keep] = useState<FolderSettingsView>();
   const lastRead = useRef<FolderSettingsView | undefined>(undefined);
+  const readingResults = useRef(0);
   const [error, setError] = useState<string>();
   const token = useRef(Symbol());
   const lifetime = JSON.stringify([host, generation, connected]);
   const read = async (t = token.current) => {
-    try { const next = await api.read(host); if (token.current === t) { lastRead.current = next; setView(next); keep(undefined); setError(undefined); } }
+    let failed = true;
+    try { const next = await api.read(host); failed = false; if (token.current === t) { lastRead.current = next; setView(next); keep(undefined); setError(undefined); } }
     catch {
-      // telemetry-exempt: no host path or private error is shown. Rows kept for a reported result stay on screen.
+      // telemetry-exempt: no host path or private error is shown.
       if (token.current === t) { setView(undefined); setError(`Folder settings could not be read on ${label}. It may be offline or need an update.`); }
+    } finally {
+      // Same render as the failure, so the editor holding a result never unmounts, whichever read failed.
+      if (failed && token.current === t && readingResults.current > 0) keep(lastRead.current);
     }
   };
   useEffect(() => {
     token.current = Symbol(); lastRead.current = undefined; setView(undefined); keep(undefined); setError(undefined);
     if (connected) void read(token.current);
   }, [lifetime]);
-  const readAfterResult = () => { keep(lastRead.current); return read(); };
+  const readAfterResult = async () => { readingResults.current++; await read(); readingResults.current--; };
   const shown = view ?? kept;
   return <div className="text-xs">
     <p className="mb-2">Type a folder path on {label}. {label} checks that the folder exists and is readable by Clubhouse there; nothing is read from this computer.</p>
