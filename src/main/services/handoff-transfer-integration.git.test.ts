@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import { afterAll, afterEach, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
 import { CheckpointFixtureLifetime } from '../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration } from '../../../test/dispatcher-work-owner';
+import { copyGitFixture } from '../../../test/git-fixture';
 const state = vi.hoisted(() => ({ data: '' }));
 vi.mock('electron', () => ({ app: { getPath: () => state.data } }));
 import { HANDOFF_TRANSFER_DEFAULTS, summarizeHandoffManifest } from '../../shared/handoff-manifest';
@@ -35,10 +36,11 @@ const receiverMachine = Array(16).fill('ab').join(':');
 let root: string; let sender: string; let receiver: string; let outgoing: string; let incoming: string;
 const git = (cwd: string, ...args: string[]) => exec('git', args, { cwd });
 async function initialize(repo: string, content: string) {
-  fs.mkdirSync(repo); await git(repo, 'init', '-b', 'main'); await git(repo, 'config', 'user.name', 'Fixture'); await git(repo, 'config', 'user.email', 'test@example.invalid');
-  fs.writeFileSync(path.join(repo, 'work.txt'), content); fs.writeFileSync(path.join(repo, '.gitignore'), 'fixtures/\n.clubhouse/\n');
-  await git(repo, 'add', '.'); await git(repo, '-c', `core.hooksPath=${path.join(root, 'no-hooks')}`, 'commit', '-qm', 'Base');
-  await git(repo, 'config', 'remote.origin.url', 'https://example.invalid/project.git');
+  // Seed creation and each private copy stay inside the owned beforeEach.
+  await copyGitFixture(repo, {
+    files: { 'work.txt': content, '.gitignore': 'fixtures/\n.clubhouse/\n' },
+    message: 'Base', origin: 'https://example.invalid/project.git',
+  });
 }
 describe('real-I/O handoff transfer integration', { timeout: 60_000 }, () => {
 beforeEach(async () => {
