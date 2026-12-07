@@ -259,6 +259,17 @@ describe('the microphone, for experimental voice', () => {
     expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(false);
   });
 
+  it.each([
+    ['a Windows file entry', WIN_ENTRY, `${WIN_ENTRY}#/dispatcher`],
+    ['the dev server', DEV_ENTRY, 'http://localhost:3000/main_window#/dispatcher'],
+  ])('works the same from %s: nothing in the gate is macOS-only', (_name, entry, doc) => {
+    const { app, request, check } = setup(entry);
+    grantMicToken(5);
+    expect(check(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaType: 'audio' })).toBe(true);
+    expect(request(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaTypes: ['audio'] })).toBe(true);
+    expect(request(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaTypes: ['audio'] })).toBe(false);
+  });
+
   it('refuses without a token', () => {
     const { app, request } = setup();
     expect(request(app, win(5), 'media', AUDIO)).toBe(false);

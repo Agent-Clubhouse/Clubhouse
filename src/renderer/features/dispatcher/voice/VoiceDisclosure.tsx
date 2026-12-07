@@ -1,9 +1,7 @@
 import { useId } from 'react';
 import { Button } from '../../../components/Button';
 import { Modal } from '../../../components/Modal';
-import {
-  VOICE_KEY_ENV_NAME, VOICE_RATE_ACTIVE_PER_MIN, VOICE_RATE_STANDBY_PER_MIN, VOICE_STANDBY_END_MINUTES,
-} from '../../../../shared/voice';
+import { VOICE_BACKEND, VOICE_STANDBY_END_MINUTES } from '../../../../shared/voice';
 
 /** Whether the person accepted the disclosure, and recording that they did. Main keeps it. */
 export interface VoiceDisclosureStore {
@@ -27,6 +25,9 @@ const dollars = (n: number) => `$${n.toFixed(2)}`;
  */
 export function VoiceDisclosure({ open, onAccept, onCancel }: { open: boolean; onAccept: () => void; onCancel: () => void }) {
   const bodyId = useId();
+  // Everything about the backend (who gets the audio, the key, the prices) comes from VOICE_BACKEND.
+  const b = VOICE_BACKEND;
+  const quietBeforeStandby = b.standbyAfterS === 60 ? 'a minute' : `${b.standbyAfterS} seconds`;
   return (
     <Modal
       open={open}
@@ -43,11 +44,11 @@ export function VoiceDisclosure({ open, onAccept, onCancel }: { open: boolean; o
       }
     >
       <ul id={bodyId} className="list-disc pl-4 space-y-2 text-xs text-ctp-subtext1">
-        <li>Your voice goes to OpenAI, which hears it and speaks the Dispatcher&apos;s replies. What you say also shows in the Dispatcher chat.</li>
-        <li>Voice uses {VOICE_KEY_ENV_NAME} from your environment, so OpenAI bills that key&apos;s account.</li>
+        <li>Your voice goes to {b.provider}, which hears it and speaks the Dispatcher&apos;s replies. What you say also shows in the Dispatcher chat.</li>
+        <li>Voice uses {b.keyEnvName} from your environment, so {b.provider} bills that key&apos;s account.</li>
         <li>
-          A call costs about {dollars(VOICE_RATE_ACTIVE_PER_MIN)} a minute while it is active, dropping to {dollars(VOICE_RATE_STANDBY_PER_MIN)} a minute
-          after a minute of quiet. A call ends after {VOICE_STANDBY_END_MINUTES} quiet minutes.
+          A call costs about {dollars(b.activePerMin)} a minute while it is active, dropping to {dollars(b.standbyPerMin)} a minute
+          after {quietBeforeStandby} of quiet. A call ends after {VOICE_STANDBY_END_MINUTES} quiet minutes.
         </li>
         <li>Voice never answers approvals or permission requests. Those wait for you in Clubhouse.</li>
       </ul>

@@ -27,24 +27,47 @@ export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
 }
 
 /**
- * GPT-Live's price per minute of session time, active and in standby. Source:
- * OpenAI's API pricing page (GPT-Live). Used only to estimate cost for
- * display; nothing stops on it.
+ * What the person is told about the voice backend this build uses, and what
+ * the usage estimate prices it at. Backend-specific words and numbers live
+ * here only; the disclosure, the usage meter and its display read them.
  */
-export const VOICE_RATE_ACTIVE_PER_MIN = 0.05;
-export const VOICE_RATE_STANDBY_PER_MIN = 0.02;
+export interface VoiceBackendInfo {
+  /** Who receives the audio and bills for it, as the person knows them. */
+  provider: string;
+  /** The environment variable the key comes from. */
+  keyEnvName: string;
+  /** Estimated price per minute while a call is active, in US dollars. */
+  activePerMin: number;
+  /** Estimated price per minute while a call waits in standby, in US dollars. */
+  standbyPerMin: number;
+  /** Seconds of quiet before the backend moves a call to standby. */
+  standbyAfterS: number;
+}
 
-/** Seconds of silence before OpenAI puts a session in standby (its maximum). */
-export const VOICE_STANDBY_AFTER_S = 60;
+/**
+ * GPT-Live. Prices from OpenAI's API pricing page (GPT-Live); used only to
+ * estimate cost for display, nothing stops on them. 60 s is the most quiet
+ * GPT-Live allows before standby.
+ */
+export const VOICE_BACKEND: VoiceBackendInfo = Object.freeze({
+  provider: 'OpenAI',
+  keyEnvName: VOICE_KEY_ENV_NAME,
+  activePerMin: 0.05,
+  standbyPerMin: 0.02,
+  standbyAfterS: 60,
+});
 
-/** A call that stays in standby (no speech) this many minutes ends. */
+/** Seconds of silence before the backend puts a session in standby. */
+export const VOICE_STANDBY_AFTER_S = VOICE_BACKEND.standbyAfterS;
+
+/** A call that stays in standby (no speech) this many minutes ends. Clubhouse's rule, for any backend. */
 export const VOICE_STANDBY_END_MINUTES = 5;
 
 /** Today's voice use on this computer, for display only. */
 export interface VoiceUsageToday {
   /** Minutes of session time today, active and standby together. */
   minutes: number;
-  /** Estimated cost in US dollars at the rates above. */
+  /** Estimated cost in US dollars at VOICE_BACKEND's rates. */
   dollars: number;
 }
 

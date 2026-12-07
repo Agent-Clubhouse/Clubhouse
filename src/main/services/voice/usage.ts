@@ -4,9 +4,9 @@
  * long. Nothing else stops a call; there are no spending limits.
  *
  * A session is billed by the second, at one rate while active and a lower one
- * in standby (OpenAI pauses it after `idle_timeout_s` with no speech and
- * resumes it when the person talks). The meter follows session.paused and
- * session.resumed.
+ * in standby (the backend pauses it after a quiet spell and resumes it when
+ * the person talks); the caller tells the meter which mode it is in. Rates
+ * come from VOICE_BACKEND.
  *
  * Durations come from a monotonic clock, so moving the wall clock neither
  * stalls nor rushes the standby end. The wall clock only decides which local
@@ -16,7 +16,7 @@
 import { appLog } from '../log-service';
 import { createSettingsStore } from '../settings-store';
 import {
-  VOICE_RATE_ACTIVE_PER_MIN, VOICE_RATE_STANDBY_PER_MIN, VOICE_STANDBY_END_MINUTES,
+  VOICE_BACKEND, VOICE_STANDBY_END_MINUTES,
   type VoiceUsageToday,
 } from '../../../shared/voice';
 
@@ -61,7 +61,7 @@ function startOfLocalDay(ms: number): number {
 }
 
 export function costOf(activeSeconds: number, standbySeconds: number): number {
-  return (activeSeconds / 60) * VOICE_RATE_ACTIVE_PER_MIN + (standbySeconds / 60) * VOICE_RATE_STANDBY_PER_MIN;
+  return (activeSeconds / 60) * VOICE_BACKEND.activePerMin + (standbySeconds / 60) * VOICE_BACKEND.standbyPerMin;
 }
 
 export function usageForDisplay(usage: VoiceDayUsage): VoiceUsageToday {
@@ -150,7 +150,7 @@ export class VoiceUsageMeter {
     this.schedule();
   }
 
-  /** OpenAI paused (standby) or resumed (active) the session. */
+  /** The backend paused (standby) or resumed (active) the session. */
   setMode(mode: 'active' | 'standby'): void {
     if (!this.running || mode === this.mode) return;
     this.accrue();
