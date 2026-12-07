@@ -48,7 +48,8 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
 
   const load = useCallback(async () => {
     try {
-      const [r, m] = await Promise.all([api.getRoles(groupProjectId), api.listMembers(groupProjectId)]);
+      // A copy has no roles to read here: main refuses, and the host's come with the roster (#5101).
+      const [r, m] = await Promise.all([where.copy ? null : api.getRoles(groupProjectId), api.listMembers(groupProjectId)]);
       setRoles(r);
       setMembers(m.members);
       setError(null);
@@ -56,7 +57,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
       // telemetry-exempt: shown inline with a retry; nothing changed.
       setError(`Permissions couldn't be loaded. ${ipcErrorMessage(err)}`);
     }
-  }, [api, groupProjectId]);
+  }, [api, groupProjectId, where.copy]);
 
   useEffect(() => {
     setRoles(null);
@@ -94,17 +95,24 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
     <>
       <SettingsSection title="Permissions">
         <SettingsBlock>
-          {!roles && !error && <p role="status" className={settingsHelp}>Loading permissions...</p>}
-          {error && (
+          {/* A copy only shows what its host has: no local read to retry, and nothing to change. */}
+          {copy && (
+            <div className="flex flex-col gap-3">
+              <p className={settingsHelp}>These permissions belong to {hostName}, and changes wait for it.</p>
+              <HostRoles roster={roster} hostName={hostName} />
+            </div>
+          )}
+          {!copy && !roles && !error && <p role="status" className={settingsHelp}>Loading permissions...</p>}
+          {!copy && error && (
             <div className="flex flex-col items-start gap-2">
               <p role="alert" className={settingsError}>{error}</p>
               <Button onClick={() => void load()}>{roles ? 'Refresh permissions' : 'Retry'}</Button>
             </div>
           )}
-          {roles && (
+          {!copy && roles && (
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1">
-                <p className={settingsHelp}>What the group project does by itself. {copy && `These permissions belong to ${hostName}, and changes wait for it.`}</p>
+                <p className={settingsHelp}>What the group project does by itself.</p>
                 {([
                   ['deliver', 'Tell members about new posts'],
                   ['wake', 'Wake sleeping members'],
@@ -125,14 +133,7 @@ export function GroupProjectRolesSection({ groupProjectId }: { groupProjectId: s
                   </label>
                 ))}
               </div>
-              {copy && <HostRoles roster={roster} hostName={hostName} />}
               <div className="flex flex-col gap-1">
-                {copy && (
-                  <p className={settingsHelp} data-testid="roles-this-computer">
-                    On this computer. These grants cover lead tools that agents here run, such as waking members or
-                    managing their context. {hostName} doesn't use them when it applies a change, so the two lists can differ.
-                  </p>
-                )}
                 <p className={settingsHelp}>
                   A lead can wake and put members to sleep, and tidy the board. An admin can change the
                   group project itself. No agent has either until you give it here or on the permissions page.
@@ -181,7 +182,7 @@ function HostRoles({ roster, hostName }: { roster: GroupProjectRosterView | null
   if (!roster) {
     return (
       <div className="flex flex-col gap-1" data-testid="roles-host-checking">
-        <p className={settingsHelp}>Checking {host} for its lead and admin grants. Until it answers, only this computer's grants are shown.</p>
+        <p className={settingsHelp}>Checking {host} for its lead and admin grants.</p>
       </div>
     );
   }
