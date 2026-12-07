@@ -5465,6 +5465,51 @@ describe('annex-server', () => {
       expect(ws.send).not.toHaveBeenCalledWith(expect.stringContaining('agent:kill:ack'));
     });
 
+    it('refreshes the snapshot only after the woken agent registers as running, then acknowledges the wake (#4519)', async () => {
+      const ws = await connect();
+      const { wss } = annexServer._testing;
+      wss!.clients.add(ws as never);
+      try {
+        const events: string[] = [];
+        const frames: any[] = [];
+        let spawned = false;
+        let running = false;
+        let checks = 0;
+        // The spawn resolves without the runtime registered; it registers on the wait loop's second check.
+        vi.mocked(agentSystem.spawnAgent).mockImplementation(async () => { spawned = true; });
+        vi.mocked(ptyManagerModule.isRunning).mockImplementation(() => {
+          if (spawned && !running && ++checks >= 2) { running = true; events.push('running'); }
+          return running;
+        });
+        // A snapshot build starts by reading the project list.
+        vi.mocked(projectStore.list).mockImplementation(async () => {
+          if (spawned) events.push('snapshot-read');
+          return [{ id: 'p', name: 'Project', path: '/project' }] as any;
+        });
+        ws.send.mockImplementation((data: string) => {
+          const frame = JSON.parse(data);
+          if (spawned && ['agent:woken', 'snapshot', 'agent:wake:ack'].includes(frame.type)) { events.push(frame.type); frames.push(frame); }
+        });
+
+        ws.emit('message', JSON.stringify({ type: 'agent:wake', payload: { agentId: 'remote-agent' } }));
+        await vi.waitFor(() => expect(events).toContain('snapshot'));
+        await vi.waitFor(() => expect(events).toContain('agent:wake:ack'));
+
+        expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'remote-agent', projectPath: '/project', kind: 'durable' }));
+        // The wake is announced once the spawn is done, before the runtime registers.
+        const registered = events.indexOf('running');
+        expect(registered).toBeGreaterThan(events.indexOf('agent:woken'));
+        // Nothing reads or sends a snapshot, and nothing is acknowledged, until it has registered.
+        expect(events.indexOf('snapshot-read')).toBeGreaterThan(registered);
+        expect(events.indexOf('snapshot')).toBeGreaterThan(registered);
+        expect(events.indexOf('agent:wake:ack')).toBeGreaterThan(registered);
+        // So the refresh shows the agent running rather than still sleeping.
+        const refreshed = frames.find((frame) => frame.type === 'snapshot');
+        expect(refreshed.payload.agents.p.find((agent: { id: string }) => agent.id === 'remote-agent')).toMatchObject({ status: 'running' });
+        expect(frames.find((frame) => frame.type === 'agent:wake:ack')).toEqual({ type: 'agent:wake:ack', payload: { agentId: 'remote-agent', status: 'starting' } });
+      } finally { wss!.clients.delete(ws as never); }
+    });
+
     it('does not acknowledge unknown agents or allow bearer control', async () => {
       const ws = await connect();
       ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'missing' } }));
@@ -11378,34 +11423,6 @@ describe('annex-server', () => {
       );
       expect(replaySection).toContain('if (!safeSend(ws,');
       expect(replaySection).toContain('break');
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // WebSocket wake handler uses waitForAgentRunning
-  // -------------------------------------------------------------------------
-
-  describe('WS wake handler waits for agent running (structural)', () => {
-    it('handleWakeAgentWs calls waitForAgentRunning before broadcastSnapshotRefresh', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-
-      // Find the WS wake handler
-      const wsWakeStart = source.indexOf('async function handleWakeAgentWs(');
-      const wsWakeEnd = source.indexOf('\n// ---', wsWakeStart + 1);
-      const wsWakeBody = source.slice(wsWakeStart, wsWakeEnd);
-
-      // Must call waitForAgentRunning before broadcastSnapshotRefresh
-      const waitIdx = wsWakeBody.indexOf('await waitForAgentRunning(');
-      const broadcastIdx = wsWakeBody.indexOf('broadcastSnapshotRefresh()');
-      expect(waitIdx).toBeGreaterThan(-1);
-      expect(broadcastIdx).toBeGreaterThan(-1);
-      expect(waitIdx).toBeLessThan(broadcastIdx);
     });
   });
 
