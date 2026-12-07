@@ -11,7 +11,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isCompleteGroupProject(value: unknown): value is GroupProject {
+export function isCompleteGroupProject(value: unknown): value is GroupProject {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string'
     || typeof value.description !== 'string' || typeof value.instructions !== 'string'
     || typeof value.createdAt !== 'string' || !isRecord(value.metadata)) {

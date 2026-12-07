@@ -205,6 +205,7 @@ describe('GroupProjectWorkspace Details', () => {
       leaving: [{ address: 'agent-b', name: 'builder-b', projectId: 'proj-b' }], returning: [],
     });
     const setScope = vi.spyOn(api(), 'setScope').mockRejectedValue(new Error('The members who would leave have changed.'));
+    vi.spyOn(api(), 'get').mockResolvedValue(hostGroup);
     mount({ section: 'details' });
     const editor = await screen.findByRole('region', { name: 'Scope' });
     fireEvent.change(within(editor).getByLabelText('Covers'), { target: { value: 'project:proj-a' } });
