@@ -144,9 +144,32 @@ See CONTRIBUTING.md, "Testing".
 
 ## The Copilot SDK chunk
 
-The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. Nothing depends on the job, so it can't lengthen the long pole.
+The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. No E2E job needs it, so it is on no path to E2E, but it may finish last. Its Linux leg also runs [the Claude SDK and telemetry chunk guards](#the-claude-sdk-and-telemetry-chunk-guards).
 
 It runs on Linux and Windows for any change that affects the app, and on macOS only with `full-ci` or a manual run. A bump of `@microsoft/copilot-sdk` should carry `full-ci`.
+
+## The Claude SDK and telemetry chunk guards
+
+`scripts/check-claude-sdk-chunk.test.ts` and `scripts/check-telemetry-chunk-size.test.ts` each build the main bundle, and run on Linux. Where they run depends on the run (#4725):
+
+| Run | Job |
+|---|---|
+| E2E selected, except the daily run (code PRs, pushes to `main`, `full-ci`, manual) | `Copilot SDK chunk (ubuntu-latest)`, in its own step |
+| Any run with `e2e=false` (a unit-test-only change, for example), and the daily run | the Linux unit shards |
+
+The Plan step decides this once, as `chunk_guards_delegated`. Its Linux unit shards get `CLUBHOUSE_CHUNK_GUARDS_DELEGATED=1`, which `scripts/chunk-guard-enabled.ts` reads: the shards report both tests as skipped and each file stays in its shard. If the output is `false` or missing, the shards run the guards and the chunk job's step is skipped. The `CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1` and `CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1` overrides still run a guard on Windows or macOS; the delegated flag wins over them. Local `npm test` is unchanged.
+
+The guard step runs after the Copilot check, even if that failed, as long as `npm ci` passed. It uploads `test-results-ubuntu-latest-chunk-guards`. The main-failure report reads it only when the guard step itself failed or timed out, so a failure elsewhere in the job is listed as having no test evidence.
+
+To aggregate a delegated run's unit JUnit, require the chunk artifact:
+
+```
+node scripts/ci/unit-slow-files-report.mjs --artifacts-dir <dir> --expected-artifacts test-results-ubuntu-latest-chunk-guards
+```
+
+Without it, a partial download can show the two guards only as skipped. With the option, the report says the artifact is missing and marks Linux `incomplete`; it still exits 0. Leave the option off for other runs, which upload no chunk artifact.
+
+What isn't covered: if `npm ci` fails or the job is cancelled or hits its 15-minute limit, the guards don't run or don't finish in that run (the job is not green). When the guards and the Copilot check both fail, the report lists the guard file and doesn't name the Copilot failure. The tests of this routing run the Plan's delegation lines in `bash` (not on Windows) and check the workflow wiring; they don't run Actions.
 
 ## Paths Windows can't check out
 

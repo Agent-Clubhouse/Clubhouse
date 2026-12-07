@@ -26,7 +26,9 @@ const failed = (name: string) => `<testcase classname="${name}"><failure message
 // The harness writes these fixed stderr lines; a timeout reports the last one seen.
 const phaseLines = ['started', 'ready', 'prepared', 'collected'].map(phase => `fixture-phase:${phase}`);
 
-function collect(names: string[], artifacts: Artifact[], limits: Record<string, number> = {}, truncated = false): { output: string; loads: number[]; limits: Record<string, number> } {
+type Job = string | { name: string; steps: { name: string; conclusion: string }[] };
+
+function collect(names: Job[], artifacts: Artifact[], limits: Record<string, number> = {}, truncated = false): { output: string; loads: number[]; limits: Record<string, number> } {
   // Execute the exact workflow code against synthetic in-memory archives only.
   // No gh/network invocation, filesystem extraction or issue writes occur.
   const harness = String.raw`
@@ -57,7 +59,7 @@ def load(identifier):
     if identifier in unavailable:
         raise ValueError('PRIVATE DOWNLOAD ERROR')
     return blobs[identifier]
-jobs = {'jobs': [{'name': name, 'conclusion': 'failure'} for name in payload['names']], 'total_count': 101 if payload['truncated'] else len(payload['names'])}
+jobs = {'jobs': [dict(job if isinstance(job, dict) else {'name': job}, conclusion='failure') for job in payload['names']], 'total_count': 101 if payload['truncated'] else len(payload['names'])}
 listing = {'artifacts': records, 'total_count': 101 if payload['truncated'] else len(records)}
 mark('prepared')
 output = ns['collect_evidence'](jobs, listing, load)
@@ -174,6 +176,44 @@ it('bounds artifact requests and emitted paths, with explicit truncated coverage
   expect(result.output).toContain('Only the first 20 validated paths');
   expect(result.output).toContain('coverage is incomplete');
   expect(Buffer.byteLength(result.output)).toBeLessThanOrEqual(12000);
+});
+
+const chunkArtifact = 'test-results-ubuntu-latest-chunk-guards';
+const guardStep = 'Claude SDK and telemetry chunk guards (Linux)';
+const guard = 'scripts/check-claude-sdk-chunk.test.ts';
+const chunkJob = (conclusion: string, name = 'Copilot SDK chunk (ubuntu-latest)'): Job => ({ name, steps: [{ name: guardStep, conclusion }] });
+const guardReport = (cases: string) => ({ name: chunkArtifact, entries: { 'test-results.xml': xml(cases) } });
+const skippedGuard = `<testcase classname="${guard}"><skipped/></testcase>`;
+
+it.each(['failure', 'timed_out'])('attributes a chunk guard step %s to the Linux chunk job, not the shard that skipped it', conclusion => {
+  const result = collect([chunkJob(conclusion), ubuntu], [
+    guardReport(failed(guard)),
+    { name: 'test-results-ubuntu-latest-1', entries: { 'test-results.xml': xml(skippedGuard) } },
+  ]);
+  expect(result.output.match(/^- `.*`$/gm)).toEqual([`- \`${guard}\``]);
+  expect(result.output).toContain('Coverage: 2/2');
+});
+
+it.each([
+  ['the guards passed (a Copilot-only failure)', chunkJob('success')],
+  ['the guards were skipped', chunkJob('skipped')],
+  ['the job was cancelled in the guard step', chunkJob('cancelled')],
+  ['there is no step metadata', 'Copilot SDK chunk (ubuntu-latest)'],
+  ['it is the Windows leg', chunkJob('failure', 'Copilot SDK chunk (windows-2022)')],
+])('reads no guard JUnit for a failed chunk job when %s', (_when, job) => {
+  const result = collect([job], [guardReport(failed(guard))]);
+  expect(result.loads).toEqual([]);
+  expect(result.output).toContain('Coverage: 0/1');
+  expect(result.output).not.toContain(guard);
+});
+
+it('keeps the existing missing and empty report results for a failed guard step', () => {
+  expect(collect([chunkJob('failure')], []).output).toContain('Coverage: 0/1');
+  const empty = collect([chunkJob('failure')], [guardReport('')]);
+  expect(empty.output).toContain('Coverage: 1/1');
+  expect(empty.output).toContain('not a passing result');
+  // The parser matches the step by the name the workflow gives it.
+  expect(workflow).toContain(`- id: chunk-guards\n        name: ${guardStep}\n`);
 });
 
 it('keeps failure-only reporting, existing permissions and issue updates with an evidence fallback', () => {

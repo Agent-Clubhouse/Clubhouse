@@ -9,8 +9,9 @@
  * CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1, or `node scripts/check-claude-sdk-chunk.mjs`.
  */
 import { describe, expect, it } from 'vitest';
+import { chunkGuardEnabled } from './chunk-guard-enabled';
 
-const enabled = process.platform === 'linux' || process.env.CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK === '1';
+const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK');
 
 describe.skipIf(!enabled)('Claude Agent SDK chunk', () => {
   it('bundles the SDK as a lazy chunk without its binaries, and the chunk runs', async () => {
