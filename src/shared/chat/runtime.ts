@@ -153,6 +153,12 @@ export interface RuntimeSendOptions {
   submit?: boolean;
 }
 
+/** A message a turn carried: what started it, or a steer that joined it. */
+export interface TurnInput {
+  messageId: string;
+  source: MessageSource;
+}
+
 export interface RuntimeSendResult {
   /** How the message was actually delivered. PTY runtimes always report 'prompt'. */
   delivery: MessageDelivery;
@@ -246,6 +252,13 @@ export interface AgentRuntime {
   getPendingWorkDiagnostic?(): ChatPendingWorkDiagnostic;
   /** Read-only snapshot of pending approvals, questions, and queued messages for safe sleep/move (#4765). */
   getPendingSnapshot?(): RuntimePendingSnapshot;
+  /**
+   * The messages a turn carried (what started it, and steers that joined it), the
+   * current turn when no id is given. Read-only; chat runtimes keep the last few turns.
+   */
+  getTurnInputs?(turnId?: string): readonly TurnInput[];
+  /** The sources of the messages the running turn carries; empty between turns or when unknown. */
+  getCurrentTurnSources?(): ReadonlySet<MessageSource>;
   /** Freeze client-queue enqueues and drains across stop preservation so queued work is neither lost nor double-replayed (#4765). */
   freezeQueueForStop?(): QueueStopFreezeHandle;
   /** Whether this runtime has accepted input or started a turn since launch, including direct MCP/Annex input. */

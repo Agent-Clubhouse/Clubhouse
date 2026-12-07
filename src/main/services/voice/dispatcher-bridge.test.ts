@@ -24,33 +24,32 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => ids.coordinator,
   isDispatcherEnabled: () => ids.enabled,
 }));
-const outside = vi.hoisted(() => ({ waiting: 0, reverting: false }));
+const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
-vi.mock('../person-waiting', () => ({ personWaitingCount: () => outside.waiting }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: outside.mine, others: outside.others }) }));
 // Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
 
 import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
 import {
-  CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
+  CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   VoiceDispatcherBridge, speakable, type VoiceLiveSession,
 } from './dispatcher-bridge';
 
 /**
- * The chat agent's turns, as the real runtime reports them: a message sent
- * with no turn running starts one (turn_started, then its user_message stamped
- * with that turn); a queued message's user_message is stamped with whatever
- * turn is running, and its own turn starts later (queue_state dispatching,
- * then turn_started).
+ * The chat agent's turns, roughly as the runtime reports them, with the
+ * runtime's record of which messages each turn carries. The real runtime and
+ * Claude driver are in dispatcher-bridge.runtime.test.ts.
  */
-const sim = { turn: null as string | null, n: 0, queued: [] as string[] };
+const sim = { turn: null as string | null, n: 0, queued: [] as string[], inputs: new Map<string, string[]>() };
 type SendResult = { delivery: string; messageId?: string };
 async function simSend(content: unknown, options: { source: string; delivery: string }): Promise<SendResult> {
   const messageId = `vm${++sim.n}`;
   const queued = options.delivery === 'queued' || (options.delivery === 'auto' && sim.turn !== null);
   if (!queued) {
     sim.turn = `turn-${messageId}`;
+    sim.inputs.set(sim.turn, [messageId]);
     publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
   } else {
     sim.queued.push(messageId);
@@ -61,6 +60,7 @@ async function simSend(content: unknown, options: { source: string; delivery: st
 /** A turn someone typed (or anything not from voice) is running. */
 function typedTurn(): string {
   sim.turn = `typed-${++sim.n}`;
+  sim.inputs.set(sim.turn, [`typed-message-${sim.n}`]);
   publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
   return sim.turn;
 }
@@ -76,6 +76,7 @@ function deliverQueued(): string {
   const messageId = sim.queued.shift()!;
   publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'dispatching' } }));
   sim.turn = `turn-${messageId}`;
+  sim.inputs.set(sim.turn, [messageId]);
   publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, sim.turn));
   publish(chatEvent('dispatcher-chat', 'queue_state', { queuedMessageIds: sim.queued, transition: { messageIds: [messageId], status: 'delivered' } }));
   return sim.turn;
@@ -89,6 +90,7 @@ function fakeRuntime() {
     sendMessage: vi.fn(simSend),
     addNotice: vi.fn(async () => undefined),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
+    getTurnInputs: (turnId?: string) => (sim.inputs.get(turnId ?? sim.turn ?? '') ?? []).map((messageId) => ({ messageId, source: 'voice' })),
     respondPermission: vi.fn(),
     answerQuestion: vi.fn(),
     escalateQuestion: vi.fn(),
@@ -178,7 +180,9 @@ beforeEach(() => {
   sim.turn = null;
   sim.n = 0;
   sim.queued = [];
-  outside.waiting = 0;
+  sim.inputs = new Map();
+  outside.mine = 0;
+  outside.others = 0;
   outside.reverting = false;
   grantAnswers.answerGrantRequest.mockClear();
   grantAnswers.answerRemoteGrantRequest.mockClear();
@@ -461,7 +465,7 @@ describe('answers belong to the turn their own message started', () => {
 });
 
 describe('what voice will not send', () => {
-  it.each(['/clear', '  /compact now', '\u200B/model opus', '\uFF0Fclear', '\n\t/help'])('a slash command (%j) is refused and never sent', async (words) => {
+  it.each(['/clear', '  /compact now', '\u200B/model opus', '\uFF0Fclear', '\n\t/help', '\u200E/clear', '\u202B/clear', '\u2067\u200F /clear'])('a slash command (%j) is refused and never sent', async (words) => {
     startBridge();
     live.hear(words);
     live.delegate('item_1');
@@ -487,8 +491,8 @@ describe('what voice will not send', () => {
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('counts a grant request or remote approval as waiting on a person', async () => {
-    outside.waiting = 1;
+  it('counts a grant request or remote approval the Dispatcher asked for as waiting on the person', async () => {
+    outside.mine = 1;
     startBridge();
     live.hear('yes, approve it');
     live.delegate('item_1');
@@ -516,5 +520,23 @@ describe('speakable', () => {
   it('drops markdown and code and cuts long text', () => {
     expect(speakable('# Done\n```ts\nconst x = 1;\n```\n- **one**')).toBe('Done (code in Clubhouse) - one');
     expect(speakable('a'.repeat(2000))).toMatch(/… The rest is in Clubhouse\.$/);
+  });
+
+  it('still answers when only another agent waits on the person, then says something else needs them', async () => {
+    outside.others = 2;
+    startBridge();
+    live.hear('what is the build status');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    endTurn('The build is green.');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, `The build is green. ${ELSEWHERE_LINE}`]);
+    expectNothingAnswered();
+  });
+});
+
+describe('the port voice holds', () => {
+  it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'waitingOnPerson']);
   });
 });

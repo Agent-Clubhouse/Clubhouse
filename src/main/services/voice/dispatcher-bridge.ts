@@ -13,14 +13,17 @@
  *    delegation ends there.
  *
  * Answers are matched by turn, never by position: the chat's turns may answer
- * someone typing, or an earlier message. A delegation follows its own
- * message: its user_message (stamped with the turn it went into), or, when it
- * waited in the queue, the turn that starts once the queue hands it over. A
- * delegation that timed out is gone, so its late answer is spoken to nobody.
+ * someone typing, or an earlier message. The chat runtime records which
+ * messages each turn carries (as it starts, whether the message was sent at
+ * once or waited in a queue), and a delegation's turn is the one carrying its
+ * own message. A delegation that timed out is gone, so its late answer is
+ * spoken to nobody.
  *
  * Safety: voice never answers an approval or a Needs-you item. If the
  * Dispatcher asks a person anything (a permission or a question), the voice
  * says only NEEDS_YOU_LINE: never the question, its options or their labels.
+ * When only other agents wait on the person, the answer is spoken and
+ * ELSEWHERE_LINE follows it.
  * Words spoken while something waits on a person go in as a queued chat
  * message, not as an answer. The bridge holds a VoiceDispatcherPort, which has
  * no call that answers anything.
@@ -38,6 +41,7 @@ const NS = 'voice:bridge';
 
 export const CHECKING_LINE = 'Checking with the Dispatcher.';
 export const NEEDS_YOU_LINE = 'This needs you in Clubhouse.';
+export const ELSEWHERE_LINE = 'Something else needs you in Clubhouse.';
 export const NO_ANSWER_LINE = "The Dispatcher is still working on it. You'll see the result in Clubhouse.";
 export const UNAVAILABLE_LINE = "The Dispatcher isn't running right now.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
@@ -68,11 +72,7 @@ interface Delegation {
   request: string;
   /** The chat message carrying the request, once known. */
   messageId: string | null;
-  /** Waiting in the queue: its turn is the one that starts after the queue hands it over. */
-  queued: boolean;
-  /** Its message was handed over (or sent with no turn yet): the next turn_started is its own. */
-  awaitingTurn: boolean;
-  /** The turn answering it. */
+  /** The turn carrying its message, once the runtime says so. */
   turnId: string | null;
   answer: string | null;
   timer: unknown;
@@ -108,11 +108,13 @@ function asksPerson(event: ChatEvent): boolean {
   return event.type === 'permission_request' || event.type === 'question';
 }
 
-const OUTCOME_LINES: Record<Exclude<VoiceSendOutcome['kind'], 'sent'>, string> = {
-  unavailable: UNAVAILABLE_LINE,
-  slash: SLASH_LINE,
-  reverting: REVERTING_LINE,
-};
+function outcomeLine(kind: Exclude<VoiceSendOutcome['kind'], 'sent'>): string {
+  switch (kind) {
+    case 'slash': return SLASH_LINE;
+    case 'reverting': return REVERTING_LINE;
+    default: return UNAVAILABLE_LINE;
+  }
+}
 
 export class VoiceDispatcherBridge {
   private heard = '';
@@ -179,7 +181,7 @@ export class VoiceDispatcherBridge {
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
-    const d: Delegation = { id: delegationId, request, messageId: null, queued: false, awaitingTurn: false, turnId: null, answer: null, timer: null };
+    const d: Delegation = { id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null };
     this.queue.push(d);
     this.speak(d, CHECKING_LINE);
     d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
@@ -203,19 +205,16 @@ export class VoiceDispatcherBridge {
     } finally {
       this.sending = null;
     }
-    if (outcome.kind !== 'sent') { this.finish(d, OUTCOME_LINES[outcome.kind]); return; }
-    if (!d.messageId && outcome.messageId) {
-      // Its user_message wasn't seen: follow the message by id from here.
-      d.messageId = outcome.messageId;
-      if (outcome.delivery === 'queued') d.queued = true;
-    }
-    // Already asking a person something: say so now. The words wait in the
-    // queue as a message; they answer nothing.
-    if (this.port.waitingOnPerson()) this.finish(d, NEEDS_YOU_LINE);
+    if (outcome.kind !== 'sent') { this.finish(d, outcomeLine(outcome.kind)); return; }
+    if (!d.messageId && outcome.messageId) d.messageId = outcome.messageId;
+    // The Dispatcher is already asking a person something: say so now. The
+    // words wait in the queue as a message; they answer nothing.
+    if (this.port.waitingOnPerson() === 'dispatcher') this.finish(d, NEEDS_YOU_LINE);
   }
 
   private onDispatcherEvent(event: ChatEvent, role: DispatcherRole): void {
     if (this.stopped) return;
+    if (role === 'chat' && event.turnId) this.bind(event.turnId);
     if (asksPerson(event)) {
       // Never the title, the questions or the options: only that it needs them.
       // A chat question belongs to its turn; anything the coordinator asks can
@@ -229,27 +228,21 @@ export class VoiceDispatcherBridge {
     if (role !== 'chat') return;
     switch (event.type) {
       case 'user_message': {
-        // The voice message being sent, as the runtime took it.
+        // The voice message being sent, as the runtime took it. Its turn is
+        // still looked up from the runtime, never taken from this event.
         const d = this.sending;
         if (!d || d.messageId || event.data.source !== 'voice') return;
         d.messageId = event.data.messageId;
-        if (event.data.delivery === 'queued') d.queued = true;
-        else if (event.turnId) d.turnId = event.turnId;
-        else d.awaitingTurn = true;
+        if (event.turnId) this.bind(event.turnId);
         return;
       }
       case 'queue_state': {
+        // A queued voice message that was taken out never gets a turn.
         const { messageIds, status } = event.data.transition;
+        if (status !== 'removed' && status !== 'failed') return;
         for (const d of [...this.queue]) {
-          if (!d.messageId || !messageIds.includes(d.messageId)) continue;
-          if (status === 'dispatching') { d.queued = false; d.awaitingTurn = true; }
-          else if (status === 'removed' || status === 'failed') this.finish(d, NO_ANSWER_LINE);
+          if (d.messageId && messageIds.includes(d.messageId)) this.finish(d, NO_ANSWER_LINE);
         }
-        return;
-      }
-      case 'turn_started': {
-        const d = this.queue.find((x) => x.awaitingTurn);
-        if (d && event.turnId) { d.turnId = event.turnId; d.awaitingTurn = false; }
         return;
       }
       case 'agent_message': {
@@ -260,12 +253,23 @@ export class VoiceDispatcherBridge {
       case 'turn_ended': {
         const d = this.forTurn(event.turnId);
         if (!d) return;
-        // The final answer of its turn. If something still waits on a person, that comes first.
-        this.finish(d, this.port.waitingOnPerson() ? NEEDS_YOU_LINE : (d.answer && speakable(d.answer)) || NO_ANSWER_LINE);
+        // The final answer of its turn. If the Dispatcher still waits on the
+        // person, that comes first; if only others do, the answer and a nudge.
+        const waiting = this.port.waitingOnPerson();
+        if (waiting === 'dispatcher') { this.finish(d, NEEDS_YOU_LINE); return; }
+        const answer = (d.answer && speakable(d.answer)) || NO_ANSWER_LINE;
+        this.finish(d, waiting === 'elsewhere' ? `${answer} ${ELSEWHERE_LINE}` : answer);
         return;
       }
       default:
         return;
+    }
+  }
+
+  /** Delegations whose message this chat turn carries now belong to it. */
+  private bind(turnId: string): void {
+    for (const d of this.queue) {
+      if (d.turnId === null && d.messageId && this.port.turnCarries(turnId, d.messageId)) d.turnId = turnId;
     }
   }
 

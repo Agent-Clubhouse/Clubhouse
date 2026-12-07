@@ -55,6 +55,7 @@ import {
   type RoutedMessagePart,
   type RuntimeSendOptions,
   type RuntimeSendResult,
+  type TurnInput,
   type RuntimeActionQueue,
   type ActionQueueSettlement,
   type RuntimeTranscriptSlice,
@@ -93,6 +94,9 @@ const CHAT_PERMISSION_QUEUE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const HELD_MESSAGE_WARNING_MS = 10 * 60 * 1000;
 const HELD_TURN_WARNING_MS = 30 * 60 * 1000;
 const HELD_WARNING_INTERVAL_MS = 10 * 60 * 1000;
+
+/** How many turns' inputs are kept, so an answer can be matched to its message after the turn ends. */
+const TURN_INPUT_HISTORY = 16;
 
 const TURN_SCOPED: ReadonlySet<ChatEvent['type']> = new Set([
   'turn_started', 'turn_ended', 'user_message', 'agent_message_chunk', 'agent_message',
@@ -250,6 +254,10 @@ export class ChatAgentRuntime implements AgentRuntime {
   private draining = false;
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
+  /** The messages each reserved turn carries, until its turn starts. */
+  private readonly reservedInputs = new Map<symbol, TurnInput[]>();
+  /** The messages the current turn and the last few carried, by turn id. */
+  private readonly turnInputs = new Map<string, TurnInput[]>();
   /** Replaced only when clearContext revokes this conversation's reservations. */
   private submissionOwner = Symbol();
   /** Native receipts can share a turn. Ownership is local to one driver session. */
@@ -545,8 +553,9 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private async observe(draft: ChatEventDraft): Promise<void> {
     switch (draft.type) {
-      case 'turn_started':
+      case 'turn_started': {
         this.receivedInput = true;
+        const started: symbol[] = [];
         if (this.session?.sendWithReceipt) {
           const submissions = this.submissionsFor(this.session);
           const nativeId = draft.data.nativeTurnId;
@@ -557,11 +566,12 @@ export class ChatAgentRuntime implements AgentRuntime {
               if (id !== nativeId) continue;
               this.pendingTurns.delete(token);
               submissions.pending.delete(token);
+              started.push(token);
             }
           }
         } else {
           const pending = this.pendingTurns.values().next().value;
-          if (pending) this.pendingTurns.delete(pending);
+          if (pending) { this.pendingTurns.delete(pending); started.push(pending); }
         }
         this.turnTrace = this.pendingTrace;
         this.pendingTrace = undefined;
@@ -571,7 +581,9 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.inFlightTools.clear();
         this.armHeldWarning();
         this.clearIdleTimer();
+        for (const token of started) this.bindReserved(token, this.turnId);
         break;
+      }
       case 'tool_call':
         if (draft.data.status === 'pending' || draft.data.status === 'in_progress') {
           this.inFlightTools.set(draft.data.toolCallId, draft.data.toolName);
@@ -684,6 +696,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.discardQueue('session_close', reason);
     // Nothing can start after the end: no reservation or open turn outlives it.
     this.pendingTurns.clear();
+    this.reservedInputs.clear();
     this.turnId = undefined;
     this.turnStartedAt = null;
     this.inFlightTools.clear();
@@ -923,6 +936,40 @@ export class ChatAgentRuntime implements AgentRuntime {
     return token;
   }
 
+  /** The turn a reservation started carries these messages. */
+  private bindReserved(token: symbol, turnId: string): void {
+    const inputs = this.reservedInputs.get(token);
+    this.reservedInputs.delete(token);
+    if (inputs) this.recordTurnInputs(turnId, inputs);
+  }
+
+  private recordTurnInputs(turnId: string, inputs: readonly TurnInput[]): void {
+    const list = this.turnInputs.get(turnId) ?? [];
+    list.push(...inputs);
+    this.turnInputs.delete(turnId);
+    this.turnInputs.set(turnId, list);
+    while (this.turnInputs.size > TURN_INPUT_HISTORY) this.turnInputs.delete(this.turnInputs.keys().next().value as string);
+  }
+
+  /** Drop what a reservation would have carried when it starts no turn. */
+  private forgetReserved(token: symbol | undefined): void {
+    if (token) this.reservedInputs.delete(token);
+  }
+
+  /**
+   * The messages a turn carried: what started it and steers that joined it.
+   * The current turn when no id is given. Read-only; the last few turns are kept.
+   */
+  getTurnInputs(turnId?: string): readonly TurnInput[] {
+    const id = turnId ?? this.turnId;
+    return id ? (this.turnInputs.get(id) ?? []).map((input) => ({ ...input })) : [];
+  }
+
+  /** The sources of the messages the running turn carries; empty between turns or when unknown. */
+  getCurrentTurnSources(): ReadonlySet<MessageSource> {
+    return new Set(this.getTurnInputs().map((input) => input.source));
+  }
+
   private async submit(session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol, beforeInput?: () => void): Promise<MessageDelivery> {
     if (!session.sendWithReceipt) return beforeInput ? session.send(content, delivery, beforeInput) : session.send(content, delivery);
     // Supplied tokens were registered by the caller before activation. Never
@@ -939,6 +986,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.ended || owner !== this.submissionOwner || !this.pendingTurns.has(token) || !turn || turn.completed
         || submissions.active === turn.id || submissions.observed.has(turn.id)) {
         this.pendingTurns.delete(token);
+        // Its turn already started (the provider reported it before the receipt): it carries this message.
+        if (turn && !turn.completed && submissions.active === turn.id && this.turnId && owner === this.submissionOwner && !this.ended) this.bindReserved(token, this.turnId);
+        else this.forgetReserved(token);
       } else {
         submissions.pending.set(token, turn.id);
       }
@@ -947,6 +997,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       // Only this submission failed. Another accepted operation may still
       // await its own start, even when the renderer currently reads idle.
       this.pendingTurns.delete(token);
+      this.forgetReserved(token);
       throw err;
     } finally {
       submissions.inFlight--;
@@ -1064,6 +1115,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     let delivered: MessageDelivery;
     const pending = wanted === 'prompt' || wanted === 'queued' ? this.reserveTurn(session, owner) : undefined;
+    if (pending) this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
     const rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
     try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
@@ -1071,12 +1123,15 @@ export class ChatAgentRuntime implements AgentRuntime {
       for (const context of federation) context?.refused();
       await rollbackAssignment();
       if (pending) this.pendingTurns.delete(pending);
+      this.forgetReserved(pending);
       if (this.pendingTrace === traceContext) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       this.resumeReceiptQueue(session);
       throw error;
     }
     for (const context of federation) context?.accepted(delivered);
-    if (pending && delivered !== 'prompt' && delivered !== 'queued') this.pendingTurns.delete(pending);
+    if (pending && delivered !== 'prompt' && delivered !== 'queued') { this.pendingTurns.delete(pending); this.forgetReserved(pending); }
+    // A steer joins the running turn (and a prompt the driver folded into it).
+    if (delivered === 'steer' && this.turnId) this.recordTurnInputs(this.turnId, [{ messageId, source: opts.source }]);
     if (wanted === 'prompt' && delivered !== 'prompt' && this.pendingTrace === traceContext) {
       this.pendingTrace = undefined;
       this.pendingTraceAssigned = false;
@@ -1334,6 +1389,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.pendingTrace = this.pendingTraceAssigned ? undefined : next.trace;
         this.pendingTraceAssigned = true;
         this.reserveTurn(session, owner, pending);
+        this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
         const delivered = await this.submit(session, [...next.preamble, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
@@ -1358,6 +1414,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       for (const context of federation) context?.refused();
       await rollbackAssignment?.();
       this.pendingTurns.delete(pending);
+      this.forgetReserved(pending);
       if (this.pendingTrace === next.trace) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       if (this.session !== session) return;
       // Like a failed plain send, this one message fails and the session stays (#3103).
@@ -1493,6 +1550,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTraceAssigned = false;
       this.submissionOwner = Symbol();
       this.pendingTurns.clear();
+      this.reservedInputs.clear();
       this.turnTrace = undefined;
       this.turnId = undefined;
       this.turnStartedAt = null;

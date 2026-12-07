@@ -140,7 +140,14 @@ export function createCodexAppServer() {
     // turn/start answered with a JSON-RPC error: Codex started no turn for it.
     rejectNextSend: () => { failNext = true; },
   };
-  return { proc, control };
+  let nextItem = 1;
+  /** The running turn's agent says something (a completed agentMessage item). */
+  const say = (text: string): void => {
+    const turn = running();
+    if (!turn) throw new Error('No running turn');
+    send({ method: 'item/completed', params: { threadId: fx.THREAD_ID, turnId: turn.id, item: { type: 'agentMessage', id: `item-agent-said-${nextItem++}`, text, moderation: null, phase: null, memoryCitation: null, delivery: null, questions: null }, completedAtMs: 5 } });
+  };
+  return { proc, control, say };
 }
 
 /** The Codex driver as a conformance subject; `spawn` is the test file's mocked child_process.spawn. */
