@@ -97,43 +97,47 @@ afterEach(async () => {
 // All 16 prepared() cases need the same sender-side artifacts: a snapshot and
 // bundle of the clean sender seed. Their manifest holds no handoff id, time or
 // absolute path (the id only names the staging directory), and no case changes
-// the sender before calling prepared(). So the first caller builds one template
-// from its own sender, inside an owned directory, and each case gets its own
-// recursive copy under a fresh id. Building lazily keeps that first build under
-// the case's Git environment stubs, as per-case preparation had. The template
-// is generated here from the seed, so a plain fs.cp (new files, same bytes and
-// modes, no links) suffices; receiving re-hashes the bundle and every file.
-let template: Promise<HandoffSnapshot> | undefined;
+// the sender before calling prepared(). So a case that finds no template builds
+// one from its own sender, inside its own owned directory, and each case gets
+// its own recursive copy under a fresh id. The build runs inside the case, under
+// its Git environment stubs, as per-case preparation did. Only a completed
+// template is cached: a case never joins another case's pending or failed build
+// (a timed-out case's build is left to finish or be killed by teardown). The
+// template is generated here from the seed, so a plain fs.cp (new files, same
+// bytes, no links) suffices; receiving re-hashes the bundle and every file.
+let template: HandoffSnapshot | undefined;
 const templateDirectories: string[] = [];
-async function buildTemplate(): Promise<HandoffSnapshot> {
+const building = new Set<Promise<void>>();
+async function buildTemplate(worktreeRoot: string): Promise<HandoffSnapshot> {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-receive-template-')));
   templateDirectories.push(directory);
   const stagingRoot = path.join(directory, 'stage');
   fs.mkdirSync(stagingRoot);
   const handoffId = randomUUID();
-  const snapshot = await prepareHandoffSnapshot({ worktreeRoot: sender, stagingRoot, handoffId });
-  return prepareHandoffBundle({ worktreeRoot: sender, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS });
+  const snapshot = await prepareHandoffSnapshot({ worktreeRoot, stagingRoot, handoffId });
+  return prepareHandoffBundle({ worktreeRoot, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS });
 }
-async function snapshotTemplate(): Promise<HandoffSnapshot> {
-  const pending = template ??= buildTemplate();
-  try { return await pending; }
-  catch (error) {
-    // A failed build (such as a timed-out first case) must not fail every later case.
-    if (template === pending) template = undefined;
-    throw error;
-  }
-}
+// Teardown waits for builds still running after their case timed out.
 afterAll(async () => {
-  await Promise.allSettled(template ? [template] : []);
+  await within(Promise.all([...building]), 10_000);
   for (const directory of templateDirectories) await remove(directory);
 });
 async function prepared() {
+  // Read the per-case paths now: a timed-out case's later awaits must not see the next case's.
+  const worktreeRoot = sender; const stagingRoot = staging; const projectRoot = receiver;
   const handoffId = randomUUID();
-  const source = await snapshotTemplate();
-  const root = path.join(staging, handoffId);
+  let source = template;
+  if (!source) {
+    const build = buildTemplate(worktreeRoot);
+    const settled = build.then(() => undefined, () => undefined).finally(() => building.delete(settled));
+    building.add(settled);
+    source = await build;
+    template ??= source;
+  }
+  const root = path.join(stagingRoot, handoffId);
   await fs.promises.cp(source.root, root, { recursive: true, force: false, errorOnExist: true });
   const snapshot: HandoffSnapshot = { root, manifest: structuredClone(source.manifest) };
-  return { projectRoot: receiver, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS, authorize: async () => {} };
+  return { projectRoot, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS, authorize: async () => {} };
 }
 it('prefers a configured shared remote and arrives at the exact commit without changing the receiving worktree', async () => {
   const remote = path.join(root, 'remote.git'); await git(root, 'clone', '--bare', sender, remote);
