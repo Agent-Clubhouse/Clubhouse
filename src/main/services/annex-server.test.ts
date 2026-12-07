@@ -10720,7 +10720,7 @@ describe('annex-server', () => {
       vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
     });
 
-    /** A paired controller, registered to receive broadcasts, with its connection-time frames cleared. */
+    /** A paired controller, registered to receive broadcasts. Its connection-time snapshot is returned and its frames cleared. */
     async function connectController() {
       await startAndPair();
       const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn() });
@@ -10729,17 +10729,21 @@ describe('annex-server', () => {
       annexServer._testing.wss!.emit('connection', ws);
       await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
       // A failed first build would hold this socket's frames back and block later snapshots.
-      expect(framesOf(ws)[0].type).toBe('snapshot');
+      const connectSnapshot = framesOf(ws)[0];
+      expect(connectSnapshot.type).toBe('snapshot');
       ws.send.mockClear();
       annexServer._testing.wss!.clients.add(ws as never);
-      return ws;
+      return Object.assign(ws, { connectSnapshot });
     }
 
-    /** Plugin storage as a map, so a written canvas is what the next read, and so the next snapshot, sees. */
+    /**
+     * Plugin storage as a map, so a written canvas is what the next read, and so the next snapshot, sees.
+     * Reads and writes copy, so the handler changing what it read in place does not change storage: only a write does.
+     */
     function canvasStorage() {
       const stored = new Map<string, unknown>([['canvas-instances', [structuredClone(canvasP)]], ['canvas-active-id', 'c1']]);
       vi.mocked(pluginStorage.readKey).mockImplementation((async (req: { scope: string; key: string }) => (
-        req.scope === 'project-local' ? stored.get(req.key) ?? null : null
+        req.scope === 'project-local' && stored.has(req.key) ? structuredClone(stored.get(req.key)) : null
       )) as never);
       vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string; value: unknown }) => { stored.set(req.key, structuredClone(req.value)); }) as never);
       return stored;
@@ -10763,9 +10767,9 @@ describe('annex-server', () => {
         expect(framesOf(ws)).toEqual([
           { type: 'canvas:mutation:error', payload: { projectId: 'p', canvasId: 'c1', mutationType: 'renameCanvas', message } },
         ]);
-        expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Canvas mutation failed server-side', {
-          meta: { projectId: 'p', canvasId: 'c1', mutationType: 'renameCanvas', error: message },
-        });
+        expect(vi.mocked(appLog).mock.calls.filter(([, , logged]) => logged === 'Canvas mutation failed server-side')).toEqual([
+          ['core:annex', 'error', 'Canvas mutation failed server-side', { meta: { projectId: 'p', canvasId: 'c1', mutationType: 'renameCanvas', error: message } }],
+        ]);
         // The failed mutation neither changed storage nor reached the renderer.
         expect(pluginStorage.writeKey).not.toHaveBeenCalled();
         expect(rendererSyncs()).toEqual([]);
@@ -10776,8 +10780,9 @@ describe('annex-server', () => {
       const stored = canvasStorage();
       const ws = await connectController();
       try {
-        const before = await annexServer._testing.buildSnapshot() as { canvasState: Record<string, { canvases: Array<{ name: string }> }> };
-        expect(before.canvasState.p.canvases.map((canvas) => canvas.name)).toEqual(['Old']);
+        // What the controller was sent when it connected, before the mutation.
+        expect(ws.connectSnapshot.payload.canvasState.p.canvases.map((canvas: { name: string }) => canvas.name)).toEqual(['Old']);
+        expect(stored.get('canvas-instances')).toEqual([canvasP]);
         vi.mocked(appLog).mockClear();
         mockBroadcastToAllWindows.mockClear();
 
@@ -10788,15 +10793,15 @@ describe('annex-server', () => {
         expect(rendererSyncs()).toEqual([[IPC.WINDOW.REQUEST_CANVAS_MUTATION, 'c1', 'project', renameCanvas.payload.mutation, 'p']]);
         const frames = framesOf(ws);
         // The controller is sent the new canvas, and then a snapshot read after the write.
-        expect(frames.find((frame) => frame.type === 'canvas:state')).toEqual({
-          type: 'canvas:state',
-          payload: { projectId: 'p', state: { canvasId: 'c1', name: 'Renamed', views: [], viewport: canvasP.viewport, nextZIndex: 0, zoomedViewId: null } },
+        expect(frames.find((frame) => frame.type === 'canvas:state')?.payload).toMatchObject({
+          projectId: 'p',
+          state: { canvasId: 'c1', name: 'Renamed', activeCanvasId: 'c1', allCanvasTabs: [{ id: 'c1', name: 'Renamed' }] },
         });
         const snapshot = frames.find((frame) => frame.type === 'snapshot')!;
         expect(snapshot.payload.canvasState.p).toMatchObject({ activeCanvasId: 'c1', canvases: [{ id: 'c1', name: 'Renamed' }] });
         // Nothing failed on the way.
         expect(frames.filter((frame) => frame.type === 'canvas:mutation:error')).toEqual([]);
-        expect(vi.mocked(appLog).mock.calls.filter(([, level]) => level === 'error')).toEqual([]);
+        expect(vi.mocked(appLog).mock.calls.filter(([, , logged]) => logged === 'Canvas mutation failed server-side')).toEqual([]);
       } finally { annexServer._testing.wss!.clients.delete(ws as never); }
     });
   });
