@@ -72,6 +72,7 @@ import {
   _setPluginIsolationEnabledForTests,
 } from './gate';
 import { pluginFrameHost } from './frame-host';
+import { pluginHotkeyRegistry } from '../plugin-hotkeys';
 
 function makeCommunityManifest(overrides: Partial<PluginManifest> = {}): PluginManifest {
   return {
@@ -434,6 +435,9 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     activeCtx!.subscriptions.push({ dispose: () => disposedOrder.push('sub-1') });
     activeCtx!.subscriptions.push({ dispose: () => disposedOrder.push('sub-2') });
     const revBeforeRetire = usePluginStore.getState().contextRevision;
+    // A manifest default hotkey (registered by the loader after activate) pointing at the frame.
+    pluginHotkeyRegistry.register('busy-plugin', 'busy-cmd', 'Busy', () => {}, 'Meta+Shift+5');
+    expect(pluginHotkeyRegistry.getByPlugin('busy-plugin')).toHaveLength(1);
 
     expect(pluginFrameHost.hasActiveFrame('busy-plugin')).toBe(true);
     for (const cb of retiredCallbacks) {
@@ -449,6 +453,8 @@ describe('plugin-loader isolated runtime branch (#4939 step 4)', () => {
     expect(document.querySelector('iframe[data-activation-id="act-busy-1"]')).toBeNull();
     expect(getActiveContext('busy-plugin')).toBeUndefined();
     expect(disposedOrder).toEqual(['sub-2', 'sub-1']);
+    // Retirement drops the plugin's hotkeys, as deactivation does.
+    expect(pluginHotkeyRegistry.getByPlugin('busy-plugin')).toEqual([]);
     expect(usePluginStore.getState().contextRevision).toBe(revBeforeRetire + 1);
     expect(usePluginStore.getState().plugins['busy-plugin'].status).toBe('errored');
     expect(usePluginStore.getState().plugins['busy-plugin'].error).toBe(

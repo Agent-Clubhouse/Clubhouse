@@ -45,6 +45,16 @@ pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
 
 /** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
 function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
+  cleanupRetiredIsolatedSubscriptions(contextKey, pluginId);
+  // As in deactivatePlugin: once no context remains, drop the plugin's hotkeys,
+  // including manifest default bindings that point at the retired frame.
+  const hasRemainingContexts = [...activeContexts.keys()].some(
+    (key) => key === pluginId || key.startsWith(`${pluginId}:`),
+  );
+  if (!hasRemainingContexts) pluginHotkeyRegistry.clearPlugin(pluginId);
+}
+
+function cleanupRetiredIsolatedSubscriptions(contextKey: string, pluginId: string): void {
   const ctx = activeContexts.get(contextKey);
   if (!ctx) return;
   const subs = [...ctx.subscriptions].reverse();

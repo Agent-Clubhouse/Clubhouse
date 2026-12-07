@@ -13,6 +13,7 @@ import {
   filterReadModelByPermission,
   IsolatedReadModelPublisher,
   manifestGrants,
+  projectsApiAvailable,
   READ_MODEL_FIELD_PERMISSIONS,
 } from './read-model';
 
@@ -113,6 +114,21 @@ describe('buildIsolatedReadModel', () => {
     expect(out.title).toBe('Reader');
   });
 
+  it('withholds projects from project plugins below API 0.8, as in-process', () => {
+    const perms: PluginPermission[] = ['projects'];
+    const old = buildIsolatedReadModel({
+      pluginId: 'reader', projectId: 'p1', manifest: manifest(perms, { scope: 'project', engine: { api: 0.7 } }),
+    });
+    expect(old).not.toHaveProperty('projects');
+    expect(old).not.toHaveProperty('activeProject');
+    const current = buildIsolatedReadModel({
+      pluginId: 'reader', projectId: 'p1', manifest: manifest(perms, { scope: 'project', engine: { api: 0.8 } }),
+    });
+    expect(current).toHaveProperty('projects');
+    expect(projectsApiAvailable({ scope: 'dual', engine: { api: 0.7 } })).toBe(true);
+    expect(projectsApiAvailable({ scope: 'app', engine: { api: 0.7 } })).toBe(true);
+  });
+
   it('never reads a denied store into the snapshot', () => {
     const out = buildIsolatedReadModel({ pluginId: 'reader', manifest: manifest(['theme']) });
     expect(Object.keys(out).sort()).toEqual(['theme', 'title']);
@@ -162,8 +178,29 @@ describe('IsolatedReadModelPublisher', () => {
       },
       change: (next: Record<string, unknown>) => { current = next; onHostChange(); },
       setVars: (next: Record<string, string>) => { vars = next; onHostChange(); },
+      /** Replace the frame with a new activation under the same context key. */
+      reactivate: (activationId: string) => {
+        const next = { ...frame, activationId };
+        publisher.bootstrapSnapshot(next);
+        frames.splice(0, frames.length, next);
+        for (const l of listeners) l.onFrameActivated?.(next);
+        return next;
+      },
+      removed: (info: ActiveIsolatedFrameInfo) => { for (const l of listeners) l.onFrameRemoved?.(info); },
+      frame,
     };
   }
+
+  it('a stale activation\'s removal keeps the newer activation\'s baseline', () => {
+    const t = setup({ title: 'T', agents: [] });
+    t.activate();
+    t.reactivate('act-2');
+    t.removed(t.frame); // late removal of act-1
+    t.posted.length = 0;
+    t.change({ title: 'T', agents: [] });
+    // Baseline for act-2 survived: nothing re-sent, theme vars not re-forced.
+    expect(t.posted).toEqual([]);
+  });
 
   it('pushes theme variables on activation and nothing already in the bootstrap snapshot', () => {
     const t = setup({ title: 'T', agents: [] });

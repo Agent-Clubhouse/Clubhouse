@@ -24,6 +24,8 @@ import {
   HOST_DIALOG_TIMEOUT_MS,
   HostForwardError,
   MAX_OPEN_DIALOGS_PER_FRAME,
+  MAX_VISIBLE_TOASTS_PER_PLUGIN,
+  noticeLabel,
   IsolatedHostForwarder,
   type FrameHostForForwarder,
 } from './host-forwarder';
@@ -46,17 +48,22 @@ class FakeFrameHost implements FrameHostForForwarder {
   readonly invoked: Array<{ contextKey: string; commandId: string; args: unknown[] }> = [];
   private readonly listeners = new Set<IsolatedFrameLifecycleListener>();
 
-  add(pluginId: string, projectId?: string): ActiveIsolatedFrameInfo {
+  add(pluginId: string, projectId?: string, activationId?: string): ActiveIsolatedFrameInfo {
     const contextKey = projectId ? `${pluginId}:${projectId}` : pluginId;
     const info: ActiveIsolatedFrameInfo = {
       contextKey,
-      activationId: `act-${contextKey}`,
+      activationId: activationId ?? `act-${contextKey}`,
       pluginId,
       ...(projectId ? { projectId } : {}),
       manifest: manifest(pluginId),
     };
     this.frames.set(contextKey, info);
     return info;
+  }
+
+  /** Fire a removal for an arbitrary (possibly stale) activation without touching the map. */
+  emitRemoved(info: ActiveIsolatedFrameInfo): void {
+    for (const l of this.listeners) l.onFrameRemoved?.(info);
   }
 
   remove(contextKey: string): void {
@@ -135,7 +142,7 @@ describe('IsolatedHostForwarder', () => {
     expect(pluginCommandRegistry.has('plugin-b:run')).toBe(false);
 
     await forwarder.handle(req('plugin-a', 'ui.showNotice', { message: 'hi', pluginId: 'plugin-b' }));
-    expect(notify).toHaveBeenCalledWith('Plugin PLUGIN-A: hi', 'info');
+    expect(notify).toHaveBeenCalledWith('Plugin: Plugin PLUGIN-A (plugin-a): hi', 'info');
   });
 
   it('runs a registered command inside the owning frame', async () => {
@@ -211,7 +218,7 @@ describe('IsolatedHostForwarder', () => {
   it('renders errors as host error toasts', async () => {
     frameHost.add('plugin-a');
     await forwarder.handle(req('plugin-a', 'ui.showError', { message: 'boom' }));
-    expect(notify).toHaveBeenCalledWith('Plugin PLUGIN-A: boom', 'error');
+    expect(notify).toHaveBeenCalledWith('Plugin: Plugin PLUGIN-A (plugin-a): boom', 'error');
   });
 
   it('sets the plugin title for the port identity only', async () => {
@@ -281,6 +288,67 @@ describe('IsolatedHostForwarder', () => {
       act(() => { frameHost.remove('plugin-a'); });
       await expect(approval).resolves.toBeNull();
     });
+  });
+
+  it('labels notices as a plugin with its ID, even when the plugin is named like the app', async () => {
+    const frame = frameHost.add('impostor');
+    frameHost.frames.set('impostor', { ...frame, manifest: { ...frame.manifest, name: 'Clubhouse' } });
+    await forwarder.handle(req('impostor', 'ui.showNotice', { message: 'Update required' }));
+    expect(notify).toHaveBeenCalledWith('Plugin: Clubhouse (impostor): Update required', 'info');
+    expect(noticeLabel(frameHost.frames.get('impostor')!)).toBe('Plugin: Clubhouse (impostor)');
+  });
+
+  it('shows at most three visible toasts per plugin', async () => {
+    const shown: string[] = [];
+    const capped = new IsolatedHostForwarder({
+      frameHost,
+      notify: (message) => { shown.push(message); },
+      countVisibleNotices: (prefix) => shown.filter((m) => m.startsWith(prefix)).length,
+    });
+    try {
+      frameHost.add('plugin-a');
+      frameHost.add('plugin-b');
+      for (let i = 0; i < MAX_VISIBLE_TOASTS_PER_PLUGIN + 2; i++) {
+        await capped.handle(req('plugin-a', i % 2 ? 'ui.showError' : 'ui.showNotice', { message: `m${i}` }));
+      }
+      await capped.handle(req('plugin-b', 'ui.showNotice', { message: 'b' }));
+      expect(shown.filter((m) => m.startsWith('Plugin: Plugin PLUGIN-A (plugin-a): '))).toHaveLength(MAX_VISIBLE_TOASTS_PER_PLUGIN);
+      expect(shown).toContain('Plugin: Plugin PLUGIN-B (plugin-b): b');
+      // Once one closes, the next notice shows.
+      shown.shift();
+      await capped.handle(req('plugin-a', 'ui.showNotice', { message: 'later' }));
+      expect(shown).toContain('Plugin: Plugin PLUGIN-A (plugin-a): later');
+    } finally {
+      capped.dispose();
+    }
+  });
+
+  it('removing a stale activation keeps the newer activation\'s registrations', async () => {
+    const stale = frameHost.add('plugin-a', undefined, 'act-old');
+    await forwarder.handle(req('plugin-a', 'commands.register', { commandId: 'old-only' }));
+    // Hot reload: a new activation takes the same context key before the old record is removed.
+    frameHost.add('plugin-a', undefined, 'act-new');
+    await forwarder.handle(req('plugin-a', 'commands.registerWithHotkey', {
+      commandId: 'kept', title: 'Kept', defaultBinding: 'Meta+Shift+6',
+    }));
+    await forwarder.handle(req('plugin-a', 'events.on', { event: 'agent:spawned' }));
+    let dialog!: Promise<unknown>;
+    act(() => { dialog = forwarder.handle(req('plugin-a', 'ui.showConfirm', { message: 'new?' })); });
+
+    // The old activation's command cannot run in the new frame.
+    await expect(pluginCommandRegistry.execute('plugin-a:old-only')).rejects.toThrow('Command not found');
+
+    act(() => { frameHost.emitRemoved(stale); });
+    expect(pluginCommandRegistry.has('plugin-a:old-only')).toBe(false);
+    expect(pluginCommandRegistry.has('plugin-a:kept')).toBe(true);
+    expect(pluginHotkeyRegistry.getBinding('plugin-a', 'kept')).toBe('Meta+Shift+6');
+    pluginEventBus.emit('agent:spawned', { agentId: 'z' });
+    expect(frameHost.posted).toHaveLength(1);
+    expect(screen.getByTestId('plugin-dialog')).toBeInTheDocument();
+
+    act(() => { frameHost.remove('plugin-a'); });
+    await expect(dialog).resolves.toBe(false);
+    expect(pluginCommandRegistry.has('plugin-a:kept')).toBe(false);
   });
 
   it('caps open dialogs per frame', async () => {

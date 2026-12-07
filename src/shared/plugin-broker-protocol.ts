@@ -58,6 +58,11 @@ export const PLUGIN_BROKER_LIMITS = {
   HOST_FORWARD_TIMEOUT_MS: 15_000,
   /** Maximum concurrent in-flight host-forwarded requests across all plugins. */
   MAX_PENDING_HOST_FORWARDS: 64,
+  /**
+   * Maximum in-flight host-forwarded requests for one plugin (across its ports),
+   * so one plugin holding long waits (dialogs, commands) cannot starve the rest.
+   */
+  MAX_PENDING_HOST_FORWARDS_PER_PLUGIN: 8,
   /** Maximum length of a broker method name. */
   MAX_METHOD_NAME_LENGTH: 128,
   /** Maximum length of a request correlation ID. */

@@ -42,6 +42,9 @@ import { useToastStore } from '../../stores/toastStore';
 import type { ActiveIsolatedFrameInfo, PluginFrameHostManager } from './frame-host';
 import { IsolatedReadModelPublisher } from './read-model';
 
+/** Visible toasts allowed per plugin; further notices are dropped until one closes. */
+export const MAX_VISIBLE_TOASTS_PER_PLUGIN = 3;
+
 /** Open host dialogs allowed per frame; more are refused so one plugin cannot stack them. */
 export const MAX_OPEN_DIALOGS_PER_FRAME = 3;
 /**
@@ -73,6 +76,8 @@ export interface HostForwarderBridge {
 export interface HostForwarderDeps {
   readonly frameHost: FrameHostForForwarder;
   readonly notify?: (message: string, type: 'info' | 'error') => void;
+  /** Number of this plugin's toasts still on screen (by their host-owned label prefix). */
+  readonly countVisibleNotices?: (labelPrefix: string) => number;
 }
 
 type Params = Record<string, unknown>;
@@ -87,8 +92,14 @@ function str(params: Params, key: string): string {
   return value;
 }
 
-function displayName(frame: ActiveIsolatedFrameInfo): string {
-  return (frame.manifest.name || frame.pluginId).replace(/\s+/g, ' ').trim().slice(0, 60);
+/**
+ * Host-owned label for a plugin's notices: always says it is a plugin and
+ * includes the unique plugin ID, so a plugin named like the app cannot pass a
+ * toast off as one from Clubhouse.
+ */
+export function noticeLabel(frame: ActiveIsolatedFrameInfo): string {
+  const name = (frame.manifest.name || frame.pluginId).replace(/\s+/g, ' ').trim().slice(0, 60);
+  return `Plugin: ${name} (${frame.pluginId})`;
 }
 
 function minimalContext(frame: ActiveIsolatedFrameInfo): PluginContext {
@@ -105,6 +116,7 @@ function minimalContext(frame: ActiveIsolatedFrameInfo): PluginContext {
 
 interface CommandEntry {
   readonly contextKey: string;
+  readonly activationId: string;
   readonly dispose: () => void;
 }
 
@@ -115,19 +127,24 @@ interface CommandEntry {
 export class IsolatedHostForwarder {
   private readonly frameHost: FrameHostForForwarder;
   private readonly notify: (message: string, type: 'info' | 'error') => void;
+  private readonly countVisibleNotices: (labelPrefix: string) => number;
   /** Full command ID (`pluginId:commandId`) -> owning frame and teardown. */
   private readonly commands = new Map<string, CommandEntry>();
-  /** `${contextKey}\u0000${event}` -> host event-bus subscription. */
+  /** `${activationId}\u0000${event}` -> host event-bus subscription. */
   private readonly eventSubs = new Map<string, Disposable>();
-  /** Open host dialogs per frame, closed (unanswered) when the frame goes away. */
+  /** Open host dialogs per activation, closed (unanswered) when that frame goes away. */
   private readonly dialogs = new Map<string, Set<() => void>>();
   private unsubscribeLifecycle: (() => void) | null = null;
 
   constructor(deps: HostForwarderDeps) {
     this.frameHost = deps.frameHost;
     this.notify = deps.notify ?? ((message, type) => useToastStore.getState().addToast(message, type));
+    this.countVisibleNotices = deps.countVisibleNotices
+      ?? ((prefix) => useToastStore.getState().toasts.filter((t) => t.message.startsWith(prefix)).length);
     this.unsubscribeLifecycle = this.frameHost.addLifecycleListener({
-      onFrameRemoved: (info) => this.releaseFrame(info.contextKey),
+      // Keyed by activation: removing a stale frame must not tear down a newer
+      // activation's registrations under the same context key.
+      onFrameRemoved: (info) => this.releaseFrame(info.activationId),
     });
   }
 
@@ -163,34 +180,34 @@ export class IsolatedHostForwarder {
     switch (req.method) {
       // ── ui ───────────────────────────────────────────────────────────
       case 'ui.showNotice':
-        this.notify(`${displayName(frame)}: ${str(params, 'message')}`, 'info');
+        this.showNotice(frame, str(params, 'message'), 'info');
         return undefined;
       case 'ui.showError':
-        this.notify(`${displayName(frame)}: ${str(params, 'message')}`, 'error');
+        this.showNotice(frame, str(params, 'message'), 'error');
         return undefined;
       case 'ui.showConfirm': {
-        this.assertDialogCapacity(contextKey);
+        this.assertDialogCapacity(frame.activationId);
         const { promise, cleanup } = showConfirmDialog(
           str(params, 'message'),
           confirmOptions(params.options),
           { trustedOnly: true },
         );
-        return this.trackDialog(contextKey, promise, cleanup);
+        return this.trackDialog(frame.activationId, promise, cleanup);
       }
       case 'ui.showInput': {
-        this.assertDialogCapacity(contextKey);
+        this.assertDialogCapacity(frame.activationId);
         const defaultValue = typeof params.defaultValue === 'string' ? params.defaultValue : '';
         const { promise, cleanup } = showInputDialog(str(params, 'prompt'), defaultValue, { trustedOnly: true });
-        return this.trackDialog(contextKey, promise, cleanup);
+        return this.trackDialog(frame.activationId, promise, cleanup);
       }
       case 'ui.showApprovalDialog': {
         const options = params.options as ApprovalDialogOptions | undefined;
         if (!options || !Array.isArray(options.actions) || options.actions.length === 0) {
           throw new HostForwardError('invalid_request');
         }
-        this.assertDialogCapacity(contextKey);
+        this.assertDialogCapacity(frame.activationId);
         const { promise, cleanup } = showApprovalDialog(options, { trustedOnly: true });
-        return this.trackDialog(contextKey, promise, cleanup);
+        return this.trackDialog(frame.activationId, promise, cleanup);
       }
 
       // ── commands ─────────────────────────────────────────────────────
@@ -209,7 +226,7 @@ export class IsolatedHostForwarder {
       case 'commands.unregister': {
         const fullId = `${frame.pluginId}:${str(params, 'commandId')}`;
         const entry = this.commands.get(fullId);
-        if (entry && entry.contextKey === contextKey) entry.dispose();
+        if (entry && entry.activationId === frame.activationId) entry.dispose();
         return undefined;
       }
       case 'commands.execute': {
@@ -232,16 +249,19 @@ export class IsolatedHostForwarder {
       // ── events ───────────────────────────────────────────────────────
       case 'events.on': {
         const event = str(params, 'event');
-        const key = `${contextKey}\u0000${event}`;
+        const key = `${frame.activationId}\u0000${event}`;
         if (!this.eventSubs.has(key)) {
+          const { activationId } = frame;
           this.eventSubs.set(key, pluginEventBus.on(event, (...args: unknown[]) => {
+            // Only into the activation that subscribed, never a newer frame under the same key.
+            if (this.frameHost.getFrame(contextKey)?.activationId !== activationId) return;
             this.frameHost.postToFrame(contextKey, { type: 'clubhouse-isolated:event', event, args });
           }));
         }
         return undefined;
       }
       case 'events.off': {
-        const key = `${contextKey}\u0000${str(params, 'event')}`;
+        const key = `${frame.activationId}\u0000${str(params, 'event')}`;
         this.eventSubs.get(key)?.dispose();
         this.eventSubs.delete(key);
         return undefined;
@@ -304,8 +324,14 @@ export class IsolatedHostForwarder {
     // Re-registering replaces the previous handler, as in-process.
     this.commands.get(fullId)?.dispose();
 
-    const handler = (...args: unknown[]): Promise<void> =>
-      this.frameHost.invokeFrameCommand(frame.contextKey, commandId, args);
+    const { activationId, contextKey } = frame;
+    const handler = (...args: unknown[]): Promise<void> => {
+      // Only the activation that registered it may run it.
+      if (this.frameHost.getFrame(contextKey)?.activationId !== activationId) {
+        return Promise.reject(new Error(`Command not found: ${fullId}`));
+      }
+      return this.frameHost.invokeFrameCommand(contextKey, commandId, args);
+    };
     const cmd = pluginCommandRegistry.register(fullId, handler);
     const hk = hotkey
       ? pluginHotkeyRegistry.register(
@@ -321,6 +347,7 @@ export class IsolatedHostForwarder {
     let disposed = false;
     const entry: CommandEntry = {
       contextKey: frame.contextKey,
+      activationId: frame.activationId,
       dispose: () => {
         if (disposed) return;
         disposed = true;
@@ -332,42 +359,49 @@ export class IsolatedHostForwarder {
     this.commands.set(fullId, entry);
   }
 
-  private assertDialogCapacity(contextKey: string): void {
-    if ((this.dialogs.get(contextKey)?.size ?? 0) >= MAX_OPEN_DIALOGS_PER_FRAME) {
+  private showNotice(frame: ActiveIsolatedFrameInfo, message: string, type: 'info' | 'error'): void {
+    const label = noticeLabel(frame);
+    // Drop (not queue) past the cap, so one plugin cannot flood the toast stack.
+    if (this.countVisibleNotices(`${label}: `) >= MAX_VISIBLE_TOASTS_PER_PLUGIN) return;
+    this.notify(`${label}: ${message}`, type);
+  }
+
+  private assertDialogCapacity(activationId: string): void {
+    if ((this.dialogs.get(activationId)?.size ?? 0) >= MAX_OPEN_DIALOGS_PER_FRAME) {
       throw new HostForwardError('rate_limited');
     }
   }
 
-  private trackDialog<T>(contextKey: string, promise: Promise<T>, cleanup: () => void): Promise<T> {
-    let set = this.dialogs.get(contextKey);
+  private trackDialog<T>(activationId: string, promise: Promise<T>, cleanup: () => void): Promise<T> {
+    let set = this.dialogs.get(activationId);
     if (!set) {
       set = new Set();
-      this.dialogs.set(contextKey, set);
+      this.dialogs.set(activationId, set);
     }
     set.add(cleanup);
     const timer = setTimeout(cleanup, HOST_DIALOG_TIMEOUT_MS);
     return promise.finally(() => {
       clearTimeout(timer);
-      const current = this.dialogs.get(contextKey);
+      const current = this.dialogs.get(activationId);
       current?.delete(cleanup);
-      if (current && current.size === 0) this.dialogs.delete(contextKey);
+      if (current && current.size === 0) this.dialogs.delete(activationId);
     });
   }
 
-  /** Drop every host registration a frame made (commands, hotkeys, event relays, open dialogs). */
-  releaseFrame(contextKey: string): void {
+  /** Drop every host registration one activation made (commands, hotkeys, event relays, open dialogs). */
+  releaseFrame(activationId: string): void {
     for (const entry of Array.from(this.commands.values())) {
-      if (entry.contextKey === contextKey) entry.dispose();
+      if (entry.activationId === activationId) entry.dispose();
     }
-    const prefix = `${contextKey}\u0000`;
+    const prefix = `${activationId}\u0000`;
     for (const [key, sub] of Array.from(this.eventSubs.entries())) {
       if (!key.startsWith(prefix)) continue;
       sub.dispose();
       this.eventSubs.delete(key);
     }
-    const open = this.dialogs.get(contextKey);
+    const open = this.dialogs.get(activationId);
     if (open) {
-      this.dialogs.delete(contextKey);
+      this.dialogs.delete(activationId);
       for (const cleanup of Array.from(open)) {
         try { cleanup(); } catch { /* telemetry-exempt: dialog already unmounted */ }
       }

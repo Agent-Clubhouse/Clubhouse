@@ -87,6 +87,15 @@ export function filterReadModelByPermission(
   return out as Partial<IsolatedPluginReadModelSnapshot>;
 }
 
+/**
+ * Same scope rule as `createPluginAPI` / the in-frame proxy: `api.projects`
+ * exists for app and dual plugins, and for project plugins from API 0.8.
+ */
+export function projectsApiAvailable(manifest: Pick<PluginManifest, 'scope' | 'engine'>): boolean {
+  const apiVersion = manifest.engine?.api ?? 0;
+  return manifest.scope === 'app' || manifest.scope === 'dual' || (manifest.scope === 'project' && apiVersion >= 0.8);
+}
+
 /** Same default as `createWindowAPI`: tab title/label, then rail title/label, then the plugin name. */
 function manifestDefaultTitle(manifest: PluginManifest): string {
   const tab = manifest.contributes?.tab;
@@ -115,7 +124,7 @@ export function buildIsolatedReadModel(target: ReadModelTarget): Partial<Isolate
 
   full.title = usePluginStore.getState().pluginTitles[pluginId] ?? manifestDefaultTitle(manifest);
 
-  if (can('projects') && can('activeProject')) {
+  if (can('projects') && can('activeProject') && projectsApiAvailable(manifest)) {
     const projects = createProjectsAPI();
     full.projects = projects.list();
     full.activeProject = projects.getActive();
@@ -202,9 +211,9 @@ function defaultSubscribeHostState(onChange: () => void): () => void {
  */
 export class IsolatedReadModelPublisher {
   private readonly deps: Required<Omit<ReadModelPublisherDeps, 'frameHost'>> & { frameHost: FrameHostLike };
-  /** Last JSON sent per frame, per field. */
-  private readonly lastSent = new Map<string, Map<string, string>>();
-  private readonly lastThemeVars = new Map<string, string>();
+  /** Last JSON sent per frame (context key), per field, tagged with the activation it was sent to. */
+  private readonly lastSent = new Map<string, { activationId: string; fields: Map<string, string> }>();
+  private readonly lastThemeVars = new Map<string, { activationId: string; json: string }>();
   private scheduled = false;
   private unsubscribeHost: (() => void) | null = null;
   private unsubscribeLifecycle: (() => void) | null = null;
@@ -231,8 +240,13 @@ export class IsolatedReadModelPublisher {
         this.requestFlush();
       },
       onFrameRemoved: (info) => {
-        this.lastSent.delete(info.contextKey);
-        this.lastThemeVars.delete(info.contextKey);
+        // A stale activation's removal must not drop the baseline of a newer one.
+        if (this.lastSent.get(info.contextKey)?.activationId === info.activationId) {
+          this.lastSent.delete(info.contextKey);
+        }
+        if (this.lastThemeVars.get(info.contextKey)?.activationId === info.activationId) {
+          this.lastThemeVars.delete(info.contextKey);
+        }
       },
     });
   }
@@ -273,17 +287,20 @@ export class IsolatedReadModelPublisher {
    * Build the read-model for a frame's bootstrap message and record it as the
    * baseline, so later pushes carry only what changed.
    */
-  bootstrapSnapshot(target: ReadModelTarget & { readonly contextKey: string }): Partial<IsolatedPluginReadModelSnapshot> {
+  bootstrapSnapshot(
+    target: ReadModelTarget & { readonly contextKey: string; readonly activationId: string },
+  ): Partial<IsolatedPluginReadModelSnapshot> {
     const snapshot = this.deps.build(target);
-    const sent = new Map<string, string>();
-    for (const [field, value] of Object.entries(snapshot)) sent.set(field, JSON.stringify(value) ?? 'undefined');
-    this.lastSent.set(target.contextKey, sent);
+    const fields = new Map<string, string>();
+    for (const [field, value] of Object.entries(snapshot)) fields.set(field, JSON.stringify(value) ?? 'undefined');
+    this.lastSent.set(target.contextKey, { activationId: target.activationId, fields });
     return snapshot;
   }
 
   private pushDiff(frame: ActiveIsolatedFrameInfo): void {
     const snapshot = this.deps.build(frame);
-    const sent = this.lastSent.get(frame.contextKey) ?? new Map<string, string>();
+    const prev = this.lastSent.get(frame.contextKey);
+    const sent = prev && prev.activationId === frame.activationId ? prev.fields : new Map<string, string>();
     const patch: Record<string, unknown> = {};
     let changed = false;
     for (const [field, value] of Object.entries(snapshot)) {
@@ -293,7 +310,7 @@ export class IsolatedReadModelPublisher {
       sent.set(field, json);
       changed = true;
     }
-    this.lastSent.set(frame.contextKey, sent);
+    this.lastSent.set(frame.contextKey, { activationId: frame.activationId, fields: sent });
     if (!changed) return;
     this.deps.frameHost.postToFrame(frame.contextKey, {
       type: 'clubhouse-isolated:snapshot-update',
@@ -304,8 +321,9 @@ export class IsolatedReadModelPublisher {
   private pushThemeVars(frame: ActiveIsolatedFrameInfo, force: boolean): void {
     const vars = this.deps.buildThemeVars();
     const json = JSON.stringify(vars);
-    if (!force && this.lastThemeVars.get(frame.contextKey) === json) return;
-    this.lastThemeVars.set(frame.contextKey, json);
+    const prev = this.lastThemeVars.get(frame.contextKey);
+    if (!force && prev && prev.activationId === frame.activationId && prev.json === json) return;
+    this.lastThemeVars.set(frame.contextKey, { activationId: frame.activationId, json });
     this.deps.frameHost.postToFrame(frame.contextKey, {
       type: 'clubhouse-isolated:theme-vars',
       vars,

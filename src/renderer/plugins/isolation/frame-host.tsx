@@ -55,6 +55,7 @@ export interface IsolatedFrameLifecycleListener {
 
 export type IsolatedSnapshotProvider = (input: {
   readonly contextKey: string;
+  readonly activationId: string;
   readonly pluginId: string;
   readonly projectId?: string;
   readonly projectPath?: string;
@@ -576,7 +577,7 @@ export class PluginFrameHostManager {
         dataDir: prep.dataDir,
         workspaceRoot: prep.workspaceRoot,
         // Permission-filtered host state (#4939 step 6): no agents without `agents`, etc.
-        ...(this.snapshotProvider?.({ contextKey, pluginId, projectId, projectPath, manifest }) ?? {}),
+        ...(this.snapshotProvider?.({ contextKey, activationId: prep.activationId, pluginId, projectId, projectPath, manifest }) ?? {}),
       };
 
       const bootstrapMsg: IsolatedFrameBootstrapMessage = {

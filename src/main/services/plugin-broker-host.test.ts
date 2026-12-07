@@ -12,6 +12,7 @@ vi.mock('./sound-service', () => ({
 import { IPC } from '../../shared/ipc-channels';
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import {
+  PLUGIN_BROKER_LIMITS,
   PLUGIN_BROKER_PROTOCOL_VERSION,
   type PluginBrokerHostForwardRequest,
   type PluginBrokerResponse,
@@ -141,6 +142,51 @@ describe('plugin-broker-host (#4939 step 6)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('caps pending host forwards per plugin so one plugin cannot starve another', async () => {
+    const cap = PLUGIN_BROKER_LIMITS.MAX_PENDING_HOST_FORWARDS_PER_PLUGIN;
+    // Two ports for plugin A (e.g. two project frames) share one cap.
+    const a1 = mint('hog-plugin', ['notifications'], 'proj-1');
+    const a2 = mint('hog-plugin', ['notifications'], 'proj-2');
+    const held: Array<Promise<unknown>> = [];
+    for (let i = 0; i < cap; i++) {
+      held.push(request(i % 2 ? a2 : a1, 'ui.showConfirm', { message: `q${i}` }, `a-${i}`));
+    }
+    await vi.waitFor(() => expect(hostSent.length).toBe(cap));
+    expect(broker.getPendingHostForwardCount('hog-plugin')).toBe(cap);
+
+    const refused = await request(a1, 'ui.showConfirm', { message: 'one more' }, 'a-extra');
+    expect(refused).toMatchObject({ ok: false, error: { code: 'host_unavailable' } });
+    expect(hostSent.length).toBe(cap);
+
+    // Plugin B still reaches the host.
+    const b = mint('other-plugin', ['notifications']);
+    const pendingB = request(b, 'ui.showNotice', { message: 'hi' }, 'b-1');
+    await vi.waitFor(() => expect(hostSent.length).toBe(cap + 1));
+    const fwdB = hostSent[cap].payload;
+    expect(fwdB.pluginId).toBe('other-plugin');
+    broker.handleHostForwardReply(host.id, { v: PLUGIN_BROKER_PROTOCOL_VERSION, requestId: fwdB.requestId, ok: true });
+    expect(await pendingB).toMatchObject({ ok: true });
+
+    // Answering one of A's frees a slot for A.
+    broker.handleHostForwardReply(host.id, {
+      v: PLUGIN_BROKER_PROTOCOL_VERSION, requestId: hostSent[0].payload.requestId, ok: true, result: true,
+    });
+    await held[0];
+    const again = request(a1, 'ui.showNotice', { message: 'after' }, 'a-again');
+    await vi.waitFor(() => expect(hostSent.length).toBe(cap + 2));
+    broker.handleHostForwardReply(host.id, {
+      v: PLUGIN_BROKER_PROTOCOL_VERSION, requestId: hostSent[cap + 1].payload.requestId, ok: true,
+    });
+    expect(await again).toMatchObject({ ok: true });
+
+    for (let i = 1; i < cap; i++) {
+      broker.handleHostForwardReply(host.id, {
+        v: PLUGIN_BROKER_PROTOCOL_VERSION, requestId: hostSent[i].payload.requestId, ok: true, result: false,
+      });
+    }
+    await Promise.all(held);
   });
 
   it('refuses hostForwardTimeoutMs on a broker-main method or a bad value', () => {
