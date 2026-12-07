@@ -2,8 +2,9 @@
  * Recent plan-limit readings, for the burn-rate projection on Settings > Usage
  * (#4788): `usage-quota-history.json`. Per provider and window it holds times,
  * percentages and reset times, under the window's public name. Nothing about the
- * account or login, and nothing here is exported or sent anywhere. Readings come
- * from reads that already happen; there is no timer.
+ * account or login. The readings are never exported or sent anywhere; a paired
+ * client's usage and helper-routing reads get only the projections made from them.
+ * Readings come from reads that already happen; there is no timer.
  */
 import type { QuotaWindow } from '../../shared/helper-routing';
 import { quotaWindowKey, sameReset, type QuotaSample } from '../../shared/quota-pace';

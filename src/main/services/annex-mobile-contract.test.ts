@@ -27,6 +27,7 @@ import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import { noteSessionCaptureFailure, clearSessionCaptures } from './session-capture-barrier';
 import { _resetProviderQuotaForTesting } from './provider-quota';
+import { readUsageSummary } from './usage-summary';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { _settleHelperRoutingForTesting } from './helper-routing';
 import type { HelperStartWarning } from '../../shared/helper-routing';
@@ -903,7 +904,7 @@ const WRITE = process.env.ANNEX_MOBILE_FIXTURES === 'write';
 // Bounded routing-only regeneration/check: preserve unrelated fixtures and run only their four producer cases.
 const ROUTING_PROFILE = process.env.ANNEX_MOBILE_ROUTING_FIXTURES;
 const ROUTING_FILES = new Set(['capabilities.json', 'commands/_fields.json', 'commands/helperRouting.update.json',
-  'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json']);
+  'helper-routing.json', 'helper-routing-changed.json', 'helper-routing-quota.json', 'helper-routing-helper.json', 'helper-routing-auto.json', 'helper-routing-projections.json']);
 const NOW = 1_800_000_000_000; // 2027-01-15T08:00:00.000Z
 // The independently tested contract fixtures are read from disk and rendered like the rest (their tests: annex-project-files-contract.test.ts, file-attachments.test.ts).
 const fixtures = new Map<string, unknown>([['file-attachments-v1.json', fileAttachmentsContract], ['received-artifact-previews-v1.json', receivedArtifactPreviewsContract], ['project-files-v1.json', projectFilesContract], ['helper-follow-ups.json', helperFollowUpContract], ['client-info-v1.json', clientInfoContract], ['command-receipts-v1.json', commandReceiptContract]]);
@@ -2976,6 +2977,53 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     });
     // Never a credential, an account id or a plan name in any of it.
     expect(JSON.stringify(quotaCases)).not.toMatch(/accountId|planType|subscription|token|key/i);
+
+    // Burn-rate projections (#5044): none until there are enough readings, and then the ones Settings > Usage shows.
+    const readAt = async (at: number, week: number, fiveHour: number) => {
+      vi.mocked(Date.now).mockReturnValue(at);
+      _resetProviderQuotaForTesting();
+      quotas['codex-cli'] = async () => ({ kind: 'windows', windows: [
+        { name: 'week', usedPercent: week, resetsAt: inDays(3), asOf: at }, { name: '5h', usedPercent: fiveHour, resetsAt: NOW + 9 * 3_600_000, asOf: at },
+      ] });
+      return (await exchange('GET', ROUTE)).response.body;
+    };
+    const hours = (n: number) => NOW + n * 3_600_000;
+    const tooFew = await readAt(hours(1), 50, 5);
+    await readAt(hours(5), 70, 10);
+    await readAt(hours(6.5), 76, 12);
+    const projected = await readAt(hours(7), 80, 14);
+    // Without them the entry is what an older Clubhouse Go reads, and the field is the only difference.
+    const OLD_ENTRY = ['autoCandidate', 'autoEligible', 'available', 'cells', 'choices', 'enabled', 'quota'];
+    for (const entry of Object.values<object>(tooFew.providers)) expect(Object.keys(entry).sort()).toEqual(OLD_ENTRY);
+    const { projections, ...oldShape } = projected.providers['codex-cli'];
+    expect(Object.keys(oldShape).sort()).toEqual(OLD_ENTRY);
+    expect(projected.providers['claude-code']).not.toHaveProperty('projections');
+    expect(projected.providers['copilot-cli']).not.toHaveProperty('projections');
+    expect(projections).toEqual({
+      weekly: [
+        { lookback: '2h', newestAt: hours(7), outcome: 'runs_out', earlyMs: expect.any(Number) },
+        { lookback: '24h', newestAt: hours(7), outcome: 'runs_out', earlyMs: expect.any(Number) },
+      ],
+      fiveHour: [
+        { lookback: '2h', newestAt: hours(7), outcome: 'left', leftPercent: 82 },
+        { lookback: '24h', newestAt: hours(7), outcome: 'left', leftPercent: 83 },
+      ],
+    });
+    const usageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'routing-projections-'));
+    const usage = await readUsageSummary(1, { dir: usageDir, linesRecorded: true });
+    fs.rmSync(usageDir, { recursive: true, force: true });
+    for (const [id, entry] of Object.entries<{ projections?: unknown }>(projected.providers)) {
+      expect(entry.projections).toEqual(usage.providers.find((p) => p.id === id)?.projections);
+    }
+    fixtures.set('helper-routing-projections.json', {
+      field: 'providers[provider].projections',
+      note: 'Optional. By window key; a window or provider with nothing to say is left out. Times and percentages are illustrative.',
+      serverTime: projected.serverTime,
+      codex: { quota: projected.providers['codex-cli'].quota, projections },
+    });
+    vi.mocked(Date.now).mockReturnValue(NOW);
+    _resetProviderQuotaForTesting();
+    quotas['codex-cli'] = async () => plan(41);
 
     fixtures.set('helper-routing-helper.json', { snapshotField: 'routing', snapshotRow: row, snapshotRevisionField: 'helperRoutingRevision', settingsField: 'routing', cases: settings });
 

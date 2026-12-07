@@ -33,6 +33,7 @@ import { maskSyntheticQuotaView } from './provider-quota';
 import { MobileControlError } from './mobile-control';
 import { activeDispatcher, isDisabledDispatcherId } from './mobile-dispatcher';
 import { resolveOrchestrationPolicies } from './orchestration-policy';
+import { providerQuotaProjections } from './usage-summary';
 
 export const HELPER_ROUTING_CHANGED_EVENT = 'helper_routing:changed';
 export const HELPER_ROUTING_PATH = '/api/v1/mobile/helper-routing';
@@ -100,10 +101,12 @@ export async function mobileHelperRouting(options: { projectPath?: string; agent
   });
   // Never export a local fallback cooldown reset over Annex as a provider-reported resetsAt.
   const providers = Object.fromEntries(
-    Object.entries(raw.providers).map(([providerId, entry]) => [
-      providerId,
-      { ...entry, quota: maskSyntheticQuotaView(providerId, entry.quota) },
-    ]),
+    Object.entries(raw.providers).map(([providerId, entry]) => {
+      const quota = maskSyntheticQuotaView(providerId, entry.quota);
+      // From the masked view, so a window whose reset is only a local cooldown gets none.
+      const projections = providerQuotaProjections(providerId, quota);
+      return [providerId, { ...entry, quota, ...(Object.keys(projections).length > 0 && { projections }) }];
+    }),
   );
   const settings: HelperRoutingSettings = { ...raw, providers };
   if (!options.agentId) return settings;

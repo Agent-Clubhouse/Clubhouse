@@ -3,6 +3,7 @@ import type { AutoBudgetPolicy, AutoBudgetReceipt } from './helper-auto-budget';
 import type { AutoPacingReceipt } from './helper-quota-pacing';
 import type { QuotaCalibrationPlan } from './helper-burn-pressure';
 import type { HelperTaskProfile } from './telemetry/helper-usage-contract';
+import type { QuotaProjection } from './quota-pace';
 /**
  * Helper routing (#2671, docs/helper-auto-routing.md): what an orchestrator can
  * ask for with `difficulty`, the per-provider presets behind it, and the record
@@ -395,11 +396,16 @@ export type ProviderRoutingView =
     /** Whether its CLI is usable on this computer. Auto skips one that isn't (`cli_unavailable`). Older desktops don't send it. */
     available?: boolean;
     quota: QuotaView;
+    /**
+     * Burn-rate projections of `quota`, by window key (quota-pace.ts). Only the
+     * phone's GET sends them (#5044), and only for windows that have one.
+     */
+    projections?: Record<string, QuotaProjection[]>;
     choices: { source: 'live' | 'fallback'; asOf: string | null; models: PresetChoice[] };
     /** Every Auto level. A client from before #3044 reads only the difficulties. */
     cells: Record<AutoLevel, PresetCellView>;
   }
-  | { autoEligible: false; reason: 'auto_not_supported'; quota: QuotaView; cells: null };
+  | { autoEligible: false; reason: 'auto_not_supported'; quota: QuotaView; projections?: Record<string, QuotaProjection[]>; cells: null };
 
 export interface HelperRoutingSettings {
   revision: string;

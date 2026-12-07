@@ -1,0 +1,53 @@
+{
+  "codex": {
+    "projections": {
+      "fiveHour": [
+        {
+          "leftPercent": 82,
+          "lookback": "2h",
+          "newestAt": 1800025200000,
+          "outcome": "left"
+        },
+        {
+          "leftPercent": 83,
+          "lookback": "24h",
+          "newestAt": 1800025200000,
+          "outcome": "left"
+        }
+      ],
+      "weekly": [
+        {
+          "earlyMs": 219600000,
+          "lookback": "2h",
+          "newestAt": 1800025200000,
+          "outcome": "runs_out"
+        },
+        {
+          "earlyMs": 221076923.0769043,
+          "lookback": "24h",
+          "newestAt": 1800025200000,
+          "outcome": "runs_out"
+        }
+      ]
+    },
+    "quota": {
+      "asOf": "2027-01-15T15:00:00.000Z",
+      "fiveHour": {
+        "resetsAt": "2027-01-15T17:00:00.000Z",
+        "usedPercent": 14
+      },
+      "limitingWindow": "weekly",
+      "refreshAfterSeconds": 300,
+      "resetsAt": "2027-01-18T08:00:00.000Z",
+      "source": "cli_query",
+      "state": "low",
+      "weekly": {
+        "resetsAt": "2027-01-18T08:00:00.000Z",
+        "usedPercent": 80
+      }
+    }
+  },
+  "field": "providers[provider].projections",
+  "note": "Optional. By window key; a window or provider with nothing to say is left out. Times and percentages are illustrative.",
+  "serverTime": "2027-01-15T15:00:00.000Z"
+}
