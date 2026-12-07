@@ -35,7 +35,7 @@ import type { ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
-import { CHECKING_LINE, NO_ANSWER_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { CHECKING_LINE, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
@@ -98,6 +98,8 @@ let runtime: ChatAgentRuntime;
 let live: FakeLive;
 let bridge: VoiceDispatcherBridge;
 let timers: Array<() => void>;
+/** The bridge's monotonic clock, in ms. */
+let nowMs = 0;
 
 async function open(driver: ChatDriver): Promise<void> {
   runtime = new ChatAgentRuntime({
@@ -111,7 +113,10 @@ async function open(driver: ChatDriver): Promise<void> {
   await settle();
   live = new FakeLive();
   timers = [];
-  bridge = new VoiceDispatcherBridge(new GptLiveVoiceSession(live), createDispatcherPort(), { setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => undefined });
+  nowMs = 0;
+  bridge = new VoiceDispatcherBridge(new GptLiveVoiceSession(live), createDispatcherPort(), {
+    setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => undefined, now: () => nowMs,
+  });
 }
 
 beforeEach(() => { registry.runtimes.clear(); });
@@ -132,6 +137,20 @@ describe('over the real runtime and Claude driver', () => {
     await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['what is running']));
     transport.answer('Two helpers are running.');
     await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
+  });
+
+  it('says what kind of work its turn is doing, as GPT-Live commentary, without the command, then the answer', async () => {
+    live.ask('item_1', 'run the tests');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    // Too soon after the checking line: unspoken.
+    transport.emit({ kind: 'tool_call', toolCallId: 'b0', name: 'Read', input: { file_path: '/repo/secret-notes.md' } } as ClaudeChatEventBody);
+    await settle();
+    nowMs = PROGRESS_FIRST_MS;
+    transport.emit({ kind: 'tool_call', toolCallId: 'b1', name: 'Bash', input: { command: 'npm test -- secret-suite' } } as ClaudeChatEventBody);
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.running]));
+    transport.answer('All tests pass.');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.running, 'All tests pass.']));
+    expect(JSON.stringify(live.spoken)).not.toMatch(/secret|npm test|Bash/);
   });
 
   it('a voice message queued behind a typed turn is answered by its own turn, not the typed one', async () => {

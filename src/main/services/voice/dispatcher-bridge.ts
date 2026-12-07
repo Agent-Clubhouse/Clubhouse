@@ -11,7 +11,9 @@
  *    transcript, to the Dispatcher's chat agent as an ordinary chat message
  *    with source 'voice' (dispatcher-port). Sends go one at a time, in the
  *    order the delegations came;
- * 3. speaks the final answer of the turn that message started (a final
+ * 3. while that turn works, says now and then what kind of work it is doing
+ *    (PROGRESS_LINES, interim answers; fixed text, rate-limited);
+ * 4. speaks the final answer of the turn that message started (a final
  *    answer), and the delegation ends there.
  *
  * Answers are matched by turn, never by position: the chat's turns may answer
@@ -33,7 +35,7 @@
  * Both sides of the talk land in the Dispatcher chat: the person's delegated
  * words as their voice message, the rest as display-only notes.
  */
-import type { ChatEvent } from '../../../shared/chat';
+import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
 import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
@@ -50,6 +52,44 @@ export const SLASH_LINE = 'Slash commands need the keyboard.';
 export const REVERTING_LINE = 'The Dispatcher is restoring files right now. Ask again when that is done.';
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
+
+/**
+ * Progress lines, spoken as interim answers while the Dispatcher works on a
+ * delegation's turn. Each is fixed text chosen by the kind of work alone: a
+ * tool's title, input or output, and anything a person is asked, are never
+ * read. A question or permission ends the delegation with NEEDS_YOU_LINE
+ * instead.
+ */
+export const PROGRESS_LINES = {
+  reading: 'Still checking. The Dispatcher is reading files.',
+  searching: 'Still checking. The Dispatcher is searching.',
+  changing: 'Still working. The Dispatcher is making changes.',
+  running: 'Still working. The Dispatcher is running a command.',
+  fetching: 'Still checking. The Dispatcher is looking something up.',
+  helper: 'Still working. A helper is on it.',
+  working: 'Still working on it.',
+} as const;
+/** No progress line sooner than this after the checking line. */
+export const PROGRESS_FIRST_MS = 8_000;
+/** Progress lines for one delegation are at least this far apart. */
+export const PROGRESS_GAP_MS = 20_000;
+/** At most this many progress lines for one delegation. */
+export const PROGRESS_MAX = 3;
+
+/** The progress line for a kind of tool work. */
+export function progressLineFor(kind: ToolKind): string {
+  switch (kind) {
+    case 'read': return PROGRESS_LINES.reading;
+    case 'search': return PROGRESS_LINES.searching;
+    case 'edit':
+    case 'delete':
+    case 'move':
+      return PROGRESS_LINES.changing;
+    case 'execute': return PROGRESS_LINES.running;
+    case 'fetch': return PROGRESS_LINES.fetching;
+    default: return PROGRESS_LINES.working;
+  }
+}
 const SPOKEN_MAX_CHARS = 1_200;
 /** speakable reads no more than this, so no pattern ever runs over a long answer. */
 const SPEAKABLE_INPUT_MAX = 8 * 1024;
@@ -61,6 +101,8 @@ export interface VoiceBridgeOptions {
   timeoutMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Monotonic milliseconds, for spacing progress lines. */
+  now?: () => number;
   log?: typeof appLog;
 }
 
@@ -73,6 +115,9 @@ interface Delegation {
   turnId: string | null;
   answer: string | null;
   timer: unknown;
+  /** Progress lines spoken so far, and the earliest the next may be (monotonic ms). */
+  progress: number;
+  nextProgressAt: number;
 }
 
 /**
@@ -127,12 +172,14 @@ export class VoiceDispatcherBridge {
   private readonly timeoutMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
+  private readonly now: () => number;
   private readonly log: typeof appLog;
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.now = options.now ?? (() => performance.now());
     this.log = options.log ?? appLog;
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -179,7 +226,10 @@ export class VoiceDispatcherBridge {
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
-    const d: Delegation = { id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null };
+    const d: Delegation = {
+      id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
+      progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS,
+    };
     this.queue.push(d);
     this.speak(d, CHECKING_LINE, 'interim');
     d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
@@ -225,6 +275,14 @@ export class VoiceDispatcherBridge {
     }
     if (role !== 'chat') return;
     switch (event.type) {
+      case 'tool_call':
+        if (event.data.status === 'pending' || event.data.status === 'in_progress') {
+          this.progress(event.turnId, event.data.subagentId ? PROGRESS_LINES.helper : progressLineFor(event.data.kind));
+        }
+        return;
+      case 'subagent':
+        if (event.data.status === 'running') this.progress(event.turnId, PROGRESS_LINES.helper);
+        return;
       case 'user_message': {
         // The voice message being sent, as the runtime took it. Its turn is
         // still looked up from the runtime, never taken from this event.
@@ -262,6 +320,24 @@ export class VoiceDispatcherBridge {
       default:
         return;
     }
+  }
+
+  /**
+   * The Dispatcher started work in a turn: say so, briefly, for the delegation
+   * that turn answers. Rate-limited per delegation (not before
+   * PROGRESS_FIRST_MS, PROGRESS_GAP_MS apart, at most PROGRESS_MAX); work in
+   * between goes unspoken. Nothing is said while the Dispatcher waits on the
+   * person, since NEEDS_YOU_LINE is what they hear then.
+   */
+  private progress(turnId: string | undefined, line: string): void {
+    const d = this.forTurn(turnId);
+    if (!d || d.progress >= PROGRESS_MAX) return;
+    const at = this.now();
+    if (at < d.nextProgressAt) return;
+    if (this.port.waitingOnPerson() === 'dispatcher') return;
+    d.progress++;
+    d.nextProgressAt = at + PROGRESS_GAP_MS;
+    this.speak(d, line, 'interim');
   }
 
   /** Delegations whose message this chat turn carries now belong to it. */
