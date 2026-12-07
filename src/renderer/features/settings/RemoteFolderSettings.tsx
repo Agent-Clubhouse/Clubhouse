@@ -113,7 +113,7 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
   const [view, setView] = useState<FolderSettingsView>();
   // The rows a result was reported on. If the read after it fails they stay on screen, not saveable, so the result does too.
   const [kept, keep] = useState<FolderSettingsView>();
-  const lastRead = useRef<FolderSettingsView>();
+  const lastRead = useRef<FolderSettingsView | undefined>(undefined);
   const [error, setError] = useState<string>();
   const token = useRef(Symbol());
   const lifetime = JSON.stringify([host, generation, connected]);
