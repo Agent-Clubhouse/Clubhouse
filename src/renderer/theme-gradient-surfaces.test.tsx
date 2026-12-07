@@ -67,9 +67,21 @@ export function stringsIn(file: string, src: string): string[] {
   return out;
 }
 
-/** Literals that set a solid base/mantle/crust background, as written (whitespace kept). */
-function solidBgClassesIn(file: string, src: string): string[] {
+/**
+ * No match means no literal in the source can match SOLID_BG, so it needn't be
+ * parsed: without a backslash or a JSX entity, a literal's text is the source's
+ * own (a template's CR LF → LF only changes whitespace).
+ */
+const MAY_HOLD_SOLID_BG = /bg-ctp-(?:base|mantle|crust)|\\|&#?\w+;/;
+
+/** What the parser says: literals that set a solid base/mantle/crust background, as written (whitespace kept). */
+function parsedSolidBgClasses(file: string, src: string): string[] {
   return stringsIn(file, src).filter((raw) => SOLID_BG.test(raw.replace(/\s+/g, ' ')));
+}
+
+/** The same answer, parsing only sources that could have one. */
+function solidBgClassesIn(file: string, src: string): string[] {
+  return MAY_HOLD_SOLID_BG.test(src) ? parsedSolidBgClasses(file, src) : [];
 }
 
 /** Every renderer .ts/.tsx source (not tests) literal that sets a solid base/mantle/crust background. */
@@ -179,6 +191,33 @@ describe('gradient theme surfaces (#2095)', () => {
       for (const classes of ['relative\nz-10 bg-ctp-mantle', 'relative\tz-10 bg-ctp-base', 'p-2\nshadow-md bg-ctp-crust', 'p-2\tshadow-md bg-ctp-base']) {
         expect(isTransparent(el(classes)), JSON.stringify(classes)).toBe(false);
       }
+    });
+  });
+
+  describe('skipping the parse loses nothing', () => {
+    it.each([
+      { name: 'a class in a template middle', file: 'a.ts', src: 'const c = `${x} shadow-lg bg-ctp-mantle ${y}`;' },
+      { name: 'a CR LF template', file: 'a.ts', src: 'const c = `relative\r\nbg-ctp-base`;' },
+      { name: 'a unicode escape in a JSX expression', file: 'a.tsx', src: 'const A = <div className={"bg\\u002Dctp-base"} />;' },
+      { name: 'an identity escape', file: 'a.ts', src: 'const c = "bg-ctp-ba\\se";' },
+      { name: 'a U+2028 line continuation', file: 'a.ts', src: 'const c = "bg\\\u2028-ctp-base";' },
+      { name: 'an escaped template tail', file: 'a.ts', src: 'const c = `p-2 ${x} bg-ctp\\x2dcrust`;' },
+    ])('finds $name', ({ file, src }) => {
+      const parsed = parsedSolidBgClasses(file, src);
+      expect(parsed).toHaveLength(1);
+      expect(solidBgClassesIn(file, src)).toEqual(parsed);
+    });
+
+    it('leaves a JSX attribute entity for the parser to decide', () => {
+      const src = 'const A = <div className="bg-ctp&#45;base" />;';
+      expect(MAY_HOLD_SOLID_BG.test(src)).toBe(true);
+      expect(solidBgClassesIn('a.tsx', src)).toEqual(parsedSolidBgClasses('a.tsx', src));
+    });
+
+    it('skips a source with no target class, backslash or entity', () => {
+      const src = 'const c = a && b ? `bg-ct${x}p-base` : "bg-ctp-surface0";';
+      expect(MAY_HOLD_SOLID_BG.test(src)).toBe(false);
+      expect(parsedSolidBgClasses('a.ts', src)).toEqual([]);
     });
   });
 
