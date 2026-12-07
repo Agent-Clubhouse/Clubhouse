@@ -1030,6 +1030,12 @@ export const IPC = {
     /** Renderer → main, fire and forget: a breadcrumb for feedback reports (#2303). */
     RECORD_BREADCRUMB: 'feedback:record-breadcrumb',
   },
+  /** Experimental voice chat with the Dispatcher: whether OPENAI_API_KEY is in the environment. Never the key. */
+  VOICE: {
+    GET_KEY_STATUS: 'voice:get-key-status',
+    /** Re-reads the login shell for voice only; other features keep the launch environment. */
+    CHECK_KEY_AGAIN: 'voice:check-key-again',
+  },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',
     VALIDATE_ROOT: 'goobers:validate-root',

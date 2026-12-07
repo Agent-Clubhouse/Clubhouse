@@ -24,6 +24,7 @@ import { registerAnnexClientHandlers } from './annex-client-handlers';
 import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
 import { registerGoobersHandlers } from './goobers-handlers';
+import { registerVoiceHandlers } from './voice-handlers';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -111,6 +112,7 @@ export function registerAllHandlers(): void {
   // group-project wires post their joins and start polling.
   restorePersistedBindings();
   registerGoobersHandlers();
+  registerVoiceHandlers();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 

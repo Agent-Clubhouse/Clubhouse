@@ -1049,6 +1049,10 @@ export function createBridgeMock() {
       resolveAgentTarget: vi.fn(async () => ({ error: 'Target is unavailable in the test fixture.' })),
       readForNavigation: vi.fn(async () => { throw new Error('Canvas is unavailable in the test fixture.'); }),
     },
+    voice: {
+      getKeyStatus: async () => ({ enabled: false, key: 'missing' as const }),
+      checkKeyAgain: async () => ({ enabled: false, key: 'missing' as const }),
+    },
     goobers: {
       getState: async () => null,
       validateRoot: async () => ({ ok: false }),

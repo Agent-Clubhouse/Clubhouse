@@ -5,7 +5,7 @@ vi.mock('child_process', () => ({
   execFile: vi.fn(),
 }));
 
-import { isShellEnvironmentCached, getShellEnvironment, getDefaultShell, invalidateShellEnvironmentCache, preWarmShellEnvironment, cleanSpawnEnv, buildCliSpawnEnv, summarizeSpawnEnv, HOST_SESSION_ENV_VARS, isHostSessionEnvVar, cleanInheritedEnv, INHERITED_AGENT_ENV_VARS } from './shell';
+import { isShellEnvironmentCached, getShellEnvironment, readLoginShellEnvironmentUncached, getDefaultShell, invalidateShellEnvironmentCache, preWarmShellEnvironment, cleanSpawnEnv, buildCliSpawnEnv, summarizeSpawnEnv, HOST_SESSION_ENV_VARS, isHostSessionEnvVar, cleanInheritedEnv, INHERITED_AGENT_ENV_VARS } from './shell';
 import { HOST_SESSION_ENV_FIXTURE, USER_CLAUDE_CONFIG_FIXTURE } from './__fixtures__/host-session-env';
 import { execSync, execFile } from 'child_process';
 
@@ -33,6 +33,46 @@ describe('getShellEnvironment', () => {
     const env2 = getShellEnvironment();
     // Should be the same reference due to caching
     expect(env1).toBe(env2);
+  });
+});
+
+describe('readLoginShellEnvironmentUncached', () => {
+  const originalPlatform = process.platform;
+  type Callback = (err: Error | null, stdout: string) => void;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+  });
+
+  it('reads the login shell afresh and leaves the shared cache as it was', async () => {
+    invalidateShellEnvironmentCache();
+    vi.mocked(execSync).mockImplementation(() => 'CACHED_ONLY=1\n');
+    const cached = getShellEnvironment();
+    vi.mocked(execFile).mockImplementation(((_file: string, args: string[], _opts: unknown, cb: Callback) => {
+      expect(args).toEqual(['-ilc', 'env']);
+      cb(null, 'FRESH_ONLY=2\n');
+    }) as never);
+    const fresh = await readLoginShellEnvironmentUncached();
+    expect(fresh).toHaveProperty('FRESH_ONLY', '2');
+    expect(fresh).not.toHaveProperty('CACHED_ONLY');
+    expect(getShellEnvironment()).toBe(cached);
+    expect(getShellEnvironment()).not.toHaveProperty('FRESH_ONLY');
+  });
+
+  it('answers null when the shell fails', async () => {
+    vi.mocked(execFile).mockImplementation(((_file: string, _args: string[], _opts: unknown, cb: Callback) => cb(new Error('timeout'), '')) as never);
+    await expect(readLoginShellEnvironmentUncached()).resolves.toBeNull();
+  });
+
+  it('answers null on Windows, where only a restart picks up a new variable', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    await expect(readLoginShellEnvironmentUncached()).resolves.toBeNull();
+    expect(execFile).not.toHaveBeenCalled();
   });
 });
 

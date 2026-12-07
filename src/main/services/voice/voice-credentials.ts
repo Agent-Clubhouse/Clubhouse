@@ -1,0 +1,89 @@
+/**
+ * The OpenAI key for experimental voice chat with the Dispatcher comes only
+ * from OPENAI_API_KEY in the user's login-shell environment. Clubhouse never
+ * stores, asks for or signs in for a key.
+ *
+ * The environment is read through getShellEnvironment, which is read once and
+ * cached for the app's life. "Check again" reads the login shell afresh for
+ * voice only (readLoginShellEnvironmentUncached), so a key added after launch
+ * is found without a restart while every other consumer keeps the environment
+ * Clubhouse started with. The fresh result is kept in memory for voice only,
+ * never written anywhere. On Windows there is no login shell to re-read, so a
+ * new variable needs a restart.
+ *
+ * The key stays in main: never a file, log, setting, telemetry or error
+ * message, and never sent to the renderer, which learns only found or missing.
+ * The resolved key is wrapped in VoiceApiKey, which prints as "[redacted]".
+ */
+import { inspect } from 'util';
+import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
+import { appLog } from '../log-service';
+import { getSettings as getExperimentalSettings } from '../experimental-settings';
+import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, type VoiceKeyStatus } from '../../../shared/voice';
+
+const NS = 'voice:credentials';
+const REDACTED = '[redacted]';
+
+/** A key that won't print. Only reveal() gives the value, for the one request that needs it. */
+export class VoiceApiKey {
+  readonly #value: string;
+  constructor(value: string) { this.#value = value; }
+  reveal(): string { return this.#value; }
+  toString(): string { return REDACTED; }
+  toJSON(): string { return REDACTED; }
+  [inspect.custom](): string { return REDACTED; }
+}
+
+/** What the last "Check again" found, for voice only. Undefined until one ran. */
+let rechecked: { key: VoiceApiKey | null } | undefined;
+
+export function isVoiceEnabled(): boolean {
+  return getExperimentalSettings()[VOICE_DISPATCHER_FLAG] === true;
+}
+
+function keyIn(env: Record<string, string>): VoiceApiKey | null {
+  const value = env[VOICE_KEY_ENV_NAME];
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed ? new VoiceApiKey(trimmed) : null;
+}
+
+function currentKey(): VoiceApiKey | null {
+  return rechecked ? rechecked.key : keyIn(getShellEnvironment());
+}
+
+function status(): VoiceKeyStatus {
+  if (!isVoiceEnabled()) return { enabled: false, key: 'missing' };
+  return { enabled: true, key: currentKey() ? 'found' : 'missing' };
+}
+
+/** The key to use, for main only. Null when voice is off or no key is set. */
+export function resolveVoiceKey(): VoiceApiKey | null {
+  return isVoiceEnabled() ? currentKey() : null;
+}
+
+/** What the renderer may know: whether voice is on and whether a key was found. */
+export function getVoiceKeyStatus(): VoiceKeyStatus {
+  return status();
+}
+
+/**
+ * Read the login shell again for voice only. If the shell can't be read (or on
+ * Windows), what was known stays as it was.
+ */
+export async function checkVoiceKeyAgain(): Promise<VoiceKeyStatus> {
+  if (!isVoiceEnabled()) return status();
+  const env = await readLoginShellEnvironmentUncached();
+  if (env) {
+    rechecked = { key: keyIn(env) };
+  } else if (process.platform !== 'win32') {
+    appLog(NS, 'warn', 'Voice could not re-read the login shell environment');
+  }
+  const result = status();
+  appLog(NS, 'info', 'Voice key checked again', { meta: { key: result.key } });
+  return result;
+}
+
+/** For tests. */
+export function _resetVoiceKeyForTesting(): void {
+  rechecked = undefined;
+}
