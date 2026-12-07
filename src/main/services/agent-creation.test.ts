@@ -157,6 +157,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A timed-out test never reaches its own finally.
+  vi.useRealTimers();
   unsubscribe();
   setProducingRuntime(null);
 });
@@ -364,22 +366,29 @@ describe('startDurableCreation (#2226)', () => {
     let release!: () => void;
     const setupSaved = new Promise<void>((resolve) => { injected = resolve; });
     const held = new Promise<void>((resolve) => { release = resolve; });
-    const started = await startDurableCreation(PROJECT_PATH, {
-      name: 'managed-helper', color: 'indigo', parentAgentId: parent.id, disposable: true,
-    }, {
-      inject: async (created) => {
-        await setManagedSetup(PROJECT_PATH, created.id, { version: 1, blocks: ['identity'], skills: [], mcps: [] });
-        injected();
-        await held;
-      },
-      injectRequired: true,
-    });
+    let started!: Awaited<ReturnType<typeof startDurableCreation>>;
+    // Faked from before creation starts, so no debounce it arms stays on the real clock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
+      started = await startDurableCreation(PROJECT_PATH, {
+        name: 'managed-helper', color: 'indigo', parentAgentId: parent.id, disposable: true,
+      }, {
+        inject: async (created) => {
+          await setManagedSetup(PROJECT_PATH, created.id, { version: 1, blocks: ['identity'], skills: [], mcps: [] });
+          injected();
+          await held;
+        },
+        injectRequired: true,
+      });
       await setupSaved;
       // Longer than the ordinary 100ms debounce, which used to add a fifth write.
-      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      await vi.advanceTimersByTimeAsync(150);
+      // A flush yields to setImmediate before writing; let it finish before release can fold into it.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(configWrites()).toHaveLength(3);
       expect((await getDurableConfig(PROJECT_PATH, started.agentId))?.managed?.blocks).toEqual(['identity']);
     } finally {
+      vi.useRealTimers();
       release();
     }
     expect(await started.done).toBe('ready');
