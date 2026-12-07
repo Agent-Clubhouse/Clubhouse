@@ -17,6 +17,7 @@ import type {
   GroupProjectOperation, GroupProjectOperations, GroupWriteOutcome,
   GroupProjectScope, GroupProjectScopeOptions, GroupProjectTombstone, TopicDigest,
 } from '../../shared/group-project-types';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
 import {
   GroupProjectScopeError, memberInScope, membersLeavingScope, resolveGroupProjectScope, sameGroupProjectScope,
 } from '../../shared/group-project-scope';
@@ -193,7 +194,7 @@ function patchForMachine(patch: MembershipPatch, machine: string, current: Group
 /** Private durable pre-POST claim. Presence, even after interrupted settlement, forbids automatic resend. */
 interface OutboxAttempt { version: 1; batchId: string; since: string; sourceMachine: string; host: string; payloadHash: string }
 type OutboxItem = QueuedWrite & { host: string; attempt?: OutboxAttempt; membershipQualified?: true; unattributed?: string[] };
-const UNKNOWN_WRITE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
+const UNKNOWN_WRITE = GROUP_WRITE_UNKNOWN_MESSAGE;
 const outcomeUnknown = (reason = UNKNOWN_WRITE) => new GroupProjectHostError('outcome_unknown', reason);
 interface StoredList<T> { version: 1; items: T[] }
 interface ReplicaState { version: 1; syncedAt?: string; hostRemoved?: boolean }
