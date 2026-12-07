@@ -6434,6 +6434,24 @@ describe('annex-server', () => {
       _eventReplay.clearForAgent('exited');
       ws.send.mockClear(); ws.emit('message', JSON.stringify({ type: 'mobile:replay', epoch: capability.epoch, since: other }));
       expect(JSON.parse(ws.send.mock.calls[0][0])).toMatchObject({ type: 'replay:gap', epoch: capability.epoch });
+
+      // Legacy replay takes no event after the first it cannot send.
+      const telemetry = await import('../telemetry/annex-telemetry');
+      const recorded = vi.spyOn(telemetry, 'recordReplay');
+      // `type` is read only when the replay loop takes the event up to send it.
+      const taken: number[] = [];
+      vi.spyOn(_eventReplay, 'getEventsSince').mockReturnValue([1, 2, 3, 4].map((id) => ({
+        seq: id, payload: {}, timestamp: 0, bytes: 2, get type() { taken.push(id); return 'chat:event'; },
+      })));
+      const replayClosingAfter = (closeAfter: number | null) => {
+        taken.length = 0; recorded.mockClear(); ws.send.mockClear();
+        ws.send.mockImplementation((data: string) => { if (JSON.parse(data).seq === closeAfter) ws.readyState = 3; });
+        ws.emit('message', JSON.stringify({ type: 'replay', since: 0 }));
+        const sent = ws.send.mock.calls.map(([data]) => JSON.parse(data)).map((frame) => frame.seq ?? frame.type);
+        return { taken: [...taken], sent, recorded: recorded.mock.calls.map(([result]) => result) };
+      };
+      expect(replayClosingAfter(null)).toEqual({ taken: [1, 2, 3, 4], sent: ['replay:start', 1, 2, 3, 4, 'replay:end'], recorded: ['ok'] });
+      expect(replayClosingAfter(1)).toEqual({ taken: [1, 2], sent: ['replay:start', 1], recorded: ['send_failed'] });
     });
 
     it('echoes user images to remote clients as mediaRefs without desktop paths (#2453)', async () => {
@@ -11372,35 +11390,6 @@ describe('annex-server', () => {
       const data = JSON.stringify({ type: 'replay:end' });
       expect(annexServer._testing.safeSendForTest(ws as never, data)).toBe(sends);
       expect(ws.send.mock.calls).toEqual(sends ? [[data]] : []);
-    });
-
-    it.each([
-      { socket: 'closes after the first event', closeAfter: 1, taken: [1, 2], sent: ['replay:start', 1], result: 'send_failed' },
-      { socket: 'stays open', closeAfter: null, taken: [1, 2, 3, 4], sent: ['replay:start', 1, 2, 3, 4, 'replay:end'], result: 'ok' },
-    ])('takes no event after the first it cannot send, when the socket $socket', async ({ closeAfter, taken, sent, result }) => {
-      await startAndPair();
-      const telemetry = await import('../telemetry/annex-telemetry');
-      const recorded = vi.spyOn(telemetry, 'recordReplay');
-      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn(), close: vi.fn(), terminate: vi.fn() });
-      const frames = () => ws.send.mock.calls.map(([data]) => JSON.parse(data as string));
-      annexServer._testing.wss!.emit('connection', ws);
-      // Replay frames are held until the first snapshot has gone out, or has failed.
-      await vi.waitFor(() => expect(frames().some((frame) => frame.type === 'snapshot' || frame.type === 'error')).toBe(true));
-
-      // `type` is read only when the replay loop takes the event up to send it.
-      const read: number[] = [];
-      vi.spyOn(_eventReplay, 'getEventsSince').mockReturnValue([1, 2, 3, 4].map((seq) => ({
-        seq, payload: {}, timestamp: 0, bytes: 2, get type() { read.push(seq); return 'chat:event'; },
-      })));
-      ws.send.mockReset();
-      ws.send.mockImplementation((data: string) => {
-        if (JSON.parse(data).seq === closeAfter) ws.readyState = 3;
-      });
-      ws.emit('message', JSON.stringify({ type: 'replay', since: 0 }));
-
-      expect(read).toEqual(taken);
-      expect(frames().map((frame) => frame.seq ?? frame.type)).toEqual(sent);
-      expect(recorded.mock.calls).toEqual([[result]]);
     });
   });
 
