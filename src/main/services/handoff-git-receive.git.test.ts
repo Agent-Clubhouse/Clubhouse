@@ -48,6 +48,7 @@ const TEMPLATE_BUILD_BUDGET_MS = 60_000;
 beforeAll(async () => {
   await prepareGitFixture(senderSeed);
   await prepareGitFixture(receiverSeed);
+  await prepareSnapshotTemplate();
 }, TEMPLATE_BUILD_BUDGET_MS);
 // An absent file remote fails locally and deterministically; no test reaches the internet.
 async function copyRegisteredReceiver(destination: string) {
@@ -97,46 +98,48 @@ afterEach(async () => {
 // All 16 prepared() cases need the same sender-side artifacts: a snapshot and
 // bundle of the clean sender seed. Their manifest holds no handoff id, time or
 // absolute path (the id only names the staging directory), and no case changes
-// the sender before calling prepared(). So a case that finds no template builds
-// one from its own sender, inside its own owned directory, and each case gets
-// its own recursive copy under a fresh id. The build runs inside the case, under
-// its Git environment stubs, as per-case preparation did. Only a completed
-// template is cached: a case never joins another case's pending or failed build
-// (a timed-out case's build is left to finish or be killed by teardown). The
-// template is generated here from the seed, so a plain fs.cp (new files, same
-// bytes, no links) suffices; receiving re-hashes the bundle and every file.
+// the sender before calling prepared(). So beforeAll builds one from a private
+// copy of the seed, and each case copies it under a fresh id in its own staging
+// directory. A build failure fails the suite, like the Git seeds above. The
+// build runs under the same empty Git configuration the cases use, restored
+// exactly afterwards. The template is generated here from the seed, so a plain
+// fs.cp (new files, same bytes, no links) suffices; receiving re-hashes the
+// bundle and every file.
 let template: HandoffSnapshot | undefined;
-const templateDirectories: string[] = [];
-const building = new Set<Promise<void>>();
-async function buildTemplate(worktreeRoot: string): Promise<HandoffSnapshot> {
+let templateDirectory: string | undefined;
+async function prepareSnapshotTemplate() {
   const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-receive-template-')));
-  templateDirectories.push(directory);
+  templateDirectory = directory;
+  const worktreeRoot = path.join(directory, 'sender');
   const stagingRoot = path.join(directory, 'stage');
+  const config = path.join(directory, 'empty-config');
   fs.mkdirSync(stagingRoot);
-  const handoffId = randomUUID();
-  const snapshot = await prepareHandoffSnapshot({ worktreeRoot, stagingRoot, handoffId });
-  return prepareHandoffBundle({ worktreeRoot, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS });
+  fs.writeFileSync(config, '');
+  await copyGitFixture(worktreeRoot, senderSeed);
+  const keys = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'] as const;
+  const prior = keys.map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_SYSTEM: config, GIT_CONFIG_NOSYSTEM: '0' });
+  try {
+    const handoffId = randomUUID();
+    const snapshot = await prepareHandoffSnapshot({ worktreeRoot, stagingRoot, handoffId });
+    template = await prepareHandoffBundle({ worktreeRoot, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS });
+  } finally {
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
-// Teardown waits for builds still running after their case timed out.
 afterAll(async () => {
-  await within(Promise.all([...building]), 10_000);
-  for (const directory of templateDirectories) await remove(directory);
+  if (templateDirectory) await remove(templateDirectory);
 });
 async function prepared() {
-  // Read the per-case paths now: a timed-out case's later awaits must not see the next case's.
-  const worktreeRoot = sender; const stagingRoot = staging; const projectRoot = receiver;
+  if (!template) throw new Error('Handoff snapshot template was not prepared');
+  const projectRoot = receiver; const stagingRoot = staging; // this case's paths, read before any await
   const handoffId = randomUUID();
-  let source = template;
-  if (!source) {
-    const build = buildTemplate(worktreeRoot);
-    const settled = build.then(() => undefined, () => undefined).finally(() => building.delete(settled));
-    building.add(settled);
-    source = await build;
-    template ??= source;
-  }
   const root = path.join(stagingRoot, handoffId);
-  await fs.promises.cp(source.root, root, { recursive: true, force: false, errorOnExist: true });
-  const snapshot: HandoffSnapshot = { root, manifest: structuredClone(source.manifest) };
+  await fs.promises.cp(template.root, root, { recursive: true, force: false, errorOnExist: true });
+  const snapshot: HandoffSnapshot = { root, manifest: structuredClone(template.manifest) };
   return { projectRoot, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS, authorize: async () => {} };
 }
 it('prefers a configured shared remote and arrives at the exact commit without changing the receiving worktree', async () => {
