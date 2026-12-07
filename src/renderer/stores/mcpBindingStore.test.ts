@@ -39,6 +39,14 @@ describe('mcpBindingStore', () => {
       await useMcpBindingStore.getState().setDisabledTools('a1', 'a2', ['send_file']);
       expect(mocks.setDisabledTools).toHaveBeenLastCalledWith('a1', 'a2', ['send_file']);
     });
+
+    it('shows what is live for a group project member, whose turn-on may still wait for the host (#5096)', async () => {
+      const member: McpBindingEntry = { agentId: 'a1', targetId: 'gp_1', targetKind: 'group-project', label: 'Release', disabledTools: ['read_topic'] };
+      useMcpBindingStore.setState({ bindings: [member] });
+      mocks.getBindings.mockResolvedValue([member]);
+      await useMcpBindingStore.getState().setDisabledTools('a1', 'gp_1', []);
+      expect(useMcpBindingStore.getState().bindings[0].disabledTools).toEqual(['read_topic']);
+    });
   });
 
   describe('loadBindings', () => {

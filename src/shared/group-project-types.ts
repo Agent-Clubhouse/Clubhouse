@@ -114,6 +114,8 @@ export type GroupWriteOutcome =
  * without its code, so the renderer recognizes this outcome by this text (#5076).
  */
 export const GROUP_WRITE_UNKNOWN_MESSAGE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
+/** The host applied a change made on a copy, and this copy's own bookkeeping then failed (#5096). */
+export const GROUP_SAVED_ON_HOST_MESSAGE = "Saved on the host; this copy couldn't record it.";
 
 /** The part of the group project's page a change shows its status in. */
 export type GroupOperationSection = 'members' | 'details' | 'cleanup' | 'posts';

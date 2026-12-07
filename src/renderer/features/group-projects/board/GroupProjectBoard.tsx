@@ -2,7 +2,7 @@ import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import { GroupProjectPanelSidebar, useGroupProjectPanelLayout } from '../../../plugins/builtin/group-project/GroupProjectPanelSidebar';
 import type { GroupProjectContextValue } from '../../../plugins/builtin/group-project/useGroupProjectContext';
 import { useWheelContainment } from '../../../hooks/useWheelContainment';
-import type { TopicDigest, BulletinMessage } from '../../../../shared/group-project-types';
+import { GROUP_SAVED_ON_HOST_MESSAGE, type TopicDigest, type BulletinMessage } from '../../../../shared/group-project-types';
 import { useBulletinReadStore } from '../../../stores/bulletinReadStore';
 import { renderMarkdownSafe } from '../../../utils/safe-markdown';
 import { postNotificationLabel } from '../../../../shared/group-project-notifications';
@@ -205,7 +205,8 @@ export function GroupProjectBoard({ groupProjectId, ctx, variant, onUpdateMetada
       setBulletinBody('');
     } catch (err) {
       // telemetry-exempt: shown beside the post box, and what was typed stays.
-      setPostError(`Not posted. ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      setPostError(message.includes(GROUP_SAVED_ON_HOST_MESSAGE) ? GROUP_SAVED_ON_HOST_MESSAGE : `Not posted. ${message}`);
     } finally {
       setPostingBulletin(false);
     }

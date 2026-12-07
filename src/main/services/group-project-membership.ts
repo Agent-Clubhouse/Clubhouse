@@ -967,18 +967,47 @@ export async function answerAutoJoinOffer(
   return describeMembership(groupProjectId);
 }
 
+/** What a copy did with a switch change: nothing here for one saved, or applied by the host, at once. */
+export interface MemberToolsWrite { queuedOperationId?: string; unchanged?: true }
+
 /** Keep a member's own tool switches (#2084), so the binding the record makes after a restart has them. */
 export async function recordMemberDisabledTools(
   groupProjectId: string,
   agentId: string,
   disabledTools: string[],
   options: { author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
-): Promise<void> {
-  if (!(await isMembershipManaged(groupProjectId))) return;
+): Promise<MemberToolsWrite | undefined> {
+  if (!(await isMembershipManaged(groupProjectId))) return undefined;
   const key = memberPolicyKey(await requireGroupProject(groupProjectId), agentId);
-  await groupProjectHost.updateMembership(groupProjectId, (draft) => {
+  const written = await groupProjectHost.updateMembership(groupProjectId, (draft) => {
     draft.disabledTools = { ...draft.disabledTools, [key]: [...disabledTools] };
   }, options);
+  if (written?.queued) return { queuedOperationId: written.operationId };
+  return written?.unchanged ? { unchanged: true } : undefined;
+}
+
+/**
+ * Where a switch change queued for the host stands (#5096). `applied` carries the
+ * member's switches in the host's record as this copy has it, which may still be
+ * the one from before. `waiting` includes a send whose answer isn't in.
+ */
+export async function queuedMemberToolsAnswer(
+  groupProjectId: string, agentId: string, operationId: string,
+): Promise<{ status: 'waiting' | 'dropped' } | { status: 'applied'; recorded: string[] | undefined }> {
+  const { operations, omittedQueued } = await groupProjectHost.operations(groupProjectId);
+  const outcome = operations.find((operation) => operation.id === operationId)?.outcome.status;
+  if (outcome === 'applied') return { status: 'applied', recorded: await savedMemberDisabledTools(groupProjectId, agentId) };
+  if (outcome === 'queued' || outcome === 'unknown' || (!outcome && omittedQueued > 0)) return { status: 'waiting' };
+  return { status: 'dropped' };
+}
+
+/** Runs `changed` when a group project's waiting changes or its copy here move on. Returns the stop. */
+export function onQueuedWriteProgress(groupProjectId: string, changed: () => void): () => void {
+  const offs = [
+    groupProjectHost.onOperationsChanged((id) => { if (id === groupProjectId) changed(); }),
+    groupProjectHost.onChange((change) => { if (change.groupProjectId === groupProjectId) changed(); }),
+  ];
+  return () => { for (const off of offs) off(); };
 }
 
 /** A member's saved tool switches, or undefined when none were saved. */

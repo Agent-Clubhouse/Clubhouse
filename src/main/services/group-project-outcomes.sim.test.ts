@@ -584,6 +584,89 @@ describe('queued, applied and refused outcomes for changes made on a copy (#3550
   });
 });
 
+describe('a member’s tool switches changed on a copy (#5096)', () => {
+  /** A member on the copy whose switches the host already has, with its live binding to match. */
+  async function member(recorded: string[]) {
+    const id = await sharedProject();
+    await asMember(id);
+    // The copy's computer was loaded last, so this shares its modules.
+    const grants = await import('./connection-grants');
+    const bindings = B.bindings!.bindingManager;
+    const change = (tools: string[]) => as(B, () => grants.applyConnectionTools('agent_b', id, tools));
+    bindings.bind('agent_b', { targetId: id, targetKind: 'group-project', label: 'Launch' });
+    await change(recorded);
+    const live = () => bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? [];
+    const onHost = async () => (await as(A, (h) => h.groupProjectHost.getMembership(id))).disabledTools?.[`agent_b@${B.fp}`];
+    expect(await onHost()).toEqual(recorded);
+    return { id, change, live, onHost };
+  }
+  const flush = () => as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+  /** Every queued look at the host's answer has run. */
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+  const refuseOnHost = () => B.host!.groupProjectHost.setNetworkLink({
+    ...linkFor(B),
+    sendWrites: async (_machine: string, writes: unknown[]) => readWriteResponse({
+      v: 1, results: (writes as Array<{ id: string }>).map(({ id }) => ({ id, status: 'refused', reason: 'not allowed' })),
+    }),
+  });
+
+  it('a queued turn-on the host refuses never comes on', async () => {
+    const { change, live, onHost } = await member(['read_topic', 'post_bulletin']);
+    down.add('Desk');
+    await change(['post_bulletin']);
+    expect(live()).toEqual(['read_topic', 'post_bulletin']);
+    down.delete('Desk');
+    refuseOnHost();
+    await flush();
+    await settled();
+    expect(live()).toEqual(['read_topic', 'post_bulletin']);
+    expect(await onHost()).toEqual(['read_topic', 'post_bulletin']);
+  });
+
+  it('a queued turn-on comes on once the host accepts it, and a turn-off applies at once', async () => {
+    const { change, live, onHost } = await member(['read_topic']);
+    down.add('Desk');
+    await change(['post_bulletin']);
+    expect(live().sort()).toEqual(['post_bulletin', 'read_topic']);
+    down.delete('Desk');
+    await flush();
+    await vi.waitFor(() => expect(live()).toEqual(['post_bulletin']));
+    expect(await onHost()).toEqual(['post_bulletin']);
+  });
+
+  it('a later queued turn-off is not undone by an earlier turn-on the host accepts', async () => {
+    const { change, live } = await member(['read_topic']);
+    down.add('Desk');
+    await change([]);
+    await change(['read_topic', 'post_bulletin']);
+    down.delete('Desk');
+    await flush();
+    await settled();
+    expect(live().sort()).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('going back to the host’s list while a turn-off still waits leaves the tool off', async () => {
+    const { change, live } = await member(['read_topic']);
+    down.add('Desk');
+    await change(['read_topic', 'post_bulletin']);
+    await change(['read_topic']);
+    expect(live().sort()).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a change the host applied is not called unsaved when only this copy’s bookkeeping failed', async () => {
+    const { change, live, onHost } = await member(['read_topic']);
+    // Skips the enqueue and the claim; fails the removal after the host has applied it.
+    const spy = failRenameOf(B, 'network-outbox.json', 1, 2);
+    try {
+      await expect(change([])).rejects.toThrow("Saved on the host; this copy couldn't record it.");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await onHost()).toEqual([]);
+    expect(live()).toEqual(['read_topic']);
+  });
+});
+
 describe('waiting changes stay with the pairing they were made under', () => {
   // B holds a copy of A's group project. B's pairing with A is P1, then A is removed and paired again as P2.
   let pairingWithA: import('../../shared/types').AnnexPeer;

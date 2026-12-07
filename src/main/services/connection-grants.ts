@@ -20,7 +20,7 @@ import {
 } from '../../shared/connection-grants';
 import type { BindingTargetKind } from './clubhouse-mcp/types';
 import { bindingManager, type RestoreOptions } from './clubhouse-mcp/binding-manager';
-import { recordMemberDisabledTools, savedMemberDisabledTools } from './group-project-membership';
+import { onQueuedWriteProgress, queuedMemberToolsAnswer, recordMemberDisabledTools, savedMemberDisabledTools, type MemberToolsWrite } from './group-project-membership';
 import {
   connectionGrantsWritable, connectionMigrationDone, deniedConnectionTools, fillConnectionTools, getConnectionDirection, listLinkedDirections, onConnectionGrantsChanged,
   linkConnectionDirections, listConnectionDirections, listAllConnectionDirections, runConnectionMigration, setConnectionLink, setConnectionTools,
@@ -160,7 +160,7 @@ const memberToolChanges = new Map<string, MemberToolChanges>();
  * once, before the queue, and stay off while an earlier change lands.
  */
 function inMemberOrder<T>(agentId: string, groupProjectId: string, edit: readonly string[] | undefined, change: () => Promise<T>): Promise<T> {
-  const key = `${groupProjectId}\n${agentId}`;
+  const key = memberKey(agentId, groupProjectId);
   const member = memberToolChanges.get(key) ?? { tail: Promise.resolve(), waiting: new Set<readonly string[]>() };
   memberToolChanges.set(key, member);
   const waiting = edit && [...edit];
@@ -182,14 +182,85 @@ function inMemberOrder<T>(agentId: string, groupProjectId: string, edit: readonl
   return result;
 }
 
+const liveMemberTools = (agentId: string, groupProjectId: string) => bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === groupProjectId)?.disabledTools ?? [];
+
+/**
+ * A copy's switch changes its host hasn't been seen to answer (#5096): per
+ * member, write id to the list it asked for, oldest first. Lost on restart, when
+ * the binding is made again from the host's record.
+ */
+const awaitingHost = new Map<string, Map<string, readonly string[]>>();
+const hostWatches = new Map<string, () => void>();
+const memberKey = (agentId: string, groupProjectId: string) => `${groupProjectId}\n${agentId}`;
+
+/**
+ * Turn on what the host has accepted. Only turn-ons: a tool comes back when its
+ * write was applied, the host's record here has it on, and no later change turns
+ * it off. A refused change leaves the live binding as it is.
+ */
+async function followHostAnswers(agentId: string, groupProjectId: string): Promise<void> {
+  const key = memberKey(agentId, groupProjectId);
+  const writes = awaitingHost.get(key);
+  if (!writes) return;
+  for (const [operationId, wanted] of [...writes]) {
+    if (!writes.has(operationId)) continue;
+    const answer = await queuedMemberToolsAnswer(groupProjectId, agentId, operationId);
+    if (answer.status === 'waiting') continue;
+    if (answer.status === 'applied') {
+      const ids = [...writes.keys()];
+      const later = [...writes.values()].slice(ids.indexOf(operationId) + 1).flat();
+      // Read with the live list, with nothing awaited between: an edit may have just turned a tool off.
+      const held = new Set([...wanted, ...later, ...[...(memberToolChanges.get(key)?.waiting ?? [])].flat()]);
+      const live = liveMemberTools(agentId, groupProjectId);
+      const next = live.filter((tool) => held.has(tool) || !answer.recorded || answer.recorded.includes(tool));
+      if (next.length < live.length) bindingManager.setDisabledTools(agentId, groupProjectId, next);
+      // The writes before it are overtaken.
+      for (const id of ids.slice(0, ids.indexOf(operationId))) writes.delete(id);
+      // The record here hasn't caught up with a turn-on: look again when it changes.
+      if (next.some((tool) => !held.has(tool))) continue;
+    }
+    writes.delete(operationId);
+  }
+  if (writes.size > 0) return;
+  awaitingHost.delete(key);
+  hostWatches.get(key)?.();
+  hostWatches.delete(key);
+}
+
+function awaitHostAnswer(agentId: string, groupProjectId: string, operationId: string, wanted: readonly string[]): void {
+  const key = memberKey(agentId, groupProjectId);
+  awaitingHost.set(key, (awaitingHost.get(key) ?? new Map<string, readonly string[]>()).set(operationId, [...wanted]));
+  const look = () => void inMemberOrder(agentId, groupProjectId, undefined, () => followHostAnswers(agentId, groupProjectId)).catch((err: unknown) => {
+    // telemetry-exempt: logged; the tools stay off, and the next change here looks again
+    appLog('core:mcp', 'warn', 'Could not read the host’s answer to a member’s tool switches', { meta: { agentId, groupProjectId, error: errorText(err) } });
+  });
+  if (!hostWatches.has(key)) hostWatches.set(key, onQueuedWriteProgress(groupProjectId, look));
+  // It may have been answered already.
+  look();
+}
+
+/** Bring the live binding in line with a change the record took, or that waits for the host. */
+function applySavedMemberTools(agentId: string, groupProjectId: string, tools: string[], written: MemberToolsWrite | undefined): void {
+  const key = memberKey(agentId, groupProjectId);
+  if (written?.queuedOperationId) {
+    turnOffMemberTools(agentId, groupProjectId, tools);
+    awaitHostAnswer(agentId, groupProjectId, written.queuedOperationId, tools);
+    return;
+  }
+  // Nothing was sent, so what an earlier change still waiting turns off stays off.
+  const held = written?.unchanged ? [...(awaitingHost.get(key)?.values() ?? [])].flat() : [];
+  bindingManager.setDisabledTools(agentId, groupProjectId, held.length > 0 ? [...new Set([...tools, ...held])] : tools);
+}
+
 /**
  * A group project member's switches live in the membership record (#2084).
  * Turning a tool off applies to the live binding at once; turning one on waits
  * for the record to have it. So after a save that fails, or whose outcome on the
  * host is unknown, the live binding may be stricter than the record, never
  * looser (#5089). A remote change (`precondition`) touches neither until it is
- * saved (#4664). A copy's change that is queued for its host counts as saved. A
- * stored canvas wire bound again (`restore`) only fills a record that has none.
+ * saved (#4664). On a copy, a change queued for the host turns tools off at once
+ * and on only once the host has accepted it (#5096). A stored canvas wire bound
+ * again (`restore`) only fills a record that has none.
  */
 async function applyMemberTools(
   agentId: string,
@@ -199,6 +270,7 @@ async function applyMemberTools(
 ): Promise<string[]> {
   const saved = options.restore ? await savedMemberDisabledTools(groupProjectId, agentId) : undefined;
   const tools = saved ?? disabledTools;
+  let written: MemberToolsWrite | undefined;
   if (options.precondition) {
     await options.precondition.prepare();
     options.precondition.check();
@@ -211,22 +283,22 @@ async function applyMemberTools(
           options.precondition!.atomicCommitted?.(body);
         },
       };
-      await recordMemberDisabledTools(groupProjectId, agentId, tools, { precondition: wrapped });
+      written = await recordMemberDisabledTools(groupProjectId, agentId, tools, { precondition: wrapped });
       if (!diskCommitted) {
         // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
         options.precondition.check();
       }
     }
-    bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+    applySavedMemberTools(agentId, groupProjectId, tools, written);
     options.precondition.atomicCommitted?.('');
     return tools;
   }
   if (!saved) {
     // A restored wire keeps its tools off even if the record can't take its list (#2070).
     turnOffMemberTools(agentId, groupProjectId, tools);
-    await recordMemberDisabledTools(groupProjectId, agentId, tools);
+    written = await recordMemberDisabledTools(groupProjectId, agentId, tools);
   }
-  bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+  applySavedMemberTools(agentId, groupProjectId, tools, written);
   return tools;
 }
 
