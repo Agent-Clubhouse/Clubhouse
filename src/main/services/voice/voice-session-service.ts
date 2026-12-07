@@ -128,7 +128,8 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
 
 /** After settings are saved: voice ends if its flag or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {
-  if (!active) return;
+  if (!active && !starting) return;
+  // While starting, this cancels the start; the session it makes is closed at once.
   if (!isVoiceEnabled() || !createDispatcherPort().available()) await stopVoiceSession('turned_off');
 }
 

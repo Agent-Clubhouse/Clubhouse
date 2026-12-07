@@ -37,14 +37,16 @@ function failure(err: unknown): VoiceStartResult {
 /** Tell the window that started a session when it ends, and end it if that window closes. */
 async function follow(sender: WebContents, sessionId: string): Promise<void> {
   const service = await voiceService();
-  const onDestroyed = () => { void service.stopVoiceSession('window_closed', sessionId); };
+  const onDestroyed = (): void => { void service.stopVoiceSession('window_closed', sessionId); };
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     off();
     sender.removeListener('destroyed', onDestroyed);
     if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended);
   });
-  sender.once('destroyed', onDestroyed);
+  // The window can close while main was still starting the session.
+  if (sender.isDestroyed()) onDestroyed();
+  else sender.once('destroyed', onDestroyed);
 }
 
 export function registerVoiceHandlers(): void {

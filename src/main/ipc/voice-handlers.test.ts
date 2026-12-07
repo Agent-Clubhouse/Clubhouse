@@ -120,6 +120,17 @@ describe('voice:start-session', () => {
     expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
   });
 
+  it('ends the session when its window closed while main was starting it', async () => {
+    const { event, sender } = senderEvent();
+    svc.start.mockImplementation(async () => {
+      Object.assign(sender, { isDestroyed: () => true });
+      return { sessionId: 'live_1', answerSdp: ANSWER };
+    });
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
+    expect(sender.listenerCount('destroyed')).toBe(0);
+  });
+
   it('stops listening to a closed window once its session has ended', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();

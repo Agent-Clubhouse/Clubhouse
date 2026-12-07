@@ -103,7 +103,7 @@ export class VoiceCall {
       }
       if (!current()) {
         // Ended while main was starting it: end that session too.
-        void this.deps.stopSession().catch((): void => undefined);
+        this.tellMainToStop();
         return;
       }
       this.sessionId = result.sessionId;
@@ -144,9 +144,18 @@ export class VoiceCall {
     }
     this.peer = null;
     this.deps.playRemote(null);
-    if (tellMain && wasActive) void this.deps.stopSession().catch((): void => undefined);
+    if (tellMain && wasActive) this.tellMainToStop();
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, error });
+  }
+
+  /** Never throws, even if the bridge to main is already gone. */
+  private tellMainToStop(): void {
+    try {
+      void Promise.resolve(this.deps.stopSession()).catch((): void => undefined);
+    } catch {
+      // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
+    }
   }
 
   private refreshMic = (): void => {

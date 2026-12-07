@@ -172,3 +172,20 @@ describe('the end of a session', () => {
     off();
   });
 });
+
+describe('Turned off while starting', () => {
+  it('cancels the start when the flag goes off before the session exists', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const session = fakeSession();
+    live.create.mockImplementation(async () => { await gate; return session; });
+    const started = startVoiceSession(OFFER).catch((e) => e);
+    await vi.waitFor(() => expect(live.create).toHaveBeenCalled());
+    flags.voice = false;
+    await onVoiceSettingsChanged();
+    release();
+    expect(((await started) as VoiceServiceError).code).toBe('cancelled');
+    expect(session.close).toHaveBeenCalled();
+    expect(isVoiceSessionActive()).toBe(false);
+  });
+});

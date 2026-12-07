@@ -37,7 +37,7 @@ export const VOICE_END_REASONS = [
 export type VoiceEndReason = (typeof VOICE_END_REASONS)[number];
 
 export const VOICE_START_ERROR_CODES = [
-  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'failed',
+  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'cancelled', 'failed',
 ] as const;
 export type VoiceStartErrorCode = (typeof VOICE_START_ERROR_CODES)[number];
 
