@@ -147,8 +147,27 @@ describe('Members with the host\'s roster (#3548)', () => {
 });
 
 describe('Permissions with the host\'s roles (#3548)', () => {
-  it('shows the host\'s roles read-only, and this computer\'s grants editable, explaining both', async () => {
+  /** What main answers when a copy asks for roles. */
+  const refused = () => new Error('Error invoking remote method \'group-project:get-roles\': Error: group_roles_target_unavailable');
+
+  const onCopy = () => {
+    useGroupProjectStore.setState({ projects: [replica] });
+    vi.mocked(window.clubhouse.groupProject.getRoles).mockRejectedValue(refused());
+  };
+
+  const expectReadOnly = () => {
+    expect(screen.getByText('These permissions belong to Desk, and changes wait for it.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry|Refresh permissions/ })).toBeNull();
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0);
+    expect(screen.queryByText('Loading permissions...')).toBeNull();
+  };
+
+  it('on a copy, shows the host\'s roles read-only without reading roles here (#5101)', async () => {
+    onCopy();
     vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockResolvedValue(fullRoster());
+    const setRole = vi.spyOn(window.clubhouse.groupProject, 'setRole');
+    const setOwnGrant = vi.spyOn(window.clubhouse.groupProject, 'setOwnGrant');
     render(<GroupProjectRolesSection groupProjectId="gp1" />);
     const host = await screen.findByTestId('roles-host');
     expect(host).toHaveTextContent(/Lead and admin on Desk, as of /);
@@ -157,25 +176,34 @@ describe('Permissions with the host\'s roles (#3548)', () => {
     expect(within(host).getByLabelText('Admin for Builder on Desk on Desk')).toHaveTextContent('Admin ask first');
     expect(within(host).getByLabelText('Lead for Builder on Desk')).toHaveTextContent('Lead ask first');
     expect(within(host).getByLabelText('Lead for Checker on Attic on Desk')).toHaveTextContent('Lead off');
-    expect(within(host).queryAllByRole('combobox')).toHaveLength(0);
-    expect(screen.getByTestId('roles-this-computer')).toHaveTextContent('Desk doesn\'t use them when it applies a change, so the two lists can differ.');
-    // This computer's own grant stays editable, as before.
-    expect(screen.getByRole('combobox', { name: 'Lead for Builder' })).toHaveValue('allow');
+    expectReadOnly();
+    expect(window.clubhouse.groupProject.getRoles).not.toHaveBeenCalled();
+    expect(setRole).not.toHaveBeenCalled();
+    expect(setOwnGrant).not.toHaveBeenCalled();
+  });
+
+  it('shows the same when only the roster says this is a copy, past the refused read (#5101)', async () => {
+    vi.mocked(window.clubhouse.groupProject.getRoles).mockRejectedValue(refused());
+    vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockResolvedValue(fullRoster());
+    render(<GroupProjectRolesSection groupProjectId="gp1" />);
+    await screen.findByTestId('roles-host');
+    expectReadOnly();
   });
 
   it('with no roster from the host, says its roles can\'t be shown', async () => {
+    onCopy();
     vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockResolvedValue({ groupProjectId: 'gp1', status: 'unavailable', reason: 'offline', hostName: 'Desk' });
     render(<GroupProjectRolesSection groupProjectId="gp1" />);
     expect(await screen.findByTestId('roles-host-unavailable')).toHaveTextContent('Lead and admin on Desk can\'t be shown. Desk is offline');
-    expect(screen.getByRole('combobox', { name: 'Lead for Builder' })).toBeInTheDocument();
+    expectReadOnly();
   });
 
   it('on a copy, says the host\'s roles are being checked before any roster arrives', async () => {
-    useGroupProjectStore.setState({ projects: [replica] });
+    onCopy();
     vi.spyOn(window.clubhouse.groupProject, 'getRoster').mockReturnValue(new Promise(() => {}));
     render(<GroupProjectRolesSection groupProjectId="gp1" />);
     expect(await screen.findByTestId('roles-host-checking')).toHaveTextContent('Checking Desk for its lead and admin grants.');
-    expect(screen.getByTestId('roles-this-computer')).toHaveTextContent('Desk doesn\'t use them');
+    expectReadOnly();
   });
 
   it('on the host, names other computers\' members and keeps every role editable', async () => {
