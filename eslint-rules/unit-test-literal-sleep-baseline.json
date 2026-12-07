@@ -97,7 +97,6 @@
     "src/renderer/panels/ProjectRail.test.tsx": 1,
     "src/renderer/plugins/builtin/canvas/canvas-delete-flow.test.tsx": 2,
     "src/renderer/plugins/builtin/canvas/canvas-store.test.ts": 2,
-    "src/renderer/plugins/builtin/canvas/main.test.ts": 5,
     "src/renderer/plugins/builtin/goobers/main.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/remote-terminal-target.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-main.test.tsx": 1,
