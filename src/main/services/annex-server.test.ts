@@ -5380,8 +5380,10 @@ describe('annex-server', () => {
       if (auth === 'mtls') annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
       annexServer._testing.wss!.emit('connection', ws);
       await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      // What the first frame was, for a case that needs the real snapshot rather than a failed build's error.
+      const firstFrameType = JSON.parse(ws.send.mock.calls[0][0]).type as string;
       ws.send.mockClear();
-      return ws;
+      return Object.assign(ws, { firstFrameType });
     }
 
     it('binds telemetry hello identities to one authenticated socket and ignores bearer/legacy input', async () => {
@@ -5463,6 +5465,73 @@ describe('annex-server', () => {
       ws.emit('message', JSON.stringify({ type: 'agent:kill', payload: { agentId: 'remote-agent' } }));
       await vi.waitFor(() => expect(ws.send).toHaveBeenCalledWith(JSON.stringify({ type: 'error', payload: { message: 'agent_still_running' } })));
       expect(ws.send).not.toHaveBeenCalledWith(expect.stringContaining('agent:kill:ack'));
+    });
+
+    it('refreshes the snapshot only after the woken agent registers as running, then acknowledges the wake (#4519)', async () => {
+      // A snapshot build reads these, and the suite's mock reset leaves them returning nothing.
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      const ws = await connect();
+      // A failed first build would hold this socket's frames back and block later snapshots.
+      expect(ws.firstFrameType).toBe('snapshot');
+      const { wss } = annexServer._testing;
+      wss!.clients.add(ws as never);
+      try {
+        const events: string[] = [];
+        const frames: Array<{ type: string; payload?: any }> = [];
+        let spawned = false;
+        let running = false;
+        let checks = 0;
+        // The spawn resolves without the runtime registered. It registers on the wait loop's second check.
+        vi.mocked(agentSystem.spawnAgent).mockImplementation(async () => { spawned = true; });
+        vi.mocked(ptyManagerModule.isRunning).mockImplementation((agentId: string) => {
+          if (agentId === 'remote-agent' && spawned && !running && ++checks >= 2) {
+            running = true;
+            events.push('running');
+          }
+          return agentId === 'remote-agent' && running;
+        });
+        // A snapshot build starts by reading the project list.
+        vi.mocked(projectStore.list).mockImplementation(async () => {
+          if (spawned) events.push('snapshot-read');
+          return [{ id: 'p', name: 'Project', path: '/project' }] as any;
+        });
+        ws.send.mockImplementation((data: string) => {
+          const frame = JSON.parse(data);
+          if (!spawned || !['agent:woken', 'snapshot', 'agent:wake:ack'].includes(frame.type)) return;
+          events.push(frame.type);
+          frames.push(frame);
+        });
+
+        ws.emit('message', JSON.stringify({ type: 'agent:wake', payload: { agentId: 'remote-agent' } }));
+        await vi.waitFor(() => expect(events).toContain('snapshot'));
+        await vi.waitFor(() => expect(events).toContain('agent:wake:ack'));
+
+        expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
+          expect.objectContaining({ agentId: 'remote-agent', projectPath: '/project', kind: 'durable' }),
+        );
+        // The wake is announced once the spawn is done, before the runtime registers.
+        const woken = events.indexOf('agent:woken');
+        const registered = events.indexOf('running');
+        expect(woken).toBeGreaterThanOrEqual(0);
+        expect(registered).toBeGreaterThan(woken);
+        // No snapshot is read or sent, and no acknowledgement is sent, before it has registered.
+        // The refresh is asynchronous, so its order against the acknowledgement is not asserted.
+        for (const event of ['snapshot-read', 'snapshot', 'agent:wake:ack']) {
+          expect(events.indexOf(event), event).toBeGreaterThan(registered);
+        }
+        // So the refresh shows the agent running rather than still sleeping.
+        const refreshed = frames.find((frame) => frame.type === 'snapshot');
+        const agent = refreshed?.payload.agents.p.find((item: { id: string }) => item.id === 'remote-agent');
+        expect(agent).toMatchObject({ status: 'running' });
+        expect(frames.find((frame) => frame.type === 'agent:wake:ack')).toEqual({
+          type: 'agent:wake:ack',
+          payload: { agentId: 'remote-agent', status: 'starting' },
+        });
+      } finally { wss!.clients.delete(ws as never); }
     });
 
     it('does not acknowledge unknown agents or allow bearer control', async () => {
@@ -11378,34 +11447,6 @@ describe('annex-server', () => {
       );
       expect(replaySection).toContain('if (!safeSend(ws,');
       expect(replaySection).toContain('break');
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // WebSocket wake handler uses waitForAgentRunning
-  // -------------------------------------------------------------------------
-
-  describe('WS wake handler waits for agent running (structural)', () => {
-    it('handleWakeAgentWs calls waitForAgentRunning before broadcastSnapshotRefresh', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-
-      // Find the WS wake handler
-      const wsWakeStart = source.indexOf('async function handleWakeAgentWs(');
-      const wsWakeEnd = source.indexOf('\n// ---', wsWakeStart + 1);
-      const wsWakeBody = source.slice(wsWakeStart, wsWakeEnd);
-
-      // Must call waitForAgentRunning before broadcastSnapshotRefresh
-      const waitIdx = wsWakeBody.indexOf('await waitForAgentRunning(');
-      const broadcastIdx = wsWakeBody.indexOf('broadcastSnapshotRefresh()');
-      expect(waitIdx).toBeGreaterThan(-1);
-      expect(broadcastIdx).toBeGreaterThan(-1);
-      expect(waitIdx).toBeLessThan(broadcastIdx);
     });
   });
 
