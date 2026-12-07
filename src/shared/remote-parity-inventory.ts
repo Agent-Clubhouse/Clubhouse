@@ -412,6 +412,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "plugin:list-orphaned-plugin-ids": {"kind":"legacy-unclassified","reason":"No remote read lists removed plugins that left additions in a host project. Tracked in #4683."},
   "goobers:settings-changed": {"kind":"host-only","reason":"Main-to-window event that reloads a window's Goobers settings after a paired computer saved one; it is not a request."},
   "plugin:setting-synced": {"kind":"host-only","reason":"Main-to-window event that refreshes an in-memory plugin setting after a paired computer saved it; it is not a request."},
+  "plugin:broker-host-request": {"kind":"host-only","reason":"Main-to-host-window forward event for local isolated plugin host-state methods (#4939); dormant until step 4."},
+  "plugin:broker-host-reply": {"kind":"host-only","reason":"Host-window-only reply channel for local isolated plugin host-state methods (#4939); dormant until step 4."},
   // LOG
   "log:get-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/logging/settings' } }, reason: 'Reads the host saved logging settings and revision over Annex without exposing local paths (#4140, #4674).' },
   "log:save-settings": { kind: 'remote', equivalent: { route: { method: 'PATCH', path: '/api/v1/app/logging/settings' } }, reason: 'Revision-fenced update of host logging settings through logSettings.updateSettings, syncLocalRecording and audit, preserving telemetry and legacy fields (#4140, #4674).' },

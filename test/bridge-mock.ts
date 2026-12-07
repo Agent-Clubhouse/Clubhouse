@@ -288,6 +288,8 @@ export function createBridgeMock() {
       refreshManifestFromDisk: async () => null,
       loadModuleSource: async () => '',
       onSettingSynced: () => noop,
+      onBrokerHostRequest: () => noop,
+      replyBrokerHostRequest: async () => false,
     },
     marketplace: {
       fetchRegistry: async () => ({ registry: { version: 1, updated: '', plugins: [] }, featured: null }),

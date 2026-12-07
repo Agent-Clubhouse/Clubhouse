@@ -459,6 +459,10 @@ export const IPC = {
     LIST_ORPHANED_PLUGIN_IDS: 'plugin:list-orphaned-plugin-ids',
     /** Main to windows: a paired computer saved a plugin directory setting, which windows hold in memory. */
     SETTING_SYNCED: 'plugin:setting-synced',
+    /** Main to trusted host window: forwarded `broker-host` request with main-authenticated pluginId (#4939). */
+    BROKER_HOST_REQUEST: 'plugin:broker-host-request',
+    /** Trusted host window to main: reply to a forwarded `broker-host` request (#4939, dormant in step 3). */
+    BROKER_HOST_REPLY: 'plugin:broker-host-reply',
   },
   LOG: {
     GET_LOG_SETTINGS: 'log:get-settings',

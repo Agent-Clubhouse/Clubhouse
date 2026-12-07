@@ -93,4 +93,116 @@ export const nativeImage = {
   }),
 };
 
-export default { app, BrowserWindow, Notification, ipcMain, dialog, shell, nativeImage };
+export class MessageChannelMain {
+  readonly port1: {
+    postMessage: (msg: unknown) => void;
+    start: () => void;
+    close: () => void;
+    on: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+  readonly port2: {
+    postMessage: (msg: unknown) => void;
+    start: () => void;
+    close: () => void;
+    on: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+
+  constructor() {
+    type PeerHandle = {
+      deliver: (payload: { data: unknown; ports: unknown[] }) => void;
+      deliverPeerClose: () => void;
+      closed: () => boolean;
+    };
+
+    const makePort = (getPeer: () => PeerHandle) => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const state = { started: false, closed: false, peerClosed: false };
+      const queue: Array<{ data: unknown; ports: unknown[] }> = [];
+      const emit = (event: string, payload?: unknown) => {
+        for (const fn of [...(listeners.get(event) ?? [])]) fn(payload);
+      };
+      const deliver = (payload: { data: unknown; ports: unknown[] }) => {
+        if (state.closed) return;
+        if (state.started) {
+          emit('message', payload);
+        } else {
+          queue.push(payload);
+        }
+      };
+      const deliverPeerClose = () => {
+        if (state.closed || state.peerClosed) return;
+        state.peerClosed = true;
+        if (state.started) {
+          emit('close');
+        }
+      };
+      return {
+        state,
+        deliver,
+        deliverPeerClose,
+        api: {
+          postMessage: (data: unknown) => {
+            if (state.closed) return;
+            const peer = getPeer();
+            if (peer.closed()) return;
+            queueMicrotask(() => {
+              peer.deliver({ data, ports: [] });
+            });
+          },
+          start: () => {
+            if (state.started || state.closed) return;
+            state.started = true;
+            while (queue.length > 0 && !state.closed) {
+              emit('message', queue.shift());
+            }
+            if (state.peerClosed && !state.closed) {
+              emit('close');
+            }
+          },
+          close: () => {
+            if (state.closed) return;
+            state.closed = true;
+            queue.length = 0;
+            emit('close');
+            const peer = getPeer();
+            queueMicrotask(() => {
+              peer.deliverPeerClose();
+            });
+          },
+          on: (event: string, listener: (...args: unknown[]) => void): unknown => {
+            let set = listeners.get(event);
+            if (!set) {
+              set = new Set();
+              listeners.set(event, set);
+            }
+            set.add(listener);
+            return undefined;
+          },
+          removeListener: (event: string, listener: (...args: unknown[]) => void): unknown => {
+            listeners.get(event)?.delete(listener);
+            return undefined;
+          },
+        },
+      };
+    };
+
+    const ref: { p2?: ReturnType<typeof makePort> } = {};
+    const p1 = makePort(() => ({
+      deliver: (payload) => ref.p2!.deliver(payload),
+      deliverPeerClose: () => ref.p2!.deliverPeerClose(),
+      closed: () => ref.p2!.state.closed,
+    }));
+    const p2 = makePort(() => ({
+      deliver: (payload) => p1.deliver(payload),
+      deliverPeerClose: () => p1.deliverPeerClose(),
+      closed: () => p1.state.closed,
+    }));
+    ref.p2 = p2;
+    this.port1 = p1.api;
+    this.port2 = p2.api;
+  }
+}
+
+export default { app, BrowserWindow, Notification, ipcMain, dialog, shell, nativeImage, MessageChannelMain };

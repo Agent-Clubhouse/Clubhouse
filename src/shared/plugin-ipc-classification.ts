@@ -113,6 +113,16 @@ export const PLUGIN_IPC_CHANNEL_CLASSIFICATION: Readonly<
     brokerEligible: false,
     reason: 'Main-to-window broadcast notifying app windows of a synced plugin setting.',
   },
+  [IPC.PLUGIN.BROKER_HOST_REQUEST]: {
+    category: 'host-event',
+    brokerEligible: false,
+    reason: 'Main-to-host-window forward channel carrying main-authenticated pluginId for broker-host methods (#4939).',
+  },
+  [IPC.PLUGIN.BROKER_HOST_REPLY]: {
+    category: 'host-management',
+    brokerEligible: false,
+    reason: 'Host-window-only reply channel for PluginBroker forwarded host-state methods (#4939); never broker-eligible.',
+  },
 };
 
 /**
