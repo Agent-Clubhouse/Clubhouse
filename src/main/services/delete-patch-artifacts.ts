@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs/promises';
 import { constants, lstatSync, type Stats } from 'node:fs';
+import { EXACT_IDENTITY_PREFIX, exactStats, matchesRecordedIdentity, type ExactStats } from './exact-stats';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -50,8 +51,17 @@ interface Options {
 const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const digestPattern = /^[0-9a-f]{64}$/;
-const witness = (s: Stats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
-const directoryIdentity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+// Exact, marked identities (#5017). Records without the marker were written by older
+// builds and compare against their Number formatting, derived from the same stat.
+const witness = ({ exact: s }: ExactStats) => `${EXACT_IDENTITY_PREFIX}${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+const legacyWitness = (s: Stats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+const directoryIdentity = ({ exact: s }: ExactStats) => `${EXACT_IDENTITY_PREFIX}${s.dev}:${s.ino}:${s.birthtimeNs}`;
+const legacyDirectoryIdentity = (s: Stats) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+const sameWitness = (s: ExactStats, recorded: unknown) => matchesRecordedIdentity(recorded, witness(s), legacyWitness(s));
+const sameDirectory = (s: ExactStats, recorded: unknown) => matchesRecordedIdentity(recorded, directoryIdentity(s), legacyDirectoryIdentity(s));
+const lstat = async (name: string) => exactStats(await fs.lstat(name, { bigint: true }));
+const lstatNow = (name: string) => exactStats(lstatSync(name, { bigint: true }));
+const fstat = async (handle: fs.FileHandle) => exactStats(await handle.stat({ bigint: true }));
 const instances = new Set<string>();
 const fail = (code: string): never => { throw new PatchArtifactError(code); };
 
@@ -156,23 +166,23 @@ export class DeletePatchArtifacts {
     return false;
   }
   private assertStorage(r?: RecordState) {
-    const root = lstatSync(this.root);
-    if (!root.isDirectory() || root.isSymbolicLink() || directoryIdentity(root) !== this.rootIdentity
+    const root = lstatNow(this.root);
+    if (!root.isDirectory() || root.isSymbolicLink() || !sameDirectory(root, this.rootIdentity)
       || process.getuid && (root.uid !== process.getuid() || (root.mode & 0o077))) fail('artifact_storage_needs_attention');
     if (r) {
-      const dir = lstatSync(this.directory(r.id));
-      if (!dir.isDirectory() || dir.isSymbolicLink() || directoryIdentity(dir) !== r.directoryIdentity
+      const dir = lstatNow(this.directory(r.id));
+      if (!dir.isDirectory() || dir.isSymbolicLink() || !sameDirectory(dir, r.directoryIdentity)
         || process.getuid && (dir.uid !== process.getuid() || (dir.mode & 0o077))) fail('artifact_storage_needs_attention');
-      const content = lstatSync(this.file(r.id, 'content')); this.regular(content);
-      if (witness(content) !== r.identity) fail('artifact_content_changed');
+      const content = lstatNow(this.file(r.id, 'content')); this.regular(content);
+      if (!sameWitness(content, r.identity)) fail('artifact_content_changed');
     }
   }
   private async contents(r: RecordState, offset = 0, length = r.bytes): Promise<Buffer> {
-    this.regular(await fs.lstat(this.file(r.id, 'content')));
+    this.regular(await lstat(this.file(r.id, 'content')));
     const handle = await fs.open(this.file(r.id, 'content'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const before = await handle.stat(); this.regular(before);
-      if (witness(before) !== r.identity || before.size !== r.bytes) fail('artifact_content_changed');
+      const before = await fstat(handle); this.regular(before);
+      if (!sameWitness(before, r.identity) || before.size !== r.bytes) fail('artifact_content_changed');
       const bytes = Buffer.alloc(length);
       let position = 0;
       while (position < length) {
@@ -180,7 +190,7 @@ export class DeletePatchArtifacts {
         if (!read.bytesRead) fail('artifact_content_changed');
         position += read.bytesRead;
       }
-      if (witness(await handle.stat()) !== r.identity) fail('artifact_content_changed');
+      if (!sameWitness(await fstat(handle), r.identity)) fail('artifact_content_changed');
       return bytes;
     } finally { await handle.close(); }
   }
@@ -188,10 +198,10 @@ export class DeletePatchArtifacts {
   private async remove(id: string, expectedDirectory: string) {
     const directory = this.directory(id);
     await this.privateDirectory(directory);
-    if (directoryIdentity(await fs.lstat(directory)) !== expectedDirectory) fail('artifact_storage_needs_attention');
+    if (!sameDirectory(await lstat(directory), expectedDirectory)) fail('artifact_storage_needs_attention');
     const names = await fs.readdir(directory);
     if (names.some(name => !['manifest.json', 'manifest.next', 'content'].includes(name))) fail('artifact_storage_needs_attention');
-    for (const name of names) this.regular(await fs.lstat(this.file(id, name)));
+    for (const name of names) this.regular(await lstat(this.file(id, name)));
     for (const name of names) await fs.unlink(this.file(id, name));
     await fs.rmdir(directory);
     await this.syncDirectory(this.root);
@@ -207,7 +217,7 @@ export class DeletePatchArtifacts {
     // The caller must supply an already established app-data parent. Do not
     // create an ancestor chain whose naming entries have not been flushed.
     const parent = path.dirname(this.root);
-    const parentStat = await fs.lstat(parent);
+    const parentStat = await lstat(parent);
     if (!parentStat.isDirectory() || parentStat.isSymbolicLink()
       || process.getuid && (parentStat.uid !== process.getuid() || (parentStat.mode & 0o022))) fail('artifact_storage_needs_attention');
     try { if (establish) await fs.mkdir(this.root, { mode: 0o700 }); } catch (error) {
@@ -216,8 +226,8 @@ export class DeletePatchArtifacts {
     }
     await this.privateDirectory(this.root);
     await this.syncDirectory(parent);
-    if (directoryIdentity(lstatSync(parent)) !== directoryIdentity(parentStat)) fail('artifact_storage_needs_attention');
-    this.rootIdentity = directoryIdentity(await fs.lstat(this.root));
+    if (directoryIdentity(lstatNow(parent)) !== directoryIdentity(parentStat)) fail('artifact_storage_needs_attention');
+    this.rootIdentity = directoryIdentity(await lstat(this.root));
     this.records.clear();
     const ids = await fs.readdir(this.root);
     if (ids.length > this.limits.artifacts || ids.some(id => !idPattern.test(id))) fail('artifact_storage_needs_attention');
@@ -226,18 +236,18 @@ export class DeletePatchArtifacts {
       await this.privateDirectory(this.directory(id));
       const names = await fs.readdir(this.directory(id));
       if (names.some(name => !['manifest.json', 'manifest.next', 'content'].includes(name))) fail('artifact_storage_needs_attention');
-      if (!names.length) { await this.remove(id, directoryIdentity(await fs.lstat(this.directory(id)))); continue; }
-      const manifest = await fs.lstat(this.file(id, 'manifest.json'));
+      if (!names.length) { await this.remove(id, directoryIdentity(await lstat(this.directory(id)))); continue; }
+      const manifest = await lstat(this.file(id, 'manifest.json'));
       this.regular(manifest);
       if (manifest.size > 4096) fail('artifact_storage_needs_attention');
       const handle = await fs.open(this.file(id, 'manifest.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       let r: RecordState;
       try {
-        const opened = await handle.stat(); this.regular(opened);
+        const opened = await fstat(handle); this.regular(opened);
         if (opened.size > 4096 || witness(opened) !== witness(manifest)) fail('artifact_storage_needs_attention');
         const bytes = Buffer.alloc(4097);
         const read = await handle.read(bytes, 0, bytes.length, 0);
-        if (read.bytesRead !== opened.size || witness(await handle.stat()) !== witness(opened)) fail('artifact_storage_needs_attention');
+        if (read.bytesRead !== opened.size || witness(await fstat(handle)) !== witness(opened)) fail('artifact_storage_needs_attention');
         let parsed: unknown;
         try { parsed = JSON.parse(bytes.subarray(0, read.bytesRead).toString('utf8')); } catch {
           // telemetry-exempt: private malformed metadata is refused, never logged as patch data.
@@ -249,7 +259,7 @@ export class DeletePatchArtifacts {
       if (r.version !== 1 || r.id !== id || !digestPattern.test(r.owner) || !digestPattern.test(r.sha256)
         || !Number.isSafeInteger(r.bytes) || r.bytes < 1 || r.bytes > this.limits.artifactBytes
         || !Number.isSafeInteger(r.expiresAt) || r.expiresAt > this.now() + DELETE_PATCH_LIMITS.ttlMs
-        || typeof r.directoryIdentity !== 'string' || r.directoryIdentity !== directoryIdentity(await fs.lstat(this.directory(id)))
+        || typeof r.directoryIdentity !== 'string' || !sameDirectory(await lstat(this.directory(id)), r.directoryIdentity)
         || !['reserved', 'available'].includes(r.state)) fail('artifact_storage_needs_attention');
       this.binding(r.binding);
       this.records.set(id, r);
@@ -316,13 +326,13 @@ export class DeletePatchArtifacts {
       this.records.set(r.id, r);
       try {
         await fs.mkdir(this.directory(r.id), { mode: 0o700 });
-        r.directoryIdentity = directoryIdentity(await fs.lstat(this.directory(r.id)));
+        r.directoryIdentity = directoryIdentity(await lstat(this.directory(r.id)));
         await this.privateDirectory(this.directory(r.id));
         await this.writeNew(this.file(r.id, 'manifest.json'), JSON.stringify(r));
         await this.syncDirectory(this.directory(r.id)); await this.syncDirectory(this.root);
         current();
         await this.writeNew(this.file(r.id, 'content'), copy);
-        const s = await fs.lstat(this.file(r.id, 'content')); this.regular(s);
+        const s = await lstat(this.file(r.id, 'content')); this.regular(s);
         r.identity = witness(s);
         if (sha(await this.contents(r)) !== r.sha256) fail('artifact_content_changed');
         current();
