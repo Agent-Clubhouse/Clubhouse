@@ -10,7 +10,8 @@
  * imported from rather than by method name, and only when their failure lands
  * in this catch: sync calls, and promise calls that are directly awaited.
  * Nested functions are skipped. A nested `try` with its own catch handles what
- * its block throws, but not what its catch or finally throws.
+ * its block throws, unless that catch plainly rethrows it, and never what its
+ * catch or finally throws. Conditional and wrapped rethrows aren't followed.
  */
 const FS_WRITES = ['writeFile', 'appendFile', 'rename', 'rm', 'rmdir', 'unlink', 'copyFile', 'cp', 'truncate'];
 const PROMISE_WRITES = new Set(FS_WRITES);
@@ -23,16 +24,24 @@ function isFunction(node) {
   return node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
 }
 
+/** A `throw error` of the caught `error`, directly in the catch body. */
+function rethrows({ param, body }) {
+  return param?.type === 'Identifier' && body.body.some((statement) => statement.type === 'ThrowStatement'
+    && statement.argument.type === 'Identifier' && statement.argument.name === param.name);
+}
+
 /**
- * Whether any node that runs as part of `node`, and isn't caught within it,
- * passes `test`. A nested catch only runs on failure: its writes count, since
- * they can throw outwards, but its logging doesn't handle the outer error.
+ * Whether any node that runs as part of `node`, and can fail or act outwards,
+ * passes `test`. Looking for writes, a nested catch counts, and so does its
+ * `try` block if the catch rethrows. Looking for handling, neither does: a
+ * nested catch only runs when its own block fails.
  */
-function runs(node, test, includeNestedCatch) {
+function runs(node, test, findingWrites) {
   if (!node || typeof node.type !== 'string' || isFunction(node)) return false;
-  const visit = (child) => runs(child, test, includeNestedCatch);
+  const visit = (child) => runs(child, test, findingWrites);
   if (node.type === 'TryStatement' && node.handler) {
-    return (includeNestedCatch && visit(node.handler.body)) || visit(node.finalizer);
+    if (findingWrites && ((rethrows(node.handler) && visit(node.block)) || visit(node.handler.body))) return true;
+    return visit(node.finalizer);
   }
   if (test(node)) return true;
   return Object.entries(node).some(([key, child]) => key !== 'parent'
@@ -63,7 +72,8 @@ export const stateWriteCatch = {
       let scope = context.sourceCode.getScope(identifier);
       while (scope && !scope.set.has(identifier.name)) scope = scope.upper;
       const definition = scope?.set.get(identifier.name).defs[0];
-      if (definition?.type !== 'ImportBinding') return null;
+      // TypeScript's `import x = require(...)` is also an ImportBinding, with no `source`.
+      if (definition?.type !== 'ImportBinding' || definition.parent.type !== 'ImportDeclaration') return null;
       const { node, parent } = definition;
       return { source: parent.source.value, name: node.type === 'ImportSpecifier' ? node.imported.name : null };
     }

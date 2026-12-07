@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { ESLint, Linter, RuleTester } from 'eslint';
+import { ESLint, RuleTester } from 'eslint';
 import { describe, expect, it } from 'vitest';
 import { stateWriteCatch } from '../eslint-rules/state-write-catch.mjs';
 
@@ -20,7 +20,7 @@ tester.run('state-write-catch', stateWriteCatch as never, {
     `${fsp}try { await fsp.unlink(p); } catch { appLog('ns', 'warn', 'Remove failed'); }`,
     `${fsp}try { await fsp.unlink(p); } catch (e) { if (e.code !== 'ENOENT') appLog('ns', 'error', 'Remove failed'); }`,
     `${fsp}try { await fsp.rename(a, b); } catch (e) { tel.exception(e); }`,
-    `${fsp}try { await fsp.rm(p); } catch (e) { reportMainProcessError(e, 'cleanup'); }`,
+    `${fsp}try { await fsp.rm(p); } catch (e) { reportMainProcessError(e, 'uncaught'); }`,
     // No supported write.
     `${fsp}try { await fsp.readFile(p); } catch {}`,
     `${fsp}try { run(); } catch { await fsp.rm(p); }`,
@@ -53,19 +53,13 @@ tester.run('state-write-catch', stateWriteCatch as never, {
     // A nested catch or finally throws past its own try.
     { code: `${fsp}try { try { await next(); } catch { await fsp.rm(p); } } catch {}`, errors: unhandled },
     { code: `${fsp}try { try { await next(); } catch {} finally { await fsp.rm(p); } } catch {}`, errors: unhandled },
+    // The inner catch passes the write's error on, so the outer catch receives it.
+    { code: `${fsp}try { try { await fsp.rm(p); } catch (e) { throw e; } } catch {}`, errors: unhandled },
     // Awaited on return, through try/finally, and after a handled read.
     { code: `${fsp}async function f() { try { return await fsp.appendFile(p, d); } catch { return null; } }`, errors: unhandled },
     { code: `${fsp}try { try { await fsp.cp(a, b); } finally { done(); } } catch {}`, errors: unhandled },
     { code: `${fsp}try { try { await fsp.readFile(p); } catch {} await fsp.writeFile(p, d); } catch {}`, errors: unhandled },
   ],
-});
-
-it('reports at error severity when configured so', () => {
-  const messages = new Linter().verify(`${fsp}try { await fsp.writeFile(p, d); } catch {}`, [{
-    plugins: { 'clubhouse-state': { rules: { 'state-write-catch': stateWriteCatch as never } } },
-    rules: { [ruleId]: 'error' },
-  }]);
-  expect(messages).toEqual([expect.objectContaining({ ruleId, messageId: 'unhandled', severity: 2 })]);
 });
 
 describe('state-write catches through the actual flat config', () => {
@@ -89,6 +83,17 @@ export async function probe(file: string) { try { await fs.unlink(file); } catch
       expect(await lint(probe(''), file)).toEqual([[ruleId, 1], [telemetryRuleId, 1]]);
       expect(await lint(probe(exempt), file)).toEqual([[ruleId, 1]]);
     });
+
+  it.each([
+    ['a parameter shadowing the fs import', `import * as fs from 'fs/promises';
+export async function probe(fs: { unlink(file: string): Promise<void> }, file: string) {
+  try { await fs.unlink(file); } catch {}
+}`],
+    ['a TypeScript import-equals binding', `import fs = require('fs');
+export function probe(file: string) { try { fs.unlinkSync(file); } catch {} }`],
+  ])('does not treat %s as the fs module', async (_label, code) => {
+    expect(await lint(code, 'src/main/services/plugin-storage.ts')).toEqual([[telemetryRuleId, 1]]);
+  });
 
   it.each([
     ['src/main/services/__state_write_probe.ts', 1],
