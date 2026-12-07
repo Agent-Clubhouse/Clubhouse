@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { createHash, randomUUID } from 'crypto';
-import { afterEach, beforeAll, beforeEach, expect, it, onTestFailed, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFailed, vi } from 'vitest';
 import { copyGitFixture, prepareGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDir } from '../../../test/temp-dir';
 import { quarantineFailureCapture } from '../../../test/handoff-quarantine-diagnostics';
@@ -18,7 +18,7 @@ import { openHandoffRepository } from './handoff-snapshot';
 import * as gitPaths from './handoff-git-paths';
 import * as quarantines from './handoff-quarantine';
 import * as bundles from './handoff-git-bundle';
-import { HandoffSnapshotError } from './handoff-snapshot';
+import { HandoffSnapshotError, type HandoffSnapshot } from './handoff-snapshot';
 import * as snapshotArtifacts from './handoff-snapshot';
 const execution = vi.hoisted(() => ({ exec: vi.fn(), spawn: vi.fn(), children: new Set<import('child_process').ChildProcess>() }));
 vi.mock('child_process', async (importOriginal) => {
@@ -94,9 +94,66 @@ afterEach(async () => {
   await remove(root);
   if (crossDriveRoot) { await remove(crossDriveRoot); crossDriveRoot = undefined; }
 }, 60_000);
+// Every prepared() case hands the receiver the same sender-side artifacts: a
+// snapshot and bundle of the clean, one-commit sender seed. The manifest has no
+// handoff id, timestamp or absolute path, and the id is only the staging
+// directory's name. So build that snapshot once, from its own pristine copy of
+// the seed, and give each case a byte copy under a fresh id in its own staging
+// directory. Receiving still verifies every copied byte against the manifest.
+// The build is lazy so it runs inside the first case, under that case's Git
+// environment stubs, exactly as the per-case preparation did.
+interface TemplateEntry { name: string; directory: boolean; mode: number }
+interface SnapshotTemplate { manifest: HandoffSnapshot['manifest']; root: string; rootMode: number; entries: TemplateEntry[] }
+const templateRoots = new Set<string>();
+let template: Promise<SnapshotTemplate> | undefined;
+async function snapshotEntries(directory: string, parent = ''): Promise<TemplateEntry[]> {
+  const result: TemplateEntry[] = [];
+  for (const name of (await fs.promises.readdir(path.join(directory, parent))).sort()) {
+    const relative = parent ? `${parent}/${name}` : name;
+    const stat = await fs.promises.lstat(path.join(directory, relative));
+    if (!stat.isDirectory() && !stat.isFile()) throw new Error('Snapshot template contains a non-regular entry');
+    result.push({ name: relative, directory: stat.isDirectory(), mode: stat.mode & 0o777 });
+    if (stat.isDirectory()) result.push(...await snapshotEntries(directory, relative));
+  }
+  return result;
+}
+async function buildSnapshotTemplate(): Promise<SnapshotTemplate> {
+  const owned = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-receive-template-')));
+  templateRoots.add(owned);
+  const worktreeRoot = path.join(owned, 'sender'); const stagingRoot = path.join(owned, 'stage'); fs.mkdirSync(stagingRoot);
+  await copyGitFixture(worktreeRoot, senderSeed);
+  const handoffId = randomUUID();
+  const snapshot = await prepareHandoffBundle({ worktreeRoot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS,
+    snapshot: await prepareHandoffSnapshot({ worktreeRoot, stagingRoot, handoffId }) });
+  return { manifest: snapshot.manifest, root: snapshot.root, rootMode: fs.lstatSync(snapshot.root).mode & 0o777, entries: await snapshotEntries(snapshot.root) };
+}
+function snapshotTemplate() {
+  // A failed build (for example a timed-out first case) must not poison later cases.
+  const pending = template ??= buildSnapshotTemplate();
+  pending.catch(() => { if (template === pending) template = undefined; });
+  return pending;
+}
+afterAll(async () => {
+  await Promise.allSettled(template ? [template] : []);
+  for (const owned of templateRoots) await remove(owned);
+  templateRoots.clear(); template = undefined;
+});
+// Copy, never link: each case needs its own directory identity and file contents.
+async function copySnapshot(source: SnapshotTemplate, destination: string) {
+  await fs.promises.mkdir(destination, { mode: source.rootMode });
+  for (const entry of source.entries) {
+    const target = path.join(destination, entry.name);
+    if (entry.directory) await fs.promises.mkdir(target, { mode: entry.mode });
+    else await fs.promises.copyFile(path.join(source.root, entry.name), target, fs.constants.COPYFILE_EXCL);
+    await fs.promises.chmod(target, entry.mode);
+  }
+  await fs.promises.chmod(destination, source.rootMode);
+}
 async function prepared() {
-  const handoffId = randomUUID(); const snapshot = await prepareHandoffSnapshot({ worktreeRoot: sender, stagingRoot: staging, handoffId });
-  return { projectRoot: receiver, snapshot: await prepareHandoffBundle({ worktreeRoot: sender, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS }), handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS, authorize: async () => {} };
+  const handoffId = randomUUID(); const source = await snapshotTemplate();
+  const root = path.join(staging, handoffId); await copySnapshot(source, root);
+  const snapshot: HandoffSnapshot = { root, manifest: structuredClone(source.manifest) };
+  return { projectRoot: receiver, snapshot, handoffId, bounds: HANDOFF_TRANSFER_DEFAULTS, authorize: async () => {} };
 }
 it('prefers a configured shared remote and arrives at the exact commit without changing the receiving worktree', async () => {
   const remote = path.join(root, 'remote.git'); await git(root, 'clone', '--bare', sender, remote);
