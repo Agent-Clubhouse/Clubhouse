@@ -10675,55 +10675,61 @@ describe('annex-server', () => {
   });
 
   describe('session pause state tracking', () => {
-    it('notifySessionPause tracks sessionPaused state (structural)', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
+    const pausedInSnapshot = async () =>
+      (await annexServer._testing.buildSnapshot() as { sessionPaused: boolean }).sessionPaused;
 
-      // notifySessionPause must update the tracked sessionPaused state
-      const notifyFn = source.slice(
-        source.indexOf('export function notifySessionPause'),
-        source.indexOf('}', source.indexOf('export function notifySessionPause') + 80) + 1,
-      );
-      expect(notifyFn).toContain('sessionPaused = paused');
+    beforeEach(async () => {
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      annexServer._testing.resetSessionPauseOwner();
+    });
+    afterEach(() => {
+      annexServer._testing.resetSessionPauseOwner();
     });
 
-    it('buildSnapshot includes sessionPaused in payload (structural)', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
+    it('notifySessionPause pauses and resumes the state a later snapshot reports', async () => {
+      expect(await pausedInSnapshot()).toBe(false);
 
-      // The snapshot return object must include sessionPaused
-      const assembly = source.indexOf('function assembleSnapshot(');
-      const snapshotReturn = source.slice(assembly, source.indexOf('\n}\n', assembly));
-      expect(snapshotReturn).toContain('sessionPaused');
+      annexServer.notifySessionPause(true);
+      expect(await pausedInSnapshot()).toBe(true);
+
+      annexServer.notifySessionPause(false);
+      expect(await pausedInSnapshot()).toBe(false);
     });
 
-    it('resets sessionPaused when last mTLS controller disconnects (structural)', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
+    it('resuming clears the pause owner', () => {
+      annexServer.notifySessionPause(true);
+      annexServer._testing.setSessionPauseOwner('fp-controller-a');
 
-      // When the last mTLS client disconnects and locked=false is broadcast,
-      // sessionPaused must also be reset. After LB-OA-2026-05-01 the unlock
-      // logic lives in releaseMtlsLockIfLastClient() — verify it resets state.
-      const fnStart = source.indexOf('function releaseMtlsLockIfLastClient');
-      const fnEnd = source.indexOf('\n}', fnStart) + 2;
-      const fnBody = source.slice(fnStart, fnEnd);
-      expect(fnBody).toContain('sessionPaused = false');
-      expect(fnBody).toContain('sessionPauseOwner = null');
+      annexServer.notifySessionPause(false);
+
+      expect(annexServer._testing.sessionPauseOwner).toBeNull();
+    });
+
+    it('a snapshot taken after the last mTLS controller disconnects reports the session resumed', async () => {
+      const { _testing } = annexServer;
+      annexServer.notifySessionPause(true);
+      _testing.setSessionPauseOwner('fp-controller-a');
+      expect(await pausedInSnapshot()).toBe(true);
+
+      expect(_testing.releaseMtlsLockIfLastClient(false /* hasMtlsClient */)).toBe(true);
+
+      expect(await pausedInSnapshot()).toBe(false);
+      expect(_testing.sessionPauseOwner).toBeNull();
+    });
+
+    it('keeps the session paused in snapshots while another mTLS controller remains', async () => {
+      const { _testing } = annexServer;
+      annexServer.notifySessionPause(true);
+      _testing.setSessionPauseOwner('fp-controller-b');
+
+      expect(_testing.releaseMtlsLockIfLastClient(true /* hasMtlsClient */)).toBe(false);
+
+      expect(await pausedInSnapshot()).toBe(true);
+      expect(_testing.sessionPauseOwner).toBe('fp-controller-b');
     });
   });
 
