@@ -4,6 +4,7 @@ import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
+import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 
 const builtinHostImportAllowlist = new Set([
@@ -212,6 +213,14 @@ export default tseslint.config(
     plugins: { 'clubhouse-tests': { rules: { 'no-production-source-read': noProductionSourceRead } } },
     rules: {
       'clubhouse-tests/no-production-source-read': ['error', { baseline: loadSourceReadBaseline(), productionInventoryHash: sourceReadInventoryHash() }],
+    },
+  },
+  {
+    // Vitest unit-test files only (vitest.config.ts projects); not e2e/, helpers or production.
+    files: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'test/**/*.test.ts'],
+    plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': noUnitTestLiteralSleep } } },
+    rules: {
+      'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: loadUnitTestLiteralSleepBaseline() }],
     },
   },
   {
