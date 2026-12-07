@@ -49,7 +49,8 @@ import {
 } from '../plugin-protocol';
 import { isPluginIsolationProbeEnabled } from '../plugin-isolation-probe';
 import { appLog } from './log-service';
-import { pluginBroker, type PluginBroker } from './plugin-broker';
+import { hasBrokerPermission, pluginBroker, type PluginBroker } from './plugin-broker';
+import { registerPluginBrokerDataMethods } from './plugin-broker-data';
 import { discoverCommunityPlugins, getCommunityPluginsDir } from './plugin-discovery';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { getGlobalPluginDataDir } from './plugin-storage';
@@ -358,6 +359,7 @@ export function installPluginIsolatedRuntime(broker: PluginBroker = pluginBroker
   runtimeInstalled = true;
 
   broker.setEnabled(true);
+  registerPluginBrokerDataMethods(broker);
 
   session.defaultSession.protocol.handle(PLUGIN_SANDBOX_PROTOCOL_SCHEME, (request) =>
     handleIsolatedSandboxRequest(request.url),
@@ -442,6 +444,17 @@ export async function activateIsolatedPlugin(
   if (!isValidPluginId(req.pluginId)) {
     throw new Error('Invalid plugin ID');
   }
+  if (
+    req.projectId !== undefined
+    && (
+      req.projectId.length === 0
+      || req.projectId === '.'
+      || req.projectId === '..'
+      || /[/\\\0]/.test(req.projectId)
+    )
+  ) {
+    throw new Error('Invalid project ID');
+  }
   if (pluginManifestRegistry.isBuiltinPluginId(req.pluginId)) {
     throw new Error('Built-in plugins do not run in isolated frames');
   }
@@ -511,14 +524,36 @@ export async function activateIsolatedPlugin(
     onRetire: handleWatchdogRetire,
   });
 
+  const dataDir = computePluginDataDir(req.pluginId, req.projectId);
+  const workspaceRoot = computePluginWorkspaceRoot(req.pluginId);
+
+  // Auto-create main-computed data and workspace directories before activate()
+  // so isolated community plugins never need legacy renderer-side mkdir IPC.
+  if (hasBrokerPermission(manifest, 'files')) {
+    try {
+      await fs.promises.mkdir(dataDir, { recursive: true });
+    } catch {
+      // telemetry-exempt: best-effort data directory creation before activation
+      appLog('core:plugins', 'warn', 'Failed to create isolated plugin data directory');
+    }
+  }
+  if (hasBrokerPermission(manifest, 'workspace')) {
+    try {
+      await fs.promises.mkdir(workspaceRoot, { recursive: true });
+    } catch {
+      // telemetry-exempt: best-effort workspace directory creation before activation
+      appLog('core:plugins', 'warn', 'Failed to create isolated plugin workspace directory');
+    }
+  }
+
   return {
     activationId,
     opaqueHost,
     origin,
     runtimeUrl,
     entryUrl,
-    dataDir: computePluginDataDir(req.pluginId, req.projectId),
-    workspaceRoot: computePluginWorkspaceRoot(req.pluginId),
+    dataDir,
+    workspaceRoot,
   };
 }
 
