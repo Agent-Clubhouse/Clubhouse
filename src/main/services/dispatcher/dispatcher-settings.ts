@@ -34,7 +34,8 @@ export interface DispatcherSettings {
   setup?: DispatcherSetupState;
 }
 
-const store = createSettingsStore<DispatcherSettings>('dispatcher-settings.json', {}, undefined, { displaySnapshot: true, audit: { key: 'dispatcher' } });
+// A failed save is rolled back: the savers skip a value that is already there, so a retry would write nothing (#5068).
+const store = createSettingsStore<DispatcherSettings>('dispatcher-settings.json', {}, undefined, { displaySnapshot: true, rollBackFailedSaves: true, audit: { key: 'dispatcher' } });
 
 export const getSettings = store.get;
 export const updateSettings = store.update;
