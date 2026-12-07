@@ -8,6 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import * as http from 'node:http';
+import { EventEmitter } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 
@@ -16,7 +17,7 @@ vi.mock('../src/main/services/experimental-settings', () => ({ getSettings: () =
 vi.mock('../src/main/util/shell', () => ({ getShellEnvironment: () => ({}), readLoginShellEnvironmentUncached: async () => null }));
 
 import { VoiceApiKey } from '../src/main/services/voice/voice-credentials';
-import { createLiveSession, LiveSessionError, LIVE_MODEL, type LiveSession, type LiveSessionDeps } from '../src/main/services/voice/live-session';
+import { createLiveSession, LiveSessionError, LIVE_MODEL, type LiveSession, type LiveSessionDeps, type LiveSocket } from '../src/main/services/voice/live-session';
 import type { LiveServerEvent } from '../src/main/services/voice/live-protocol';
 
 // Key-shaped and SDP-shaped sentinels. Fake values only.
@@ -28,7 +29,9 @@ const OFFER = [
   `a=fingerprint:sha-256 ${MARK}:AA:BB:CC`, 'a=setup:actpass', '',
 ].join('\r\n');
 const ANSWER = ['v=0', 'o=- 3 4 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'a=ice-ufrag:srv', 'a=ice-pwd:srvpassword', ''].join('\r\n');
-const LEAKS = [MARK, 'Bearer sk-', 'ice-pwd:LIVE', 'icepassword'];
+const LEAKS = [MARK, 'Bearer sk-', 'ice-pwd:LIVE', 'icepassword', 'IN IP4 127.0.0.1', 'UDP/TLS'];
+/** A key with no well-known shape: only the exact-value pass can catch it. */
+const ODD_KEY = `plain${MARK}value42`;
 
 type CreateReply = { status: number; body: unknown } | 'hang-up';
 interface Fake {
@@ -104,6 +107,33 @@ function collect(session: LiveSession): LiveServerEvent[] {
   const events: LiveServerEvent[] = [];
   session.onEvent((e) => events.push(e));
   return events;
+}
+
+/** A control socket the test drives by hand. */
+class FakeSocket extends EventEmitter {
+  sent: Array<Record<string, unknown>> = [];
+  closes = 0;
+  send(data: string): void { this.sent.push(JSON.parse(data)); }
+  close(): void { this.closes++; queueMicrotask(() => this.emit('close', 1000)); }
+  terminate(): void { this.close(); }
+  message(event: Record<string, unknown>): void { this.emit('message', Buffer.from(JSON.stringify(event))); }
+}
+
+function fakeConnect(socket: FakeSocket): NonNullable<LiveSessionDeps['connect']> {
+  return () => socket as unknown as LiveSocket;
+}
+
+/** A session created against the fake server whose control socket is `socket`. */
+async function sessionOver(socket: FakeSocket, extra: Partial<LiveSessionDeps> = {}): Promise<LiveSession> {
+  return createLiveSession(OFFER, { instructions: '' }, deps({ connect: fakeConnect(socket), ...extra }));
+}
+
+async function attachedOver(socket: FakeSocket, extra: Partial<LiveSessionDeps> = {}): Promise<LiveSession> {
+  const session = await sessionOver(socket, extra);
+  const attached = session.attach();
+  socket.emit('open');
+  await attached;
+  return session;
 }
 
 const waitFor = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw new Error('not yet'); }, { timeout: 2000 });
@@ -229,6 +259,68 @@ describe('ending a session', () => {
   });
 });
 
+describe('the control socket after the end', () => {
+  it('delivers nothing once the session is closed', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket);
+    const events = collect(session);
+    socket.message({ type: 'session.closed', event_id: 'end', reason: 'expired' });
+    socket.message({ type: 'session.paused', event_id: 'late' });
+    expect(events.map((e) => e.type)).toEqual(['session.closed']);
+  });
+
+  it('an open that arrives after close() during attach does not reopen the session', async () => {
+    const socket = new FakeSocket();
+    const session = await sessionOver(socket);
+    const attaching = session.attach();
+    await session.close();
+    socket.emit('open');
+    const err = await attaching.catch((e) => e);
+    expect(err).toBeInstanceOf(LiveSessionError);
+    expect(session.status).toBe('closed');
+    expect(() => session.appendCommentary('item_1', 'x')).toThrow(LiveSessionError);
+  });
+
+  it('a second close() while closing waits for the same end', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket);
+    const first = session.close();
+    const second = session.close();
+    expect(session.status).toBe('closing');
+    socket.message({ type: 'session.closed', event_id: 'end', reason: 'close_requested', usage: { seconds: 7 } });
+    expect(await first).toEqual({ reason: 'close_requested', seconds: 7 });
+    expect(await second).toEqual({ reason: 'close_requested', seconds: 7 });
+    expect(socket.sent.filter((e) => e.type === 'session.close')).toHaveLength(1);
+  });
+});
+
+describe('commentary', () => {
+  it('reports a bad delegation id as such', async () => {
+    const session = await attachedOver(new FakeSocket());
+    const err = (() => { try { session.appendCommentary('not a valid id!', 'x'); } catch (e) { return e; } })();
+    expect(err).toBeInstanceOf(LiveSessionError);
+    expect((err as LiveSessionError).code).toBe('bad_delegation');
+  });
+
+  it('cuts long content without splitting a character', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket);
+    session.appendCommentary('item_1', `${'a'.repeat(1999)}\u{1F600}tail`);
+    const content = String(socket.sent.at(-1)?.content);
+    expect(content).toBe('a'.repeat(1999));
+    expect(content).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
+});
+
+describe('create response size', () => {
+  it('refuses an oversized answer without reading it all', async () => {
+    fake.reply = { status: 201, body: { session: { id: 'live_big' }, transport: { type: 'webrtc', sdp: `v=0\r\n${'a=x\r\n'.repeat(60_000)}` } } };
+    const err = await createLiveSession(OFFER, { instructions: '' }, deps()).catch((e) => e);
+    expect(err).toBeInstanceOf(LiveSessionError);
+    expect((err as LiveSessionError).code).toBe('bad_answer');
+  });
+});
+
 describe('redaction (the key, Authorization and SDP never leave in logs or errors)', () => {
   /** Everything a failure exposes: message, stack, any cause chain, enumerable fields, and every log call. */
   function exposed(err: unknown): string {
@@ -275,6 +367,50 @@ describe('redaction (the key, Authorization and SDP never leave in logs or error
       try { return await failingFetch(...args); } catch (e) { const err = e as Error; err.message += ` (${(err.cause as Error).message})`; throw err; }
     }) as typeof fetch;
     expectClean(await createLiveSession(OFFER, { instructions: '' }, deps({ fetch: wrapped })).catch((e) => e));
+  });
+
+  it('a refusal with no error key whose body echoes the offer as JSON', async () => {
+    fake.reply = { status: 400, body: { detail: 'Invalid SDP offer', request: { transport: { type: 'webrtc', sdp: OFFER } } } };
+    const err = await createLiveSession(OFFER, { instructions: '' }, deps()).catch((e) => e);
+    expectClean(err);
+    expect((err as Error).message).toContain('HTTP 400');
+  });
+
+  it('a refusal whose error message quotes the request body as JSON', async () => {
+    fake.reply = { status: 400, body: { error: { message: `Invalid request body: ${JSON.stringify({ transport: { sdp: OFFER } })}`, type: 'invalid_request_error' } } };
+    const err = await createLiveSession(OFFER, { instructions: '' }, deps()).catch((e) => e);
+    expectClean(err);
+    expect((err as Error).message).toContain('Invalid request body');
+  });
+
+  it('an attach socket error that quotes a key of any shape and the offer', async () => {
+    const socket = new FakeSocket();
+    const session = await sessionOver(socket, { resolveKey: () => new VoiceApiKey(ODD_KEY) });
+    const attaching = session.attach();
+    socket.emit('error', new Error(`handshake failed: Authorization ${ODD_KEY}; offer ${JSON.stringify(OFFER)}`));
+    expectClean(await attaching.catch((e) => e));
+  });
+
+  it('a socket error and a failing listener after attach, with a key of any shape', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket, { resolveKey: () => new VoiceApiKey(ODD_KEY) });
+    session.onEvent(() => { throw new Error(`listener broke near ${ODD_KEY}`); });
+    socket.message({ type: 'session.paused', event_id: 'e1' });
+    socket.emit('error', new Error(`socket reset; key ${ODD_KEY} sdp ${OFFER}`));
+    const text = JSON.stringify(log.mock.calls);
+    for (const leak of LEAKS) expect(text, `leaked ${leak}`).not.toContain(leak);
+    expect(log.mock.calls.some((c) => c[2] === 'Live session event listener failed')).toBe(true);
+  });
+
+  it('drops the key when the session ends', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket);
+    socket.message({ type: 'session.closed', event_id: 'end', reason: 'expired' });
+    expect(session.status).toBe('closed');
+    // The session object, the only holder of the key, lets go of it.
+    expect(Reflect.get(session, 'key')).toBeNull();
+    socket.emit('error', new Error(`late error ${KEY}`));
+    expect(JSON.stringify(log.mock.calls)).not.toContain(MARK);
   });
 
   it('a server that hangs up mid-request', async () => {

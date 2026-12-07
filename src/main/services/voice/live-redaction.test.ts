@@ -24,9 +24,27 @@ describe('redactLiveText', () => {
     ['an Authorization line', `Authorization: Bearer ${ODD_KEY}\r\nHost: x`],
     ['a whole SDP', `offer was:\r\n${SDP}`],
     ['stray SDP credential lines', 'saw a=ice-pwd:REDACTSENTINELpw and a=ice-ufrag:REDACTSENTINELu and a=fingerprint:sha-256 REDACTSENTINEL'],
+    ['a JSON-escaped SDP', `{"detail":"bad","request":{"transport":{"sdp":${JSON.stringify(SDP)}}}}`],
+    ['a twice-escaped SDP', JSON.stringify({ message: `body: ${JSON.stringify({ sdp: SDP })}` })],
+    ['an escaped SDP credential line on its own', 'x\\r\\na=ice-pwd:REDACTSENTINELpw\\r\\n'],
+    ['a flattened one-line SDP', SDP.replace(/\r\n/g, ' ')],
   ])('removes %s', (_n, text) => {
     const out = redactLiveText(text, new VoiceApiKey(ODD_KEY));
     expect(out).not.toContain('REDACTSENTINEL');
+  });
+
+  it('blanks every line of an escaped or flattened SDP, not only the credential lines', () => {
+    for (const text of [JSON.stringify({ sdp: SDP }), `offer: ${SDP.replace(/\r\n/g, ' ')}`]) {
+      const out = redactLiveText(text);
+      expect(out).not.toContain('IN IP4');
+      expect(out).not.toContain('UDP/TLS');
+      expect(out).toMatch(/<sdp \d+ chars>/);
+    }
+  });
+
+  it('keeps the JSON around an escaped SDP', () => {
+    const out = redactLiveText(`{"detail":"bad offer","sdp":${JSON.stringify(SDP)},"code":"x"}`);
+    expect(out).toMatch(/^\{"detail":"bad offer","sdp":"<sdp \d+ chars>","code":"x"\}$/);
   });
 
   it('keeps ordinary text and says where something went', () => {
