@@ -23,7 +23,7 @@ import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { liveErrorDetail } from './live-redaction';
 import {
-  LiveEventDeduper, isLiveId, parseLiveServerEvent,
+  LIVE_EVENT_MAX_BYTES, LiveEventDeduper, isLiveId, parseLiveServerEvent,
   type LiveClientEvent, type LiveCloseReason, type LiveServerEvent,
 } from './live-protocol';
 
@@ -35,6 +35,8 @@ const ATTACH_TIMEOUT_MS = 10_000;
 const CLOSE_GRACE_MS = 3_000;
 const OFFER_MAX_CHARS = 64 * 1024;
 const ERROR_BODY_MAX_BYTES = 8 * 1024;
+/** The create answer: a session id and an SDP answer no longer than an offer, with room for the rest. */
+const ANSWER_BODY_MAX_BYTES = OFFER_MAX_CHARS * 2;
 const COMMENTARY_MAX_CHARS = 2_000;
 
 export interface LiveSessionOptions {
@@ -45,7 +47,7 @@ export interface LiveSessionOptions {
   idleTimeoutS?: number;
 }
 
-export type LiveSessionErrorCode = 'off' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached';
+export type LiveSessionErrorCode = 'off' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached' | 'bad_delegation';
 
 /** Never carries a cause: an upstream error could quote a header or the key. */
 export class LiveSessionError extends Error {
@@ -84,7 +86,8 @@ export interface LiveSessionClosed {
 type Logger = typeof appLog;
 
 function defaultConnect(url: string, headers: Record<string, string>): LiveSocket {
-  return new WebSocket(url, { headers, handshakeTimeout: ATTACH_TIMEOUT_MS }) as unknown as LiveSocket;
+  // A frame larger than parseLiveServerEvent reads (plus slack for framing) ends the socket instead of being buffered.
+  return new WebSocket(url, { headers, handshakeTimeout: ATTACH_TIMEOUT_MS, maxPayload: LIVE_EVENT_MAX_BYTES + 1024 }) as unknown as LiveSocket;
 }
 
 function wsOrigin(baseUrl: string): string {
@@ -117,14 +120,40 @@ export function liveCreateBody(offerSdp: string, options: LiveSessionOptions): R
   };
 }
 
-async function readCapped(res: Response): Promise<string> {
+/** Read at most `maxBytes` of a body, then stop reading. `over` says there was more. */
+async function readCapped(res: Response, maxBytes: number): Promise<{ text: string; over: boolean }> {
   try {
-    const text = await res.text();
-    return text.length > ERROR_BODY_MAX_BYTES ? text.slice(0, ERROR_BODY_MAX_BYTES) : text;
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const text = await res.text();
+      return { text: text.slice(0, maxBytes), over: text.length > maxBytes };
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > maxBytes) {
+        chunks.push(value.subarray(0, maxBytes - size));
+        // telemetry-exempt: cancelling the rest of a body we stopped reading; nothing to report.
+        await reader.cancel().catch(() => undefined);
+        return { text: Buffer.concat(chunks).toString('utf8'), over: true };
+      }
+      size += value.byteLength;
+      chunks.push(value);
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), over: false };
   } catch {
-    // telemetry-exempt: an unreadable error body leaves only the status, which is reported.
-    return '';
+    // telemetry-exempt: an unreadable body leaves only the status, which the caller reports.
+    return { text: '', over: false };
   }
+}
+
+/** Cut to at most `max` UTF-16 units without splitting a surrogate pair. */
+function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
+  return text.slice(0, end);
 }
 
 /** OpenAI's `{ error: { message } }`, or the raw text; scrubbed either way. */
@@ -171,17 +200,20 @@ export async function createLiveSession(offerSdp: unknown, options: LiveSessionO
   }
 
   if (!res.ok) {
-    const detail = upstreamDetail(await readCapped(res), key);
+    const detail = upstreamDetail((await readCapped(res, ERROR_BODY_MAX_BYTES)).text, key);
     log(NS, 'warn', 'Live session create refused', { meta: { status: res.status, detail, durationMs: Date.now() - started } });
     throw new LiveSessionError('create_failed', `OpenAI didn't start voice (HTTP ${res.status})${detail ? `: ${detail}` : '.'}`, res.status);
   }
 
-  let parsed: unknown;
-  try {
-    parsed = await res.json();
-  } catch {
-    // telemetry-exempt: reported as bad_answer just below, without the body.
-    parsed = null;
+  let parsed: unknown = null;
+  const answerBody = await readCapped(res, ANSWER_BODY_MAX_BYTES);
+  if (!answerBody.over) {
+    try {
+      parsed = JSON.parse(answerBody.text);
+    } catch {
+      // telemetry-exempt: reported as bad_answer just below, without the body.
+      parsed = null;
+    }
   }
   const body = parsed as { session?: { id?: unknown }; transport?: { sdp?: unknown } } | null;
   const id = body?.session?.id;
@@ -203,6 +235,7 @@ export class LiveSession {
   private readonly closedListeners = new Set<(closed: LiveSessionClosed) => void>();
   private closedWith: LiveSessionClosed | null = null;
   private eventCounter = 0;
+  private closing: Promise<LiveSessionClosed> | null = null;
 
   constructor(
     readonly id: string,
@@ -232,7 +265,6 @@ export class LiveSession {
   attach(): Promise<void> {
     if (this.state !== 'created' || !this.key) return Promise.reject(new LiveSessionError('attach_failed', 'This voice session is not waiting to attach.'));
     this.state = 'attaching';
-    const key = this.key;
     const url = `${wsOrigin(this.baseUrl)}/v1/live/sessions/${encodeURIComponent(this.id)}/attach`;
     const connect = this.deps.connect ?? defaultConnect;
     return new Promise<void>((resolve, reject) => {
@@ -246,15 +278,24 @@ export class LiveSession {
       };
       let socket: LiveSocket;
       try {
-        socket = connect(url, { Authorization: `Bearer ${key.reveal()}` });
+        // Built and used here only; none of the handlers below can reach it.
+        socket = connect(url, { Authorization: `Bearer ${this.key?.reveal() ?? ''}` });
       } catch (err) {
         // telemetry-exempt: logged scrubbed by fail(), which rejects with a LiveSessionError.
-        fail(liveErrorDetail(err, key));
+        fail(liveErrorDetail(err, this.key));
         return;
       }
       this.socket = socket;
+      // The handlers read this.key, never a copy: finish() drops it, so nothing here keeps it alive.
       socket.on('open', () => {
         if (settled) return;
+        if (this.state !== 'attaching') {
+          // close() ran while connecting: the session stays closed.
+          settled = true;
+          try { socket.close(1000); } catch { /* telemetry-exempt: the session is already closed. */ }
+          reject(new LiveSessionError('attach_failed', 'This voice session ended while connecting.'));
+          return;
+        }
         settled = true;
         this.state = 'attached';
         this.log(NS, 'info', 'Live session attached');
@@ -262,8 +303,9 @@ export class LiveSession {
       });
       socket.on('message', (data) => this.receive(data));
       socket.on('error', (err) => {
-        if (!settled) fail(liveErrorDetail(err, key));
-        else this.log(NS, 'warn', 'Live session socket error', { meta: { detail: liveErrorDetail(err, key) } });
+        if (!settled) fail(liveErrorDetail(err, this.key));
+        // After the end the key is gone, so the text couldn't be scrubbed of it: say nothing.
+        else if (this.state !== 'closed') this.log(NS, 'warn', 'Live session socket error', { meta: { detail: liveErrorDetail(err, this.key) } });
       });
       socket.on('close', (code) => {
         if (!settled) { fail(`socket closed (${code})`); return; }
@@ -288,9 +330,14 @@ export class LiveSession {
     return this.appendText('session.thinking.append', delegationId, content);
   }
 
-  /** End the session: `session.close`, then the socket, whatever OpenAI answers. */
-  async close(): Promise<LiveSessionClosed> {
-    if (this.state === 'closed') return this.closedWith ?? { reason: 'close_requested' };
+  /** End the session: `session.close`, then the socket, whatever OpenAI answers. A second call waits for the same end. */
+  close(): Promise<LiveSessionClosed> {
+    if (this.state === 'closed') return Promise.resolve(this.closedWith ?? { reason: 'close_requested' });
+    this.closing ??= this.closeOnce();
+    return this.closing;
+  }
+
+  private async closeOnce(): Promise<LiveSessionClosed> {
     const socket = this.socket;
     if (this.state === 'attached' && socket) {
       this.state = 'closing';
@@ -314,13 +361,16 @@ export class LiveSession {
   }
 
   private appendText(type: 'session.commentary.append' | 'session.thinking.append', delegationId: string, content: string): string {
-    if (!isLiveId(delegationId)) throw new LiveSessionError('not_attached', 'That delegation id is not valid.');
+    if (!isLiveId(delegationId)) throw new LiveSessionError('bad_delegation', 'That delegation id is not valid.');
     const eventId = `ch_${type === 'session.commentary.append' ? 'c' : 't'}_${++this.eventCounter}`;
-    this.send({ type, event_id: eventId, delegation_id: delegationId, content: content.slice(0, COMMENTARY_MAX_CHARS) });
+    this.send({ type, event_id: eventId, delegation_id: delegationId, content: cutText(content, COMMENTARY_MAX_CHARS) });
     return eventId;
   }
 
   private receive(data: Buffer | ArrayBuffer | Buffer[]): void {
+    if (this.state === 'closed') return;
+    // Held for this delivery, so a listener's error is scrubbed of the key even if a listener ends the session.
+    const key = this.key;
     const event = parseLiveServerEvent(data);
     if (event.type === 'ignored') return;
     if (!this.deduper.first(event.eventId)) return;
@@ -330,7 +380,7 @@ export class LiveSession {
     for (const listener of this.eventListeners) {
       try { listener(event); } catch (err) {
         // telemetry-exempt: a listener's failure is logged scrubbed and must not stop the others.
-        this.log(NS, 'warn', 'Live session event listener failed', { meta: { detail: liveErrorDetail(err, this.key) } });
+        this.log(NS, 'warn', 'Live session event listener failed', { meta: { detail: liveErrorDetail(err, key) } });
       }
     }
     if (event.type === 'session.closed') {

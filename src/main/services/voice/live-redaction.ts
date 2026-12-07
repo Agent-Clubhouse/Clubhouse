@@ -7,7 +7,9 @@
  * - an Authorization header or bearer credential;
  * - SDP: a whole offer or answer is replaced by its size, and stray ICE
  *   credential and certificate fingerprint lines are blanked. An SDP's
- *   ice-ufrag, ice-pwd and fingerprint authenticate the media path.
+ *   ice-ufrag, ice-pwd and fingerprint authenticate the media path. SDP
+ *   quoted inside JSON (escaped line breaks) or folded onto one line is
+ *   caught too.
  *
  * Upstream errors are reduced to a status and a redacted, cut message, and
  * never kept as an error's `cause`.
@@ -18,9 +20,20 @@ import type { VoiceApiKey } from './voice-credentials';
 export const LIVE_REDACTED = '<redacted>';
 const MAX_DETAIL_CHARS = 300;
 
-/** A whole SDP blob: from `v=0` through its last attribute line. */
-const SDP_BLOB = /v=0\r?\n(?:[a-z]=[^\r\n]*(?:\r?\n|$))+/g;
-const SDP_AUTH_LINE = /\ba=(ice-ufrag|ice-pwd|fingerprint):[^\r\n"]*/gi;
+/**
+ * A line break inside an SDP: real CR/LF, or escaped once or more as it is
+ * when an SDP is quoted inside JSON (`\r\n`, `\\r\\n`, …).
+ */
+const SDP_BREAK = String.raw`(?:\r?\n|\\+r\\+n|\\+n)`;
+/**
+ * A whole SDP, from `v=0` and a line break (or `v=0 o=` when its lines were
+ * folded onto one) to the end of the string token it sits in: the first
+ * unescaped quote, or the end of the text. Everything after `v=0` is
+ * dropped, the o=/c= address lines included.
+ */
+const SDP_BLOB = new RegExp(String.raw`v=0(?:${SDP_BREAK}|[ \t]+o=)(?:[^"\\]|\\[\s\S])*`, 'g');
+/** A stray credential line, at any position: no word boundary, since an escaped `\n` puts a letter right before it. */
+const SDP_AUTH_LINE = /a=(ice-ufrag|ice-pwd|fingerprint):[^\r\n"\\]*/gi;
 const AUTH_HEADER = /\b(authorization)(["']?\s*[:=]\s*["']?)[^\r\n"',}]+/gi;
 
 function escapeForRegExp(value: string): string {
