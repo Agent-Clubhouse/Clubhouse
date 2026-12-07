@@ -250,18 +250,18 @@ vi.mock('./annex-network-membership', () => ({
 
 vi.mock('./annex-network-profile', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./annex-network-profile')>();
-  return { ...actual, annexNetworkProfile: vi.fn(() => ({ host: '127.0.0.1', advertise: true })) };
+  return { ...actual, annexNetworkProfile: vi.fn((_env: NodeJS.ProcessEnv | undefined, loopbackOnly?: boolean) => ({ host: '127.0.0.1', advertise: !loopbackOnly })) };
 });
 
 const mockBonjourService = { stop: vi.fn(), on: vi.fn() };
 const mockBonjour = {
-  publish: vi.fn().mockReturnValue(mockBonjourService),
+  publish: vi.fn(() => mockBonjourService),
   destroy: vi.fn(),
 };
 
 // Mock bonjour-service before importing annex-server
 vi.mock('bonjour-service', () => ({
-  default: vi.fn().mockImplementation(() => mockBonjour),
+  default: vi.fn(function () { return mockBonjour; }),
 }));
 
 // Mock log-service
@@ -362,9 +362,9 @@ vi.mock('./agent-delete', () => ({
 
 // Mock pty-manager
 vi.mock('./pty-manager', () => ({
-  getBuffer: vi.fn().mockReturnValue(''),
+  getBuffer: vi.fn(() => ''),
   getSerializedBufferSnapshot: vi.fn().mockResolvedValue({ data: '', seq: 0 }),
-  isRunning: vi.fn().mockReturnValue(false),
+  isRunning: vi.fn(() => false),
   isStopping: vi.fn().mockReturnValue(false),
   processIdentity: vi.fn(),
   getShellCwd: vi.fn(),
@@ -379,8 +379,8 @@ vi.mock('./pty-manager', () => ({
 
 // Mock file-service
 vi.mock('./file-service', () => ({
-  readTree: vi.fn().mockResolvedValue([]),
-  readFile: vi.fn().mockResolvedValue(''),
+  readTree: vi.fn(async () => []),
+  readFile: vi.fn(async () => ''),
 }));
 
 // Mock annex-identity
@@ -514,8 +514,8 @@ vi.mock('./annex-settings', async original => ({
   getSettings: vi.fn().mockReturnValue({ enableServer: false, enableClient: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false }),
   saveSettings: vi.fn(),
   updateSettings: vi.fn(),
-  getLastPorts: vi.fn().mockReturnValue({ mainPort: 0, pairingPort: 0 }),
-  saveLastPorts: vi.fn().mockResolvedValue(undefined),
+  getLastPorts: vi.fn(() => ({ mainPort: 0, pairingPort: 0 })),
+  saveLastPorts: vi.fn(async () => undefined),
 }));
 
 // Mock plugin-manifest-registry
@@ -528,7 +528,7 @@ vi.mock('./plugin-manifest-registry', () => ({
 // Mock plugin-storage
 vi.mock('./plugin-storage', async (original) => ({
   ...await original<typeof import('./plugin-storage')>(),
-  readKey: vi.fn().mockResolvedValue(null),
+  readKey: vi.fn(async () => null),
   writeKey: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -551,18 +551,18 @@ vi.mock('./annex-identity', () => ({
 
 // Mock agent-system
 vi.mock('./agent-system', () => ({
-  getAvailableOrchestrators: vi.fn().mockReturnValue([]),
+  getAvailableOrchestrators: vi.fn(() => []),
   resolveOrchestrator: vi.fn(),
-  spawnAgent: vi.fn().mockResolvedValue(undefined),
+  spawnAgent: vi.fn(async () => undefined),
   killAgent: vi.fn().mockResolvedValue(undefined),
-  waitForAgentStopped: vi.fn().mockResolvedValue(true),
-  isHeadlessAgent: vi.fn().mockReturnValue(false),
+  waitForAgentStopped: vi.fn(async () => true),
+  isHeadlessAgent: vi.fn(() => false),
 }));
 
 // Mock name-generator
 vi.mock('../../shared/name-generator', async original => ({
   ...await original<typeof import('../../shared/name-generator')>(),
-  generateQuickName: vi.fn().mockReturnValue('swift-fox'),
+  generateQuickName: vi.fn(() => 'swift-fox'),
 }));
 
 // Mock agent-id (generateQuickAgentId) — default returns a stable unique value per call
@@ -607,11 +607,9 @@ import * as permissionQueue from './annex-permission-queue';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
-import { generateQuickName } from '../../shared/name-generator';
 import * as agentIdModule from '../../shared/agent-id';
 import { appLog } from './log-service';
 import { ANNEX_FRAME_MAX_BYTES } from '../../shared/icon-limits';
-import Bonjour from 'bonjour-service';
 
 import { getAgentRuntime, registerChatRuntime, clearChatRuntimes, publishChatEvent } from './agent-runtime';
 import { HostAvailabilityService } from './host-availability';
@@ -909,26 +907,9 @@ describe('annex-server', () => {
 
   beforeEach(() => {
     deletePatchCommandFixture.enabled = false;
-    vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: '127.0.0.1', advertise: !loopbackOnly }));
-    vi.mocked(agentSystem.waitForAgentStopped).mockResolvedValue(true);
     // Re-apply mock return values after mockReset clears them
     vi.mocked(annexSettings.getSettings).mockReturnValue({ enabled: false, deviceName: 'Test Machine', alias: 'Test Machine', icon: 'computer', color: 'indigo', autoReconnect: false });
-    vi.mocked(annexSettings.getLastPorts).mockReturnValue({ mainPort: 0, pairingPort: 0 });
-    vi.mocked(annexSettings.saveLastPorts).mockResolvedValue(undefined);
-    vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue({
-      publicKey: 'mock-public-key',
-      privateKey: 'mock-private-key',
-      fingerprint: 'aa:bb:cc',
-      createdAt: '2025-01-01T00:00:00.000Z',
-    });
-    vi.mocked(annexIdentity.getPublicIdentity).mockReturnValue({
-      publicKey: 'mock-public-key',
-      fingerprint: 'aa:bb:cc',
-    });
     vi.mocked(annexIdentity.computeFingerprint).mockReturnValue('dd:ee:ff');
-    vi.mocked(annexPeers.checkBruteForce).mockReturnValue({ allowed: true, locked: false } as any);
-    vi.mocked(annexPeers.recordFailedAttempt).mockReturnValue(undefined);
-    vi.mocked(annexPeers.recordSuccessfulAttempt).mockReturnValue(undefined);
     vi.mocked(projectStore.list).mockReturnValue([]);
     vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
     vi.mocked(agentConfigModule.createDurable).mockResolvedValue({ id: 'durable_new', name: 'test-agent', color: 'indigo', createdAt: '2025-01-01' } as any);
@@ -938,17 +919,6 @@ describe('annex-server', () => {
     vi.mocked(agentConfigModule.deleteCommitAndPush).mockResolvedValue({ ok: true, message: 'Committed' });
     vi.mocked(agentConfigModule.deleteWithCleanupBranch).mockResolvedValue({ ok: true, message: 'Cleaned' });
     vi.mocked(agentConfigModule.getWorktreeStatus).mockResolvedValue({ isValid: true, branch: 'main', uncommittedFiles: [], unpushedCommits: [], hasRemote: true } as any);
-    vi.mocked(ptyManagerModule.getBuffer).mockReturnValue('');
-    vi.mocked(ptyManagerModule.isRunning).mockReturnValue(false);
-    vi.mocked(fileServiceModule.readTree).mockResolvedValue([]);
-    vi.mocked(fileServiceModule.readFile).mockResolvedValue('');
-    vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(false);
-    vi.mocked(agentSystem.spawnAgent).mockResolvedValue(undefined);
-    vi.mocked(agentSystem.getAvailableOrchestrators).mockReturnValue([]);
-    vi.mocked(pluginStorage.readKey).mockResolvedValue(null);
-    vi.mocked(generateQuickName).mockReturnValue('swift-fox');
-    mockBonjour.publish.mockReturnValue(mockBonjourService);
-    vi.mocked(Bonjour).mockImplementation(function () { return mockBonjour as any; });
 
     // Re-apply mocks for annex-identity, annex-tls, annex-peers, annex-event-bus
     vi.mocked(annexIdentity.getOrCreateIdentity).mockReturnValue({
@@ -967,7 +937,6 @@ describe('annex-server', () => {
     vi.mocked(annexPeers.checkBruteForce).mockReturnValue({ allowed: true, delayMs: 0, locked: false, attemptsRemaining: 3 } as any);
     // The snapshot lists other computers' Dispatchers (#3349): none unless a test pairs one.
     vi.mocked(annexPeers.listPeers).mockReturnValue([]);
-    vi.mocked(annexEventBus.setActive).mockReturnValue(undefined);
     vi.mocked(annexEventBus.onPtyData).mockReturnValue(() => {});
     vi.mocked(annexEventBus.onHookEvent).mockReturnValue(() => {});
     vi.mocked(annexEventBus.onPtyExit).mockReturnValue(() => {});
