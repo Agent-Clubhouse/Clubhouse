@@ -9809,41 +9809,56 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('WebSocket protocol integration', () => {
-    it('disconnect tracking — connectedCount decrements on WS close', async () => {
-      const { port, token } = await startAndPair();
-
-      // Connect via raw TCP
-      const socket = await new Promise<net.Socket>((resolve) => {
-        const timer = setTimeout(() => resolve(null as any), 5_000);
-        const s = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
-          const wsKey = Buffer.from(`ws-key-${Date.now()}`).toString('base64');
-          s.write([
-            `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
+    it('disconnect tracking — a closed client leaves the open-client metric while another stays counted', async () => {
+      const telemetry = await import('../telemetry/annex-telemetry');
+      const counts = vi.spyOn(telemetry, 'recordClients');
+      const { port } = await startAndPair();
+      const sockets: tlsLib.TLSSocket[] = [];
+      const socketErrors: Error[] = [];
+      // The mock `ws` writes no 101, so the server's 'connection' event is the sign that it accepted the
+      // upgrade. The server's own listener was added at start, so it has already run when this one does.
+      const connect = (kind: 'desktop' | 'mobile') => new Promise<import('ws').WebSocket>((resolve, reject) => {
+        const server = annexServer._testing.wss!;
+        const accept = (client: import('ws').WebSocket) => resolve(client);
+        const fail = (error: Error) => {
+          server.off('connection', accept);
+          reject(error);
+        };
+        server.once('connection', accept);
+        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          socket.write([
+            `GET /ws?client=${kind} HTTP/1.1`,
             'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
-            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
+            'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', '',
           ].join('\r\n'));
         });
-        let data = '';
-        s.on('data', (chunk) => {
-          data += chunk.toString();
-          if (data.includes('101')) {
-            clearTimeout(timer);
-            setTimeout(() => resolve(s), 300);
-          }
+        sockets.push(socket);
+        // Stays attached: an error after acceptance can no longer reject, so it is asserted below.
+        socket.on('error', (error) => {
+          socketErrors.push(error);
+          fail(error);
         });
-        s.on('error', () => { clearTimeout(timer); resolve(null as any); });
+        // A refused upgrade ends the socket without an error; reading lets that end arrive.
+        socket.once('close', () => fail(new Error(`the ${kind} socket closed before the server accepted it`)));
+        socket.resume();
       });
 
-      if (socket) {
-        // Should have 1 connected client
-        expect(annexServer.getStatus().connectedCount).toBe(1);
+      try {
+        const desktop = await connect('desktop');
+        const mobile = await connect('mobile');
+        expect(counts).toHaveBeenLastCalledWith(1, 1, 0);
 
-        // Disconnect
-        socket.destroy();
-        await new Promise((r) => setTimeout(r, 200));
-
-        // Should have 0 connected clients
-        expect(annexServer.getStatus().connectedCount).toBe(0);
+        // As `ws` does when a peer goes: the socket stops being open, then emits 'close'.
+        // The mock keeps it in `wss.clients`, so only the server's own open check can drop it.
+        desktop.close();
+        desktop.emit('close', 1000);
+        expect(counts).toHaveBeenLastCalledWith(0, 1, 0);
+        mobile.close();
+        mobile.emit('close', 1000);
+        expect(counts).toHaveBeenLastCalledWith(0, 0, 0);
+        expect(socketErrors).toEqual([]);
+      } finally {
+        for (const socket of sockets) socket.destroy();
       }
     }, 10_000);
 
