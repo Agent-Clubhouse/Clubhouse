@@ -24,13 +24,16 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => ids.coordinator,
   isDispatcherEnabled: () => ids.enabled,
 }));
+const outside = vi.hoisted(() => ({ waiting: 0, reverting: false }));
+vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => outside.waiting }));
 // Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
 
 import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
 import {
-  CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, UNAVAILABLE_LINE,
+  CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   VoiceDispatcherBridge, speakable, type VoiceLiveSession,
 } from './dispatcher-bridge';
 
@@ -175,6 +178,8 @@ beforeEach(() => {
   sim.turn = null;
   sim.n = 0;
   sim.queued = [];
+  outside.waiting = 0;
+  outside.reverting = false;
   grantAnswers.answerGrantRequest.mockClear();
   grantAnswers.answerRemoteGrantRequest.mockClear();
   live = new FakeLive();
@@ -417,7 +422,10 @@ describe('answers belong to the turn their own message started', () => {
     const bridge = startBridge();
     live.hear('do a long thing');
     live.delegate('item_1');
-    await vi.waitFor(() => expect(timers).toHaveLength(1));
+    // Sent and its turn running, then it times out.
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    await settle();
+    expect(sim.turn).toBe('turn-vm1');
     timers[0].fn();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
 
@@ -449,6 +457,44 @@ describe('answers belong to the turn their own message started', () => {
     noted();
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
     expect(chat.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
+  });
+});
+
+describe('what voice will not send', () => {
+  it.each(['/clear', '  /compact now', '\u200B/model opus', '\uFF0Fclear', '\n\t/help'])('a slash command (%j) is refused and never sent', async (words) => {
+    startBridge();
+    live.hear(words);
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, SLASH_LINE]));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('waits like the composer while a revert runs', async () => {
+    outside.reverting = true;
+    startBridge();
+    live.hear('keep going');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, REVERTING_LINE]));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing once the Dispatcher is turned off mid-call', async () => {
+    startBridge();
+    ids.enabled = false;
+    live.hear('are you there');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('counts a grant request or remote approval as waiting on a person', async () => {
+    outside.waiting = 1;
+    startBridge();
+    live.hear('yes, approve it');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'queued' });
+    expectNothingAnswered();
   });
 });
 
