@@ -1,0 +1,10 @@
+{
+  "files": [
+    "src/main/services/cli-endpoint.test.ts",
+    "src/main/services/clubhouse-mcp/bridge-env-auth.test.ts",
+    "src/main/services/goobers-event-stream.test.ts",
+    "src/main/services/hook-server.test.ts",
+    "src/main/services/html-preview-network.test.ts",
+    "src/main/telemetry/telemetry-egress.test.ts"
+  ]
+}

@@ -58,6 +58,15 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(classifyVitestProject('./e2e/smoke.spec.ts')).toBe('unknown');
     });
 
+    it('maps the listed real-socket suites to io and leaves near-miss neighbours in main (#4526)', () => {
+      expect(classifyVitestProject('src/main/services/hook-server.test.ts')).toBe('io');
+      expect(classifyVitestProject('src\\main\\services\\clubhouse-mcp\\bridge-env-auth.test.ts')).toBe('io');
+      expect(classifyVitestProject('./src/main/telemetry/telemetry-egress.test.ts')).toBe('io');
+      expect(classifyVitestProject('src/main/services/auto-update-download.test.ts')).toBe('main');
+      expect(classifyVitestProject('src/main/services/clubhouse-mcp/bridge-server.test.ts')).toBe('main');
+      expect(classifyVitestProject('src/main/services/hook-server.test.tsx')).toBe('unknown');
+    });
+
     it('honors an explicit project attribute when provided', () => {
       expect(classifyVitestProject('src/main/services/handoff-host.test.ts', 'io')).toBe('io');
     });

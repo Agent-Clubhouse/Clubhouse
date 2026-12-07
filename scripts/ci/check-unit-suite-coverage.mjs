@@ -16,6 +16,20 @@ const cli = path.join(root, 'node_modules/vitest/vitest.mjs');
  * and share `main`'s exact aliases (`ws` mocked) and `setupFiles`.
  */
 export const COVERED_IO_FAMILY_PATTERN = /\.git\.test\.ts$/;
+
+/**
+ * Whole-file real-socket suites that `io` also takes (#4526). The one reviewed list is
+ * scripts/ci/io-socket-suites.json, which vitest.config.ts and the slow-file report read too.
+ * It is an explicit contract, not a source heuristic: a listener can live in production code
+ * the suite starts, so no test text proves it.
+ * @param {string} [baseRoot]
+ * @returns {string[]}
+ */
+export function loadIoSocketFiles(baseRoot = root) {
+  return JSON.parse(readFileSync(path.join(baseRoot, 'scripts/ci/io-socket-suites.json'), 'utf8')).files;
+}
+export const IO_SOCKET_FILES = loadIoSocketFiles();
+
 export const COVERED_HANDOFF_FAMILY_PATTERN = /^src\/main\/services\/handoff-.*\.test\.ts$/;
 export const COVERED_CHECKPOINT_FAMILY_PATTERN = /^src\/main\/services\/agent-runtime\/checkpoint.*\.test\.ts$/;
 // `agent-creation.test.ts` (mocked `child_process`) is a family member that must stay in `main`;
@@ -164,12 +178,28 @@ export function listRepoTestFiles(baseRoot = root) {
 
 /**
  * Enforces omission, overlap, and real-git evidence controls for the covered `io`
- * suite family (`*.git.test.ts`).
+ * suite family (`*.git.test.ts`), plus exact membership of the listed real-socket files
+ * (`options.socketFiles`, default none): each must be a distinct, sorted `src/main/**.test.ts`
+ * path that is not already a `*.git.test.ts` file, must exist, and must be assigned to `io`
+ * exactly once. Listed files need no real-git evidence; any other `io` file is a stray.
  * @param {string[]} entries Sorted `${project}:${file}` entries from default discovery.
- * @param {{ allTestFiles?: string[], readSource?: (file: string) => string }} [options]
+ * @param {{ allTestFiles?: string[], readSource?: (file: string) => string, socketFiles?: string[] }} [options]
  * @returns {string[]}
  */
 export function assertIoFamilyInventory(entries, options = {}) {
+  const socketFiles = options.socketFiles ?? [];
+  const socketSet = new Set(socketFiles);
+  assert.equal(socketSet.size, socketFiles.length, 'The io socket list contains duplicate paths');
+  assert.deepEqual(socketFiles, [...socketFiles].sort(), 'The io socket list must be UTF-16 sorted');
+  for (const file of socketFiles) {
+    assert.ok(
+      /^src\/main\/.+\.test\.ts$/.test(file) && !COVERED_IO_FAMILY_PATTERN.test(file),
+      `Socket file ${file} must be a src/main/**/*.test.ts path outside the *.git.test.ts family`,
+    );
+    if (options.allTestFiles) {
+      assert.ok(options.allTestFiles.includes(file), `Socket file ${file} does not exist as a test file`);
+    }
+  }
   const byFile = new Map();
   /** @type {string[]} */
   const ioFiles = [];
@@ -183,13 +213,18 @@ export function assertIoFamilyInventory(entries, options = {}) {
     byFile.set(file, projectName);
     if (projectName === 'io') {
       assert.ok(
-        COVERED_IO_FAMILY_PATTERN.test(file),
-        `File ${file} is in project io without matching covered family ${COVERED_IO_FAMILY_PATTERN}`,
+        COVERED_IO_FAMILY_PATTERN.test(file) || socketSet.has(file),
+        `File ${file} is in project io without matching covered family ${COVERED_IO_FAMILY_PATTERN} or the io socket list`,
       );
       ioFiles.push(file);
     } else if (COVERED_IO_FAMILY_PATTERN.test(file)) {
       assert.fail(`Covered real-git file ${file} must belong to project io, found in ${projectName}`);
+    } else if (socketSet.has(file)) {
+      assert.fail(`Covered socket file ${file} must belong to project io, found in ${projectName}`);
     }
+  }
+  for (const file of socketFiles) {
+    assert.ok(byFile.get(file) === 'io', `Covered socket file ${file} was omitted from project io`);
   }
   assert.ok(ioFiles.length > 0, 'Project io must cover at least one tracked real-git test file');
   if (options.allTestFiles) {
@@ -202,6 +237,9 @@ export function assertIoFamilyInventory(entries, options = {}) {
   }
   if (options.readSource) {
     for (const file of ioFiles) {
+      if (socketSet.has(file)) {
+        continue;
+      }
       const source = options.readSource(file);
       assert.ok(
         hasRealGitEvidence(source),
@@ -261,6 +299,7 @@ function main() {
     const ioFiles = assertIoFamilyInventory(all, {
       allTestFiles: listRepoTestFiles(root),
       readSource: (file) => readFileSync(path.join(root, file), 'utf8'),
+      socketFiles: IO_SOCKET_FILES,
     });
     const wrapper = ['--config=vitest.windows-unit.config.ts'];
     assert.deepEqual(list('wrapper-default', wrapper), all, 'The Windows wrapper default must match static standard discovery');
