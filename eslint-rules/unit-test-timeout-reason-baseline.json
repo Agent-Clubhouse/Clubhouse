@@ -61,7 +61,6 @@
     "src/main/services/handoff-quarantine-windows.test.ts": 3,
     "src/main/services/handoff-quarantine.test.ts": 1,
     "src/main/services/handoff-retention.test.ts": 1,
-    "src/main/services/handoff-transfer-integration.git.test.ts": 1,
     "src/main/services/headless-manager.fake-cli.test.ts": 2,
     "src/main/services/headless-prompt.test.ts": 2,
     "src/main/services/legacy-ignored-source.test.ts": 1,
