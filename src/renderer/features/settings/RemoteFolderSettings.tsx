@@ -92,7 +92,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, stale, a
       if (live(t)) setError('The original outcome is unavailable. Nothing was sent again.');
     } finally { if (live(t)) setBusy(false); }
   };
-  const id =`remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
+  const id = `remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
   return <SettingsField label={row.label} htmlFor={id}
     help={<span>{row.scope === 'App' ? row.description : `${row.scope}${row.description ? `. ${row.description}` : ''}`}
       {row.check && <span className={row.check.ok ? 'text-ctp-success' : 'text-ctp-error'}> {row.check.ok ? 'The host found a Goobers instance root here.' : row.check.message ?? 'The host did not find a Goobers instance root here.'}</span>}
