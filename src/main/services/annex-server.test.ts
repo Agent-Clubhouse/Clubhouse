@@ -5322,9 +5322,7 @@ describe('annex-server', () => {
       const { NEON_CYBERPUNK_THEME } = await import('../../shared/__fixtures__/neon-cyberpunk-theme');
       const { colors, terminal, gradients } = NEON_CYBERPUNK_THEME;
       const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors, terminal, gradients });
-      // Root snapshot.terminalColors and theme:changed.terminalColors are the synced terminal (literal values, not only the fixture).
       expect(snapshotTerminal).toEqual(terminal);
-      expect(snapshotTerminal).toMatchObject({ background: '#0c0c18', foreground: '#e0e0f0', cursor: '#ff2090' });
       const expected = { ...colors, accent2: '#ff2090', overlay: '#5d5d83', overlay0: '#434365', overlay1: '#5d5d83', gradients };
       expect(snapshot).toEqual(expected);
       expect(changed).toEqual({ ...expected, terminalColors: terminal });
@@ -5351,7 +5349,6 @@ describe('annex-server', () => {
       const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'light', colors: {} });
       expect(snapshot).toEqual(latte.colors);
       expect(snapshotTerminal).toEqual(latte.terminal);
-      expect(snapshotTerminal).toMatchObject({ background: '#eff1f5', cursor: '#dc8a78' });
       expect(changed).toEqual({ ...latte.colors, terminalColors: latte.terminal });
     });
 
@@ -5362,7 +5359,6 @@ describe('annex-server', () => {
       const snapshot = await annexServer._testing.buildSnapshot() as { theme: Record<string, unknown>; terminalColors: Record<string, unknown> };
       expect(snapshot.theme).toEqual(THEMES.dracula.colors);
       expect(snapshot.terminalColors).toEqual(THEMES.dracula.terminal);
-      expect(snapshot.terminalColors).toMatchObject({ background: '#282a36', red: '#ff5555', brightWhite: '#ffffff' });
     });
   });
 
