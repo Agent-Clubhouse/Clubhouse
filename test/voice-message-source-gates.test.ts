@@ -186,7 +186,7 @@ describe('message-source gates', () => {
       'src/main/services/voice/dispatcher-bridge.ts !== voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
-  }, 20_000);
+  }, 20_000); // parses and lints every candidate source file in one ESLint run
 
   it('shows spoken words as the person\'s own, which is display only', () => {
     expect(messageDisplay({ source: 'voice', text: 'turn the lights off' })).toEqual({ from: 'you', text: 'turn the lights off' });
