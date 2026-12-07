@@ -1,10 +1,10 @@
 /**
  * Main-process IPC host-sender guard (#4939, #2080, #1682).
  *
- * Ensures privileged host IPC channels (`plugin:*`, `marketplace:*`, `file:*`,
- * `pty:*`, `process:*`, `agent:*`) only accept requests from a live, app-owned
- * `BrowserWindow` main frame (the main app window or an app popout window)
- * currently loaded on the app's own entry document (`MAIN_WINDOW_WEBPACK_ENTRY`).
+ * Ensures renderer-reachable host IPC channels only accept requests from a live,
+ * app-owned `BrowserWindow` main frame (the main app window or an app popout
+ * window) currently loaded on the app's own entry document
+ * (`MAIN_WINDOW_WEBPACK_ENTRY`).
  *
  * Rejects:
  * - Out-of-process or same-process `<iframe>` subframes (which share the owner

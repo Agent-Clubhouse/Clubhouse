@@ -3029,8 +3029,12 @@ describe('annex-client', () => {
         sockets.set(peer.fingerprint, socket);
         return socket;
       });
+      const { BrowserWindow } = await import('electron');
+      const { installTestHostEntryUrl, wrapTestHostHandler } = await import('../ipc/__test-utils__/mock-host-event');
+      installTestHostEntryUrl();
+      vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({ isDestroyed: () => false } as never);
       handlers = new Map();
-      vi.spyOn(ipcMain, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, handler); });
+      vi.spyOn(ipcMain, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, wrapTestHostHandler(handler)); });
       const { registerAnnexHandlers } = await import('../ipc/annex-handlers');
       registerAnnexHandlers();
       annexClient.startClient();
@@ -3050,6 +3054,7 @@ describe('annex-client', () => {
     }, 30_000);
 
     afterEach(() => {
+      vi.mocked(ipcMain.handle).mockRestore();
       resetDeviceSignalForTests();
     });
 
@@ -8697,8 +8702,12 @@ describe('annex-client', () => {
         let enabled: AnnexSettings;
 
         beforeEach(async () => {
+          const { BrowserWindow } = await import('electron');
+          const { installTestHostEntryUrl, wrapTestHostHandler } = await import('../ipc/__test-utils__/mock-host-event');
+          installTestHostEntryUrl();
+          vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({ isDestroyed: () => false } as never);
           const handlers = new Map<string, (...args: unknown[]) => unknown>();
-          vi.spyOn(ipcMain, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, handler); });
+          vi.spyOn(ipcMain, 'handle').mockImplementation((channel, handler) => { handlers.set(channel, wrapTestHostHandler(handler)); });
           const { registerAnnexHandlers } = await import('../ipc/annex-handlers');
           registerAnnexHandlers();
           save = handlers.get(IPC.ANNEX.SAVE_SETTINGS)!;

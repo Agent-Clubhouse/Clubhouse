@@ -348,7 +348,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/shared/managed-agents-types.ts","sha256":"21725b4324d3f3c063c89e5f01b9001e881cad2cad128c47e572a7f16b2404f7"},
     {"file":"src/shared/asset-catalog-types.ts","sha256":"6db909bc2ecb8b46426a0bf4ffaf55e0b722164fa9d0c8097bafa80af50ed957"},
     {"file":"src/main/services/managed-template-source.ts","sha256":"bda9cdb76700f1744259caf6c20f5699a39afbb66f80c4f19e211da50fbb0634"},
-    {"file":"src/main/services/managed-settings.ts","sha256":"8018d4a89efd8e5d4eaad5b3311ce2aa85995c2d0c25e6da4cc8b602be37d286"},
+    {"file":"src/main/services/managed-settings.ts","sha256":"8cb86bf19ccbaac233759ca9d9fabdc836cf10dc66c5cb22d8d76d00f04f3758"},
     {"file":"src/main/ipc/settings-handlers.ts","sha256":"35210b78552ea701582d14573dfcae94849a434b9ae875c4c596ee584538d50d"},
     {"file":"src/shared/remote-agent-app-defaults.ts","sha256":"d603024cac3a051cdb29236e028d0caf3dd7e75d5dd40f2b11a009622afb52ab"},
     {"file":"src/main/services/remote-agent-app-defaults-source.ts","sha256":"a3c5aa7731e4828a4b8900f9d578b84d52812788cee7ef2d02fa8ae8d7b83975"},
@@ -367,7 +367,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/clubhouse-mcp/tools/theme-tools.ts","sha256":"a28e587d44e0e06f9db080e0af202b31ab47c5fc185a4286f9391550b1654c8a"},
     {"file":"src/main/services/remote-editor-preferences-source.ts","sha256":"363d131e4f43c02777498b9db8fb510b0feecf8ec77a0afd688d453c4d483e58"},
     {"file":"src/main/services/html-preview-permissions.ts","sha256":"654589fc5c1b4f9bc87afbef40148e6e947f06747c42c89389e43247cb1bf12c"},
-    {"file":"src/main/ipc/html-preview-handlers.ts","sha256":"1732c958fdbfb1f00a550c420628e6c57d6e08695b0e673cfab1893790670f2d"},
+    {"file":"src/main/ipc/html-preview-handlers.ts","sha256":"c76a1700b27f73229a5c333193317b149ba16968f36e0efc630b53ddb13d0740"},
     {"file":"src/renderer/stores/keyboardShortcutsStore.ts","sha256":"ef1432550e28e65d2af480d418badbf757cf7718dcf1e6b3bc32d19c954215c3"},
     {"file":"src/renderer/plugins/plugin-hotkeys.ts","sha256":"8211356a5d5d8556c739c8b581fa77247dc306012ee2a2f1b1d48304137848ad"},
     {"file":"src/main/services/remote-clipboard-security-preferences-source.ts","sha256":"ee1383d036148c174cf081d07fda6c9922d124be50101f7e706fda2d1b80f3e1"},
@@ -387,10 +387,10 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/main/services/dispatcher/dispatcher-settings.ts","sha256":"c486d35ee4689e96c5bc0a05448db59400a456811ca9d4e472cdd319b07f4e91"},
     {"file":"src/main/services/mobile-dispatcher-settings.ts","sha256":"7a95405d3e30171c9a0d60aa4f35b59089d58de4737dd3d8d0166aa184a53ed8"},
     {"file":"src/main/services/dispatcher/dispatcher-forget.ts","sha256":"d893253e7e5859a0fc47c2fee8a16ba43ac0e7a0993ee247011352386f0fcbad"},
-    {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"528dfbdc2ca9c9a2dd7dfdd133d54d75a86b70d64ecf2d06035e7bbc81d52db1"},
+    {"file":"src/main/ipc/dispatcher-handlers.ts","sha256":"dfe780615a651bd2ec7592629f25da89b51c2bf72f4c16f4cbaa48041b723d5e"},
     {"file":"src/main/services/managed-agents/agents.ts","sha256":"7f44dc432feae837668d4a704730c0cfb7671ea2cb27ea65cc9c0cdc3e76ac2d"},
     {"file":"src/main/services/clubhouse-mcp/tools/managed-tools.ts","sha256":"fe39e7634f80e57342fdcd60c133d35a428b57cda30bbe40b22a185b6601e3a0"},
-    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"d9942d8c021ce46383a1f12849bc99a4cec1b7e44d3bdfc24d3d308b88a39ece"}
+    {"file":"src/main/ipc/managed-agents-handlers.ts","sha256":"588c20a2873f3a67dc693a8ab81911e1a3d2c20b3576a7beecd0edc0eaf2d1f5"}
   ],
   "deferred": [
     "Per-control labels/backing fields and owner joins outside the generic read catalog and SettingsDefinition families.",

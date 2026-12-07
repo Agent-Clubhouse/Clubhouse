@@ -1,6 +1,8 @@
 import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAnnexStatusHandlers } from './annex-status-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { getAnnexStatus } from '../services/annex-status';
 import { requestAnnexPeerStatus } from '../services/annex-client';
 
@@ -8,8 +10,8 @@ vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, BrowserWindow: { from
 vi.mock('../services/annex-status', () => ({ getAnnexStatus: vi.fn(() => ({ public: 'local' })) }));
 vi.mock('../services/annex-client', () => ({ requestAnnexPeerStatus: vi.fn(async () => ({ public: 'peer' })) }));
 function event() {
-  const frame = {};
-  return { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: vi.fn(() => false) } } as unknown as IpcMainInvokeEvent;
+  const frame = { url: TEST_HOST_ENTRY_URL };
+  return { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: vi.fn(() => false), getType: () => 'window' } } as unknown as IpcMainInvokeEvent;
 }
 function handler(channel: string) {
   const entry = vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel);
@@ -18,7 +20,8 @@ function handler(channel: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({} as never);
+  installTestHostEntryUrl();
+  vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
   vi.mocked(getAnnexStatus).mockReturnValue({ public: 'local' } as never);
   vi.mocked(requestAnnexPeerStatus).mockResolvedValue({ public: 'peer' });
   registerAnnexStatusHandlers();
@@ -49,8 +52,8 @@ it.each(['subframe', 'unowned', 'destroyed'] as const)('refuses %s entry before 
   if (mode === 'subframe') Object.assign(ev, { senderFrame: {} });
   if (mode === 'unowned') vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null);
   if (mode === 'destroyed') vi.mocked(ev.sender.isDestroyed).mockReturnValue(true);
-  expect(() => handler(IPC.ANNEX.READ_DIAGNOSTIC_STATUS)(ev)).toThrow('annex_status_human_window_required');
-  await expect(handler(IPC.ANNEX.READ_PEER_DIAGNOSTIC_STATUS)(ev, 'peer')).rejects.toThrow('annex_status_human_window_required');
+  expect(() => handler(IPC.ANNEX.READ_DIAGNOSTIC_STATUS)(ev)).toThrow(HOST_SENDER_REFUSED_ERROR);
+  await expect(async () => handler(IPC.ANNEX.READ_PEER_DIAGNOSTIC_STATUS)(ev, 'peer')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   expect(getAnnexStatus).not.toHaveBeenCalled(); expect(requestAnnexPeerStatus).not.toHaveBeenCalled();
 });
 it.each(['frame', 'destroyed', 'unowned'] as const)('withholds a late peer report after original %s retirement', async mode => {

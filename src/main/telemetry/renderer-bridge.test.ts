@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const handlers = vi.hoisted(() => ({ on: new Map<string, (...a: unknown[]) => void>(), handle: new Map<string, (...a: unknown[]) => unknown>() }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: {
     on: vi.fn((ch: string, fn: (...a: unknown[]) => void) => handlers.on.set(ch, fn)),
     handle: vi.fn((ch: string, fn: (...a: unknown[]) => unknown) => handlers.handle.set(ch, fn)),
@@ -28,6 +29,7 @@ import {
   onRendererReady,
 } from './renderer-bridge';
 import { registerTelemetryRendererHandlers } from '../ipc/telemetry-renderer-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from '../ipc/__test-utils__/mock-host-event';
 import { ForwardedError, type TelemetryRuntime } from './types';
 
 function fakeRuntime(): TelemetryRuntime {
@@ -46,10 +48,11 @@ function fakeRuntime(): TelemetryRuntime {
 }
 
 const MAIN_ID = 1;
-const mainSender = { sender: { id: MAIN_ID } };
-const popoutSender = { sender: { id: 7 } };
+const mainSender = createMockHostEvent({ id: MAIN_ID });
+const popoutSender = createMockHostEvent({ id: 7 });
 
 beforeEach(() => {
+  installTestHostEntryUrl();
   handlers.on.clear();
   handlers.handle.clear();
   broadcast.mockClear();
@@ -310,6 +313,6 @@ describe('renderer bridge', () => {
   });
 
   it('serves the state over invoke', () => {
-    expect(handlers.handle.get(IPC.TELEMETRY.GET_STATE)!()).toEqual({ enabled: false, level: null });
+    expect(handlers.handle.get(IPC.TELEMETRY.GET_STATE)!(mainSender)).toEqual({ enabled: false, level: null });
   });
 });

@@ -33,7 +33,7 @@ import * as experimentalSettings from '../services/experimental-settings';
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as projectStore from '../services/project-store';
 import * as agentConfig from '../services/agent-config';
-import { withValidatedArgs, stringArg, objectArg, numberArg, booleanArg, arrayArg } from './validation';
+import { stringArg, objectArg, numberArg, booleanArg, arrayArg, withHostSender, withHostValidatedArgs } from './validation';
 import { getLiveAgentsForUpdate, loadPendingResume, clearPendingResume } from '../services/restart-session-service';
 import { applyUpdateRestart, captureAndShutDown, resolveAgentForUpdate } from '../services/update-restart-service';
 import { getAppUpdateStatus, onAppUpdateChanged, cancelAppUpdate } from '../services/app-update-request';
@@ -56,7 +56,7 @@ import { getWelcomeTourState, saveWelcomeTourState } from '../services/welcome-t
 import type { WelcomeTourState } from '../../shared/welcome-tour';
 
 export function registerAppHandlers(): void {
-  ipcMain.handle(IPC.APP.OPEN_EXTERNAL_URL, withValidatedArgs(
+  ipcMain.handle(IPC.APP.OPEN_EXTERNAL_URL, withHostValidatedArgs(
     [stringArg()],
     (_event, url) => {
       let parsed: URL;
@@ -69,24 +69,24 @@ export function registerAppHandlers(): void {
         throw new Error(`Blocked protocol "${parsed.protocol}" — only ${OPEN_EXTERNAL_ALLOWED_PROTOCOLS.join(', ')} are allowed`);
       }
       return shell.openExternal(url);
-    },
+    }, IPC.APP.OPEN_EXTERNAL_URL,
   ));
 
-  ipcMain.handle(IPC.APP.GET_VERSION, () => {
+  ipcMain.handle(IPC.APP.GET_VERSION, withHostSender(() => {
     return app.getVersion();
-  });
+  }, IPC.APP.GET_VERSION));
 
-  ipcMain.handle(IPC.APP.IS_PREVIEW_ELIGIBLE, () => {
+  ipcMain.handle(IPC.APP.IS_PREVIEW_ELIGIBLE, withHostSender(() => {
     return isPreviewEligible();
-  });
+  }, IPC.APP.IS_PREVIEW_ELIGIBLE));
 
-  ipcMain.handle(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE, () => takeRemovedProfilesNotice());
+  ipcMain.handle(IPC.APP.TAKE_REMOVED_PROFILES_NOTICE, withHostSender(() => takeRemovedProfilesNotice(), IPC.APP.TAKE_REMOVED_PROFILES_NOTICE));
 
-  ipcMain.handle(IPC.APP.GET_CLI_INSTALL_STATUS, () => getCliInstallStatus());
-  ipcMain.handle(IPC.APP.INSTALL_CLI, () => installCli());
-  ipcMain.handle(IPC.APP.UNINSTALL_CLI, () => uninstallCli());
+  ipcMain.handle(IPC.APP.GET_CLI_INSTALL_STATUS, withHostSender(() => getCliInstallStatus(), IPC.APP.GET_CLI_INSTALL_STATUS));
+  ipcMain.handle(IPC.APP.INSTALL_CLI, withHostSender(() => installCli(), IPC.APP.INSTALL_CLI));
+  ipcMain.handle(IPC.APP.UNINSTALL_CLI, withHostSender(() => uninstallCli(), IPC.APP.UNINSTALL_CLI));
 
-  ipcMain.handle(IPC.APP.GET_ARCH_INFO, (): ArchInfo => {
+  ipcMain.handle(IPC.APP.GET_ARCH_INFO, withHostSender((): ArchInfo => {
     let rosetta = false;
     if (process.platform === 'darwin' && process.arch === 'x64') {
       try {
@@ -97,39 +97,39 @@ export function registerAppHandlers(): void {
       }
     }
     return { arch: process.arch, platform: process.platform, rosetta };
-  });
+  }, IPC.APP.GET_ARCH_INFO));
 
-  ipcMain.handle(IPC.APP.GET_NOTIFICATION_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_NOTIFICATION_SETTINGS, withHostSender(() => {
     return notificationService.getSettings();
-  });
+  }, IPC.APP.GET_NOTIFICATION_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_NOTIFICATION_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_NOTIFICATION_SETTINGS, withHostValidatedArgs(
     [objectArg<NotificationSettings>()],
     async (_event, settings) => {
       await notificationService.saveSettings(settings);
       settingsChanged('notifications');
-    },
+    }, IPC.APP.SAVE_NOTIFICATION_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.APP.SEND_NOTIFICATION, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SEND_NOTIFICATION, withHostValidatedArgs(
     [stringArg(), stringArg({ minLength: 0 }), booleanArg(), stringArg({ optional: true }), stringArg({ optional: true })],
     (_event, title, body, silent, agentId, projectId) => {
       notificationService.sendNotification(title, body, silent, agentId, projectId);
-    },
+    }, IPC.APP.SEND_NOTIFICATION,
   ));
 
-  ipcMain.handle(IPC.APP.CLOSE_NOTIFICATION, withValidatedArgs(
+  ipcMain.handle(IPC.APP.CLOSE_NOTIFICATION, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (_event, agentId, projectId) => {
       notificationService.closeNotification(agentId, projectId);
-    },
+    }, IPC.APP.CLOSE_NOTIFICATION,
   ));
 
-  ipcMain.handle(IPC.APP.GET_THEME, () => {
+  ipcMain.handle(IPC.APP.GET_THEME, withHostSender(() => {
     return themeService.getSettings();
-  });
+  }, IPC.APP.GET_THEME));
 
-  ipcMain.handle(IPC.APP.SAVE_THEME, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_THEME, withHostValidatedArgs(
     [objectArg<{ themeId: ThemeId }>({
       validate: (v, name) => {
         if (typeof v.themeId !== 'string' || !v.themeId) throw new Error(`${name}.themeId must be a non-empty string`);
@@ -139,11 +139,11 @@ export function registerAppHandlers(): void {
       await themeService.saveSettings(settings);
       themeChanged(settings.themeId);
       annexServer.broadcastThemeChanged();
-    },
+    }, IPC.APP.SAVE_THEME,
   ));
 
   // Receive plugin-contributed themes from the renderer so MCP tools can list them
-  ipcMain.handle(IPC.APP.SYNC_PLUGIN_THEMES, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SYNC_PLUGIN_THEMES, withHostValidatedArgs(
     [arrayArg(objectArg<PluginThemeSummary>({
       validate: (v, name) => {
         if (typeof v.id !== 'string' || !v.id) throw new Error(`${name}.id must be a non-empty string`);
@@ -153,12 +153,12 @@ export function registerAppHandlers(): void {
     }))],
     (_event, themes) => {
       syncPluginThemes(themes);
-    },
+    }, IPC.APP.SYNC_PLUGIN_THEMES,
   ));
 
   // Receive the theme the renderer applied, so Annex can send phones the real
   // colors of plugin and custom themes (main can't resolve those by id).
-  ipcMain.handle(IPC.APP.SYNC_ACTIVE_THEME, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SYNC_ACTIVE_THEME, withHostValidatedArgs(
     [objectArg<ActiveThemeSnapshot>({
       validate: (theme, name) => {
         try {
@@ -179,12 +179,12 @@ export function registerAppHandlers(): void {
       if (changed && theme.id === themeService.getSettings().themeId) {
         annexServer.broadcastThemeChanged();
       }
-    },
+    }, IPC.APP.SYNC_ACTIVE_THEME,
   ));
 
   // Update the title bar overlay colors on ALL windows when the theme changes
   // (Windows, and Linux in the new layout: window-chrome.ts)
-  ipcMain.handle(IPC.APP.UPDATE_TITLE_BAR_OVERLAY, withValidatedArgs(
+  ipcMain.handle(IPC.APP.UPDATE_TITLE_BAR_OVERLAY, withHostValidatedArgs(
     [objectArg<{ color: string; symbolColor: string }>({
       validate: (v, name) => {
         if (typeof v.color !== 'string') throw new Error(`${name}.color must be a string`);
@@ -201,14 +201,14 @@ export function registerAppHandlers(): void {
           });
         }
       }
-    },
+    }, IPC.APP.UPDATE_TITLE_BAR_OVERLAY,
   ));
 
-  ipcMain.handle(IPC.APP.GET_ORCHESTRATOR_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_ORCHESTRATOR_SETTINGS, withHostSender(() => {
     return orchestratorSettings.getSettings();
-  });
+  }, IPC.APP.GET_ORCHESTRATOR_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_ORCHESTRATOR_SETTINGS, withHostValidatedArgs(
     [objectArg<Partial<orchestratorSettings.OrchestratorSettings>>()],
     async (_event, settings) => {
       // Merge into existing settings so a partial save (e.g. just `enabled`)
@@ -216,59 +216,59 @@ export function registerAppHandlers(): void {
       // Refused, with nothing saved, when it would turn off the last installed CLI.
       await orchestratorSettings.updateSettingsChecked(settings, async (id) => (await getProvider(id)?.checkAvailability())?.available === true);
       settingsChanged('orchestrators');
-    },
+    }, IPC.APP.SAVE_ORCHESTRATOR_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER, withHostValidatedArgs(
     [stringArg(), booleanArg()],
     async (_event, orchestratorId, enabled) => {
       await orchestratorSettings.setHookServerEnabled(orchestratorId, enabled);
       // Strip/re-inject hooks for that orchestrator's running agents.
       await onOrchestratorHookServerChanged(orchestratorId, enabled);
-    },
+    }, IPC.APP.SET_ORCHESTRATOR_HOOK_SERVER,
   ));
 
-  ipcMain.handle(IPC.APP.GET_HEADLESS_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_HEADLESS_SETTINGS, withHostSender(() => {
     return headlessSettings.getSettings();
-  });
+  }, IPC.APP.GET_HEADLESS_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_HEADLESS_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_HEADLESS_SETTINGS, withHostValidatedArgs(
     [objectArg<headlessSettings.HeadlessSettings>()],
     async (_event, settings) => {
       await headlessSettings.saveSettings(settings);
       settingsChanged('headless');
-    },
+    }, IPC.APP.SAVE_HEADLESS_SETTINGS,
   ));
 
   // Default access for new agents (#2761). The retired free agent permission mode isn't editable any more.
-  ipcMain.handle(IPC.APP.GET_DEFAULT_ACCESS, () => {
+  ipcMain.handle(IPC.APP.GET_DEFAULT_ACCESS, withHostSender(() => {
     return freeAgentSettings.getDefaultAccess();
-  });
+  }, IPC.APP.GET_DEFAULT_ACCESS));
 
-  ipcMain.handle(IPC.APP.SET_DEFAULT_ACCESS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SET_DEFAULT_ACCESS, withHostValidatedArgs(
     [stringArg()],
     async (_event, level) => {
       if (!isAccessLevel(level)) throw new Error(`level must be one of ${ACCESS_LEVELS.join(', ')}`);
       await freeAgentSettings.setDefaultAccess(level);
       settingsChanged('free_agent');
-    },
+    }, IPC.APP.SET_DEFAULT_ACCESS,
   ));
 
-  ipcMain.handle(IPC.APP.GET_ORCHESTRATION_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_ORCHESTRATION_SETTINGS, withHostSender(() => {
     return orchestrationSettings.getSettings();
-  });
+  }, IPC.APP.GET_ORCHESTRATION_SETTINGS));
 
-  ipcMain.handle(IPC.APP.GET_HELPER_ROUTING, withValidatedArgs(
+  ipcMain.handle(IPC.APP.GET_HELPER_ROUTING, withHostValidatedArgs(
     [objectArg<HelperRoutingReadOptions>({
       optional: true,
       validate: (options, argName) => {
         if (options.refresh !== true || Object.keys(options).length !== 1) throw new Error(`${argName} must be { refresh: true }`);
       },
     })],
-    (_event, options) => helperRouting.readHelperRouting(options),
+    (_event, options) => helperRouting.readHelperRouting(options), IPC.APP.GET_HELPER_ROUTING,
   ));
 
-  ipcMain.handle(IPC.APP.GET_USAGE_SUMMARY, withValidatedArgs(
+  ipcMain.handle(IPC.APP.GET_USAGE_SUMMARY, withHostValidatedArgs(
     [numberArg({ integer: true, min: 1 }), objectArg<UsageSummaryOptions>({
       optional: true,
       validate: (options, argName) => {
@@ -278,10 +278,10 @@ export function registerAppHandlers(): void {
     (_event, days, options) => {
       if (!(USAGE_SUMMARY_DAYS as readonly number[]).includes(days)) throw new Error('days must be 1 or 7');
       return readUsageSummary(days as UsageSummaryDays, options);
-    },
+    }, IPC.APP.GET_USAGE_SUMMARY,
   ));
 
-  ipcMain.handle(IPC.APP.UPDATE_HELPER_ROUTING, withValidatedArgs(
+  ipcMain.handle(IPC.APP.UPDATE_HELPER_ROUTING, withHostValidatedArgs(
     [objectArg<HelperRoutingUpdate>()],
     async (_event, update): Promise<HelperRoutingUpdateResult> => {
       try {
@@ -291,44 +291,44 @@ export function registerAppHandlers(): void {
         // telemetry-exempt: the service records the refusal; the page shows the message.
         return { ok: false, code: err.code, message: err.message, ...(err.settings && { settings: err.settings }) };
       }
-    },
+    }, IPC.APP.UPDATE_HELPER_ROUTING,
   ));
 
-  ipcMain.handle(IPC.APP.SAVE_ORCHESTRATION_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_ORCHESTRATION_SETTINGS, withHostValidatedArgs(
     [objectArg<orchestrationSettings.OrchestrationSettings>()],
     async (_event, settings) => {
       await orchestrationSettings.saveSettings(settings);
       settingsChanged('orchestration');
       broadcastToAllWindows(IPC.APP.ORCHESTRATION_SETTINGS_CHANGED, orchestrationSettings.getSettings());
-    },
+    }, IPC.APP.SAVE_ORCHESTRATION_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.APP.GET_BADGE_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_BADGE_SETTINGS, withHostSender(() => {
     return badgeSettings.getSettings();
-  });
+  }, IPC.APP.GET_BADGE_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_BADGE_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_BADGE_SETTINGS, withHostValidatedArgs(
     [objectArg<BadgeSettings>()],
     async (_event, settings) => {
       await badgeSettings.saveSettings(settings);
       settingsChanged('badge');
-    },
+    }, IPC.APP.SAVE_BADGE_SETTINGS,
   ));
 
   // Read text from the system clipboard using Electron's native API.
   // Browser clipboard reads can return empty for some macOS pasteboard
   // producers (for example large plain-text copies from TextEdit), so expose
   // Electron's native text reader as a fallback for terminal paste.
-  ipcMain.handle(IPC.APP.READ_CLIPBOARD_TEXT, () => clipboard.readText());
+  ipcMain.handle(IPC.APP.READ_CLIPBOARD_TEXT, withHostSender(() => clipboard.readText(), IPC.APP.READ_CLIPBOARD_TEXT));
 
   // Read image from the system clipboard using Electron's native API.
   // navigator.clipboard.read() is unreliable for images in Electron,
   // so we use the main-process clipboard module directly.
   // Wrapped via clipboard-guard to skip reads after macOS wake-from-sleep
   // (the pasteboard daemon can block for 25s+ causing a full UI hang).
-  ipcMain.handle(IPC.APP.READ_CLIPBOARD_IMAGE, () => readImageSafe());
+  ipcMain.handle(IPC.APP.READ_CLIPBOARD_IMAGE, withHostSender(() => readImageSafe(), IPC.APP.READ_CLIPBOARD_IMAGE));
 
-  ipcMain.handle(IPC.APP.SET_DOCK_BADGE, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SET_DOCK_BADGE, withHostValidatedArgs(
     [numberArg({ integer: true, min: 0 })],
     (_event, count) => {
       if (process.platform === 'darwin') {
@@ -343,74 +343,74 @@ export function registerAppHandlers(): void {
       } else {
         app.setBadgeCount(count);
       }
-    },
+    }, IPC.APP.SET_DOCK_BADGE,
   ));
 
   // --- Welcome tour (#2814): its own state, never a setting ---
-  ipcMain.handle(IPC.APP.GET_WELCOME_TOUR, () => getWelcomeTourState());
-  ipcMain.handle(IPC.APP.SAVE_WELCOME_TOUR, withValidatedArgs(
+  ipcMain.handle(IPC.APP.GET_WELCOME_TOUR, withHostSender(() => getWelcomeTourState(), IPC.APP.GET_WELCOME_TOUR));
+  ipcMain.handle(IPC.APP.SAVE_WELCOME_TOUR, withHostValidatedArgs(
     [objectArg<WelcomeTourState>()],
-    async (_event, state) => saveWelcomeTourState(state),
+    async (_event, state) => saveWelcomeTourState(state), IPC.APP.SAVE_WELCOME_TOUR,
   ));
 
   // --- Auto-update ---
-  ipcMain.handle(IPC.APP.GET_UPDATE_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_UPDATE_SETTINGS, withHostSender(() => {
     return autoUpdateService.getSettings();
-  });
+  }, IPC.APP.GET_UPDATE_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_UPDATE_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_UPDATE_SETTINGS, withHostValidatedArgs(
     [objectArg<Record<string, unknown>>()],
     async (_event, settings) => {
       // Only the fields the window owns, merged over the saved file (#4140).
       await saveUpdatePreferences(settings);
-    },
+    }, IPC.APP.SAVE_UPDATE_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.APP.CHECK_FOR_UPDATES, () => {
+  ipcMain.handle(IPC.APP.CHECK_FOR_UPDATES, withHostSender(() => {
     return autoUpdateService.checkForUpdates(true);
-  });
+  }, IPC.APP.CHECK_FOR_UPDATES));
 
-  ipcMain.handle(IPC.APP.GET_UPDATE_STATUS, () => {
+  ipcMain.handle(IPC.APP.GET_UPDATE_STATUS, withHostSender(() => {
     return autoUpdateService.getStatus();
-  });
-  ipcMain.handle(IPC.APP.GET_APP_UPDATE_REQUEST, () => getAppUpdateStatus().request);
-  ipcMain.handle(IPC.APP.CANCEL_APP_UPDATE_REQUEST, withValidatedArgs([stringArg()], (_event, requestId) => cancelAppUpdate(requestId)));
+  }, IPC.APP.GET_UPDATE_STATUS));
+  ipcMain.handle(IPC.APP.GET_APP_UPDATE_REQUEST, withHostSender(() => getAppUpdateStatus().request, IPC.APP.GET_APP_UPDATE_REQUEST));
+  ipcMain.handle(IPC.APP.CANCEL_APP_UPDATE_REQUEST, withHostValidatedArgs([stringArg()], (_event, requestId) => cancelAppUpdate(requestId), IPC.APP.CANCEL_APP_UPDATE_REQUEST));
   onAppUpdateChanged(() => broadcastToAllWindows(IPC.APP.APP_UPDATE_REQUEST_CHANGED, getAppUpdateStatus().request));
 
-  ipcMain.handle(IPC.APP.APPLY_UPDATE, () => applyUpdateRestart());
+  ipcMain.handle(IPC.APP.APPLY_UPDATE, withHostSender(() => applyUpdateRestart(), IPC.APP.APPLY_UPDATE));
 
-  ipcMain.handle(IPC.APP.GET_PENDING_RELEASE_NOTES, async () => {
+  ipcMain.handle(IPC.APP.GET_PENDING_RELEASE_NOTES, withHostSender(async () => {
     return autoUpdateService.getPendingReleaseNotes();
-  });
+  }, IPC.APP.GET_PENDING_RELEASE_NOTES));
 
-  ipcMain.handle(IPC.APP.CLEAR_PENDING_RELEASE_NOTES, async () => {
+  ipcMain.handle(IPC.APP.CLEAR_PENDING_RELEASE_NOTES, withHostSender(async () => {
     return autoUpdateService.clearPendingReleaseNotes();
-  });
+  }, IPC.APP.CLEAR_PENDING_RELEASE_NOTES));
 
-  ipcMain.handle(IPC.APP.GET_VERSION_HISTORY, () => {
+  ipcMain.handle(IPC.APP.GET_VERSION_HISTORY, withHostSender(() => {
     return autoUpdateService.getVersionHistory();
-  });
+  }, IPC.APP.GET_VERSION_HISTORY));
 
   // --- Logging ---
-  ipcMain.handle(IPC.LOG.GET_LOG_SETTINGS, () => {
+  ipcMain.handle(IPC.LOG.GET_LOG_SETTINGS, withHostSender(() => {
     return logSettings.getSettings();
-  });
+  }, IPC.LOG.GET_LOG_SETTINGS));
 
-  ipcMain.handle(IPC.LOG.SAVE_LOG_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.LOG.SAVE_LOG_SETTINGS, withHostValidatedArgs(
     [objectArg<LoggingSettings>()],
     async (_event, settings) => {
       await logSettings.saveSettings(settings);
       await syncLocalRecording();
       settingsChanged('logging');
-    },
+    }, IPC.LOG.SAVE_LOG_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.LOG.GET_LOG_NAMESPACES, () => {
+  ipcMain.handle(IPC.LOG.GET_LOG_NAMESPACES, withHostSender(() => {
     // Known namespaces plus those written through diag this run (#2312).
     return listLogNamespaces(getDiagNamespaces());
-  });
+  }, IPC.LOG.GET_LOG_NAMESPACES));
 
-  ipcMain.handle(IPC.LOG.GET_LOG_PATH, async () => {
+  ipcMain.handle(IPC.LOG.GET_LOG_PATH, withHostSender(async () => {
     const dir = getLogDir();
     try {
       // So Settings can show the folder before the recorder has written to it.
@@ -419,54 +419,54 @@ export function registerAppHandlers(): void {
       // telemetry-exempt: the path is still right; showing it in the folder may fail
     }
     return dir;
-  });
+  }, IPC.LOG.GET_LOG_PATH));
 
   // --- Sound Packs ---
-  ipcMain.handle(IPC.APP.GET_SOUND_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_SOUND_SETTINGS, withHostSender(() => {
     return soundService.getSettings();
-  });
+  }, IPC.APP.GET_SOUND_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_SOUND_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_SOUND_SETTINGS, withHostValidatedArgs(
     [objectArg<SoundSettings>()],
     async (_event, settings) => {
       await soundService.saveSettings(settings);
       settingsChanged('sound');
-    },
+    }, IPC.APP.SAVE_SOUND_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.APP.LIST_SOUND_PACKS, () => {
+  ipcMain.handle(IPC.APP.LIST_SOUND_PACKS, withHostSender(() => {
     return soundService.getAllSoundPacks();
-  });
+  }, IPC.APP.LIST_SOUND_PACKS));
 
-  ipcMain.handle(IPC.APP.IMPORT_SOUND_PACK, () => {
+  ipcMain.handle(IPC.APP.IMPORT_SOUND_PACK, withHostSender(() => {
     return soundService.importSoundPack();
-  });
+  }, IPC.APP.IMPORT_SOUND_PACK));
 
-  ipcMain.handle(IPC.APP.DELETE_SOUND_PACK, withValidatedArgs(
+  ipcMain.handle(IPC.APP.DELETE_SOUND_PACK, withHostValidatedArgs(
     [stringArg()],
     (_event, packId) => {
       return soundService.deleteSoundPack(packId);
-    },
+    }, IPC.APP.DELETE_SOUND_PACK,
   ));
 
-  ipcMain.handle(IPC.APP.GET_SOUND_DATA, withValidatedArgs(
+  ipcMain.handle(IPC.APP.GET_SOUND_DATA, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (_event, packId, event) => {
       return soundService.getSoundData(packId, event as SoundEvent);
-    },
+    }, IPC.APP.GET_SOUND_DATA,
   ));
 
   // --- Session Settings ---
-  ipcMain.handle(IPC.APP.GET_SESSION_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_SESSION_SETTINGS, withHostSender(() => {
     return sessionSettings.getSettings();
-  });
+  }, IPC.APP.GET_SESSION_SETTINGS));
 
-  ipcMain.handle(IPC.APP.SAVE_SESSION_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_SESSION_SETTINGS, withHostValidatedArgs(
     [objectArg<sessionSettings.SessionSettings>()],
     async (_event, settings) => {
       await sessionSettings.saveSettings(settings);
       settingsChanged('session');
-    },
+    }, IPC.APP.SAVE_SESSION_SETTINGS,
   ));
 
   // --- App Restart ---
@@ -477,21 +477,21 @@ export function registerAppHandlers(): void {
     app.exit(0);
   };
   setRemoteAppRestartHost(restartApp);
-  ipcMain.handle(IPC.APP.RESTART, restartApp);
+  ipcMain.handle(IPC.APP.RESTART, withHostSender(restartApp, IPC.APP.RESTART));
 
   // --- Experimental Settings ---
-  ipcMain.handle(IPC.APP.GET_EXPERIMENTAL_SETTINGS, () => {
+  ipcMain.handle(IPC.APP.GET_EXPERIMENTAL_SETTINGS, withHostSender(() => {
     return experimentalSettings.getSettingsForRenderer();
-  });
+  }, IPC.APP.GET_EXPERIMENTAL_SETTINGS));
 
-  ipcMain.handle(IPC.APP.IS_CHAT_TIP_READ_UNCERTAIN, () =>
+  ipcMain.handle(IPC.APP.IS_CHAT_TIP_READ_UNCERTAIN, withHostSender(() =>
     experimentalSettings.savedSettingsUnreadable() || experimentalSettings.isChatTipExperimentalReadUncertain() ||
     projectStore.isChatTipProjectReadUncertain() ||
-    agentConfig.isChatTipAgentReadUncertain() || chatRuntimeSettings.isChatTipRuntimeReadUncertain());
+    agentConfig.isChatTipAgentReadUncertain() || chatRuntimeSettings.isChatTipRuntimeReadUncertain(), IPC.APP.IS_CHAT_TIP_READ_UNCERTAIN));
 
-  ipcMain.handle(IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, () => experimentalSettings.savedSettingsUnreadable());
+  ipcMain.handle(IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE, withHostSender(() => experimentalSettings.savedSettingsUnreadable(), IPC.APP.IS_EXPERIMENTAL_SETTINGS_UNREADABLE));
 
-  ipcMain.handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS, withHostValidatedArgs(
     [objectArg<ExperimentalSettings>()],
     async (_event, settings) => {
       await experimentalSettings.saveSettings(settings);
@@ -500,16 +500,16 @@ export function registerAppHandlers(): void {
       // Loaded on use: the service pulls in the agent system.
       const dispatcher = await import('../services/dispatcher/dispatcher-service');
       await dispatcher.onExperimentalSettingsChanged();
-    },
+    }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));
 
   // --- Session resume on update ---
 
-  ipcMain.handle(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, () => {
+  ipcMain.handle(IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE, withHostSender(() => {
     return getLiveAgentsForUpdate();
-  });
+  }, IPC.APP.GET_LIVE_AGENTS_FOR_UPDATE));
 
-  ipcMain.handle(IPC.APP.GET_PENDING_RESUMES, async () => {
+  ipcMain.handle(IPC.APP.GET_PENDING_RESUMES, withHostSender(async () => {
     // Read-once: load the state, then clear the file so it won't be
     // re-read on a subsequent call or crash-restart loop.
     const state = await loadPendingResume();
@@ -517,31 +517,31 @@ export function registerAppHandlers(): void {
       await clearPendingResume();
     }
     return state;
-  });
+  }, IPC.APP.GET_PENDING_RESUMES));
 
   // Renderer pulls any protocol action queued before it was ready (cold start
   // via a clubhouse:// link). Read-once: consuming clears the queue.
-  ipcMain.handle(IPC.APP.GET_PENDING_PROTOCOL_ACTION, () => {
+  ipcMain.handle(IPC.APP.GET_PENDING_PROTOCOL_ACTION, withHostSender(() => {
     return consumePendingProtocolAction();
-  });
+  }, IPC.APP.GET_PENDING_PROTOCOL_ACTION));
 
-  ipcMain.handle(IPC.APP.RESOLVE_WORKING_AGENT, withValidatedArgs(
+  ipcMain.handle(IPC.APP.RESOLVE_WORKING_AGENT, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, agentId, action) => {
       if (action !== 'interrupt' && action !== 'kill') throw new Error('Invalid update gate action');
       return resolveAgentForUpdate(agentId, action);
-    },
+    }, IPC.APP.RESOLVE_WORKING_AGENT,
   ));
 
-  ipcMain.handle(IPC.APP.CONFIRM_UPDATE_RESTART, withValidatedArgs(
+  ipcMain.handle(IPC.APP.CONFIRM_UPDATE_RESTART, withHostValidatedArgs(
     [objectArg<{ agentNames: Record<string, string>; agentMeta?: Record<string, unknown> }>()],
-    (_event, data) => applyUpdateRestart(data),
+    (_event, data) => applyUpdateRestart(data), IPC.APP.CONFIRM_UPDATE_RESTART,
   ));
 
   // Dev-only: simulate update restart to test session resume flow.
   // Guarded by app.isPackaged — this handler is a no-op in production builds.
   if (!app.isPackaged) {
-    ipcMain.handle(IPC.APP.DEV_SIMULATE_UPDATE_RESTART, withValidatedArgs(
+    ipcMain.handle(IPC.APP.DEV_SIMULATE_UPDATE_RESTART, withHostValidatedArgs(
       [objectArg<{ agentNames: Record<string, string>; agentMeta?: Record<string, unknown> }>()],
       async (_event, data) => {
         // In dev mode, app.relaunch() + app.exit() kills the Forge dev server.
@@ -553,7 +553,7 @@ export function registerAppHandlers(): void {
         for (const win of BrowserWindow.getAllWindows()) {
           win.webContents.reload();
         }
-      },
+      }, IPC.APP.DEV_SIMULATE_UPDATE_RESTART,
     ));
   }
 }

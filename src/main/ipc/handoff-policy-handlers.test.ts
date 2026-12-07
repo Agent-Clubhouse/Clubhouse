@@ -7,12 +7,15 @@ const state = vi.hoisted(() => ({ handlers: new Map<string, (...args: unknown[])
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => state.handlers.set(channel, fn) }, BrowserWindow: { fromWebContents: () => state.window ? {} : null } }));
 vi.mock('../services/annex-client', () => ({ requestHandoffPolicy: state.read, submitHandoffPolicy: state.submit, requestHandoffPolicyOutcome: state.status }));
 import { registerHandoffPolicyHandlers } from './handoff-policy-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 const intent = { epoch: '00000000-0000-4000-8000-000000000001', id: '00000000-0000-4000-8000-000000000002' };
-let sender: EventEmitter & { mainFrame: object; isDestroyed(): boolean }, event: IpcMainInvokeEvent;
+let sender: EventEmitter & { mainFrame: { url: string }; isDestroyed(): boolean; getType(): string }, event: IpcMainInvokeEvent;
 const invoke = (channel: string, ...args: unknown[]) => state.handlers.get(channel)!(event, ...args) as Promise<unknown>;
 beforeEach(() => {
+  installTestHostEntryUrl();
   state.handlers.clear(); state.window = true;
-  sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+  sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' });
   event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
   state.read.mockResolvedValue({ fixture: true }); state.submit.mockResolvedValue({ state: 'unknown' }); state.status.mockResolvedValue({ state: 'unknown' });
   registerHandoffPolicyHandlers();
@@ -31,7 +34,7 @@ it('pins the human-selected host/project and original intent; status invokes no 
 it.each(['iframe', 'foreign-window'] as const)('refuses %s before any network call', async reason => {
   if (reason === 'iframe') event = { sender, senderFrame: {} } as IpcMainInvokeEvent;
   else state.window = false;
-  await expect(invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, 'selected', 'project')).rejects.toThrow('human_window_required');
+  await expect(async () => invoke(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, 'selected', 'project')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   expect(state.read).not.toHaveBeenCalled();
 });
 it.each(['destroyed', 'render-process-gone', 'navigation'] as const)('permanently retires original window on %s while awaiting a reply', async reason => {

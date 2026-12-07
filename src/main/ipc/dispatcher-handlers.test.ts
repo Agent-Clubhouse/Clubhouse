@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn((ch: string, fn: (...args: unknown[]) => unknown) => { h.handlers.set(ch, fn); }) },
 }));
 
@@ -42,15 +43,18 @@ import { clearDispatcherChat } from '../services/dispatcher/dispatcher-clear-cha
 import { installGroupChat } from '../services/dispatcher/dispatcher-news';
 import { forgetEverything } from '../services/dispatcher/dispatcher-forget';
 import { registerDispatcherHandlers, _resetDispatcherHandlersForTesting } from './dispatcher-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { checkDispatcherBehavior, tryDispatcherPersonality } from '../services/dispatcher/dispatcher-setup';
 import { AGENT_CARDS_UNAVAILABLE, setAgentCardSource } from '../services/dispatcher/dispatcher-agent-card-source';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   setAgentCardSource(null);
   h.handlers.clear();
   _resetDispatcherHandlersForTesting();
   registerDispatcherHandlers();
+  for (const [ch, fn] of h.handlers.entries()) h.handlers.set(ch, wrapTestHostHandler(fn));
 });
 
 describe('dispatcher handlers', () => {

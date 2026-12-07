@@ -401,7 +401,7 @@ import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAllHandlers } from './index';
 import { HOST_SENDER_REFUSED_ERROR, isHostGuardedHandler } from './validation';
-import { HOST_GUARDED_IPC_PREFIXES, isHostGuardedIpcChannel } from '../../shared/plugin-ipc-classification';
+import { HOST_SENDER_GUARD_EXEMPTIONS, isHostSenderGuardExempt } from '../../shared/plugin-ipc-classification';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { execFile } from 'child_process';
 import { registerBuiltinProviders } from '../orchestrators';
@@ -522,20 +522,20 @@ describe('registerAllHandlers — integration', () => {
 
   it('GET_VERSION handler returns the app version', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_VERSION)!;
-    const result = await handler({});
+    const result = await handler(createMockHostEvent());
     expect(result).toBe('2.5.0');
   });
 
   it('GET_NOTIFICATION_SETTINGS handler delegates to notificationService', async () => {
     const handler = handleHandlers.get(IPC.APP.GET_NOTIFICATION_SETTINGS)!;
-    const result = await handler({});
+    const result = await handler(createMockHostEvent());
     expect(notificationService.getSettings).toHaveBeenCalled();
     expect(result).toEqual({ enabled: true, sound: false });
   });
 
   it('SAVE_NOTIFICATION_SETTINGS handler passes settings to service', async () => {
     const handler = handleHandlers.get(IPC.APP.SAVE_NOTIFICATION_SETTINGS)!;
-    await handler({}, { enabled: false, sound: true });
+    await handler(createMockHostEvent(), { enabled: false, sound: true });
     expect(notificationService.saveSettings).toHaveBeenCalledWith({ enabled: false, sound: true });
   });
 
@@ -543,7 +543,7 @@ describe('registerAllHandlers — integration', () => {
 
   it('PROJECT.LIST handler returns projects from the store', async () => {
     const handler = handleHandlers.get(IPC.PROJECT.LIST)!;
-    const result = await handler({});
+    const result = await handler(createMockHostEvent());
     expect(projectStore.list).toHaveBeenCalled();
     expect(result).toEqual([
       { id: 'p1', name: 'ProjectA', path: '/projects/a' },
@@ -553,7 +553,7 @@ describe('registerAllHandlers — integration', () => {
 
   it('PROJECT.ADD handler adds and returns the new project', async () => {
     const handler = handleHandlers.get(IPC.PROJECT.ADD)!;
-    const result = await handler({}, '/home/user/my-project');
+    const result = await handler(createMockHostEvent(), '/home/user/my-project');
     expect(projectStore.addProject).toHaveBeenCalledWith('/home/user/my-project');
     expect(result).toEqual({ id: 'p3', name: 'New', path: '/home/user/my-project' });
   });
@@ -612,7 +612,7 @@ describe('registerAllHandlers — integration', () => {
 
   it('GET_LOG_PATH handler returns the local log folder', async () => {
     const handler = handleHandlers.get(IPC.LOG.GET_LOG_PATH)!;
-    const result = await handler({});
+    const result = await handler(createMockHostEvent());
     expect(result).toMatch(/[\\/]\.clubhouse[\\/]logs$/);
   });
 });
@@ -716,47 +716,62 @@ describe('preload ↔ main composition', () => {
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// Host-sender guard enumeration: every plugin:*, marketplace:*, file:*,
-// pty:*, process:* and agent:* ipcMain.handle / ipcMain.on registration
-// must be structurally wrapped by assertHostSender (#4939).
+// Host-sender guard enumeration: EVERY ipcMain.handle and ipcMain.on
+// registration from registerAllHandlers() (plus telemetry renderer startup
+// handlers) must be structurally wrapped by assertHostSender / isHostSender
+// unless explicitly listed in HOST_SENDER_GUARD_EXEMPTIONS (#4939).
 // ════════════════════════════════════════════════════════════════════════
 
-describe('host-sender guard coverage across target IPC namespaces (#4939)', () => {
+describe('host-sender guard coverage across all registered IPC channels (#4939)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     installTestHostEntryUrl();
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
     registerAllHandlers();
+    registerTelemetryRendererHandlers({ getMainWebContentsId: () => undefined, getConfiguredLevel: () => 'off' as never });
   });
 
-  function collectGuardedRegistrations(): Array<{ kind: 'handle' | 'on'; channel: string; handler: (...args: any[]) => any }> {
+  function collectAllRegistrations(): Array<{ kind: 'handle' | 'on'; channel: string; handler: (...args: any[]) => any }> {
     const entries: Array<{ kind: 'handle' | 'on'; channel: string; handler: (...args: any[]) => any }> = [];
     for (const [channel, handler] of everHandledHandlers.entries()) {
-      if (isHostGuardedIpcChannel(channel)) entries.push({ kind: 'handle', channel, handler });
+      entries.push({ kind: 'handle', channel, handler });
     }
     for (const [channel, handler] of everOnHandlers.entries()) {
-      if (isHostGuardedIpcChannel(channel)) entries.push({ kind: 'on', channel, handler });
+      entries.push({ kind: 'on', channel, handler });
     }
-    return entries.sort((a, b) => a.channel.localeCompare(b.channel));
+    return entries.sort((a, b) => `${a.kind}:${a.channel}`.localeCompare(`${b.kind}:${b.channel}`));
   }
 
-  it('covers every registered ipcMain.handle and ipcMain.on channel in plugin, marketplace, file, pty, process, and agent namespaces', () => {
-    const entries = collectGuardedRegistrations();
-    // Non-vacuous check: every target namespace must have registered handlers.
-    for (const prefix of HOST_GUARDED_IPC_PREFIXES) {
-      const count = entries.filter((e) => e.channel.startsWith(prefix)).length;
-      expect(count, `expected registered handlers for namespace ${prefix}`).toBeGreaterThan(0);
-    }
+  it('guards every registered ipcMain.handle and ipcMain.on channel unless explicitly exempted', () => {
+    const entries = collectAllRegistrations();
+    // Non-vacuous check: registerAllHandlers() registers hundreds of invoke handlers plus .on listeners.
+    expect(entries.filter((e) => e.kind === 'handle').length).toBeGreaterThan(700);
+    expect(entries.filter((e) => e.kind === 'on').length).toBeGreaterThan(10);
 
     const unguarded = entries
-      .filter((e) => !isHostGuardedHandler(e.handler))
+      .filter((e) => !isHostGuardedHandler(e.handler) && !isHostSenderGuardExempt(e.kind, e.channel))
       .map((e) => `${e.kind}:${e.channel}`);
-    expect(unguarded, 'Every handler in guarded namespaces must use withHostSender or withHostValidatedArgs').toEqual([]);
+    expect(
+      unguarded,
+      'Every registered ipcMain.handle / ipcMain.on channel must use withHostSender, withHostValidatedArgs, withHostListener, or withHostValidatedListener (or be explicitly justified in HOST_SENDER_GUARD_EXEMPTIONS)',
+    ).toEqual([]);
+
+    // Keep the exemption list exact: fail if any exemption is unregistered, already guarded, or lacks a reason.
+    const registeredMap = new Map(entries.map((e) => [`${e.kind}:${e.channel}`, e]));
+    for (const exemption of HOST_SENDER_GUARD_EXEMPTIONS) {
+      expect(exemption.reason.trim().length, `exemption ${exemption.kind}:${exemption.channel} must have a reason`).toBeGreaterThan(0);
+      const found = registeredMap.get(`${exemption.kind}:${exemption.channel}`);
+      expect(found, `stale exemption: ${exemption.kind}:${exemption.channel} is not registered`).toBeDefined();
+      expect(
+        isHostGuardedHandler(found!.handler),
+        `stale exemption: ${exemption.kind}:${exemption.channel} is already host-guarded`,
+      ).toBe(false);
+    }
   });
 
   it('refuses subframe, webview guest, destroyed, and null-senderFrame senders on every guarded channel and logs meta.channel', () => {
-    const entries = collectGuardedRegistrations();
-    expect(entries.length).toBeGreaterThan(100);
+    const guardedEntries = collectAllRegistrations().filter((e) => !isHostSenderGuardExempt(e.kind, e.channel));
+    expect(guardedEntries.length).toBeGreaterThan(700);
 
     const badEvents = [
       ['subframe_sender', createMockHostEvent({ subframeUrl: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html' })],
@@ -765,7 +780,7 @@ describe('host-sender guard coverage across target IPC namespaces (#4939)', () =
       ['null_sender_frame', createMockHostEvent({ nullSenderFrame: true })],
     ] as const;
 
-    for (const { kind, channel, handler } of entries) {
+    for (const { kind, channel, handler } of guardedEntries) {
       for (const [expectedReason, badEvent] of badEvents) {
         vi.mocked(logService.appLog).mockClear();
         if (kind === 'on') {

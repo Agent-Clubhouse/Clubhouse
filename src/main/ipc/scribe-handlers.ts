@@ -58,7 +58,7 @@ import {
 import { getScribeStore, MAX_PAGE_LIMIT } from '../services/scribe/scribe-store';
 import type { ScribeRecord } from '../services/scribe/scribe-types';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { objectArg, stringArg, withValidatedArgs } from './validation';
+import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
 const VALID_TARGET_KINDS = new Set(['all_readable', 'agent', 'project', 'machine']);
 const VALID_FINDING_STATUSES = new Set<ScribeFindingStatus>(['open', 'closed', 'dismissed']);
@@ -455,9 +455,9 @@ export function registerScribeHandlers(): void {
   if (registered) return;
   registered = true;
 
-  ipcMain.handle(IPC.SCRIBE.GET_OVERVIEW, (): Promise<ScribeOverview> => getScribeOverview());
+  ipcMain.handle(IPC.SCRIBE.GET_OVERVIEW, withHostSender((): Promise<ScribeOverview> => getScribeOverview(), IPC.SCRIBE.GET_OVERVIEW));
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.UPDATE_SETTINGS, withHostValidatedArgs(
     [objectArg<ScribeSettingsPatch>()],
     async (_event, patch): Promise<ScribeSettingsView> => {
       const updated = await updateScribeSettings((current) => ({
@@ -476,10 +476,10 @@ export function registerScribeHandlers(): void {
       }));
       notifyChanged();
       return toSettingsView(updated);
-    },
+    }, IPC.SCRIBE.UPDATE_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.PRUNE_STORAGE, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.PRUNE_STORAGE, withHostValidatedArgs(
     [objectArg<ScribePruneStorageInput>()],
     async (_event, input): Promise<ScribePruneStorageResult> => {
       const tier = input.tier;
@@ -505,10 +505,10 @@ export function registerScribeHandlers(): void {
         remainingRawBytes: stats.rawBytes,
         remainingEpisodesBytes: stats.episodesBytes,
       };
-    },
+    }, IPC.SCRIBE.PRUNE_STORAGE,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.CLEAR_STORAGE, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.CLEAR_STORAGE, withHostValidatedArgs(
     [objectArg<ScribeClearStorageInput>()],
     async (_event, input): Promise<ScribeClearStorageResult> => {
       const raw = input.raw === true;
@@ -529,10 +529,10 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return result;
-    },
+    }, IPC.SCRIBE.CLEAR_STORAGE,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.START, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.START, withHostValidatedArgs(
     [objectArg<StartScribeUiInput>()],
     async (_event, input): Promise<ScribeOverview> => {
       if (!isScribeEnabled()) {
@@ -561,10 +561,10 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return getScribeOverview();
-    },
+    }, IPC.SCRIBE.START,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.UPDATE, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeUiPatch>()],
     async (_event, scribeId, patch): Promise<ScribeOverview> => {
       const goals = sanitizeOptionalGoals(patch.goals);
@@ -580,10 +580,10 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return getScribeOverview();
-    },
+    }, IPC.SCRIBE.UPDATE,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.EXTEND, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.EXTEND, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 }), objectArg<ExtendScribeUiInput>()],
     async (_event, scribeId, input): Promise<ScribeOverview> => {
       await getScribeRuntime().extendScribe(scribeId, {
@@ -592,19 +592,19 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return getScribeOverview();
-    },
+    }, IPC.SCRIBE.EXTEND,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.STOP, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.STOP, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 })],
     async (_event, scribeId): Promise<ScribeOverview> => {
       await getScribeRuntime().stopScribe(scribeId, { reason: 'stopped', runWrapUp: false });
       notifyChanged();
       return getScribeOverview();
-    },
+    }, IPC.SCRIBE.STOP,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_FINDING, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.UPDATE_FINDING, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateFindingUiInput>()],
     async (_event, findingId, input): Promise<ScribeOverview> => {
       if (input.status !== undefined && !VALID_FINDING_STATUSES.has(input.status)) {
@@ -617,10 +617,10 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return getScribeOverview();
-    },
+    }, IPC.SCRIBE.UPDATE_FINDING,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.CREATE_BRIEF, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.CREATE_BRIEF, withHostValidatedArgs(
     [objectArg<CreateScribeBriefInput>()],
     async (_event, input): Promise<ScribeExampleBriefView> => {
       const created = await getScribeExampleBriefStore().create({
@@ -633,10 +633,10 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return created;
-    },
+    }, IPC.SCRIBE.CREATE_BRIEF,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.UPDATE_BRIEF, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.UPDATE_BRIEF, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 }), objectArg<UpdateScribeBriefPatch>()],
     async (_event, id, patch): Promise<ScribeExampleBriefView> => {
       const updated = await getScribeExampleBriefStore().update(id, {
@@ -649,32 +649,32 @@ export function registerScribeHandlers(): void {
       });
       notifyChanged();
       return updated;
-    },
+    }, IPC.SCRIBE.UPDATE_BRIEF,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.DUPLICATE_BRIEF, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.DUPLICATE_BRIEF, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 }), stringArg({ minLength: 1, maxLength: 200, optional: true })],
     async (_event, sourceId, newTitle): Promise<ScribeExampleBriefView> => {
       const copy = await getScribeExampleBriefStore().duplicate(sourceId, newTitle);
       notifyChanged();
       return copy;
-    },
+    }, IPC.SCRIBE.DUPLICATE_BRIEF,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.DELETE_BRIEF, withValidatedArgs(
+  ipcMain.handle(IPC.SCRIBE.DELETE_BRIEF, withHostValidatedArgs(
     [stringArg({ minLength: 1, maxLength: 200 })],
     async (_event, id): Promise<boolean> => {
       const removed = await getScribeExampleBriefStore().remove(id);
       notifyChanged();
       return removed;
-    },
+    }, IPC.SCRIBE.DELETE_BRIEF,
   ));
 
-  ipcMain.handle(IPC.SCRIBE.RESET_BRIEFS, async (): Promise<ScribeExampleBriefView[]> => {
+  ipcMain.handle(IPC.SCRIBE.RESET_BRIEFS, withHostSender(async (): Promise<ScribeExampleBriefView[]> => {
     const briefs = await getScribeExampleBriefStore().resetBuiltIns();
     notifyChanged();
     return briefs;
-  });
+  }, IPC.SCRIBE.RESET_BRIEFS));
 }
 
 /** For tests. */

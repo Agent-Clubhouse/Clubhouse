@@ -10,6 +10,7 @@
  */
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
+import { withHostSender } from './validation';
 import type { DispatcherRole } from '../../shared/dispatcher-behavior';
 import type { InspectorRoleSession } from '../../shared/dispatcher-inspector';
 import { getAllProviders } from '../orchestrators';
@@ -147,17 +148,17 @@ async function guarded<T>(op: string, run: (ctx: InspectorContext) => Promise<T>
 
 /** Registered once, by registerDispatcherHandlers. */
 export function registerDispatcherInspectorHandlers(): void {
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_INSTRUCTIONS, () => guarded('instructions', inspectInstructions));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_SKILLS, () => guarded('skills', inspectSkills));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_INSTRUCTIONS, withHostSender(() => guarded('instructions', inspectInstructions), IPC.DISPATCHER.INSPECT_INSTRUCTIONS));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_SKILLS, withHostSender(() => guarded('skills', inspectSkills), IPC.DISPATCHER.INSPECT_SKILLS));
   // Arguments are checked after the gate (by the service), so an off switch refuses everything alike.
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_SKILL, (_event, role: unknown, name: unknown) =>
-    guarded('skill', (ctx) => inspectSkill(ctx, role as DispatcherRole, name as string)));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_INDEX, () => guarded('memory_index', inspectMemoryIndex));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, (_event, page: unknown) =>
-    guarded('memory_page', (ctx) => inspectMemoryPage(ctx, page as string)));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS, () => guarded('memory_access', inspectMemoryAccess));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_HELPERS, () => guarded('helpers', inspectHelpers));
-  ipcMain.handle(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, (_event, scribeId: unknown) =>
-    guarded('scribe_detail', (ctx) => inspectScribeDetail(ctx, scribeId as string)));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_SKILL, withHostSender((_event, role: unknown, name: unknown) =>
+    guarded('skill', (ctx) => inspectSkill(ctx, role as DispatcherRole, name as string)), IPC.DISPATCHER.INSPECT_SKILL));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_INDEX, withHostSender(() => guarded('memory_index', inspectMemoryIndex), IPC.DISPATCHER.INSPECT_MEMORY_INDEX));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_PAGE, withHostSender((_event, page: unknown) =>
+    guarded('memory_page', (ctx) => inspectMemoryPage(ctx, page as string)), IPC.DISPATCHER.INSPECT_MEMORY_PAGE));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_MEMORY_ACCESS, withHostSender(() => guarded('memory_access', inspectMemoryAccess), IPC.DISPATCHER.INSPECT_MEMORY_ACCESS));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_HELPERS, withHostSender(() => guarded('helpers', inspectHelpers), IPC.DISPATCHER.INSPECT_HELPERS));
+  ipcMain.handle(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL, withHostSender((_event, scribeId: unknown) =>
+    guarded('scribe_detail', (ctx) => inspectScribeDetail(ctx, scribeId as string)), IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL));
 }
 

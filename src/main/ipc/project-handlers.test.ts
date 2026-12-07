@@ -17,6 +17,7 @@ vi.mock('electron', () => {
     BrowserWindow: {
       getFocusedWindow: vi.fn(() => mockWin),
       getAllWindows: () => [mockWin],
+      fromWebContents: vi.fn(() => mockWin),
     },
     dialog: {
       showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] as string[] })),
@@ -113,6 +114,7 @@ import { isInsideGitRepo } from '../services/git-service';
 import { assertAllowedPath } from '../services/path-sandbox';
 import * as settingsService from '../services/agent-settings-service';
 import { PROJECTS_CHANGE_DEBOUNCE_MS, registerProjectHandlers } from './project-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as projectStateStore from '../services/project-state-store';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 
@@ -121,9 +123,10 @@ describe('project-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerProjectHandlers();
     // Reset fsp mocks to default behavior
@@ -825,9 +828,10 @@ describe('project state handlers (#2458)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerProjectHandlers();
   });

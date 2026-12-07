@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn((ch: string, fn: (...args: unknown[]) => unknown) => { h.handlers.set(ch, fn); }) },
 }));
 vi.mock('../services/experimental-settings', () => ({
@@ -82,6 +83,7 @@ vi.mock('../orchestrators', async () => {
 import { IPC } from '../../shared/ipc-channels';
 import { appLog } from '../services/log-service';
 import { registerDispatcherInspectorHandlers } from './dispatcher-inspector-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 const CHANNELS: Array<[string, unknown[]]> = [
   [IPC.DISPATCHER.INSPECT_INSTRUCTIONS, []],
@@ -97,11 +99,12 @@ const CHANNELS: Array<[string, unknown[]]> = [
 const SECRET = 'private memory text';
 
 function call(channel: string, ...args: unknown[]): Promise<unknown> {
-  return Promise.resolve(h.handlers.get(channel)!({}, ...args));
+  return Promise.resolve(h.handlers.get(channel)!(createMockHostEvent(), ...args));
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   h.handlers.clear();
   h.debug = false;
   h.unreadable = false;

@@ -15,7 +15,7 @@ import {
   previewCopyIntoNewAgent,
   previewImportAsParts,
 } from '../services/legacy-defaults';
-import { stringArg, withValidatedArgs } from './validation';
+import { stringArg, withHostValidatedArgs } from './validation';
 
 /** Resolve a remote project reference (`remote||machine||projectId`), or null when local. */
 function remoteProjectRef(projectRef: string): { machine: string; projectId: string } | null {
@@ -43,7 +43,7 @@ function resolveRemoteAgentId(machine: string, agentId: string): string {
 }
 
 export function registerLegacyDefaultsHandlers(): void {
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.DESCRIBE, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.DESCRIBE, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       const remote = remoteProjectRef(projectPath);
@@ -52,9 +52,10 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return describeLegacyDefaults(projectPath);
     },
+    IPC.LEGACY_DEFAULTS.DESCRIBE,
   ));
 
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       const remote = remoteProjectRef(projectPath);
@@ -63,9 +64,10 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return previewImportAsParts(projectPath);
     },
+    IPC.LEGACY_DEFAULTS.PREVIEW_IMPORT,
   ));
 
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.IMPORT, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.IMPORT, withHostValidatedArgs(
     [stringArg()],
     async (_event, projectPath) => {
       const remote = remoteProjectRef(projectPath);
@@ -74,9 +76,10 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return importAsParts(projectPath);
     },
+    IPC.LEGACY_DEFAULTS.IMPORT,
   ));
 
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       const remote = remoteProjectRef(projectPath);
@@ -90,9 +93,10 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return previewCopyIntoAgent(projectPath, agentId);
     },
+    IPC.LEGACY_DEFAULTS.PREVIEW_COPY,
   ));
 
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.COPY, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.COPY, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (_event, projectPath, agentId) => {
       const remote = remoteProjectRef(projectPath);
@@ -106,9 +110,10 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return copyIntoAgent(projectPath, agentId);
     },
+    IPC.LEGACY_DEFAULTS.COPY,
   ));
 
-  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, withValidatedArgs(
+  ipcMain.handle(IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     async (_event, projectPath, name, orchestrator) => {
       const remote = remoteProjectRef(projectPath);
@@ -120,5 +125,6 @@ export function registerLegacyDefaultsHandlers(): void {
       }
       return previewCopyIntoNewAgent(projectPath, name, orchestrator);
     },
+    IPC.LEGACY_DEFAULTS.PREVIEW_COPY_NEW,
   ));
 }

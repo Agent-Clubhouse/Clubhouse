@@ -1,6 +1,7 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, Menu, type MenuItemConstructorOptions } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isContentContextMenu, type ContentContextMenu } from '../../shared/content-context-menu';
+import { withHostSender } from './validation';
 
 export function contentMenuItems(context: ContentContextMenu, contents: Electron.WebContents): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [];
@@ -35,11 +36,11 @@ export function contentMenuItems(context: ContentContextMenu, contents: Electron
 }
 
 export function registerContentContextMenu(): void {
-  ipcMain.handle(IPC.APP.CONTENT_CONTEXT_MENU, (event, context: unknown) => {
+  ipcMain.handle(IPC.APP.CONTENT_CONTEXT_MENU, withHostSender((event, context: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window || !event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error('Content menu requires an app window');
     if (!isContentContextMenu(context)) throw new Error('Invalid content menu');
     const items = contentMenuItems(context, event.sender);
     if (items.length) Menu.buildFromTemplate(items).popup({ window });
-  });
+  }, IPC.APP.CONTENT_CONTEXT_MENU));
 }

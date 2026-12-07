@@ -25,6 +25,7 @@ import { createFramebriar, type Framebriar } from '../vendor/framebriar/adapters
 import { asyncOnlySafeStorage, fakeKeychain } from '../telemetry/__test-utils__/fake-safe-storage';
 import { FeedbackService } from '../services/framebriar/feedback-service';
 import { registerFeedbackHandlers } from './feedback-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 const NOW = Date.parse('2026-11-01T12:00:00.000Z');
 const HOUR = 3_600_000;
@@ -40,9 +41,10 @@ let sdk: Framebriar & { outbox: Framebriar['outbox'] & { dir: string; list(): Pr
 /** Set to make the next save fail with nothing saved, so the draft stays. */
 let saveFails = false;
 
-const send = (input: Record<string, unknown>) => Promise.resolve().then(() => fakes.handlers.get(IPC.FEEDBACK.SEND)!({ sender: {} }, input));
+const send = (input: Record<string, unknown>) => Promise.resolve().then(() => fakes.handlers.get(IPC.FEEDBACK.SEND)!(createMockHostEvent(), input));
 
 beforeEach(async () => {
+  installTestHostEntryUrl();
   dataDir = mkdtempSync(join(tmpdir(), 'clubhouse-feedback-ipc-'));
   saveFails = false;
   vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('This test must not reach the network'); }));

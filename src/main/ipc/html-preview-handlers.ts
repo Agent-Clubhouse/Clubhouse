@@ -9,7 +9,7 @@ import {
 } from '../services/html-preview-host';
 import { openHtmlFullView, sweepHtmlFullViews } from '../services/html-preview-full-view';
 import { listHtmlPreviewPermissions, revokeHtmlPreviewPermission } from '../services/html-preview-permissions';
-import { stringArg, withValidatedArgs, type ArgValidator } from './validation';
+import { stringArg, withHostValidatedArgs, type ArgValidator } from './validation';
 function owner(event: IpcMainInvokeEvent) {
   if (
     !BrowserWindow.fromWebContents(event.sender) ||
@@ -48,41 +48,42 @@ export function registerHtmlPreviewHandlers(): void {
   // Human app-window bridge only. There is no Annex, tool, plugin or Browser grant route.
   ipcMain.handle(
     IPC.HTML_PREVIEW.OPEN,
-    withValidatedArgs([input], (event, snapshot) => openHtmlPreview(owner(event as IpcMainInvokeEvent), snapshot)),
+    withHostValidatedArgs([input], (event, snapshot) => openHtmlPreview(owner(event as IpcMainInvokeEvent), snapshot), IPC.HTML_PREVIEW.OPEN),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.STATUS,
-    withValidatedArgs([id], (event, key) => htmlPreviewState(owner(event as IpcMainInvokeEvent), key)),
+    withHostValidatedArgs([id], (event, key) => htmlPreviewState(owner(event as IpcMainInvokeEvent), key), IPC.HTML_PREVIEW.STATUS),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.ALLOW_REMOTE,
-    withValidatedArgs([id, remember], (event, key, scope) =>
+    withHostValidatedArgs([id, remember], (event, key, scope) =>
       allowHtmlPreviewRemote(owner(event as IpcMainInvokeEvent), key, scope),
+      IPC.HTML_PREVIEW.ALLOW_REMOTE,
     ),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.CLOSE,
-    withValidatedArgs([id], (event, key) => closeHtmlPreview(owner(event as IpcMainInvokeEvent), key)),
+    withHostValidatedArgs([id], (event, key) => closeHtmlPreview(owner(event as IpcMainInvokeEvent), key), IPC.HTML_PREVIEW.CLOSE),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.FULL_VIEW,
-    withValidatedArgs([input], (event, snapshot) => {
+    withHostValidatedArgs([input], (event, snapshot) => {
       owner(event as IpcMainInvokeEvent);
       return openHtmlFullView(snapshot.source);
-    }),
+    }, IPC.HTML_PREVIEW.FULL_VIEW),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.PERMISSIONS,
-    withValidatedArgs([], (event) => {
+    withHostValidatedArgs([], (event) => {
       owner(event as IpcMainInvokeEvent);
       return listHtmlPreviewPermissions();
-    }),
+    }, IPC.HTML_PREVIEW.PERMISSIONS),
   );
   ipcMain.handle(
     IPC.HTML_PREVIEW.REVOKE,
-    withValidatedArgs([id], (event, key) => {
+    withHostValidatedArgs([id], (event, key) => {
       owner(event as IpcMainInvokeEvent);
       return revokeHtmlPreviewPermission(key);
-    }),
+    }, IPC.HTML_PREVIEW.REVOKE),
   );
 }

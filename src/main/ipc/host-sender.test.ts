@@ -28,10 +28,10 @@ import {
   stringArg,
 } from './validation';
 import {
-  HOST_GUARDED_IPC_PREFIXES,
   HOST_ONLY_PLUGIN_MANAGEMENT_CHANNELS,
-  isHostGuardedIpcChannel,
+  HOST_SENDER_GUARD_EXEMPTIONS,
   isHostOnlyPluginManagementChannel,
+  isHostSenderGuardExempt,
   PLUGIN_IPC_CHANNEL_CLASSIFICATION,
 } from '../../shared/plugin-ipc-classification';
 import { IPC } from '../../shared/ipc-channels';
@@ -253,14 +253,15 @@ describe('plugin IPC channel classification (#4939)', () => {
     expect(isHostOnlyPluginManagementChannel(IPC.PLUGIN.MKDIR)).toBe(false);
   });
 
-  it('recognizes all six host-guarded IPC prefixes', () => {
-    expect(HOST_GUARDED_IPC_PREFIXES).toEqual(['plugin:', 'marketplace:', 'file:', 'pty:', 'process:', 'agent:']);
-    expect(isHostGuardedIpcChannel(IPC.PLUGIN.UNINSTALL)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.MARKETPLACE.INSTALL_PLUGIN)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.FILE.READ)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.PTY.WRITE)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.PROCESS.EXEC)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.AGENT.SPAWN_AGENT)).toBe(true);
-    expect(isHostGuardedIpcChannel(IPC.APP.GET_VERSION)).toBe(false);
+  it('keeps the typed host-sender guard exemption list explicit and valid', () => {
+    expect(HOST_SENDER_GUARD_EXEMPTIONS).toEqual([]);
+    for (const entry of HOST_SENDER_GUARD_EXEMPTIONS) {
+      expect(entry.channel.length).toBeGreaterThan(0);
+      expect(entry.reason.trim().length).toBeGreaterThan(0);
+      expect(isHostSenderGuardExempt(entry.kind, entry.channel)).toBe(true);
+    }
+    expect(isHostSenderGuardExempt('handle', IPC.PLUGIN.UNINSTALL)).toBe(false);
+    expect(isHostSenderGuardExempt('handle', IPC.APP.GET_VERSION)).toBe(false);
+    expect(isHostSenderGuardExempt('on', IPC.PTY.WRITE)).toBe(false);
   });
 });

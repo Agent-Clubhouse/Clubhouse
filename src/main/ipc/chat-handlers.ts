@@ -17,7 +17,7 @@ import { handleChatEventForCheckpoints, listTurns, getChanges, revertTurn, undoR
 import * as chatRuntimeSettings from '../services/chat-runtime-settings';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, type ArgValidator } from './validation';
+import { withHostSender, withHostValidatedArgs, withValidatedArgs, stringArg, numberArg, objectArg, arrayArg, booleanArg, type ArgValidator } from './validation';
 import { resolveAttachments, sniffImage, stageAttachmentData, stageAttachmentPath } from '../services/agent-runtime/chat-attachments';
 import { fetchRemoteImage, mediaFilePath, readMedia } from '../services/agent-runtime/chat-media';
 import { importChatImage, MAX_STAT_PATHS, readChatFilePreview, resolveChatFile, resolveChatLink, statChatPaths } from '../services/agent-runtime/chat-files';
@@ -155,13 +155,13 @@ export const RICH_CHAT_CALLS_GLOBAL = '__clubhouseRichChatCalls';
 type InvokeHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
 function richHandlerRegistrar(): (channel: typeof RICH_CHAT_CHANNELS[number], handler: InvokeHandler) => void {
-  if (app.isPackaged) return (channel, handler) => ipcMain.handle(channel, handler);
+  if (app.isPackaged) return (channel, handler) => ipcMain.handle(channel, withHostSender(handler, channel));
   const calls = Object.fromEntries(RICH_CHAT_CHANNELS.map((c) => [c, 0])) as Record<string, number>;
   (globalThis as Record<string, unknown>)[RICH_CHAT_CALLS_GLOBAL] = calls;
-  return (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
+  return (channel, handler) => ipcMain.handle(channel, withHostSender((event, ...args) => {
     calls[channel]++;
-    return handler(event, ...args);
-  });
+    return handler(event as IpcMainInvokeEvent, ...args);
+  }, channel));
 }
 
 export function registerChatHandlers(): void {
@@ -179,16 +179,16 @@ export function registerChatHandlers(): void {
   });
   const handleRich = richHandlerRegistrar();
 
-  ipcMain.handle(IPC.CHAT.READ_TRANSCRIPT, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.READ_TRANSCRIPT, withHostValidatedArgs(
     [stringArg(), numberArg({ integer: true, min: 1, optional: true }), stringArg({ optional: true })],
-    async (_event, agentId, tail, sessionId) => readChatTranscript(agentId, { tail, sessionId }),
+    async (_event, agentId, tail, sessionId) => readChatTranscript(agentId, { tail, sessionId }), IPC.CHAT.READ_TRANSCRIPT,
   ));
-  ipcMain.handle(IPC.CHAT.LIST_SESSIONS, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.LIST_SESSIONS, withHostValidatedArgs(
     [stringArg()],
-    async (_event, agentId) => listChatSessions(agentId),
+    async (_event, agentId) => listChatSessions(agentId), IPC.CHAT.LIST_SESSIONS,
   ));
 
-  ipcMain.handle(IPC.CHAT.SEND_MESSAGE, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.SEND_MESSAGE, withHostValidatedArgs(
     // Text may be empty when attachments carry the message.
     [stringArg(), stringArg({ minLength: 0 }), stringArg({ optional: true }), arrayArg(stringArg({ minLength: 1, maxLength: 64 }), { optional: true, maxLength: CHAT_ATTACHMENTS_MAX })],
     async (_event, agentId, text, delivery, attachmentIds) => {
@@ -207,7 +207,7 @@ export function registerChatHandlers(): void {
       const content: ContentBlock[] = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...attached];
       if (!content.length) throw new Error('Nothing to send');
       return runtime.sendMessage(content, { source: 'user', delivery: requested });
-    },
+    }, IPC.CHAT.SEND_MESSAGE,
   ));
 
   // Trust model: page code has no raw ipcRenderer (contextIsolation, and the
@@ -216,7 +216,7 @@ export function registerChatHandlers(): void {
   // webUtils.getPathForFile, which resolves only files the user dropped or
   // picked; page code can't stage an arbitrary path. Exposing a raw invoke
   // would break this.
-  ipcMain.handle(IPC.CHAT.STAGE_ATTACHMENT, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.STAGE_ATTACHMENT, withHostValidatedArgs(
     [stringArg(), objectArg<StageInput>({ validate: validateStageInput })],
     async (event, agentId, input) => {
       assertTopFrameOfAppWindow(event);
@@ -256,7 +256,7 @@ export function registerChatHandlers(): void {
         return stageAttachmentData(agentId, input.data, name);
       }
       throw new Error('Attachment needs a file path or image data');
-    },
+    }, IPC.CHAT.STAGE_ATTACHMENT,
   ));
 
   // Stored images are named by reference only; main maps it to the agent's media folder.
@@ -387,30 +387,30 @@ export function registerChatHandlers(): void {
     },
   ));
 
-  ipcMain.handle(IPC.CHAT.INTERRUPT, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.INTERRUPT, withHostValidatedArgs(
     [stringArg()],
-    async (_event, agentId) => requireChatRuntime(agentId).interrupt(),
+    async (_event, agentId) => requireChatRuntime(agentId).interrupt(), IPC.CHAT.INTERRUPT,
   ));
 
-  ipcMain.handle(IPC.CHAT.REMOVE_QUEUED, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.REMOVE_QUEUED, withHostValidatedArgs(
     [stringArg(), arrayArg(stringArg({ minLength: 1, maxLength: 128 }), { optional: true, maxLength: 1000 })],
     async (_event, agentId, messageIds): Promise<string[]> => {
       const runtime = requireChatRuntime(agentId);
       return runtime.removeQueued ? runtime.removeQueued(messageIds) : [];
-    },
+    }, IPC.CHAT.REMOVE_QUEUED,
   ));
 
-  ipcMain.handle(IPC.CHAT.RESPOND_PERMISSION, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.RESPOND_PERMISSION, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg(), objectArg<PermissionResponseExtras>({ optional: true })],
-    async (_event, agentId, requestId, optionId, extras) => requireChatRuntime(agentId).respondPermission(requestId, optionId, extras),
+    async (_event, agentId, requestId, optionId, extras) => requireChatRuntime(agentId).respondPermission(requestId, optionId, extras), IPC.CHAT.RESPOND_PERMISSION,
   ));
 
-  ipcMain.handle(IPC.CHAT.ANSWER_QUESTION, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.ANSWER_QUESTION, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<ChatQuestionAnswers>()],
-    async (_event, agentId, requestId, answers) => requireChatRuntime(agentId).answerQuestion(requestId, answers),
+    async (_event, agentId, requestId, answers) => requireChatRuntime(agentId).answerQuestion(requestId, answers), IPC.CHAT.ANSWER_QUESTION,
   ));
 
-  ipcMain.handle(IPC.CHAT.SET_LEVEL, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.SET_LEVEL, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true, minLength: 1, maxLength: 128 })],
     async (_event, agentId, level, expectedSessionId) => {
       if (!(PERMISSION_LEVELS as readonly string[]).includes(level)) throw new Error(`Unknown permission level: ${level}`);
@@ -418,47 +418,47 @@ export function registerChatHandlers(): void {
       if (expectedSessionId !== undefined && runtime.getSessionId?.() !== expectedSessionId) throw new Error('The original chat session changed.');
       if (!runtime.setLevel) throw new Error('This agent cannot change permission level');
       await runtime.setLevel(level as PermissionLevel);
-    },
+    }, IPC.CHAT.SET_LEVEL,
   ));
 
-  ipcMain.handle(IPC.CHAT.SET_MODEL, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.SET_MODEL, withHostValidatedArgs(
     [stringArg(), stringArg(), effortArg],
     async (_event, agentId, modelId, effort) => {
       const runtime = requireChatRuntime(agentId);
       if (!runtime.setModel) throw new Error('This agent cannot change model');
       await runtime.setModel(modelId, effort);
-    },
+    }, IPC.CHAT.SET_MODEL,
   ));
 
-  ipcMain.handle(IPC.CHAT.SET_EFFORT, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.SET_EFFORT, withHostValidatedArgs(
     [stringArg(), effortArg],
     async (_event, agentId, effort) => {
       if (effort === undefined) throw new Error('No effort given');
       const runtime = requireChatRuntime(agentId);
       if (!runtime.setEffort) throw new Error('This agent cannot change effort on its own');
       await runtime.setEffort(effort);
-    },
+    }, IPC.CHAT.SET_EFFORT,
   ));
 
   // Lets the agent pane pick ChatView or the terminal, and offer the
   // Chat / CLI switch only when the provider has a chat driver. With the
   // project path and `starting`, a waking agent's answer is the runtime it is
   // starting into, so the pane doesn't flash the terminal first (#2206).
-  ipcMain.handle(IPC.CHAT.GET_AGENT_RUNTIME, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.GET_AGENT_RUNTIME, withHostValidatedArgs(
     [stringArg(), stringArg({ optional: true }), objectArg<AgentRuntimeQuery>({ optional: true, validate: validateRuntimeQuery })],
-    async (_event, agentId, provider, query): Promise<ChatAgentRuntimeInfo> => getAgentRuntimeInfo(agentId, provider, query),
+    async (_event, agentId, provider, query): Promise<ChatAgentRuntimeInfo> => getAgentRuntimeInfo(agentId, provider, query), IPC.CHAT.GET_AGENT_RUNTIME,
   ));
 
-  ipcMain.handle(IPC.CHAT.GET_RUNTIME_SETTINGS, () => chatRuntimeSettings.getSettings());
+  ipcMain.handle(IPC.CHAT.GET_RUNTIME_SETTINGS, withHostSender(() => chatRuntimeSettings.getSettings(), IPC.CHAT.GET_RUNTIME_SETTINGS));
 
-  ipcMain.handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.SAVE_RUNTIME_SETTINGS, withHostValidatedArgs(
     [objectArg<ChatRuntimeSettings>()],
     async (_event, settings) => {
       await chatRuntimeSettings.saveSettings(chatRuntimeSettings.cleanRuntimeSettings(settings as Record<string, unknown>));
-    },
+    }, IPC.CHAT.SAVE_RUNTIME_SETTINGS,
   ));
 
-  ipcMain.handle(IPC.CHAT.RETRY_HANDSHAKE, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.RETRY_HANDSHAKE, withHostValidatedArgs(
     [stringArg(), stringArg()],
     async (event, projectPath, agentId) => {
       assertTopFrameOfAppWindow(event, 'Handshake retry is only available from a local Clubhouse window.');
@@ -467,34 +467,34 @@ export function registerChatHandlers(): void {
         return (await import('../services/annex-client')).retryRemoteAgentHandshake(remote.machine, remote.agentId);
       }
       return retryAgentHandshake(projectPath, agentId);
-    },
+    }, IPC.CHAT.RETRY_HANDSHAKE,
   ));
 
   // ── Checkpoints / Changes panel ──
-  ipcMain.handle(IPC.CHAT.LIST_CHECKPOINTS, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.LIST_CHECKPOINTS, withHostValidatedArgs(
     [stringArg()],
-    async (_event, agentId) => listTurns(agentId),
+    async (_event, agentId) => listTurns(agentId), IPC.CHAT.LIST_CHECKPOINTS,
   ));
 
-  ipcMain.handle(IPC.CHAT.GET_CHANGES, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.GET_CHANGES, withHostValidatedArgs(
     [stringArg(), objectArg<ChangesScope>(), stringArg({ optional: true })],
     async (_event, agentId, scope, filePath) => {
       if (!scope || (typeof (scope as { turnId?: unknown }).turnId !== 'string' && typeof (scope as { sessionId?: unknown }).sessionId !== 'string')) {
         throw new Error('scope needs a turnId or a sessionId');
       }
       return getChanges(agentId, scope, filePath);
-    },
+    }, IPC.CHAT.GET_CHANGES,
   ));
 
-  ipcMain.handle(IPC.CHAT.REVERT_TURN, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.REVERT_TURN, withHostValidatedArgs(
     [stringArg(), stringArg(), booleanArg({ optional: true })],
     // revertTurn refuses while this agent or another in its worktree is mid-turn.
-    async (_event, agentId, turnId, force) => revertTurn(agentId, turnId, force === true),
+    async (_event, agentId, turnId, force) => revertTurn(agentId, turnId, force === true), IPC.CHAT.REVERT_TURN,
   ));
 
-  ipcMain.handle(IPC.CHAT.UNDO_REVERT, withValidatedArgs(
+  ipcMain.handle(IPC.CHAT.UNDO_REVERT, withHostValidatedArgs(
     [stringArg(), stringArg()],
-    async (_event, agentId, turnId) => undoRevert(agentId, turnId),
+    async (_event, agentId, turnId) => undoRevert(agentId, turnId), IPC.CHAT.UNDO_REVERT,
   ));
 
 }

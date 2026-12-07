@@ -13,7 +13,7 @@ import { stoppedFeedbackStatus } from '../services/framebriar/feedback-service';
 import { recordRendererBreadcrumb } from '../services/breadcrumbs';
 import { appLog } from '../services/log-service';
 import { recordFeedbackRefused } from '../telemetry/feedback-telemetry';
-import { objectArg, stringArg, withValidatedArgs } from './validation';
+import { objectArg, stringArg, withHostSender, withHostValidatedArgs, withHostValidatedListener } from './validation';
 import { findMainWindow, listPopoutWindows } from './window-handlers';
 import type { CaptureSource } from '../services/framebriar/feedback-service';
 
@@ -123,52 +123,52 @@ export function withoutUnusableFlattened(input: FeedbackSendInput): FeedbackSend
 }
 
 export function registerFeedbackHandlers(): void {
-  ipcMain.handle(IPC.FEEDBACK.GET_STATUS, async (event) => {
-    callerWindow(event);
+  ipcMain.handle(IPC.FEEDBACK.GET_STATUS, withHostSender(async (event) => {
+    callerWindow(event as Electron.IpcMainInvokeEvent);
     if (!isFeedbackEnabled()) return stoppedFeedbackStatus();
     return getFeedbackService().currentStatus();
-  });
+  }, IPC.FEEDBACK.GET_STATUS));
 
-  ipcMain.handle(IPC.FEEDBACK.CONNECT, withValidatedArgs([stringArg({ maxLength: 256 })], async (event, invitation) => {
-    requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.CONNECT, withHostValidatedArgs([stringArg({ maxLength: 256 })], async (event, invitation) => {
+    requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().connect(invitation);
-  }));
+  }, IPC.FEEDBACK.CONNECT));
 
-  ipcMain.handle(IPC.FEEDBACK.DISCONNECT, async (event) => {
-    requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.DISCONNECT, withHostSender(async (event) => {
+    requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().disconnect();
-  });
+  }, IPC.FEEDBACK.DISCONNECT));
 
   // Captures the window that asked, at the moment it asks (before its review dialog draws).
-  ipcMain.handle(IPC.FEEDBACK.CAPTURE, async (event) => {
-    const win = requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.CAPTURE, withHostSender(async (event) => {
+    const win = requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().captureDraft(captureSources(win));
-  });
+  }, IPC.FEEDBACK.CAPTURE));
 
-  ipcMain.handle(IPC.FEEDBACK.SEND, withValidatedArgs([objectArg<FeedbackSendInput>({ validate: validateSendInput })], async (event, input) => {
-    requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.SEND, withHostValidatedArgs([objectArg<FeedbackSendInput>({ validate: validateSendInput })], async (event, input) => {
+    requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().send(withoutUnusableFlattened(input));
-  }));
+  }, IPC.FEEDBACK.SEND));
 
-  ipcMain.handle(IPC.FEEDBACK.RELEASE_HELD, withValidatedArgs([stringArg({ maxLength: MAX_HELD_TOKEN })], async (event, releaseToken) => {
-    requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.RELEASE_HELD, withHostValidatedArgs([stringArg({ maxLength: MAX_HELD_TOKEN })], async (event, releaseToken) => {
+    requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().releaseHeldReports(releaseToken);
-  }));
+  }, IPC.FEEDBACK.RELEASE_HELD));
 
-  ipcMain.handle(IPC.FEEDBACK.CLEAR_HELD, withValidatedArgs([stringArg({ maxLength: MAX_HELD_TOKEN })], async (event, clearToken) => {
-    requireEnabled(event);
+  ipcMain.handle(IPC.FEEDBACK.CLEAR_HELD, withHostValidatedArgs([stringArg({ maxLength: MAX_HELD_TOKEN })], async (event, clearToken) => {
+    requireEnabled(event as Electron.IpcMainInvokeEvent);
     return getFeedbackService().clearHeldReports(clearToken);
-  }));
+  }, IPC.FEEDBACK.CLEAR_HELD));
 
   // Breadcrumbs (#2303) are noted whether or not feedback is set up or logging is on,
   // so a report sent later has them. App windows only; main checks the code.
-  ipcMain.on(IPC.FEEDBACK.RECORD_BREADCRUMB, withValidatedArgs([objectArg<RendererBreadcrumb>()], (event, crumb) => {
+  ipcMain.on(IPC.FEEDBACK.RECORD_BREADCRUMB, withHostValidatedListener([objectArg<RendererBreadcrumb>()], (event, crumb) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) recordRendererBreadcrumb(crumb);
-  }));
+  }, IPC.FEEDBACK.RECORD_BREADCRUMB));
 
-  ipcMain.handle(IPC.FEEDBACK.CANCEL, withValidatedArgs([stringArg({ maxLength: 64 })], (event, draftId) => {
-    callerWindow(event);
+  ipcMain.handle(IPC.FEEDBACK.CANCEL, withHostValidatedArgs([stringArg({ maxLength: 64 })], (event, draftId) => {
+    callerWindow(event as Electron.IpcMainInvokeEvent);
     if (isFeedbackEnabled()) getFeedbackService().cancel(draftId);
-  }));
+  }, IPC.FEEDBACK.CANCEL));
 }

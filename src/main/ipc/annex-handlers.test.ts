@@ -7,7 +7,10 @@ vi.mock('../telemetry/feature-events', () => ({ settingsChanged: vi.fn(), themeC
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: vi.fn(() => []) },
+  BrowserWindow: {
+    getAllWindows: vi.fn(() => []),
+    fromWebContents: vi.fn(() => ({ isDestroyed: () => false })),
+  },
 }));
 
 vi.mock('../services/preview-eligible', () => ({
@@ -84,6 +87,7 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {},
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAnnexHandlers, maybeStartAnnex, maybeStartAnnexClient } from './annex-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as annexSettings from '../services/annex-settings';
 import * as annexServer from '../services/annex-server';
 import * as annexClient from '../services/annex-client';
@@ -101,9 +105,10 @@ describe('annex-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerAnnexHandlers();
   });

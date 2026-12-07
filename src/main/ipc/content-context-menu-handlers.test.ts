@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mock = vi.hoisted(() => ({ handle: vi.fn(), owner: vi.fn(), write: vi.fn(async () => {}), error: vi.fn(), build: vi.fn(), popup: vi.fn() }));
 vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mock.owner }, clipboard: { writeText: mock.write }, dialog: { showErrorBox: mock.error }, ipcMain: { handle: mock.handle }, Menu: { buildFromTemplate: mock.build } }));
 import { contentMenuItems, registerContentContextMenu } from './content-context-menu-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { isContentContextMenu } from '../../shared/content-context-menu';
 import { IPC } from '../../shared/ipc-channels';
-const frame = {};
-const contents = { mainFrame: frame, isDestroyed: vi.fn(() => false), getZoomFactor: vi.fn(() => 1), copyImageAt: vi.fn() };
+const frame = { url: TEST_HOST_ENTRY_URL };
+const contents = { mainFrame: frame, isDestroyed: vi.fn(() => false), getType: () => 'window', getZoomFactor: vi.fn(() => 1), copyImageAt: vi.fn() };
 const wc = contents as unknown as Electron.WebContents;
 function click(item: Electron.MenuItemConstructorOptions) { item.click?.({} as Electron.MenuItem, {} as Electron.BaseWindow, {} as Electron.KeyboardEvent); }
-beforeEach(() => { mock.owner.mockReturnValue({}); mock.build.mockReturnValue({ popup: mock.popup }); contents.isDestroyed.mockReturnValue(false); contents.getZoomFactor.mockReturnValue(1); });
+beforeEach(() => { installTestHostEntryUrl(); mock.owner.mockReturnValue({ isDestroyed: () => false }); mock.build.mockReturnValue({ popup: mock.popup }); contents.isDestroyed.mockReturnValue(false); contents.getZoomFactor.mockReturnValue(1); });
 describe('native copy content menu', () => {
   it('copies the requested address, and the selection natively, without opening anything', async () => {
     const items = contentMenuItems({ link: 'https://example.com/real', selection: true, editable: false }, wc);
@@ -63,9 +65,9 @@ describe('native copy content menu', () => {
     registerContentContextMenu(); expect(mock.handle.mock.calls[0][0]).toBe(IPC.APP.CONTENT_CONTEXT_MENU);
     const handler = mock.handle.mock.calls[0][1]; const event = { sender: wc, senderFrame: frame };
     handler(event, { editable: false, link: 'file:///tmp/a' }); expect(mock.popup).toHaveBeenCalledOnce();
-    expect(() => handler({ ...event, senderFrame: {} }, { editable: true })).toThrow('app window');
-    mock.owner.mockReturnValue(null); expect(() => handler(event, { editable: true })).toThrow('app window');
-    mock.owner.mockReturnValue({}); expect(() => handler(event, { editable: true, image: { point: { x: Infinity, y: 0 } } })).toThrow('Invalid');
+    expect(() => handler({ ...event, senderFrame: {} }, { editable: true })).toThrow(HOST_SENDER_REFUSED_ERROR);
+    mock.owner.mockReturnValue(null); expect(() => handler(event, { editable: true })).toThrow(HOST_SENDER_REFUSED_ERROR);
+    mock.owner.mockReturnValue({ isDestroyed: () => false }); expect(() => handler(event, { editable: true, image: { point: { x: Infinity, y: 0 } } })).toThrow('Invalid');
     expect(mock.popup).toHaveBeenCalledOnce();
   });
 });

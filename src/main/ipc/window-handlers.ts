@@ -5,7 +5,7 @@ import { getSettings as getThemeSettings } from '../services/theme-service';
 import { getThemeColorsForTitleBar } from '../title-bar-colors';
 import { appLog } from '../services/log-service';
 import { applyWindowSecurityGuards } from '../window-security-guards';
-import { withValidatedArgs, stringArg, numberArg, objectArg } from './validation';
+import { withHostListener, withHostSender, withHostValidatedArgs, stringArg, numberArg, objectArg } from './validation';
 import { newChromeEnabled, titleBarOptions } from '../window-chrome';
 import { NEW_CHROME_ARG } from '../../shared/chrome-flag';
 import { windowsPtyLaunchArgs } from '../util/windows-pty';
@@ -131,12 +131,12 @@ function relayAgentState(): Promise<AgentStateSnapshot> {
     // LB-IPC-001: use ipcMain.on + explicit removeListener in both paths so the
     // same function reference is removed regardless of HMR or rapid popout cycles.
     // ipcMain.once wraps the handler internally, making removeListener unreliable.
-    const handler = (_e: any, state: AgentStateSnapshot) => {
+    const handler = withHostListener((_e, state: AgentStateSnapshot) => {
       ipcMain.removeListener(channel, handler);
       clearTimeout(timeout);
       cachedAgentState = state;
       resolve(state);
-    };
+    }, channel);
 
     const timeout = setTimeout(() => {
       ipcMain.removeListener(channel, handler);
@@ -170,7 +170,7 @@ function broadcastPopoutsChanged(): void {
 }
 
 export function registerWindowHandlers(): void {
-  ipcMain.handle(IPC.WINDOW.CREATE_POPOUT, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.CREATE_POPOUT, withHostValidatedArgs(
     [objectArg<PopoutParams>({
       validate: (v, name) => {
         if (v.type !== 'agent' && v.type !== 'canvas') throw new Error(`${name}.type must be 'agent' or 'canvas'`);
@@ -244,9 +244,9 @@ export function registerWindowHandlers(): void {
 
     broadcastPopoutsChanged();
     return windowId;
-  }));
+  }, IPC.WINDOW.CREATE_POPOUT));
 
-  ipcMain.handle(IPC.WINDOW.CLOSE_POPOUT, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.CLOSE_POPOUT, withHostValidatedArgs(
     [numberArg({ integer: true })],
     (_event, windowId) => {
     const entry = popoutWindows.get(windowId);
@@ -254,9 +254,9 @@ export function registerWindowHandlers(): void {
       entry.window.close();
     }
     popoutWindows.delete(windowId);
-  }));
+  }, IPC.WINDOW.CLOSE_POPOUT));
 
-  ipcMain.handle(IPC.WINDOW.LIST_POPOUTS, () => {
+  ipcMain.handle(IPC.WINDOW.LIST_POPOUTS, withHostSender(() => {
     const list: Array<{ windowId: number; params: PopoutParams }> = [];
     const staleIds: number[] = [];
     for (const [windowId, entry] of popoutWindows) {
@@ -271,9 +271,9 @@ export function registerWindowHandlers(): void {
       popoutWindows.delete(id);
     }
     return list;
-  });
+  }, IPC.WINDOW.LIST_POPOUTS));
 
-  ipcMain.handle(IPC.WINDOW.FOCUS_MAIN, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.FOCUS_MAIN, withHostValidatedArgs(
     [stringArg({ optional: true }), stringArg({ optional: true, maxLength: 64 })],
     (_event, agentId, target) => {
     const mainWindow = findMainWindow();
@@ -289,9 +289,9 @@ export function registerWindowHandlers(): void {
         mainWindow.webContents.send(IPC.WINDOW.NAVIGATE_TO_AGENT, agentId);
       }
     }
-  }));
+  }, IPC.WINDOW.FOCUS_MAIN));
 
-  ipcMain.handle(IPC.WINDOW.FOCUS_POPOUT, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.FOCUS_POPOUT, withHostValidatedArgs(
     [numberArg({ integer: true })],
     (_event, windowId) => {
     const entry = popoutWindows.get(windowId);
@@ -299,9 +299,9 @@ export function registerWindowHandlers(): void {
       if (entry.window.isMinimized()) entry.window.restore();
       entry.window.focus();
     }
-  }));
+  }, IPC.WINDOW.FOCUS_POPOUT));
 
-  ipcMain.handle(IPC.WINDOW.REVEAL_CANVAS_POPOUT, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.REVEAL_CANVAS_POPOUT, withHostValidatedArgs(
     [objectArg<CanvasPopoutReveal>()],
     (event, request): Promise<CanvasPopoutRevealResult> => {
       if (!BrowserWindow.fromWebContents(event.sender)) throw new Error('Canvas navigation requires an application window.');
@@ -357,13 +357,14 @@ export function registerWindowHandlers(): void {
         }
       });
     },
+    IPC.WINDOW.REVEAL_CANVAS_POPOUT,
   ));
-  ipcMain.on(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, (event, requestId: unknown) => {
+  ipcMain.on(IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL, withHostListener((event, requestId: unknown) => {
     if (typeof requestId !== 'string') return;
     const pending = pendingCanvasReveals.get(requestId);
     if (pending?.owner === event.sender) pending.finish({ requestId, error: 'Canvas navigation was canceled.' });
-  });
-  ipcMain.on(IPC.WINDOW.CANVAS_POPOUT_REVEALED, (event, result: CanvasPopoutRevealResult) => {
+  }, IPC.WINDOW.CANCEL_CANVAS_POPOUT_REVEAL));
+  ipcMain.on(IPC.WINDOW.CANVAS_POPOUT_REVEALED, withHostListener((event, result: CanvasPopoutRevealResult) => {
     if (!result || typeof result.requestId !== 'string') return;
     const pending = pendingCanvasReveals.get(result.requestId);
     if (!pending || pending.destination.webContents !== event.sender) return;
@@ -398,7 +399,7 @@ export function registerWindowHandlers(): void {
       // telemetry-exempt: Open displays the focus failure rather than claiming success.
       pending.finish({ requestId: result.requestId, error: `The Canvas window could not be focused: ${String(error)}` });
     }
-  });
+  }, IPC.WINDOW.CANVAS_POPOUT_REVEALED));
 
   // ── Agent state sync ────────────────────────────────────────────────────
   //
@@ -407,38 +408,38 @@ export function registerWindowHandlers(): void {
   // GET_AGENT_STATE serves from cache when available; otherwise it falls
   // back to a batched relay round-trip with a reduced 1.5s timeout.
 
-  ipcMain.handle(IPC.WINDOW.GET_AGENT_STATE, () => {
+  ipcMain.handle(IPC.WINDOW.GET_AGENT_STATE, withHostSender(() => {
     if (cachedAgentState) return cachedAgentState;
     return relayAgentState();
-  });
+  }, IPC.WINDOW.GET_AGENT_STATE));
 
-  // Forward relay responses from main renderer → keyed ipcMain.once listener
-  ipcMain.on(IPC.WINDOW.AGENT_STATE_RESPONSE, (_event, requestId: string, state: any) => {
+  // Forward relay responses from main renderer → keyed ipcMain listener
+  ipcMain.on(IPC.WINDOW.AGENT_STATE_RESPONSE, withHostListener((_event, requestId: string, state: any) => {
     ipcMain.emit(`${IPC.WINDOW.AGENT_STATE_RESPONSE}:${requestId}`, _event, state);
-  });
+  }, IPC.WINDOW.AGENT_STATE_RESPONSE));
 
   // Main renderer broadcasts agent state changes → cache + forward to popouts
-  ipcMain.on(IPC.WINDOW.AGENT_STATE_CHANGED, (_event, state: AgentStateSnapshot) => {
+  ipcMain.on(IPC.WINDOW.AGENT_STATE_CHANGED, withHostListener((_event, state: AgentStateSnapshot) => {
     cachedAgentState = state;
     broadcastToPopouts(IPC.WINDOW.AGENT_STATE_CHANGED, state);
-  });
+  }, IPC.WINDOW.AGENT_STATE_CHANGED));
 
   // ── Plugin window title ─────────────────────────────────────────────
-  ipcMain.handle(IPC.WINDOW.SET_TITLE, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.SET_TITLE, withHostValidatedArgs(
     [stringArg()],
     (event, title) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win) {
       win.setTitle(title);
     }
-  }));
+  }, IPC.WINDOW.SET_TITLE));
 
   // ── Canvas state sync (leader/follower) ─────────────────────────────
   //
   // Same pattern as agent state: cache from CANVAS_STATE_CHANGED broadcasts,
   // serve from cache on GET_CANVAS_STATE, fall back to relay with timeout.
 
-  ipcMain.handle(IPC.WINDOW.GET_CANVAS_STATE, withValidatedArgs(
+  ipcMain.handle(IPC.WINDOW.GET_CANVAS_STATE, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     (_event, canvasId, scope, projectId) => {
     const cached = cachedCanvasState.get(canvasId);
@@ -454,11 +455,11 @@ export function registerWindowHandlers(): void {
       const requestId = `canvas_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
       const channel = `${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`;
 
-      const handler = (_e: any, state: any) => {
+      const handler = withHostListener((_e, state: any) => {
         clearTimeout(timeout);
         if (state && state.canvasId) cachedCanvasState.set(state.canvasId, state);
         resolve(state);
-      };
+      }, channel);
 
       const timeout = setTimeout(() => {
         ipcMain.removeListener(channel, handler);
@@ -468,15 +469,15 @@ export function registerWindowHandlers(): void {
       ipcMain.once(channel as any, handler);
       mainWindow.webContents.send(IPC.WINDOW.REQUEST_CANVAS_STATE, requestId, canvasId, scope, projectId);
     });
-  }));
+  }, IPC.WINDOW.GET_CANVAS_STATE));
 
   // Forward canvas state relay responses from the main renderer
-  ipcMain.on(IPC.WINDOW.CANVAS_STATE_RESPONSE, (_event, requestId: string, state: any) => {
+  ipcMain.on(IPC.WINDOW.CANVAS_STATE_RESPONSE, withHostListener((_event, requestId: string, state: any) => {
     ipcMain.emit(`${IPC.WINDOW.CANVAS_STATE_RESPONSE}:${requestId}`, _event, state);
-  });
+  }, IPC.WINDOW.CANVAS_STATE_RESPONSE));
 
   // Main renderer broadcasts canvas state changes → cache + forward to popouts + annex
-  ipcMain.on(IPC.WINDOW.CANVAS_STATE_CHANGED, (_event, state: any) => {
+  ipcMain.on(IPC.WINDOW.CANVAS_STATE_CHANGED, withHostListener((_event, state: any) => {
     if (state && state.canvasId) cachedCanvasState.set(state.canvasId, state);
     broadcastToPopouts(IPC.WINDOW.CANVAS_STATE_CHANGED, state);
     // Forward to annex controller clients
@@ -493,32 +494,33 @@ export function registerWindowHandlers(): void {
         // Annex not available — ignore
       }
     }
-  });
+  }, IPC.WINDOW.CANVAS_STATE_CHANGED));
 
   // Pop-out sends a canvas mutation → forward to main renderer
-  ipcMain.on(IPC.WINDOW.CANVAS_MUTATION, (_event, canvasId: string, scope: string, mutation: any, projectId?: string) => {
+  ipcMain.on(IPC.WINDOW.CANVAS_MUTATION, withHostListener((_event, canvasId: string, scope: string, mutation: any, projectId?: string) => {
     const mainWindow = findMainWindow();
     if (mainWindow) {
       mainWindow.webContents.send(IPC.WINDOW.REQUEST_CANVAS_MUTATION, canvasId, scope, mutation, projectId);
     }
-  });
+  }, IPC.WINDOW.CANVAS_MUTATION));
 
   // Pop-out asks the main window to reload durable agents for a project.
   // Used after a popout-initiated createDurable so the main window's agent
   // store picks up the new agent and its subsequent broadcasts include it.
-  ipcMain.on(IPC.WINDOW.REQUEST_DURABLE_RELOAD, (_event, projectId: string) => {
+  ipcMain.on(IPC.WINDOW.REQUEST_DURABLE_RELOAD, withHostListener((_event, projectId: string) => {
     const mainWindow = findMainWindow();
     if (mainWindow) {
       mainWindow.webContents.send(IPC.WINDOW.REQUEST_DURABLE_RELOAD, projectId);
     }
-  });
+  }, IPC.WINDOW.REQUEST_DURABLE_RELOAD));
 
   // ELK layout — runs elkjs in the main process and returns positioned nodes + routed edges
-  ipcMain.handle(IPC.CANVAS_CMD.ELK_LAYOUT, withValidatedArgs(
+  ipcMain.handle(IPC.CANVAS_CMD.ELK_LAYOUT, withHostValidatedArgs(
     [objectArg()],
     async (_event, input) => {
       const { layoutElk } = await import('../services/canvas-layout/elk-layout');
       return layoutElk(input);
     },
+    IPC.CANVAS_CMD.ELK_LAYOUT,
   ));
 }

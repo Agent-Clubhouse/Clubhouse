@@ -46,6 +46,7 @@ let userDataDir = '';
 let baseDir = '';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   app: {
     getPath: vi.fn((name: string) => (name === 'userData' ? userDataDir : tempRoot)),
   },
@@ -111,15 +112,17 @@ import { resetAllSettingsStoresForTests } from '../services/settings-store';
 import { _resetScribeStoreForTesting, getScribeStore } from '../services/scribe/scribe-store';
 import { getScribeSettings } from '../services/scribe/scribe-settings';
 import { _resetScribeHandlersForTesting, registerScribeHandlers } from './scribe-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   const fn = handlers.get(channel);
   if (!fn) throw new Error(`Missing handler for ${channel}`);
-  return Promise.resolve(fn({}, ...args));
+  return Promise.resolve(fn(createMockHostEvent(), ...args));
 }
 
 describe('scribe-handlers IPC (#4756)', () => {
   beforeEach(() => {
+    installTestHostEntryUrl();
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-scribe-ipc-'));
     userDataDir = path.join(tempRoot, 'userData');
     baseDir = path.join(tempRoot, 'base');
