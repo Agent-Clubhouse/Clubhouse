@@ -165,8 +165,8 @@ export function isVoiceMediaOffer(value: unknown): value is VoiceMediaOffer {
 
 /**
  * Why a backend ended a session, in any backend's terms: the session was
- * closed as asked, ran out its time, was ended by the provider (its policy,
- * or it hung up), or its connection dropped.
+ * closed as asked, ran out its time, was ended by the provider (such as its
+ * safety filter), or its connection dropped or went away.
  */
 export const VOICE_BACKEND_ENDS = ['requested', 'expired', 'provider_ended', 'connection_lost', 'other'] as const;
 export type VoiceBackendEnd = (typeof VOICE_BACKEND_ENDS)[number];
