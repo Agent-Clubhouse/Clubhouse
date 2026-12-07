@@ -18,7 +18,6 @@
     "src/main/chat/fake-model-smoke.test.ts": 2,
     "src/main/ipc/app-handlers.test.ts": 1,
     "src/main/ipc/mcp-binding-handlers.test.ts": 1,
-    "src/main/orchestrators/adapters/codex-app-server-client.test.ts": 4,
     "src/main/orchestrators/adapters/testing/fake-agy.test.ts": 1,
     "src/main/orchestrators/adapters/testing/fake-cli.test.ts": 1,
     "src/main/orchestrators/antigravity-cli-provider.test.ts": 1,
