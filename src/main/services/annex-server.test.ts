@@ -9269,9 +9269,9 @@ describe('annex-server', () => {
   describe('snapshot plugins', () => {
     it('puts a summary of each installed plugin in the snapshot, marking the ones that declare annex', async () => {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([
-        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', engine: { api: 0.8 }, permissions: ['annex'], contributes: { tab: { label: 'Hub' } } },
-        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', engine: { api: 0.8 }, permissions: ['files'], contributes: { tab: { label: 'Files' } } },
-      ] as never);
+        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', engine: { api: 0.8 }, permissions: ['annex'], contributes: { railItem: { label: 'Hub' }, help: {} } },
+        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', engine: { api: 0.8 }, permissions: ['files'], contributes: { tab: { label: 'Files' }, help: {} } },
+      ]);
       const { groupProjectRegistry } = await import('./group-project-registry');
       vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
       const themeService = await import('./theme-service');
@@ -9282,8 +9282,8 @@ describe('annex-server', () => {
       // Count and membership, not order: the snapshot contract promises none.
       expect(snapshot.plugins).toHaveLength(2);
       expect(snapshot.plugins).toEqual(expect.arrayContaining([
-        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', contributes: { tab: { label: 'Hub' } }, annexEnabled: true },
-        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', contributes: { tab: { label: 'Files' } }, annexEnabled: false },
+        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', contributes: { railItem: { label: 'Hub' }, help: {} }, annexEnabled: true },
+        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', contributes: { tab: { label: 'Files' }, help: {} }, annexEnabled: false },
       ]));
     });
   });
