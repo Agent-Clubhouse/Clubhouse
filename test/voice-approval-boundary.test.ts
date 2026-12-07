@@ -215,9 +215,18 @@ describe('voice import graph', () => {
     for (const [file, imports] of seam) {
       expect(imports.length, file).toBeGreaterThan(0);
       expect(imports.filter(isBackendModule), file).toEqual([]);
+      // A computed specifier could name any backend module at run time.
+      expect(imports.filter((target) => target === '<dynamic>'), `${file}: non-literal dynamic import`).toEqual([]);
     }
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
+  });
+
+  it.each(['dispatcher-bridge.ts', 'voice-session-service.ts'])('sees a non-literal dynamic import in %s, so the seam check would fail on one', async (file) => {
+    const source = "const which = ['gpt', 'live', 'backend'].join('-');\nexport const load = () => import(`./${which}`);\nexport const load2 = () => import('./live-' + which);\n";
+    const [result] = await graph.lintText(source, { filePath: path.join(root, VOICE_DIR, file) });
+    const imports = result.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message);
+    expect(imports).toEqual(['import:<dynamic>', 'import:<dynamic>']);
   });
 
   it('names no method that answers a permission, question, grant or held message', async () => {
