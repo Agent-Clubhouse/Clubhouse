@@ -294,6 +294,7 @@ export default tseslint.config(
       'src/renderer/features/agents/helpers/**/*.{ts,tsx}',
       'src/renderer/features/agents/pane/**/*.{ts,tsx}',
       'src/renderer/features/agents/review/**/*.{ts,tsx}',
+      'src/renderer/features/agents/settings/**/*.{ts,tsx}',
       'src/renderer/features/agents/states/**/*.{ts,tsx}',
       'src/main/services/canvas-layout/**/*.ts',
       'src/main/services/framebriar/**/*.ts',
