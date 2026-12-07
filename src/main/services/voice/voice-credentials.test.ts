@@ -22,6 +22,8 @@ import { VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyS
 // Fake values only. Nothing here is, or looks up, a real key.
 const ENV_KEY = 'sk-test-ENVSENTINEL-000000000000000000';
 const LATER_KEY = 'sk-test-LATERSENTINEL-1111111111111111';
+/** Where the key is looked for: the variable's name only. */
+const SOURCE = { source: 'env', name: 'OPENAI_API_KEY' };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -35,8 +37,8 @@ describe('with the flag off', () => {
   beforeEach(() => { h.flags = {}; h.env = { OPENAI_API_KEY: ENV_KEY }; h.fresh = { OPENAI_API_KEY: ENV_KEY }; });
 
   it('reads nothing and reports missing', async () => {
-    expect(getVoiceKeyStatus()).toEqual({ enabled: false, key: 'missing' });
-    expect(await checkVoiceKeyAgain()).toEqual({ enabled: false, key: 'missing' });
+    expect(getVoiceKeyStatus()).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });
+    expect(await checkVoiceKeyAgain()).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });
     expect(resolveVoiceKey()).toBeNull();
     expect(getShellEnvironment).not.toHaveBeenCalled();
     expect(readLoginShellEnvironmentUncached).not.toHaveBeenCalled();
@@ -47,14 +49,14 @@ describe('the key from the environment', () => {
   it('is found in the login-shell environment, trimmed, and reported as found only', () => {
     h.env = { OPENAI_API_KEY: `  ${ENV_KEY}\n` };
     const status = getVoiceKeyStatus();
-    expect(status).toEqual({ enabled: true, key: 'found' });
+    expect(status).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
     expect(isVoiceKeyStatus(status)).toBe(true);
     expect(resolveVoiceKey()?.reveal()).toBe(ENV_KEY);
   });
 
   it.each([[{}], [{ OPENAI_API_KEY: '' }], [{ OPENAI_API_KEY: '   ' }]])('is missing when unset or blank (%j)', (env) => {
     h.env = env as Record<string, string>;
-    expect(getVoiceKeyStatus()).toEqual({ enabled: true, key: 'missing' });
+    expect(getVoiceKeyStatus()).toEqual({ enabled: true, key: 'missing', keySource: SOURCE });
     expect(resolveVoiceKey()).toBeNull();
   });
 });
@@ -63,7 +65,7 @@ describe('Check again', () => {
   it('finds a key added after launch, for voice only, without touching the shared cache', async () => {
     expect(getVoiceKeyStatus().key).toBe('missing');
     h.fresh = { OPENAI_API_KEY: LATER_KEY };
-    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'found' });
+    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
     expect(resolveVoiceKey()?.reveal()).toBe(LATER_KEY);
     expect(getVoiceKeyStatus().key).toBe('found');
     // The shared, cached environment other features use is unchanged.
@@ -73,14 +75,14 @@ describe('Check again', () => {
   it('notices a key that was removed after launch', async () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     h.fresh = {};
-    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'missing' });
+    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'missing', keySource: SOURCE });
     expect(resolveVoiceKey()).toBeNull();
   });
 
   it('keeps what it knew when the shell cannot be read', async () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     h.fresh = null;
-    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'found' });
+    expect(await checkVoiceKeyAgain()).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
     expect(resolveVoiceKey()?.reveal()).toBe(ENV_KEY);
   });
 

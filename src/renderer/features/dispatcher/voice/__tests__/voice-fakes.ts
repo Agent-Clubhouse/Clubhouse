@@ -1,6 +1,6 @@
 /** Test doubles for a voice call: microphone tracks, a stream, a peer connection and main. Tests only. */
 import { vi } from 'vitest';
-import type { VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
+import type { VoiceMediaOffer, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
 import type { VoiceCallDeps } from '../voice-call';
 
 export const FAKE_OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
@@ -54,7 +54,7 @@ export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live
   const peers: FakePeer[] = [];
   const endedListeners = new Set<(e: VoiceSessionEnded) => void>();
   const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });
-  const startSession = vi.fn(async (_offer: string) => result);
+  const startSession = vi.fn(async (_media: VoiceMediaOffer) => result);
   const stopSession = vi.fn(async () => undefined);
   const playRemote = vi.fn();
   const prepare = vi.fn(async (): Promise<VoicePrepareResult> => ({ ok: true }));

@@ -35,7 +35,8 @@ import type { ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
-import { CHECKING_LINE, NO_ANSWER_LINE, VoiceDispatcherBridge, type VoiceLiveSession } from './dispatcher-bridge';
+import { CHECKING_LINE, NO_ANSWER_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
 
@@ -65,9 +66,19 @@ class ScriptedClaudeTransport implements ClaudeTransport {
   }
 }
 
-class FakeLive implements VoiceLiveSession {
+/**
+ * GPT-Live's attach socket as the adapter sees it: server events in, commentary
+ * out. The bridge gets it through GptLiveVoiceSession, as in the app, so this
+ * is a Claude or Codex Dispatcher with GPT-Live's voice.
+ */
+class FakeLive implements LiveSessionLike {
+  readonly id = 'live_1';
+  readonly answerSdp = 'v=0\r\nanswer';
+  readonly status = 'attached' as const;
   readonly spoken: Array<{ delegationId: string; content: string }> = [];
   private readonly events = new Set<(e: LiveServerEvent) => void>();
+  async attach() {}
+  async close(): Promise<LiveSessionClosed> { return { reason: 'close_requested' }; }
   onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
   onClosed(_l: (c: LiveSessionClosed) => void) { return () => undefined; }
   appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
@@ -100,7 +111,7 @@ async function open(driver: ChatDriver): Promise<void> {
   await settle();
   live = new FakeLive();
   timers = [];
-  bridge = new VoiceDispatcherBridge(live, createDispatcherPort(), { setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => undefined });
+  bridge = new VoiceDispatcherBridge(new GptLiveVoiceSession(live), createDispatcherPort(), { setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => undefined });
 }
 
 beforeEach(() => { registry.runtimes.clear(); });

@@ -60,8 +60,9 @@ function currentKey(): VoiceApiKey | null {
 }
 
 function status(): VoiceKeyStatus {
-  if (!isVoiceEnabled()) return { enabled: false, key: 'missing' };
-  return { enabled: true, key: currentKey() ? 'found' : 'missing' };
+  const keySource = { source: 'env' as const, name: VOICE_KEY_ENV_NAME };
+  if (!isVoiceEnabled()) return { enabled: false, key: 'missing', keySource };
+  return { enabled: true, key: currentKey() ? 'found' : 'missing', keySource };
 }
 
 /** The key to use, for main only. Null when voice is off or no key is set. */

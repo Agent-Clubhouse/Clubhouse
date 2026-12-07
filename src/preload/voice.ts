@@ -1,11 +1,11 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { VoiceKeyStatus, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
+import type { VoiceKeyStatus, VoiceMediaOffer, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key: a
- * session starts from this window's WebRTC offer SDP alone and answers the
- * SDP answer and a session id.
+ * session starts from this window's media offer alone and answers the SDP
+ * answer and a session id.
  */
 export const voice = {
   voice: {
@@ -13,9 +13,9 @@ export const voice = {
       ipcRenderer.invoke(IPC.VOICE.GET_KEY_STATUS),
     checkKeyAgain: (): Promise<VoiceKeyStatus> =>
       ipcRenderer.invoke(IPC.VOICE.CHECK_KEY_AGAIN),
-    /** Only the offer SDP crosses to main. */
-    startSession: (offerSdp: string): Promise<VoiceStartResult> =>
-      ipcRenderer.invoke(IPC.VOICE.START_SESSION, String(offerSdp)),
+    /** Only the media offer crosses to main, rebuilt from its two fields. */
+    startSession: (media: VoiceMediaOffer): Promise<VoiceStartResult> =>
+      ipcRenderer.invoke(IPC.VOICE.START_SESSION, { transport: 'webrtc', offerSdp: String(media?.offerSdp) }),
     /** Ends the session this window started: that one only, when its id is given. */
     stopSession: (sessionId?: string): Promise<void> =>
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),

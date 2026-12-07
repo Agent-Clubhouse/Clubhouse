@@ -14,7 +14,7 @@
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import type { VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../shared/voice';
+import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -35,7 +35,7 @@ export interface VoiceCallDeps {
   createPeer(): RTCPeerConnection;
   /** Plays the Dispatcher's voice. */
   playRemote(stream: MediaStream | null): void;
-  startSession(offerSdp: string): Promise<VoiceStartResult>;
+  startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
@@ -43,12 +43,12 @@ export interface VoiceCallDeps {
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
 
-const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
+/** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
+export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
   turned_off: 'Voice ended because it or the Dispatcher was turned off.',
   expired: 'Voice ended because the session reached its time limit.',
-  content: 'Voice ended by OpenAI.',
+  provider_ended: `${VOICE_BACKEND.provider} ended the call.`,
   connection_lost: 'Voice lost its connection.',
-  remote_hangup: 'Voice lost its connection.',
   idle: 'Voice ended after a few quiet minutes.',
 };
 
@@ -107,7 +107,7 @@ export class VoiceCall {
       const offer = peer.localDescription?.sdp;
       if (!offer) throw new Error('no offer');
 
-      const result = await this.deps.startSession(offer);
+      const result = await this.deps.startSession({ transport: 'webrtc', offerSdp: offer });
       if (result.ok === false) {
         if (current()) this.end({ tellMain: false, error: result.message });
         return;

@@ -1,16 +1,18 @@
 /**
- * Voice as a front end for the Dispatcher (client delegation).
+ * Voice as a front end for the Dispatcher (delegation).
  *
- * GPT-Live talks; the existing Dispatcher thinks and starts the work. When
- * the voice model delegates (session.delegation.created), the bridge:
+ * A voice backend talks; the existing Dispatcher thinks and starts the work.
+ * The bridge knows the backend only as a VoiceBackendSession (backend.ts), so
+ * any backend and any Dispatcher CLI pair up. When the voice model delegates
+ * (a `delegation` event), the bridge:
  *
- * 1. says "Checking with the Dispatcher." at once (session.commentary.append);
+ * 1. says "Checking with the Dispatcher." at once (an interim answer);
  * 2. sends what the person said since the last delegation, from the input
  *    transcript, to the Dispatcher's chat agent as an ordinary chat message
  *    with source 'voice' (dispatcher-port). Sends go one at a time, in the
  *    order the delegations came;
- * 3. speaks the final answer of the turn that message started, and the
- *    delegation ends there.
+ * 3. speaks the final answer of the turn that message started (a final
+ *    answer), and the delegation ends there.
  *
  * Answers are matched by turn, never by position: the chat's turns may answer
  * someone typing, or an earlier message. The chat runtime records which
@@ -33,8 +35,7 @@
  */
 import type { ChatEvent } from '../../../shared/chat';
 import { appLog } from '../log-service';
-import type { LiveServerEvent } from './live-protocol';
-import type { LiveSessionClosed } from './live-session';
+import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
 import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 
 const NS = 'voice:bridge';
@@ -53,12 +54,8 @@ const SPOKEN_MAX_CHARS = 1_200;
 /** speakable reads no more than this, so no pattern ever runs over a long answer. */
 const SPEAKABLE_INPUT_MAX = 8 * 1024;
 
-/** The part of a LiveSession the bridge uses, so a fake can stand in. */
-export interface VoiceLiveSession {
-  onEvent(listener: (event: LiveServerEvent) => void): () => void;
-  onClosed(listener: (closed: LiveSessionClosed) => void): () => void;
-  appendCommentary(delegationId: string, content: string): string;
-}
+/** The part of a backend session the bridge uses. */
+export type VoiceBridgeSession = Pick<VoiceBackendSession, 'onEvent' | 'onClosed' | 'answer'>;
 
 export interface VoiceBridgeOptions {
   timeoutMs?: number;
@@ -132,12 +129,12 @@ export class VoiceDispatcherBridge {
   private readonly clearTimer: (handle: unknown) => void;
   private readonly log: typeof appLog;
 
-  constructor(private readonly session: VoiceLiveSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
+  constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.log = options.log ?? appLog;
-    this.offs.push(session.onEvent((event) => this.onLiveEvent(event)));
+    this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
     this.offs.push(port.onDispatcherEvent((event, role) => this.onDispatcherEvent(event, role)));
   }
@@ -155,22 +152,23 @@ export class VoiceDispatcherBridge {
     await this.flushHeard();
   }
 
-  private onLiveEvent(event: LiveServerEvent): void {
+  private onVoiceEvent(event: VoiceEvent): void {
     if (this.stopped) return;
     switch (event.type) {
-      case 'session.input_transcript.delta':
-        // The person starts again after the voice model spoke: earlier words
-        // that went to nobody are noted, and what the model said is noted.
-        if (this.said) void this.flushSaid();
-        if (this.heardComplete) void this.flushHeard();
-        this.heard += event.delta;
+      case 'transcript':
+        if (event.speaker === 'person') {
+          // The person starts again after the voice model spoke: earlier words
+          // that went to nobody are noted, and what the model said is noted.
+          if (this.said) void this.flushSaid();
+          if (this.heardComplete) void this.flushHeard();
+          this.heard += event.delta;
+        } else {
+          if (this.heard) this.heardComplete = true;
+          this.said += event.delta;
+        }
         break;
-      case 'session.output_transcript.delta':
-        if (this.heard) this.heardComplete = true;
-        this.said += event.delta;
-        break;
-      case 'session.delegation.created':
-        if (event.target === 'client') this.delegate(event.delegationId);
+      case 'delegation':
+        this.delegate(event.id);
         break;
       default:
         break;
@@ -183,7 +181,7 @@ export class VoiceDispatcherBridge {
     this.heardComplete = false;
     const d: Delegation = { id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null };
     this.queue.push(d);
-    this.speak(d, CHECKING_LINE);
+    this.speak(d, CHECKING_LINE, 'interim');
     d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
     // What the voice model said so far is noted before the words go, and each send waits for the one before it.
     const said = this.takeSaid();
@@ -283,12 +281,12 @@ export class VoiceDispatcherBridge {
     if (index < 0) return;
     this.queue.splice(index, 1);
     this.clearTimer(d.timer);
-    this.speak(d, line);
+    this.speak(d, line, 'final');
   }
 
-  private speak(d: Delegation, line: string): void {
+  private speak(d: Delegation, line: string, kind: VoiceAnswerKind): void {
     try {
-      this.session.appendCommentary(d.id, line);
+      this.session.answer(d.id, line, kind);
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; the chat still has the answer.
       this.log(NS, 'warn', 'Voice could not speak for a delegation', { meta: { kind: err instanceof Error ? err.name : typeof err } });

@@ -1,31 +1,41 @@
+/**
+ * The session service over a backend that is not GPT-Live (the test voice
+ * backend): it knows a backend only through the VoiceBackend interface.
+ */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
-const live = vi.hoisted(() => ({
-  create: vi.fn(),
-  closedListeners: [] as Array<(c: { reason: string }) => void>,
-}));
-const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn> }>);
+const live = vi.hoisted(() => ({ create: vi.fn() }));
+const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown }>);
+const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => port }));
 vi.mock('./dispatcher-bridge', () => ({
-  VoiceDispatcherBridge: class { stop = vi.fn(async () => undefined); constructor() { bridges.push(this); } },
+  VoiceDispatcherBridge: class {
+    stop = vi.fn(async () => undefined);
+    constructor(readonly session: unknown) { bridges.push(this); }
+  },
 }));
-vi.mock('./live-session', () => ({ createLiveSession: live.create }));
+// GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
+vi.mock('./voice-backends', async () => {
+  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
+  return { selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }) };
+});
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
 
-import { VOICE_STANDBY_AFTER_S, VOICE_STANDBY_END_MINUTES } from '../../../shared/voice';
+import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
 import {
-  VOICE_INSTRUCTIONS, VoiceServiceError, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
-  onVoiceSettingsChanged, startVoiceSession, stopVoiceSession,
+  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
+  onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
+import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
-const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n';
-const CREATE_OPTIONS = { instructions: VOICE_INSTRUCTIONS, idleTimeoutS: VOICE_STANDBY_AFTER_S };
+const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -42,28 +52,35 @@ function advance(ms: number) {
   clock.now = until;
 }
 
-const events = vi.hoisted(() => ({ listeners: [] as Array<(e: { type: string }) => void> }));
-function serverEvent(type: string) {
-  for (const l of events.listeners) l({ type });
+/** Every test-backend session made so far. */
+const sessions: FakeVoiceSession[] = [];
+/** The backend moves every session to standby or back. */
+function setMode(mode: 'active' | 'standby') {
+  for (const s of sessions) s.mode(mode);
+}
+/** The backend ends every session, with this reason. */
+function backendEnds(reason: VoiceBackendEnd) {
+  for (const s of sessions) s.end(reason);
 }
 
-function fakeSession(attach = vi.fn(async () => undefined)) {
-  return {
-    id: 'live_1', answerSdp: 'v=0\r\nanswer', attach, status: 'attached' as string,
-    close: vi.fn(async () => ({ reason: 'close_requested' })),
-    onClosed: (l: (c: { reason: string }) => void) => { live.closedListeners.push(l); return () => undefined; },
-    onEvent: (l: (e: { type: string }) => void) => { events.listeners.push(l); return () => undefined; },
-  };
+/** A test-backend session whose close and attach are spied. */
+function fakeSession(attach: () => Promise<void> = async () => undefined) {
+  const session = new FakeVoiceSession('live_1', 'v=0\r\nanswer', attach);
+  const close = session.close.bind(session);
+  const spied = Object.assign(session, { close: vi.fn(close) });
+  sessions.push(spied);
+  return spied;
 }
 
 beforeEach(async () => {
   await stopVoiceSession();
+  _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
-  live.closedListeners = [];
-  events.listeners = [];
+  gptLive.create.mockReset();
+  sessions.length = 0;
   bridges.length = 0;
   clock.now = START_MS;
   clock.timers = [];
@@ -91,9 +108,40 @@ describe('startVoiceSession', () => {
     live.create.mockResolvedValue(fakeSession());
     const smuggled = { sdp: OFFER, baseUrl: 'http://127.0.0.1:1', deps: { baseUrl: 'http://evil' } };
     await startVoiceSession(smuggled);
-    // createLiveSession rejects a non-string offer; it receives nothing else from the caller.
+    // The backend refuses an offer of another shape; it receives nothing else from the caller.
     expect(live.create.mock.calls[0]).toEqual([smuggled, CREATE_OPTIONS]);
     expect(live.create.mock.calls[0]).toHaveLength(2);
+  });
+
+  it("tells the voice model Clubhouse's rules in the backend's own delegation wording, and uses its standby time", async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions, idleTimeoutS } = live.create.mock.calls[0][1] as { instructions: string; idleTimeoutS: number };
+    expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
+    expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
+    expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
+    // The rules are the same for every backend: only the delegation wording differs.
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+      .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
+  });
+
+  it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    expect(bridges[0].session).toBe(session);
+    expect(gptLive.create).not.toHaveBeenCalled();
+  });
+
+  it("uses the build's backend (GPT-Live), with its own wording and standby time, when no other is set", async () => {
+    _setVoiceBackendForTesting();
+    gptLive.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create).not.toHaveBeenCalled();
+    expect(gptLive.create.mock.calls[0]).toEqual([
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+    ]);
   });
 
   it('refuses when the Dispatcher is off, before any request', async () => {
@@ -113,7 +161,7 @@ describe('startVoiceSession', () => {
   });
 
   it('closes the session when attach fails and starts no bridge', async () => {
-    const session = fakeSession(vi.fn(async () => { throw new Error('attach failed'); }));
+    const session = fakeSession(async () => { throw new Error('attach failed'); });
     live.create.mockResolvedValue(session);
     await expect(startVoiceSession(OFFER)).rejects.toThrow('attach failed');
     expect(session.close).toHaveBeenCalled();
@@ -133,17 +181,17 @@ describe('startVoiceSession', () => {
 
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    for (const l of live.closedListeners) l({ reason: 'expired' });
+    backendEnds('expired');
     expect(isVoiceSessionActive()).toBe(false);
   });
 });
 
 describe('Stop while starting', () => {
-  it.each(['while OpenAI creates the session', 'while it attaches'] as const)('ends the new session %s and starts no bridge', async (when) => {
+  it.each(['while the backend creates the session', 'while it attaches'] as const)('ends the new session %s and starts no bridge', async (when) => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const session = fakeSession(when === 'while it attaches' ? vi.fn(async () => { await gate; }) : undefined);
-    live.create.mockImplementation(async () => { if (when === 'while OpenAI creates the session') await gate; return session; });
+    const session = fakeSession(when === 'while it attaches' ? async () => { await gate; } : undefined);
+    live.create.mockImplementation(async () => { if (when === 'while the backend creates the session') await gate; return session; });
     const started = startVoiceSession(OFFER).catch((e) => e);
     await vi.waitFor(() => expect(live.create).toHaveBeenCalled());
     await stopVoiceSession();
@@ -168,17 +216,17 @@ describe('the end of a session', () => {
     await startVoiceSession(OFFER);
     const { ends, off } = collectEnds();
     await stopVoiceSession();
-    for (const l of live.closedListeners) l({ reason: 'close_requested' });
+    backendEnds('requested');
     expect(ends).toEqual([{ sessionId: 'live_1', reason: 'stopped' }]);
     off();
   });
 
-  it('reports a server-side end with its reason', async () => {
+  it.each(['expired', 'provider_ended', 'connection_lost', 'other'] as const)('reports a backend end (%s) with its neutral reason', async (reason) => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     const { ends, off } = collectEnds();
-    for (const l of live.closedListeners) l({ reason: 'expired' });
-    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'expired' }]);
+    backendEnds(reason);
+    expect(ends).toEqual([{ sessionId: 'live_1', reason }]);
     off();
   });
 
@@ -259,10 +307,10 @@ describe('disclosure and limits', () => {
     await startVoiceSession(OFFER);
     const { ends, off } = collectEnds();
     advance(60_000);
-    serverEvent('session.paused');
+    setMode('standby');
     advance(standbyEndMs - 1_000);
-    serverEvent('session.resumed');
-    serverEvent('session.paused');
+    setMode('active');
+    setMode('standby');
     // Talking again starts standby over.
     advance(standbyEndMs - 1_000);
     expect(ends).toEqual([]);
@@ -274,7 +322,7 @@ describe('disclosure and limits', () => {
   });
 
   it('meters from the session\'s creation, and a failed attach still counts its seconds', async () => {
-    live.create.mockResolvedValue(fakeSession(vi.fn(async () => { advance(4_000); throw new Error('attach failed'); })));
+    live.create.mockResolvedValue(fakeSession(async () => { advance(4_000); throw new Error('attach failed'); }));
     await expect(startVoiceSession(OFFER)).rejects.toThrow('attach failed');
     expect(clock.saved).toMatchObject({ activeSeconds: 4 });
     expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
@@ -310,7 +358,7 @@ describe('a session that ends before start answers', () => {
 
   it('closed between attach and the answer: start refuses instead of answering ok, and ends it once', async () => {
     const session = fakeSession();
-    session.attach = vi.fn(async () => { session.status = 'closed'; });
+    session.attachImpl = async () => { session.isClosed = true; };
     live.create.mockResolvedValue(session);
     const { ends, off } = collectEnds();
     const err = await startVoiceSession(OFFER).catch((e) => e);

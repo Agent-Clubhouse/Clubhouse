@@ -1,0 +1,74 @@
+/**
+ * The seam between Clubhouse voice and whatever speaks with the person.
+ *
+ * A VoiceBackend takes the renderer's media offer and makes a session that
+ * hears the person, speaks, and hands a request to Clubhouse when it needs
+ * the Dispatcher (a delegation). The bridge and the session service use only
+ * this interface, so a backend from another family (or one running offline)
+ * can stand in for GPT-Live without either changing. The Dispatcher on the
+ * other side can be any CLI; the backend never learns which.
+ *
+ * Every event is in neutral terms. A backend maps its own protocol into them
+ * and drops anything else; nothing here carries audio, a key or a backend's
+ * error text.
+ */
+import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../../shared/voice';
+
+/** What a backend session tells Clubhouse. */
+export type VoiceEvent =
+  /** Words as they are recognized: the person's, or what the voice says. */
+  | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string }
+  /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
+  | { type: 'delegation'; id: string }
+  /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */
+  | { type: 'mode'; mode: 'active' | 'standby' }
+  /** Billed seconds so far, when the backend reports them. */
+  | { type: 'usage'; seconds: number }
+  /** The backend reported an error. Only a short code; never its text. */
+  | { type: 'error'; code?: string };
+
+export interface VoiceBackendClosed {
+  reason: VoiceBackendEnd;
+  /** Billed seconds, when the backend reports them. */
+  seconds?: number;
+}
+
+/**
+ * How an answer to a delegation is meant: `interim` is a progress line (the
+ * delegation stays open), `final` ends it.
+ */
+export type VoiceAnswerKind = 'interim' | 'final';
+
+export interface VoiceBackendSession {
+  readonly id: string;
+  /** The media answer for the renderer: for WebRTC, its SDP answer. */
+  readonly answerSdp: string;
+  /** True once the session has ended, however it ended. */
+  readonly isClosed: boolean;
+  /** Connect the control channel. Resolves once events can flow and answers can be sent. */
+  attach(): Promise<void>;
+  onEvent(listener: (event: VoiceEvent) => void): () => void;
+  onClosed(listener: (closed: VoiceBackendClosed) => void): () => void;
+  /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void;
+  /** End the session. A second call waits for the same end. */
+  close(): Promise<VoiceBackendClosed>;
+}
+
+export interface VoiceSessionSettings {
+  /** What the voice model is told: Clubhouse's rules plus the backend's delegation wording. */
+  instructions: string;
+  /** Seconds of quiet before standby. */
+  idleTimeoutS: number;
+}
+
+export interface VoiceBackend {
+  /** What the person is told about this backend, and its prices. */
+  readonly info: VoiceBackendInfo;
+  /**
+   * Make a session from the renderer's media offer. The offer is all that
+   * comes from the renderer; where the backend connects and with which key
+   * are its own.
+   */
+  create(media: VoiceMediaOffer, settings: VoiceSessionSettings): Promise<VoiceBackendSession>;
+}

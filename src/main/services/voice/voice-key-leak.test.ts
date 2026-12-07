@@ -47,6 +47,8 @@ import { _resetVoiceKeyForTesting, resolveVoiceKey } from './voice-credentials';
 const MARK = 'LEAKSENTINEL';
 const ENV_KEY = `sk-test-${MARK}-environment-33333333333`;
 const LATER_KEY = `sk-test-${MARK}-added-later-4444444444`;
+/** The status names where the key is looked for: the variable's name, never its value. */
+const SOURCE = { source: 'env', name: 'OPENAI_API_KEY' };
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 const handlers = new Map<string, Handler>();
@@ -109,7 +111,7 @@ describe('a key in the environment', () => {
   it('reaches the renderer as found, and nowhere else', async () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     const answer = await call(IPC.VOICE.GET_KEY_STATUS);
-    expect(answer).toEqual({ enabled: true, key: 'found' });
+    expect(answer).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
     expectNoKey(answer, 'IPC answer');
     // Main has it, wrapped so a stray log or serialisation prints nothing.
     const key = resolveVoiceKey();
@@ -120,9 +122,9 @@ describe('a key in the environment', () => {
 
   it('added after launch, is found by Check again and still goes nowhere', async () => {
     h.fresh = { OPENAI_API_KEY: LATER_KEY };
-    expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: true, key: 'missing' });
+    expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: true, key: 'missing', keySource: SOURCE });
     const answer = await call(IPC.VOICE.CHECK_KEY_AGAIN);
-    expect(answer).toEqual({ enabled: true, key: 'found' });
+    expect(answer).toEqual({ enabled: true, key: 'found', keySource: SOURCE });
     expect(resolveVoiceKey()?.reveal()).toBe(LATER_KEY);
     expectNowhere();
   });
@@ -132,7 +134,7 @@ describe('a key in the environment', () => {
       await call(IPC.VOICE.GET_KEY_STATUS, ENV_KEY),
       await call(IPC.VOICE.CHECK_KEY_AGAIN, { OPENAI_API_KEY: ENV_KEY }),
     ];
-    for (const answer of answers) expect(answer).toEqual({ enabled: true, key: 'missing' });
+    for (const answer of answers) expect(answer).toEqual({ enabled: true, key: 'missing', keySource: SOURCE });
     expect(resolveVoiceKey()).toBeNull();
     expectNowhere();
   });
@@ -164,8 +166,8 @@ describe('with the flag off', () => {
     await saveSettings({});
     vi.mocked(getShellEnvironment).mockClear();
     vi.mocked(readLoginShellEnvironmentUncached).mockClear();
-    expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: false, key: 'missing' });
-    expect(await call(IPC.VOICE.CHECK_KEY_AGAIN)).toEqual({ enabled: false, key: 'missing' });
+    expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });
+    expect(await call(IPC.VOICE.CHECK_KEY_AGAIN)).toEqual({ enabled: false, key: 'missing', keySource: SOURCE });
     expect(resolveVoiceKey()).toBeNull();
     expect(getShellEnvironment).not.toHaveBeenCalled();
     expect(readLoginShellEnvironmentUncached).not.toHaveBeenCalled();

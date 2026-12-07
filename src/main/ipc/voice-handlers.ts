@@ -1,12 +1,12 @@
 /**
  * IPC for experimental voice chat with the Dispatcher.
  *
- * - Key status: found or missing for OPENAI_API_KEY. No channel takes or
- *   returns a key.
- * - Start: the renderer sends its WebRTC offer SDP, the only thing taken from
- *   it. Where the session connects and with which key are main's own
- *   (voice-session-service). The answer is the SDP answer and session id, or
- *   a code and a scrubbed message.
+ * - Key status: found or missing, and the variable's name. No channel takes
+ *   or returns a key.
+ * - Start: the renderer sends its media offer ({ transport: 'webrtc',
+ *   offerSdp }), the only thing taken from it. Which backend, where it
+ *   connects and with which key are main's own (voice-session-service). The
+ *   answer is the SDP answer and session id, or a code and a scrubbed message.
  * - Stop, and the end of a session: the window that started a session hears
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
@@ -14,13 +14,13 @@
 import { ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
-  VOICE_OFFER_MAX_CHARS, VOICE_START_ERROR_CODES,
-  type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
+  VOICE_START_ERROR_CODES, isVoiceMediaOffer,
+  type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
-import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
 /** The service pulls in the agent system, so it loads on first use. */
 const voiceService = () => import('../services/voice/voice-session-service');
@@ -158,8 +158,14 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.CHECK_KEY_AGAIN,
   ));
   ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: VOICE_OFFER_MAX_CHARS })],
-    async (event, offerSdp): Promise<VoiceStartResult> => {
+    [objectArg<VoiceMediaOffer>({
+      validate: (value, argName) => {
+        if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
+      },
+    })],
+    async (event, offer): Promise<VoiceStartResult> => {
+      // A fresh object with the two known fields: nothing else the renderer sent rides along.
+      const media: VoiceMediaOffer = { transport: offer.transport, offerSdp: offer.offerSdp };
       // One session at a time, so one owner: a second start is refused as busy by the service.
       const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null };
       if (claim) owner = claim;
@@ -175,7 +181,7 @@ export function registerVoiceHandlers(): void {
       try {
         const service = await voiceService();
         // The offer alone: no endpoint, dependency or credential comes from the renderer.
-        const started = await service.startVoiceSession(offerSdp);
+        const started = await service.startVoiceSession(media);
         offLeave();
         if (pageLeft) {
           // It finished starting anyway: end it, since no page owns it.

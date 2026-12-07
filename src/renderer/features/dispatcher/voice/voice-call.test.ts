@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { VOICE_END_REASONS } from '../../../../shared/voice';
-import { VoiceCall } from './voice-call';
+import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
+import { ENDED_MESSAGES, VoiceCall } from './voice-call';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
@@ -32,7 +32,7 @@ describe('starting a call', () => {
   it('sends main the offer SDP alone and applies the answer', async () => {
     const { main } = await liveCall();
     expect(main.startSession).toHaveBeenCalledTimes(1);
-    expect(main.startSession.mock.calls[0]).toEqual([FAKE_OFFER]);
+    expect(main.startSession.mock.calls[0]).toEqual([{ transport: 'webrtc', offerSdp: FAKE_OFFER }]);
     expect(main.peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
     expect(main.peers[0].addTrack).toHaveBeenCalledWith(main.tracks()[0], main.streams[0]);
   });
@@ -64,6 +64,28 @@ describe('every end turns the microphone off', () => {
     main.end({ sessionId: 'live_1', reason });
     expectAllOff(main, call);
     expect(main.stopSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['provider_ended', `${VOICE_BACKEND.provider} ended the call.`],
+    ['expired', 'Voice ended because the session reached its time limit.'],
+    ['connection_lost', 'Voice lost its connection.'],
+    ['idle', 'Voice ended after a few quiet minutes.'],
+    ['requested', null],
+    ['stopped', null],
+    ['other', null],
+  ] as const)('main ending the session (%s) says %j', async (reason, message) => {
+    const { call, main } = await liveCall();
+    main.end({ sessionId: 'live_1', reason });
+    expect(call.getState().error).toBe(message);
+  });
+
+  it("the provider's name in the end message comes from the backend descriptor", () => {
+    expect(ENDED_MESSAGES.provider_ended).toBe(`${VOICE_BACKEND.provider} ended the call.`);
+    // Every other end message is the same for any backend.
+    for (const [reason, text] of Object.entries(ENDED_MESSAGES)) {
+      if (reason !== 'provider_ended') expect(text).not.toContain(VOICE_BACKEND.provider);
+    }
   });
 
   it('main ending another session changes nothing', async () => {

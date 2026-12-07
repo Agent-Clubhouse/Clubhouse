@@ -5,14 +5,14 @@
  * or the call ends stops the microphone.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { VOICE_DISPATCHER_FLAG, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import { VoiceControls, usageMinutes } from './VoiceControls';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
 const streams: FakeStream[] = [];
 const peers: FakePeer[] = [];
 const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });
-const startSession = vi.fn(async (_offer: string) => ({ ok: true as const, sessionId: 'live_1', answerSdp: FAKE_ANSWER }));
+const startSession = vi.fn(async (_media: VoiceMediaOffer) => ({ ok: true as const, sessionId: 'live_1', answerSdp: FAKE_ANSWER }));
 const stopSession = vi.fn(async () => undefined);
 const ended = new Set<(e: VoiceSessionEnded) => void>();
 const flagListeners = new Set<(enabled: boolean) => void>();
@@ -103,7 +103,7 @@ describe('VoiceControls', () => {
     expect(indicator()).toBeNull();
     await talk();
     expect(getUserMedia).toHaveBeenCalledTimes(1);
-    expect(startSession.mock.calls).toEqual([[FAKE_OFFER]]);
+    expect(startSession.mock.calls).toEqual([[{ transport: 'webrtc', offerSdp: FAKE_OFFER }]]);
     expect(peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
   });
 
@@ -145,7 +145,7 @@ describe('VoiceControls', () => {
     expect(await screen.findByTestId('voice-popout-note')).toHaveTextContent("What you say shows in the Dispatcher's own window.");
   });
 
-  it.each(['expired', 'turned_off', 'window_closed', 'connection_lost', 'content'] as const)('main ending the session (%s) turns them off', async (reason) => {
+  it.each(['expired', 'turned_off', 'window_closed', 'connection_lost', 'provider_ended'] as const)('main ending the session (%s) turns them off', async (reason) => {
     render(<VoiceControls />);
     await talk();
     act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason }); });
