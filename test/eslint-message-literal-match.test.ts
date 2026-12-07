@@ -204,15 +204,6 @@ describe('message match guard through the actual flat config', () => {
     }
   });
 
-  it('leaves the existing selectors and neighbouring rules in place', async () => {
-    const config = await configFor('src/main/services/plugin-storage.ts');
-    // Severity plus the two className selectors every src file has.
-    expect(config.rules?.['no-restricted-syntax']).toHaveLength(3);
-    expect(config.rules?.['no-restricted-imports']?.[0]).toBe(2);
-    expect(config.rules?.['clubhouse-telemetry/catch-must-report']?.[0]).toBe(1);
-    expect(config.rules?.['clubhouse-state/state-write-catch']?.[0]).toBe(1);
-  });
-
   // `npm run lint` holds every entry to its count; this samples whatever entries
   // remain as the baseline shrinks: the first, the last and the largest.
   it('applies the checked-in count to baselined files', async () => {

@@ -107,7 +107,7 @@ export function createMessageLiteralMatchRule({ root = ROOT } = {}) {
         disallowed:
           'Do not decide an outcome by matching .message text. Branch on an error code or error class (#4524).',
         exceeded:
-          'Message text match count ({{actual}}) exceeds the reviewed #4524 budget ({{allowed}}) for {{file}}. Branch on an error code or error class.',
+          'Message text match count ({{actual}}) exceeds the reviewed #4524 budget ({{allowed}}) for {{file}}. The budget counts the whole file, so the match reported here may be an older one; check what your change added. Branch on an error code or error class.',
         stale:
           'Message text match count ({{actual}}) is below the reviewed #4524 budget ({{allowed}}) for {{file}}. Lower or remove this entry in eslint-rules/message-literal-match-baseline.json.',
       },
