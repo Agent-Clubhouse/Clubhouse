@@ -807,11 +807,11 @@ describe('ProjectImportService bigint directory identity contract (#5008)', () =
     expect(asBigIntStat(HIGH_INO_A)).toBeLessThan(0n);
     installStatOverrides({
       byPath: new Map([
-        [normalizePathKey(parent), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_PARENT) }],
+        [normalizePathKey(parent), { dev: NTFS_DEV, ino: PARENT_INO_A }],
         [normalizePathKey(destination), { dev: NTFS_DEV, ino: asBigIntStat(HIGH_INO_A) }],
       ]),
     });
-    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, HIGH_PARENT));
+    const plan = makePlan(parent, destination, olderBuildIdentity(NTFS_DEV, PARENT_INO_A));
     const receipt: ImportReceipt = {
       id: randomUUID(),
       plan,
