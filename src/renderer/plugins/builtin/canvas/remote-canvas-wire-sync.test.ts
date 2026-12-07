@@ -194,6 +194,25 @@ describe('remote canvas wire sync', () => {
 
       expect(store.getState().wireDefinitions).toHaveLength(2);
     });
+
+    it('takes binding wires, zone wires and host provenance from their own arguments, and resets omitted provenance', () => {
+      const canvasId = 'remote-canvas-1';
+      const canvases = [{ id: canvasId, name: 'Tab 1', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null }];
+      const wires = [{ agentId: 'a1', targetId: 't1', targetKind: 'agent', label: 'Wire 1' }];
+      const zoneWires = [{ id: 'zw_1', sourceZoneId: 'z1', targetId: 'a2', targetType: 'agent' }];
+      const snapshot = { canvases };
+
+      store.getState().hydrateFromRemote(canvases, canvasId, wires, zoneWires, { hostId: 'sat-1', snapshot });
+
+      expect(store.getState().wireDefinitions).toEqual(wires);
+      expect(store.getState().zoneWireDefinitions).toEqual(zoneWires);
+      expect(store.getState().remoteSource?.hostId).toBe('sat-1');
+      expect(store.getState().remoteSource?.snapshot).toBe(snapshot);
+
+      store.getState().hydrateFromRemote(canvases, canvasId, wires, zoneWires);
+
+      expect(store.getState().remoteSource).toBeNull();
+    });
   });
 
   // ── Controller-side canvas:state namespacing (real annexClientStore) ─
