@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import pkg from '../../../../package.json';
 import { copilotProtocolRecovery } from './compatibility';
 
 describe('Copilot protocol recovery', () => {
   it('tells older Clubhouse builds to update their embedded SDK for a protocol-4 CLI', () => {
     const message = copilotProtocolRecovery('SDK protocol version mismatch: SDK supports versions 3-3, but server reports version 4');
     expect(message).toContain('Update Clubhouse');
-    expect(message).toContain('@microsoft/copilot-sdk 2.0.2 (protocol 4)');
+    const pinned = pkg.dependencies['@microsoft/copilot-sdk'];
+    // An exact pin: a range would read as one in the message.
+    expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(message).toContain(`@microsoft/copilot-sdk ${pinned} (protocol 4)`);
     expect(message).toContain('Installing an SDK globally does not change');
     expect(message).not.toMatch(/restart|login/i);
   });

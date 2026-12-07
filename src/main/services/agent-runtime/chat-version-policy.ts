@@ -63,6 +63,8 @@ export const TESTED_CLI_VERSIONS: Readonly<Partial<Record<ChatDriverId, CliVersi
   // SDK 2.0.2 (2026-11-25) is still protocol 4 and bundles runtime 1.0.115; it
   // passed the same fixture replays, but no installed 1.0.115 handshake has run
   // in the sandboxed QA boundary, so testedMax stays 1.0.113.
+  // SDK 2.0.4 (2026-12-07) is still protocol 4 and bundles runtime 1.0.117, with
+  // the same fixture replays and no installed handshake; testedMax is unchanged.
   // Older protocol-3 feature-probe evidence is historical, not v2 coverage.
   copilot_sdk: { minVersion: '1.0.113', testedMax: '1.0.113' },
   // Antigravity CLI (#3800). Floor 1.5.10 from the CLI changelog, verbatim entries in
