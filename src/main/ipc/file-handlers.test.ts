@@ -56,6 +56,8 @@ import { resolveChatFile, readChatFilePreview } from '../services/agent-runtime/
 import { ipcMain, shell, BrowserWindow } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerFileHandlers } from './file-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as fileService from '../services/file-service';
 import { appLog } from '../services/log-service';
 import { assertAllowedPath } from '../services/path-sandbox';
@@ -67,9 +69,11 @@ describe('file-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerFileHandlers();
   });
@@ -100,8 +104,8 @@ describe('file-handlers', () => {
     const mainFrame = {};
     const event = { sender: { mainFrame }, senderFrame: mainFrame };
     vi.mocked(BrowserWindow.fromWebContents).mockReturnValueOnce(null);
-    await expect(handlers.get(IPC.FILE.PREVIEW)!(event, '/scratch/a')).rejects.toThrow('local Clubhouse window');
-    await expect(handlers.get(IPC.FILE.PREVIEW)!({ ...event, senderFrame: {} }, '/scratch/a')).rejects.toThrow('local Clubhouse window');
+    await expect(async () => handlers.get(IPC.FILE.PREVIEW)!(event, '/scratch/a')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(async () => handlers.get(IPC.FILE.PREVIEW)!({ ...event, senderFrame: {} }, '/scratch/a')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     await expect(handlers.get(IPC.FILE.PREVIEW)!(event, 'relative.txt')).rejects.toThrow('absolute local file');
     expect(resolveChatFile).not.toHaveBeenCalled();
   });
@@ -159,11 +163,11 @@ describe('file-handlers', () => {
   });
 
   it('WATCH_START / WATCH_STOP scope the watch to the calling webContents', async () => {
-    const sender = { id: 42 };
-    await handlers.get(IPC.FILE.WATCH_START)!({ sender }, 'plugin:files:1', '/project/**/*.ts');
-    expect(startWatch).toHaveBeenCalledWith('plugin:files:1', '/project/**/*.ts', sender);
+    const event = createMockHostEvent({ id: 42 });
+    await handlers.get(IPC.FILE.WATCH_START)!(event, 'plugin:files:1', '/project/**/*.ts');
+    expect(startWatch).toHaveBeenCalledWith('plugin:files:1', '/project/**/*.ts', event.sender);
 
-    await handlers.get(IPC.FILE.WATCH_STOP)!({ sender }, 'plugin:files:1');
+    await handlers.get(IPC.FILE.WATCH_STOP)!(event, 'plugin:files:1');
     expect(stopWatch).toHaveBeenCalledWith('plugin:files:1', 42);
   });
 

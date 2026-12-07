@@ -109,10 +109,11 @@ describe('PluginDetailSettings — permissions section', () => {
     const elevated = screen.getByTestId('permission-group-elevated');
     expect(elevated).toHaveTextContent('Can change things');
     expect(elevated).toHaveTextContent('files.external');
+    expect(elevated).toHaveTextContent('storage');
     const safe = screen.getByTestId('permission-group-safe');
     expect(safe).toHaveTextContent('Read only');
-    expect(safe).toHaveTextContent('storage');
     expect(safe).toHaveTextContent('notifications');
+    expect(safe).not.toHaveTextContent('storage');
     expect(screen.queryByTestId('permission-group-dangerous')).toBeNull();
   });
 

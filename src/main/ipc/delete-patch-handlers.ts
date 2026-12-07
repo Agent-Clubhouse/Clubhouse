@@ -8,6 +8,7 @@ import type { LocalDeletePatchSaveResult } from '../../shared/delete-patch-recov
 import { DELETE_PATCH_LIMITS, PatchArtifactError } from '../services/delete-patch-artifacts';
 import { deletePatchArtifactRoot, hostDeletePatchArtifacts } from '../services/delete-patch-artifact-host';
 import { reserveDeletePatchSave } from '../services/delete-patch-save-budget';
+import { withHostSender } from './validation';
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const same = (a: DeletePatchArtifactRef, b: DeletePatchArtifactRef) => a.id === b.id && a.bytes === b.bytes && a.sha256 === b.sha256 && a.expiresAt === b.expiresAt;
 function reference(raw: unknown): DeletePatchArtifactRef {
@@ -41,23 +42,23 @@ async function outsideStore(destination: string) {
   if (!relative || !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)) throw new Error('recovered_patch_destination_is_storage');
 }
 export function registerDeletePatchHandlers(): void {
-  ipcMain.handle(IPC.AGENT.LIST_RECOVERED_PATCHES, async event => {
-    const human = capture(event);
+  ipcMain.handle(IPC.AGENT.LIST_RECOVERED_PATCHES, withHostSender(async (event) => {
+    const human = capture(event as IpcMainInvokeEvent);
     try { const result = await hostDeletePatchArtifacts().listForLocalHuman(human.current); human.current(); return result; }
     catch (error) { throw new Error(safeReason(error)); }
     finally { human.release(); }
-  });
-  ipcMain.handle(IPC.AGENT.READ_RECOVERED_PATCH, async (event, id: string, offset: number, length: number) => {
-    const human = capture(event);
+  }, IPC.AGENT.LIST_RECOVERED_PATCHES));
+  ipcMain.handle(IPC.AGENT.READ_RECOVERED_PATCH, withHostSender(async (event, id: string, offset: number, length: number) => {
+    const human = capture(event as IpcMainInvokeEvent);
     try {
       if (typeof id !== 'string' || !idPattern.test(id)) throw new Error('invalid_recovered_patch');
       const part = await hostDeletePatchArtifacts().readForLocalHuman(id, offset, length, human.current); human.current();
       return { ...part, data: part.data.toString('base64') };
     } catch (error) { throw new Error(safeReason(error)); }
     finally { human.release(); }
-  });
-  ipcMain.handle(IPC.AGENT.SAVE_RECOVERED_PATCH, async (event, raw: unknown): Promise<LocalDeletePatchSaveResult> => {
-    const human = capture(event); let releaseSave: (() => void) | undefined, dispatched = false;
+  }, IPC.AGENT.READ_RECOVERED_PATCH));
+  ipcMain.handle(IPC.AGENT.SAVE_RECOVERED_PATCH, withHostSender(async (event, raw: unknown): Promise<LocalDeletePatchSaveResult> => {
+    const human = capture(event as IpcMainInvokeEvent); let releaseSave: (() => void) | undefined, dispatched = false;
     try {
       const expected = reference(raw), store = hostDeletePatchArtifacts();
       if (BrowserWindow.getFocusedWindow() !== human.window) return { state: 'failed', reason: 'recovered_patch_original_window_not_focused' };
@@ -84,5 +85,5 @@ export function registerDeletePatchHandlers(): void {
       human.current(); return { state: 'saved' };
     } catch (error) { return { state: dispatched ? 'unknown' : 'failed', reason: safeReason(error) }; }
     finally { releaseSave?.(); human.release(); }
-  });
+  }, IPC.AGENT.SAVE_RECOVERED_PATCH));
 }

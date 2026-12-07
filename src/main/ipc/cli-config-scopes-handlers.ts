@@ -8,11 +8,11 @@ import { peekProjectsChecked, projectRegistryMutationState } from '../services/p
 import { peekDurableConfigsChecked } from '../services/agent-config';
 import { captureReadOnlyAgentTargetWitness } from '../services/read-only-agent-target-witness';
 import { readOnlyWorktreeFile } from '../services/read-only-worktree-file';
-import { withValidatedArgs, stringArg } from './validation';
+import { withHostValidatedArgs, stringArg } from './validation';
 
 /** Selected-agent CLI config scopes read. Local reads never accept a caller-supplied provider, file or directory; remote targets proxy over Annex. */
 export function registerCliConfigScopesHandlers(): void {
-  ipcMain.handle(IPC.AGENT.READ_CLI_CONFIG_SCOPES, withValidatedArgs(
+  ipcMain.handle(IPC.AGENT.READ_CLI_CONFIG_SCOPES, withHostValidatedArgs(
     [stringArg({ maxLength: 4096 }), stringArg({ maxLength: 512 })], async (event, projectPath, agentId): Promise<CliConfigScopes> => {
       if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || event.sender.isDestroyed()) return { status: 'unavailable', scopes: [] };
       let retired = false;
@@ -79,5 +79,6 @@ export function registerCliConfigScopesHandlers(): void {
         event.sender.removeListener('did-start-navigation', retire); event.sender.removeListener('destroyed', retire);
       }
     },
+    IPC.AGENT.READ_CLI_CONFIG_SCOPES,
   ));
 }

@@ -4,7 +4,7 @@ import { IPC } from '../../shared/ipc-channels';
 import { getShellEnvironment } from '../util/shell';
 import { resolveProcessLaunch } from '../util/process-launch';
 import { getAllowedCommands, refreshManifest } from '../services/plugin-manifest-registry';
-import { arrayArg, numberArg, objectArg, stringArg, withValidatedArgs } from './validation';
+import { arrayArg, numberArg, objectArg, stringArg, withHostValidatedArgs } from './validation';
 
 interface ProcessExecRequest {
   pluginId: string;
@@ -60,7 +60,7 @@ function trackExit(pluginId: string): void {
 }
 
 export function registerProcessHandlers(): void {
-  ipcMain.handle(IPC.PROCESS.EXEC, withValidatedArgs([objectArg<ProcessExecRequest>({
+  ipcMain.handle(IPC.PROCESS.EXEC, withHostValidatedArgs([objectArg<ProcessExecRequest>({
     validate: (req, argName) => {
       stringArg({ optional: true, minLength: 0 })(req.pluginId, `${argName}.pluginId`);
       stringArg({ optional: true, minLength: 0 })(req.command, `${argName}.command`);
@@ -173,5 +173,5 @@ export function registerProcessHandlers(): void {
         event.sender.once('destroyed', onSenderDestroyed);
       }
     });
-  }));
+  }, IPC.PROCESS.EXEC));
 }

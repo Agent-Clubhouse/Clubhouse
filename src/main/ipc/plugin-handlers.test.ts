@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
 }));
 
@@ -48,6 +49,7 @@ vi.mock('../services/plugin-manifest-registry', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerPluginHandlers } from './plugin-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as pluginStorage from '../services/plugin-storage';
 import * as pluginDiscovery from '../services/plugin-discovery';
 import * as safeMode from '../services/safe-mode';
@@ -60,12 +62,13 @@ describe('plugin-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     vi.mocked(pluginManifestRegistry.getManifest).mockReturnValue({
       id: 'p1', permissions: ['storage', 'files'],
     } as PluginManifest);
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerPluginHandlers();
   });

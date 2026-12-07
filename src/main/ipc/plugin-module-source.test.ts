@@ -5,7 +5,11 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fake = vi.hoisted(() => ({ home: '' }));
-vi.mock('electron', () => ({ app: { getPath: () => fake.home }, ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', () => ({
+  app: { getPath: () => fake.home },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: vi.fn() },
+}));
 vi.mock('../services/plugin-storage', () => ({}));
 vi.mock('../services/plugin-discovery', () => ({}));
 vi.mock('../services/gitignore-manager', () => ({}));
@@ -16,6 +20,7 @@ vi.mock('../services/plugin-manifest-registry', () => ({ initializeTrustedManife
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerPluginHandlers } from './plugin-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 /** A directory link that needs no extra rights on Windows. */
 const linkDir = (target: string, link: string) => fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -38,9 +43,10 @@ describe('plugin module source loader', () => {
     plugins = path.join(fake.home, '.clubhouse', 'plugins');
     fs.mkdirSync(plugins, { recursive: true });
     vi.mocked(ipcMain.handle).mockReset();
+    installTestHostEntryUrl();
     registerPluginHandlers();
     const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === IPC.PLUGIN.LOAD_MODULE_SOURCE)![1];
-    load = (filePath) => Promise.resolve(handler({} as Electron.IpcMainInvokeEvent, filePath)) as Promise<string>;
+    load = (filePath) => Promise.resolve(handler(createMockHostEvent(), filePath)) as Promise<string>;
   });
 
   afterEach(() => {

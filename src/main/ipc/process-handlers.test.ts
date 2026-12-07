@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
   app: { getPath: vi.fn(() => '/home/user') },
 }));
@@ -27,6 +28,7 @@ import { ipcMain } from 'electron';
 import { execFile } from 'child_process';
 import { IPC } from '../../shared/ipc-channels';
 import { registerProcessHandlers } from './process-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { getAllowedCommands, refreshManifest } from '../services/plugin-manifest-registry';
 import { resolveProcessLaunch } from '../util/process-launch';
 
@@ -34,9 +36,10 @@ describe('process-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
 
   beforeEach(() => {
+    installTestHostEntryUrl();
     handlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     });
     // Default: no commands allowed
     vi.mocked(getAllowedCommands).mockReturnValue([]);

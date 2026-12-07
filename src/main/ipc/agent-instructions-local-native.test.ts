@@ -5,7 +5,11 @@ import * as syncFs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 const fixture = vi.hoisted(() => ({ home: '', running: false, beforeAudit: undefined as undefined | (() => Promise<void>), handlers: new Map<string, (...args: unknown[]) => unknown>(), deny: vi.fn(() => { throw new Error('External operation outside native-setting fixture'); }) }));
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => fixture.handlers.set(name, handler) }, app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => fixture.handlers.set(name, handler) },
+  app: { getPath: () => fixture.home, isPackaged: false, on: vi.fn(), once: vi.fn() },
+}));
 vi.mock('child_process', () => ({ exec: fixture.deny, execSync: fixture.deny, execFile: fixture.deny, execFileSync: fixture.deny, spawn: fixture.deny }));
 vi.mock('fs', async original => { const actual = await original<typeof import('fs')>(); return { ...actual, watch: vi.fn() }; });
 vi.mock('fs/promises', async original => { const actual = await original<typeof import('fs/promises')>(); return { ...actual, rename: vi.fn(actual.rename) }; });
@@ -23,6 +27,7 @@ vi.mock('../services/agent-settings-service', () => ({ readClaudeMd: fixture.den
 vi.mock('../services/config-provenance-service', () => ({ getProjectConfigBreakdown: fixture.deny, removePluginInjectionItem: fixture.deny, saveProjectUserDefaults: fixture.deny }));
 vi.mock('../services/plugin-parts', () => ({ setPluginManagedParts: fixture.deny, readPluginManagedParts: fixture.deny }));
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
 import { registerBuiltinProviders } from '../orchestrators';
 import { clearAgentConfigCache, getDurableConfig } from '../services/agent-config';
@@ -44,11 +49,12 @@ beforeEach(async () => {
   await fsp.writeFile(primary, JSON.stringify([row]));
   await fsp.writeFile(path.join(fixture.home, '.clubhouse-dev', 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, orchestrator: 'claude-code', addedAt: '2026-01-01T00:00:00.000Z' }] }));
   await fsp.writeFile(path.join(worktree, 'AGENTS.md'), 'Codex custom text'); await fsp.writeFile(path.join(worktree, 'CLAUDE.md'), 'Claude custom text');
-  fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); registerBuiltinProviders(); registerAgentSettingsHandlers();
+  fixture.running = false; fixture.beforeAudit = undefined; fixture.handlers.clear(); clearAgentConfigCache(); installTestHostEntryUrl(); registerBuiltinProviders(); registerAgentSettingsHandlers();
 });
 afterEach(async () => { for (const host of hosts.splice(0)) host.operations.close(); clearAgentConfigCache(); await fsp.rm(fixture.home, { recursive: true, force: true }); expect(fixture.deny).not.toHaveBeenCalled(); });
-const sender = { isDestroyed: () => false, on: vi.fn(), once: vi.fn() };
-const event = { sender, senderFrame: { processId: 1, routingId: 1 } };
+const mainFrame = { processId: 1, routingId: 1, url: TEST_HOST_ENTRY_URL };
+const sender = { isDestroyed: () => false, getType: () => 'window', mainFrame, on: vi.fn(), once: vi.fn() };
+const event = { sender, senderFrame: mainFrame };
 const tokens = new Map<string, string>();
 const read = async (folder = worktree) => {
   const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, folder, root, 'selected') as { text: string; token: string };
@@ -61,7 +67,8 @@ const save = async (text = 'Human edit', folder = worktree) => {
 it('protects folder and Dispatcher saves without an agentId, and rejects another document', async () => {
   const view = await fixture.handlers.get(IPC.AGENT.READ_INSTRUCTIONS)!(event, worktree, root) as { token: string; text: string };
   expect(view.text).toBe('Claude custom text');
-  const other = { ...event, senderFrame: { processId: 1, routingId: 2 } };
+  const otherFrame = { processId: 1, routingId: 2, url: TEST_HOST_ENTRY_URL };
+  const other = { sender: { ...sender, mainFrame: otherFrame }, senderFrame: otherFrame };
   expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(other, view.token, 'NEVER')).toEqual({ status: 'read_retired' });
   expect(await fixture.handlers.get(IPC.AGENT.SAVE_INSTRUCTIONS)!(event, view.token, 'Dispatcher edit')).toMatchObject({ status: 'saved' });
   expect(await fsp.readFile(path.join(worktree, 'CLAUDE.md'), 'utf8')).toBe('Dispatcher edit');

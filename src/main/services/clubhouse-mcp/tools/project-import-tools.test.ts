@@ -9,6 +9,7 @@ import { app, ipcMain } from 'electron';
 import type { ImportPlan, ImportStatus } from '../../../../shared/project-import';
 import type { DurableAgentConfig } from '../../../../shared/types';
 import { CheckpointFixtureLifetime } from '../../../../../test/checkpoint-fixture-lifetime';
+import { createMockHostEvent, installTestHostEntryUrl } from '../../../ipc/__test-utils__/mock-host-event';
 import { ownedRegistration, preservingFailure } from '../../../../../test/dispatcher-work-owner';
 
 const lifetime = vi.hoisted(() => ({
@@ -47,7 +48,11 @@ const current = vi.hoisted(() => ({
 
 vi.mock('electron', async (original) => {
   const real = await original<typeof import('electron')>();
-  return { ...real, app: { ...real.app, getPath: () => fixture.userData } };
+  return {
+    ...real,
+    app: { ...real.app, getPath: () => fixture.userData },
+    BrowserWindow: { ...real.BrowserWindow, fromWebContents: () => ({ isDestroyed: () => false }) },
+  };
 });
 
 vi.mock('child_process', async (original) => {
@@ -179,7 +184,7 @@ const git = (...args: string[]) => execFileSync(binary, ['-c', 'protocol.file.al
   cwd: fixture.source, env: importGitEnvironment(sourceEnvironment(), empty), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
 }).trim();
 const handlers = new Map<string, Parameters<typeof ipcMain.handle>[1]>();
-const event = {} as Electron.IpcMainInvokeEvent;
+const event = createMockHostEvent();
 // The source is immutable after beforeAll; reuse its real Git advertisement.
 let sourceRefs: string;
 let serial = 0;
@@ -229,6 +234,7 @@ async function completeImport() {
 }
 
 beforeAll(async () => {
+  installTestHostEntryUrl();
   fs.mkdirSync(fixture.source);
   git('init', '-q', '--initial-branch=trunk', '--template=');
   fs.writeFileSync(path.join(fixture.source, 'readme.txt'), 'fixture content\n');

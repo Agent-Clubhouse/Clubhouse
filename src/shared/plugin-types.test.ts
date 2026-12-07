@@ -72,6 +72,7 @@ describe('permission hierarchy', () => {
     });
 
     it('classifies elevated permissions correctly', () => {
+      expect(PERMISSION_RISK_LEVELS['storage']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['files']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['files.watch']).toBe('elevated');
       expect(PERMISSION_RISK_LEVELS['terminal']).toBe('elevated');

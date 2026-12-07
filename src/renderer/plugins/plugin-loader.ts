@@ -1019,11 +1019,13 @@ export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFenc
 
   // 4. Check for permission escalation — new elevated/dangerous permissions
   //    require user approval before re-activation.
+  //    'storage' is labelled 'elevated' descriptively, but its update-approval
+  //    behavior is unchanged here pending an owner decision (#1682).
   const oldPerms = new Set(entry.manifest.permissions || []);
   const newPerms = validation.manifest.permissions || [];
   const addedPerms = newPerms.filter((p) => !oldPerms.has(p));
   const escalatedPerms = addedPerms.filter(
-    (p) => PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous'
+    (p) => p !== 'storage' && (PERMISSION_RISK_LEVELS[p] === 'elevated' || PERMISSION_RISK_LEVELS[p] === 'dangerous')
   );
 
   if (escalatedPerms.length > 0) {

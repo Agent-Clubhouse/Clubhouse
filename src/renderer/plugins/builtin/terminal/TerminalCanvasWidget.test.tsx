@@ -143,13 +143,23 @@ it('remounts ShellTerminal on local canvas terminal restart even when spawn reso
   } as unknown as CanvasWidgetComponentProps;
 
   render(<TerminalCanvasWidget {...props} />);
-  await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
-  expect(shellMountSpy).toHaveBeenCalledTimes(1);
+  // 'Running' is committed to the DOM in the same commit that mounts ShellTerminal, but React runs
+  // that mount's passive effect afterwards, so wait for the real effect count, not just the status.
+  await waitFor(() => {
+    expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running');
+    expect(shellMountSpy).toHaveBeenCalledTimes(1);
+  });
   expect(shellUnmountSpy).toHaveBeenCalledTimes(0);
 
   fireEvent.click(screen.getByRole('button', { name: 'Restart terminal' }));
   await waitFor(() => expect(spawnShell).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running'));
+  // The old 'Running' DOM can still be present right after spawn is called, and the replacement's
+  // effect runs after its commit, so wait for the keyed remount's actual unmount/mount counts.
+  await waitFor(() => {
+    expect(shellUnmountSpy).toHaveBeenCalledTimes(1);
+    expect(shellMountSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('canvas-terminal-status')).toHaveTextContent('Running');
+  });
   expect(kill).toHaveBeenCalledTimes(1);
   expect(shellUnmountSpy).toHaveBeenCalledTimes(1);
   expect(shellMountSpy).toHaveBeenCalledTimes(2);

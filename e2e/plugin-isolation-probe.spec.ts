@@ -1,13 +1,16 @@
 /**
- * Throwaway E2E container spike probe (#4939, child issue 1).
+ * E2E container & host-sender guard probe (#4939, child issues 1 & 2).
  *
- * Proves the per-plugin-origin out-of-process iframe (OOPIF) container on real
- * Electron across Linux, macOS and Windows in CI:
+ * Proves the per-plugin-origin out-of-process iframe (OOPIF) container and
+ * main-side `assertHostSender` boundary on real Electron across Linux, macOS
+ * and Windows in CI:
  *   1. Distinct OS PID from the app renderer (and between distinct plugin origins)
  *   2. `window.clubhouse`, `require` and `process` are undefined (no preload in subframes)
  *   3. One-shot MessagePort relay (main -> preload -> host -> runtime iframe) echo round-trip
  *   4. Runtime frame renders into a same-origin sibling surface frame (sharing module state)
  *   5. Strict CSP response header is enforced (blocks eval, inline script, outbound fetch)
+ *   6. Real OOPIF subframe is refused across all 6 guarded host IPC namespaces, while
+ *      existing built-in host flows in the app window continue to work
  *
  * Runs behind `CLUBHOUSE_TEST_PLUGIN_ISOLATION_PROBE=1` (dormant in production
  * and all other specs). CI only; never run locally.
@@ -313,6 +316,101 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
       count: '2',
     });
     expect(runtimeProof.moduleCountAfterClicks).toBe(2);
+
+    // 5. Prove real built-in host IPC flows keep working from the app window,
+    //    while the real OOPIF subframe is refused across all 6 guarded IPC namespaces.
+    const hostFlowProof = await window.evaluate(async () => {
+      const api = (window as unknown as {
+        clubhouse: {
+          plugin: { isSafeModeActive: () => Promise<boolean> };
+          agent: { getOrchestrators: () => Promise<Array<{ id: string }>> };
+          marketplace: { getMarketplaceSettings: () => Promise<{ showBetaPlugins: boolean }> };
+          pty: { getBuffer: (id: string) => Promise<string> };
+        };
+      }).clubhouse;
+      const [safeModeActive, orchestrators, marketplaceSettings, emptyBuffer] = await Promise.all([
+        api.plugin.isSafeModeActive(),
+        api.agent.getOrchestrators(),
+        api.marketplace.getMarketplaceSettings(),
+        api.pty.getBuffer('probe-nonexistent-id'),
+      ]);
+      return {
+        safeModeActive,
+        orchestratorCount: Array.isArray(orchestrators) ? orchestrators.length : -1,
+        hasBetaSetting: typeof marketplaceSettings?.showBetaPlugins === 'boolean',
+        emptyBuffer,
+      };
+    });
+
+    expect(hostFlowProof).toEqual({
+      safeModeActive: false,
+      orchestratorCount: expect.any(Number),
+      hasBetaSetting: true,
+      emptyBuffer: '',
+    });
+    expect(hostFlowProof.orchestratorCount).toBeGreaterThan(0);
+
+    const subframeGuardProof = await electronApp.evaluate(async ({ BrowserWindow }, globalKey) => {
+      const win = BrowserWindow.getAllWindows().find(
+        (candidate) => !candidate.webContents.getURL().startsWith('devtools://'),
+      );
+      if (!win) throw new Error('Main renderer window not found');
+
+      const probe = (globalThis as unknown as Record<string, {
+        invokeRecordedHandlerAsFrame: (
+          channel: string,
+          webContentsId: number,
+          frameUrl: string,
+          args?: unknown[],
+        ) => Promise<{ ok: true; value: unknown } | { ok: false; error: string }>;
+      }>)[globalKey];
+      if (!probe) throw new Error('Plugin isolation probe seam was not installed');
+
+      const mainUrl = win.webContents.mainFrame.url;
+      const subframeUrl = 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html';
+      const guardedChannels: ReadonlyArray<readonly [string, unknown[]]> = [
+        ['plugin:safe-mode-active', []],
+        ['marketplace:get-settings', []],
+        ['file:read', ['probe-refused.txt']],
+        ['pty:get-buffer', ['probe-nonexistent-id']],
+        ['process:exec', [{ projectPath: '.', command: 'echo', args: ['hi'] }]],
+        ['agent:get-orchestrators', []],
+      ];
+
+      const mainFrameResult = await probe.invokeRecordedHandlerAsFrame(
+        'plugin:safe-mode-active',
+        win.webContents.id,
+        mainUrl,
+        [],
+      );
+
+      const subframeResults: Record<string, { ok: boolean; error?: string; value?: unknown }> = {};
+      for (const [channel, args] of guardedChannels) {
+        subframeResults[channel] = await probe.invokeRecordedHandlerAsFrame(
+          channel,
+          win.webContents.id,
+          subframeUrl,
+          args,
+        );
+      }
+
+      return { mainFrameResult, subframeResults };
+    }, PROBE_GLOBAL);
+
+    expect(subframeGuardProof.mainFrameResult).toEqual({ ok: true, value: false });
+    for (const channel of [
+      'plugin:safe-mode-active',
+      'marketplace:get-settings',
+      'file:read',
+      'pty:get-buffer',
+      'process:exec',
+      'agent:get-orchestrators',
+    ]) {
+      expect(subframeGuardProof.subframeResults[channel]).toEqual({
+        ok: false,
+        error: 'IPC request refused: local Clubhouse host window required',
+      });
+    }
   } finally {
     await electronApp.close();
     profile.dispose();
