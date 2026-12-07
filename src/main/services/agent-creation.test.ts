@@ -157,6 +157,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A timed-out test never reaches its own finally.
+  vi.useRealTimers();
   unsubscribe();
   setProducingRuntime(null);
 });
@@ -383,6 +385,7 @@ describe('startDurableCreation (#2226)', () => {
       await vi.advanceTimersByTimeAsync(150);
       // A flush yields to setImmediate before writing; let it finish before release can fold into it.
       await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(configWrites()).toHaveLength(3);
       expect((await getDurableConfig(PROJECT_PATH, started.agentId))?.managed?.blocks).toEqual(['identity']);
     } finally {
       vi.useRealTimers();
