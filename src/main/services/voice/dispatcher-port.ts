@@ -1,0 +1,138 @@
+/**
+ * The only way voice reaches the Dispatcher. It can do four things:
+ *
+ * - send what the person said to the Dispatcher's chat agent, as an ordinary
+ *   chat message with source 'voice' (the same runtime.sendMessage the
+ *   composer uses, never 'user');
+ * - write what the voice model said into that chat as a display-only notice;
+ * - say whether anything is waiting on a person (a permission or question in
+ *   either Dispatcher agent, a grant request, a remote approval), and whether
+ *   the Dispatcher asked it, without reading it;
+ * - say whether a Dispatcher chat turn carries a given message;
+ * - pass on the Dispatcher agents' chat events.
+ *
+ * It can't answer anything. Permissions, questions, grants and every other
+ * Needs-you item are answered only by a person clicking in Clubhouse; the
+ * voice code has no call that reaches them. voice-approval-boundary.test.ts
+ * and the ESLint block for src/main/services/voice/** hold that in place.
+ */
+import type { ChatEvent, ContentBlock, MessageDelivery } from '../../../shared/chat';
+import { getAgentRuntime } from '../agent-runtime';
+import { onChatEvent } from '../agent-runtime/chat-event-bus';
+import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
+import { getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { personWaitingCount } from '../person-waiting';
+
+export type DispatcherRole = 'chat' | 'controller';
+export type PersonWaiting = 'dispatcher' | 'elsewhere' | null;
+
+/** What came of sending the person's words. */
+export type VoiceSendOutcome =
+  | { kind: 'sent'; messageId?: string; delivery?: MessageDelivery }
+  /** The Dispatcher is off or its chat isn't running. */
+  | { kind: 'unavailable' }
+  /** A slash command: those are typed, never spoken. */
+  | { kind: 'slash' }
+  /** A revert of the chat's changes is running; the typed composer waits too. */
+  | { kind: 'reverting' };
+
+export interface VoiceDispatcherPort {
+  /** The Dispatcher is turned on and its chat agent is running. Voice won't start otherwise. */
+  available(): boolean;
+  /**
+   * Send the person's words to the Dispatcher's chat agent. Queued behind the
+   * current turn, never steered into it, while a turn runs or anything waits
+   * on a person.
+   */
+  sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
+  /**
+   * Show voice talk in the Dispatcher chat: 'said' for what the voice model
+   * said, 'heard' for words of the person's that went to nobody. Display
+   * only: the agent never receives it.
+   */
+  addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
+  /**
+   * Whether anything waits on a person: 'dispatcher' when either Dispatcher
+   * agent asked (its permission or question, a grant or remote approval it
+   * requested), 'elsewhere' when only other agents did, null when nothing does.
+   */
+  waitingOnPerson(): PersonWaiting;
+  /** Whether the Dispatcher chat's turn carries this message (it started the turn, or joined it). */
+  turnCarries(turnId: string, messageId: string): boolean;
+  onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
+}
+
+export const VOICE_NOTE_CODES = { said: 'voice_reply', heard: 'voice_heard' } as const;
+const NOTE_PREFIX = { said: 'Voice: ', heard: 'You (spoken): ' } as const;
+const NOTE_MAX_CHARS = 4_000;
+/** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
+const LEADING_BLANKS = /^[\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/;
+
+function chatRuntime(agentId: string | null) {
+  const runtime = agentId ? getAgentRuntime(agentId) : undefined;
+  return runtime && runtime.kind === 'chat' ? runtime : undefined;
+}
+
+function waiting(agentId: string | null): boolean {
+  const snapshot = chatRuntime(agentId)?.getPendingSnapshot?.();
+  return !!snapshot && (snapshot.pendingPermissionIds.length > 0 || snapshot.pendingQuestionIds.length > 0);
+}
+
+/** A slash command, however it was spoken or transcribed (leading spaces, full-width slash). */
+function isSlashCommand(text: string): boolean {
+  const start = text.replace(LEADING_BLANKS, '');
+  return start.startsWith('/') || start.startsWith('\uFF0F');
+}
+
+export function createDispatcherPort(): VoiceDispatcherPort {
+  const port: VoiceDispatcherPort = {
+    available() {
+      return isDispatcherEnabled() && !!chatRuntime(getDispatcherChatAgentId());
+    },
+    async sendVoiceMessage(text) {
+      // Checked on every message: the Dispatcher can be turned off mid-call.
+      const chatId = getDispatcherChatAgentId();
+      const runtime = isDispatcherEnabled() ? chatRuntime(chatId) : undefined;
+      if (!runtime || !chatId) return { kind: 'unavailable' };
+      if (isSlashCommand(text)) return { kind: 'slash' };
+      // The same wait the typed composer has: the agent would edit files the revert is restoring.
+      if (await isRevertRunning(chatId)) return { kind: 'reverting' };
+      const content: ContentBlock[] = [{ type: 'text', text }];
+      // The words wait for the current turn to end instead of joining it: a
+      // new utterance is never dropped, and while a person is being asked
+      // something it can't be taken as the answer.
+      const busy = port.waitingOnPerson() === 'dispatcher' || !!runtime.getPendingSnapshot?.()?.hasActiveTurn;
+      const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
+      return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
+    },
+    async addVoiceNote(kind, text) {
+      const runtime = chatRuntime(getDispatcherChatAgentId());
+      const said = kind === 'said';
+      await runtime?.addNotice?.({
+        level: 'info',
+        code: said ? VOICE_NOTE_CODES.said : VOICE_NOTE_CODES.heard,
+        message: `${said ? NOTE_PREFIX.said : NOTE_PREFIX.heard}${text.slice(0, NOTE_MAX_CHARS)}`,
+      });
+    },
+    waitingOnPerson() {
+      const chatId = getDispatcherChatAgentId();
+      const coordinatorId = getDispatcherAgentId();
+      if (waiting(chatId) || waiting(coordinatorId)) return 'dispatcher';
+      const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
+      return count.mine > 0 ? 'dispatcher' : count.others > 0 ? 'elsewhere' : null;
+    },
+    turnCarries(turnId, messageId) {
+      const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
+      return inputs.some((input) => input.messageId === messageId);
+    },
+    onDispatcherEvent(listener) {
+      return onChatEvent((event) => {
+        const chatId = getDispatcherChatAgentId();
+        const coordinatorId = getDispatcherAgentId();
+        if (chatId && event.agentId === chatId) listener(event, 'chat');
+        else if (coordinatorId && event.agentId === coordinatorId) listener(event, 'controller');
+      });
+    },
+  };
+  return port;
+}

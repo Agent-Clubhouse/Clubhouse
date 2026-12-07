@@ -733,6 +733,7 @@ Decide who it is from in this order. The first match wins.
 | Message | Reads as |
 |---|---|
 | `source` is `user` or `annex` | You. The text is never parsed, whatever it looks like. |
+| `source` is `voice` | You, spoken: "you · Spoken". Words said to the Dispatcher in a voice call on the desktop. The text is never parsed. |
 | `routed` has parts | One entry per part, in order. |
 | `source` is `system` | Clubhouse. |
 | `source` is `group_project` | "Group project", no avatar. |

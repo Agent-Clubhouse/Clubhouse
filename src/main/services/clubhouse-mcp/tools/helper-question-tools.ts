@@ -260,6 +260,13 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
     return textResult(`Passed ${entry.helperName}'s question to the user. ${entry.helperName} waits for their answer.`);
   }
 
+  // Spoken words never answer for the person: a turn that only voice started passes the question on instead.
+  if (startedOnlyByVoice(agentId)) {
+    throw new QuestionToolError(
+      `This turn came from voice, and spoken requests don't answer helper questions. Call answer_helper_question with escalate: true so the user answers ${entry.helperName} in Clubhouse.`,
+    );
+  }
+
   const answers = parseHelperAnswers(entry.questions, args);
   try { await runtime.answerQuestion(entry.requestId, answers); }
   catch (error) {
@@ -272,6 +279,12 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
   routed.delete(id);
   appLog('core:mcp', 'info', 'answer_helper_question: answered', { meta: { agentId, helperId: entry.helperId, questionId: id } });
   return textResult(`Answered. ${entry.helperName} carries on.`);
+}
+
+/** Every message the parent's running turn carries came from voice. */
+function startedOnlyByVoice(agentId: string): boolean {
+  const sources = getAgentRuntime(agentId)?.getCurrentTurnSources?.();
+  return !!sources && sources.size > 0 && [...sources].every((source) => source === 'voice');
 }
 
 async function parentNameOf(agentId: string): Promise<string | undefined> {

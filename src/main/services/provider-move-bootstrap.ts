@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { app } from 'electron';
-import type { ChatEvent, MessageSource, PreservedQueuedMessage } from '../../shared/chat';
+import { MESSAGE_SOURCES, type ChatEvent, type MessageSource, type PreservedQueuedMessage } from '../../shared/chat';
 import type { ProviderMoveProvenance } from '../../shared/types';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import { chatTranscriptHead, chatTranscriptRoot, readChatTranscript, transcriptPath } from './agent-runtime/chat-transcript';
@@ -27,7 +27,8 @@ const TAIL_EVENTS_TO_READ = 250;
 const MAX_PRESERVED_MESSAGE_CHARS = 1_000;
 export const MAX_PRESERVED_FILE_BYTES = 32 * 1024;
 const PRESERVED_QUEUE_FILENAME = 'preserved-queue.json';
-const VALID_SOURCES: ReadonlySet<string> = new Set(['user', 'mission', 'mcp', 'shoulder_tap', 'group_project', 'annex', 'system', 'action']);
+// Every source, so none is rewritten to 'user' (a spoken message stays 'voice').
+const VALID_SOURCES: ReadonlySet<string> = new Set(MESSAGE_SOURCES);
 
 // eslint-disable-next-line no-control-regex -- Bootstrap transcript text must strip terminal escapes and nonprinting controls before redaction.
 const ANSI_AND_CONTROL = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;

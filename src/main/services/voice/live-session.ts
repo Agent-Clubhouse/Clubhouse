@@ -152,7 +152,8 @@ async function readCapped(res: Response, maxBytes: number): Promise<{ text: stri
 /** Cut to at most `max` UTF-16 units without splitting a surrogate pair. */
 function cutText(text: string, max: number): string {
   if (text.length <= max) return text;
-  const end = /[\uD800-\uDBFF]/.test(text[max - 1]) ? max - 1 : max;
+  const high = text.charCodeAt(max - 1);
+  const end = high >= 0xd800 && high <= 0xdbff ? max - 1 : max;
   return text.slice(0, end);
 }
 

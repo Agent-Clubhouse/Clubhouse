@@ -305,6 +305,15 @@ it('shows an empty response as a quiet notice rather than a failed turn (#3284)'
   expect(screen.queryByText('Turn failed')).toBeNull();
 });
 
+it('marks voice talk in the chat with a mic, not the alert icon', () => {
+  const note = (code: string, id: string): NoticeItem => ({ id, sessionId: 's', seq: 1, ts: 1, kind: 'notice', level: 'info', code, message: id });
+  render(<>{['voice_reply', 'voice_heard', 'empty_response'].map((code) => <NoticeRow key={code} item={note(code, code)} />)}</>);
+  const icon = (code: string) => screen.getByText(code).parentElement!.querySelector('svg')!.innerHTML;
+  expect(icon('voice_reply')).toBe(icon('voice_heard'));
+  expect(icon('voice_reply')).not.toBe(icon('empty_response'));
+  expect(icon('voice_reply')).toContain('rect');
+});
+
 it('restores an Action summary and uses Settings navigation and the user turn-off path', async () => {
   let enabled = true;
   window.clubhouse.actions.list = vi.fn(async () => [{ id: 'a1', enabled } as import('../../../../shared/actions').ActionView]);

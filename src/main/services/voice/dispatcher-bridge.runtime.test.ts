@@ -1,0 +1,206 @@
+/**
+ * The voice bridge over the real chat stack: ChatAgentRuntime with the real
+ * Claude driver (scripted ClaudeTransport, as in the lifecycle conformance
+ * suite) and the real Codex driver (scripted app-server), the real Dispatcher
+ * port and the real chat event bus. Only the registries around them are
+ * mocked. Each delegation must be answered by the turn its own message
+ * started, however the provider queues it, and by nothing else.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('child_process')>(), spawn: vi.fn() }));
+vi.mock('../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
+const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => registry.runtimes.get(id) }));
+vi.mock('../dispatcher/dispatcher-service', () => ({
+  getDispatcherChatAgentId: () => 'dispatcher-chat',
+  getDispatcherAgentId: () => 'dispatcher',
+  isDispatcherEnabled: () => true,
+}));
+vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
+
+import { spawn } from 'child_process';
+import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
+import { ClaudeChatDriver } from '../../chat/claude/driver';
+import type { ClaudeChatEvent, ClaudeChatEventBody } from '../../chat/claude/events';
+import type { ClaudeTransport, ClaudeUserInput } from '../../chat/claude/transport';
+import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
+import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
+import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
+import { createCodexAppServer } from '../agent-runtime/lifecycle-conformance/codex-app-server-fake';
+import type { ChatDriver } from '../../../shared/chat';
+import type { LiveServerEvent } from './live-protocol';
+import type { LiveSessionClosed } from './live-session';
+import { createDispatcherPort } from './dispatcher-port';
+import { CHECKING_LINE, NO_ANSWER_LINE, VoiceDispatcherBridge, type VoiceLiveSession } from './dispatcher-bridge';
+
+const AGENT = 'dispatcher-chat';
+
+/** The Claude CLI side, as normalized transport events (as in claude-driver.conformance.test.ts). */
+class ScriptedClaudeTransport implements ClaudeTransport {
+  readonly kind = 'sdk' as const;
+  readonly sent: ClaudeUserInput[] = [];
+  readonly sessionId = 'claude-session-1';
+  private readonly queue = new AsyncQueue<ClaudeChatEvent>();
+  private seq = 0;
+  private n = 0;
+  get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
+  emit(body: ClaudeChatEventBody): void { this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent); }
+  async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
+  send(input: ClaudeUserInput): void { this.sent.push(input); }
+  respondToPermission(): void {}
+  async interrupt(): Promise<void> {}
+  async setPermissionMode(): Promise<void> {}
+  async setModel(): Promise<void> {}
+  async setEffort(): Promise<void> {}
+  async appliedSettings() { return {}; }
+  async close(): Promise<void> { this.queue.finish(); }
+  /** The CLI answers the turn it is running and ends it. A queued message's turn opens this way too. */
+  answer(text: string): void {
+    this.emit({ kind: 'message', messageId: `m${++this.n}`, text });
+    this.emit({ kind: 'turn_ended', subtype: 'success', isError: false, stopReason: 'end_turn' } as ClaudeChatEventBody);
+  }
+}
+
+class FakeLive implements VoiceLiveSession {
+  readonly spoken: Array<{ delegationId: string; content: string }> = [];
+  private readonly events = new Set<(e: LiveServerEvent) => void>();
+  onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
+  onClosed(_l: (c: LiveSessionClosed) => void) { return () => undefined; }
+  appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
+  ask(id: string, words: string) {
+    for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
+    for (const l of this.events) l({ type: 'session.delegation.created', delegationId: id, target: 'client' } as LiveServerEvent);
+  }
+  linesFor(id: string) { return this.spoken.filter((s) => s.delegationId === id).map((s) => s.content); }
+}
+
+async function settle(times = 20): Promise<void> {
+  for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
+}
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 5 });
+
+let runtime: ChatAgentRuntime;
+let live: FakeLive;
+let bridge: VoiceDispatcherBridge;
+let timers: Array<() => void>;
+
+async function open(driver: ChatDriver): Promise<void> {
+  runtime = new ChatAgentRuntime({
+    agentId: AGENT, provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+    startSession: (resumeNativeSessionId, signal) => driver.start({
+      agentId: AGENT, provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
+    }),
+  });
+  registry.runtimes.set(AGENT, runtime);
+  await runtime.start();
+  await settle();
+  live = new FakeLive();
+  timers = [];
+  bridge = new VoiceDispatcherBridge(live, createDispatcherPort(), { setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => undefined });
+}
+
+beforeEach(() => { registry.runtimes.clear(); });
+afterEach(async () => {
+  await bridge?.stop();
+  await runtime?.stop?.();
+  removeAllChatEventListeners();
+});
+
+describe('over the real runtime and Claude driver', () => {
+  let transport: ScriptedClaudeTransport;
+  beforeEach(async () => {
+    await open(new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) }));
+  });
+
+  it('an idle prompt is answered by its own turn', async () => {
+    live.ask('item_1', 'what is running');
+    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['what is running']));
+    transport.answer('Two helpers are running.');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
+  });
+
+  it('a voice message queued behind a typed turn is answered by its own turn, not the typed one', async () => {
+    await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
+    await until(() => expect(runtime.getState()).toBe('running'));
+    live.ask('item_1', 'and the build');
+    await until(() => expect(transport.sent.map((s) => [s.text, s.priority])).toEqual([['typed question', undefined], ['and the build', 'later']]));
+    transport.answer('Typed answer.');
+    await settle();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    // The CLI runs the queued message as a turn of its own.
+    transport.answer('The build is green.');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green.']));
+  });
+
+  it('a typed turn after a voice turn is not taken as an answer', async () => {
+    live.ask('item_1', 'what is running');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.answer('Nothing is running.');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Nothing is running.']));
+    await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
+    transport.answer('Typed answer.');
+    await settle();
+    live.ask('item_2', 'anything else');
+    await until(() => expect(transport.sent).toHaveLength(3));
+    transport.answer('No.');
+    await until(() => expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'No.']));
+    expect(live.spoken.map((s) => s.content)).not.toContain('Typed answer.');
+  });
+
+  it('after a timeout, the late answer goes to nobody and the next delegation gets its own', async () => {
+    await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
+    await until(() => expect(runtime.getState()).toBe('running'));
+    live.ask('item_1', 'and the build');
+    await until(() => expect(transport.sent).toHaveLength(2));
+    timers[0]();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+    transport.answer('Typed answer.');
+    transport.answer('Late build answer.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await settle();
+    live.ask('item_2', 'what now');
+    await until(() => expect(transport.sent).toHaveLength(3));
+    transport.answer('Now this.');
+    await until(() => expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Now this.']));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+    expect(live.spoken.map((s) => s.content)).not.toContain('Late build answer.');
+  });
+});
+
+describe('over the real runtime and Codex driver (client queue, turn receipts)', () => {
+  let server: ReturnType<typeof createCodexAppServer>;
+  beforeEach(async () => {
+    vi.mocked(spawn).mockImplementation((() => (server = createCodexAppServer()).proc) as never);
+    await open(new CodexChatDriver());
+  });
+  const turnStarts = () => server.control.received();
+
+  it('an idle prompt is answered by its own turn', async () => {
+    live.ask('item_1', 'what is running');
+    await until(() => expect(turnStarts()).toBe(1));
+    await server.control.beginTurn();
+    server.say('Two helpers are running.');
+    await server.control.endTurn('end_turn');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
+  });
+
+  it('a voice message queued behind a typed turn is answered by its own turn, not the typed one', async () => {
+    await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
+    await server.control.beginTurn();
+    await until(() => expect(runtime.getState()).toBe('running'));
+    live.ask('item_1', 'and the build');
+    await until(() => expect(runtime.getPendingSnapshot().queuedMessages).toHaveLength(1));
+    server.say('Typed answer.');
+    await server.control.endTurn('end_turn');
+    await until(() => expect(turnStarts()).toBe(2));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    await server.control.beginTurn();
+    server.say('The build is green.');
+    await server.control.endTurn('end_turn');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green.']));
+  });
+});

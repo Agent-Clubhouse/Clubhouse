@@ -160,7 +160,7 @@ function closeHandoffFixture(current: CheckpointFixtureLifetime, resources: Hand
   return current.close(() => Promise.resolve(), () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-    for (const directory of resources.directories) fs.rmSync(directory, { recursive: true, force: true });
+    for (const directory of resources.directories) removeTestTempDirSync(directory);
   });
 }
 
