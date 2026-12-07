@@ -135,6 +135,30 @@ describe('plugin-broker-protocol (#4939 step 3)', () => {
 
       expect(estimateBrokerPayloadBytes({ fn: () => {} }, 10_000)).toBeNull();
     });
+
+    it('rejects non-plain structured-cloneable objects (Map, Set, RegExp, Error) and charges full backing buffers for typed-array views', () => {
+      const bigMap = new Map<string, string>([['k', 'x'.repeat(1024)]]);
+      const bigSet = new Set<string>(['y'.repeat(1024)]);
+      const bigRegex = new RegExp('z'.repeat(1024));
+      const bigError = new Error('e'.repeat(1024));
+
+      expect(estimateBrokerPayloadBytes({ payload: bigMap }, PLUGIN_BROKER_LIMITS.MAX_REQUEST_BYTES)).toBeNull();
+      expect(estimateBrokerPayloadBytes({ payload: bigSet }, PLUGIN_BROKER_LIMITS.MAX_REQUEST_BYTES)).toBeNull();
+      expect(estimateBrokerPayloadBytes({ payload: bigRegex }, PLUGIN_BROKER_LIMITS.MAX_REQUEST_BYTES)).toBeNull();
+      expect(estimateBrokerPayloadBytes({ payload: bigError }, PLUGIN_BROKER_LIMITS.MAX_REQUEST_BYTES)).toBeNull();
+
+      // 1-byte Uint8Array view over a 50 MB backing ArrayBuffer must charge the 50 MB buffer
+      const backing50Mb = new ArrayBuffer(50 * 1024 * 1024);
+      const tinyView = new Uint8Array(backing50Mb, 0, 1);
+      expect(tinyView.byteLength).toBe(1);
+      expect(estimateBrokerPayloadBytes({ view: tinyView }, PLUGIN_BROKER_LIMITS.MAX_REQUEST_BYTES)).toBeNull();
+
+      // A small self-contained view stays within budget
+      const smallView = new Uint8Array(new ArrayBuffer(32), 0, 16);
+      const smallBytes = estimateBrokerPayloadBytes({ view: smallView }, 1024);
+      expect(smallBytes).not.toBeNull();
+      expect(smallBytes!).toBeGreaterThanOrEqual(32);
+    });
   });
 
   describe('namespace guards', () => {

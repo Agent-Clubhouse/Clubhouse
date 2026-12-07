@@ -444,7 +444,7 @@ export class PluginBroker {
       void this.handlePortMessage(port1, event?.data);
     };
     const onClose = () => {
-      this.cleanupBinding(port1);
+      this.handlePortClosed(port1);
     };
     binding.onMessage = onMessage;
     binding.onClose = onClose;
@@ -473,6 +473,10 @@ export class PluginBroker {
       return this.portsByPlugin.get(pluginId)?.size ?? 0;
     }
     return this.portBindings.size;
+  }
+
+  getPendingHostForwardCount(): number {
+    return this.pendingHostForwards.size;
   }
 
   revokePort(port: BrokerMessagePort, reason: PluginBrokerRevokeReason = 'manual'): boolean {
@@ -681,7 +685,15 @@ export class PluginBroker {
 
     // 10. Conditional permission check (if declared)
     if (definition.conditionalPermissions) {
-      const conditional = definition.conditionalPermissions(validatedParams);
+      let conditional: readonly PluginPermission[];
+      try {
+        conditional = definition.conditionalPermissions(validatedParams);
+      } catch {
+        // telemetry-exempt: conditional permission resolver failure is recorded via structured refusal log
+        return this.respondError(port, request.id, 'internal_error', 'internal_error', {
+          method: definition.method,
+        });
+      }
       for (const perm of conditional) {
         if (!hasBrokerPermission(liveness.manifest, perm)) {
           return this.respondError(port, request.id, 'permission_denied', 'permission_denied', {
@@ -856,6 +868,18 @@ export class PluginBroker {
         reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
       }
     });
+  }
+
+  private handlePortClosed(port: BrokerMessagePort): void {
+    const binding = this.portBindings.get(port);
+    if (binding) {
+      binding.revoked = true;
+      if (binding.onMessage) port.removeListener?.('message', binding.onMessage);
+      if (binding.onClose) port.removeListener?.('close', binding.onClose);
+    }
+    this.revokedPorts.add(port);
+    this.cleanupBinding(port);
+    this.rejectPendingHostForwardsForPort(port);
   }
 
   private rejectPendingHostForwardsForPort(port: BrokerMessagePort): void {

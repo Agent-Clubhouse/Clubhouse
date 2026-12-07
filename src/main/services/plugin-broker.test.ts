@@ -4,6 +4,7 @@ vi.mock('./log-service', () => ({
   appLog: vi.fn(),
 }));
 
+import { MessageChannelMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import type { PluginManifest, PluginPermission } from '../../shared/plugin-types';
 import {
@@ -739,6 +740,71 @@ describe('PluginBroker core (#4939 step 3)', () => {
       expect(overRes).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
       expect(handler).toHaveBeenCalledOnce();
     });
+
+    it('refuses Map, Set, RegExp, Error, and 1-byte typed-array views over a 50 MB buffer', async () => {
+      const handler = vi.fn(() => 'ok');
+      broker.registerMethod({
+        method: 'test.structured',
+        route: 'broker-main',
+        permissions: [],
+        validateParams: (raw) => raw,
+        handler,
+      });
+
+      const portA = broker.mintPort({ pluginId: 'plugin-a' }).port;
+      const payloads: Array<[string, unknown]> = [
+        ['map', new Map([['big', 'a'.repeat(512 * 1024)]])],
+        ['set', new Set(['b'.repeat(512 * 1024)])],
+        ['regexp', new RegExp('c'.repeat(512 * 1024))],
+        ['error', new Error('d'.repeat(512 * 1024))],
+        ['slice-50mb', new Uint8Array(new ArrayBuffer(50 * 1024 * 1024), 0, 1)],
+      ];
+
+      for (const [label, payload] of payloads) {
+        const res = await sendRpc(portA, {
+          v: 1,
+          type: 'request',
+          id: `bypass-${label}`,
+          method: 'test.structured',
+          params: { payload },
+        });
+        expect(res, label).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('catches errors thrown by conditionalPermissions and returns an internal_error refusal without leaking details', async () => {
+      const handler = vi.fn(() => 'ok');
+      broker.registerMethod({
+        method: 'test.cond.throw',
+        route: 'broker-main',
+        permissions: [],
+        conditionalPermissions: () => {
+          throw new Error('CONDITIONAL_SECRET_DETAILS');
+        },
+        validateParams: (raw) => raw,
+        handler,
+      });
+
+      const portA = broker.mintPort({ pluginId: 'plugin-a' }).port;
+      const res = await sendRpc(portA, {
+        v: 1,
+        type: 'request',
+        id: 'cond-err-1',
+        method: 'test.cond.throw',
+        params: { ok: true },
+      });
+
+      expect(res).toEqual({
+        v: 1,
+        type: 'response',
+        id: 'cond-err-1',
+        ok: false,
+        error: { code: 'internal_error', message: 'Broker request failed' },
+      });
+      expect(handler).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('CONDITIONAL_SECRET_DETAILS');
+    });
   });
 
   // ── Structured refusal logs carry NO values/keys/paths ───────────────
@@ -923,6 +989,96 @@ describe('PluginBroker core (#4939 step 3)', () => {
         ok: false,
         error: { code: 'host_unavailable' },
       });
+    });
+
+    it('settles pending host forwards and frees slots immediately when peer closes port2', async () => {
+      const singleSlotBroker = buildBroker({
+        maxPendingHostForwards: 1,
+      });
+      singleSlotBroker.registerMethod({
+        method: 'test.ui.notice',
+        route: 'broker-host',
+        permissions: ['notifications'],
+        validateParams: (raw) => raw,
+      });
+      manifests.set('plugin-b', makeManifest('plugin-b', ['notifications']));
+
+      const mintedA = singleSlotBroker.mintPort({ pluginId: 'plugin-a' });
+      const pairA = createdPairs[createdPairs.length - 1];
+      const mintedB = singleSlotBroker.mintPort({ pluginId: 'plugin-b' });
+
+      // Start an in-flight broker-host call on plugin-a (occupies the single slot)
+      const inFlight = singleSlotBroker.handlePortMessage(pairA.mainPort, {
+        v: 1,
+        type: 'request',
+        id: 'peer-close-1',
+        method: 'test.ui.notice',
+        params: { message: 'hanging' },
+      });
+      await vi.waitFor(() => expect(hostSent).toHaveLength(1));
+      expect(singleSlotBroker.getPendingHostForwardCount()).toBe(1);
+
+      // Peer closes port2 -> port1 receives 'close' and immediately cleans up
+      mintedA.port.close();
+
+      await expect(inFlight).resolves.toBeNull();
+      expect(singleSlotBroker.getPendingHostForwardCount()).toBe(0);
+      expect(singleSlotBroker.getActivePortCount('plugin-a')).toBe(0);
+
+      // Late delivery on port1 after peer close is refused with port_revoked
+      await expect(singleSlotBroker.handlePortMessage(pairA.mainPort, {
+        v: 1,
+        type: 'request',
+        id: 'peer-close-2',
+        method: 'test.ui.notice',
+        params: { message: 'late' },
+      })).resolves.toMatchObject({ ok: false, error: { code: 'port_revoked' } });
+
+      // The single pendingHostForwards slot is immediately reusable by plugin-b
+      const bPromise = sendRpc(mintedB.port, {
+        v: 1,
+        type: 'request',
+        id: 'b-reuse-1',
+        method: 'test.ui.notice',
+        params: { message: 'from b' },
+      });
+      await vi.waitFor(() => expect(hostSent).toHaveLength(2));
+      expect(singleSlotBroker.handleHostForwardReply(42, {
+        v: 1,
+        requestId: hostSent[1].payload.requestId,
+        ok: true,
+        result: 'b-ok',
+      })).toBe(true);
+      await expect(bPromise).resolves.toMatchObject({ ok: true, result: 'b-ok' });
+    });
+  });
+
+  // ── Electron mock MessageChannelMain fidelity ────────────────────────
+
+  describe('electron mock MessageChannelMain fidelity', () => {
+    it('buffers messages until start() and delivers peer close asynchronously after queued messages', async () => {
+      const { port1, port2 } = new MessageChannelMain();
+      const events: string[] = [];
+
+      port2.on('message', (ev) => {
+        events.push(`msg:${String((ev as { data: unknown }).data)}`);
+      });
+      port2.on('close', () => {
+        events.push('close');
+      });
+
+      port1.postMessage('first');
+      port1.postMessage('second');
+      port1.close();
+
+      // Flush microtasks without calling port2.start(): nothing must be delivered yet
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(events).toEqual([]);
+
+      // Calling port2.start() drains queued messages in FIFO order, then peer close
+      port2.start();
+      expect(events).toEqual(['msg:first', 'msg:second', 'close']);
     });
   });
 });

@@ -46,32 +46,77 @@ vi.mock('./log-service', () => ({
 
 /**
  * Adapt a real Node `worker_threads.MessagePort` to Electron's `MessagePortMain`
- * event shape (`message` listener receives `{ data }`). Preserves real V8
- * structured-clone serialization, async delivery, and native port teardown.
+ * contract:
+ * - Delivers `message` events as `{ data }` after real V8 structured cloning.
+ * - Buffers incoming messages until `start()` is explicitly called (Node's
+ *   `worker_threads.MessagePort` implicitly starts on `.on('message')` and
+ *   `.addEventListener('message')`, so buffering here ensures a missing
+ *   `port.start()` fails the test just like Electron's `MessagePortMain`).
+ * - Delivers peer `'close'` after already-queued messages have been drained.
  */
 function adaptNodeMessagePort(nodePort: MessagePort): BrokerMessagePort {
-  const listenerMap = new WeakMap<(...args: unknown[]) => void, (data: unknown) => void>();
+  const messageListeners = new Set<(event: { data: unknown }) => void>();
+  const closeListeners = new Set<() => void>();
+  const queue: Array<{ data: unknown }> = [];
+  let started = false;
+  let closed = false;
+  let peerClosed = false;
+
+  const emitClose = () => {
+    for (const fn of [...closeListeners]) fn();
+  };
+
+  nodePort.on('message', (data: unknown) => {
+    if (closed) return;
+    if (started) {
+      for (const fn of [...messageListeners]) fn({ data });
+    } else {
+      queue.push({ data });
+    }
+  });
+
+  nodePort.on('close', () => {
+    if (closed || peerClosed) return;
+    peerClosed = true;
+    if (started) {
+      emitClose();
+    }
+  });
+
   const port: BrokerMessagePort = {
     postMessage: (message: unknown) => nodePort.postMessage(message),
-    start: () => nodePort.start(),
-    close: () => nodePort.close(),
+    start: () => {
+      if (started || closed) return;
+      started = true;
+      nodePort.start();
+      while (queue.length > 0 && !closed) {
+        const next = queue.shift()!;
+        for (const fn of [...messageListeners]) fn(next);
+      }
+      if (peerClosed && !closed) {
+        emitClose();
+      }
+    },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      queue.length = 0;
+      nodePort.close();
+      emitClose();
+    },
     on: (event: 'message' | 'close', listener: ((event: { data: unknown }) => void) | (() => void)) => {
       if (event === 'message') {
-        const msgListener = listener as (event: { data: unknown }) => void;
-        const wrapped = (data: unknown) => msgListener({ data });
-        listenerMap.set(msgListener as (...args: unknown[]) => void, wrapped);
-        nodePort.on('message', wrapped);
+        messageListeners.add(listener as (event: { data: unknown }) => void);
       } else {
-        nodePort.on('close', listener as () => void);
+        closeListeners.add(listener as () => void);
       }
       return port;
     },
     removeListener: (event: 'message' | 'close', listener: ((event: { data: unknown }) => void) | (() => void)) => {
       if (event === 'message') {
-        const wrapped = listenerMap.get(listener as (...args: unknown[]) => void);
-        if (wrapped) nodePort.off('message', wrapped);
+        messageListeners.delete(listener as (event: { data: unknown }) => void);
       } else {
-        nodePort.off('close', listener as () => void);
+        closeListeners.delete(listener as () => void);
       }
       return port;
     },
@@ -390,5 +435,87 @@ describe('PluginBroker — real-module integration (#4939 step 3)', () => {
 
     // Host sender gets a dormant no-op (false)
     expect(replyHandler!(createMockHostEvent(), { v: 1, requestId: 'r1', ok: true })).toBe(false);
+  });
+
+  it('buffers real MessageChannel deliveries until start() and cleans up port1 and pending forwards on peer close', async () => {
+    const forwarded: PluginBrokerHostForwardRequest[] = [];
+    const broker = new PluginBroker({
+      enabled: true,
+      maxPendingHostForwards: 1,
+      createChannel: createRealNodeMessageChannel,
+      getHostWebContents: () => ({
+        id: 77,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        send: (_channel: string, payload: unknown) => {
+          forwarded.push(payload as PluginBrokerHostForwardRequest);
+        },
+      }),
+    });
+
+    let pingCalls = 0;
+    broker.registerMethod({
+      method: 'integration.ping',
+      route: 'broker-main',
+      permissions: [],
+      validateParams: () => ({}),
+      handler: (ctx) => {
+        pingCalls++;
+        return { pluginId: ctx.pluginId };
+      },
+    });
+    broker.registerMethod({
+      method: 'integration.host.hang',
+      route: 'broker-host',
+      permissions: ['notifications'],
+      validateParams: () => ({}),
+    });
+
+    const alpha = broker.mintPort({ pluginId: 'plugin-alpha', projectId: 'proj-1' });
+    openPorts.push(alpha.port);
+
+    // Do NOT call alpha.port.start() yet: response must remain buffered even after main replies
+    const received: unknown[] = [];
+    alpha.port.on('message', (ev) => received.push(ev.data));
+    alpha.port.postMessage({
+      v: PLUGIN_BROKER_PROTOCOL_VERSION,
+      type: 'request',
+      id: 'pre-start-1',
+      method: 'integration.ping',
+    });
+
+    await vi.waitFor(() => expect(pingCalls).toBe(1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(received).toEqual([]);
+
+    // Once start() is called, the buffered response delivers immediately
+    alpha.port.start();
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toEqual({
+      v: 1,
+      type: 'response',
+      id: 'pre-start-1',
+      ok: true,
+      result: { pluginId: 'plugin-alpha' },
+    });
+
+    // Start a hanging broker-host forward occupying the single slot, then close peer port2
+    alpha.port.postMessage({
+      v: PLUGIN_BROKER_PROTOCOL_VERSION,
+      type: 'request',
+      id: 'hang-1',
+      method: 'integration.host.hang',
+    });
+    await vi.waitFor(() => expect(forwarded).toHaveLength(1));
+    expect(broker.getPendingHostForwardCount()).toBe(1);
+    expect(broker.getActivePortCount('plugin-alpha')).toBe(1);
+
+    alpha.port.close();
+
+    // Peer close propagates over the real MessageChannel and cleans up port1 + pending forwards
+    await vi.waitFor(() => {
+      expect(broker.getActivePortCount('plugin-alpha')).toBe(0);
+      expect(broker.getPendingHostForwardCount()).toBe(0);
+    });
   });
 });

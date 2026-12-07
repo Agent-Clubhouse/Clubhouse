@@ -284,7 +284,8 @@ export function estimateBrokerPayloadBytes(
       return add(obj.byteLength);
     }
     if (ArrayBuffer.isView(obj)) {
-      return add(obj.byteLength);
+      // Structured clone copies the entire backing buffer, not just the view slice.
+      return add(Math.max(obj.byteLength, obj.buffer.byteLength));
     }
     if (obj instanceof Date) {
       return add(26);
@@ -302,12 +303,16 @@ export function estimateBrokerPayloadBytes(
         return true;
       }
 
+      // Reject non-plain structured-cloneable objects (Map, Set, RegExp, Error,
+      // SharedArrayBuffer, class instances, etc.) whose payload is hidden from Object.keys.
+      if (!isPlainRecord(obj)) return false;
+
       if (!add(2)) return false;
-      const keys = Object.keys(obj as Record<string, unknown>);
+      const keys = Object.keys(obj);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
         if (!add(utf8ByteLength(k) + 4)) return false;
-        if (!walk((obj as Record<string, unknown>)[k], depth + 1)) return false;
+        if (!walk(obj[k], depth + 1)) return false;
       }
       return true;
     } finally {
