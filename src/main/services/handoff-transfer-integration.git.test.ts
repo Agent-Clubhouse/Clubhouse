@@ -92,6 +92,6 @@ it.each(['same-machine', 'paired-computer'])('automatically applies a %s accepte
     expect(fs.readdirSync(incoming)).toEqual([]);
     await worker.run(id); expect(wake).toHaveBeenCalledTimes(1);
   } finally { await worker.stop(); await source.close(); }
-}, 60_000);
+});
 
 });
