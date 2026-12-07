@@ -1237,18 +1237,17 @@ describe('canvas main', () => {
       first.unmount(); // flushes the pending save, which is now stuck writing
 
       const readsBefore = storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length;
-      let second!: ReturnType<typeof render>;
-      vi.useFakeTimers();
+      const timers = await import('node:timers/promises');
+      const second = await act(async () => render(React.createElement(canvasModule.MainPanel, { api: setup('proj-card-queue-inflight', storage).api })));
       try {
-        second = await act(async () => render(React.createElement(canvasModule.MainPanel, { api: setup('proj-card-queue-inflight', storage).api })));
-        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+        // One event-loop turn lets any read the remount has queued run.
+        await act(async () => { await timers.setImmediate(); });
         // The remount hasn't read the canvas while the save is still writing.
         expect(storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length).toBe(readsBefore);
       } finally {
-        vi.useRealTimers();
+        release();
       }
 
-      release();
       await waitFor(() => expect(storage.read.mock.calls.filter(([k]) => k === 'canvas-instances').length).toBeGreaterThan(readsBefore));
       await waitFor(() => expect(store.getState().views.find((v) => v.id === cardId)).toBeDefined());
       second.unmount();
