@@ -288,25 +288,31 @@ describe('PluginListSettings', () => {
 
       // Hold the flag write: the handler decides whether to refresh after it.
       let finishWrite!: () => void;
-      const storageWrite = vi.mocked(window.clubhouse.plugin.storageWrite);
-      storageWrite.mockReturnValue(new Promise<void>((resolve) => { finishWrite = resolve; }));
+      const heldWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockReturnValue(heldWrite);
 
-      const toggle = screen.getByRole('switch', { name: 'Allow external plugins' });
-      fireEvent.click(toggle);
+      try {
+        const toggle = screen.getByRole('switch', { name: 'Allow external plugins' });
+        fireEvent.click(toggle);
 
-      expect(toggle).toHaveAttribute('aria-checked', 'false');
-      expect(storageWrite).toHaveBeenCalledExactlyOnceWith({
-        pluginId: '_system',
-        scope: 'global',
-        key: 'external-plugins-enabled',
-        value: false,
-      });
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+        expect(storageWrite).toHaveBeenCalledExactlyOnceWith({
+          pluginId: '_system',
+          scope: 'global',
+          key: 'external-plugins-enabled',
+          value: false,
+        });
 
-      // The handler awaited this promise first, so the rest of it has run by
-      // the time act() returns.
-      await act(async () => { finishWrite(); });
+        // The handler is already awaiting the write, so the rest of it has run
+        // by the time act() returns.
+        await act(async () => { finishWrite(); });
 
-      expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
+        expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
+      } finally {
+        // Release the handler if an assertion above failed first.
+        finishWrite();
+        storageWrite.mockRestore();
+      }
     });
 
     it('passes active project context to refreshCommunityPlugins on auto-discover', async () => {
