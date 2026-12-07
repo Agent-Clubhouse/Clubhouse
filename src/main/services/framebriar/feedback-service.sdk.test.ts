@@ -15,6 +15,7 @@ import { join } from 'path';
 import { setImmediate as nextTurn } from 'timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFramebriar, createOutbox, type Framebriar } from '../../vendor/framebriar/adapters/node/index.mjs';
+import { withTestPhaseDiagnostic } from '../../../../test/test-phase-diagnostic';
 import { asyncOnlySafeStorage, fakeKeychain } from '../../telemetry/__test-utils__/fake-safe-storage';
 import type { FeedbackDiagnostics, FeedbackSendInput, FeedbackSendResult } from '../../../shared/feedback-types';
 import type { FeedbackCorrelationSnapshot } from '../../telemetry/feedback-incident';
@@ -1557,23 +1558,25 @@ describe('the report field with the real SDK', () => {
       expect(h.reports[0].body.id).toBe(id);
     });
 
-    it('a stale token changes nothing, and the refreshed status has the token to ask with', async () => {
+    // Timed out once on a slow Windows runner with nothing to say which step it was on (#4529).
+    // The phases below print only when this test fails.
+    it('a stale token changes nothing, and the refreshed status has the token to ask with', withTestPhaseDiagnostic('sdk-held-stale', async (diagnostic) => {
       const h = harness();
-      await heldReport(h);
+      await diagnostic.step('held.setup', () => heldReport(h));
       const shown = h.service.status().outbox.releaseToken as string;
-      const held = await h.send((await h.capture()).draftId) as { id: string };
+      const held = await diagnostic.step('held.second-save', async () => h.send((await h.capture()).draftId)) as { id: string };
       // A third enrollment holds the second report too, so the shown token no longer matches.
       h.access.redeem = () => json(h.grant(SECOND_TOKEN, 'v'));
-      await h.service.disconnect();
-      await h.service.connect(SECOND_INVITE);
-      await h.settled(2);
+      await diagnostic.step('held.disconnect', () => h.service.disconnect());
+      await diagnostic.step('held.connect', () => h.service.connect(SECOND_INVITE));
+      await diagnostic.step('held.status-wait', () => h.settled(2));
       expect(held.id).toEqual(expect.any(String));
-      const result = await h.service.releaseHeldReports(shown);
+      const result = await diagnostic.step('held.stale-release', () => h.service.releaseHeldReports(shown));
       expect(result).toMatchObject({ released: 0, remaining: 2, failed: 0, code: 'stale-release', status: { outbox: { heldForEnrollment: 2 } } });
       expect(result.status.outbox.releaseToken).toEqual(expect.any(String));
       expect(result.status.outbox.releaseToken).not.toBe(shown);
-      await expect(h.service.releaseHeldReports(result.status.outbox.releaseToken as string)).resolves.toMatchObject({ released: 2, remaining: 0 });
-    });
+      await expect(diagnostic.step('held.fresh-release', () => h.service.releaseHeldReports(result.status.outbox.releaseToken as string))).resolves.toMatchObject({ released: 2, remaining: 0 });
+    }));
 
     it('a second release of the same token is stale', async () => {
       const h = harness();
