@@ -14,6 +14,7 @@
  *    with no node_modules to fall back on.
  *
  * Usage: node scripts/check-claude-sdk-chunk.mjs [--json]
+ * --json prints the report, with the failed checks in `failures`.
  * CI runs it through scripts/check-claude-sdk-chunk.test.ts.
  */
 import { createRequire } from 'node:module';
@@ -145,7 +146,7 @@ export async function checkClaudeSdkChunk() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { report, failures } = await checkClaudeSdkChunk();
   if (process.argv.includes('--json')) {
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ ...report, failures }, null, 2));
   } else if (report.sdkBytes !== undefined) {
     console.log(`${SDK_CHUNK}: ${fmt(report.sdkBytes)} (limit ${fmt(LIMIT_BYTES)}); main entry: ${fmt(report.mainEntryBytes)}`);
     if (report.smoke) console.log(`smoke events: ${report.smoke.kinds.join(' ')}`);

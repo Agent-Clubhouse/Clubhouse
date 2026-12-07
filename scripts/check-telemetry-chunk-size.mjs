@@ -9,6 +9,7 @@
  *    total at most 2 MB for each destination (SDK + that destination).
  *
  * Usage: node scripts/check-telemetry-chunk-size.mjs [--json]
+ * --json prints the report, with the failed checks in `failures`.
  * CI runs it through scripts/check-telemetry-chunk-size.test.ts.
  */
 import { createRequire } from 'node:module';
@@ -131,7 +132,7 @@ export async function checkTelemetryChunks() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { report, failures } = await checkTelemetryChunks();
   if (process.argv.includes('--json')) {
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ ...report, failures }, null, 2));
   } else {
     console.log(`telemetry-sdk: ${fmt(report.sdkBytes)}`);
     for (const [dest, r] of Object.entries(report.destinations)) {

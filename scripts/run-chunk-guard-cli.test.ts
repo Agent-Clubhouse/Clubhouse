@@ -1,0 +1,116 @@
+// The process boundary the webpack chunk guards run behind (#4725). Small
+// stand-in CLIs; the real builds run in the guards' own tests.
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { removeTestTempDir } from '../test/temp-dir';
+import { runChunkGuardCli } from './run-chunk-guard-cli';
+
+const dirs: string[] = [];
+afterEach(async () => { await Promise.all(dirs.splice(0).map(removeTestTempDir)); });
+
+/** A folder holding `guard.mjs` with these lines, to run as the CLI's cwd. */
+function standIn(...lines: string[]): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'chunk-guard-cli-test-'));
+  dirs.push(dir);
+  writeFileSync(path.join(dir, 'guard.mjs'), [
+    "import { spawn } from 'node:child_process';",
+    "import { renameSync, writeFileSync } from 'node:fs';",
+    "import { tmpdir } from 'node:os';",
+    "import path from 'node:path';",
+    ...lines,
+  ].join('\n'));
+  return dir;
+}
+
+// Stand-ins that are meant to be stopped still exit by themselves, so a broken
+// stop fails the test without leaving processes behind. Longer than any wait here.
+const LINGER = 'setTimeout(() => {}, 60_000)';
+const IDLE = `['-e', '${LINGER}']`;
+
+async function expectGone(pid: number): Promise<void> {
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
+}
+
+describe('runChunkGuardCli', () => {
+  it('returns the report from an uninstrumented process with its own temp folder', async () => {
+    const dir = standIn(
+      "writeFileSync(path.join(tmpdir(), 'bundle.js'), '');",
+      "console.log('a build notice');",
+      'console.log(JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(),',
+      '  coverage: process.env.NODE_V8_COVERAGE ?? null, scratch: { dir: tmpdir() } }, null, 2));',
+    );
+    const report = await runChunkGuardCli<{ args: string[]; cwd: string; coverage: string | null; scratch: { dir: string } }>(
+      'guard.mjs',
+      { cwd: dir, env: { ...process.env, NODE_V8_COVERAGE: path.join(dir, 'coverage') } },
+    );
+
+    expect(report.args).toEqual(['--json']);
+    expect(realpathSync.native(report.cwd)).toBe(realpathSync.native(dir));
+    expect(report.coverage).toBeNull();
+    expect(path.basename(report.scratch.dir)).toMatch(/^clubhouse-chunk-guard-/);
+    expect(existsSync(report.scratch.dir)).toBe(false);
+  });
+
+  it('rejects a failing guard with its stderr, and removes its output', async () => {
+    const dir = standIn(
+      "writeFileSync('scratch.txt', tmpdir());",
+      "console.log('{}');",
+      "console.error('::error::planted violation');",
+      'process.exitCode = 1;',
+    );
+
+    await expect(runChunkGuardCli('guard.mjs', { cwd: dir }))
+      .rejects.toThrow(/guard\.mjs exited with code 1[\s\S]*::error::planted violation/);
+    expect(existsSync(readFileSync(path.join(dir, 'scratch.txt'), 'utf8'))).toBe(false);
+  });
+
+  it.each(['', "console.log('built');"])('rejects a zero exit without a report (%j)', async line => {
+    await expect(runChunkGuardCli('guard.mjs', { cwd: standIn(line) })).rejects.toThrow(/printed no JSON report/);
+  });
+
+  it('stops a build that outlives its deadline', async () => {
+    const dir = standIn(`${LINGER};`);
+
+    await expect(runChunkGuardCli('guard.mjs', { cwd: dir, timeoutMs: 200 })).rejects.toThrow(/timed out after 200 ms/);
+  });
+
+  it('stops the whole process tree and removes its output when aborted', async () => {
+    const dir = standIn(
+      `const worker = spawn(process.execPath, ${IDLE}, { stdio: 'inherit' });`,
+      "worker.once('spawn', () => {",
+      "  writeFileSync(path.join(tmpdir(), 'bundle.js'), '');",
+      "  writeFileSync('started.tmp', JSON.stringify({ pids: [process.pid, worker.pid], scratch: tmpdir() }));",
+      "  renameSync('started.tmp', 'started.json');",
+      '});',
+      `${LINGER};`,
+    );
+    const started = path.join(dir, 'started.json');
+    const abort = new AbortController();
+    const rejected = expect(runChunkGuardCli('guard.mjs', { cwd: dir, signal: abort.signal })).rejects.toThrow(/was aborted/);
+    try {
+      await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 20_000 });
+    } finally {
+      abort.abort(); // also stops the stand-in if it never reported
+    }
+    await rejected;
+    const { pids, scratch } = JSON.parse(readFileSync(started, 'utf8')) as { pids: number[]; scratch: string };
+
+    for (const pid of pids) await expectGone(pid);
+    expect(existsSync(scratch)).toBe(false);
+  }, 30_000); // two Node processes start before the abort, slow on a loaded Windows runner
+
+  // Windows can't walk the tree of a CLI that has already exited.
+  it.skipIf(process.platform === 'win32')('stops a worker left behind by a CLI that exited', async () => {
+    const dir = standIn(
+      `const worker = spawn(process.execPath, ${IDLE}, { stdio: 'inherit' });`,
+      'worker.unref();',
+      'console.log(JSON.stringify({ worker: worker.pid }, null, 2));',
+    );
+
+    const { worker } = await runChunkGuardCli<{ worker: number }>('guard.mjs', { cwd: dir });
+
+    await expectGone(worker);
+  });
+});
