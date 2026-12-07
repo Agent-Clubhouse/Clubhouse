@@ -132,12 +132,69 @@ describe('voice:start-session', () => {
     expect(sender.listenerCount('destroyed')).toBe(0);
   });
 
+  it.each([
+    ['a reload', { isMainFrame: true, isSameDocument: false }, []],
+    ['a reload, as older Electron reports it', {}, ['app://-/index.html', false, true]],
+  ] as const)('ends the session and frees its owner on %s of the same window', async (_name, details, legacy) => {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    const { event, sender } = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    sender.emit('did-start-navigation', details, ...legacy);
+    expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
+    expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    // Another window can own the next session.
+    svc.stop.mockClear();
+    svc.start.mockResolvedValue({ sessionId: 'live_2', answerSdp: ANSWER });
+    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 7 }), OFFER);
+    await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 7 }));
+    expect(svc.stop).toHaveBeenCalledWith('stopped', 'live_2');
+  });
+
+  it('ends the session when the window\'s renderer dies', async () => {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    const { event, sender } = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    sender.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
+  });
+
+  it.each([
+    ['a same-document navigation', { isMainFrame: true, isSameDocument: true }],
+    ['a subframe navigation', { isMainFrame: false, isSameDocument: false }],
+  ])('keeps the session through %s', async (_name, details) => {
+    svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
+    const { event, sender } = senderEvent();
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    sender.emit('did-start-navigation', details);
+    expect(svc.stop).not.toHaveBeenCalled();
+  });
+
+  it('a page that reloads while its session starts cancels it and ends what started', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    svc.start.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const { event, sender, send } = senderEvent();
+    const started = handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await vi.waitFor(() => expect(svc.start).toHaveBeenCalled());
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    await vi.waitFor(() => expect(svc.stop).toHaveBeenCalledWith('window_closed'));
+    finish({ sessionId: 'live_1', answerSdp: ANSWER });
+    expect(await started).toEqual({ ok: false, code: 'cancelled', message: 'Voice was stopped while it started.' });
+    expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
+    expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+    expect(svc.endedListeners.size).toBe(0);
+    emitEnded('live_1', 'window_closed');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('stops listening to a closed window once its session has ended', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
     await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
     emitEnded('live_1', 'stopped');
     expect(sender.listenerCount('destroyed')).toBe(0);
+    expect(sender.listenerCount('render-process-gone')).toBe(0);
+    expect(sender.listenerCount('did-start-navigation')).toBe(0);
     expect(svc.endedListeners.size).toBe(0);
   });
 });
