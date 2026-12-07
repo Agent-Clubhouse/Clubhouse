@@ -2086,7 +2086,9 @@ describe('annex-server', () => {
         await vi.waitFor(() => expect(projectStore.list).toHaveBeenCalledTimes(2));
         // Wait for the second build to assemble too: only once it settles could a third start.
         await vi.waitFor(() => expect(pluginManifestRegistry.listAllManifests).toHaveBeenCalledTimes(2));
-        await vi.advanceTimersByTimeAsync(50);
+        // Past the 250 ms raced follow-up: if the second build wrongly arms one, its third build
+        // has to start here, before restoring real timers drops it unseen.
+        await vi.advanceTimersByTimeAsync(400);
         expect(projectStore.list).toHaveBeenCalledTimes(2);
       } finally {
         vi.useRealTimers();
