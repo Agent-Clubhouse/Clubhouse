@@ -99,6 +99,8 @@ export function ConnectionPicker({ agentId, agentName, bindings, grants, onClose
       await window.clubhouse.mcpBinding.addCardConnection({ agentId, targetId: selected.id, targetKind: selected.kind, ...(selected.machineId && { machineId: selected.machineId }), twoWay, allow, allowBack });
       onCreated(selected);
     } catch (cause) {
+      // telemetry-exempt: shown in the dialog. A rejection doesn't prove the link wasn't saved: applying or pruning
+      // live connections after the save can reject, and a failed write withdrawing a removed link can leave it saved.
       setError(cause instanceof Error ? cause.message : 'Could not save the connection.');
       setBusy(false);
     }
