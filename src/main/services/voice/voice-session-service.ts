@@ -10,12 +10,14 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceEndReason, VoiceSessionEnded } from '../../../shared/voice';
+import { VOICE_STANDBY_AFTER_S, type VoiceEndReason, type VoiceSessionEnded } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import { createLiveSession, type LiveSession } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
+import { VoiceCapMeter, isDayCapReached, type VoiceCapDeps } from './caps';
+import { isVoiceDisclosureAccepted } from './disclosure';
 
 const NS = 'voice:bridge';
 
@@ -32,7 +34,7 @@ export const VOICE_INSTRUCTIONS = [
   'Keep replies short and plain. Never read out code, file paths or option lists.',
 ].join(' ');
 
-export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled';
+export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled' | 'day_cap' | 'disclosure';
 
 export class VoiceServiceError extends Error {
   constructor(readonly code: VoiceServiceErrorCode, message: string) {
@@ -44,6 +46,7 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: LiveSession;
   bridge: VoiceDispatcherBridge;
+  meter: VoiceCapMeter;
   /** Set once, by whichever end comes first. */
   ended: boolean;
 }
@@ -60,9 +63,16 @@ export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void
   return () => { endedListeners.delete(listener); };
 }
 
+let capDeps: VoiceCapDeps = {};
+/** For tests: the meter's clock, timers and store. */
+export function _setVoiceCapDepsForTesting(deps: VoiceCapDeps): void {
+  capDeps = deps;
+}
+
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.meter.stop();
   if (active === current) active = null;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
@@ -82,11 +92,13 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
   if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
+  if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
+  if (isDayCapReached(capDeps)) throw new VoiceServiceError('day_cap', "Today's voice limit is reached. It resets tomorrow.");
   starting = true;
   cancelStart = false;
   try {
     // No deps: the OpenAI endpoint, fetch, socket and key resolution are main's own.
-    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS });
+    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS, idleTimeoutS: VOICE_STANDBY_AFTER_S });
     try {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       await session.attach();
@@ -97,8 +109,15 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
       throw err;
     }
     const bridge = new VoiceDispatcherBridge(session, port);
-    const current: Active = { session, bridge, ended: false };
+    // A limit ends the session the way Stop does, with its own reason.
+    const meter = new VoiceCapMeter((end) => { void stopVoiceSession(end, session.id); }, capDeps);
+    const current: Active = { session, bridge, meter, ended: false };
     active = current;
+    session.onEvent((event) => {
+      if (event.type === 'session.paused') meter.setMode('standby');
+      else if (event.type === 'session.resumed') meter.setMode('active');
+    });
+    meter.start();
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
       ended(current, closed.reason);

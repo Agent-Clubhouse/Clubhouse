@@ -104,4 +104,13 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.STOP_SESSION,
   ));
+  ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
+    async (): Promise<boolean> => (await import('../services/voice/disclosure')).isVoiceDisclosureAccepted(),
+    IPC.VOICE.GET_DISCLOSURE,
+  ));
+  // Takes no argument: the renderer can only say it was accepted, for the text this build shows.
+  ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
+    async (): Promise<void> => { await (await import('../services/voice/disclosure')).acceptVoiceDisclosure(); },
+    IPC.VOICE.ACCEPT_DISCLOSURE,
+  ));
 }

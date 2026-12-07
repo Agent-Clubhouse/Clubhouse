@@ -19,6 +19,10 @@ export const voice = {
     /** Ends the session this window started: that one only, when its id is given. */
     stopSession: (sessionId?: string): Promise<void> =>
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
+    isDisclosureAccepted: (): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
+    acceptDisclosure: (): Promise<void> =>
+      ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE),
     onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);

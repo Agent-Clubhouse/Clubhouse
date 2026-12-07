@@ -1044,6 +1044,10 @@ export const IPC = {
     SESSION_ENDED: 'voice:session-ended',
     /** Main → every window: the voice flag was saved, on or off (a boolean). */
     FLAG_CHANGED: 'voice:flag-changed',
+    /** Whether the voice disclosure was accepted for its current text. Answers a boolean. */
+    GET_DISCLOSURE: 'voice:get-disclosure',
+    /** Renderer → main: the person accepted the voice disclosure. Takes nothing. */
+    ACCEPT_DISCLOSURE: 'voice:accept-disclosure',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

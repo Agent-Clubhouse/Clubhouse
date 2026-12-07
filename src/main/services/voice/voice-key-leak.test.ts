@@ -139,9 +139,9 @@ describe('a key in the environment', () => {
 });
 
 describe('the IPC surface', () => {
-  it('has the two status channels and the session start and stop, and no other voice channel', () => {
+  it('has the two status channels, the session start and stop and the disclosure pair, and no other voice channel', () => {
     expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
-      [IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION].sort(),
+      [IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION, IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.ACCEPT_DISCLOSURE].sort(),
     );
   });
 
