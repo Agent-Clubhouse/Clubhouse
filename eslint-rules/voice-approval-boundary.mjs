@@ -23,4 +23,6 @@ export const VOICE_FORBIDDEN_CALLS = [
   'approveHeldMessage',
   'releaseHeldMessage',
   'setLevel',
+  'setDispatcherBehavior',
+  'setDispatcherEnabled',
 ];

@@ -1,0 +1,94 @@
+/**
+ * Starts and stops the one voice session with the Dispatcher.
+ *
+ * The caller (the renderer, through IPC) gives only its WebRTC offer SDP.
+ * Where the session connects, with which key, and every other dependency are
+ * fixed here in main: nothing the caller sends can choose an endpoint, a
+ * fetch, a socket or a credential. startVoiceSession takes the offer alone, so
+ * an IPC handler has nothing else to pass on.
+ *
+ * Voice won't start unless the Dispatcher is on and its chat agent is
+ * running, since everything voice does goes through that chat.
+ */
+import { appLog } from '../log-service';
+import { createLiveSession, type LiveSession } from './live-session';
+import { createDispatcherPort } from './dispatcher-port';
+import { VoiceDispatcherBridge } from './dispatcher-bridge';
+
+const NS = 'voice:bridge';
+
+/**
+ * What the voice model is told. It talks; the Dispatcher decides and acts.
+ * It must never act as if it can approve anything.
+ */
+export const VOICE_INSTRUCTIONS = [
+  'You are the voice of the Clubhouse Dispatcher, which runs coding agents for the person you are talking with.',
+  'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
+  'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+  'Keep replies short and plain. Never read out code, file paths or option lists.',
+].join(' ');
+
+export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy';
+
+export class VoiceServiceError extends Error {
+  constructor(readonly code: VoiceServiceErrorCode, message: string) {
+    super(message);
+    this.name = 'VoiceServiceError';
+  }
+}
+
+interface Active {
+  session: LiveSession;
+  bridge: VoiceDispatcherBridge;
+}
+
+let active: Active | null = null;
+let starting = false;
+
+export interface VoiceStarted {
+  sessionId: string;
+  answerSdp: string;
+}
+
+/** Start voice from the renderer's offer. Only the offer is taken from the caller. */
+export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted> {
+  if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
+  const port = createDispatcherPort();
+  if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
+  starting = true;
+  try {
+    // No deps: the OpenAI endpoint, fetch, socket and key resolution are main's own.
+    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS });
+    try {
+      await session.attach();
+    } catch (err) {
+      // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
+      await session.close();
+      throw err;
+    }
+    const bridge = new VoiceDispatcherBridge(session, port);
+    const current: Active = { session, bridge };
+    active = current;
+    session.onClosed((closed) => {
+      if (active === current) active = null;
+      appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
+    });
+    return { sessionId: session.id, answerSdp: session.answerSdp };
+  } finally {
+    starting = false;
+  }
+}
+
+/** End voice, if it is on. What was said and heard but not yet noted goes into the chat. */
+export async function stopVoiceSession(): Promise<void> {
+  const current = active;
+  if (!current) return;
+  active = null;
+  await current.bridge.stop();
+  await current.session.close();
+}
+
+export function isVoiceSessionActive(): boolean {
+  return active !== null;
+}
+

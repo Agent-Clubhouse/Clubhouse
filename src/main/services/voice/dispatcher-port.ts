@@ -17,12 +17,18 @@
 import type { ChatEvent, ContentBlock } from '../../../shared/chat';
 import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
-import { getDispatcherAgentId, getDispatcherChatAgentId } from '../dispatcher/dispatcher-service';
+import { getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
 
 export type DispatcherRole = 'chat' | 'coordinator';
 
 export interface VoiceDispatcherPort {
-  /** Send the person's words to the Dispatcher's chat agent. Queued, never steered, while anything waits on a person. */
+  /** The Dispatcher is turned on and its chat agent is running. Voice won't start otherwise. */
+  available(): boolean;
+  /**
+   * Send the person's words to the Dispatcher's chat agent. Queued behind the
+   * current turn, never steered into it, while a turn runs or anything waits
+   * on a person.
+   */
   sendVoiceMessage(text: string): Promise<'sent' | 'unavailable'>;
   /**
    * Show voice talk in the Dispatcher chat: 'said' for what the voice model
@@ -51,13 +57,18 @@ function waiting(agentId: string | null): boolean {
 
 export function createDispatcherPort(): VoiceDispatcherPort {
   const port: VoiceDispatcherPort = {
+    available() {
+      return isDispatcherEnabled() && !!chatRuntime(getDispatcherChatAgentId());
+    },
     async sendVoiceMessage(text) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       if (!runtime) return 'unavailable';
       const content: ContentBlock[] = [{ type: 'text', text }];
-      // While a person is being asked something, the words wait for the turn
-      // to end instead of joining it, so they can't be taken as the answer.
-      await runtime.sendMessage(content, { source: 'voice', delivery: port.waitingOnPerson() ? 'queued' : 'auto' });
+      // The words wait for the current turn to end instead of joining it: a
+      // new utterance is never dropped, and while a person is being asked
+      // something it can't be taken as the answer.
+      const busy = port.waitingOnPerson() || !!runtime.getPendingSnapshot?.()?.hasActiveTurn;
+      await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return 'sent';
     },
     async addVoiceNote(kind, text) {

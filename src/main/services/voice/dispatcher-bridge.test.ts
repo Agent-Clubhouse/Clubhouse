@@ -9,7 +9,7 @@ import type { ChatEvent, ChatEventType } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 
-const ids = vi.hoisted(() => ({ chat: 'dispatcher-chat' as string | null, coordinator: 'dispatcher' as string | null }));
+const ids = vi.hoisted(() => ({ chat: 'dispatcher-chat' as string | null, coordinator: 'dispatcher' as string | null, enabled: true }));
 const runtimes = vi.hoisted(() => new Map<string, unknown>());
 const bus = vi.hoisted(() => new Set<(event: unknown) => void>());
 const grantAnswers = vi.hoisted(() => ({ answerGrantRequest: vi.fn(), answerRemoteGrantRequest: vi.fn() }));
@@ -22,6 +22,7 @@ vi.mock('../agent-runtime/chat-event-bus', () => ({
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => ids.chat,
   getDispatcherAgentId: () => ids.coordinator,
+  isDispatcherEnabled: () => ids.enabled,
 }));
 // Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
@@ -37,7 +38,7 @@ import {
 function fakeRuntime() {
   return {
     kind: 'chat' as const,
-    pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[] },
+    pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[], hasActiveTurn: false },
     sendMessage: vi.fn(async () => undefined),
     addNotice: vi.fn(async () => undefined),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
@@ -125,6 +126,7 @@ beforeEach(() => {
   runtimes.set('dispatcher', coordinator);
   ids.chat = 'dispatcher-chat';
   ids.coordinator = 'dispatcher';
+  ids.enabled = true;
   bus.clear();
   grantAnswers.answerGrantRequest.mockClear();
   grantAnswers.answerRemoteGrantRequest.mockClear();
@@ -242,6 +244,47 @@ describe('the Dispatcher round trip', () => {
     expect(timers[0].cleared).toBe(true);
     // What the voice model said went in as a display-only note.
     expect(chat.addNotice).toHaveBeenCalledWith({ level: 'info', code: VOICE_NOTE_CODES.said, message: 'Voice: Let me check.' });
+  });
+
+  it('says it is checking before the message is even accepted', async () => {
+    let accept: () => void = () => undefined;
+    chat.sendMessage.mockImplementationOnce(() => new Promise<undefined>((resolve) => { accept = () => resolve(undefined); }));
+    startBridge();
+    live.hear('status?');
+    live.delegate('item_1');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    accept();
+  });
+
+  it('queues words spoken while a turn runs, and drops none', async () => {
+    const bridge = startBridge();
+    live.hear('start the release');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    chat.pending.hasActiveTurn = true;
+    live.hear('and also run the tests');
+    live.delegate('item_2');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
+    expect(chat.sendMessage.mock.calls[1]).toEqual([[{ type: 'text', text: 'and also run the tests' }], { source: 'voice', delivery: 'queued' }]);
+    expect(bridge.pending).toEqual(['item_1', 'item_2']);
+
+    // Answers go to the delegations in order.
+    chat.pending.hasActiveTurn = false;
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Release started.' }));
+    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm2', text: 'Tests are running.' }));
+    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Release started.']);
+    expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Tests are running.']);
+  });
+
+  it('reports the Dispatcher available only when it is on and its chat agent runs', () => {
+    expect(createDispatcherPort().available()).toBe(true);
+    ids.enabled = false;
+    expect(createDispatcherPort().available()).toBe(false);
+    ids.enabled = true;
+    ids.chat = null;
+    expect(createDispatcherPort().available()).toBe(false);
   });
 
   it('times out with NO_ANSWER_LINE', async () => {
