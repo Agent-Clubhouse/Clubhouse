@@ -386,6 +386,16 @@ export default tseslint.config(
           message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
         },
         {
+          // Or as a template, e.g. runtime[`respondPermission`].
+          selector: `TemplateElement[value.cooked=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          // require() would load a module the import rules never see.
+          selector: "Identifier[name='require']",
+          message: 'Voice imports with import statements only, so the boundary rules can check them.',
+        },
+        {
           selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
           message: 'Voice must not use the permission or question answer channels.',
         },

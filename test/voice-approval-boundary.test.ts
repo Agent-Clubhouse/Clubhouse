@@ -33,8 +33,12 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
+  'src/main/services/agent-runtime/checkpoint-tracker',
+  'src/main/services/person-waiting',
 ]);
 const PORT_ONLY = new Set([
+  'src/main/services/agent-runtime/checkpoint-tracker',
+  'src/main/services/person-waiting',
   'src/main/services/agent-runtime',
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
@@ -68,11 +72,50 @@ const namesRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
   create(context) {
     return {
-      Identifier: (node) => { if (forbiddenName.test(node.name)) context.report({ node, message: `name:${node.name}` }); },
+      Identifier: (node) => {
+        if (forbiddenName.test(node.name)) context.report({ node, message: `name:${node.name}` });
+        if (node.name === 'require') context.report({ node, message: 'name:require' });
+      },
       Literal: (node) => { if (typeof node.value === 'string' && forbiddenName.test(node.value)) context.report({ node, message: `name:${node.value}` }); },
+      TemplateElement: (node) => { if (forbiddenName.test(node.value.cooked ?? '')) context.report({ node, message: `name:${node.value.cooked}` }); },
     };
   },
 };
+
+/** Reports what a module exports: each name, and any re-export from another module. */
+const exportsRule: Rule.RuleModule = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    const report = (node: Rule.Node, text: string) => context.report({ node, message: text });
+    return {
+      ExportNamedDeclaration: (node) => {
+        if (node.source) report(node, `reexport:${String(node.source.value)}`);
+        const decl = node.declaration;
+        if (decl && 'id' in decl && decl.id && decl.id.type === 'Identifier') report(node, `export:${decl.id.name}`);
+        if (decl?.type === 'VariableDeclaration') for (const d of decl.declarations) if (d.id.type === 'Identifier') report(node, `export:${d.id.name}`);
+        for (const spec of node.specifiers) report(node, `export:${spec.exported.type === 'Identifier' ? spec.exported.name : String(spec.exported.value)}`);
+      },
+      ExportAllDeclaration: (node) => report(node, `reexport:${String(node.source.value)}`),
+      ExportDefaultDeclaration: (node) => report(node, 'export:default'),
+    };
+  },
+};
+
+/** What the port and the waiting count may export. Anything more is a new way into the Dispatcher. */
+const ALLOWED_EXPORTS: Record<string, string[]> = {
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
+  'src/main/services/person-waiting.ts': ['personWaitingCount'],
+};
+
+const exportsScan = new ESLint({
+  cwd: root,
+  overrideConfigFile: path.join(root, 'eslint.config.mjs'),
+  overrideConfig: [{
+    files: Object.keys(ALLOWED_EXPORTS),
+    plugins: { 'voice-exports': { rules: { exports: exportsRule } } },
+    rules: { 'voice-exports/exports': 'warn' },
+  }],
+});
 
 const graph = new ESLint({
   cwd: root,
@@ -142,6 +185,15 @@ describe('voice import graph', () => {
   });
 });
 
+describe('the port and the waiting count export only what voice needs', () => {
+  it.each(Object.entries(ALLOWED_EXPORTS))('%s', async (file, allowed) => {
+    const [result] = await exportsScan.lintFiles([path.join(root, file)]);
+    expect(result.fatalErrorCount).toBe(0);
+    const found = result.messages.filter((m) => m.ruleId === 'voice-exports/exports').map((m) => m.message).sort();
+    expect(found).toEqual(allowed.map((name) => `export:${name}`).sort());
+  });
+});
+
 describe('the voice ESLint block, through the real flat config', () => {
   const probe = `${VOICE_DIR}/__boundary_probe.ts`;
   async function lint(code: string, file = probe) {
@@ -161,6 +213,8 @@ describe('the voice ESLint block, through the real flat config', () => {
     "import { x } from '../../ipc/agent-handlers';",
     "import { ipcMain } from 'electron';",
     "export { x } from '../held-message-store';",
+    "import { x } from '../mobile-control';",
+    "import { x } from '../../../shared/annex-app-parity';",
   ])('rejects %s', async (code) => {
     const messages = await lint(`${code}\nexport const y = 1;`);
     expect(messages.some((m) => m.ruleId === 'no-restricted-imports')).toBe(true);
@@ -173,6 +227,9 @@ describe('the voice ESLint block, through the real flat config', () => {
     'declare const answerGrantRequest: () => void; export const f = () => answerGrantRequest();',
     'declare const IPC: { CHAT: Record<string, string> }; export const c = IPC.CHAT.RESPOND_PERMISSION;',
     'export function f(s: { setLevel(l: string): void }) { s.setLevel("auto"); }',
+    'export function f(rt: Record<string, () => void>) { rt[`respondPermission`](); }',
+    "export const load = () => require('../grant-request-answers');",
+    'declare const m: { require: (s: string) => unknown }; export const load = () => m.require("x");',
   ])('rejects %s', async (code) => {
     const messages = await lint(code);
     expect(messages.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);
