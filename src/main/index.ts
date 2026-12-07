@@ -34,6 +34,7 @@ import { initializeRipgrep } from './services/search-service';
 import { loadPendingResume } from './services/restart-session-service';
 import { applyWindowSecurityGuards } from './window-security-guards';
 import { installBrowserSessionGuard } from './browser-session-guard';
+import { installAppPermissionHandlers } from './services/app-permissions';
 import { installClientCertificatePolicy } from './client-certificate-policy';
 import { generateCspNonce, getCspNonce, buildProductionCsp } from './csp-nonce';
 import { createBeforeQuitHandler } from './shutdown-guard';
@@ -504,6 +505,10 @@ app.on('ready', async () => {
 
   // The Browser's webview session gets its own file:// gate (#3869).
   installBrowserSessionGuard();
+
+  // Explicit permission handling for app windows and the Browser webview session,
+  // installed before the first window loads.
+  installAppPermissionHandlers(MAIN_WINDOW_WEBPACK_ENTRY);
 
   // Serve plugin modules over the custom same-origin `clubhouse-plugin:` scheme
   // (Part B). The path is resolved + validated symlink-safely against the
