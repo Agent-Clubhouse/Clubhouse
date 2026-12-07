@@ -6,14 +6,15 @@
  * first second or two of every chat wake and the pane flashes the terminal.
  */
 
-import type { ChatAgentRuntimeInfo } from '../../../shared/chat';
+import type { AvailableCommand, ChatAgentRuntimeInfo, ChatRuntimeSessionMeta } from '../../../shared/chat';
 import * as ptyManager from '../pty-manager';
 import { getDurableConfig } from '../agent-config';
 import { isChatEnabled, resolveRuntimeMode } from '../chat-runtime-settings';
 import { appLog } from '../log-service';
 import { hasChatStartInFlight } from './chat-spawn';
 import { resolveChatDriver } from './chat-drivers';
-import { isChatAgent } from './index';
+import { getAgentRuntime, isChatAgent } from './index';
+import { chatControls } from '../mobile-control';
 
 export interface AgentRuntimeQuery {
   /** The agent's project, so its durable config (runtime override) can be read. */
@@ -29,7 +30,11 @@ export async function getAgentRuntimeInfo(agentId: string, provider: string | un
   const providerId = provider || DEFAULT_PROVIDER;
   const chatAvailable = isChatEnabled() && !!resolveChatDriver(providerId, resolveRuntimeMode(providerId).driver);
   const live = isChatAgent(agentId);
-  if (live || hasChatStartInFlight(agentId)) return { chat: true, live, chatAvailable };
+  if (live) {
+    const session = liveSessionMeta(agentId);
+    return { chat: true, live, chatAvailable, ...(session && { session }) };
+  }
+  if (hasChatStartInFlight(agentId)) return { chat: true, live, chatAvailable };
   // A running terminal answers it, including a chat start that fell back.
   if (!query.starting || !query.projectPath || ptyManager.isRunning(agentId)) return { chat: false, live, chatAvailable };
   return { chat: await willStartInChat(agentId, provider, query.projectPath), live, chatAvailable };
@@ -50,4 +55,31 @@ async function willStartInChat(agentId: string, provider: string | undefined, pr
     });
     return false;
   }
+}
+
+/**
+ * The running session's capabilities, level, pickers and slash commands, as
+ * main holds them. A history page read from the end can start after the
+ * session's start, which alone carries them; without these the composer
+ * refuses pasted images and the level reads Unknown.
+ */
+export function liveSessionMeta(agentId: string): ChatRuntimeSessionMeta | undefined {
+  const runtime = getAgentRuntime(agentId);
+  const sessionId = runtime?.kind === 'chat' ? runtime.getSessionId?.() : undefined;
+  if (!runtime || !sessionId) return undefined;
+  const events = runtime.getSessionControlEvents?.() ?? [];
+  const capabilities = runtime.getCapabilities?.() ?? null;
+  const controls = chatControls(events, capabilities ?? undefined);
+  let commands: AvailableCommand[] = [];
+  for (const e of events) if (e.type === 'commands_available') commands = e.data.commands ?? [];
+  return {
+    sessionId,
+    capabilities,
+    level: controls.level,
+    levelNames: controls.levelNames,
+    model: controls.model,
+    models: controls.models,
+    efforts: controls.efforts,
+    commands,
+  };
 }

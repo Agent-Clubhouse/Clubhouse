@@ -228,6 +228,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** How the last session open went with a requested resume, for chat start telemetry (#2304). */
   private resumeOpen: { honored: boolean; timing?: ChatResumeTiming } | undefined;
   private capabilities: ChatCapabilities | undefined;
+  /** The current session's capability, level, picker and command events (getSessionControlEvents). */
+  private controlEvents: ChatEvent[] = [];
   /** What the provider itself reported this session offers the model (#2855), and its MCP handshakes. */
   private providerInventory: ChatProviderInventory | undefined;
   private mcpHandshakes: ChatMcpServer[] | undefined;
@@ -722,6 +724,30 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   getCapabilities(): ChatCapabilities | undefined {
     return this.capabilities;
+  }
+
+  getSessionControlEvents(): ChatEvent[] {
+    return this.controlEvents.filter((e) => e.sessionId === this.sessionId);
+  }
+
+  /**
+   * Keep what a history page cut after the session's start would leave out:
+   * the start, its late facts, the last level and model change, the last
+   * command list. A new session starts the list again.
+   */
+  private noteControlEvent(event: ChatEvent): void {
+    if (!CONTROL_EVENT_TYPES.has(event.type)) return;
+    if (event.type === 'session_started' || this.controlEvents[0]?.sessionId !== event.sessionId) this.controlEvents = [];
+    // Only the last of these counts, so an older one is dropped, not kept.
+    if (event.type !== 'session_started' && event.type !== 'session_info') {
+      this.controlEvents = this.controlEvents.filter((e) => e.type !== event.type);
+    }
+    this.controlEvents.push(event);
+    // Bounded: drop the oldest late facts, never the start.
+    while (this.controlEvents.length > MAX_CONTROL_EVENTS) {
+      const i = this.controlEvents.findIndex((e) => e.type === 'session_info');
+      this.controlEvents.splice(i === -1 ? 0 : i, 1);
+    }
   }
 
   getSessionId(): string {
@@ -1693,6 +1719,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       } as ChatEvent;
       this.noteActivity(event.ts);
       if (event.type === 'queue_state') this.publishedQueueState = { queuedMessageIds: [...event.data.queuedMessageIds], queueStateSeq: event.seq };
+      this.noteControlEvent(event);
       try {
         await appendChatEvent(event);
       } catch (err) {
@@ -1850,6 +1877,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.routedQuestions.clear();
   }
 }
+
+/** Events that set what the composer offers: see getSessionControlEvents. */
+const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
+const MAX_CONTROL_EVENTS = 64;
 
 /**
  * A driver's session_started, as the session_info the runtime writes for it

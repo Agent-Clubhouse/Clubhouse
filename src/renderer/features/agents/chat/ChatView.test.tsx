@@ -2031,3 +2031,67 @@ async function renderSettled(...args: Parameters<typeof render>) {
   await act(async () => { view = render(...args); });
   return view;
 }
+
+describe('ChatView paste on a long running session read from the end (#4550 regression)', () => {
+  const png = () => new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'image.png', { type: 'image/png' });
+  const paste = (files: File[]) => fireEvent.paste(screen.getByLabelText('Message'), { clipboardData: { files } });
+  const getAgentRuntime = window.clubhouse.chat.getAgentRuntime;
+  const readTranscript = window.clubhouse.chat.readTranscript;
+  const stageAttachment = window.clubhouse.chat.stageAttachment;
+  /** The tail main returns once the run outgrew it: no session_started. */
+  const cutPage = (images: boolean) => {
+    const events = chatFixture('claude', 'conversation');
+    const start = events.find((e) => e.type === 'session_started')!;
+    const caps = { ...(start.data as { capabilities: NonNullable<ChatViewState['capabilities']> }).capabilities, images };
+    return { events: events.filter((e) => e.type !== 'session_started'), sessionId: start.sessionId, caps };
+  };
+  const stage = vi.fn(async (_agentId: string, f: File) => ({ id: `staged-${f.name}`, name: f.name, size: f.size, kind: 'image' as const, pasted: true, mimeType: f.type }));
+  beforeEach(() => {
+    useChatStore.setState({ agents: {}, loading: {}, partial: {}, loaded: {}, answering: {}, live: {} });
+    stage.mockClear();
+    window.clubhouse.chat.stageAttachment = stage as typeof window.clubhouse.chat.stageAttachment;
+  });
+  afterEach(() => {
+    cleanup();
+    window.clubhouse.chat.getAgentRuntime = getAgentRuntime;
+    window.clubhouse.chat.readTranscript = readTranscript;
+    window.clubhouse.chat.stageAttachment = stageAttachment;
+  });
+  const serve = (page: ReturnType<typeof cutPage>, sessionId = page.sessionId) => {
+    window.clubhouse.chat.readTranscript = vi.fn(async () => page.events);
+    window.clubhouse.chat.getAgentRuntime = vi.fn(async () => ({
+      chat: true, live: true, chatAvailable: true,
+      session: { sessionId, capabilities: page.caps, level: 'ask' as const, levelNames: {}, model: null, models: [], efforts: [], commands: [] },
+    }));
+  };
+
+  it('takes a pasted image and knows the level when the runtime can take images', async () => {
+    serve(cutPage(true));
+    await renderSettled(<ChatView agent={agent} />);
+    await screen.findByTestId('chat-user-message');
+    expect(screen.getByTestId('chat-level-pill')).not.toHaveTextContent('Unknown');
+    paste([png()]);
+    await screen.findByTestId('chat-attachment');
+    expect(stage).toHaveBeenCalledWith(FIXTURE_AGENT_ID, expect.any(File), { imagesAllowed: true });
+    expect(screen.queryByTestId('chat-attach-error')).not.toBeInTheDocument();
+  });
+
+  it('still refuses a pasted image when the runtime cannot take images', async () => {
+    serve(cutPage(false));
+    window.clubhouse.chat.stageAttachment = vi.fn(async () => { throw new Error("This agent's chat can't take pasted images"); }) as typeof window.clubhouse.chat.stageAttachment;
+    await renderSettled(<ChatView agent={agent} />);
+    await screen.findByTestId('chat-user-message');
+    paste([png()]);
+    expect(await screen.findByTestId('chat-attach-error')).toHaveTextContent("can't take pasted images");
+    expect(window.clubhouse.chat.stageAttachment).toHaveBeenCalledWith(FIXTURE_AGENT_ID, expect.any(File), { imagesAllowed: false });
+  });
+
+  it('does not allow images from runtime facts about another session', async () => {
+    serve(cutPage(true), 'another-session');
+    await renderSettled(<ChatView agent={agent} />);
+    await screen.findByTestId('chat-user-message');
+    expect(screen.getByTestId('chat-level-pill')).toHaveTextContent('Unknown');
+    paste([png()]);
+    await waitFor(() => expect(stage).toHaveBeenCalledWith(FIXTURE_AGENT_ID, expect.any(File), { imagesAllowed: false }));
+  });
+});

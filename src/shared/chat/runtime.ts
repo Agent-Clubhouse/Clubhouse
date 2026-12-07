@@ -22,6 +22,8 @@ import type { ExecutionPolicy } from '../execution-policy';
 import type { ChatCapabilities, ChatDriverId, PermissionLevel } from './capabilities';
 import type { ProviderSessionReport } from './provider-inventory';
 import type {
+  AvailableCommand,
+  ChatModelOption,
   PermissionOption,
   ChatEvent,
   ChatEventDataMap,
@@ -331,6 +333,12 @@ export interface AgentRuntime {
   setEffort?(effort: string | null): Promise<void>;
   /** Capability record of the active chat driver; undefined on PTY runtimes. */
   getCapabilities?(): ChatCapabilities | undefined;
+  /**
+   * The current session's events that set its capabilities, level, model
+   * pickers and slash commands, in order: what a cut history page may leave
+   * out. Bounded; empty before a session opens.
+   */
+  getSessionControlEvents?(): ChatEvent[];
 }
 
 // ── ChatDriver ──────────────────────────────────────────────────────────────
@@ -548,6 +556,24 @@ export interface ChatAgentRuntimeInfo {
   live?: boolean;
   /** A chat driver is registered for the agent's provider, so it can switch to chat. */
   chatAvailable: boolean;
+  /**
+   * The running session as main knows it, when `live`: what a history page
+   * cut after the session's start leaves out (capabilities, level, pickers,
+   * slash commands). Only for the session it names.
+   */
+  session?: ChatRuntimeSessionMeta;
+}
+
+/** A live local session's facts from main, for a history page that doesn't reach its start. */
+export interface ChatRuntimeSessionMeta {
+  sessionId: string;
+  capabilities: ChatCapabilities | null;
+  level: PermissionLevel | null;
+  levelNames: Partial<Record<PermissionLevel, string>>;
+  model: string | null;
+  models: ChatModelOption[];
+  efforts: string[];
+  commands: AvailableCommand[];
 }
 
 export type AgentRuntimeMode = 'chat' | 'terminal';
