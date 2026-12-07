@@ -31,7 +31,7 @@
     "src/main/services/annex-server.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
-        "src/main/services/annex-server.ts": 8
+        "src/main/services/annex-server.ts": 5
       }
     },
     "src/main/services/annex-terminal-file-drops.test.ts": {
