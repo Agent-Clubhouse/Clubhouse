@@ -6,6 +6,7 @@ import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rul
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
 import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
+import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -284,6 +285,14 @@ export default tseslint.config(
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { 'clubhouse-telemetry': clubhouseTelemetryPlugin },
     rules: { 'clubhouse-telemetry/catch-must-report': 'error' },
+  },
+  {
+    // A failed persistent write must be logged, reported or rethrown (#4524
+    // Part A step 5), separately from the telemetry rule above. Staged: warn,
+    // and only on the two files with the first known cases.
+    files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
+    plugins: { 'clubhouse-state': { rules: { 'state-write-catch': stateWriteCatch } } },
+    rules: { 'clubhouse-state/state-write-catch': 'warn' },
   },
   {
     // Telemetry attributes go through the typed registry (src/shared/telemetry/
