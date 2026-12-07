@@ -61,6 +61,12 @@ const NOT_SETTINGS = new Set([
   'usage-quota-history.json',
   // Scribe inactivity alert rules and pending waits (#4753): registered by Scribes at runtime, not a person's choices.
   path.join('services', 'scribe', 'inactivity-alerts.ts'),
+  // Experimental voice: today's voice minutes, for the displayed estimate. Measurements, not choices.
+  'voice-usage.json',
+  // Experimental voice: that the person read the disclosure, and for which version. A record of consent, like
+  // the welcome tour's place, not a setting. disclosure.ts also names createSettingsStore in its cached store's type.
+  'voice-disclosure.json',
+  path.join('services', 'voice', 'disclosure.ts'),
 ]);
 
 /** Per-project policy stores audit their person-facing writer, without exposing the policy map. */
