@@ -110,7 +110,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 };
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

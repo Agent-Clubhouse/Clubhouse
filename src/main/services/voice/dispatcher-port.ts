@@ -59,6 +59,12 @@ export interface VoiceDispatcherPort {
   waitingOnPerson(): PersonWaiting;
   /** Whether the Dispatcher chat's turn carries this message (it started the turn, or joined it). */
   turnCarries(turnId: string, messageId: string): boolean;
+  /**
+   * Whether a Dispatcher chat turn is news to someone on a voice call: it
+   * carries messages, and none was typed or spoken by the person (a helper
+   * or agent reporting in, an Action, a remote request). Read-only.
+   */
+  turnIsNews(turnId: string): boolean;
   onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
 }
 
@@ -124,6 +130,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     turnCarries(turnId, messageId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
       return inputs.some((input) => input.messageId === messageId);
+    },
+    turnIsNews(turnId) {
+      const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
+      return inputs.length > 0 && inputs.every((input) => input.source !== 'user' && input.source !== 'voice');
     },
     onDispatcherEvent(listener) {
       return onChatEvent((event) => {

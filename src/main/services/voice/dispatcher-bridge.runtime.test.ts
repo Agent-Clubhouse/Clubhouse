@@ -35,7 +35,7 @@ import type { ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
-import { CHECKING_LINE, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
@@ -198,6 +198,24 @@ describe('over the real runtime and Claude driver', () => {
     await until(() => expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Now this.']));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
     expect(live.spoken.map((s) => s.content)).not.toContain('Late build answer.');
+  });
+
+  it('an agent reporting in is news GPT-Live says before the next checking line; a typed turn is not', async () => {
+    await runtime.sendMessage('helper-3 report: docs done', { source: 'mcp', delivery: 'prompt' });
+    transport.answer('helper-3 finished the docs.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await runtime.sendMessage('typed question', { source: 'user', delivery: 'prompt' });
+    transport.answer('Typed answer.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await settle();
+    // GPT-Live can't speak with no delegation open: nothing was said yet.
+    expect(live.spoken).toEqual([]);
+    live.ask('item_1', 'what is new');
+    await until(() => expect(transport.sent).toHaveLength(3));
+    expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} helper-3 finished the docs. ${CHECKING_LINE}`]);
+    transport.answer('Nothing else.');
+    await until(() => expect(live.linesFor('item_1').at(-1)).toBe('Nothing else.'));
+    expect(JSON.stringify(live.spoken)).not.toMatch(/Typed answer|report: docs done/);
   });
 });
 

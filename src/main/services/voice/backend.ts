@@ -51,6 +51,12 @@ export interface VoiceBackendSession {
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void;
   /** Speak for a delegation. Throws when the session can't take it (not attached, or ended). */
   answer(delegationId: string, text: string, kind: VoiceAnswerKind): void;
+  /**
+   * Speak with no delegation open, for news. Present only on a backend whose
+   * info has supportsAnnounce; the bridge reads that flag, never this
+   * method's presence. Throws when the session can't take it.
+   */
+  announce?(text: string): void;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

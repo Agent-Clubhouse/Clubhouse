@@ -76,6 +76,12 @@ export interface VoiceBackendInfo {
    * are the same for every backend.
    */
   delegationInstruction: string;
+  /**
+   * The backend can be made to speak with no delegation open (its sessions
+   * have announce()). Without it, news waits and is said before the next
+   * answer.
+   */
+  supportsAnnounce: boolean;
 }
 
 /**
@@ -93,6 +99,9 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
   delegationInstruction: 'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
+  // GPT-Live documents no way to speak with no delegation open (live-delegation and
+  // live-conversations guides, read 2026-12-07).
+  supportsAnnounce: false,
 });
 
 /** The voice backend this build uses. */

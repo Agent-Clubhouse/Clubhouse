@@ -19,10 +19,16 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   pricingSource: 'test fixture',
   standbyAfterS: 30,
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
+  supportsAnnounce: false,
 });
+
+/** The same test backend, able to speak with no delegation open. */
+export const FAKE_ANNOUNCING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsAnnounce: true });
 
 export class FakeVoiceSession implements VoiceBackendSession {
   readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
+  /** What was said with no delegation open (announce), in order. */
+  readonly announced: string[] = [];
   isClosed = false;
   closeCalls = 0;
   private readonly events = new Set<(event: VoiceEvent) => void>();
@@ -49,6 +55,12 @@ export class FakeVoiceSession implements VoiceBackendSession {
   answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
     if (this.isClosed) throw new Error('This test voice session has ended.');
     this.answers.push({ delegationId, text, kind });
+  }
+
+  /** Present on every test session; the bridge uses it only when told the backend supports it. */
+  announce(text: string): void {
+    if (this.isClosed) throw new Error('This test voice session has ended.');
+    this.announced.push(text);
   }
 
   async close(): Promise<VoiceBackendClosed> {
