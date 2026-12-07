@@ -42,6 +42,7 @@ describe('VoiceKeySection', () => {
     render(<VoiceKeySection />);
     expect(await screen.findByTestId('voice-key-status')).toHaveTextContent('OPENAI_API_KEY found.');
     expect(screen.queryByTestId('voice-key-setup')).toBeNull();
+    expect(screen.getByText(/stays found until you restart Clubhouse/)).toBeInTheDocument();
     expect(document.querySelector('input')).toBeNull();
   });
 

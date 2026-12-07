@@ -88,6 +88,12 @@ export function VoiceKeySection() {
             )}
           </div>
           {!found && <SetupSteps platform={platform} />}
+          {found && platform !== 'win32' && (
+            <p className={settingsHelp}>
+              If you started Clubhouse from a terminal that exports {VOICE_KEY_ENV_NAME}, it stays found until you restart Clubhouse,
+              even after you remove it from your shell profile.
+            </p>
+          )}
         </div>
       </SettingsField>
     </SettingsSection>

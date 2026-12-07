@@ -11,6 +11,10 @@
  * never written anywhere. On Windows there is no login shell to re-read, so a
  * new variable needs a restart.
  *
+ * Both reads lay the shell's output over the environment Clubhouse launched
+ * with, so a key exported in a terminal that started Clubhouse stays found
+ * after it's removed from the profile, until Clubhouse restarts.
+ *
  * The key stays in main: never a file, log, setting, telemetry or error
  * message, and never sent to the renderer, which learns only found or missing.
  * The resolved key is wrapped in VoiceApiKey, which prints as "[redacted]".

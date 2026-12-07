@@ -29,12 +29,13 @@ vi.mock('electron', async (importActual) => ({
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../preview-eligible', () => ({ isPreviewEligible: () => true }));
 vi.mock('../../util/shell', () => ({
-  getShellEnvironment: () => h.env,
-  readLoginShellEnvironmentUncached: async () => h.fresh,
+  getShellEnvironment: vi.fn(() => h.env),
+  readLoginShellEnvironmentUncached: vi.fn(async () => h.fresh),
 }));
 
 import { ipcMain } from 'electron';
 import { appLog } from '../log-service';
+import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { IPC } from '../../../shared/ipc-channels';
 import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import { registerVoiceHandlers } from '../../ipc/voice-handlers';
@@ -156,8 +157,12 @@ describe('with the flag off', () => {
     h.env = { OPENAI_API_KEY: ENV_KEY };
     h.fresh = { OPENAI_API_KEY: ENV_KEY };
     await saveSettings({});
+    vi.mocked(getShellEnvironment).mockClear();
+    vi.mocked(readLoginShellEnvironmentUncached).mockClear();
     expect(await call(IPC.VOICE.GET_KEY_STATUS)).toEqual({ enabled: false, key: 'missing' });
     expect(await call(IPC.VOICE.CHECK_KEY_AGAIN)).toEqual({ enabled: false, key: 'missing' });
     expect(resolveVoiceKey()).toBeNull();
+    expect(getShellEnvironment).not.toHaveBeenCalled();
+    expect(readLoginShellEnvironmentUncached).not.toHaveBeenCalled();
   });
 });

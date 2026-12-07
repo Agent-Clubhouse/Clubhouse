@@ -94,6 +94,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'update:retry',
   'update:session-resume',
   'voice:credentials',
+  'voice:live',
 ];
 
 /** Known namespaces plus any seen this run, sorted and de-duplicated. */
