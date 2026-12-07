@@ -175,6 +175,13 @@ function findItem(items: any[], id: string) {
   return items.find((i) => i.id === id);
 }
 
+// Async act lets the mount effect's canvas load finish before the test reads the list.
+async function renderInAct() {
+  const rendered = renderHook(() => useCommandSource());
+  await act(async () => {});
+  return rendered;
+}
+
 describe('useCommandSource', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -196,8 +203,7 @@ describe('useCommandSource', () => {
 
   it('lists annex commands when not preview-eligible, since Annex is stable (#2811)', async () => {
     mockIsPreviewEligible.mockResolvedValue(false);
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     expect(findItem(result.current, 'action:toggle-annex-network')).toBeDefined();
     expect(findItem(result.current, 'action:toggle-annex-server')).toBeUndefined();
     expect(findItem(result.current, 'action:toggle-annex-client')).toBeUndefined();
@@ -206,8 +212,7 @@ describe('useCommandSource', () => {
 
   it('offers one Annex Network command, worded like the Settings toggle (#2766)', async () => {
     annexState.settings = { enableServer: false, enableClient: false, deviceName: '' };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     const item = findItem(result.current, 'action:toggle-annex-network');
     expect(item).toBeDefined();
     expect(item.label).toBe('Turn Annex Network on');
@@ -216,30 +221,26 @@ describe('useCommandSource', () => {
 
   it('says off when either half is on, as Settings does', async () => {
     annexState.settings = { enableServer: true, enableClient: false, deviceName: 'Mac' };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     expect(findItem(result.current, 'action:toggle-annex-network').label).toBe('Turn Annex Network off');
   });
 
   it('turning it on sets the server and the client and joins the network', async () => {
     annexState.settings = { enableServer: false, enableClient: false, deviceName: '' };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     findItem(result.current, 'action:toggle-annex-network').execute();
     expect(mockSaveAnnexSettings).toHaveBeenCalledWith({ enableServer: true, enableClient: true, networkEnabled: true, deviceName: '' });
   });
 
   it('turning it off clears both halves, even when only one was on', async () => {
     annexState.settings = { enableServer: false, enableClient: true, deviceName: 'Mac' };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     findItem(result.current, 'action:toggle-annex-network').execute();
     expect(mockSaveAnnexSettings).toHaveBeenCalledWith({ enableServer: false, enableClient: false, deviceName: 'Mac' });
   });
 
   it('includes the show one-time code action', async () => {
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     const item = findItem(result.current, 'action:annex-show-pin');
     expect(item).toBeDefined();
     expect(item.label).toBe('Show one-time code');
@@ -249,23 +250,20 @@ describe('useCommandSource', () => {
   it('show annex PIN includes PIN in detail when enabled', async () => {
     annexState.settings = { enableServer: true, enableClient: false, deviceName: '' };
     annexState.status = { advertising: true, port: 5353, pin: '1234', connectedCount: 0 };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     const item = findItem(result.current, 'action:annex-show-pin');
     expect(item.detail).toBe('One-time code: 1234');
   });
 
   it('show annex PIN has no detail when annex is disabled', async () => {
     annexState.settings = { enableServer: false, enableClient: false, deviceName: '' };
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     const item = findItem(result.current, 'action:annex-show-pin');
     expect(item.detail).toBeUndefined();
   });
 
   it('show annex PIN navigates to annex settings', async () => {
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     const item = findItem(result.current, 'action:annex-show-pin');
     item.execute();
     expect(mockToggleSettings).toHaveBeenCalled();
@@ -335,17 +333,33 @@ describe('useCommandSource', () => {
   });
 
   it('handles storage read errors gracefully for individual projects', async () => {
-    mockStorageRead.mockRejectedValue(new Error('read failed'));
+    const savedProjects = projectStoreState.projects;
+    projectStoreState.projects = [
+      ...savedProjects,
+      { id: 'p3', name: 'ThirdProject', path: '/third', displayName: 'Third' },
+    ];
+    try {
+      mockStorageRead.mockImplementation(async (req: any) => {
+        if (req.projectPath === '/other') throw new Error('read failed');
+        if (req.projectPath === '/third' && req.key === 'canvas-instances') {
+          return [{ id: 'tc1', name: 'ThirdCanvas1' }];
+        }
+        return null;
+      });
 
-    const { result } = renderHook(() => useCommandSource());
+      const { result } = renderHook(() => useCommandSource());
 
-    // Wait for the effect to run (should not throw)
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 10));
-    });
+      // The rejected read does not stop the next project's canvases loading
+      await waitFor(() => {
+        expect(findItem(result.current, 'canvas:project:p3:tc1')).toBeDefined();
+      });
+      expect(mockStorageRead).toHaveBeenCalledWith(expect.objectContaining({ projectPath: '/other' }));
 
-    // Active project canvases should still be present
-    expect(findItem(result.current, 'canvas:project:pc1')).toBeDefined();
+      // Active project canvases should still be present
+      expect(findItem(result.current, 'canvas:project:pc1')).toBeDefined();
+    } finally {
+      projectStoreState.projects = savedProjects;
+    }
   });
 
   // ── Canvas resolution tests ─────────────────────────────────────────
@@ -511,14 +525,12 @@ describe('useCommandSource', () => {
 
   it('never lists nav:assistant, even with a stale experimental.assistant flag', async () => {
     mockGetExperimentalSettings.mockResolvedValue({ assistant: true });
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     expect(findItem(result.current, 'nav:assistant')).toBeUndefined();
   });
 
   it('shows nav:help', async () => {
-    const { result } = renderHook(() => useCommandSource());
-    await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+    const { result } = await renderInAct();
     expect(findItem(result.current, 'nav:help')).toBeDefined();
   });
 });
