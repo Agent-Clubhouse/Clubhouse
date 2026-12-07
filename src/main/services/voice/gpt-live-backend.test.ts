@@ -1,0 +1,149 @@
+/**
+ * GPT-Live as a VoiceBackend: its protocol maps to neutral events and ends,
+ * both kinds of answer go out as commentary on the delegation, and create
+ * takes the media offer's SDP and nothing else.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const live = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock('./live-session', () => ({ createLiveSession: live.create }));
+
+import { GPT_LIVE_DESCRIPTOR, VOICE_BACKEND_ENDS } from '../../../shared/voice';
+import { LIVE_CLOSE_REASONS, type LiveCloseReason, type LiveServerEvent } from './live-protocol';
+import type { LiveSessionClosed } from './live-session';
+import type { VoiceBackendClosed, VoiceEvent } from './backend';
+import { GptLiveVoiceSession, gptLiveBackend, voiceEndOf, voiceEventOf, type LiveSessionLike } from './gpt-live-backend';
+
+class FakeLive implements LiveSessionLike {
+  readonly id = 'live_1';
+  readonly answerSdp = 'v=0\r\nanswer';
+  status: LiveSessionLike['status'] = 'attached';
+  readonly appended: Array<[string, string]> = [];
+  readonly attach = vi.fn(async () => undefined);
+  readonly close = vi.fn(async (): Promise<LiveSessionClosed> => ({ reason: 'close_requested', seconds: 42 }));
+  private readonly events = new Set<(e: LiveServerEvent) => void>();
+  private readonly closes = new Set<(c: LiveSessionClosed) => void>();
+  onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
+  onClosed(l: (c: LiveSessionClosed) => void) { this.closes.add(l); return () => { this.closes.delete(l); }; }
+  appendCommentary(delegationId: string, content: string) { this.appended.push([delegationId, content]); return `c${this.appended.length}`; }
+  emit(e: LiveServerEvent) { for (const l of this.events) l(e); }
+  end(c: LiveSessionClosed) { this.status = 'closed'; for (const l of this.closes) l(c); }
+}
+
+beforeEach(() => { live.create.mockReset(); });
+
+describe('GPT-Live events in neutral terms', () => {
+  it.each<[string, LiveServerEvent, VoiceEvent | null]>([
+    ['the person\'s words', { type: 'session.input_transcript.delta', delta: 'hi' }, { type: 'transcript', speaker: 'person', delta: 'hi' }],
+    ['the voice\'s words', { type: 'session.output_transcript.delta', delta: 'hello' }, { type: 'transcript', speaker: 'voice', delta: 'hello' }],
+    ['a delegation to the client', { type: 'session.delegation.created', delegationId: 'item_1', target: 'client' }, { type: 'delegation', id: 'item_1' }],
+    ['a delegation to its own tools', { type: 'session.delegation.created', delegationId: 'item_2', target: 'responses' }, null],
+    ['a delegation to anything else', { type: 'session.delegation.created', delegationId: 'item_3', target: 'other' }, null],
+    ['standby', { type: 'session.paused' }, { type: 'mode', mode: 'standby' }],
+    ['resuming', { type: 'session.resumed' }, { type: 'mode', mode: 'active' }],
+    ['usage', { type: 'session.usage.updated', seconds: 12 }, { type: 'usage', seconds: 12 }],
+    ['usage with no seconds', { type: 'session.usage.updated' }, null],
+    ['an error with a code', { type: 'error', code: 'rate_limited', errorType: 'x' }, { type: 'error', code: 'rate_limited' }],
+    ['an error without one', { type: 'error' }, { type: 'error' }],
+    ['the session starting', { type: 'session.started', sessionId: 'live_1' }, null],
+    ['the session updating', { type: 'session.updated' }, null],
+    ['commentary accepted', { type: 'session.commentary.appended', clientEventId: 'c1' }, null],
+    ['thinking accepted', { type: 'session.thinking.appended' }, null],
+    ['the close event itself (onClosed carries it)', { type: 'session.closed', reason: 'expired' }, null],
+    ['anything ignored', { type: 'ignored', name: 'session.output_audio.delta' }, null],
+  ])('%s', (_name, event, expected) => {
+    expect(voiceEventOf(event)).toEqual(expected);
+  });
+});
+
+describe('GPT-Live ends in neutral terms', () => {
+  it.each<[LiveCloseReason, (typeof VOICE_BACKEND_ENDS)[number]]>([
+    ['close_requested', 'requested'],
+    ['expired', 'expired'],
+    ['content', 'provider_ended'],
+    ['remote_hangup', 'provider_ended'],
+    ['connection_lost', 'connection_lost'],
+    ['other', 'other'],
+  ])('%s is %s', (reason, end) => {
+    expect(voiceEndOf(reason)).toBe(end);
+  });
+
+  it('maps every documented reason to a neutral end', () => {
+    for (const reason of [...LIVE_CLOSE_REASONS, 'other' as const]) expect(VOICE_BACKEND_ENDS).toContain(voiceEndOf(reason));
+  });
+});
+
+describe('GptLiveVoiceSession', () => {
+  it('passes on mapped events only, and stops when unsubscribed', () => {
+    const fake = new FakeLive();
+    const session = new GptLiveVoiceSession(fake);
+    const seen: VoiceEvent[] = [];
+    const off = session.onEvent((e) => seen.push(e));
+    fake.emit({ type: 'session.input_transcript.delta', delta: 'status?' });
+    fake.emit({ type: 'session.delegation.created', delegationId: 'item_9', target: 'responses' });
+    fake.emit({ type: 'session.delegation.created', delegationId: 'item_1', target: 'client' });
+    off();
+    fake.emit({ type: 'session.paused' });
+    expect(seen).toEqual([{ type: 'transcript', speaker: 'person', delta: 'status?' }, { type: 'delegation', id: 'item_1' }]);
+  });
+
+  it('speaks interim and final answers alike, as commentary on the delegation', () => {
+    const fake = new FakeLive();
+    const session = new GptLiveVoiceSession(fake);
+    session.answer('item_1', 'Checking.', 'interim');
+    session.answer('item_1', 'Done.', 'final');
+    expect(fake.appended).toEqual([['item_1', 'Checking.'], ['item_1', 'Done.']]);
+  });
+
+  it('passes on a failure to speak, so the bridge can log it', () => {
+    const fake = new FakeLive();
+    fake.appendCommentary = () => { throw new Error('not attached'); };
+    expect(() => new GptLiveVoiceSession(fake).answer('item_1', 'x', 'final')).toThrow('not attached');
+  });
+
+  it('reports its end and its close in neutral terms, with the billed seconds', async () => {
+    const fake = new FakeLive();
+    const session = new GptLiveVoiceSession(fake);
+    const ends: VoiceBackendClosed[] = [];
+    session.onClosed((c) => ends.push(c));
+    expect(session.isClosed).toBe(false);
+    fake.end({ reason: 'content', seconds: 9 });
+    expect(ends).toEqual([{ reason: 'provider_ended', seconds: 9 }]);
+    expect(session.isClosed).toBe(true);
+    expect(await session.close()).toEqual({ reason: 'requested', seconds: 42 });
+  });
+
+  it('gives the id and SDP answer of the Live session, and attaches it', async () => {
+    const fake = new FakeLive();
+    const session = new GptLiveVoiceSession(fake);
+    expect([session.id, session.answerSdp]).toEqual(['live_1', 'v=0\r\nanswer']);
+    await session.attach();
+    expect(fake.attach).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('gptLiveBackend', () => {
+  const SETTINGS = { instructions: 'be brief', idleTimeoutS: 60 };
+
+  it('describes itself with the GPT-Live descriptor', () => {
+    expect(gptLiveBackend.info).toBe(GPT_LIVE_DESCRIPTOR);
+  });
+
+  it('creates a Live session from the offer SDP and the settings, nothing else', async () => {
+    live.create.mockResolvedValue(new FakeLive());
+    const session = await gptLiveBackend.create({ transport: 'webrtc', offerSdp: 'v=0\r\noffer' }, SETTINGS);
+    expect(live.create.mock.calls).toEqual([['v=0\r\noffer', { instructions: 'be brief', idleTimeoutS: 60 }]]);
+    expect(session).toBeInstanceOf(GptLiveVoiceSession);
+  });
+
+  it.each([
+    ['a bare string', 'v=0\r\noffer'],
+    ['an extra field', { transport: 'webrtc', offerSdp: 'v=0\r\noffer', baseUrl: 'http://evil' }],
+    ['another transport', { transport: 'websocket', offerSdp: 'v=0\r\noffer' }],
+    ['nothing', undefined],
+  ])('hands %s on as no offer, which the Live session refuses', async (_name, media) => {
+    live.create.mockRejectedValue(new Error('bad offer'));
+    await expect(gptLiveBackend.create(media as never, SETTINGS)).rejects.toThrow('bad offer');
+    expect(live.create.mock.calls[0][0]).toBeNull();
+  });
+});

@@ -189,6 +189,28 @@ describe('voice import graph', () => {
     expect(problems).toEqual([]);
   });
 
+  it('keeps the bridge and the session service on the VoiceBackend interface: neither imports a backend', async () => {
+    // GPT-Live's protocol, session and adapter, and the one module that picks a backend (the service's only way to one).
+    const backendModules = new Set(['live-session', 'live-protocol', 'live-redaction', 'gpt-live-backend'].map((m) => `${VOICE_DIR}/${m}`));
+    const seam = new Map<string, string[]>([
+      [`${VOICE_DIR}/dispatcher-bridge.ts`, []],
+      [`${VOICE_DIR}/voice-session-service.ts`, []],
+    ]);
+    for (const result of await voiceSources()) {
+      const imports = seam.get(result.file);
+      if (!imports) continue;
+      for (const message of result.messages.filter((m) => m.ruleId === 'voice-graph/imports')) {
+        imports.push(resolveImport(result.file, message.message.slice('import:'.length)));
+      }
+    }
+    for (const [file, imports] of seam) {
+      expect(imports.length, file).toBeGreaterThan(0);
+      expect(imports.filter((target) => backendModules.has(target)), file).toEqual([]);
+    }
+    expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
+    expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
+  });
+
   it('names no method that answers a permission, question, grant or held message', async () => {
     const found = (await voiceSources()).flatMap((r) => r.messages
       .filter((m) => m.ruleId === 'voice-graph/names')

@@ -44,8 +44,8 @@ export function VoiceDisclosure({ open, onAccept, onCancel }: { open: boolean; o
       }
     >
       <ul id={bodyId} className="list-disc pl-4 space-y-2 text-xs text-ctp-subtext1">
-        <li>Your voice goes to {b.provider}, which hears it and speaks the Dispatcher&apos;s replies. What you say also shows in the Dispatcher chat.</li>
-        <li>Voice uses {b.keyEnvName} from your environment, so {b.provider} bills that key&apos;s account.</li>
+        <li>Your voice goes to {b.audioRecipient}, which hears it and speaks the Dispatcher&apos;s replies. What you say also shows in the Dispatcher chat.</li>
+        <li>Voice uses {b.keySource.name} from your environment, so {b.provider} bills that key&apos;s account.</li>
         <li>
           A call costs about {dollars(b.activePerMin)} a minute while it is active, dropping to {dollars(b.standbyPerMin)} a minute
           after {quietBeforeStandby} of quiet. A call ends after {VOICE_STANDBY_END_MINUTES} quiet minutes.

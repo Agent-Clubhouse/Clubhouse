@@ -6,6 +6,7 @@ import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
   return {
     prepare: () => window.clubhouse.voice.prepare(),
+    micStatus: () => window.clubhouse.voice.micStatus(),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     createPeer: () => new RTCPeerConnection(),
     playRemote: (stream) => {
@@ -15,7 +16,7 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
     },
-    startSession: (offerSdp) => window.clubhouse.voice.startSession(offerSdp),
+    startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
   };

@@ -14,7 +14,7 @@
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import type { VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../shared/voice';
+import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -29,11 +29,13 @@ export interface VoiceCallState {
 export interface VoiceCallDeps {
   /** Asks main to let this window ask for the microphone once. */
   prepare(): Promise<VoicePrepareResult>;
+  /** After a refused microphone: which gate refused it. */
+  micStatus(): Promise<VoiceMicStatus>;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
   createPeer(): RTCPeerConnection;
   /** Plays the Dispatcher's voice. */
   playRemote(stream: MediaStream | null): void;
-  startSession(offerSdp: string): Promise<VoiceStartResult>;
+  startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
@@ -41,12 +43,12 @@ export interface VoiceCallDeps {
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
 
-const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
+/** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
+export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
   turned_off: 'Voice ended because it or the Dispatcher was turned off.',
   expired: 'Voice ended because the session reached its time limit.',
-  content: 'Voice ended by OpenAI.',
+  provider_ended: `${VOICE_BACKEND.provider} ended the call.`,
   connection_lost: 'Voice lost its connection.',
-  remote_hangup: 'Voice lost its connection.',
   idle: 'Voice ended after a few quiet minutes.',
 };
 
@@ -105,7 +107,7 @@ export class VoiceCall {
       const offer = peer.localDescription?.sdp;
       if (!offer) throw new Error('no offer');
 
-      const result = await this.deps.startSession(offer);
+      const result = await this.deps.startSession({ transport: 'webrtc', offerSdp: offer });
       if (result.ok === false) {
         if (current()) this.end({ tellMain: false, error: result.message });
         return;
@@ -122,7 +124,13 @@ export class VoiceCall {
       if (current()) this.set({ phase: 'live' });
     } catch (err) {
       // telemetry-exempt: the person sees why in the view; nothing here is reportable beyond that.
-      if (current()) this.end({ tellMain: this.sessionId !== null, error: startError(err) });
+      if (!current()) return;
+      const tellMain = this.sessionId !== null;
+      if (!isMicRefusal(err)) { this.end({ tellMain, error: startError(err) }); return; }
+      // Ask main which gate refused, so the message says where to fix it.
+      let status: VoiceMicStatus | null = null;
+      try { status = await this.deps.micStatus(); } catch { /* telemetry-exempt: the message stays general. */ }
+      if (current()) this.end({ tellMain, error: micRefusedMessage(errorName(err), status) });
     }
   }
 
@@ -182,9 +190,39 @@ function stopTracks(stream: MediaStream): void {
   for (const track of stream.getTracks()) track.stop();
 }
 
+function errorName(err: unknown): string {
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === 'string' ? name : '';
+}
+
+/** getUserMedia refused or couldn't open the microphone: a gate may be why. */
+function isMicRefusal(err: unknown): boolean {
+  const name = errorName(err);
+  return name === 'NotAllowedError' || name === 'SecurityError' || name === 'NotReadableError';
+}
+
 function startError(err: unknown): string {
-  const name = err instanceof Error ? err.name : '';
-  if (name === 'NotAllowedError' || name === 'SecurityError') return "Clubhouse can't use the microphone. Allow it in your system settings.";
-  if (name === 'NotFoundError') return 'No microphone was found.';
+  if (errorName(err) === 'NotFoundError') return 'No microphone was found.';
   return "Voice couldn't start.";
+}
+
+/**
+ * Says which gate refused the microphone: Clubhouse's own permission, macOS
+ * privacy settings or the Windows microphone privacy setting. Linux has no
+ * system gate to name.
+ */
+export function micRefusedMessage(name: string, status: VoiceMicStatus | null): string {
+  const systemBlocks = status?.system === 'denied' || status?.system === 'restricted';
+  if (systemBlocks && status?.platform === 'darwin') {
+    return 'macOS is blocking Clubhouse from the microphone. Allow Clubhouse in System Settings > Privacy & Security > Microphone, then start again.';
+  }
+  if (systemBlocks && status?.platform === 'win32') {
+    return 'Windows is blocking the microphone. In Settings > Privacy & security > Microphone, turn on microphone access and access for desktop apps, then start again.';
+  }
+  if (status?.clubhouse === 'refused') {
+    return "Clubhouse didn't allow the microphone for this call, which can happen if starting took too long. Start again.";
+  }
+  if (name === 'NotReadableError') return "The microphone couldn't start. Another app may be using it.";
+  if (status?.platform === 'linux') return 'The microphone was refused. Check that your system has a working input and that nothing blocks it.';
+  return "The microphone was refused. Check your system's microphone settings, then start again.";
 }

@@ -1036,7 +1036,7 @@ export const IPC = {
     GET_KEY_STATUS: 'voice:get-key-status',
     /** Re-reads the login shell for voice only; other features keep the launch environment. */
     CHECK_KEY_AGAIN: 'voice:check-key-again',
-    /** Renderer → main: the WebRTC offer SDP, and nothing else. Answers a VoiceStartResult. */
+    /** Renderer → main: the media offer ({ transport: 'webrtc', offerSdp }), and nothing else. Answers a VoiceStartResult. */
     START_SESSION: 'voice:start-session',
     /** Renderer → main: end the voice session this window started, by its id when it has one. */
     STOP_SESSION: 'voice:stop-session',
@@ -1056,6 +1056,8 @@ export const IPC = {
     PREPARE: 'voice:prepare',
     /** Today's voice minutes and estimated cost on this computer, for display. Takes nothing. */
     GET_USAGE: 'voice:get-usage',
+    /** After a refused microphone: which gate refused it (VoiceMicStatus). Takes nothing. */
+    MIC_STATUS: 'voice:mic-status',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

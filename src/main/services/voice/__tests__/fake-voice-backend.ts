@@ -1,0 +1,85 @@
+/**
+ * A voice backend that is not GPT-Live, for tests. It speaks only the neutral
+ * VoiceBackend interface (backend.ts): no LiveServerEvent, no commentary, no
+ * OpenAI anything. The bridge and session-service suites run on it, which
+ * shows they depend on the interface alone. Tests only.
+ */
+import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../../../shared/voice';
+import type {
+  VoiceAnswerKind, VoiceBackend, VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings,
+} from '../backend';
+
+export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
+  label: 'Test Voice',
+  provider: 'Test Voice Co',
+  audioRecipient: 'Test Voice Co',
+  keySource: Object.freeze({ source: 'env' as const, name: 'TEST_VOICE_KEY' }),
+  activePerMin: 0.01,
+  standbyPerMin: 0.001,
+  pricingSource: 'test fixture',
+  standbyAfterS: 30,
+  delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
+});
+
+export class FakeVoiceSession implements VoiceBackendSession {
+  readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
+  isClosed = false;
+  closeCalls = 0;
+  private readonly events = new Set<(event: VoiceEvent) => void>();
+  private readonly closes = new Set<(closed: VoiceBackendClosed) => void>();
+
+  constructor(
+    readonly id = 'test_1',
+    readonly answerSdp = 'v=0\r\ntest-answer',
+    public attachImpl: () => Promise<void> = async () => undefined,
+  ) {}
+
+  attach(): Promise<void> { return this.attachImpl(); }
+
+  onEvent(listener: (event: VoiceEvent) => void): () => void {
+    this.events.add(listener);
+    return () => { this.events.delete(listener); };
+  }
+
+  onClosed(listener: (closed: VoiceBackendClosed) => void): () => void {
+    this.closes.add(listener);
+    return () => { this.closes.delete(listener); };
+  }
+
+  answer(delegationId: string, text: string, kind: VoiceAnswerKind): void {
+    if (this.isClosed) throw new Error('This test voice session has ended.');
+    this.answers.push({ delegationId, text, kind });
+  }
+
+  async close(): Promise<VoiceBackendClosed> {
+    this.closeCalls++;
+    this.end('requested');
+    return { reason: 'requested' };
+  }
+
+  // What the backend would report, in neutral terms.
+  emit(event: VoiceEvent): void { for (const l of [...this.events]) l(event); }
+  hear(delta: string): void { this.emit({ type: 'transcript', speaker: 'person', delta }); }
+  say(delta: string): void { this.emit({ type: 'transcript', speaker: 'voice', delta }); }
+  delegate(id: string): void { this.emit({ type: 'delegation', id }); }
+  mode(mode: 'active' | 'standby'): void { this.emit({ type: 'mode', mode }); }
+
+  /** The backend ends the session. Only the first end counts. */
+  end(reason: VoiceBackendEnd = 'requested'): void {
+    if (this.isClosed) return;
+    this.isClosed = true;
+    for (const l of [...this.closes]) l({ reason });
+  }
+
+  /** What was spoken for one delegation, in order. */
+  linesFor(delegationId: string): string[] {
+    return this.answers.filter((a) => a.delegationId === delegationId).map((a) => a.text);
+  }
+}
+
+/** A backend whose create() is `create`, by default a new FakeVoiceSession each time. */
+export function fakeVoiceBackend(
+  create: (media: VoiceMediaOffer, settings: VoiceSessionSettings) => Promise<VoiceBackendSession> = async () => new FakeVoiceSession(),
+): VoiceBackend {
+  return { info: FAKE_VOICE_INFO, create };
+}

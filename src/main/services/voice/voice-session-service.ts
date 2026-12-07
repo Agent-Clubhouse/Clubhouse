@@ -1,19 +1,23 @@
 /**
  * Starts and stops the one voice session with the Dispatcher.
  *
- * The caller (the renderer, through IPC) gives only its WebRTC offer SDP.
- * Where the session connects, with which key, and every other dependency are
- * fixed here in main: nothing the caller sends can choose an endpoint, a
- * fetch, a socket or a credential. startVoiceSession takes the offer alone, so
- * an IPC handler has nothing else to pass on.
+ * The caller (the renderer, through IPC) gives only its media offer. Which
+ * backend speaks, where it connects, with which key, and every other
+ * dependency are fixed here in main: nothing the caller sends can choose an
+ * endpoint, a fetch, a socket or a credential. startVoiceSession takes the
+ * offer alone, so an IPC handler has nothing else to pass on.
+ *
+ * The service knows the backend only as a VoiceBackend (backend.ts): GPT-Live
+ * today, any other that implements it later.
  *
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import { VOICE_STANDBY_AFTER_S, type VoiceEndReason, type VoiceSessionEnded, type VoiceUsageToday } from '../../../shared/voice';
+import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
-import { createLiveSession, type LiveSession } from './live-session';
+import type { VoiceBackend, VoiceBackendSession } from './backend';
+import { selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
@@ -22,17 +26,29 @@ import { isVoiceDisclosureAccepted } from './disclosure';
 const NS = 'voice:bridge';
 
 /**
- * What the voice model is told. It talks; the Dispatcher decides and acts.
- * It must never act as if it can approve anything.
+ * What a voice model is told: Clubhouse's rules, the same for every backend,
+ * with the backend's own wording for handing a request to Clubhouse. It
+ * talks; the Dispatcher decides and acts. It must never act as if it can
+ * approve anything.
  */
-export const VOICE_INSTRUCTIONS = [
-  'You are the voice of the Clubhouse Dispatcher, which runs coding agents for the person you are talking with.',
-  'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
-  'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
-  'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
-  'Never pass on a slash command; those are typed.',
-  'Keep replies short and plain. Never read out code, file paths or option lists.',
-].join(' ');
+export function voiceInstructions(info: VoiceBackendInfo): string {
+  return [
+    'You are the voice of the Clubhouse Dispatcher, which runs coding agents for the person you are talking with.',
+    info.delegationInstruction,
+    'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+    'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
+    'Never pass on a slash command; those are typed.',
+    'Keep replies short and plain. Never read out code, file paths or option lists.',
+  ].join(' ');
+}
+
+/** Set only by tests; otherwise the build's selected backend. */
+let backendOverride: VoiceBackend | undefined;
+
+/** For tests: the backend sessions are made with. Without one, the build's own. */
+export function _setVoiceBackendForTesting(next?: VoiceBackend): void {
+  backendOverride = next;
+}
 
 export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
 
@@ -44,7 +60,7 @@ export class VoiceServiceError extends Error {
 }
 
 interface Active {
-  session: LiveSession;
+  session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   meter: VoiceUsageMeter;
   /** Set once, by whichever end comes first. */
@@ -92,17 +108,24 @@ export interface VoiceStarted {
   answerSdp: string;
 }
 
-/** Start voice from the renderer's offer. Only the offer is taken from the caller. */
-export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted> {
+/**
+ * Start voice from the renderer's media offer. Only the offer is taken from
+ * the caller; the backend checks its shape before using any of it.
+ */
+export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   if (active || starting) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   starting = true;
   cancelStart = false;
+  const backend = backendOverride ?? selectedVoiceBackend();
   try {
-    // No deps: the OpenAI endpoint, fetch, socket and key resolution are main's own.
-    const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS, idleTimeoutS: VOICE_STANDBY_AFTER_S });
+    // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
+    const session = await backend.create(media as VoiceMediaOffer, {
+      instructions: voiceInstructions(backend.info),
+      idleTimeoutS: backend.info.standbyAfterS,
+    });
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
     const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, usageDeps);
@@ -121,15 +144,14 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
     const current: Active = { session, bridge, meter, ended: false };
     active = current;
     session.onEvent((event) => {
-      if (event.type === 'session.paused') meter.setMode('standby');
-      else if (event.type === 'session.resumed') meter.setMode('active');
+      if (event.type === 'mode') meter.setMode(event.mode);
     });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
       ended(current, closed.reason);
     });
-    // It can close between attach and here (OpenAI ending it, or the socket dropping): don't answer ok for an ended call.
-    if (session.status === 'closed') ended(current, 'connection_lost');
+    // It can close between attach and here (the provider ending it, or the connection dropping): don't answer ok for an ended call.
+    if (session.isClosed) ended(current, 'connection_lost');
     if (current.ended) {
       await current.bridge.stop();
       await session.close();

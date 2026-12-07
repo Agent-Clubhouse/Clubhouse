@@ -1,13 +1,14 @@
 /**
  * The voice bridge over the real Dispatcher port, with a fake chat runtime
- * and a fake Live session. Holds the approval line: whatever the person says,
- * voice only ever sends an ordinary 'voice' chat message. It never answers a
- * permission, a question or a grant, and never reads one aloud.
+ * and a voice backend that is not GPT-Live (the test voice backend): the
+ * bridge depends only on the VoiceBackend interface. Holds the approval line:
+ * whatever the person says, voice only ever sends an ordinary 'voice' chat
+ * message. It never answers a permission, a question or a grant, and never
+ * reads one aloud.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ChatEvent, ChatEventType } from '../../../shared/chat';
-import type { LiveServerEvent } from './live-protocol';
-import type { LiveSessionClosed } from './live-session';
+import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 
 const ids = vi.hoisted(() => ({ chat: 'dispatcher-chat' as string | null, coordinator: 'dispatcher' as string | null, enabled: true }));
 const runtimes = vi.hoisted(() => new Map<string, unknown>());
@@ -34,7 +35,7 @@ vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answe
 import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
 import {
   CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
-  VoiceDispatcherBridge, speakable, type VoiceLiveSession,
+  VoiceDispatcherBridge, speakable,
 } from './dispatcher-bridge';
 
 /**
@@ -100,20 +101,6 @@ function fakeRuntime() {
 }
 type FakeRuntime = ReturnType<typeof fakeRuntime>;
 
-class FakeLive implements VoiceLiveSession {
-  readonly spoken: Array<{ delegationId: string; content: string }> = [];
-  private readonly events = new Set<(e: LiveServerEvent) => void>();
-  private readonly closes = new Set<(c: LiveSessionClosed) => void>();
-  onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
-  onClosed(l: (c: LiveSessionClosed) => void) { this.closes.add(l); return () => { this.closes.delete(l); }; }
-  appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
-  emit(e: LiveServerEvent) { for (const l of this.events) l(e); }
-  hear(text: string) { this.emit({ type: 'session.input_transcript.delta', delta: text } as LiveServerEvent); }
-  say(text: string) { this.emit({ type: 'session.output_transcript.delta', delta: text } as LiveServerEvent); }
-  delegate(id: string) { this.emit({ type: 'session.delegation.created', delegationId: id, target: 'client' } as LiveServerEvent); }
-  end() { for (const l of this.closes) l({ reason: 'close_requested' }); }
-  linesFor(id: string) { return this.spoken.filter((s) => s.delegationId === id).map((s) => s.content); }
-}
 
 let seq = 0;
 function chatEvent<T extends ChatEventType>(agentId: string, type: T, data: Extract<ChatEvent, { type: T }>['data'], turnId?: string): ChatEvent {
@@ -137,7 +124,7 @@ const QUESTION_TEXT = ['Which branch should I merge?', 'Merge release-candidate'
 
 let chat: FakeRuntime;
 let coordinator: FakeRuntime;
-let live: FakeLive;
+let live: FakeVoiceSession;
 let timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
 
 function startBridge(): VoiceDispatcherBridge {
@@ -162,7 +149,7 @@ function expectNothingAnswered(): void {
 
 /** Everything voice put anywhere a person or the agent can read: spoken lines, notes, messages. */
 function everythingVoiceWrote(): string {
-  return JSON.stringify([live.spoken, chat.addNotice.mock.calls, chat.sendMessage.mock.calls, coordinator.addNotice.mock.calls, coordinator.sendMessage.mock.calls]);
+  return JSON.stringify([live.answers, chat.addNotice.mock.calls, chat.sendMessage.mock.calls, coordinator.addNotice.mock.calls, coordinator.sendMessage.mock.calls]);
 }
 
 const settle = () => vi.waitFor(() => undefined);
@@ -186,7 +173,7 @@ beforeEach(() => {
   outside.reverting = false;
   grantAnswers.answerGrantRequest.mockClear();
   grantAnswers.answerRemoteGrantRequest.mockClear();
-  live = new FakeLive();
+  live = new FakeVoiceSession();
   timers = [];
 });
 
@@ -273,7 +260,7 @@ describe('a Needs-you item is spoken only as "this needs you in Clubhouse"', () 
     endTurn(`Choose: ${OPTION_LABELS[0]} or ${OPTION_LABELS[1]}`);
     await settle();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
-    expect(JSON.stringify(live.spoken)).not.toContain(OPTION_LABELS[0]);
+    expect(JSON.stringify(live.answers)).not.toContain(OPTION_LABELS[0]);
   });
 });
 
@@ -367,13 +354,28 @@ describe('the Dispatcher round trip', () => {
     expect(chat.sendMessage).not.toHaveBeenCalled();
   });
 
-  it('ignores a delegation to OpenAI itself', async () => {
+  it('acts only on words and delegations: standby, usage and errors speak and send nothing', async () => {
     startBridge();
     live.hear('what is the weather');
-    live.emit({ type: 'session.delegation.created', delegationId: 'item_9', target: 'responses' } as LiveServerEvent);
+    live.emit({ type: 'mode', mode: 'standby' });
+    live.emit({ type: 'usage', seconds: 12 });
+    live.emit({ type: 'error', code: 'rate_limited' });
+    live.emit({ type: 'mode', mode: 'active' });
     await settle();
-    expect(live.spoken).toEqual([]);
+    expect(live.answers).toEqual([]);
     expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('marks the checking line as interim and the last line for a delegation as final', async () => {
+    startBridge();
+    live.hear('status?');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    endTurn('All quiet.');
+    expect(live.answers).toEqual([
+      { delegationId: 'item_1', text: CHECKING_LINE, kind: 'interim' },
+      { delegationId: 'item_1', text: 'All quiet.', kind: 'final' },
+    ]);
   });
 
   it('on stop, notes what was heard and said, and listens no more', async () => {
@@ -389,11 +391,11 @@ describe('the Dispatcher round trip', () => {
     live.delegate('item_1');
     publish(permissionEvent('dispatcher-chat'));
     await settle();
-    expect(live.spoken).toEqual([]);
+    expect(live.answers).toEqual([]);
     expect(bus.size).toBe(0);
   });
 
-  it('stops when the Live session ends', async () => {
+  it('stops when the backend session ends', async () => {
     startBridge();
     live.end();
     await settle();
@@ -419,7 +421,7 @@ describe('answers belong to the turn their own message started', () => {
     deliverQueued();
     endTurn('The release shipped two fixes.');
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The release shipped two fixes.']);
-    expect(JSON.stringify(live.spoken)).not.toContain('helper-7');
+    expect(JSON.stringify(live.answers)).not.toContain('helper-7');
   });
 
   it('a late answer after a timeout is dropped, not given to the next delegation', async () => {

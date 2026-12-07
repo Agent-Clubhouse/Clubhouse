@@ -6,8 +6,9 @@ import { VOICE_DISPATCHER_FLAG, type VoiceKeyStatus } from '../../../shared/voic
 const getKeyStatus = vi.fn<() => Promise<VoiceKeyStatus>>();
 const checkKeyAgain = vi.fn<() => Promise<VoiceKeyStatus>>();
 
-const FOUND: VoiceKeyStatus = { enabled: true, key: 'found' };
-const MISSING: VoiceKeyStatus = { enabled: true, key: 'missing' };
+const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
+const FOUND: VoiceKeyStatus = { enabled: true, key: 'found', keySource: SOURCE };
+const MISSING: VoiceKeyStatus = { enabled: true, key: 'missing', keySource: SOURCE };
 
 function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
   const w = window as unknown as { clubhouse?: { app?: object } };
@@ -31,7 +32,7 @@ beforeEach(() => {
 
 describe('VoiceKeySection', () => {
   it('shows nothing when main says voice is off', async () => {
-    getKeyStatus.mockResolvedValue({ enabled: false, key: 'missing' });
+    getKeyStatus.mockResolvedValue({ enabled: false, key: 'missing', keySource: SOURCE });
     const { container } = render(<VoiceKeySection />);
     await waitFor(() => expect(getKeyStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();
@@ -97,8 +98,20 @@ describe('VoiceKeySection', () => {
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
   });
 
-  it('ignores an answer that is not a plain status, so nothing else can be shown', async () => {
-    getKeyStatus.mockResolvedValue({ enabled: true, key: 'found', value: 'sk-test-RENDERERSENTINEL' } as never);
+  it('names the variable main reports, not one built into the view', async () => {
+    getKeyStatus.mockResolvedValue({ enabled: true, key: 'missing', keySource: { source: 'env', name: 'OTHER_VOICE_KEY' } });
+    render(<VoiceKeySection />);
+    expect(await screen.findByTestId('voice-key-status')).toHaveTextContent('OTHER_VOICE_KEY not found.');
+    expect(screen.getByTestId('voice-key-setup')).toHaveTextContent('export OTHER_VOICE_KEY=your-key');
+  });
+
+  it.each([
+    ['an extra field', { enabled: true, key: 'found', keySource: SOURCE, value: 'sk-test-RENDERERSENTINEL' }],
+    ['no key source', { enabled: true, key: 'found', value: 'sk-test-RENDERERSENTINEL' }],
+    ['a key source carrying a value', { enabled: true, key: 'found', keySource: { ...SOURCE, value: 'sk-test-RENDERERSENTINEL' } }],
+    ['a key source that is not a variable name', { enabled: true, key: 'found', keySource: { source: 'env', name: 'sk-test-RENDERERSENTINEL' } }],
+  ])('ignores an answer with %s, so nothing else can be shown', async (_name, answer) => {
+    getKeyStatus.mockResolvedValue(answer as never);
     const { container } = render(<VoiceKeySection />);
     await waitFor(() => expect(getKeyStatus).toHaveBeenCalled());
     expect(container).toBeEmptyDOMElement();

@@ -9,7 +9,10 @@
  * come from VOICE_BACKEND.
  *
  * Durations come from a monotonic clock, so moving the wall clock neither
- * stalls nor rushes the standby end. The wall clock only decides which local
+ * stalls nor rushes the standby end. That clock (performance.now) does not
+ * advance while the computer sleeps: time asleep is not counted in the
+ * displayed minutes or cost, and doesn't bring the standby end closer. The
+ * backend's own session timeout still applies across sleep. The wall clock only decides which local
  * day the seconds count toward. Only the day's counts are stored: the local
  * date and two numbers.
  */

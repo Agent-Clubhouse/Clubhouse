@@ -1,26 +1,26 @@
 /**
  * IPC for experimental voice chat with the Dispatcher.
  *
- * - Key status: found or missing for OPENAI_API_KEY. No channel takes or
- *   returns a key.
- * - Start: the renderer sends its WebRTC offer SDP, the only thing taken from
- *   it. Where the session connects and with which key are main's own
- *   (voice-session-service). The answer is the SDP answer and session id, or
- *   a code and a scrubbed message.
+ * - Key status: found or missing, and the variable's name. No channel takes
+ *   or returns a key.
+ * - Start: the renderer sends its media offer ({ transport: 'webrtc',
+ *   offerSdp }), the only thing taken from it. Which backend, where it
+ *   connects and with which key are main's own (voice-session-service). The
+ *   answer is the SDP answer and session id, or a code and a scrubbed message.
  * - Stop, and the end of a session: the window that started a session hears
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
  */
-import { ipcMain, type WebContents } from 'electron';
+import { ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
-  VOICE_OFFER_MAX_CHARS, VOICE_START_ERROR_CODES,
-  type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
+  VOICE_START_ERROR_CODES, isVoiceMediaOffer,
+  type VoiceMediaOffer, type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
-import { grantMicToken } from '../services/voice/mic-token';
+import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
-import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
 /** The service pulls in the agent system, so it loads on first use. */
 const voiceService = () => import('../services/voice/voice-session-service');
@@ -45,6 +45,25 @@ let owner: { senderId: number; sessionId: string | null } | null = null;
 /** For tests: forget the owning window. */
 export function _resetVoiceOwnerForTesting(): void {
   owner = null;
+  tokenWatch.clear();
+}
+
+/** Windows whose page is watched so their microphone token goes when the page does. */
+const tokenWatch = new Set<number>();
+
+/**
+ * A window's microphone token goes when its page goes: closed, reloaded,
+ * navigated to another document or its renderer gone. A new page must call
+ * voice:prepare again. One watch per page.
+ */
+function revokeTokenOnLeave(sender: WebContents): void {
+  const id = sender.id;
+  if (tokenWatch.has(id)) return;
+  tokenWatch.add(id);
+  watchPageLeave(sender, () => {
+    tokenWatch.delete(id);
+    revokeMicToken(id);
+  });
 }
 
 /**
@@ -107,6 +126,28 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
   });
 }
 
+function platformName(platform: string = process.platform): VoiceMicStatus['platform'] {
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux' ? platform : 'other';
+}
+
+const SYSTEM_MIC_STATES: ReadonlyArray<VoiceMicStatus['system']> = ['granted', 'denied', 'restricted', 'not-determined'];
+
+/**
+ * The operating system's microphone access for Clubhouse. Only macOS and
+ * Windows have one to report (Electron's getMediaAccessStatus); on Linux
+ * Clubhouse's own permission handler is the only gate, so this is 'unknown'.
+ */
+export function systemMicAccess(platform: string = process.platform): VoiceMicStatus['system'] {
+  if (platform !== 'darwin' && platform !== 'win32') return 'unknown';
+  try {
+    const status = systemPreferences.getMediaAccessStatus('microphone') as VoiceMicStatus['system'];
+    return SYSTEM_MIC_STATES.includes(status) ? status : 'unknown';
+  } catch {
+    // telemetry-exempt: an unreadable status only makes the refusal message general.
+    return 'unknown';
+  }
+}
+
 export function registerVoiceHandlers(): void {
   ipcMain.handle(IPC.VOICE.GET_KEY_STATUS, withHostSender(
     () => getVoiceKeyStatus(),
@@ -117,8 +158,14 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.CHECK_KEY_AGAIN,
   ));
   ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(
-    [stringArg({ minLength: 1, maxLength: VOICE_OFFER_MAX_CHARS })],
-    async (event, offerSdp): Promise<VoiceStartResult> => {
+    [objectArg<VoiceMediaOffer>({
+      validate: (value, argName) => {
+        if (!isVoiceMediaOffer(value)) throw new Error(`${argName} must be a WebRTC media offer`);
+      },
+    })],
+    async (event, offer): Promise<VoiceStartResult> => {
+      // A fresh object with the two known fields: nothing else the renderer sent rides along.
+      const media: VoiceMediaOffer = { transport: offer.transport, offerSdp: offer.offerSdp };
       // One session at a time, so one owner: a second start is refused as busy by the service.
       const claim = owner ? null : { senderId: event.sender.id, sessionId: null as string | null };
       if (claim) owner = claim;
@@ -134,7 +181,7 @@ export function registerVoiceHandlers(): void {
       try {
         const service = await voiceService();
         // The offer alone: no endpoint, dependency or credential comes from the renderer.
-        const started = await service.startVoiceSession(offerSdp);
+        const started = await service.startVoiceSession(media);
         offLeave();
         if (pageLeft) {
           // It finished starting anyway: end it, since no page owns it.
@@ -168,15 +215,28 @@ export function registerVoiceHandlers(): void {
   ));
   // The only way a window gets to ask for the microphone: voice on, its
   // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
+  // SECURITY: voice:prepare must never be broker-eligible. When plugin
+  // isolation lands, no plugin, webview or brokered caller may reach this
+  // channel: it is what lets a window ask for the microphone. Only the app
+  // window itself (withHostSender) may call it.
   ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
     async (event): Promise<VoicePrepareResult> => {
       if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
       const { isVoiceDisclosureAccepted } = await import('../services/voice/disclosure');
       if (!isVoiceDisclosureAccepted()) return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
       grantMicToken(event.sender.id);
+      revokeTokenOnLeave(event.sender);
       return { ok: true };
     },
     IPC.VOICE.PREPARE,
+  ));
+  ipcMain.handle(IPC.VOICE.MIC_STATUS, withHostSender(
+    (event): VoiceMicStatus => ({
+      clubhouse: lastMicDecision(event.sender.id),
+      system: systemMicAccess(),
+      platform: platformName(),
+    }),
+    IPC.VOICE.MIC_STATUS,
   ));
   ipcMain.handle(IPC.VOICE.GET_USAGE, withHostSender(
     async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday(),

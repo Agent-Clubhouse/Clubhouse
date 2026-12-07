@@ -18,7 +18,7 @@
 import { session as electronSession, type Session, type WebContents } from 'electron';
 import { BROWSER_WEBVIEW_PARTITION } from '../../shared/browser-partition';
 import { appLog } from './log-service';
-import { hasMicToken } from './voice/mic-token';
+import { hasMicToken, noteMicDecision } from './voice/mic-token';
 import { isVoiceEnabled } from './voice/voice-credentials';
 
 /**
@@ -57,9 +57,11 @@ export interface AppMicGate {
   voiceEnabled(): boolean;
   /** Whether this web contents holds a live token; `consume` uses it up. */
   hasToken(webContentsId: unknown, consume: boolean): boolean;
+  /** Records the answer to an app window's microphone request. */
+  note?(webContentsId: unknown, granted: boolean): void;
 }
 
-const VOICE_MIC_GATE: AppMicGate = { voiceEnabled: isVoiceEnabled, hasToken: hasMicToken };
+const VOICE_MIC_GATE: AppMicGate = { voiceEnabled: isVoiceEnabled, hasToken: hasMicToken, note: noteMicDecision };
 
 /** The scope an app document must come from: the renderer entry's origin, and for file: its folder. */
 export interface AppDocumentScope {
@@ -160,6 +162,19 @@ export function isAppMicAllowed(
   details: FrameContext | null | undefined,
   kind: PermissionKind,
   gate: AppMicGate = VOICE_MIC_GATE,
+): boolean {
+  const allowed = decideMic(scope, webContents, details, kind, gate);
+  // So a refused call can say whether Clubhouse or the operating system said no.
+  if (kind === 'request' && isAppWindow(webContents)) gate.note?.(webContents?.id, allowed);
+  return allowed;
+}
+
+function decideMic(
+  scope: AppDocumentScope | null,
+  webContents: MaybeWebContents,
+  details: FrameContext | null | undefined,
+  kind: PermissionKind,
+  gate: AppMicGate,
 ): boolean {
   if (!isAppWindow(webContents)) return false;
   if (!details || details.isMainFrame !== true) return false;

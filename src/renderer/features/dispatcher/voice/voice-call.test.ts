@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { VOICE_END_REASONS } from '../../../../shared/voice';
-import { VoiceCall } from './voice-call';
+import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
+import { ENDED_MESSAGES, VoiceCall } from './voice-call';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
@@ -32,7 +32,7 @@ describe('starting a call', () => {
   it('sends main the offer SDP alone and applies the answer', async () => {
     const { main } = await liveCall();
     expect(main.startSession).toHaveBeenCalledTimes(1);
-    expect(main.startSession.mock.calls[0]).toEqual([FAKE_OFFER]);
+    expect(main.startSession.mock.calls[0]).toEqual([{ transport: 'webrtc', offerSdp: FAKE_OFFER }]);
     expect(main.peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
     expect(main.peers[0].addTrack).toHaveBeenCalledWith(main.tracks()[0], main.streams[0]);
   });
@@ -64,6 +64,28 @@ describe('every end turns the microphone off', () => {
     main.end({ sessionId: 'live_1', reason });
     expectAllOff(main, call);
     expect(main.stopSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['provider_ended', `${VOICE_BACKEND.provider} ended the call.`],
+    ['expired', 'Voice ended because the session reached its time limit.'],
+    ['connection_lost', 'Voice lost its connection.'],
+    ['idle', 'Voice ended after a few quiet minutes.'],
+    ['requested', null],
+    ['stopped', null],
+    ['other', null],
+  ] as const)('main ending the session (%s) says %j', async (reason, message) => {
+    const { call, main } = await liveCall();
+    main.end({ sessionId: 'live_1', reason });
+    expect(call.getState().error).toBe(message);
+  });
+
+  it("the provider's name in the end message comes from the backend descriptor", () => {
+    expect(ENDED_MESSAGES.provider_ended).toBe(`${VOICE_BACKEND.provider} ended the call.`);
+    // Every other end message is the same for any backend.
+    for (const [reason, text] of Object.entries(ENDED_MESSAGES)) {
+      if (reason !== 'provider_ended') expect(text).not.toContain(VOICE_BACKEND.provider);
+    }
   });
 
   it('main ending another session changes nothing', async () => {
@@ -122,6 +144,50 @@ describe('every end turns the microphone off', () => {
     expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
     expect(call.getState().error).toMatch(/microphone/);
     expect(main.startSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['macOS privacy settings', { clubhouse: 'granted', system: 'denied', platform: 'darwin' }, 'NotAllowedError', /^macOS is blocking Clubhouse.*System Settings > Privacy & Security > Microphone/],
+    ['macOS, restricted by a profile', { clubhouse: 'granted', system: 'restricted', platform: 'darwin' }, 'NotAllowedError', /^macOS is blocking/],
+    ['the Windows microphone privacy setting', { clubhouse: 'granted', system: 'denied', platform: 'win32' }, 'NotAllowedError', /^Windows is blocking the microphone.*Settings > Privacy & security > Microphone/],
+    ['Windows, reported as an unreadable device', { clubhouse: 'granted', system: 'denied', platform: 'win32' }, 'NotReadableError', /^Windows is blocking/],
+    ["Clubhouse's own permission", { clubhouse: 'refused', system: 'granted', platform: 'darwin' }, 'NotAllowedError', /^Clubhouse didn't allow the microphone/],
+    ["Clubhouse's own permission on Linux", { clubhouse: 'refused', system: 'unknown', platform: 'linux' }, 'NotAllowedError', /^Clubhouse didn't allow the microphone/],
+    ['Linux, with no system gate to name', { clubhouse: 'granted', system: 'unknown', platform: 'linux' }, 'NotAllowedError', /^The microphone was refused\. Check that your system has a working input/],
+    ['a device in use', { clubhouse: 'granted', system: 'granted', platform: 'win32' }, 'NotReadableError', /^The microphone couldn't start\. Another app/],
+  ] as const)('the microphone refused by %s says which gate', async (_name, status, errorName, message) => {
+    const main = fakeMain();
+    main.micStatus.mockResolvedValueOnce(status);
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: errorName }));
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(main.micStatus).toHaveBeenCalledTimes(1);
+    expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+    expect(call.getState().error).toMatch(message);
+    expect(main.startSession).not.toHaveBeenCalled();
+  });
+
+  it('a refusal whose status can\'t be read still says so, generally', async () => {
+    const main = fakeMain();
+    main.micStatus.mockRejectedValueOnce(new Error('gone'));
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(call.getState().error).toBe("The microphone was refused. Check your system's microphone settings, then start again.");
+  });
+
+  it('Stop while asking which gate refused leaves the call ended by Stop, without a message', async () => {
+    const main = fakeMain();
+    let answer: () => void = () => undefined;
+    main.micStatus.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ clubhouse: 'refused', system: 'granted', platform: 'darwin' }); }));
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const call = new VoiceCall(main.deps);
+    const start = call.start();
+    await vi.waitFor(() => expect(main.micStatus).toHaveBeenCalled());
+    call.stop();
+    answer();
+    await start;
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, error: null });
   });
 
   it('Stop while main is still preparing asks for no microphone', async () => {

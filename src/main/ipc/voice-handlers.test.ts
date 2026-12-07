@@ -13,10 +13,12 @@ const svc = vi.hoisted(() => ({
   usage: vi.fn(() => ({ minutes: 3, dollars: 0.15 })),
 }));
 const gates = vi.hoisted(() => ({ voice: true, disclosure: true }));
+const os = vi.hoisted(() => ({ getMediaAccessStatus: vi.fn((_media: string): string => 'granted') }));
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  systemPreferences: { getMediaAccessStatus: os.getMediaAccessStatus },
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice }));
@@ -31,9 +33,9 @@ vi.mock('../services/voice/voice-session-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceStartResult } from '../../shared/voice';
-import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from './voice-handlers';
+import { _resetVoiceOwnerForTesting, registerVoiceHandlers, systemMicAccess } from './voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
-import { _resetMicTokensForTesting, hasMicToken } from '../services/voice/mic-token';
+import { _resetMicTokensForTesting, hasMicToken, noteMicDecision } from '../services/voice/mic-token';
 
 /** SESSION_ENDED is sent on the next turn. */
 const nextTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
@@ -41,6 +43,7 @@ const nextTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); }
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 const handlers = new Map<string, Handler>();
 const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwd\r\n';
+const MEDIA = { transport: 'webrtc', offerSdp: OFFER };
 const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwd\r\n';
 const KEY = 'sk-test-HANDLERSENTINEL-0123456789';
 
@@ -79,6 +82,36 @@ describe('voice:prepare', () => {
   });
 
   it.each([
+    ['a reload or navigation to another document', (s: NodeJS.EventEmitter) => s.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })],
+    ['the window closing', (s: NodeJS.EventEmitter) => s.emit('destroyed')],
+    ['its renderer going away', (s: NodeJS.EventEmitter) => s.emit('render-process-gone', {}, { reason: 'crashed' })],
+  ])('drops the token on %s, and the next page must prepare again', async (_name, leave) => {
+    const { event, sender } = senderEvent();
+    const id = (event.sender as unknown as { id: number }).id;
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    noteMicDecision(id, false);
+    leave(sender);
+    expect(hasMicToken(id, false)).toBe(false);
+    expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+    expect(sender.listenerCount('render-process-gone')).toBe(0);
+    expect(await handlers.get(IPC.VOICE.MIC_STATUS)!(event)).toMatchObject({ clubhouse: 'none' });
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect(hasMicToken(id, false)).toBe(true);
+  });
+
+  it('keeps the token through a same-document navigation, and watches each page once', async () => {
+    const { event, sender } = senderEvent();
+    const id = (event.sender as unknown as { id: number }).id;
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect(sender.listenerCount('did-start-navigation')).toBe(1);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    expect(hasMicToken(id, false)).toBe(true);
+  });
+
+  it.each([
     ['voice is off', () => { gates.voice = false; }, 'off'],
     ['the disclosure is not accepted', () => { gates.disclosure = false; }, 'disclosure'],
   ] as const)('grants nothing when %s', async (_name, set, code) => {
@@ -95,6 +128,48 @@ describe('voice:prepare', () => {
   });
 });
 
+describe('voice:mic-status', () => {
+  beforeEach(() => { os.getMediaAccessStatus.mockReset(); os.getMediaAccessStatus.mockReturnValue('granted'); });
+
+  it("answers Clubhouse's last decision for that window since prepare, and the platform", async () => {
+    const event = createMockHostEvent({ id: 41 });
+    const status = () => handlers.get(IPC.VOICE.MIC_STATUS)!(event) as { clubhouse: string; platform: string };
+    expect((await status()).clubhouse).toBe('none');
+    noteMicDecision(41, false);
+    noteMicDecision(42, true);
+    expect((await status()).clubhouse).toBe('refused');
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect((await status()).clubhouse).toBe('none');
+    noteMicDecision(41, true);
+    expect((await status()).clubhouse).toBe('granted');
+    expect(['darwin', 'win32', 'linux', 'other']).toContain((await status()).platform);
+  });
+
+  it.each([
+    ['darwin', 'denied', 'denied'],
+    ['darwin', 'restricted', 'restricted'],
+    ['darwin', 'not-determined', 'not-determined'],
+    ['win32', 'denied', 'denied'],
+    ['win32', 'granted', 'granted'],
+    ['win32', 'something-new', 'unknown'],
+  ])('reads the system microphone access on %s (%s)', (platform, reported, expected) => {
+    os.getMediaAccessStatus.mockReturnValue(reported);
+    expect(systemMicAccess(platform)).toBe(expected);
+    expect(os.getMediaAccessStatus).toHaveBeenCalledWith('microphone');
+  });
+
+  it('never asks the system on Linux, where Clubhouse is the only gate', () => {
+    expect(systemMicAccess('linux')).toBe('unknown');
+    expect(systemMicAccess('freebsd')).toBe('unknown');
+    expect(os.getMediaAccessStatus).not.toHaveBeenCalled();
+  });
+
+  it('a status call that throws is unknown', () => {
+    os.getMediaAccessStatus.mockImplementation(() => { throw new Error('unsupported'); });
+    expect(systemMicAccess('darwin')).toBe('unknown');
+  });
+});
+
 describe('voice:get-usage', () => {
   it("answers today's minutes and estimated cost", async () => {
     expect(await handlers.get(IPC.VOICE.GET_USAGE)!(createMockHostEvent())).toEqual({ minutes: 3, dollars: 0.15 });
@@ -105,19 +180,26 @@ describe('voice:start-session', () => {
   it('passes the offer alone to the service and answers only the SDP answer and session id', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER, extra: KEY });
     const { event } = senderEvent();
-    const result = await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER, { baseUrl: 'http://127.0.0.1:1' }, { fetch: 'x' });
+    const result = await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA, { baseUrl: 'http://127.0.0.1:1' }, { fetch: 'x' });
     expect(svc.start).toHaveBeenCalledTimes(1);
-    expect(svc.start.mock.calls[0]).toEqual([OFFER]);
+    expect(svc.start.mock.calls[0]).toEqual([MEDIA]);
+    // A copy made in main, not the object that came over IPC.
+    expect(svc.start.mock.calls[0][0]).not.toBe(MEDIA);
     expect(result).toEqual({ ok: true, sessionId: 'live_1', answerSdp: ANSWER });
     expect(isVoiceStartResult(result)).toBe(true);
     expect(JSON.stringify(result)).not.toContain('HANDLERSENTINEL');
   });
 
   it.each([
-    ['an object', { sdp: OFFER, baseUrl: 'http://evil' }],
+    ['a bare SDP string', OFFER],
+    ['an object of another shape', { sdp: OFFER, baseUrl: 'http://evil' }],
+    ['a media offer with an extra field', { ...MEDIA, baseUrl: 'http://evil' }],
+    ['another transport', { transport: 'websocket', offerSdp: OFFER }],
     ['a number', 42],
-    ['an empty offer', ''],
-    ['an offer over the limit', `v=0\r\n${'a'.repeat(70_000)}`],
+    ['an array', [MEDIA]],
+    ['an empty offer', { transport: 'webrtc', offerSdp: '' }],
+    ['an offer that is not SDP', { transport: 'webrtc', offerSdp: 'hello' }],
+    ['an offer over the limit', { transport: 'webrtc', offerSdp: `v=0\r\n${'a'.repeat(70_000)}` }],
   ])('refuses %s before reaching the service', async (_name, offer) => {
     const { event } = senderEvent();
     await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.START_SESSION)!(event, offer))).rejects.toThrow();
@@ -126,7 +208,7 @@ describe('voice:start-session', () => {
 
   it('refuses a sender that is not the app window', async () => {
     const stranger = createMockHostEvent({ url: 'https://example.com/' });
-    await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.START_SESSION)!(stranger, OFFER))).rejects.toThrow();
+    await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.START_SESSION)!(stranger, MEDIA))).rejects.toThrow();
     expect(svc.start).not.toHaveBeenCalled();
   });
 
@@ -134,20 +216,20 @@ describe('voice:start-session', () => {
     const err = Object.assign(new Error('Turn on the Dispatcher to talk with it.'), { name: 'VoiceServiceError', code: 'dispatcher_off' });
     svc.start.mockRejectedValue(err);
     const { event } = senderEvent();
-    expect(await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER)).toEqual({ ok: false, code: 'dispatcher_off', message: 'Turn on the Dispatcher to talk with it.' });
+    expect(await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA)).toEqual({ ok: false, code: 'dispatcher_off', message: 'Turn on the Dispatcher to talk with it.' });
   });
 
   it('passes on nothing from an unexpected error', async () => {
     svc.start.mockRejectedValue(new Error(`boom with ${KEY} and ${OFFER}`));
     const { event } = senderEvent();
-    const result = await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    const result = await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     expect(result).toEqual({ ok: false, code: 'failed', message: "Voice couldn't start." });
   });
 
   it('tells the starting window when its session ends, once', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, send } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     emitEnded('live_other', 'expired');
     expect(send).not.toHaveBeenCalled();
     emitEnded('live_1', 'expired');
@@ -162,7 +244,7 @@ describe('voice:start-session', () => {
   it('sends nothing to a window destroyed before the deferred send', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, send, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     emitEnded('live_1', 'expired');
     Object.assign(sender, { isDestroyed: () => true });
     await nextTurn();
@@ -172,7 +254,7 @@ describe('voice:start-session', () => {
   it('ends the session when the window that started it closes', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     sender.emit('destroyed');
     expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
   });
@@ -183,7 +265,7 @@ describe('voice:start-session', () => {
       Object.assign(sender, { isDestroyed: () => true });
       return { sessionId: 'live_1', answerSdp: ANSWER };
     });
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
     expect(sender.listenerCount('destroyed')).toBe(0);
   });
@@ -194,14 +276,14 @@ describe('voice:start-session', () => {
   ] as const)('ends the session and frees its owner on %s of the same window', async (_name, details, legacy) => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     sender.emit('did-start-navigation', details, ...legacy);
     expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
     expect(sender.listenerCount('did-start-navigation')).toBe(0);
     // Another window can own the next session.
     svc.stop.mockClear();
     svc.start.mockResolvedValue({ sessionId: 'live_2', answerSdp: ANSWER });
-    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 7 }), OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 7 }), MEDIA);
     await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 7 }));
     expect(svc.stop).toHaveBeenCalledWith('stopped', 'live_2');
   });
@@ -209,7 +291,7 @@ describe('voice:start-session', () => {
   it('ends the session when the window\'s renderer dies', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     sender.emit('render-process-gone', {}, { reason: 'crashed' });
     expect(svc.stop).toHaveBeenCalledWith('window_closed', 'live_1');
   });
@@ -220,7 +302,7 @@ describe('voice:start-session', () => {
   ])('keeps the session through %s', async (_name, details) => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     sender.emit('did-start-navigation', details);
     expect(svc.stop).not.toHaveBeenCalled();
   });
@@ -229,7 +311,7 @@ describe('voice:start-session', () => {
     let finish: (v: unknown) => void = () => undefined;
     svc.start.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     const { event, sender, send } = senderEvent();
-    const started = handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    const started = handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     await vi.waitFor(() => expect(svc.start).toHaveBeenCalled());
     sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
     await vi.waitFor(() => expect(svc.stop).toHaveBeenCalledWith('window_closed'));
@@ -247,7 +329,7 @@ describe('voice:start-session', () => {
   it('stops listening to a closed window once its session has ended', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, sender } = senderEvent();
-    await handlers.get(IPC.VOICE.START_SESSION)!(event, OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
     emitEnded('live_1', 'stopped');
     expect(sender.listenerCount('destroyed')).toBe(0);
     expect(sender.listenerCount('render-process-gone')).toBe(0);
@@ -259,7 +341,7 @@ describe('voice:start-session', () => {
 describe('voice:stop-session', () => {
   async function startFrom(id: number) {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
-    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id }), OFFER);
+    await handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id }), MEDIA);
   }
 
   it('stops the session its own window started, by its id', async () => {
@@ -293,7 +375,7 @@ describe('voice:stop-session', () => {
   it('cancels a start still in progress from the window that began it, and only from it', async () => {
     let finish: (v: unknown) => void = () => undefined;
     svc.start.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
-    const started = handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 1 }), OFFER);
+    const started = handlers.get(IPC.VOICE.START_SESSION)!(createMockHostEvent({ id: 1 }), MEDIA);
     await vi.waitFor(() => expect(svc.start).toHaveBeenCalled());
     await handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 2 }));
     expect(svc.stop).not.toHaveBeenCalled();
