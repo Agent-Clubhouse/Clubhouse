@@ -23,7 +23,7 @@ import { isDispatcherAgent } from '../features/dispatcher/dispatcherStore';
 import { closeDispatcher, openDispatcher } from '../features/dispatcher/dispatcherNav';
 
 /** Plugin input is untrusted: keep only well-typed fields, and a short single-line label. */
-function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
+export function confirmOptions(options: unknown): ConfirmDialogOptions | undefined {
   if (!options || typeof options !== 'object') return undefined;
   const { destructive, confirmLabel } = options as Record<string, unknown>;
   const label = typeof confirmLabel === 'string' ? confirmLabel.replace(/\s+/g, ' ').trim().slice(0, 40) : '';

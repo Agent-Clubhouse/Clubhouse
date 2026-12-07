@@ -12,16 +12,53 @@
 import type { PluginAPI, PluginContext, PluginManifest, PluginModule, PluginRenderMode } from '../../../shared/plugin-types';
 import type {
   IsolatedFrameBootstrapMessage,
+  IsolatedFrameCommandInvokeMessage,
   IsolatedFrameDeactivateMessage,
+  IsolatedFrameHostEventMessage,
   IsolatedFrameSnapshotUpdateMessage,
+  IsolatedFrameThemeVarsMessage,
   IsolatedFrameToHostMessage,
 } from '../../../shared/plugin-isolation-runtime-types';
 import {
   createIsolatedPluginAPI,
   IsolatedBrokerClient,
+  IsolatedHostDispatch,
   IsolatedReadModelStore,
   type IsolatedMessagePortLike,
 } from './sdk-proxy';
+
+const CSS_CUSTOM_PROPERTY = /^--[A-Za-z0-9-]{1,64}$/;
+const MAX_THEME_VARS = 256;
+const MAX_THEME_VALUE_CHARS = 2_048;
+
+/** Keep only well-formed CSS custom properties with bounded string values. */
+export function sanitizeThemeVars(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_THEME_VARS) break;
+    if (!CSS_CUSTOM_PROPERTY.test(name)) continue;
+    if (typeof value !== 'string' || value.length > MAX_THEME_VALUE_CHARS) continue;
+    out[name] = value;
+    count++;
+  }
+  return out;
+}
+
+/** Default: set the variables on this frame's root element, removing ones the host dropped. */
+function createRootThemeVarApplier(): (vars: Record<string, string>) => void {
+  let applied = new Set<string>();
+  return (vars) => {
+    const root = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!root) return;
+    for (const name of applied) {
+      if (!(name in vars)) root.style.removeProperty(name);
+    }
+    for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+    applied = new Set(Object.keys(vars));
+  };
+}
 
 export interface RuntimeBootstrapWindowLike {
   readonly parent: {
@@ -37,6 +74,8 @@ export interface InstallRuntimeBootstrapOptions {
   readonly loadReactRuntime: () => void | Promise<void>;
   /** Native ESM dynamic import for the plugin's `main` entry URL. */
   readonly importModule: (url: string) => Promise<PluginModule>;
+  /** Apply host theme CSS variables (defaults to this frame's root element). */
+  readonly applyThemeVars?: (vars: Record<string, string>) => void;
   /** Optional custom API factory (defaults to `createIsolatedPluginAPI`). */
   readonly createApi?: (
     ctx: PluginContext,
@@ -65,6 +104,8 @@ export function installRuntimeBootstrap(options: InstallRuntimeBootstrapOptions)
   let activeReadModel: IsolatedReadModelStore | null = null;
   let activeCtx: PluginContext | null = null;
   let activeModule: PluginModule | null = null;
+  const hostDispatch = new IsolatedHostDispatch();
+  const applyThemeVars = options.applyThemeVars ?? createRootThemeVarApplier();
 
   const postToHost = (msg: IsolatedFrameToHostMessage): void => {
     // Parent may be `file://` (serializes as 'null') or dev `http://localhost`;
@@ -112,6 +153,7 @@ export function installRuntimeBootstrap(options: InstallRuntimeBootstrapOptions)
             transport: client,
             readModel,
             onPermissionViolation,
+            hostDispatch,
           });
 
       // 3. ONLY NOW import the plugin's main entry module over `clubhouse-plugin-sandbox://`.
@@ -199,11 +241,34 @@ export function installRuntimeBootstrap(options: InstallRuntimeBootstrapOptions)
     activeClient = null;
     activeModule = null;
     activeCtx = null;
+    hostDispatch.clear();
 
     postToHost({
       type: 'clubhouse-isolated:deactivate-done',
       activationId: msg.activationId,
     });
+  };
+
+  const handleCommandInvoke = async (msg: IsolatedFrameCommandInvokeMessage): Promise<void> => {
+    if (typeof msg.invocationId !== 'string' || typeof msg.commandId !== 'string') return;
+    const args = Array.isArray(msg.args) ? msg.args : [];
+    try {
+      await hostDispatch.runCommand(msg.commandId, args);
+      postToHost({
+        type: 'clubhouse-isolated:command-result',
+        activationId: msg.activationId,
+        invocationId: msg.invocationId,
+        ok: true,
+      });
+    } catch (err) {
+      postToHost({
+        type: 'clubhouse-isolated:command-result',
+        activationId: msg.activationId,
+        invocationId: msg.invocationId,
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const onWindowMessage = (event: MessageEvent): void => {
@@ -213,6 +278,9 @@ export function installRuntimeBootstrap(options: InstallRuntimeBootstrapOptions)
       | IsolatedFrameBootstrapMessage
       | IsolatedFrameDeactivateMessage
       | IsolatedFrameSnapshotUpdateMessage
+      | IsolatedFrameCommandInvokeMessage
+      | IsolatedFrameHostEventMessage
+      | IsolatedFrameThemeVarsMessage
       | null
       | undefined;
     if (!data || typeof data !== 'object') return;
@@ -244,6 +312,25 @@ export function installRuntimeBootstrap(options: InstallRuntimeBootstrapOptions)
       if (data.activationId === activeActivationId && activeReadModel) {
         activeReadModel.update(data.snapshot);
       }
+      return;
+    }
+
+    if (data.activationId !== activeActivationId || activeClient === null) return;
+
+    if (data.type === 'clubhouse-isolated:command-invoke') {
+      void handleCommandInvoke(data);
+      return;
+    }
+
+    if (data.type === 'clubhouse-isolated:event') {
+      if (typeof data.event === 'string') {
+        hostDispatch.emitEvent(data.event, Array.isArray(data.args) ? data.args : []);
+      }
+      return;
+    }
+
+    if (data.type === 'clubhouse-isolated:theme-vars') {
+      applyThemeVars(sanitizeThemeVars(data.vars));
     }
   };
 

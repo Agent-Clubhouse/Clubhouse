@@ -8,6 +8,7 @@ import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
 import { handlePermissionViolation } from './plugin-api-shared';
 import { isPluginIsolationEnabled } from './isolation/gate';
 import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
+import { installIsolatedHostBridge } from './isolation/host-forwarder';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { removeStyles } from './plugin-styles';
 import { getBuiltinPlugins, getDefaultEnabledIds, type ExperimentalFlags } from './builtin';
@@ -37,6 +38,10 @@ function declaredApiVersion(rawManifest: unknown): number {
 }
 
 const activeContexts = new Map<string, PluginContext>();
+
+// Host-state forwarding for isolated plugins (#4939 step 6). Installs on the
+// first isolated activation only, so nothing runs while isolation is off.
+pluginFrameHost.setOnFirstUse(() => installIsolatedHostBridge(pluginFrameHost));
 
 /** Clean up host-side context tracking when the main watchdog retires an isolated frame. */
 function cleanupRetiredIsolatedContext(contextKey: string, pluginId: string): void {
@@ -719,6 +724,26 @@ async function activatePluginNow(
           return;
         }
         throw err;
+      }
+
+      // Manifest-declared command hotkeys, as in-process: only for commands the
+      // plugin registered (in its frame) without registerWithHotkey().
+      const isolatedCommands = entry.manifest.contributes?.commands;
+      if (isolatedCommands?.some((cmd) => cmd.defaultBinding)) {
+        const commandRegistry = (await import('./plugin-commands')).pluginCommandRegistry;
+        for (const cmd of isolatedCommands) {
+          if (!cmd.defaultBinding) continue;
+          const fullCmdId = `${pluginId}:${cmd.id}`;
+          if (pluginHotkeyRegistry.getBinding(pluginId, cmd.id)) continue;
+          if (!commandRegistry.has(fullCmdId)) continue;
+          await checkPluginEffect(fence);
+          pluginHotkeyRegistry.register(
+            pluginId, cmd.id, cmd.title,
+            (...args: unknown[]) => commandRegistry.execute(fullCmdId, ...args),
+            cmd.defaultBinding,
+            { global: cmd.global },
+          );
+        }
       }
 
       await checkPluginEffect(fence);

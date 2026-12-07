@@ -357,6 +357,75 @@ export class IsolatedReadModelStore {
   }
 }
 
+/**
+ * In-frame handlers for host-dispatched work (#4939 step 6): command handlers
+ * the host runs from the palette, hotkeys or `commands.execute`, and host
+ * events relayed after `events.on`. Handlers never leave the frame; the host
+ * only knows the command or event name.
+ */
+export class IsolatedHostDispatch {
+  private readonly commandHandlers = new Map<string, (...args: unknown[]) => void | Promise<void>>();
+  private readonly eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>();
+
+  /** Set (or replace) the handler for `commandId`; the returned function removes it only if still current. */
+  setCommand(commandId: string, handler: (...args: unknown[]) => void | Promise<void>): () => boolean {
+    this.commandHandlers.set(commandId, handler);
+    return () => {
+      if (this.commandHandlers.get(commandId) !== handler) return false;
+      this.commandHandlers.delete(commandId);
+      return true;
+    };
+  }
+
+  hasCommand(commandId: string): boolean {
+    return this.commandHandlers.has(commandId);
+  }
+
+  async runCommand(commandId: string, args: readonly unknown[]): Promise<void> {
+    const handler = this.commandHandlers.get(commandId);
+    if (!handler) throw new Error(`Command not found: ${commandId}`);
+    await handler(...args);
+  }
+
+  /** Add an event handler; returns `{ first, remove }` where `remove()` reports whether it was the last. */
+  addEventHandler(event: string, handler: (...args: unknown[]) => void): { first: boolean; remove: () => boolean } {
+    let set = this.eventHandlers.get(event);
+    const first = !set || set.size === 0;
+    if (!set) {
+      set = new Set();
+      this.eventHandlers.set(event, set);
+    }
+    set.add(handler);
+    return {
+      first,
+      remove: () => {
+        const current = this.eventHandlers.get(event);
+        if (!current || !current.delete(handler)) return false;
+        if (current.size > 0) return false;
+        this.eventHandlers.delete(event);
+        return true;
+      },
+    };
+  }
+
+  emitEvent(event: string, args: readonly unknown[]): void {
+    const set = this.eventHandlers.get(event);
+    if (!set) return;
+    for (const handler of Array.from(set)) {
+      try {
+        handler(...args);
+      } catch {
+        // Isolate one plugin handler's error from the others, as the host event bus does.
+      }
+    }
+  }
+
+  clear(): void {
+    this.commandHandlers.clear();
+    this.eventHandlers.clear();
+  }
+}
+
 export type IsolatedPermissionViolationHandler = (
   pluginId: string,
   permission: PluginPermission,
@@ -368,6 +437,8 @@ export interface IsolatedPluginAPIDeps {
     & Partial<Pick<IsolatedBrokerClient, 'subscribe'>>;
   readonly readModel?: IsolatedReadModelStore;
   readonly onPermissionViolation?: IsolatedPermissionViolationHandler;
+  /** Holds command and event handlers the host dispatches into this frame. */
+  readonly hostDispatch?: IsolatedHostDispatch;
 }
 
 /**
@@ -502,6 +573,7 @@ export function createIsolatedPluginAPI(
 ): PluginAPI {
   const boundCtx = Object.freeze({ ...ctx });
   const { transport } = deps;
+  const hostDispatch = deps.hostDispatch ?? new IsolatedHostDispatch();
   const readModel = deps.readModel ?? new IsolatedReadModelStore({
     settings: boundCtx.settings,
     title: manifest?.name ?? boundCtx.pluginId,
@@ -763,7 +835,8 @@ export function createIsolatedPluginAPI(
         EmptyState: IsolatedEmptyState,
         showNotice: (message: string) => { transport.notify('ui.showNotice', { message }); },
         showError: (message: string) => { transport.notify('ui.showError', { message }); },
-        showConfirm: (message: string) => transport.call<boolean>('ui.showConfirm', { message }),
+        showConfirm: (message: string, options?: unknown) =>
+          transport.call<boolean>('ui.showConfirm', options === undefined ? { message } : { message, options }),
         showInput: (prompt: string, defaultValue?: string) =>
           transport.call<string | null>('ui.showInput', { prompt, defaultValue }),
         showApprovalDialog: (options: unknown) =>
@@ -778,21 +851,36 @@ export function createIsolatedPluginAPI(
       'commands',
       'commands',
       () => ({
-        register: (commandId: string, _handler: (...args: unknown[]) => void | Promise<void>): Disposable => {
+        register: (commandId: string, handler: (...args: unknown[]) => void | Promise<void>): Disposable => {
+          const remove = hostDispatch.setCommand(commandId, handler);
           transport.notify('commands.register', { commandId });
-          return { dispose: () => { transport.notify('commands.unregister', { commandId }); } };
+          return {
+            dispose: () => {
+              if (remove()) transport.notify('commands.unregister', { commandId });
+            },
+          };
         },
         execute: (commandId: string, ...args: unknown[]) =>
           transport.call<void>('commands.execute', { commandId, args }),
         registerWithHotkey: (
           commandId: string,
           title: string,
-          _handler: (...args: unknown[]) => void | Promise<void>,
+          handler: (...args: unknown[]) => void | Promise<void>,
           defaultBinding: string,
           options?: { global?: boolean },
         ): Disposable => {
-          transport.notify('commands.registerWithHotkey', { commandId, title, defaultBinding, options });
-          return { dispose: () => { transport.notify('commands.unregister', { commandId }); } };
+          const remove = hostDispatch.setCommand(commandId, handler);
+          transport.notify('commands.registerWithHotkey', {
+            commandId,
+            title,
+            defaultBinding,
+            ...(options !== undefined ? { options } : {}),
+          });
+          return {
+            dispose: () => {
+              if (remove()) transport.notify('commands.unregister', { commandId });
+            },
+          };
         },
         getBinding: (commandId: string): string | null =>
           readModel.get().commandBindings?.[commandId] ?? null,
@@ -808,9 +896,17 @@ export function createIsolatedPluginAPI(
       'events',
       'events',
       () => ({
-        on: (event: string, _handler: (...args: unknown[]) => void): Disposable => {
-          transport.notify('events.on', { event });
-          return { dispose: () => { transport.notify('events.off', { event }); } };
+        on: (event: string, handler: (...args: unknown[]) => void): Disposable => {
+          const { first, remove } = hostDispatch.addEventHandler(event, handler);
+          if (first) transport.notify('events.on', { event });
+          let disposed = false;
+          return {
+            dispose: () => {
+              if (disposed) return;
+              disposed = true;
+              if (remove()) transport.notify('events.off', { event });
+            },
+          };
         },
       }),
     ),
@@ -847,8 +943,10 @@ export function createIsolatedPluginAPI(
         resume: (agentId: string, options?: unknown) =>
           transport.call<void>('agents.resume', { agentId, options }),
         listCompleted: (projectId?: string): CompletedQuickAgentInfo[] => {
-          const items = readModel.get().completedAgents ?? [];
-          return projectId ? items.filter((a) => a.projectId === projectId) : [...items];
+          // As in-process: defaults to this plugin's project, and an app plugin with no project gets none.
+          const pid = projectId || boundCtx.projectId;
+          if (!pid) return [];
+          return (readModel.get().completedAgents ?? []).filter((a) => a.projectId === pid);
         },
         dismissCompleted: (projectId: string, agentId: string): void => {
           transport.notify('agents.dismissCompleted', { projectId, agentId });

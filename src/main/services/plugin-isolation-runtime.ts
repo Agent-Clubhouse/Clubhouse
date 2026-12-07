@@ -52,6 +52,7 @@ import { appLog } from './log-service';
 import { resolveRealPath } from './path-sandbox';
 import { hasBrokerPermission, pluginBroker, type PluginBroker } from './plugin-broker';
 import { registerPluginBrokerDataMethods } from './plugin-broker-data';
+import { registerPluginBrokerHostMethods } from './plugin-broker-host';
 import { discoverCommunityPlugins, getCommunityPluginsDir } from './plugin-discovery';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { getGlobalPluginDataDir } from './plugin-storage';
@@ -361,6 +362,7 @@ export function installPluginIsolatedRuntime(broker: PluginBroker = pluginBroker
 
   broker.setEnabled(true);
   registerPluginBrokerDataMethods(broker);
+  registerPluginBrokerHostMethods(broker);
 
   session.defaultSession.protocol.handle(PLUGIN_SANDBOX_PROTOCOL_SCHEME, (request) =>
     handleIsolatedSandboxRequest(request.url),
