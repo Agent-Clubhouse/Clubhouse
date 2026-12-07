@@ -414,6 +414,10 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "plugin:setting-synced": {"kind":"host-only","reason":"Main-to-window event that refreshes an in-memory plugin setting after a paired computer saved it; it is not a request."},
   "plugin:broker-host-request": {"kind":"host-only","reason":"Main-to-host-window forward event for local isolated plugin host-state methods (#4939); dormant until step 4."},
   "plugin:broker-host-reply": {"kind":"host-only","reason":"Host-window-only reply channel for local isolated plugin host-state methods (#4939); dormant until step 4."},
+  "plugin:isolated-activate": {"kind":"host-only","reason":"Host-window-only channel that registers a local opaque sandbox host and mints a local PluginBroker port (#4939 step 4); dormant in production."},
+  "plugin:isolated-deactivate": {"kind":"host-only","reason":"Host-window-only channel that tears down a local isolated plugin runtime and revokes its broker port (#4939 step 4); dormant in production."},
+  "plugin:isolated-retired": {"kind":"host-only","reason":"Main-to-host-window event notifying PluginFrameHost that the local watchdog retired an isolated plugin runtime (#4939 step 4)."},
+  "plugin:set-pending-approval": {"kind":"host-only","reason":"Host-window-only lifecycle hook mirroring local pending-approval state into main's PluginBroker (#4939 step 4)."},
   // LOG
   "log:get-settings": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/app/logging/settings' } }, reason: 'Reads the host saved logging settings and revision over Annex without exposing local paths (#4140, #4674).' },
   "log:save-settings": { kind: 'remote', equivalent: { route: { method: 'PATCH', path: '/api/v1/app/logging/settings' } }, reason: 'Revision-fenced update of host logging settings through logSettings.updateSettings, syncLocalRecording and audit, preserving telemetry and legacy fields (#4140, #4674).' },

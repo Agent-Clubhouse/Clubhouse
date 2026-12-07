@@ -41,6 +41,7 @@ export type PluginBrokerRevokeReason =
   | 'external_disabled'
   | 'pending_approval'
   | 'replaced'
+  | 'watchdog'
   | 'shutdown'
   | 'manual';
 

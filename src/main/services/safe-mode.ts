@@ -3,6 +3,7 @@ import * as path from 'path';
 import { app, dialog } from 'electron';
 import type { StartupMarker } from '../../shared/plugin-types';
 import { appLog } from './log-service';
+import { emitSafeModeActivated } from './safe-mode-events';
 import { ATTR, tel } from '../telemetry';
 
 function getMarkerPath(): string {
@@ -98,7 +99,10 @@ export async function handleSafeModeStartupAsync(assertCurrent: () => void, sign
   if (signal.aborted || ![0, 1].includes(response.response)) throw new Error('startup_decision_retired');
   clearMarker();
   safeModeActive = response.response === 0;
-  if (safeModeActive) process.env.CLUBHOUSE_SAFE_MODE = '1';
+  if (safeModeActive) {
+    process.env.CLUBHOUSE_SAFE_MODE = '1';
+    emitSafeModeActivated();
+  }
   tel.event('clubhouse.app.safe_mode', [ATTR.safeModeTrigger(safeModeActive ? 'user_chosen' : 'user_declined')]);
   return safeModeActive;
 }
@@ -132,6 +136,7 @@ export function handleSafeModeStartup(forceSafeMode = process.argv.includes('--s
     }
     process.env.CLUBHOUSE_SAFE_MODE = '1';
     safeModeActive = true;
+    emitSafeModeActivated();
     return true;
   }
 

@@ -17,6 +17,10 @@
  * and all other specs). CI only; never run locally.
  */
 import { test, expect } from '@playwright/test';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { createDisposableProfile } from './app-profile';
 import { launchApp } from './launch';
 
 const PROBE_PORT_CHANNEL = 'clubhouse-test:plugin-isolation-probe-port';
@@ -498,5 +502,135 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
   } finally {
     await electronApp.close();
     profile.dispose();
+  }
+});
+
+test('runs e2e-multifile in isolated OOPIF runtime with relative + dynamic imports, React import map, and distinct PID (#4939 step 4)', async () => {
+  const testInfo = test.info();
+  const fixtureSrc = path.resolve(__dirname, 'fixtures/community-plugins/e2e-multifile');
+  const pluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-e2e-isolated-plugins-'));
+  const pluginDest = path.join(pluginsDir, 'e2e-multifile');
+  fs.cpSync(fixtureSrc, pluginDest, { recursive: true });
+
+  // Run the temp copy as an app-scoped community plugin so initializePluginSystem()
+  // automatically discovers and activates it through the isolated runtime host on startup.
+  const manifestPath = path.join(pluginDest, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
+  manifest.scope = 'app';
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf-8');
+
+  const profile = createDisposableProfile({ label: 'isolated-runtime' });
+  const systemKvDir = path.join(profile.userDataDir, '.clubhouse', 'plugin-data', '_system', 'kv');
+  fs.mkdirSync(systemKvDir, { recursive: true });
+  fs.writeFileSync(path.join(systemKvDir, 'external-plugins-enabled.json'), 'true', 'utf-8');
+  fs.writeFileSync(path.join(systemKvDir, 'app-enabled.json'), JSON.stringify(['e2e-multifile']), 'utf-8');
+
+  let electronApp: Awaited<ReturnType<typeof launchApp>>['electronApp'] | undefined;
+  try {
+    const launched = await launchApp({
+      profile,
+      pluginsDir,
+      env: { CLUBHOUSE_TEST_PLUGIN_ISOLATED_RUNTIME: '1' },
+    });
+    electronApp = launched.electronApp;
+    const { window } = launched;
+
+    expect(window.url().startsWith('file://')).toBe(true);
+
+    // Wait for the isolated runtime iframe for e2e-multifile to appear and finish activate().
+    await expect(async () => {
+      const proof = await electronApp!.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows().find(
+          (candidate) => !candidate.webContents.getURL().startsWith('devtools://'),
+        );
+        if (!win) return null;
+        const mainFrame = win.webContents.mainFrame;
+        const runtimeFrame = mainFrame.framesInSubtree.find(
+          (f) => f.url.startsWith('clubhouse-plugin-sandbox://') && f.url.endsWith('/runtime.html'),
+        );
+        if (!runtimeFrame) return null;
+        const marker = await runtimeFrame.executeJavaScript(
+          "document.documentElement.getAttribute('data-e2e-multifile')",
+        );
+        return {
+          rendererPid: mainFrame.osProcessId,
+          framePid: runtimeFrame.osProcessId,
+          frameUrl: runtimeFrame.url,
+          marker,
+        };
+      });
+      expect(proof).not.toBeNull();
+      expect(proof!.marker).toBe('sibling-resolved-ok:nested-ok:dynamic-import-ok');
+    }).toPass({ timeout: 25_000 });
+
+    // Host renderer DOM must NOT have the plugin's marker (plugin ran strictly inside the OOPIF).
+    const hostMarker = await window.evaluate(() =>
+      document.documentElement.getAttribute('data-e2e-multifile'),
+    );
+    expect(hostMarker).toBeNull();
+
+    // Verify distinct OS PID, absent preload bridge, and in-frame React import-map resolution.
+    const isolatedProof = await electronApp.evaluate(async ({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(
+        (candidate) => !candidate.webContents.getURL().startsWith('devtools://'),
+      );
+      if (!win) throw new Error('Main renderer window not found');
+
+      const mainFrame = win.webContents.mainFrame;
+      const runtimeFrame = mainFrame.framesInSubtree.find(
+        (f) => f.url.startsWith('clubhouse-plugin-sandbox://') && f.url.endsWith('/runtime.html'),
+      );
+      if (!runtimeFrame) throw new Error('Isolated plugin runtime frame not found');
+
+      const frameCheck = await runtimeFrame.executeJavaScript(`(async () => {
+        const reactMod = await import('react');
+        const reactDomMod = await import('react-dom');
+        const jsxMod = await import('react/jsx-runtime');
+        return {
+          origin: window.location.origin,
+          marker: document.documentElement.getAttribute('data-e2e-multifile'),
+          clubhouseType: typeof window.clubhouse,
+          requireType: typeof globalThis.require,
+          processType: typeof globalThis.process,
+          hasReactCreateElement: typeof reactMod.createElement === 'function',
+          hasReactDomPortal: typeof reactDomMod.createPortal === 'function',
+          hasJsxRuntime: typeof jsxMod.jsx === 'function',
+          reactMatchesGlobal: reactMod.createElement === globalThis.React?.createElement,
+        };
+      })()`);
+
+      return {
+        platform: process.platform,
+        rendererPid: mainFrame.osProcessId,
+        framePid: runtimeFrame.osProcessId,
+        frameOrigin: runtimeFrame.origin,
+        frameCheck,
+      };
+    });
+
+    await testInfo.attach('plugin-isolated-runtime-proof.json', {
+      body: JSON.stringify(isolatedProof, null, 2),
+      contentType: 'application/json',
+    });
+
+    expect(isolatedProof.rendererPid).toBeGreaterThan(0);
+    expect(isolatedProof.framePid).toBeGreaterThan(0);
+    expect(isolatedProof.framePid).not.toBe(isolatedProof.rendererPid);
+    expect(isolatedProof.frameOrigin).toMatch(/^clubhouse-plugin-sandbox:\/\/p-[a-f0-9]+$/);
+    expect(isolatedProof.frameCheck).toEqual({
+      origin: isolatedProof.frameOrigin,
+      marker: 'sibling-resolved-ok:nested-ok:dynamic-import-ok',
+      clubhouseType: 'undefined',
+      requireType: 'undefined',
+      processType: 'undefined',
+      hasReactCreateElement: true,
+      hasReactDomPortal: true,
+      hasJsxRuntime: true,
+      reactMatchesGlobal: true,
+    });
+  } finally {
+    await electronApp?.close();
+    profile.dispose();
+    fs.rmSync(pluginsDir, { recursive: true, force: true });
   }
 });

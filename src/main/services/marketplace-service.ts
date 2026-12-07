@@ -7,6 +7,8 @@ import * as crypto from 'crypto';
 import { app } from 'electron';
 import AdmZip from 'adm-zip';
 import { appLog } from './log-service';
+import { pluginBroker } from './plugin-broker';
+import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { createSettingsStore } from './settings-store';
 import type { MarketplaceSettings } from '../../shared/types';
 import type {
@@ -294,6 +296,10 @@ async function installPluginMeasured(req: MarketplaceInstallRequest, execution?:
     attrs: [ATTR.pluginRef('other'), ATTR.pluginIdHash(req.pluginId), ATTR.pluginOrigin('marketplace')],
   }, async (span) => {
     const result = await installPluginNow(req, track, execution);
+    if (result.success) {
+      pluginBroker.onPluginUpdated(req.pluginId);
+      deactivateIsolatedPluginByPluginId(req.pluginId, 'updated');
+    }
     if (track.bytes > 0) span.set(ATTR.sizeBucket(byteSizeBucket(track.bytes)));
     if (!result.success) span.set(ATTR.installFailureStage(track.stage));
     return result;

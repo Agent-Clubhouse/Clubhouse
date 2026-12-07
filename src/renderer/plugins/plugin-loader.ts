@@ -5,6 +5,9 @@ import type { ThemeDefinition, ThemeColors, HljsColors, TerminalColors, ThemeFon
 import { usePluginStore } from './plugin-store';
 import { validateManifest } from './manifest-validator';
 import { createPluginAPI, computeWorkspaceRoot } from './plugin-api-factory';
+import { handlePermissionViolation } from './plugin-api-shared';
+import { isPluginIsolationEnabled } from './isolation/gate';
+import { IsolatedPluginModuleError, pluginFrameHost } from './isolation/frame-host';
 import { pluginHotkeyRegistry } from './plugin-hotkeys';
 import { removeStyles } from './plugin-styles';
 import { getBuiltinPlugins, getDefaultEnabledIds, type ExperimentalFlags } from './builtin';
@@ -657,6 +660,82 @@ async function activatePluginNow(
     await checkPluginEffect(fence);
     let mod: PluginModule;
     const isPack = entry.manifest.kind === 'pack';
+    const useIsolatedRuntime = !isPack && entry.source !== 'builtin' && isPluginIsolationEnabled();
+
+    if (useIsolatedRuntime) {
+      const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
+
+      if (entry.manifest.permissions?.includes('files')) {
+        try {
+          const dataDirRelative = projectId ? `files/${projectId}` : 'files';
+          await withTimeout(
+            `data directory mkdir for "${pluginId}"`,
+            PLUGIN_IPC_TIMEOUT_MS,
+            async () => { await checkPluginEffect(fence); return window.clubhouse.plugin.mkdir(pluginId, 'global', dataDirRelative); },
+          );
+        } catch (error) {
+          if (error instanceof PluginEffectFenceError) throw error;
+          rendererLog('core:plugins', 'warn', `Failed to create data directory for plugin "${pluginId}"`);
+        }
+      }
+
+      if (entry.manifest.permissions?.includes('workspace')) {
+        try {
+          const workspaceDir = computeWorkspaceRoot(pluginId);
+          await withTimeout(
+            `workspace mkdir for "${pluginId}"`,
+            PLUGIN_IPC_TIMEOUT_MS,
+            async () => { await checkPluginEffect(fence); return window.clubhouse.file.mkdir(workspaceDir); },
+          );
+        } catch (error) {
+          if (error instanceof PluginEffectFenceError) throw error;
+          rendererLog('core:plugins', 'warn', `Failed to create workspace directory for plugin "${pluginId}"`);
+        }
+      }
+
+      try {
+        await withTimeout(
+          `activate() for "${pluginId}"`,
+          PLUGIN_ACTIVATE_TIMEOUT_MS,
+          async (signal) => {
+            await checkPluginEffect(fence);
+            return pluginFrameHost.activateIsolated({
+              contextKey,
+              pluginId,
+              manifest: entry.manifest,
+              ctx,
+              mode: activationMode ?? (ctx.scope === 'app' ? 'app' : 'project'),
+              projectId,
+              projectPath,
+              signal,
+              onPermissionViolation: handlePermissionViolation,
+            });
+          },
+        );
+      } catch (err) {
+        if (err instanceof PluginEffectFenceError) throw err;
+        if (err instanceof IsolatedPluginModuleError && err.phase === 'module') {
+          rendererLog('core:plugins', 'error', `Failed to load isolated module for plugin "${pluginId}"`, {
+            meta: { pluginId, error: err.message, stack: err.stack },
+          });
+          store.setPluginStatus(
+            pluginId,
+            'errored',
+            `Failed to load module due to module-graph resolution: ${err.message}`,
+          );
+          if (!fence) recordActivationFailure(pluginId, projectId, projectPath);
+          return;
+        }
+        throw err;
+      }
+
+      await checkPluginEffect(fence);
+      store.setPluginStatus(pluginId, 'activated');
+      activeContexts.set(contextKey, ctx);
+      clearActivationFailure(pluginId, projectId);
+      store.bumpContextRevision();
+      return;
+    }
 
     if (isPack) {
       // Pack plugins have no main.js — use an empty synthetic module.
@@ -842,6 +921,11 @@ export async function deactivatePlugin(pluginId: string, projectId?: string, fen
         meta: { pluginId, error: err instanceof Error ? err.message : String(err) },
       });
     }
+  }
+
+  // Tear down any isolated runtime frame for this context before clearing state.
+  if (pluginFrameHost.hasActiveFrame(contextKey)) {
+    await pluginFrameHost.deactivateIsolated(contextKey);
   }
 
   // Remove this context
@@ -1031,6 +1115,9 @@ export async function hotReloadPlugin(pluginId: string, fence?: PluginEffectFenc
     await checkPluginEffect(fence);
     store.registerPlugin(validation.manifest, entry.source, entry.pluginPath, 'pending-approval');
     store.setPendingPermissions(pluginId, escalatedPerms);
+    if (isPluginIsolationEnabled()) {
+      await window.clubhouse.plugin.setPendingApproval?.(pluginId, true);
+    }
     // A remote refresh never admits or approves escalated permissions. Local approval controls own the next step.
     if (!fence) await window.clubhouse.plugin.refreshManifestFromDisk(pluginId);
     return;
@@ -1111,6 +1198,9 @@ export async function approvePluginPermissions(pluginId: string): Promise<void> 
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'registered');
+  if (isPluginIsolationEnabled()) {
+    await window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
+  }
 
   rendererLog('core:plugins', 'info', `Permissions approved for ${pluginId}, activating`);
 
@@ -1141,6 +1231,9 @@ export function rejectPluginPermissions(pluginId: string): void {
 
   store.setPendingPermissions(pluginId, undefined);
   store.setPluginStatus(pluginId, 'disabled', 'New permissions were not approved');
+  if (isPluginIsolationEnabled()) {
+    void window.clubhouse.plugin.setPendingApproval?.(pluginId, false);
+  }
 
   rendererLog('core:plugins', 'info', `Permissions rejected for ${pluginId}, plugin disabled`);
 }
@@ -1329,6 +1422,7 @@ export async function refreshCommunityPlugins(opts?: {
 export function _resetActiveContexts(): void {
   activeContexts.clear();
   _resetActivationRetries();
+  pluginFrameHost.reset();
 }
 
 /** @internal — only for tests */
