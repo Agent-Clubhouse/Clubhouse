@@ -39,10 +39,12 @@ const SDP_BLOB = new RegExp(String.raw`v=0(?:${SDP_BREAK}|[^A-Za-z0-9\r\n"\\]{1,
  * Stray SDP lines that identify or authenticate the media path, at any
  * position (no word boundary: an escaped `\n` puts a letter right before
  * them): ICE credentials, the certificate fingerprint, candidates (addresses
- * and ports) and the connection address.
+ * and ports), the connection address and the origin line (its address and
+ * session id), however the lines were joined.
  */
 const SDP_AUTH_LINE = /a=(ice-ufrag|ice-pwd|fingerprint|candidate):[^\r\n"\\]*/gi;
 const SDP_CONNECTION_LINE = /c=IN IP[46] [^\r\n"\\]*/g;
+const SDP_ORIGIN_LINE = /o=[^\s"\\]{1,100} \d{1,30} \d{1,30} IN IP[46] [^\s"\\<]*/g;
 const AUTH_HEADER = /\b(authorization)(["']?\s*[:=]\s*["']?)[^\r\n"',}]+/gi;
 
 function escapeForRegExp(value: string): string {
@@ -57,6 +59,7 @@ export function redactLiveText(input: string, key?: VoiceApiKey | null): string 
   out = out.replace(SDP_BLOB, (sdp) => `<sdp ${sdp.length} chars>`);
   out = out.replace(SDP_AUTH_LINE, (_m, name: string) => `a=${name}:${LIVE_REDACTED}`);
   out = out.replace(SDP_CONNECTION_LINE, `c=${LIVE_REDACTED}`);
+  out = out.replace(SDP_ORIGIN_LINE, `o=${LIVE_REDACTED}`);
   out = out.replace(AUTH_HEADER, `$1$2${LIVE_REDACTED}`);
   return redactSecretValues(out);
 }

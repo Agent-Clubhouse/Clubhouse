@@ -77,6 +77,18 @@ describe('redactLiveText', () => {
     expect(out).not.toMatch(/192\.0\.2\.77|198\.51\.100\.9|2001:db8/);
   });
 
+  it.each([
+    ['joined by <br>', 'v=0<br>o=- 4611731400430051336 2 IN IP4 198.51.100.7<br>s=-<br>t=0 0'],
+    ['joined by six spaces', 'v=0      o=- 4611731400430051336 2 IN IP4 198.51.100.7      s=-'],
+    ['an IPv6 origin alone', 'origin was o=alice 99 3 IN IP6 2001:db8::7 then nothing'],
+  ])('blanks the origin line of an SDP %s', (_name, text) => {
+    const out = redactLiveText(text);
+    expect(out).not.toContain('4611731400430051336');
+    expect(out).not.toContain('198.51.100.7');
+    expect(out).not.toContain('2001:db8::7');
+    expect(out).toContain(`o=${LIVE_REDACTED}`);
+  });
+
   it('keeps the JSON around an escaped SDP', () => {
     const out = redactLiveText(`{"detail":"bad offer","sdp":${JSON.stringify(SDP)},"code":"x"}`);
     expect(out).toMatch(/^\{"detail":"bad offer","sdp":"<sdp \d+ chars>","code":"x"\}$/);
