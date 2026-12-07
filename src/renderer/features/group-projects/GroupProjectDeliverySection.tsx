@@ -30,7 +30,14 @@ export function GroupProjectDeliverySection({ groupProjectId, onOpenPermissions 
               Members with the Lead role (Allow or Ask first) also receive other members' posts in every channel.
               Sleeping members receive a summary when they next connect. Nearby posts are combined; senders don't receive their own posts.
             </p>
-          ) : <p className={settingsHelp}>Turn on “Tell members about new posts” in Permissions to allow post notifications.</p>}
+          ) : (
+            <p className={settingsHelp}>
+              {/* A copy's Permissions has no control for this (#5101). */}
+              {copy
+                ? `${project.hostName ?? 'The computer that holds it'} has new-post notices off; it's changed on ${host}.`
+                : 'Turn on “Tell members about new posts” in Permissions to allow post notifications.'}
+            </p>
+          )}
           {onOpenPermissions && <Button onClick={onOpenPermissions}>Open Permissions</Button>}
           {copy && <GroupOperationStatus groupProjectId={groupProjectId} sections={['details']} label="Changes to this group project" />}
         </div>

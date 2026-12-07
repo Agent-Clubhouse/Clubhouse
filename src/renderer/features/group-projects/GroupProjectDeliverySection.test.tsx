@@ -33,6 +33,24 @@ describe('post notifications', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['Desk', "Desk has new-post notices off; it's changed on Desk."],
+    [undefined, "The computer that holds it has new-post notices off; it's changed on the computer that holds it."],
+  ])('on a copy with them off, says they are changed on the host (%s) (#5101)', (hostName, text) => {
+    useGroupProjectStore.setState({ projects: [{
+      ...project({ grants: { deliver: 'off' } }), hostName,
+      network: { role: 'replica', state: 'online', waitingWrites: 0, refusals: [] },
+    } as unknown as GroupProject] });
+    render(<GroupProjectDeliverySection groupProjectId="gp1" />);
+    expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText(/Turn on “Tell members about new posts”/)).not.toBeInTheDocument();
+  });
 
+  it('on the host with them off, still points at Permissions', () => {
+    useGroupProjectStore.setState({ projects: [project({ grants: { deliver: 'off' } })] });
+    render(<GroupProjectDeliverySection groupProjectId="gp1" />);
+    expect(screen.getByText('Turn on “Tell members about new posts” in Permissions to allow post notifications.')).toBeInTheDocument();
+    expect(screen.queryByText(/new-post notices off/)).not.toBeInTheDocument();
+  });
 
 });
