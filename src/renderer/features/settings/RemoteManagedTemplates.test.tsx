@@ -88,8 +88,42 @@ it('says an action was not sent when the review fails before an operation ID exi
   expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument(); expect(api.submit).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'Save host template' })).toBeDisabled();
 });
-it.each(['lost reply', 'managed_templates_transport_retired'])('does not claim an action was sent when submit fails with %s, and says leaving loses the check', async message => {
+it.each(['lost reply', 'managed_templates_invalid_response', 'Annex request aborted.'])('keeps the outcome check when submit fails after a possible send with %s, and says leaving loses it', async message => {
   vi.mocked(api.submit).mockRejectedValueOnce(new Error(message));
+  await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent(SENT_UNKNOWN);
+  expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument(); await ready('Check original template outcome');
+  expect(screen.getByRole('button', { name: /read host template/i })).toBeDisabled();
+});
+/** The shape Electron gives the client's refusal when it crosses IPC. */
+const refused = () => new Error("Error invoking remote method 'annex-client:managed-templates': Error: managed_templates_transport_retired");
+const notPending = () => {
+  expect(screen.queryByRole('button', { name: 'Check original template outcome' })).not.toBeInTheDocument();
+  expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument(); expect(api.status).not.toHaveBeenCalled();
+};
+it('frees the screen when Apply is refused before sending, keeps the draft and sends only after a new preview', async () => {
+  vi.mocked(api.submit).mockRejectedValueOnce(refused());
+  render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing(); edit('Changed');
+  fireEvent.click(await ready('Preview template push')); fireEvent.click(await ready('Apply reviewed template push'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This push was not sent because its preview is no longer valid. Preview the push again before you apply it.');
+  notPending(); expect(screen.queryByRole('button', { name: 'Apply reviewed template push' })).not.toBeInTheDocument();
+  await ready('Discard draft and read host template'); expect(screen.getByLabelText('Host template description')).toHaveValue('Changed');
+  expect(api.review).toHaveBeenCalledTimes(1); expect(api.submit).toHaveBeenCalledTimes(1);
+  fireEvent.click(await ready('Preview template push')); await screen.findByRole('button', { name: 'Apply reviewed template push' });
+  expect(api.review).toHaveBeenCalledTimes(2); expect(api.submit).toHaveBeenCalledTimes(1);
+  fireEvent.click(await ready('Discard draft and read host template'));
+  await waitFor(() => expect(screen.getByLabelText('Template on Studio')).toBeEnabled());
+});
+it('enables the template picker and read button when a copy is refused before sending', async () => {
+  vi.mocked(api.submit).mockRejectedValueOnce(refused());
+  render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing(); fireEvent.click(await ready('Copy host template'));
+  expect(await screen.findByRole('alert')).toHaveTextContent('This action was not sent because its review is no longer valid. Choose it again to start a new review.');
+  notPending(); await ready('Read host template again'); await ready('Copy host template');
+  expect(screen.getByLabelText('Template on Studio')).toBeEnabled(); expect(api.submit).toHaveBeenCalledTimes(1);
+});
+it('does not claim an action was not sent when the same refusal comes from a status poll after submit', async () => {
+  vi.mocked(api.submit).mockResolvedValueOnce({ operation, subject: { templateId: 'template' }, state: 'pending', applied: null });
+  vi.mocked(api.status).mockRejectedValueOnce(refused());
   await save();
   expect(await screen.findByRole('alert')).toHaveTextContent(SENT_UNKNOWN);
   expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument(); await ready('Check original template outcome');
