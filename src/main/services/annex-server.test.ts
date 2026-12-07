@@ -5307,10 +5307,10 @@ describe('annex-server', () => {
       const ws = { readyState: 1, send: vi.fn() };
       annexServer._testing.wss!.clients.add(ws as never);
       try {
-        const snapshot = await annexServer._testing.buildSnapshot() as { theme: Record<string, unknown> };
+        const snapshot = await annexServer._testing.buildSnapshot() as { theme: Record<string, unknown>; terminalColors: Record<string, unknown> };
         annexServer.broadcastThemeChanged();
         const changed = ws.send.mock.calls.map(([data]) => JSON.parse(data)).find((m) => m.type === 'theme:changed');
-        return { snapshot: snapshot.theme, changed: changed.payload as Record<string, unknown> };
+        return { snapshot: snapshot.theme, snapshotTerminal: snapshot.terminalColors, changed: changed.payload as Record<string, unknown> };
       } finally {
         annexServer._testing.wss!.clients.delete(ws as never);
         activeThemeStore._reset();
@@ -5321,7 +5321,10 @@ describe('annex-server', () => {
     it('sends a pack theme that omits accent2 and overlay*, with derived colors (#2472)', async () => {
       const { NEON_CYBERPUNK_THEME } = await import('../../shared/__fixtures__/neon-cyberpunk-theme');
       const { colors, terminal, gradients } = NEON_CYBERPUNK_THEME;
-      const { snapshot, changed } = await phoneTheme({ type: 'dark', colors, terminal, gradients });
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors, terminal, gradients });
+      // Root snapshot.terminalColors and theme:changed.terminalColors are the synced terminal (literal values, not only the fixture).
+      expect(snapshotTerminal).toEqual(terminal);
+      expect(snapshotTerminal).toMatchObject({ background: '#0c0c18', foreground: '#e0e0f0', cursor: '#ff2090' });
       const expected = { ...colors, accent2: '#ff2090', overlay: '#5d5d83', overlay0: '#434365', overlay1: '#5d5d83', gradients };
       expect(snapshot).toEqual(expected);
       expect(changed).toEqual({ ...expected, terminalColors: terminal });
@@ -5330,7 +5333,9 @@ describe('annex-server', () => {
     it('sends a full palette for a theme with only base, text and accent (#2472)', async () => {
       const { THEMES } = await import('../../renderer/themes');
       const mocha = THEMES['catppuccin-mocha'];
-      const { snapshot, changed } = await phoneTheme({ type: 'dark', colors: { base: '#101820', text: '#e0f0ff', accent: '#ff8800' } });
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors: { base: '#101820', text: '#e0f0ff', accent: '#ff8800' } });
+      expect(snapshotTerminal).toMatchObject({ background: '#101820', foreground: '#e0f0ff', cursor: '#ff8800' });
+      expect(snapshotTerminal).toEqual(changed.terminalColors);
       expect(Object.keys(snapshot).sort()).toEqual(Object.keys(mocha.colors).sort());
       expect(snapshot).toMatchObject({ base: '#101820', text: '#e0f0ff', accent: '#ff8800', link: '#ff8800', success: mocha.colors.success });
       for (const value of Object.values(snapshot)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
@@ -5343,8 +5348,10 @@ describe('annex-server', () => {
     it('sends the Latte palette for a light theme with empty colors (#2472)', async () => {
       const { THEMES } = await import('../../renderer/themes');
       const latte = THEMES['catppuccin-latte'];
-      const { snapshot, changed } = await phoneTheme({ type: 'light', colors: {} });
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'light', colors: {} });
       expect(snapshot).toEqual(latte.colors);
+      expect(snapshotTerminal).toEqual(latte.terminal);
+      expect(snapshotTerminal).toMatchObject({ background: '#eff1f5', cursor: '#dc8a78' });
       expect(changed).toEqual({ ...latte.colors, terminalColors: latte.terminal });
     });
 
@@ -5352,8 +5359,10 @@ describe('annex-server', () => {
       const themeService = await import('./theme-service');
       const { THEMES } = await import('../../renderer/themes');
       vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'dracula' } as any);
-      const snapshot = await annexServer._testing.buildSnapshot() as { theme: Record<string, unknown> };
+      const snapshot = await annexServer._testing.buildSnapshot() as { theme: Record<string, unknown>; terminalColors: Record<string, unknown> };
       expect(snapshot.theme).toEqual(THEMES.dracula.colors);
+      expect(snapshot.terminalColors).toEqual(THEMES.dracula.terminal);
+      expect(snapshot.terminalColors).toMatchObject({ background: '#282a36', red: '#ff5555', brightWhite: '#ffffff' });
     });
   });
 
@@ -11131,27 +11140,6 @@ describe('annex-server', () => {
 
       expect(res.status).toBe(404);
       expect(JSON.parse(res.body).error).toBe('group_project_not_found');
-    });
-  });
-
-  describe('theme broadcast includes terminal colors', () => {
-    it('snapshot includes terminalColors field', async () => {
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = await import('fs').then(fs => fs.readFileSync(
-        path.join(__dirname, 'annex-server.ts'), 'utf-8',
-      ));
-      // Verify snapshot includes terminalColors
-      expect(source).toContain('terminalColors: getTerminalColors()');
-    });
-
-    it('broadcastThemeChanged includes terminalColors', async () => {
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = await import('fs').then(fs => fs.readFileSync(
-        path.join(__dirname, 'annex-server.ts'), 'utf-8',
-      ));
-      // Verify theme broadcast includes terminal colors
-      expect(source).toContain('terminalColors: getTerminalColors()');
-      expect(source).toContain("type: 'theme:changed'");
     });
   });
 
