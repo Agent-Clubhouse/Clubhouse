@@ -4,6 +4,7 @@ import { federationTurnInputs, startFederationTurnTracking, withFederationInput 
 import * as localCausalWork from '../dispatcher-federation-local-work';
 import type { FederatedRequest } from '../../../shared/dispatcher-federation-requests';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
+import { chatControls } from '../mobile-control';
 import type { ChatEvent, ChatCapabilities, ChatSendReceipt } from '../../../shared/chat';
 import { MINIMAL_CHAT_CAPABILITIES } from '../../../shared/chat';
 
@@ -2108,6 +2109,27 @@ describe('ChatAgentRuntime', () => {
     driver.last.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
     await flush();
     expect((await runtime.sendMessage('steer me', { source: 'user' })).delivery).toBe('steer');
+  });
+
+  it('keeps startup pickers, level names and the handshake level across many per-turn session_info reports', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_info', data: { level: 'auto_edit', models: [{ id: 'm1', label: 'M1' }, { id: 'm2', label: 'M2' }], efforts: ['low', 'high'], levelNames: { plan: 'Plan' } } });
+    for (let i = 0; i < 70; i++) driver.last.emit({ type: 'session_info', data: { nativeSessionId: 'native-1', model: `m-turn-${i}` } });
+    await flush();
+    const controls = chatControls(runtime.getSessionControlEvents(), runtime.getCapabilities());
+    expect(controls).toMatchObject({ levelNames: { plan: 'Plan' }, models: [{ id: 'm1', label: 'M1' }, { id: 'm2', label: 'M2' }], efforts: ['low', 'high'], model: 'm-turn-69', level: 'auto_edit' });
+    // A later level or model change still wins over the merged report, and a later report over the change.
+    driver.last.emit({ type: 'mode_changed', data: { level: 'plan' } });
+    driver.last.emit({ type: 'model_changed', data: { modelId: 'm2' } });
+    driver.last.emit({ type: 'session_info', data: { nativeSessionId: 'native-1' } });
+    await flush();
+    expect(chatControls(runtime.getSessionControlEvents(), runtime.getCapabilities())).toMatchObject({ level: 'plan', model: 'm2', models: [{ id: 'm1', label: 'M1' }, { id: 'm2', label: 'M2' }] });
+    driver.last.emit({ type: 'session_info', data: { level: 'ask', model: 'm1' } });
+    await flush();
+    expect(chatControls(runtime.getSessionControlEvents(), runtime.getCapabilities())).toMatchObject({ level: 'ask', model: 'm1' });
+    await runtime.stop();
   });
 
   it('keeps the current session\'s start, level, pickers and commands for a page cut after them, bounded', async () => {

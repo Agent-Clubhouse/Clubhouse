@@ -732,22 +732,33 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /**
    * Keep what a history page cut after the session's start would leave out:
-   * the start, its late facts, the last level and model change, the last
-   * command list. A new session starts the list again.
+   * the start, one session_info with every late fact merged (later fields
+   * win; a CLI may write one per turn), the last level and model change, the
+   * last command list. A new session starts again. In the order a fold reads
+   * them, the merged session_info drops a level or model a later change
+   * replaced, so the last report wins as it does in the transcript.
    */
   private noteControlEvent(event: ChatEvent): void {
     if (!CONTROL_EVENT_TYPES.has(event.type)) return;
     if (event.type === 'session_started' || this.controlEvents[0]?.sessionId !== event.sessionId) this.controlEvents = [];
-    // Only the last of these counts, so an older one is dropped, not kept.
-    if (event.type !== 'session_started' && event.type !== 'session_info') {
-      this.controlEvents = this.controlEvents.filter((e) => e.type !== event.type);
+    const info = this.controlEvents.find((e): e is Extract<ChatEvent, { type: 'session_info' }> => e.type === 'session_info');
+    let next: ChatEvent = event;
+    if (event.type === 'session_info' && info) {
+      const data = { ...info.data, ...event.data };
+      if (info.data.capabilities || event.data.capabilities) data.capabilities = { ...info.data.capabilities, ...event.data.capabilities };
+      next = { ...event, data };
+    } else if (info && (event.type === 'mode_changed' || event.type === 'model_changed')) {
+      // A later change speaks for the level (or model and effort) over an earlier report.
+      const data = { ...info.data };
+      if (event.type === 'mode_changed') delete data.level;
+      else { delete data.model; delete data.effort; }
+      this.controlEvents = this.controlEvents.map((e) => (e === info ? { ...info, data } : e));
     }
-    this.controlEvents.push(event);
-    // Bounded: drop the oldest late facts, never the start.
-    while (this.controlEvents.length > MAX_CONTROL_EVENTS) {
-      const i = this.controlEvents.findIndex((e) => e.type === 'session_info');
-      this.controlEvents.splice(i === -1 ? 0 : i, 1);
-    }
+    // One of each but the start; the newest goes last.
+    if (event.type !== 'session_started') this.controlEvents = this.controlEvents.filter((e) => e.type !== event.type);
+    this.controlEvents.push(next);
+    // Bounded: at most one of each type now, so this never drops anything.
+    if (this.controlEvents.length > MAX_CONTROL_EVENTS) this.controlEvents = this.controlEvents.slice(-MAX_CONTROL_EVENTS);
   }
 
   getSessionId(): string {
@@ -1880,7 +1891,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
 const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
-const MAX_CONTROL_EVENTS = 64;
+const MAX_CONTROL_EVENTS = 8;
 
 /**
  * A driver's session_started, as the session_info the runtime writes for it
