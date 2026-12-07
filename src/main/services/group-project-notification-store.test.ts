@@ -24,7 +24,20 @@ it('persists monotonic receipts and per-recipient wake budget across module relo
   expect(await store.reserveWake('dev', now + store.WAKE_LIMIT_WINDOW_MS)).toBe(true);
 });
 
-it.each(['{broken', '{"notified":false,"wakes":{}}'])('quarantines corrupt receipts and baselines every current group: %s', async (raw) => {
+it('returns exactly one refused-wake reservation, durably, and never more than it took (#5115)', async () => {
+  let store = await import('./group-project-notification-store');
+  const now = Date.now();
+  for (let i = 0; i < store.WAKE_LIMIT_MAX; i++) expect(await store.reserveWake('dev', now + i)).toBe(true);
+  expect(await store.wakeBudgetAvailable('dev', now + 10)).toBe(false);
+  expect(await store.releaseWake('dev', now + 1)).toBe(true);
+  expect(await store.releaseWake('dev', now + 1)).toBe(false);
+  expect(await store.releaseWake('dev', now + 99)).toBe(false);
+  vi.resetModules(); store = await import('./group-project-notification-store');
+  expect(await store.reserveWake('dev', now + 10)).toBe(true);
+  expect(await store.reserveWake('dev', now + 11)).toBe(false);
+});
+
+it.each(['{broken','{"notified":false,"wakes":{}}'])('quarantines corrupt receipts and baselines every current group: %s', async (raw) => {
   const dir = path.join(fx.home, 'app-data');
   await fsp.mkdir(dir, { recursive: true });
   await fsp.writeFile(path.join(dir, 'group-project-notification-receipts.json'), raw);

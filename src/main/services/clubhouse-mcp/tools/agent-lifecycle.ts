@@ -12,7 +12,7 @@ import { LogRedactor } from '../../../../shared/log-redaction';
 
 import { listDurable, peekDurableConfigs, getDurableConfig, updateDurableConfig } from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
-import { getAgentRuntime } from '../../agent-runtime';
+import { getAgentRuntime, terminalProcessIdentity } from '../../agent-runtime';
 import { BUSY_STATES } from '../../agent-runtime/checkpoint-tracker';
 import * as agentSystem from '../../agent-system';
 import { listHelpersEverywhere } from '../../helper-index';
@@ -23,7 +23,7 @@ import type { McpToolResult } from '../types';
 import { broadcastToAllWindows } from '../../../util/ipc-broadcast';
 import { IPC } from '../../../../shared/ipc-channels';
 import { deliverNow } from './helper-delivery';
-import type { RoutedMessagePart, RuntimePendingSnapshot } from '../../../../shared/chat';
+import type { AgentRuntime, RoutedMessagePart, RuntimePendingSnapshot } from '../../../../shared/chat';
 import {
   buildProviderMoveBootstrap,
   clearPreservedQueue,
@@ -372,9 +372,21 @@ export interface WakeAgentRequest {
    */
   locate?: (targetId: string) => Promise<DurableAgentLocation | null>;
   /** Trusted call admission, rechecked after configuration I/O and before starting input. */
-  admission?: (location?: DurableAgentLocation) => boolean;
+  admission?: (location?: DurableAgentLocation, context?: WakeAdmissionContext) => boolean;
   /** Main-owned current-policy check, including after asynchronous wake preparation. */
   authorize?: () => Promise<void>;
+  /** Refusal wording for a caller whose admission is not a connection; defaults to the connection wording. */
+  refusal?: { wake: string; input: string };
+}
+
+/**
+ * Which admission check is running. A caller whose admission depends on the
+ * target not running (#5115) asks `ownsRuntime`: the runtime this wake itself
+ * created is not another start, while any other runtime still is.
+ */
+export interface WakeAdmissionContext {
+  stage: 'wake' | 'create' | 'input';
+  ownsRuntime(runtime: AgentRuntime | undefined): boolean;
 }
 
 /** Wakes in progress here: a parallel wake must not spawn the agent too. */
@@ -392,8 +404,19 @@ export function agentInputReadiness(agentId: string): 'sleeping' | 'starting' | 
  * still stopping is waited on and then woken for real, so the mission goes to
  * a new session instead of the one that is exiting.
  */
-export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume, groupWakeRegistration }: WakeAgentRequest): Promise<McpToolResult> {
+export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, mission, missionRouted, locate = findDurableAgentConfig, admission, authorize, resume: requestedResume, groupWakeRegistration, refusal }: WakeAgentRequest): Promise<McpToolResult> {
   const target = { agentId: targetId, agentName: targetName };
+  const wakeRefusal = refusal?.wake ?? 'The connection was revoked before the agent could be woken.';
+  const inputRefusal = refusal?.input ?? 'The connection was revoked before input.';
+  // The runtime this wake created: the chat runtime handed to its creation
+  // fence, or the terminal process that exists once its own spawn returned.
+  let createdChat: AgentRuntime | undefined;
+  let createdTerminal: string | undefined;
+  const ownsRuntime = (runtime: AgentRuntime | undefined): boolean => !!runtime && (
+    (createdChat !== undefined && runtime === createdChat)
+    || (runtime.kind === 'pty' && createdTerminal !== undefined && terminalProcessIdentity(targetId) === createdTerminal));
+  const admits = (stage: WakeAdmissionContext['stage'], location?: DurableAgentLocation): boolean =>
+    !admission || admission(location, { stage, ownsRuntime });
   const undelivered = mission ? { messageDelivered: false } : {};
   const stillStopping = () => jsonResult({
     ...target, status: 'stopping', ...undelivered,
@@ -404,18 +427,18 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
     note: 'It is changing state. Check get_status, then use send_message once it is running.',
   });
 
-  const revoked = () => ({ content: [{ type: 'text' as const, text: 'The connection was revoked before the agent could be woken.' }], isError: true });
+  const revoked = () => ({ content: [{ type: 'text' as const, text: wakeRefusal }], isError: true });
   await authorize?.();
-  if (admission && !admission()) return revoked();
+  if (!admits('wake')) return revoked();
   if (agentSystem.isAgentStopping(targetId) && !(await agentSystem.waitForAgentStopped(targetId))) return stillStopping();
   await authorize?.();
-  if (admission && !admission()) return revoked();
+  if (!admits('wake')) return revoked();
   if (waking.has(targetId)) return stillStarting();
   if (agentSystem.isAgentRunning(targetId)) {
     // A sleep that began during the wait above.
     if (agentSystem.isAgentStopping(targetId)) return stillStopping();
     const delivery = mission ? admission
-      ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admission()) throw new Error('The connection was revoked before input.'); })
+      ? await deliverNow(targetId, mission, missionRouted, taskId, () => { if (!admits('input')) throw new Error(inputRefusal); })
       : await deliverNow(targetId, mission, missionRouted, taskId) : undefined;
     if (delivery === 'stopping') return stillStopping();
     return jsonResult({ ...target, status: 'already_running', ...(mission && { messageDelivered: delivery === 'delivered' }) });
@@ -433,7 +456,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       return { content: [{ type: 'text', text: `Could not find durable config for agent ${targetId}.` }], isError: true };
     }
     await authorize?.();
-    if (admission && !admission(durable)) return revoked();
+    if (!admits('wake', durable)) return revoked();
     const { agentConfig, projectPath } = durable;
     const isPendingAutoFailover = agentConfig.providerMove?.bootstrapPending === true
       && agentConfig.providerMove.reason.startsWith('auto_failover:');
@@ -484,12 +507,16 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       resume,
       sessionId: resume ? agentConfig.lastSessionId : undefined,
       onOutcome: (o) => { outcome = o; },
-      ...(admission && { beforeCreate: () => {
-        if (!admission(durable)) throw new Error('The connection was revoked before the agent could be woken.');
+      ...(admission && { beforeCreate: (runtime?: AgentRuntime) => {
+        if (!admits('create', durable)) throw new Error(wakeRefusal);
+        // Owned only once creation was admitted; a terminal is created after this fence.
+        if (runtime) createdChat = runtime;
       }, ...(effectiveMission && { beforeInput: () => {
-        if (!admission(durable)) throw new Error('The connection was revoked before input.');
+        if (!admits('input', durable)) throw new Error(inputRefusal);
       } }) }),
     });
+    // A terminal's first input is pasted before its process exists; later chunks go to the process this spawn left.
+    if (admission && !createdChat && getAgentRuntime(targetId)?.kind === 'pty') createdTerminal = terminalProcessIdentity(targetId);
     // Returned without a running agent (#4619 review): say so, never "running".
     if (outcome?.runtime === 'not_started' || (!outcome && !isAlive(targetId))) {
       const failed = outcome?.notStarted === 'start_failed';
@@ -528,7 +555,7 @@ export async function wakeWiredAgent({ taskId, callerId, targetId, targetName, m
       remainingQueuedCount = remaining.length;
 
       const beforeChunkInput = admission ? () => {
-        if (!admission(durable)) throw new Error('The connection was revoked before input.');
+        if (!admits('input', durable)) throw new Error(inputRefusal);
       } : undefined;
 
       while (remaining.length > 0) {

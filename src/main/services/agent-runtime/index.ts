@@ -34,6 +34,11 @@ export function getAgentRuntime(agentId: string): AgentRuntime | undefined {
   return undefined;
 }
 
+/** The live terminal process's identity, to tell the process a caller created from a later one. */
+export function terminalProcessIdentity(agentId: string): string | undefined {
+  return ptyManager.processIdentity(agentId);
+}
+
 /** Every registered chat runtime, for shutdown. */
 export function listChatRuntimes(): AgentRuntime[] {
   return [...chatRuntimes.values()];

@@ -7,11 +7,13 @@ const fx = vi.hoisted(() => ({
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => fx.live ? { isRunning: () => true } : undefined }));
 vi.mock('./group-project-host', () => ({ groupProjectHost: {
   get: async () => fx.gp, resolveMembers: async () => [{ address: 'dev', name: 'dev' }],
-  localAgentId: (_g: unknown, a: string) => a === 'dev' || a === 'sender' ? a : null,
+  localAgentId: (_g: unknown, a: string) => a === 'dev' || a === 'sender' ? a : null, onChange: () => () => {},
 } }));
 vi.mock('./group-project-roles', () => ({ groupProjectMay: (_g: unknown, grant: string) => !(fx.gp.metadata[grant] === 'off') }));
 vi.mock('./clubhouse-mcp/grant-check', () => ({ decideGrant: () => ({ outcome: fx.decision }) }));
-vi.mock('./group-project-notification-store', () => ({ reserveWake: fx.reserve }));
+vi.mock('./group-project-notification-store', () => ({ reserveWake: fx.reserve, releaseWake: async () => true }));
+vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getBindingsForAgent: () => [] } }));
+vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./clubhouse-mcp/tools/agent-lifecycle', () => ({ findDurableAgentConfig: async () => fx.config, wakeWiredAgent: fx.wake }));
 import { noteLocalGroupPost, resetLocalGroupPostsForTesting } from './group-project-local-origin';
 import { wakeForGroupPost } from './group-project-wake';
@@ -54,6 +56,23 @@ it('synchronously refuses the wake path if another start creates a running turn'
     return { isError: true, content: [] };
   });
   expect(await wake()).toBe(false);
+});
+
+it('admits the running runtime this wake created and refuses any other at input (#5115)', async () => {
+  fx.wake.mockImplementationOnce(async ({ admission }) => {
+    fx.live = true;
+    expect(admission(undefined, { stage: 'input', ownsRuntime: () => true })).toBe(true);
+    expect(admission(undefined, { stage: 'input', ownsRuntime: () => false })).toBe(false);
+    return { content: [{ type: 'text', text: '{"messageDelivered":false}' }] };
+  });
+  expect(await wake()).toBe(false);
+});
+
+it('passes group wording, not connection wording, for its refusals', async () => {
+  await wake();
+  const { refusal } = fx.wake.mock.calls[0][0];
+  expect(refusal.input).toMatch(/group project wake/);
+  expect(`${refusal.wake} ${refusal.input}`).not.toMatch(/connection/);
 });
 
 it.each(['copy', 'network', 'local'])('unknown sender on %s obeys the origin hold', async (kind) => {

@@ -37,7 +37,7 @@ const mocks = vi.hoisted(() => ({
   clearPreservedQueue: vi.fn(),
 }));
 vi.mock('../../agent-registry', () => ({ agentRegistry: { get: mocks.registryGet } }));
-vi.mock('../../agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime }));
+vi.mock('../../agent-runtime', () => ({ getAgentRuntime: mocks.getAgentRuntime, terminalProcessIdentity: () => undefined }));
 vi.mock('../../agent-runtime/checkpoint-tracker', () => ({
   BUSY_STATES: new Set(['starting', 'running', 'waiting_permission', 'waiting_input']),
 }));
@@ -353,6 +353,33 @@ describe('agent-lifecycle', () => {
         await Promise.resolve(); live = false; beforeInput(); return 'delivered';
       });
       await expect(wakeWiredAgent({ ...request, mission: 'scoped message', admission: () => live })).rejects.toThrow('revoked before input');
+    });
+    it('#5115 keeps connection revocation wording and semantics for an MCP wake_agent admission', async () => {
+      running = false;
+      let live = true;
+      const created = { kind: 'chat', isRunning: () => true };
+      system.spawnAgent.mockImplementationOnce(async (params: { beforeCreate?: (rt: unknown) => void; beforeInput?: () => void }) => {
+        params.beforeCreate?.(created);
+        mocks.getAgentRuntime.mockReturnValue(created);
+        live = false; // the connection is revoked after the provider opened
+        params.beforeInput?.();
+      });
+      const admission = vi.fn(() => live);
+      const result = await wakeWiredAgent({ ...request, mission: 'scoped message', admission });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Failed to wake agent: The connection was revoked before input.');
+      // The connection admission is told the stage, and owning the runtime never overrides its answer.
+      expect(admission).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ stage: 'input' }));
+      const context = (admission.mock.lastCall as unknown as [unknown, { ownsRuntime(rt: unknown): boolean }])[1];
+      expect(context.ownsRuntime(created)).toBe(true);
+      expect(context.ownsRuntime({ kind: 'chat', isRunning: () => true })).toBe(false);
+    });
+    it('#5115 keeps connection wording when an MCP wake_agent admission refuses creation', async () => {
+      running = false;
+      let live = true;
+      system.spawnAgent.mockImplementationOnce(async (params: { beforeCreate?: (rt: unknown) => void }) => { live = false; params.beforeCreate?.({}); });
+      const result = await wakeWiredAgent({ ...request, mission: 'scoped message', admission: () => live });
+      expect(result.content[0].text).toBe('Failed to wake agent: The connection was revoked before the agent could be woken.');
     });
     it('starts a sleeping agent with its own saved access and no permission mode', async () => {
       const result = await wakeWiredAgent({ ...request, mission: '[FROM:Dispatcher] go' });

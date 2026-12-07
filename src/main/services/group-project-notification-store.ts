@@ -134,6 +134,17 @@ export function reserveWake(agent: string, now = Date.now()): Promise<boolean> {
     r.wakes[agent] = [...recent, now]; await writeReceipts(file(), r); return true;
   });
 }
+/** Returns one reservation made at `at`, for a wake refused before any input reached the agent. */
+export function releaseWake(agent: string, at: number): Promise<boolean> {
+  return access(async (r) => {
+    const wakes = r.wakes[agent] ?? [];
+    const index = wakes.indexOf(at);
+    if (index < 0) return false;
+    r.wakes[agent] = [...wakes.slice(0, index), ...wakes.slice(index + 1)];
+    await writeReceipts(file(), r);
+    return true;
+  });
+}
 export function wakeBudgetAvailable(agent: string, now = Date.now()): Promise<boolean> {
   return access(async (r) => (r.wakes[agent] ?? []).filter((at) => now - at < WAKE_LIMIT_WINDOW_MS).length < WAKE_LIMIT_MAX);
 }
