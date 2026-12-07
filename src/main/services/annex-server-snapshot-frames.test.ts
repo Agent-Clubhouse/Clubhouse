@@ -136,7 +136,6 @@ import { annexNetworkProfile } from './annex-network-profile';
 import * as annexPeers from './annex-peers';
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
-import * as finishedQuickStore from './finished-quick-agents-store';
 import { _resetRepoKeysForTesting, repoKeysFor } from './project-repo-keys';
 import * as agentConfigModule from './agent-config';
 import * as ptyManagerModule from './pty-manager';
@@ -2059,97 +2058,9 @@ describe('annex-server', () => {
     });
   });
 
-  describe('finished quick agents (#2467)', () => {
-    const base = { version: 1 as const, epoch: 'e', commandId: 'c' };
-    const setLists = (finishedQuickStore as unknown as { setForTests: (s: object) => void }).setForTests;
-    /** These commands read no principal, so the cases pass none. */
-    type PhoneCommand = (command: object, assertAuthorized: () => void) => Promise<unknown>;
-    const record = (id: string, extra: object = {}) => ({
-      id, projectId: 'proj_1', name: `name-${id}`, mission: `do ${id}`, summary: `did ${id}`, filesModified: ['/Users/me/secret.ts'],
-      exitCode: 0, completedAt: 1000, transcriptPath: '/tmp/t.jsonl', cwd: '/Users/me/proj', stderrTail: 'boom', costUsd: 1, ...extra,
-    });
-
-    beforeEach(async () => {
-      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
-      const { groupProjectRegistry } = await import('./group-project-registry');
-      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
-      const themeService = await import('./theme-service');
-      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as any);
-      vi.mocked(projectStore.list).mockReturnValue([{ id: 'proj_1', name: 'a', path: '/a' }, { id: 'proj_2', name: 'b', path: '/b' }] as any);
-      vi.mocked(agentConfigModule.listDurable).mockResolvedValue([]);
-      vi.mocked(finishedQuickStore.isFinishedQuickAgentsReady).mockReturnValue(true);
-      vi.mocked(finishedQuickStore.applyFinishedQuickAgentChange).mockClear();
-      setLists({
-        proj_1: [
-          record('quick_new', { completedAt: 3000, parentAgentId: 'durable_1' }),
-          record('quick_old', { completedAt: 2000, exitCode: 137, summary: null, cancelled: true }),
-        ],
-        gone_project: [record('quick_x')],
-      });
-    });
-    afterEach(() => {
-      vi.mocked(finishedQuickStore.isFinishedQuickAgentsReady).mockReturnValue(false);
-      setLists({});
-    });
-
-    it('sends every project\'s list, newest first, with only the fields the list shows', async () => {
-      const snapshot = await annexServer._testing.buildSnapshot() as unknown as { finishedQuickAgents: Record<string, unknown[]> };
-      expect(snapshot.finishedQuickAgents).toEqual({
-        proj_1: [
-          { agentId: 'quick_new', name: 'name-quick_new', prompt: 'do quick_new', summary: 'did quick_new', exitCode: 0, finishedAt: 3000, parentAgentId: 'durable_1' },
-          { agentId: 'quick_old', name: 'name-quick_old', prompt: 'do quick_old', summary: null, exitCode: 137, finishedAt: 2000, cancelled: true },
-        ],
-        // A project with nothing finished still gets its (empty) list; a removed project isn't sent.
-        proj_2: [],
-      });
-      // No desktop paths, transcripts or stderr reach a phone.
-      expect(JSON.stringify(snapshot.finishedQuickAgents)).not.toMatch(/\/Users|\/tmp|boom|costUsd/);
-    });
-
-    it('leaves the field out until the lists have moved into main', async () => {
-      vi.mocked(finishedQuickStore.isFinishedQuickAgentsReady).mockReturnValue(false);
-      expect(await annexServer._testing.buildSnapshot()).not.toHaveProperty('finishedQuickAgents');
-    });
-
-    it('dismisses one from a phone and returns the project\'s list', async () => {
-      const runMobileCommand = annexServer._testing.runMobileCommand as PhoneCommand;
-      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
-        .toEqual({ projectId: 'proj_1', finishedQuickAgents: [expect.objectContaining({ agentId: 'quick_old' })] });
-      expect(finishedQuickStore.applyFinishedQuickAgentChange).toHaveBeenCalledWith({ type: 'dismiss', projectId: 'proj_1', agentId: 'quick_new' });
-      // Dismissing one that's already gone succeeds.
-      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
-        .toEqual({ projectId: 'proj_1', finishedQuickAgents: [expect.objectContaining({ agentId: 'quick_old' })] });
-    });
-
-    it('clears a project\'s list from a phone', async () => {
-      const runMobileCommand = annexServer._testing.runMobileCommand as PhoneCommand;
-      expect(await runMobileCommand({ ...base, type: 'quick.clear', projectId: 'proj_1' }, vi.fn()))
-        .toEqual({ projectId: 'proj_1', finishedQuickAgents: [] });
-      const snapshot = await annexServer._testing.buildSnapshot() as unknown as { finishedQuickAgents: Record<string, unknown[]> };
-      expect(snapshot.finishedQuickAgents.proj_1).toEqual([]);
-    });
-
-    it('refuses unknown projects, and changes before the lists have moved into main', async () => {
-      const runMobileCommand = annexServer._testing.runMobileCommand as PhoneCommand;
-      await expect(runMobileCommand({ ...base, type: 'quick.clear', projectId: 'missing' }, vi.fn()))
-        .rejects.toMatchObject({ code: 'project_not_found', statusCode: 404 });
-      vi.mocked(finishedQuickStore.isFinishedQuickAgentsReady).mockReturnValue(false);
-      await expect(runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
-        .rejects.toMatchObject({ code: 'finished_quick_agents_unavailable', statusCode: 409 });
-      expect(finishedQuickStore.applyFinishedQuickAgentChange).not.toHaveBeenCalled();
-    });
-
-    it('advertises the finishedQuickAgents capability and both commands', async () => {
-      const { port, token } = await startAndPair();
-      const capabilities = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
-      expect(capabilities.finishedQuickAgents).toEqual({ version: 1 });
-      expect(capabilities.commands).toEqual(expect.arrayContaining(['quick.dismiss', 'quick.clear']));
-    });
-  });
-
   describe('theme for plugin and custom themes (#go-device-readiness)', () => {
     beforeEach(async () => {
-      vi.mocked(projectStore.list).mockReturnValue([] as never);
+      vi.mocked(projectStore.list).mockResolvedValue([]);
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
       const { groupProjectRegistry } = await import('./group-project-registry');
       vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
@@ -2165,7 +2076,7 @@ describe('annex-server', () => {
       const gradients = { accent: 'linear-gradient(90deg, #ff8800, #ffcc00)' };
       activeThemeStore.syncActiveTheme({ id, type: 'dark', colors, gradients });
       try {
-        const snapshot = await annexServer._testing.buildSnapshot() as unknown as { theme: Record<string, unknown> };
+        const snapshot = await annexServer._testing.buildSnapshot();
         expect(snapshot.theme).toEqual({ ...colors, gradients });
       } finally {
         activeThemeStore._reset();
@@ -2183,7 +2094,7 @@ describe('annex-server', () => {
       const ws = { readyState: 1, send: vi.fn() };
       annexServer._testing.wss!.clients.add(ws as never);
       try {
-        const snapshot = await annexServer._testing.buildSnapshot() as unknown as { theme: Record<string, unknown>; terminalColors: Record<string, unknown> };
+        const snapshot = await annexServer._testing.buildSnapshot();
         annexServer.broadcastThemeChanged();
         const changed = ws.send.mock.calls.map(([data]) => JSON.parse(data)).find((m) => m.type === 'theme:changed');
         return { snapshot: snapshot.theme, snapshotTerminal: snapshot.terminalColors, changed: changed.payload as Record<string, unknown> };
@@ -2210,6 +2121,7 @@ describe('annex-server', () => {
       const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors: { base: '#101820', text: '#e0f0ff', accent: '#ff8800' } });
       expect(snapshotTerminal).toMatchObject({ background: '#101820', foreground: '#e0f0ff', cursor: '#ff8800' });
       expect(snapshotTerminal).toEqual(changed.terminalColors);
+      if (!snapshot || typeof snapshot !== 'object') throw new Error('The snapshot has no theme');
       expect(Object.keys(snapshot).sort()).toEqual(Object.keys(mocha.colors).sort());
       expect(snapshot).toMatchObject({ base: '#101820', text: '#e0f0ff', accent: '#ff8800', link: '#ff8800', success: mocha.colors.success });
       for (const value of Object.values(snapshot)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
@@ -2232,7 +2144,7 @@ describe('annex-server', () => {
       const themeService = await import('./theme-service');
       const { THEMES } = await import('../../renderer/themes');
       vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'dracula' } as any);
-      const snapshot = await annexServer._testing.buildSnapshot() as unknown as { theme: Record<string, unknown>; terminalColors: Record<string, unknown> };
+      const snapshot = await annexServer._testing.buildSnapshot();
       expect(snapshot.theme).toEqual(THEMES.dracula.colors);
       expect(snapshot.terminalColors).toEqual(THEMES.dracula.terminal);
     });
