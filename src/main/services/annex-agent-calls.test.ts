@@ -3431,11 +3431,14 @@ describe('held messages: pinned receiver queue and source recovery', () => {
     const held = await receiveAgentCall(OTHER, body, undefined, authority());
     expect(held).toMatchObject({ delivery: { state: 'retry_later', reason: 'sleeping_held' } });
     expect(seen).toEqual([]);
-    stop(); stop = startFixture(createAnnexDeliveryStore(), { heldRecipient: recipient });
+    stop(); const restarted = createAnnexDeliveryStore(); stop = startFixture(restarted, { heldRecipient: recipient });
     expect((await receiveAgentCall(OTHER, body, undefined, authority()))).toMatchObject({ delivery: { reason: 'sleeping_held' } });
     ready = true; readySignal?.('receiver');
     await vi.waitFor(() => expect(seen).toHaveLength(1));
-    await vi.waitFor(() => expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('delivered'));
+    // The restarted service answers from its own store, which publishes a write only
+    // after the file write resolves; a fresh read of the file can see it first.
+    await vi.waitFor(() => expect(restarted.get().inbox[0].state).toBe('delivered'));
+    expect(createAnnexDeliveryStore().get().inbox[0].state).toBe('delivered');
     expect(seen[0]).toMatchObject({ tool: 'send_message', targetId: 'receiver', callerId: `sender@${OTHER}`, caller: { machineId: OTHER, agentId: 'sender' } });
     expect(await receiveAgentCall(OTHER, body, undefined, authority())).toMatchObject({ delivery: { state: 'delivered' } });
     expect(seen).toHaveLength(1);
