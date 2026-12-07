@@ -243,7 +243,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/FeedbackTelemetryPrompt.tsx","sha256":"ef73966bc497ba38c7e5e93b0291befe1beb0f12fade729cd024813175bffcc5"},
     {"file":"src/renderer/features/settings/GoobersSettingsView.tsx","sha256":"3582ebb35b54d00e1793f5e05dc0a29515e084ecc17e53936b42e88dcbc8b6fd"},
     {"file":"src/renderer/features/settings/GroupProjectLocations.tsx","sha256":"225caa19dbf306499fcf02d6b7dc008ca4a592cb446d7d4a6a8f4b1285253e27"},
-    {"file":"src/renderer/features/settings/GroupProjectScopeFields.tsx","sha256":"f6e2825ffd4af08bf02d917e0cde948cf88a972f672a9e79b9b7b833f35ab670"},
+    {"file":"src/renderer/features/settings/GroupProjectScopeFields.tsx","sha256":"69756c5bbb0b0a1b39d4007a60eca236727c51badf33fd8acc3eff57bbc71658"},
     {"file":"src/renderer/features/settings/GroupProjectsSettingsView.tsx","sha256":"5e053feacd2ff9fcfe4aaf177b6fdd703a89811c9a116d3ec14789a47d895646"},
     {"file":"src/renderer/features/settings/HandoffArtifactsPanel.tsx","sha256":"5a657d79a7b366835b3ef9aab84aefc38e690afc7529c67707db7ef6cbf5432a"},
     {"file":"src/renderer/features/settings/HandoffSecretSettingsSection.tsx","sha256":"a1d190c70a4c50ce2c1413058027131781a84240c8c41d19cda2b0ffea615b0d"},

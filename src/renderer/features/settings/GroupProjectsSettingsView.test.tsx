@@ -355,6 +355,7 @@ describe('GroupProjectsSettingsView', () => {
     it('keeps the scope and says why when the host refuses the change', async () => {
       vi.spyOn(window.clubhouse.groupProject, 'previewScope').mockResolvedValue({ scope: { level: 'app', reach: 'local' }, leaving: [] });
       vi.spyOn(window.clubhouse.groupProject, 'setScope').mockRejectedValue(new Error('The members who would leave have changed.'));
+      vi.spyOn(window.clubhouse.groupProject, 'get').mockResolvedValue(beta);
       render(<GroupProjectsSettingsView />);
       await screen.findByRole('button', { name: 'Alpha' });
       openLegacyReview();

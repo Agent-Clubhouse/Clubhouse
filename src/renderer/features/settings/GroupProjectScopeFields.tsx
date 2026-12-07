@@ -4,7 +4,7 @@ import type { Project } from '../../../shared/types';
 import { groupProjectLabel } from '../../../shared/group-project-labels';
 import { sameGroupProjectScope } from '../../../shared/group-project-scope';
 import { Button } from '../../components/Button';
-import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import { isCompleteGroupProject, useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { SettingsBlock, SettingsSection, settingsError, settingsHelp, settingsInput, settingsLabel } from './SettingsLayout';
@@ -123,6 +123,26 @@ export function GroupProjectScopeFields({ idPrefix, value, onChange, options, di
 }
 
 /**
+ * What a failed apply left behind (#5118). The scope is saved before members are
+ * updated, so a rejection doesn't say which happened: read the group project
+ * again and compare.
+ */
+async function applyFailureText(id: string, before: GroupProjectScope | undefined, asked: GroupProjectScope, reason: string): Promise<string> {
+  try {
+    const now = await window.clubhouse.groupProject.get(id);
+    if (isCompleteGroupProject(now) && now.id === id) {
+      // A change that fails part way isn't announced, so show what was just read.
+      useGroupProjectStore.setState((s) => ({ projects: s.projects.map((p) => (p.id === id ? now : p)) }));
+      if (before ? sameGroupProjectScope(now.scope, before) : !now.scope) return `Scope not changed. ${reason}`;
+      if (sameGroupProjectScope(now.scope, asked)) return `Scope changed, but updating members didn't finish. ${reason}`;
+    }
+  } catch {
+    // telemetry-exempt: said inline, as an outcome that couldn't be confirmed.
+  }
+  return `Couldn't confirm whether the scope changed. ${reason}`;
+}
+
+/**
  * Change a group project's scope. A person reviews who would leave before it
  * applies; the host refuses if that list changed meanwhile.
  */
@@ -191,9 +211,9 @@ export function GroupProjectScopeEditor({ project }: { project: GroupProject }) 
       setLeaving(null);
       setApplied(true);
     } catch (err) {
-      // telemetry-exempt: shown inline; the host applies nothing on refusal
+      // telemetry-exempt: shown inline, with whether the scope changed; a failure can follow the save
       setLeaving(null);
-      setError(`Scope not changed. ${ipcErrorMessage(err)}`);
+      setError(await applyFailureText(project.id, project.scope, draft, ipcErrorMessage(err)));
     }
   });
 
