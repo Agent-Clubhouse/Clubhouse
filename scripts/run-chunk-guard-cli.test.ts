@@ -24,7 +24,10 @@ function standIn(...lines: string[]): string {
   return dir;
 }
 
-const IDLE = "['-e', 'setInterval(() => {}, 1000)']";
+// Stand-ins that are meant to be stopped still exit by themselves, so a broken
+// stop fails the test without leaving processes behind. Longer than any wait here.
+const LINGER = 'setTimeout(() => {}, 60_000)';
+const IDLE = `['-e', '${LINGER}']`;
 
 async function expectGone(pid: number): Promise<void> {
   await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
@@ -68,7 +71,7 @@ describe('runChunkGuardCli', () => {
   });
 
   it('stops a build that outlives its deadline', async () => {
-    const dir = standIn('setInterval(() => {}, 1000);');
+    const dir = standIn(`${LINGER};`);
 
     await expect(runChunkGuardCli('guard.mjs', { cwd: dir, timeoutMs: 200 })).rejects.toThrow(/timed out after 200 ms/);
   });
@@ -81,7 +84,7 @@ describe('runChunkGuardCli', () => {
       "  writeFileSync('started.tmp', JSON.stringify({ pids: [process.pid, worker.pid], scratch: tmpdir() }));",
       "  renameSync('started.tmp', 'started.json');",
       '});',
-      'setInterval(() => {}, 1000);',
+      `${LINGER};`,
     );
     const started = path.join(dir, 'started.json');
     const abort = new AbortController();

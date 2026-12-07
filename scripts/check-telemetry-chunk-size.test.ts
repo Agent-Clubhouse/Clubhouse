@@ -18,10 +18,10 @@ const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_TELEMETRY_CHUNKS');
 describe.skipIf(!enabled)('telemetry chunk size', () => {
   it('keeps the SDK out of the entry chunk and each destination under 2 MB', async ({ signal }) => {
     const { LIMIT_BYTES } = await import('./check-telemetry-chunk-size.mjs');
-    // Rejects, with the script's errors, if any of its checks failed.
-    const report = await runChunkGuardCli<{ destinations: Record<string, { totalWithSdkBytes: number }> }>(
+    const report = await runChunkGuardCli<{ destinations: Record<string, { totalWithSdkBytes: number }>; failures: string[] }>(
       'scripts/check-telemetry-chunk-size.mjs', { signal },
     );
+    expect(report.failures).toEqual([]);
     const destinations = Object.values(report.destinations);
     expect(destinations.length).toBeGreaterThan(0);
     for (const dest of destinations) {

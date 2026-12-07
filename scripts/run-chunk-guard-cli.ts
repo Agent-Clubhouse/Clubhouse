@@ -6,8 +6,8 @@
  * uninstrumented unless `coverage.autoAttachSubprocess` is set, and the guards
  * load nothing under `src/`, so the build adds no coverage.
  *
- * A zero exit means the CLI's failure list was empty. Anything else rejects with
- * the CLI's stderr.
+ * A non-zero exit, or a missing report, rejects with the CLI's output. The
+ * guards also assert the report's `failures` list themselves.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -19,6 +19,8 @@ const ROOT = path.resolve(__dirname, '..');
 const TIMEOUT_MS = 290_000;
 /** How long output may stay open after the CLI exits, if something outlived it. */
 const DRAIN_MS = 5_000;
+/** spawnSync blocks the worker, so a stuck taskkill must not outlast the case deadline. */
+const TASKKILL_MS = 5_000;
 const OUTPUT_TAIL = 64 * 1024;
 
 export interface ChunkGuardCliOptions {
@@ -54,7 +56,7 @@ export async function runChunkGuardCli<Report>(script: string, options: ChunkGua
         try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group has already exited */ }
       } else if (child.exitCode === null && child.signalCode === null) {
         // taskkill can only walk the tree while its root is alive.
-        const killed = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+        const killed = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: TASKKILL_MS });
         if (killed.status !== 0) child.kill('SIGKILL');
       }
     };

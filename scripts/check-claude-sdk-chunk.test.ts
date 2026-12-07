@@ -18,8 +18,10 @@ const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK');
 describe.skipIf(!enabled)('Claude Agent SDK chunk', () => {
   it('bundles the SDK as a lazy chunk without its binaries, and the chunk runs', async ({ signal }) => {
     const { LIMIT_BYTES } = await import('./check-claude-sdk-chunk.mjs');
-    // Rejects, with the script's errors, if any of its checks failed.
-    const report = await runChunkGuardCli<{ sdkBytes: number }>('scripts/check-claude-sdk-chunk.mjs', { signal });
+    const report = await runChunkGuardCli<{ sdkBytes: number; failures: string[] }>(
+      'scripts/check-claude-sdk-chunk.mjs', { signal },
+    );
+    expect(report.failures).toEqual([]);
     expect(report.sdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
   }, 300_000);
 });
