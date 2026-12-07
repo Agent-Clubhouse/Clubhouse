@@ -966,36 +966,41 @@ describe('FileTree — flicker prevention', () => {
   });
 
   it('concurrent loadTree calls discard stale results', async () => {
-    let callCount = 0;
-    const readTree = vi.fn(async (path: string) => {
-      callCount++;
-      const currentCall = callCount;
-      if (path === '.' || path === '/project') {
-        // First call is slow, second call is fast
-        if (currentCall === 1) {
-          await new Promise(resolve => setTimeout(resolve, 500));
-        }
-        return SHALLOW_ROOT;
-      }
-      if (path === '.clubhouse/agents') return [];
-      return [];
+    let finishFirstRead!: (nodes: FileNode[]) => void;
+    const firstRead = new Promise<FileNode[]>(resolve => { finishFirstRead = resolve; });
+    // Differs from the newer result, so applying it late would be visible.
+    const staleRoot: FileNode[] = [{ name: 'stale.txt', path: '/project/stale.txt', isDirectory: false }];
+    let holdRootRead = true;
+    const readTree = vi.fn((path: string) => {
+      if (path !== '.') return Promise.resolve<FileNode[]>([]);
+      if (!holdRootRead) return Promise.resolve(SHALLOW_ROOT);
+      holdRootRead = false;
+      return firstRead;
     });
 
     const api = createRealisticAPI({ files: { ...createMockAPI().files, readTree } });
-    render(<FileTree api={api} />);
+    const { unmount } = render(<FileTree api={api} />);
+    try {
+      expect(holdRootRead).toBe(false);
+      expect(screen.queryByText('README.md')).not.toBeInTheDocument();
 
-    // Trigger a second load before the first completes (via refresh button)
-    await vi.advanceTimersByTimeAsync(100);
-    fireEvent.click(getByTitleOrMenu('Refresh'));
+      // The second load completes while the first is still pending
+      fireEvent.click(getByTitleOrMenu('Refresh'));
+      expect(await screen.findByText('README.md')).toBeInTheDocument();
 
-    // Advance past both loads
-    await vi.advanceTimersByTimeAsync(600);
+      // FileTree awaited firstRead before this does, so it has handled the result by now
+      await act(async () => {
+        finishFirstRead(staleRoot);
+        await firstRead;
+      });
 
-    // Tree should still render correctly (stale first load discarded)
-    await waitFor(() => {
+      expect(screen.queryByText('stale.txt')).not.toBeInTheDocument();
       expect(screen.getByText('src')).toBeInTheDocument();
       expect(screen.getByText('README.md')).toBeInTheDocument();
-    });
+    } finally {
+      unmount();
+      finishFirstRead(staleRoot);
+    }
   });
 });
 
@@ -1924,12 +1929,17 @@ describe('FileTree — reveal active file', () => {
 
     const callsAfterReveal = readTree.mock.calls.length;
 
-    // Trigger another fileState change without changing active path
-    fileState.setSearchMode(false);
+    // Collapse src, so that revealing again would have to read and expand it
+    await act(async () => { fireEvent.click(screen.getByText('src')); });
+    expect(screen.queryByText('index.ts')).not.toBeInTheDocument();
+    const callsAfterCollapse = readTree.mock.calls.length;
 
-    // Wait briefly — no additional readTree calls for reveal
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(readTree.mock.calls.length).toBe(callsAfterReveal);
+    // Trigger another fileState change without changing active path.
+    // Subscribers run synchronously, and a reveal starts its read before yielding.
+    await act(async () => { fileState.setSearchMode(false); });
+
+    expect(readTree.mock.calls.length).toBe(callsAfterCollapse);
+    expect(screen.queryByText('index.ts')).not.toBeInTheDocument();
     expect(callsAfterReveal).toBeGreaterThan(callsAfterMount);
   });
 });
