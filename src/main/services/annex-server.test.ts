@@ -9809,41 +9809,44 @@ describe('annex-server', () => {
   // -------------------------------------------------------------------------
 
   describe('WebSocket protocol integration', () => {
-    it('disconnect tracking — connectedCount decrements on WS close', async () => {
-      const { port, token } = await startAndPair();
-
-      // Connect via raw TCP
-      const socket = await new Promise<net.Socket>((resolve) => {
-        const timer = setTimeout(() => resolve(null as any), 5_000);
-        const s = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
-          const wsKey = Buffer.from(`ws-key-${Date.now()}`).toString('base64');
-          s.write([
-            `GET /ws?token=${encodeURIComponent(token)} HTTP/1.1`,
+    it('disconnect tracking — a closed client leaves the open-client metric while another stays counted', async () => {
+      const telemetry = await import('../telemetry/annex-telemetry');
+      const counts = vi.spyOn(telemetry, 'recordClients');
+      const { port } = await startAndPair();
+      const sockets: tlsLib.TLSSocket[] = [];
+      // The mock `ws` writes no 101, so the server's new client is the sign that it accepted the upgrade.
+      const connect = (kind: 'desktop' | 'mobile') => {
+        const before = new Set(annexServer._testing.wss!.clients);
+        const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
+          socket.write([
+            `GET /ws?client=${kind} HTTP/1.1`,
             'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
-            'Sec-WebSocket-Version: 13', `Sec-WebSocket-Key: ${wsKey}`, '', '',
+            'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', '', '',
           ].join('\r\n'));
         });
-        let data = '';
-        s.on('data', (chunk) => {
-          data += chunk.toString();
-          if (data.includes('101')) {
-            clearTimeout(timer);
-            setTimeout(() => resolve(s), 300);
-          }
+        sockets.push(socket);
+        return vi.waitFor(() => {
+          const accepted = [...annexServer._testing.wss!.clients].find((client) => !before.has(client));
+          expect(accepted).toBeDefined();
+          return accepted!;
         });
-        s.on('error', () => { clearTimeout(timer); resolve(null as any); });
-      });
+      };
 
-      if (socket) {
-        // Should have 1 connected client
-        expect(annexServer.getStatus().connectedCount).toBe(1);
+      try {
+        const desktop = await connect('desktop');
+        const mobile = await connect('mobile');
+        expect(counts).toHaveBeenLastCalledWith(1, 1, 0);
 
-        // Disconnect
-        socket.destroy();
-        await new Promise((r) => setTimeout(r, 200));
-
-        // Should have 0 connected clients
-        expect(annexServer.getStatus().connectedCount).toBe(0);
+        // As `ws` does when a peer goes: the socket stops being open, then emits 'close'.
+        // The mock keeps it in `wss.clients`, so only the server's own open check can drop it.
+        desktop.close();
+        desktop.emit('close', 1000);
+        expect(counts).toHaveBeenLastCalledWith(0, 1, 0);
+        mobile.close();
+        mobile.emit('close', 1000);
+        expect(counts).toHaveBeenLastCalledWith(0, 0, 0);
+      } finally {
+        for (const socket of sockets) socket.destroy();
       }
     }, 10_000);
 
