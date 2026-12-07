@@ -391,25 +391,29 @@ vi.mock('../services/mcp-bridge-starter', async (importOriginal) => {
 });
 
 // ── The bridge's HTTP listen boundary (#4526): the real bridge start runs and reaches ready, but its
-// 127.0.0.1:0 listen is answered here instead of binding a socket. Attempts are kept in plain state,
-// never cleared, so the evidence holds whether the start came from this test's beforeEach or an earlier one.
-const bridgeListen = vi.hoisted(() => ({ attempts: [] as Array<{ port: unknown; host: unknown }>, fakePort: 45526 }));
+// 127.0.0.1:0 listen is answered here instead of binding a socket. Any other listen signature throws, so
+// nothing can bind by accident. Attempts and servers are kept in plain state, never cleared, so the
+// evidence holds whether the start came from this test's beforeEach or an earlier one.
+const bridgeListen = vi.hoisted(() => ({
+  attempts: [] as Array<{ port: unknown; host: unknown }>,
+  servers: [] as Array<{ listening: boolean }>,
+  fakePort: 45526,
+}));
 vi.mock('http', async (importOriginal) => {
   const actual = await importOriginal<typeof import('http')>();
   const createServer = ((...args: Parameters<typeof actual.createServer>) => {
     const server = actual.createServer(...args);
-    const realListen = server.listen.bind(server) as (...a: unknown[]) => unknown;
-    const realAddress = server.address.bind(server);
-    let intercepted = false;
+    bridgeListen.servers.push(server);
     server.listen = ((...listenArgs: unknown[]) => {
       const [port, host, onListening] = listenArgs;
-      if (port !== 0 || host !== '127.0.0.1' || typeof onListening !== 'function') return realListen(...listenArgs);
-      intercepted = true;
+      if (listenArgs.length !== 3 || port !== 0 || host !== '127.0.0.1' || typeof onListening !== 'function') {
+        throw new Error(`index.integration.test: unexpected http listen(${listenArgs.map((a) => typeof a === 'function' ? 'fn' : JSON.stringify(a)).join(', ')}); only the bridge's listen(0, '127.0.0.1', cb) is stubbed`);
+      }
       bridgeListen.attempts.push({ port, host });
       queueMicrotask(() => onListening());
       return server;
     }) as typeof server.listen;
-    server.address = (() => (intercepted ? { address: '127.0.0.1', family: 'IPv4', port: bridgeListen.fakePort } : realAddress())) as typeof server.address;
+    server.address = (() => ({ address: '127.0.0.1', family: 'IPv4', port: bridgeListen.fakePort })) as typeof server.address;
     return server;
   }) as typeof actual.createServer;
   return { ...actual, createServer, default: { ...actual, createServer } };
@@ -478,6 +482,9 @@ describe('registerAllHandlers — integration', () => {
   it('starts the real bridge to ready through the intercepted listener, without binding a socket (#4526)', async () => {
     expect(bridgeListen.attempts).toEqual([{ port: 0, host: '127.0.0.1' }]);
     await expect(bridgeServer.waitReady()).resolves.toBe(bridgeListen.fakePort);
+    // Ready was reached, yet the real server underneath never listened: no socket was bound.
+    expect(bridgeListen.servers.length).toBeGreaterThan(0);
+    expect(bridgeListen.servers.map((server) => server.listening)).toEqual(bridgeListen.servers.map(() => false));
   });
 
   // ── Startup ordering & lifecycle wiring ─────────────────────────────
