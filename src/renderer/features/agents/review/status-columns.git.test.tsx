@@ -13,12 +13,34 @@ import { resolveGitTarget } from '../../../../main/services/annex-git-target';
 import { ChangesReview } from './ChangesReview';
 
 describe('first porcelain row retains columns and full path', () => {
-  it('normal stage/unstage row actions affect conflict.txt, never its same-suffix sibling or root worktree', async () => {
+  it('normal stage/unstage row actions affect conflict.txt, never its same-suffix sibling or root worktree', async ({ signal }) => {
     const rawTemp = await mkdtemp(join(tmpdir(), 'git-status-columns-'));
     let cleanupDir = rawTemp;
     let view: ReturnType<typeof render> | undefined;
     let closing = false;
     const pendingGitOps = new Set<Promise<unknown>>();
+    const waiting = new Map<unknown, (request: { result: Promise<unknown> }) => void>();
+    // The next request for an operation, wrapped so awaiting it does not also await the git work.
+    // A test timeout releases a request that never arrives, so the cleanup below still runs.
+    const nextRequest = (operation: string) => new Promise<{ result: Promise<unknown> }>(resolve => {
+      waiting.set(operation, resolve);
+      signal.addEventListener('abort', () => resolve({ result: Promise.resolve(`no ${operation} request`) }), { once: true });
+    });
+    // A row changes only after the real stage/unstage and then a fresh real info read. Wait for those
+    // two calls themselves, so Testing Library's default wait covers only the render that follows.
+    const clickAndSettle = async (checkbox: HTMLElement, operation: 'stage' | 'unstage') => {
+      // An abort listener added after the abort never fires, so do not start waiting then.
+      signal.throwIfAborted();
+      const mutation = nextRequest(operation), freshInfo = nextRequest('info');
+      await act(async () => {
+        fireEvent.click(checkbox);
+        expect(await (await mutation).result).toMatchObject({ ok: true });
+      });
+      const { result } = await freshInfo;
+      // An abort resolves the waiter with a placeholder, which is not an info result.
+      signal.throwIfAborted();
+      await act(async () => { await result; });
+    };
     try {
       const temp = await realpath(rawTemp);
       cleanupDir = temp;
@@ -52,6 +74,8 @@ describe('first porcelain row retains columns and full path', () => {
           throw Error(`Unexpected operation ${p.operation}`);
         })();
         pendingGitOps.add(op);
+        waiting.get(p.operation)?.({ result: op });
+        waiting.delete(p.operation);
         try { return await op; } finally { pendingGitOps.delete(op); }
       });
       const initial = await gitService.getGitInfo(selected);
@@ -59,12 +83,12 @@ describe('first porcelain row retains columns and full path', () => {
       // Scalar results retain their established trimming behavior.
       expect(initial.branch).toBe('selected'); expect(initial.branches).toContain('selected');
       view = render(<ChangesReview agentName="Fixture" cwd={selected} projectId="remote||fixture-host||fixture-project" agentId="remote||fixture-host||selected" branch={null} onChanged={() => {}} />);
-      fireEvent.click(await screen.findByRole('checkbox', { name: 'Stage conflict.txt' }));
+      await clickAndSettle(await screen.findByRole('checkbox', { name: 'Stage conflict.txt' }), 'stage');
       await screen.findByRole('checkbox', { name: 'Unstage conflict.txt' });
       expect(git(selected, 'diff', '--cached', '--name-only')).toBe('conflict.txt');
       expect(git(selected, 'show', ':conflict.txt')).toBe('selected edit');
       expect(git(selected, 'show', ':onflict.txt')).toBe('same suffix must stay unchanged');
-      fireEvent.click(screen.getByRole('checkbox', { name: 'Unstage conflict.txt' }));
+      await clickAndSettle(screen.getByRole('checkbox', { name: 'Unstage conflict.txt' }), 'unstage');
       await screen.findByRole('checkbox', { name: 'Stage conflict.txt' });
       expect(git(selected, 'diff', '--cached', '--name-only')).toBe('');
       expect((await gitService.getGitInfo(selected)).status).toEqual([{ path: 'conflict.txt', status: 'M', staged: false }]);
