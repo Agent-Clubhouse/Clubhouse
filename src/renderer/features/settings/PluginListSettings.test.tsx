@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { PluginListSettings } from './PluginListSettings';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
@@ -248,9 +248,11 @@ describe('PluginListSettings', () => {
     } as any);
 
     render(<PluginListSettings />);
+    // render() has already run the mount effect; this also drains a call
+    // deferred by a microtask.
+    await act(async () => {});
 
-    // Give effect time to run
-    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('switch', { name: 'Allow external plugins' })).toHaveAttribute('aria-checked', 'false');
     expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
   });
 
@@ -284,10 +286,26 @@ describe('PluginListSettings', () => {
       });
       mockRefreshCommunityPlugins.mockClear();
 
-      fireEvent.click(screen.getByRole('switch', { name: 'Allow external plugins' }));
+      // Hold the flag write: the handler decides whether to refresh after it.
+      let finishWrite!: () => void;
+      const storageWrite = vi.mocked(window.clubhouse.plugin.storageWrite);
+      storageWrite.mockReturnValue(new Promise<void>((resolve) => { finishWrite = resolve; }));
 
-      // Give the handler time to run
-      await new Promise((r) => setTimeout(r, 50));
+      const toggle = screen.getByRole('switch', { name: 'Allow external plugins' });
+      fireEvent.click(toggle);
+
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      expect(storageWrite).toHaveBeenCalledExactlyOnceWith({
+        pluginId: '_system',
+        scope: 'global',
+        key: 'external-plugins-enabled',
+        value: false,
+      });
+
+      // The handler awaited this promise first, so the rest of it has run by
+      // the time act() returns.
+      await act(async () => { finishWrite(); });
+
       expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
     });
 
