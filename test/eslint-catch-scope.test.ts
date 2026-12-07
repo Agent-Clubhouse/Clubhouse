@@ -62,6 +62,10 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/agents/settings/__catch_scope_probe.ts', 2],
     ['src/renderer/features/agents/settings/__catch_scope_probe.tsx', 2],
     ['src/renderer/features/agents/settings/nested/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/command-palette/__catch_scope_probe.ts', 2],
+    ['src/renderer/features/command-palette/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/command-palette/nested/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/command-palette/use-command-source.ts', 2],
     ['src/main/services/canvas-layout/__catch_scope_probe.ts', 2],
     ['src/main/services/canvas-layout/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 2],
@@ -95,6 +99,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/agents/pane-extra/__catch_scope_probe.tsx', 1],
     ['src/renderer/features/agents/reviews/__catch_scope_probe.tsx', 1],
     ['src/renderer/features/agents/state/__catch_scope_probe.ts', 1],
+    ['src/renderer/features/command-palette-extra/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/command/__catch_scope_probe.ts', 1],
     ['src/main/services/canvas-layout-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notice-ledger-extra/__catch_scope_probe.ts', 1],
     ['src/main/services/group-project-notices/__catch_scope_probe.ts', 1],
@@ -135,6 +141,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/agents/settings/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch {} }'],
     ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/renderer/features/command-palette/use-command-source.ts', 'export function probe(run: () => void) { try { run(); } catch { /* ignore read errors for individual projects */ } }'],
+    ['src/renderer/features/command-palette/nested/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
   ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([
       expect.objectContaining({ ruleId, messageId: 'report', severity: 2 }),
@@ -173,6 +181,8 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/agents/settings/nested/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/renderer/features/command-palette/use-command-source.ts', 'export function probe(run: () => void) { try { run(); } catch { /* telemetry-exempt: best-effort list, partial results */ } }'],
+    ['src/renderer/features/command-palette/nested/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { reportChromeActionFailed("probe", error); } }'],
   ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([]);
   });
@@ -204,6 +214,8 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/settings/__catch_scope_probe.test.tsx',
     'src/renderer/features/agents/settings/nested/__catch_scope_probe.test.ts',
     'src/renderer/features/agents/__catch_scope_probe.test.tsx',
+    'src/renderer/features/command-palette/use-command-source.test.ts',
+    'src/renderer/features/command-palette/nested/__catch_scope_probe.test.tsx',
     'src/main/services/canvas-layout/__catch_scope_probe.test.ts',
     'src/main/services/group-project-notice-ledger/nested/__catch_scope_probe.test.ts',
     'src/main/services/__catch_scope_probe.test.ts',
@@ -288,6 +300,7 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/agents/settings/useQuickDefaults.ts',
     'src/renderer/features/agents/settings/useRuntimeSettings.ts',
     'src/renderer/features/agents/settings/useSaveBar.ts',
+    'src/renderer/features/command-palette/use-command-source.ts',
     'src/main/services/canvas-layout/canvas-layout.ts',
     'src/main/services/canvas-layout/elk-layout.ts',
     'src/main/services/group-project-notice-ledger/durability.ts',

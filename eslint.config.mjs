@@ -282,6 +282,7 @@ export default tseslint.config(
       'src/renderer/components/**/*.{ts,tsx}',
       'src/renderer/panels/**/*.{ts,tsx}',
       'src/renderer/features/dispatcher/**/*.{ts,tsx}',
+      'src/renderer/features/command-palette/**/*.{ts,tsx}',
       'src/renderer/features/welcome-tour/**/*.{ts,tsx}',
       'src/renderer/features/scribe/**/*.{ts,tsx}',
       'src/renderer/features/help/**/*.{ts,tsx}',

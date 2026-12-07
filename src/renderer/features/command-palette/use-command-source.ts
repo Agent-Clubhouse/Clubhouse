@@ -144,7 +144,7 @@ export function useCommandSource(): CommandItem[] {
                 });
               }
             }
-          } catch { /* ignore read errors for individual projects */ }
+          } catch { /* telemetry-exempt: best-effort canvas list; a project whose read fails is left out, the others still list, and no notice is shown */ }
         }
       }
       if (!cancelled) {
