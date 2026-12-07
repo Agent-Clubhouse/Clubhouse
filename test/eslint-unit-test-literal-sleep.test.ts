@@ -254,14 +254,16 @@ describe('actual flat config enforcement', () => {
       ]);
     }
 
-    // Baselined file controls: exact budget allowed, growth rejected, decrease flagged as stale.
-    const multiEntry = Object.entries(baseline).find(([, count]) => count >= 2);
-    const singleEntry = Object.entries(baseline).find(([, count]) => count === 1);
-    // test/e2e-cleanup.test.ts is a depth-one unit test the first inventory missed (2 sites).
-    const depthOneEntry: [string, number] = ['test/e2e-cleanup.test.ts', baseline['test/e2e-cleanup.test.ts']];
-    expect(depthOneEntry[1]).toBe(2);
-    const sampleEntries = [multiEntry, singleEntry, depthOneEntry].filter((entry): entry is [string, number] => entry !== undefined);
-    expect(sampleEntries).toHaveLength(3);
+    // Baselined file controls, chosen from whatever entries remain as the baseline
+    // shrinks (possibly none): first, middle, last and any depth-one entry. Exact
+    // budget allowed, growth rejected, decrease flagged as stale. Planted baselines
+    // in the Linter-based tests above cover the multi-count and single-count cases.
+    const entries = Object.entries(baseline);
+    const depthOne = entries.filter(([file]) => /^(?:src|scripts|test)\/[^/]+$/.test(file));
+    const sampleEntries = [...new Map(
+      [entries[0], entries[Math.floor(entries.length / 2)], entries[entries.length - 1], ...depthOne.slice(0, 2)]
+        .filter((entry): entry is [string, number] => entry !== undefined),
+    ).entries()];
 
     for (const [file, allowed] of sampleEntries) {
       expect(await lintActual(makePlantedSleepCode(allowed), file)).toEqual([]);
@@ -278,8 +280,11 @@ describe('actual flat config enforcement', () => {
       }
     }
 
-    // Existing on-disk baselined files pass under the actual config.
-    for (const [file] of sampleEntries) {
+    // Existing on-disk files pass under the actual config at their current budget,
+    // whatever it is: the sampled entries, and the depth-one test/e2e-cleanup.test.ts
+    // (which has had literal sleeps and may reach a zero budget with no entry).
+    const onDisk = [...new Set([...sampleEntries.map(([file]) => file), 'test/e2e-cleanup.test.ts'])];
+    for (const file of onDisk) {
       const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
       expect(result.fatalErrorCount).toBe(0);
       expect(result.messages.filter(message => message.ruleId === ruleId), file).toEqual([]);
