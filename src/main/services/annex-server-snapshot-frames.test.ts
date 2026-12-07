@@ -414,20 +414,11 @@ import { appLog } from './log-service';
 import { MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { publishChatEvent } from './agent-runtime';
 
-const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServerTestHarness({
+const { suiteCredentials, request, startAndPair, waitForListeners, asUnpaired } = createAnnexServerTestHarness({
   annexServer,
   annexSettings,
   annexTls,
 });
-
-/** Both listeners bind before their ports are published, so these ports are the startup-ready signal. */
-async function waitForListeners(): Promise<void> {
-  await vi.waitFor(() => {
-    const status = annexServer.getStatus();
-    expect(status.port).toBeGreaterThan(0);
-    expect(status.pairingPort).toBeGreaterThan(0);
-  }, { timeout: 10_000 });
-}
 
 describe('annex-server', () => {
   beforeEach(() => {
