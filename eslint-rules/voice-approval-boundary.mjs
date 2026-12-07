@@ -6,7 +6,7 @@
  */
 
 /** Import specifiers voice may not use, as one regex over the specifier. */
-export const VOICE_FORBIDDEN_IMPORT_REGEX = '(approv|grant|permission|held-message|needs-you|chat-handlers|agent-handlers|helper-start-requests|mobile-helper-requests)';
+export const VOICE_FORBIDDEN_IMPORT_REGEX = '(approv|grant|permission|held-message|needs-you|ask-first|clubhouse-mcp|annex-client|annex-server|chat-handlers|agent-handlers|helper-start-requests|mobile-helper-requests)';
 
 /** Method and function names that answer something a person must answer. */
 export const VOICE_FORBIDDEN_CALLS = [
@@ -15,6 +15,8 @@ export const VOICE_FORBIDDEN_CALLS = [
   'escalateQuestion',
   'resolvePendingPermission',
   'resolveGrantRequest',
+  'answerGrantRequest',
+  'answerRemoteGrantRequest',
   'resolveGrant',
   'approveGrant',
   'denyGrant',

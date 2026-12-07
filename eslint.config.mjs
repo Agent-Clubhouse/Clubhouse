@@ -355,11 +355,17 @@ export default tseslint.config(
       'no-restricted-syntax': [
         'error',
         {
-          selector: `MemberExpression[property.name=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          // Any use of the name: a call, a method, a destructured binding or an import.
+          selector: `Identifier[name=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
           message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
         },
         {
-          selector: `MemberExpression[property.name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
+          // The same name as a string, e.g. runtime['respondPermission'].
+          selector: `Literal[value=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
           message: 'Voice must not use the permission or question answer channels.',
         },
       ],

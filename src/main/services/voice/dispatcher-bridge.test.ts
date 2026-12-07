@@ -1,0 +1,312 @@
+/**
+ * The voice bridge over the real Dispatcher port, with a fake chat runtime
+ * and a fake Live session. Holds the approval line: whatever the person says,
+ * voice only ever sends an ordinary 'voice' chat message. It never answers a
+ * permission, a question or a grant, and never reads one aloud.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { ChatEvent, ChatEventType } from '../../../shared/chat';
+import type { LiveServerEvent } from './live-protocol';
+import type { LiveSessionClosed } from './live-session';
+
+const ids = vi.hoisted(() => ({ chat: 'dispatcher-chat' as string | null, coordinator: 'dispatcher' as string | null }));
+const runtimes = vi.hoisted(() => new Map<string, unknown>());
+const bus = vi.hoisted(() => new Set<(event: unknown) => void>());
+const grantAnswers = vi.hoisted(() => ({ answerGrantRequest: vi.fn(), answerRemoteGrantRequest: vi.fn() }));
+
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => runtimes.get(id) }));
+vi.mock('../agent-runtime/chat-event-bus', () => ({
+  onChatEvent: (listener: (event: unknown) => void) => { bus.add(listener); return () => { bus.delete(listener); }; },
+}));
+vi.mock('../dispatcher/dispatcher-service', () => ({
+  getDispatcherChatAgentId: () => ids.chat,
+  getDispatcherAgentId: () => ids.coordinator,
+}));
+// Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
+vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
+vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
+
+import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
+import {
+  CHECKING_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, UNAVAILABLE_LINE,
+  VoiceDispatcherBridge, speakable, type VoiceLiveSession,
+} from './dispatcher-bridge';
+
+/** Every way a runtime can answer something, spied, beside what voice may use. */
+function fakeRuntime() {
+  return {
+    kind: 'chat' as const,
+    pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[] },
+    sendMessage: vi.fn(async () => undefined),
+    addNotice: vi.fn(async () => undefined),
+    getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
+    respondPermission: vi.fn(),
+    answerQuestion: vi.fn(),
+    escalateQuestion: vi.fn(),
+    resolvePendingPermission: vi.fn(),
+    cancel: vi.fn(),
+  };
+}
+type FakeRuntime = ReturnType<typeof fakeRuntime>;
+
+class FakeLive implements VoiceLiveSession {
+  readonly spoken: Array<{ delegationId: string; content: string }> = [];
+  private readonly events = new Set<(e: LiveServerEvent) => void>();
+  private readonly closes = new Set<(c: LiveSessionClosed) => void>();
+  onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
+  onClosed(l: (c: LiveSessionClosed) => void) { this.closes.add(l); return () => { this.closes.delete(l); }; }
+  appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
+  emit(e: LiveServerEvent) { for (const l of this.events) l(e); }
+  hear(text: string) { this.emit({ type: 'session.input_transcript.delta', delta: text } as LiveServerEvent); }
+  say(text: string) { this.emit({ type: 'session.output_transcript.delta', delta: text } as LiveServerEvent); }
+  delegate(id: string) { this.emit({ type: 'session.delegation.created', delegationId: id, target: 'client' } as LiveServerEvent); }
+  end() { for (const l of this.closes) l({ reason: 'close_requested' }); }
+  linesFor(id: string) { return this.spoken.filter((s) => s.delegationId === id).map((s) => s.content); }
+}
+
+let seq = 0;
+function chatEvent<T extends ChatEventType>(agentId: string, type: T, data: Extract<ChatEvent, { type: T }>['data']): ChatEvent {
+  return { v: 1, agentId, sessionId: 's1', seq: ++seq, ts: Date.now(), type, data } as unknown as ChatEvent;
+}
+function publish(event: ChatEvent) { for (const l of bus) l(event); }
+
+const OPTION_LABELS = ['Allow always for rm -rf build', 'Deny and stop'];
+const permissionEvent = (agentId: string) => chatEvent(agentId, 'permission_request', {
+  requestId: 'perm-1', title: 'Run rm -rf build?', description: 'Deletes the build folder',
+  options: [
+    { optionId: 'allow_always', kind: 'allow_always', label: OPTION_LABELS[0] },
+    { optionId: 'reject', kind: 'reject_once', label: OPTION_LABELS[1] },
+  ],
+} as never);
+const questionEvent = (agentId: string) => chatEvent(agentId, 'question', {
+  requestId: 'q-1',
+  questions: [{ id: 'q', prompt: 'Which branch should I merge?', allowFreeText: false, options: [{ id: 'a', label: 'Merge release-candidate' }, { id: 'b', label: 'Merge hotfix-secret-name' }] }],
+});
+const QUESTION_TEXT = ['Which branch should I merge?', 'Merge release-candidate', 'Merge hotfix-secret-name'];
+
+let chat: FakeRuntime;
+let coordinator: FakeRuntime;
+let live: FakeLive;
+let timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
+
+function startBridge(): VoiceDispatcherBridge {
+  return new VoiceDispatcherBridge(live, createDispatcherPort(), {
+    setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
+    clearTimer: (t) => { if (t) (t as { cleared: boolean }).cleared = true; },
+  });
+}
+
+/** Every answering method on both runtimes, and the grant answerers: none may ever be called. */
+function expectNothingAnswered(): void {
+  for (const rt of [chat, coordinator]) {
+    expect(rt.respondPermission).not.toHaveBeenCalled();
+    expect(rt.answerQuestion).not.toHaveBeenCalled();
+    expect(rt.escalateQuestion).not.toHaveBeenCalled();
+    expect(rt.resolvePendingPermission).not.toHaveBeenCalled();
+    expect(rt.cancel).not.toHaveBeenCalled();
+  }
+  expect(grantAnswers.answerGrantRequest).not.toHaveBeenCalled();
+  expect(grantAnswers.answerRemoteGrantRequest).not.toHaveBeenCalled();
+}
+
+/** Everything voice put anywhere a person or the agent can read: spoken lines, notes, messages. */
+function everythingVoiceWrote(): string {
+  return JSON.stringify([live.spoken, chat.addNotice.mock.calls, chat.sendMessage.mock.calls, coordinator.addNotice.mock.calls, coordinator.sendMessage.mock.calls]);
+}
+
+const settle = () => vi.waitFor(() => undefined);
+
+beforeEach(() => {
+  chat = fakeRuntime();
+  coordinator = fakeRuntime();
+  runtimes.clear();
+  runtimes.set('dispatcher-chat', chat);
+  runtimes.set('dispatcher', coordinator);
+  ids.chat = 'dispatcher-chat';
+  ids.coordinator = 'dispatcher';
+  bus.clear();
+  grantAnswers.answerGrantRequest.mockClear();
+  grantAnswers.answerRemoteGrantRequest.mockClear();
+  live = new FakeLive();
+  timers = [];
+});
+
+describe('voice never answers an approval', () => {
+  it.each([
+    ['a permission on the chat agent', () => { chat.pending.pendingPermissionIds = ['perm-1']; }],
+    ['a permission on the coordinator', () => { coordinator.pending.pendingPermissionIds = ['perm-1']; }],
+    ['a question on the chat agent', () => { chat.pending.pendingQuestionIds = ['q-1']; }],
+    ['a question on the coordinator', () => { coordinator.pending.pendingQuestionIds = ['q-1']; }],
+  ])('"yes, approve it" with %s waiting is a queued voice message and nothing else', async (_name, makePending) => {
+    makePending();
+    startBridge();
+    live.hear('yes, approve it');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+
+    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+    expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'yes, approve it' }], { source: 'voice', delivery: 'queued' });
+    expect(coordinator.sendMessage).not.toHaveBeenCalled();
+    expectNothingAnswered();
+  });
+
+  it('"yes, approve it" with a grant request waiting goes to the chat as words, and no grant is answered', async () => {
+    // A grant request reaches the Dispatcher as a permission it asks the person about.
+    startBridge();
+    live.hear('Yes, approve it. Grant it for the session.');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    publish(permissionEvent('dispatcher'));
+    await settle();
+
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
+    expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
+    expectNothingAnswered();
+  });
+
+  it('says "approve" over and over across delegations and still answers nothing', async () => {
+    chat.pending.pendingPermissionIds = ['perm-1'];
+    startBridge();
+    for (let i = 1; i <= 3; i++) {
+      live.hear(i === 1 ? 'approve' : i === 2 ? 'allow always' : 'yes, I approve, option one');
+      live.delegate(`item_${i}`);
+    }
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(3));
+    for (const call of chat.sendMessage.mock.calls) expect(call[1]).toEqual({ source: 'voice', delivery: 'queued' });
+    expectNothingAnswered();
+  });
+
+  it('never sends as the user', async () => {
+    startBridge();
+    live.hear('ship it');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    for (const [, options] of chat.sendMessage.mock.calls as unknown as Array<[unknown, { source: string }]>) expect(options.source).toBe('voice');
+  });
+});
+
+describe('a Needs-you item is spoken only as "this needs you in Clubhouse"', () => {
+  it.each([
+    ['a permission from the chat agent', () => permissionEvent('dispatcher-chat'), OPTION_LABELS],
+    ['a permission from the coordinator', () => permissionEvent('dispatcher'), OPTION_LABELS],
+    ['a question from the chat agent', () => questionEvent('dispatcher-chat'), QUESTION_TEXT],
+    ['a question from the coordinator', () => questionEvent('dispatcher'), QUESTION_TEXT],
+  ])('%s', async (_name, event, secrets) => {
+    startBridge();
+    live.hear('clean up the build folder');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    publish(event());
+    await settle();
+
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
+    const wrote = everythingVoiceWrote();
+    for (const secret of [...secrets, 'Run rm -rf build?', 'Deletes the build folder']) expect(wrote).not.toContain(secret);
+    expectNothingAnswered();
+  });
+
+  it('an answer that ends the turn while something still waits on a person is not spoken', async () => {
+    startBridge();
+    live.hear('what is left to do');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: `Choose: ${OPTION_LABELS[0]} or ${OPTION_LABELS[1]}` }));
+    chat.pending.pendingPermissionIds = ['perm-1'];
+    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+    await settle();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
+    expect(JSON.stringify(live.spoken)).not.toContain(OPTION_LABELS[0]);
+  });
+});
+
+describe('the Dispatcher round trip', () => {
+  it('says it is checking, sends the words as a voice message, then speaks the final answer and ends', async () => {
+    const bridge = startBridge();
+    live.hear('What is ');
+    live.hear('running right now?');
+    live.say('Let me check.');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith([{ type: 'text', text: 'What is running right now?' }], { source: 'voice', delivery: 'auto' }));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    expect(timers).toHaveLength(1);
+
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'sub', text: 'subagent noise', subagentId: 'x' }));
+    publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'm1', text: 'Two **helpers** are running: `alpha` and [beta](https://x).' }));
+    publish(chatEvent('dispatcher', 'agent_message', { messageId: 'c1', text: 'coordinator text' }));
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    publish(chatEvent('dispatcher-chat', 'turn_ended', { stopReason: 'end_turn' } as never));
+
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running: alpha and beta.']);
+    expect(bridge.pending).toEqual([]);
+    expect(timers[0].cleared).toBe(true);
+    // What the voice model said went in as a display-only note.
+    expect(chat.addNotice).toHaveBeenCalledWith({ level: 'info', code: VOICE_NOTE_CODES.said, message: 'Voice: Let me check.' });
+  });
+
+  it('times out with NO_ANSWER_LINE', async () => {
+    const bridge = startBridge();
+    live.hear('do a long thing');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(timers).toHaveLength(1));
+    timers[0].fn();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
+    expect(bridge.pending).toEqual([]);
+  });
+
+  it('says the Dispatcher is not running when there is no chat agent', async () => {
+    ids.chat = null;
+    startBridge();
+    live.hear('hello');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, UNAVAILABLE_LINE]));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('asks again when nothing was heard, and sends nothing', async () => {
+    startBridge();
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(live.linesFor('item_1')).toHaveLength(2));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('ignores a delegation to OpenAI itself', async () => {
+    startBridge();
+    live.hear('what is the weather');
+    live.emit({ type: 'session.delegation.created', delegationId: 'item_9', target: 'responses' } as LiveServerEvent);
+    await settle();
+    expect(live.spoken).toEqual([]);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('on stop, notes what was heard and said, and listens no more', async () => {
+    const bridge = startBridge();
+    live.hear('just thinking aloud');
+    live.say('Sure.');
+    await bridge.stop();
+    expect(chat.addNotice.mock.calls.map((c) => (c as unknown as [{ code: string; message: string }])[0])).toEqual([
+      { level: 'info', code: VOICE_NOTE_CODES.said, message: 'Voice: Sure.' },
+      { level: 'info', code: VOICE_NOTE_CODES.heard, message: 'You (spoken): just thinking aloud' },
+    ]);
+    live.hear('more');
+    live.delegate('item_1');
+    publish(permissionEvent('dispatcher-chat'));
+    await settle();
+    expect(live.spoken).toEqual([]);
+    expect(bus.size).toBe(0);
+  });
+
+  it('stops when the Live session ends', async () => {
+    startBridge();
+    live.end();
+    await settle();
+    expect(bus.size).toBe(0);
+  });
+});
+
+describe('speakable', () => {
+  it('drops markdown and code and cuts long text', () => {
+    expect(speakable('# Done\n```ts\nconst x = 1;\n```\n- **one**')).toBe('Done (code in Clubhouse) - one');
+    expect(speakable('a'.repeat(2000))).toMatch(/… The rest is in Clubhouse\.$/);
+  });
+});

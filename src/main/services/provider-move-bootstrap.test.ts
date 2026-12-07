@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import type { ChatEvent } from '../../shared/chat';
+import { MESSAGE_SOURCES, type ChatEvent } from '../../shared/chat';
 import type { ProviderMoveProvenance } from '../../shared/types';
 
 const state = vi.hoisted(() => ({
@@ -169,6 +169,13 @@ describe('provider-move-bootstrap (#4765)', () => {
 
     await clearPreservedQueue('agent-1');
     expect(await readPreservedQueue('agent-1')).toEqual([]);
+  });
+
+  it('keeps every message source through a provider move, so a spoken message never becomes the user\'s', async () => {
+    await savePreservedQueue('agent-1', MESSAGE_SOURCES.map((source, i) => ({ messageId: `m${i}`, source, queuedAt: i, text: `from ${source}` })));
+    const loaded = await readPreservedQueue('agent-1');
+    expect(loaded.map((m) => m.source)).toEqual([...MESSAGE_SOURCES]);
+    expect(loaded.find((m) => m.text === 'from voice')?.source).toBe('voice');
   });
 
   it('trims oldest preserved queued messages instead of dropping all when multi-byte UTF-8 exceeds byte budget', async () => {
