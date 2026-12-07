@@ -895,7 +895,7 @@ export function activate(ctx, api) {
       expect(await readRuns(electronApp!)).toBe('1');
     }).toPass({ timeout: 10_000 });
     const toast = window.locator('[data-testid="toast-message"]', {
-      hasText: 'Plugin: E2E Isolated Commands (e2e-isolated-commands): Hello from the isolated frame',
+      hasText: 'Plugin e2e-isolated-commands (E2E Isolated Commands): Hello from the isolated frame',
     });
     await expect(toast).toBeVisible({ timeout: 10_000 });
 

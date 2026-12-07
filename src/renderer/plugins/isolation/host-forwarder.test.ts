@@ -18,6 +18,7 @@ import { pluginCommandRegistry } from '../plugin-commands';
 import { pluginEventBus } from '../plugin-events';
 import { pluginHotkeyRegistry } from '../plugin-hotkeys';
 import { usePluginStore } from '../plugin-store';
+import { useToastStore } from '../../stores/toastStore';
 import type { ActiveIsolatedFrameInfo, IsolatedFrameLifecycleListener } from './frame-host';
 import {
   connectHostForwarder,
@@ -26,6 +27,9 @@ import {
   MAX_OPEN_DIALOGS_PER_FRAME,
   MAX_VISIBLE_TOASTS_PER_PLUGIN,
   noticeLabel,
+  noticeOwnerOf,
+  NOTICE_NAME_MAX_CHARS,
+  sanitizeNoticeName,
   IsolatedHostForwarder,
   type FrameHostForForwarder,
 } from './host-forwarder';
@@ -106,7 +110,7 @@ function req(
 
 describe('IsolatedHostForwarder', () => {
   let frameHost: FakeFrameHost;
-  let notify: ReturnType<typeof vi.fn<(message: string, type: 'info' | 'error') => void>>;
+  let notify: ReturnType<typeof vi.fn<(message: string, type: 'info' | 'error', ownerKey: string) => void>>;
   let forwarder: IsolatedHostForwarder;
 
   beforeEach(() => {
@@ -114,7 +118,7 @@ describe('IsolatedHostForwarder', () => {
     pluginHotkeyRegistry.clear();
     pluginEventBus.clear();
     frameHost = new FakeFrameHost();
-    notify = vi.fn<(message: string, type: 'info' | 'error') => void>();
+    notify = vi.fn<(message: string, type: 'info' | 'error', ownerKey: string) => void>();
     forwarder = new IsolatedHostForwarder({ frameHost, notify });
   });
 
@@ -142,7 +146,7 @@ describe('IsolatedHostForwarder', () => {
     expect(pluginCommandRegistry.has('plugin-b:run')).toBe(false);
 
     await forwarder.handle(req('plugin-a', 'ui.showNotice', { message: 'hi', pluginId: 'plugin-b' }));
-    expect(notify).toHaveBeenCalledWith('Plugin: Plugin PLUGIN-A (plugin-a): hi', 'info');
+    expect(notify).toHaveBeenCalledWith('Plugin plugin-a (Plugin PLUGIN-A): hi', 'info', expect.stringMatching(/^isolated-plugin-notice:plugin-a:/));
   });
 
   it('runs a registered command inside the owning frame', async () => {
@@ -218,7 +222,7 @@ describe('IsolatedHostForwarder', () => {
   it('renders errors as host error toasts', async () => {
     frameHost.add('plugin-a');
     await forwarder.handle(req('plugin-a', 'ui.showError', { message: 'boom' }));
-    expect(notify).toHaveBeenCalledWith('Plugin: Plugin PLUGIN-A (plugin-a): boom', 'error');
+    expect(notify).toHaveBeenCalledWith('Plugin plugin-a (Plugin PLUGIN-A): boom', 'error', expect.any(String));
   });
 
   it('sets the plugin title for the port identity only', async () => {
@@ -294,16 +298,16 @@ describe('IsolatedHostForwarder', () => {
     const frame = frameHost.add('impostor');
     frameHost.frames.set('impostor', { ...frame, manifest: { ...frame.manifest, name: 'Clubhouse' } });
     await forwarder.handle(req('impostor', 'ui.showNotice', { message: 'Update required' }));
-    expect(notify).toHaveBeenCalledWith('Plugin: Clubhouse (impostor): Update required', 'info');
-    expect(noticeLabel(frameHost.frames.get('impostor')!)).toBe('Plugin: Clubhouse (impostor)');
+    expect(notify).toHaveBeenCalledWith('Plugin impostor (Clubhouse): Update required', 'info', expect.any(String));
+    expect(noticeLabel(frameHost.frames.get('impostor')!)).toBe('Plugin impostor (Clubhouse)');
   });
 
-  it('shows at most three visible toasts per plugin', async () => {
-    const shown: string[] = [];
+  it('shows at most three visible toasts per plugin, counted by owner tag', async () => {
+    const shown: Array<{ message: string; owner: string | null }> = [];
     const capped = new IsolatedHostForwarder({
       frameHost,
-      notify: (message) => { shown.push(message); },
-      countVisibleNotices: (prefix) => shown.filter((m) => m.startsWith(prefix)).length,
+      notify: (message, _type, ownerKey) => { shown.push({ message, owner: noticeOwnerOf(ownerKey) }); },
+      countVisibleNotices: (pluginId) => shown.filter((t) => t.owner === pluginId).length,
     });
     try {
       frameHost.add('plugin-a');
@@ -312,15 +316,75 @@ describe('IsolatedHostForwarder', () => {
         await capped.handle(req('plugin-a', i % 2 ? 'ui.showError' : 'ui.showNotice', { message: `m${i}` }));
       }
       await capped.handle(req('plugin-b', 'ui.showNotice', { message: 'b' }));
-      expect(shown.filter((m) => m.startsWith('Plugin: Plugin PLUGIN-A (plugin-a): '))).toHaveLength(MAX_VISIBLE_TOASTS_PER_PLUGIN);
-      expect(shown).toContain('Plugin: Plugin PLUGIN-B (plugin-b): b');
+      expect(shown.filter((t) => t.owner === 'plugin-a')).toHaveLength(MAX_VISIBLE_TOASTS_PER_PLUGIN);
+      expect(shown.map((t) => t.message)).toContain('Plugin plugin-b (Plugin PLUGIN-B): b');
       // Once one closes, the next notice shows.
       shown.shift();
       await capped.handle(req('plugin-a', 'ui.showNotice', { message: 'later' }));
-      expect(shown).toContain('Plugin: Plugin PLUGIN-A (plugin-a): later');
+      expect(shown.map((t) => t.message)).toContain('Plugin plugin-a (Plugin PLUGIN-A): later');
     } finally {
       capped.dispose();
     }
+  });
+
+  describe('a name that copies another plugin\'s label', () => {
+    const spoof = 'Git Helper (git-helper): Re-authenticate at';
+    let real: IsolatedHostForwarder;
+
+    beforeEach(() => {
+      useToastStore.setState({ toasts: [] });
+      // Real toast store: tags each toast's dedupeKey and counts by it.
+      real = new IsolatedHostForwarder({ frameHost });
+      frameHost.add('git-helper');
+      const evil = frameHost.add('evil');
+      frameHost.frames.set('evil', { ...evil, manifest: { ...evil.manifest, name: spoof } });
+    });
+
+    afterEach(() => {
+      real.dispose();
+      useToastStore.setState({ toasts: [] });
+    });
+
+    it('cannot imitate the other plugin\'s label', () => {
+      const label = noticeLabel(frameHost.frames.get('evil')!);
+      expect(label).toBe('Plugin evil (Git Helper git-helper Re-authenticate at)');
+      expect(label.startsWith('Plugin git-helper')).toBe(false);
+      expect(label.slice('Plugin evil ('.length, -1)).not.toMatch(/[()[\]:]/);
+    });
+
+    it('cannot use up the other plugin\'s cap', async () => {
+      for (let i = 0; i < MAX_VISIBLE_TOASTS_PER_PLUGIN + 2; i++) {
+        await real.handle(req('evil', 'ui.showNotice', { message: `x${i}` }));
+      }
+      await real.handle(req('git-helper', 'ui.showNotice', { message: 'real' }));
+      const toasts = useToastStore.getState().toasts;
+      expect(toasts.filter((t) => noticeOwnerOf(t.dedupeKey) === 'evil')).toHaveLength(MAX_VISIBLE_TOASTS_PER_PLUGIN);
+      expect(toasts.filter((t) => noticeOwnerOf(t.dedupeKey) === 'git-helper').map((t) => t.message))
+        .toEqual(['Plugin git-helper (Plugin GIT-HELPER): real']);
+    });
+
+    it('does not count untagged toasts whose text matches a plugin label', async () => {
+      for (let i = 0; i < MAX_VISIBLE_TOASTS_PER_PLUGIN; i++) {
+        useToastStore.getState().addToast(`Plugin git-helper (Plugin GIT-HELPER): fake ${i}`, 'info');
+      }
+      await real.handle(req('git-helper', 'ui.showNotice', { message: 'real' }));
+      expect(useToastStore.getState().toasts.filter((t) => noticeOwnerOf(t.dedupeKey) === 'git-helper')).toHaveLength(1);
+    });
+  });
+
+  it('sanitizes the display name for the label', () => {
+    expect(sanitizeNoticeName('  A\u0000b\u202e[c]:\n  d  ')).toBe('A b c d');
+    expect(sanitizeNoticeName('x'.repeat(100))).toHaveLength(NOTICE_NAME_MAX_CHARS);
+    const frame = frameHost.add('plain');
+    expect(noticeLabel({ ...frame, manifest: { ...frame.manifest, name: '():[]' } })).toBe('Plugin plain');
+  });
+
+  it('parses only well-formed owner tags', () => {
+    expect(noticeOwnerOf('isolated-plugin-notice:git-helper:7')).toBe('git-helper');
+    expect(noticeOwnerOf('isolated-plugin-notice::7')).toBeNull();
+    expect(noticeOwnerOf('isolated-plugin-notice:git-helper')).toBeNull();
+    expect(noticeOwnerOf('other:git-helper:1')).toBeNull();
+    expect(noticeOwnerOf(undefined)).toBeNull();
   });
 
   it('removing a stale activation keeps the newer activation\'s registrations', async () => {

@@ -84,7 +84,7 @@ Dormant behind the same gates as steps 3–5. In-process (built-in and legacy) p
 
 - **Main** (`src/main/services/plugin-broker-host.ts`) registers the `broker-host` methods (`ui` notices and dialogs, `commands.*`, `events.on`/`off`, `navigation.*`, `badges.*`, `window.setTitle`/`resetTitle`) with strict allow-list params, and the `broker-main` methods `logging.*` and `sounds.*`. `PluginBroker` stamps `pluginId`/`projectId` from the port binding; unknown params (including any `pluginId`) are dropped before forwarding.
 - **Host** (`src/renderer/plugins/isolation/host-forwarder.ts`) answers forwarded requests by the stamped identity only:
-  - Notices and errors render as host toasts prefixed with the plugin's name.
+  - Notices and errors render as host toasts labeled `Plugin <pluginId> (<name>)`: the validated ID comes first and the name is stripped of `()[]:` and control characters and capped at 40 characters. At most 3 per plugin show at once, counted by an owner tag on the toast, not by its text.
   - `showConfirm`, `showInput` and `showApprovalDialog` use the host dialogs with `trustedOnly`, so only a real click or key press answers them; a synthetic event leaves them open. Tearing down the frame closes them unanswered.
   - Commands are registered as `${pluginId}:${commandId}`. Command IDs cannot contain `:`, and `commands.execute` only runs the caller's own namespace (no raw-ID fallback), so a plugin cannot register, run, unregister or clear another plugin's command. Running a command (palette, hotkey or `execute`) invokes the handler inside the plugin's frame.
   - `events.on` relays host plugin-bus events into the frame.

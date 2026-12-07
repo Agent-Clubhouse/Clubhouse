@@ -75,9 +75,10 @@ export interface HostForwarderBridge {
 
 export interface HostForwarderDeps {
   readonly frameHost: FrameHostForForwarder;
-  readonly notify?: (message: string, type: 'info' | 'error') => void;
-  /** Number of this plugin's toasts still on screen (by their host-owned label prefix). */
-  readonly countVisibleNotices?: (labelPrefix: string) => number;
+  /** Show a toast; `ownerKey` tags it with the owning plugin (never derived from text). */
+  readonly notify?: (message: string, type: 'info' | 'error', ownerKey: string) => void;
+  /** Number of `pluginId`'s toasts still on screen, by owner tag. */
+  readonly countVisibleNotices?: (pluginId: string) => number;
 }
 
 type Params = Record<string, unknown>;
@@ -92,14 +93,49 @@ function str(params: Params, key: string): string {
   return value;
 }
 
+/** Max characters of the plugin's display name shown in a notice label. */
+export const NOTICE_NAME_MAX_CHARS = 40;
+
 /**
- * Host-owned label for a plugin's notices: always says it is a plugin and
- * includes the unique plugin ID, so a plugin named like the app cannot pass a
- * toast off as one from Clubhouse.
+ * Plugin-chosen display name, made safe for the label: no `()[]:` or control
+ * characters (so it cannot fake an ID or a label boundary), whitespace collapsed,
+ * capped at `NOTICE_NAME_MAX_CHARS`.
+ */
+export function sanitizeNoticeName(name: string): string {
+  return name
+    // eslint-disable-next-line no-control-regex -- strips control and bidi characters on purpose
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, ' ')
+    .replace(/[()[\]:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, NOTICE_NAME_MAX_CHARS)
+    .trim();
+}
+
+/**
+ * Host-owned label for a plugin's notices: `Plugin <pluginId> (<name>)`. The
+ * validated ID (`[a-z0-9-]+`) comes first, so neither a name like the app's
+ * nor one that copies another plugin's label can pass a toast off as theirs.
  */
 export function noticeLabel(frame: ActiveIsolatedFrameInfo): string {
-  const name = (frame.manifest.name || frame.pluginId).replace(/\s+/g, ' ').trim().slice(0, 60);
-  return `Plugin: ${name} (${frame.pluginId})`;
+  const name = sanitizeNoticeName(frame.manifest.name || '');
+  return name ? `Plugin ${frame.pluginId} (${name})` : `Plugin ${frame.pluginId}`;
+}
+
+/** Toast owner tag (stored as the toast's `dedupeKey`); plugin IDs cannot contain `:`. */
+const NOTICE_OWNER_PREFIX = 'isolated-plugin-notice:';
+let noticeSeq = 0;
+
+function noticeOwnerKey(pluginId: string): string {
+  return `${NOTICE_OWNER_PREFIX}${pluginId}:${++noticeSeq}`;
+}
+
+/** The plugin that owns a toast's tag, or null for any other toast. */
+export function noticeOwnerOf(dedupeKey: string | undefined): string | null {
+  if (!dedupeKey || !dedupeKey.startsWith(NOTICE_OWNER_PREFIX)) return null;
+  const rest = dedupeKey.slice(NOTICE_OWNER_PREFIX.length);
+  const sep = rest.indexOf(':');
+  return sep > 0 ? rest.slice(0, sep) : null;
 }
 
 function minimalContext(frame: ActiveIsolatedFrameInfo): PluginContext {
@@ -126,8 +162,8 @@ interface CommandEntry {
  */
 export class IsolatedHostForwarder {
   private readonly frameHost: FrameHostForForwarder;
-  private readonly notify: (message: string, type: 'info' | 'error') => void;
-  private readonly countVisibleNotices: (labelPrefix: string) => number;
+  private readonly notify: (message: string, type: 'info' | 'error', ownerKey: string) => void;
+  private readonly countVisibleNotices: (pluginId: string) => number;
   /** Full command ID (`pluginId:commandId`) -> owning frame and teardown. */
   private readonly commands = new Map<string, CommandEntry>();
   /** `${activationId}\u0000${event}` -> host event-bus subscription. */
@@ -138,9 +174,10 @@ export class IsolatedHostForwarder {
 
   constructor(deps: HostForwarderDeps) {
     this.frameHost = deps.frameHost;
-    this.notify = deps.notify ?? ((message, type) => useToastStore.getState().addToast(message, type));
+    this.notify = deps.notify
+      ?? ((message, type, ownerKey) => useToastStore.getState().addToast(message, type, undefined, ownerKey));
     this.countVisibleNotices = deps.countVisibleNotices
-      ?? ((prefix) => useToastStore.getState().toasts.filter((t) => t.message.startsWith(prefix)).length);
+      ?? ((pluginId) => useToastStore.getState().toasts.filter((t) => noticeOwnerOf(t.dedupeKey) === pluginId).length);
     this.unsubscribeLifecycle = this.frameHost.addLifecycleListener({
       // Keyed by activation: removing a stale frame must not tear down a newer
       // activation's registrations under the same context key.
@@ -360,10 +397,10 @@ export class IsolatedHostForwarder {
   }
 
   private showNotice(frame: ActiveIsolatedFrameInfo, message: string, type: 'info' | 'error'): void {
-    const label = noticeLabel(frame);
     // Drop (not queue) past the cap, so one plugin cannot flood the toast stack.
-    if (this.countVisibleNotices(`${label}: `) >= MAX_VISIBLE_TOASTS_PER_PLUGIN) return;
-    this.notify(`${label}: ${message}`, type);
+    // Counted by owner tag, so another plugin's text cannot use up this plugin's cap.
+    if (this.countVisibleNotices(frame.pluginId) >= MAX_VISIBLE_TOASTS_PER_PLUGIN) return;
+    this.notify(`${noticeLabel(frame)}: ${message}`, type, noticeOwnerKey(frame.pluginId));
   }
 
   private assertDialogCapacity(activationId: string): void {
