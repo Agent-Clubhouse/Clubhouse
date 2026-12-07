@@ -699,7 +699,7 @@ describe('news from turns nobody on the call started', () => {
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
   }
 
-  it.each(['mcp', 'action', 'shoulder_tap', 'group_project', 'system'])(
+  it.each(['mcp', 'action', 'group_project', 'system'])(
     'on a backend that cannot announce, a %s turn\'s reply waits and is said before the next checking line, once',
     async (source) => {
       startBridge();
@@ -713,7 +713,8 @@ describe('news from turns nobody on the call started', () => {
     },
   );
 
-  it.each(['user', 'annex', 'mission'])('a turn the person started (%s) is not news: the chat shows it as theirs', async (source) => {
+  // A mission or shoulder tap can be the person's own; the turn input doesn't say which, so neither is news.
+  it.each(['user', 'annex', 'mission', 'shoulder_tap'])('a turn the person may have started (%s) is not news', async (source) => {
     startBridge();
     reportIn(source, 'Their own answer.');
     await ask();
@@ -777,6 +778,34 @@ describe('news from turns nobody on the call started', () => {
       await ask();
       expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
       expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it|Working on the push/);
+    });
+
+    it('a turn that began before the call and first replies while the coordinator\'s ask waits: its reply is never said', async () => {
+      // Neither its start nor a reply is seen before the ask, so the ask can't mark it then.
+      const turn = `mcp-${++sim.n}`;
+      sim.inputs.set(turn, ['early-msg']);
+      sim.sources.set('early-msg', 'mcp');
+      sim.turn = turn;
+      startBridge();
+      coordinator.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher'));
+      publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'e1', text: 'Asked them about the push.' }, turn));
+      coordinator.pending.pendingQuestionIds = [];
+      endTurn(GRANT_REPLY);
+      await ask();
+      expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it|Asked them about the push/);
+    });
+
+    it('once the coordinator\'s ask was answered, a later news turn is said as usual', async () => {
+      startBridge();
+      coordinator.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher'));
+      coordinator.pending.pendingQuestionIds = [];
+      otherTurn('mcp');
+      endTurn(REPORT);
+      await ask();
+      expect(live.answers[0]).toEqual({ delegationId: 'item_1', text: `${NEWS_INTRO} ${SAID} ${CHECKING_LINE}`, kind: 'interim' });
     });
 
     it('keeps the ask mark of a turn still open, however many other asks come', async () => {
@@ -982,10 +1011,10 @@ describe('barge-in: the person talks over the voice', () => {
       await ask('item_1', 'run the tests', 1);
       live.speechStarted();
       publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
-      // The line comes due mid-utterance: held, nothing said or counted, and looked at again a gap later.
+      // The line comes due mid-utterance: held, nothing said or counted, and no tick until they finish.
       fireTick();
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
-      expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
+      expect(ticks()).toEqual([]);
     }
 
     it('is held, then said once as soon as the voice speaks again', async () => {
@@ -995,7 +1024,7 @@ describe('barge-in: the person talks over the voice', () => {
       publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
       live.say('One moment.');
-      // Re-armed at once (it is overdue); the poll set while they spoke is gone.
+      // Re-armed at once: it is overdue.
       expect(ticks().map((t) => t.ms)).toEqual([0]);
       fireTick();
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
@@ -1015,12 +1044,16 @@ describe('barge-in: the person talks over the voice', () => {
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.running]);
     });
 
-    it('stays held while they keep speaking, however many gaps pass', async () => {
+    it('stays held while they keep speaking, however much time passes, and new work keeps no tick running', async () => {
       startBridge();
       await talkingOverDueLine();
-      fireTick();
-      fireTick();
+      nowMs += 10 * PROGRESS_GAP_MS;
+      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      expect(ticks()).toEqual([]);
       expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+      live.say('Still there?');
+      fireTick();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
     });
 
     it('does not hold the final answer or NEEDS_YOU_LINE: those are what the person waits for', async () => {

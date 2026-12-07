@@ -224,6 +224,8 @@ export class VoiceDispatcherBridge {
   private readonly openTurns = new Set<string>();
   /** Recent turns in which the person was asked something (a permission or a question). */
   private readonly askedTurns = new Set<string>();
+  /** The coordinator asked the person something, and it may still wait: checked again on each new reply. */
+  private coordinatorAsking = false;
   private readonly timeoutMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -264,6 +266,7 @@ export class VoiceDispatcherBridge {
     this.systemTurns.clear();
     this.openTurns.clear();
     this.askedTurns.clear();
+    this.coordinatorAsking = false;
     await this.flushSaid();
     await this.flushHeard();
   }
@@ -348,10 +351,12 @@ export class VoiceDispatcherBridge {
       // A turn that asked the person anything is never news: its reply may describe the ask.
       // With no chat turn (the coordinator asked), every turn that may have led to it is marked: those
       // seen starting, and any with a reply waiting, which covers one that started before the call.
-      // A mark is kept while its turn is still open or has a reply waiting.
-      const markAsked = (id: string) => remember(this.askedTurns, id, (old) => this.openTurns.has(old) || this.otherTurnReplies.has(old));
-      if (turnId) markAsked(turnId);
-      else for (const open of new Set([...this.openTurns, ...this.otherTurnReplies.keys()])) markAsked(open);
+      // A turn whose first reply comes while that ask may still wait is marked then (agent_message).
+      if (turnId) this.markAsked(turnId);
+      else {
+        for (const open of new Set([...this.openTurns, ...this.otherTurnReplies.keys()])) this.markAsked(open);
+        this.coordinatorAsking = true;
+      }
       let told = false;
       for (const d of [...this.queue]) {
         if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
@@ -398,6 +403,13 @@ export class VoiceDispatcherBridge {
         const d = this.forTurn(event.turnId);
         if (d) d.answer = event.data.text;
         else if (event.turnId) {
+          // A turn's first reply while the coordinator's ask may still wait: the reply may describe that ask, so
+          // the turn is marked, even one not open when the ask came (it began before the call, or after the ask).
+          // Once the Dispatcher no longer waits on the person, the ask is over and later replies are not marked.
+          if (this.coordinatorAsking && !this.otherTurnReplies.has(event.turnId)) {
+            if (this.port.waitingOnPerson() === 'dispatcher') this.markAsked(event.turnId);
+            else this.coordinatorAsking = false;
+          }
           this.otherTurnReplies.delete(event.turnId);
           this.otherTurnReplies.set(event.turnId, event.data.text);
           if (this.otherTurnReplies.size > NEWS_TURNS_KEPT) this.otherTurnReplies.delete(this.otherTurnReplies.keys().next().value as string);
@@ -443,15 +455,16 @@ export class VoiceDispatcherBridge {
   /**
    * Say a progress line now if the person isn't being waited on, and set the
    * next tick. While the person speaks, the line is held instead (as news is):
-   * it stays the delegation's work, nothing is counted, and the tick is
-   * re-armed the moment they finish (personDone), so it is said once.
+   * it stays the delegation's work, nothing is counted, and no tick is set:
+   * one looking again while they speak would only hold it again. personDone
+   * re-arms the tick the moment they finish, so it is said once. Until the
+   * voice speaks or delegates, nothing more is said; the final answer and
+   * NEEDS_YOU_LINE are never held.
    */
   private sayProgress(d: Delegation, line: string): void {
     const at = this.now();
     if (this.personSpeaking) {
       d.work = line;
-      // In case the end of their speech is never reported, look again a gap later. The line stays due.
-      this.scheduleTick(d, PROGRESS_GAP_MS);
       return;
     }
     if (this.port.waitingOnPerson() !== 'dispatcher') {
@@ -513,6 +526,11 @@ export class VoiceDispatcherBridge {
     if (!this.personSpeaking) return;
     this.personSpeaking = false;
     for (const d of this.queue) this.scheduleTick(d);
+  }
+
+  /** A turn in which the person was asked something. A mark is kept while its turn is still open or has a reply waiting. */
+  private markAsked(turnId: string): void {
+    remember(this.askedTurns, turnId, (old) => this.openTurns.has(old) || this.otherTurnReplies.has(old));
   }
 
   /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
