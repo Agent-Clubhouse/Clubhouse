@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const W = vi.hoisted(() => ({ quota: {} as Record<string, unknown>, samples: {} as Record<string, unknown> }));
+const W = vi.hoisted(() => ({ quota: {} as Record<string, unknown>, samples: {} as Record<string, unknown>, windows: [] as unknown[] }));
+vi.mock('../orchestrators', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../orchestrators')>(),
+  getProvider: (id: string) => ({ id, readPlanQuota: async () => ({ kind: 'windows', windows: W.windows }) }),
+}));
 vi.mock('./helper-routing', () => ({
   readHelperRouting: async () => ({ providers: { 'codex-cli': { autoEligible: true, quota: W.quota } } }),
   updateHelperPresets: vi.fn(),
@@ -8,7 +12,11 @@ vi.mock('./helper-routing', () => ({
 }));
 vi.mock('./quota-history', () => ({ quotaHistory: () => W.samples, recordQuotaHistory: vi.fn() }));
 
+import { publishChatEvent } from './agent-runtime/chat-event-bus';
+import { agentRegistry } from './agent-registry';
+import { AUTO_COOLDOWN_QUOTA_MS } from './helper-auto-policy';
 import { mobileHelperRouting } from './mobile-helper-routing';
+import { _resetProviderQuotaForTesting, noteProviderFailure, peekProviderQuota, readProviderQuota, watchSessionQuota } from './provider-quota';
 import { providerQuotaProjections } from './usage-summary';
 
 const HOUR = 3_600_000;
@@ -20,12 +28,30 @@ describe('mobileHelperRouting projections (#5044)', () => {
   const window = { usedPercent: 30, resetsAt: new Date(resetsAt).toISOString() };
 
   beforeEach(() => {
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    _resetProviderQuotaForTesting();
     W.samples = { weekly: rising, fiveHour: rising };
     W.quota = { state: 'known', source: 'cli_query', asOf: new Date(now).toISOString(), weekly: window, fiveHour: window };
   });
 
   it('sends none for a window whose reset is only a local cooldown, whose reset it also hides', async () => {
-    W.quota = { ...W.quota, weekly: { ...window, syntheticReset: true } };
+    // The real cache: a read, then a quota failure that puts a local estimate on the weekly window.
+    W.windows = [{ name: 'week', usedPercent: 30, resetsAt, asOf: now }, { name: '5h', usedPercent: 12, resetsAt, asOf: now }];
+    await readProviderQuota('codex-cli');
+    await noteProviderFailure('codex-cli', 'quota');
+    // A session then says the window is open without naming a reset: the estimate stays, with no reached limit to stop a projection.
+    vi.spyOn(agentRegistry, 'get').mockReturnValue({ orchestrator: 'codex-cli' } as ReturnType<typeof agentRegistry.get>);
+    const unwatch = watchSessionQuota();
+    publishChatEvent({ type: 'usage', agentId: 'a1', data: { scope: 'session', limits: [{ window: 'week', utilization: 0.3, status: 'ok' }] } } as Parameters<typeof publishChatEvent>[0]);
+    unwatch();
+    const estimate = now + AUTO_COOLDOWN_QUOTA_MS;
+    // History kept since the cooldown carries the estimate too.
+    W.samples = { weekly: rising.map(([at, used]) => [at, used, estimate]), fiveHour: rising };
+    const view = peekProviderQuota('codex-cli');
+    W.quota = { ...view };
+    expect(view.weekly).toEqual({ usedPercent: 30, resetsAt: new Date(estimate).toISOString() });
+    expect(Object.keys(providerQuotaProjections('codex-cli', view))).toEqual(['weekly', 'fiveHour']);
+
     const entry = (await mobileHelperRouting({})).providers['codex-cli'];
     expect(entry.quota.weekly?.resetsAt).toBeNull();
     expect(Object.keys(entry.projections ?? {})).toEqual(['fiveHour']);

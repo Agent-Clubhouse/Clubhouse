@@ -176,6 +176,7 @@ function makeDeps(overrides: Partial<AnnexAppParityDeps> = {}): AnnexAppParityDe
       linesRecorded: true,
     } as unknown as UsageSummary)),
     maskSyntheticQuotaView: vi.fn((_id, quota) => quota),
+    providerQuotaProjections: vi.fn(() => ({})),
     getAllSoundPacks: vi.fn(async (): Promise<SoundPackInfo[]> => [
       { id: 'retro', name: 'Retro', description: 'Auth Bearer sk-1234567890abcdef123456', sounds: { 'agent-done': 'agent-done.mp3' }, source: 'user' },
       { id: 'plugin:chime', name: 'Chime', sounds: { error: 'error.wav' }, source: 'plugin', pluginId: 'chime' },
@@ -595,6 +596,23 @@ describe('annex-app-parity host handlers', () => {
     expect(deps.readUsageSummary).toHaveBeenCalledWith(7, { refreshQuota: true });
     expect(mask).toHaveBeenCalledOnce();
     expect((reply.body as UsageSummary).providers[0].quota).toMatchObject({ windows: { session: { resetsAt: null } } });
+  });
+
+  it('computes usage summary projections from the masked quota view, not the host one', async () => {
+    const projection = { lookback: '2h' as const, newestAt: 1, outcome: 'left' as const, leftPercent: 50 };
+    const quota = { state: 'known', source: 'cli_query', asOf: null } as const;
+    const masked = { ...quota, resetsAt: null };
+    const readUsageSummary = vi.fn(async () => ({
+      providers: [{ id: 'claude-code', name: 'Claude Code', quotaKind: 'reader', quota, projections: { weekly: [projection], fiveHour: [projection] } }],
+    } as unknown as UsageSummary));
+    const projections = vi.fn(() => ({ fiveHour: [projection] }));
+    const host = createAnnexAppParityHost(makeDeps({ readUsageSummary, maskSyntheticQuotaView: () => masked, providerQuotaProjections: projections }));
+    const read = async () => ((await host.readUsageSummary(new URLSearchParams('days=1'), () => true)).body as UsageSummary).providers[0];
+
+    expect((await read()).projections).toEqual({ fiveHour: [projection] });
+    expect(projections).toHaveBeenCalledWith('claude-code', masked);
+    projections.mockReturnValue({} as never);
+    expect(await read()).not.toHaveProperty('projections');
   });
 
   it('reads sound packs without local paths and redacts secret-like text', async () => {

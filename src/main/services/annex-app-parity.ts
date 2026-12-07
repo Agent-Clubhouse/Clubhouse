@@ -98,7 +98,7 @@ import { peekStoredSettingsSync, type PeekedSettings, type SettingsCommitPrecond
 import { SoundPackNotPublishedError } from './sound-pack-import-model';
 import * as soundService from './sound-service';
 import * as themeService from './theme-service';
-import { readUsageSummary } from './usage-summary';
+import { providerQuotaProjections, readUsageSummary } from './usage-summary';
 
 export interface AppParityReply {
   status: number;
@@ -170,6 +170,7 @@ export interface AnnexAppParityDeps {
   listProjects: () => Promise<Project[]>;
   readUsageSummary: (days: UsageSummaryDays, options?: UsageSummaryOptions) => Promise<UsageSummary>;
   maskSyntheticQuotaView: typeof maskSyntheticQuotaView;
+  providerQuotaProjections: typeof providerQuotaProjections;
   getAllSoundPacks: () => Promise<SoundPackInfo[]>;
   deleteSoundPack: (packId: string, assertAuthorized?: () => void) => Promise<boolean>;
   getUpdateStatus: () => UpdateStatus;
@@ -224,6 +225,7 @@ function getDefaultDeps(): AnnexAppParityDeps {
     listProjects: () => projectStore.list(),
     readUsageSummary: (days, options) => readUsageSummary(days, options),
     maskSyntheticQuotaView: (...args) => maskSyntheticQuotaView(...args),
+    providerQuotaProjections: (...args) => providerQuotaProjections(...args),
     getAllSoundPacks: () => soundService.getAllSoundPacks(),
     deleteSoundPack: (packId, assertAuthorized) => soundService.deleteSoundPack(packId, assertAuthorized),
     getUpdateStatus: () => autoUpdateService.getStatus(),
@@ -734,12 +736,13 @@ export function createAnnexAppParityHost(deps: AnnexAppParityDeps = getDefaultDe
       ? await deps.readUsageSummary(daysNum as UsageSummaryDays, { refreshQuota: true })
       : await deps.readUsageSummary(daysNum as UsageSummaryDays);
     if (!authorized()) return revoked();
-    const providers = raw.providers.map((provider) => ({
-      ...provider,
-      ...(provider.quota !== undefined && {
-        quota: deps.maskSyntheticQuotaView(provider.id, provider.quota),
-      }),
-    }));
+    const providers = raw.providers.map(({ projections: _unmasked, ...provider }) => {
+      if (provider.quota === undefined) return provider;
+      const quota = deps.maskSyntheticQuotaView(provider.id, provider.quota);
+      // Again from the masked view: the host's were made from the reading as it is.
+      const projections = deps.providerQuotaProjections(provider.id, quota);
+      return { ...provider, quota, ...(Object.keys(projections).length > 0 && { projections }) };
+    });
     const body: UsageSummary = { ...raw, providers };
     return { status: 200, body };
   }

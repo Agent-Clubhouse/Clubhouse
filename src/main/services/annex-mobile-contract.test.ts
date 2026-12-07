@@ -26,7 +26,7 @@ import { isRemoteAgentDetails } from '../../shared/remote-agent-details';
 import { ClaudeCodeProvider } from '../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../orchestrators/codex-cli-provider';
 import { noteSessionCaptureFailure, clearSessionCaptures } from './session-capture-barrier';
-import { _resetProviderQuotaForTesting } from './provider-quota';
+import { _resetProviderQuotaForTesting, noteProviderFailure } from './provider-quota';
 import { readUsageSummary } from './usage-summary';
 import { noteRoutingPolicyChanged } from './helper-routing-changes';
 import { _settleHelperRoutingForTesting } from './helper-routing';
@@ -5155,6 +5155,49 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
     }));
     expect({ stale, extra, firstDifference }, 'Annex mobile fixtures are out of date: run `npm run fixtures:annex-mobile` and commit the result').toEqual({ stale: [], extra: [], firstDifference: {} });
     if (!ROUTING_PROFILE) expect(fs.readFileSync(path.join(FIXTURE_DIR, 'index.json'), 'utf8').replace(/\r\n/g, '\n')).toBe(renderIndex(rendered.keys()));
+  });
+
+  // After the fixtures check, because these writes move the revision and event numbers the files record.
+  it('never gives the phone a local cooldown as a reset: a read, an update result or a refusal (#5057)', async () => {
+    resetWorld();
+    _resetProviderQuotaForTesting();
+    const fiveHourReset = NOW + 2 * 3_600_000;
+    W.providers = Object.fromEntries(['claude-code', 'codex-cli', 'copilot-cli'].map((id) => [id, {
+      id,
+      checkAvailability: async () => ({ available: true }),
+      listModels: async (): Promise<object> => ({ models: [], source: 'fallback', via: 'static', fetchedAt: NOW }),
+      ...(id === 'codex-cli' && { readPlanQuota: async () => ({ kind: 'windows', windows: [
+        { name: 'week', usedPercent: 41, resetsAt: NOW + 3 * 86_400_000, asOf: NOW }, { name: '5h', usedPercent: 12, resetsAt: fiveHourReset, asOf: NOW },
+      ] }) }),
+    }]));
+    const read = async () => (await exchange('GET', '/api/v1/mobile/helper-routing')).response.body;
+    await read();
+    await noteProviderFailure('codex-cli', 'quota');
+    const cooled = await read();
+    const cooledQuota = cooled.providers['codex-cli'].quota;
+    // The estimate is hidden, and a reset the provider did give stays.
+    expect(cooledQuota).toMatchObject({ state: 'exhausted', limitingWindow: 'weekly', resetsAt: null, weekly: { resetsAt: null }, fiveHour: { resetsAt: new Date(fiveHourReset).toISOString() } });
+
+    const update = (commandId: string, fields: Record<string, unknown>) => send('POST', '/api/v1/mobile/commands', { version: 1, epoch, commandId, type: 'helperRouting.update', ...fields });
+    // Each way the write path answers: a setting, a preset write and a project's setting.
+    let revision = cooled.revision;
+    for (const [commandId, fields] of [
+      ['cmd_cooldown_toggle', { scope: 'app', copilotAuto: false }],
+      ['cmd_cooldown_reset', { scope: 'app', reset: {} }],
+      ['cmd_cooldown_project', { scope: 'project', projectId: 'proj_app', auto: null }],
+    ] as const) {
+      const saved = await update(commandId, { ...fields, revision });
+      expect(saved.status).toBe(200);
+      expect(saved.body.result.providers['codex-cli'].quota).toEqual(cooledQuota);
+      revision = saved.body.result.revision;
+    }
+    for (const [commandId, fields] of [['cmd_cooldown_stale', { scope: 'app', auto: false }], ['cmd_cooldown_stale_project', { scope: 'project', projectId: 'proj_app', auto: null }]] as const) {
+      const refused = await update(commandId, { ...fields, revision: cooled.revision });
+      expect(refused).toMatchObject({ status: 409, body: { error: { code: 'helper_routing_stale' } } });
+      expect(refused.body.settings.providers['codex-cli'].quota).toEqual(cooledQuota);
+    }
+    W.providers = {};
+    _resetProviderQuotaForTesting();
   });
 
   it('sends redacted pending snapshots only to paired desktop network members (#3696)', async () => {
