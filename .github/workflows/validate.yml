@@ -100,6 +100,8 @@ jobs:
   #   macos_build  run the macOS build job
   #   macos        any macOS job may run ('false' while macOS is paused)
   #   windows      the Windows jobs run (not on ordinary PRs; see the header)
+  #   chunk_guards_delegated  the Linux Copilot SDK chunk job runs the Claude SDK
+  #                and telemetry chunk guards, so the Linux unit shards skip them
   #   os_unit, os_build, os_lw   runner lists for the matrix jobs
   changes:
     needs: dependency-preflight
@@ -114,6 +116,7 @@ jobs:
       macos_build: ${{ steps.plan.outputs.macos_build }}
       macos: ${{ steps.plan.outputs.macos }}
       windows: ${{ steps.plan.outputs.windows }}
+      chunk_guards_delegated: ${{ steps.plan.outputs.chunk_guards_delegated }}
       os_unit: ${{ steps.plan.outputs.os_unit }}
       os_build: ${{ steps.plan.outputs.os_build }}
       os_lw: ${{ steps.plan.outputs.os_lw }}
@@ -211,6 +214,15 @@ jobs:
             MAC=',"macos-latest"'
           fi
           out "os_unit=[\"ubuntu-latest\"${WIN_UNIT}${MAC}]" "os_build=[\"ubuntu-latest\"${WIN_BUILD}${MAC}]" "os_lw=[\"ubuntu-latest\"${WIN_BUILD}]"
+          # BEGIN chunk guard delegation (tested verbatim)
+          # With E2E selected the chunk job runs, and os_build above always has
+          # Linux. The daily run keeps the guards in its instrumented shards.
+          if [ "$EVENT" != "schedule" ] && grep -x 'e2e=true' "$GITHUB_OUTPUT" > /dev/null; then
+            out chunk_guards_delegated=true
+          else
+            out chunk_guards_delegated=false
+          fi
+          # END chunk guard delegation
           # Emit plugin-types.ts status here while fetch-depth: 0 is already checked out,
           # so the typecheck job can use a shallow checkout (#4714).
           PLUGIN_TYPES_CHANGED=false
@@ -390,13 +402,12 @@ jobs:
       # Scheduled Linux shards run with V8 coverage instrumentation (#4530); their
       # nightly slow-file durations are therefore noncomparable to uncovered PR/main
       # or Windows benchmarks.
-      # When the Linux copilot-sdk-chunk leg runs (e2e selected, not the daily
-      # run), it owns the two webpack chunk guards, and these shards skip them by
-      # describe name (#4725). `--exclude` doesn't reach vitest.config.ts's
-      # projects, so it would run them twice. Keep the condition in step with the
-      # guard step there: scripts/ci/chunk-guard-routing.test.ts.
       - id: unit
-        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} ${{ runner.os == 'Linux' && github.event_name != 'schedule' && needs.changes.outputs.e2e == 'true' && contains(fromJSON(needs.changes.outputs.os_build), 'ubuntu-latest') && '--testNamePattern="^(?!(Claude Agent SDK chunk|telemetry chunk size) > )"' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
+        env:
+          # '1' skips the two webpack chunk guards, which the Linux
+          # copilot-sdk-chunk leg then runs (scripts/chunk-guard-enabled.ts, #4725).
+          CLUBHOUSE_CHUNK_GUARDS_DELEGATED: ${{ runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' && '1' || '' }}
+        run: npm test -- ${{ runner.os == 'Windows' && '--config vitest.windows-unit.config.ts --mode unit-pool' || '' }} --shard=${{ matrix.shard }}/2 --passWithNoTests --reporter=default --reporter=junit --outputFile.junit=test-results.xml ${{ github.event_name == 'schedule' && runner.os == 'Linux' && '--reporter=blob --coverage --coverage.provider=v8 --coverage.reporter=json-summary --coverage.reportOnFailure --coverage.reportsDirectory=coverage-shard' || '' }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -940,11 +951,11 @@ jobs:
           if [ -n "$(find node_modules/koffi -type d -name build)" ]; then echo "::error::koffi was compiled from source"; exit 1; fi
       # Runtime handshake is separately authorized QA; CI checks the bundle statically.
       - run: node scripts/check-copilot-sdk-chunk.mjs --static-only
-      # The Claude SDK and telemetry chunk guards, moved off the Linux unit
-      # shards for these events (#4725). They run even if a check above failed.
+      # The Claude SDK and telemetry chunk guards, when the Plan moved them off
+      # the Linux unit shards (#4725). They run even if a check above failed.
       - id: chunk-guards
         name: Claude SDK and telemetry chunk guards (Linux)
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && github.event_name != 'schedule' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'Linux' && needs.changes.outputs.chunk_guards_delegated == 'true' }}
         run: npm test -- scripts/check-claude-sdk-chunk.test.ts scripts/check-telemetry-chunk-size.test.ts --reporter=default --reporter=junit --outputFile.junit=test-results.xml
       # Named like a unit artifact, so the failure reporter reads it the same way.
       - uses: actions/upload-artifact@v7
@@ -1225,7 +1236,7 @@ jobs:
                       timer.cancel()
 
 
-          def artifact_for_job(name):
+          def artifact_for_job(name, steps=()):
               patterns = [
                   (r'Unit \+ Component Tests \(([a-z0-9-]+), ([12])/2\)', 'test-results'),
                   (r'E2E Tests \(([a-z0-9-]+), ([1-6])/[1-6]\)', 'playwright-traces'),
@@ -1241,7 +1252,10 @@ jobs:
               if match:
                   return 'test-results-windows-latest-heavy-' + match[1]
               if name == 'Copilot SDK chunk (ubuntu-latest)':
-                  return 'test-results-ubuntu-latest-chunk-guards'
+                  # Its other steps aren't tests: use the JUnit only if the guard step failed.
+                  guards_failed = any(step.get('name') == 'Claude SDK and telemetry chunk guards (Linux)'
+                                      and step.get('conclusion') in ('failure', 'timed_out') for step in steps)
+                  return 'test-results-ubuntu-latest-chunk-guards' if guards_failed else None
               match = re.fullmatch(r'Stable-mode E2E Tests \(([a-z0-9-]+)\)', name)
               if match:
                   return 'stable-e2e-traces-' + match[1]
@@ -1307,7 +1321,7 @@ jobs:
               budget = {'remaining': MAX_TOTAL_XML}
               attempted = 0
               for job in failed:
-                  name = artifact_for_job(job.get('name', ''))
+                  name = artifact_for_job(job.get('name', ''), job.get('steps') or ())
                   matches = [a for a in listing.get('artifacts', []) if a.get('name') == name] if name else []
                   if len(matches) != 1 or attempted >= MAX_ARTIFACTS:
                       continue
@@ -1328,10 +1342,7 @@ jobs:
                       paths.update(found)
                       while len(paths) > MAX_PATHS + 1:
                           paths.remove(max(paths))
-                      # The chunk job also has non-test steps: a report with no
-                      # failed case doesn't account for that job's failure.
-                      mixed = name.endswith('-chunk-guards')
-                      readable += bool(reports) and (not mixed or bool(found or skipped))
+                      readable += bool(reports)
                   except Exception:
                       # Missing/expired/malformed/over-budget evidence never suppresses the issue.
                       continue

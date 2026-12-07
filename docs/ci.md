@@ -157,9 +157,11 @@ It runs on Linux and Windows for any change that affects the app, and on macOS o
 | E2E selected, except the daily run (code PRs, pushes to `main`, `full-ci`, manual) | `Copilot SDK chunk (ubuntu-latest)`, in its own step |
 | Unit-test-only change (no E2E), and the daily run | the Linux unit shards, as before |
 
-In the first case the shards skip the two suites by describe name (`--testNamePattern`), so their JUnit lists both as skipped and each file stays in the same shard. A CLI `--exclude` doesn't reach the projects in `vitest.config.ts`. The pattern matches a top-level `describe` named exactly `Claude Agent SDK chunk` or `telemetry chunk size`, so don't reuse either name. `scripts/ci/chunk-guard-routing.test.ts` holds the two conditions, the names and the files together.
+The Plan step decides this once, as `chunk_guards_delegated`. Its Linux unit shards get `CLUBHOUSE_CHUNK_GUARDS_DELEGATED=1`, which `scripts/chunk-guard-enabled.ts` reads: the shards report both tests as skipped and each file stays in its shard. If the output is `false` or missing, the shards run the guards and the chunk job's step is skipped. The `CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1` and `CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1` overrides still run a guard on Windows or macOS; the delegated flag wins over them. Local `npm test` is unchanged. (A CLI `--exclude` can't do this: it doesn't reach the projects in `vitest.config.ts`.)
 
-The guard step runs after the Copilot check, even if that failed, as long as `npm ci` passed. It uploads `test-results-ubuntu-latest-chunk-guards`, which the main-failure report reads. A failure in the job's other steps leaves that report with no failed case, so it isn't counted as evidence for the failure. Windows and macOS never ran these guards by default; their `CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1` and `CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1` overrides and local `npm test` are unchanged.
+The guard step runs after the Copilot check, even if that failed, as long as `npm ci` passed. It uploads `test-results-ubuntu-latest-chunk-guards`. The main-failure report reads it only when the guard step itself failed or timed out, so a failure elsewhere in the job is listed as having no test evidence.
+
+What isn't covered: if `npm ci` fails or the job is cancelled or hits its 15-minute limit, the guards don't run or don't finish in that run (the job is not green). When the guards and the Copilot check both fail, the report lists the guard file and doesn't name the Copilot failure. The tests of this routing run the Plan's delegation lines in `bash` (not on Windows) and check the workflow wiring; they don't run Actions.
 
 ## Paths Windows can't check out
 

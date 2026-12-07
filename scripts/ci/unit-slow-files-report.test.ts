@@ -357,6 +357,17 @@ describe('unit-slow-files-report (#4526)', () => {
       // Without the chunk job's result the skip stays visible as a skip.
       const [alone] = buildReport({ sources: [shard], scope: 'unified' }).osReports;
       expect([alone.fileCount, alone.skippedCount]).toEqual([1, 1]);
+
+      // Only that pairing is merged. A second real run, a skip from another job
+      // and a skip on another OS are all reported as before.
+      const report = (...sources: ReturnType<typeof parseJunitXml>[]) => buildReport({ sources, scope: 'unified' }).osReports;
+      const chunk = parseJunitXml(junitXml([ran]), chunkMeta!);
+      const ranTwice = parseJunitXml(junitXml([ran]), { os: 'ubuntu-latest', job: 'unit-shard-2', artifactName: 'test-results-ubuntu-latest-2' });
+      expect(report(ranTwice, chunk)[0].duplicates.map((d) => d.file)).toEqual([guard]);
+      const heavy = parseJunitXml(junitXml([skipped]), { os: 'ubuntu-latest', job: 'heavy-x', artifactName: 'test-results-ubuntu-latest-heavy-x' });
+      expect(report(heavy, chunk)[0].duplicates.map((d) => d.file)).toEqual([guard]);
+      const windows = parseJunitXml(junitXml([skipped]), { os: 'windows-latest', job: 'unit-shard-1', artifactName: 'test-results-windows-latest-1' });
+      expect(report(windows, chunk).map((r) => [r.os, r.skippedCount])).toEqual([['ubuntu-latest', 0], ['windows-latest', 1]]);
     });
 
     it('treats a missing single JUnit file honestly as partial-job-incomplete and exits 0', () => {

@@ -9,8 +9,9 @@
  * CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1, or `node scripts/check-telemetry-chunk-size.mjs`.
  */
 import { describe, expect, it } from 'vitest';
+import { chunkGuardEnabled } from './chunk-guard-enabled';
 
-const enabled = process.platform === 'linux' || process.env.CLUBHOUSE_CHECK_TELEMETRY_CHUNKS === '1';
+const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_TELEMETRY_CHUNKS');
 
 describe.skipIf(!enabled)('telemetry chunk size', () => {
   it('keeps the SDK out of the entry chunk and each destination under 2 MB', async () => {

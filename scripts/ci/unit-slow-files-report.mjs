@@ -512,7 +512,7 @@ export function buildReport({
           sourceErrors += suite.errors;
           sourceSkipped += suite.skipped;
           sourceTimeSec += suite.timeSec;
-          if (isWhollySkipped(suite) && ranInChunkJob.has(suite.file)) continue;
+          if (source.job.startsWith('unit-shard-') && isWhollySkipped(suite) && ranInChunkJob.has(suite.file)) continue;
 
           const existing = byFile.get(suite.file);
           if (!existing) {
