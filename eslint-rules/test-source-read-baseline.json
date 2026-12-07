@@ -31,8 +31,7 @@
     "src/main/services/annex-terminal-file-drops.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {
-        "src/main/index.ts": 1,
-        "src/main/services/annex-server.ts": 1
+        "src/main/index.ts": 1
       }
     },
     "src/main/services/clubhouse-mcp/tools/group-project-author-boundary.test.ts": {

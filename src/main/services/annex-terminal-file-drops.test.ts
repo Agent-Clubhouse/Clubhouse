@@ -52,11 +52,3 @@ it('is run from the app-ready handler, before the first window, and not only whe
   expect(reclaim).toBeGreaterThan(ready);
   expect(firstWindow).toBeGreaterThan(reclaim);
 });
-
-it('annex-server runs the same reclaim from startServer, so Annex start still cleans up', () => {
-  const source = fs.readFileSync(path.join(__dirname, 'annex-server.ts'), 'utf8');
-  const start = source.indexOf('function startServer(');
-  expect(start).toBeGreaterThan(-1);
-  expect(source.indexOf('reclaimTerminalDropStorage();', start)).toBeGreaterThan(start);
-  expect(source).toContain('export function reclaimTerminalDropStorage');
-});

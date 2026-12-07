@@ -7070,6 +7070,8 @@ describe('annex-server', () => {
   it('starts and stops without error', async () => {
     annexServer.start();
     await waitForListeners();
+    // Annex start also reclaims terminal file-drop storage (#4107), here through the inert drop-host fixture.
+    expect(terminalDropHostFixture.startExisting).toHaveBeenCalledTimes(1);
     const status = annexServer.getStatus();
     expect(status.port).toBeGreaterThan(0);
     expect(status.pin).toMatch(/^\d{6}$/);
