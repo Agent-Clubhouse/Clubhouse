@@ -99,6 +99,21 @@ describe('CodexAppServerClient', () => {
     return client;
   }
 
+  /**
+   * An onLog spy plus a promise that resolves when the client logs a rejected
+   * onCodexServerRequest handler. The log is emitted inside the rejection callback,
+   * so awaiting it continues only after that callback has returned and failIfOpen
+   * has finished.
+   */
+  function handlerRejectionLog() {
+    let resolve: () => void = () => {};
+    const logged = new Promise<void>((r) => { resolve = r; });
+    const onLog = vi.fn((_level: string, message: string) => {
+      if (message === 'Codex onCodexServerRequest handler rejected') resolve();
+    });
+    return { onLog, logged };
+  }
+
   it('scrubs planted prompts in spawn, RPC errors and transport diagnostics, keeping method/id only (#1919)', async () => {
     const mission = 'CODEX-SPAWN-PRIVATE-1919';
     const prompt = 'CODEX-TURN-PRIVATE-1919';
@@ -769,11 +784,11 @@ describe('CodexAppServerClient', () => {
     });
 
     it('answers with an internal error when an async handler rejects', async () => {
-      const onLog = vi.fn();
+      const { onLog, logged } = handlerRejectionLog();
       const client = await startClient({ onLog, onCodexServerRequest: async () => { throw new Error('async gone'); } });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
-      await vi.waitFor(() => expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'async gone' }));
+      await logged;
 
       expect(lastSent(mockProc)).toEqual({
         id: 0,
@@ -784,7 +799,7 @@ describe('CodexAppServerClient', () => {
     });
 
     it('an async handler that answers then rejects is not answered twice', async () => {
-      const onLog = vi.fn();
+      const { onLog, logged } = handlerRejectionLog();
       const client: CodexAppServerClient = await startClient({
         onLog,
         onCodexServerRequest: async (req) => {
@@ -795,8 +810,9 @@ describe('CodexAppServerClient', () => {
 
       emitMessage(mockProc, fx.commandApprovalRequest);
       // The rejection handler (which must not answer again) has run once this is logged.
-      await vi.waitFor(() => expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'after answering' }));
+      await logged;
 
+      expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'after answering' });
       expect(sentMessages(mockProc)).toEqual([{ id: 0, result: { decision: 'accept' } }]);
     });
 
