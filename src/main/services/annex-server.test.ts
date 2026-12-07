@@ -10804,66 +10804,64 @@ describe('annex-server', () => {
         expect(vi.mocked(appLog).mock.calls.filter(([, , logged]) => logged === 'Canvas mutation failed server-side')).toEqual([]);
       } finally { annexServer._testing.wss!.clients.delete(ws as never); }
     });
-  });
 
-  describe('canvas mutation selectView and namespace stripping (structural)', () => {
-    let source: string;
+    describe('selectView and updateView', () => {
+      const view = (id: string, extra: Record<string, unknown> = {}) => ({
+        id, type: 'agent', position: { x: 0, y: 0 }, size: { width: 480, height: 480 }, title: id, displayName: id, zIndex: 0, metadata: {}, ...extra,
+      });
+      /** Stores a canvas of views `v1` and `v2` with `v1` selected, connects a controller, sends it one mutation, and returns what came of it. */
+      async function mutate(mutation: Record<string, unknown>) {
+        const stored = canvasStorage();
+        stored.set('canvas-instances', [{ ...canvasP, views: [view('v1'), view('v2')], selectedViewId: 'v1' }]);
+        const ws = await connectController();
+        try {
+          mockBroadcastToAllWindows.mockClear();
+          ws.emit('message', JSON.stringify({ type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation } }));
+          await vi.waitFor(() => expect(framesOf(ws).some((frame) => frame.type === 'snapshot')).toBe(true));
+          const [canvas] = stored.get('canvas-instances') as Array<{ views: unknown[]; selectedViewId: unknown }>;
+          return { frames: framesOf(ws), canvas, connectSnapshot: ws.connectSnapshot };
+        } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+      }
 
-    beforeAll(() => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-    });
+      it('selecting a view is stored, synced to the renderer, and sent to the controller in its canvas state and refreshed snapshot', async () => {
+        const mutation = { type: 'selectView', viewId: 'v2' };
+        const { frames, canvas, connectSnapshot } = await mutate(mutation);
 
-    it('applyCanvasMutationServerSide handles selectView mutation', () => {
-      // Verify there is a case for selectView that sets canvas.selectedViewId
-      expect(source).toContain("case 'selectView':");
-      expect(source).toContain('canvas.selectedViewId');
-    });
+        expect(connectSnapshot.payload.canvasState.p.canvases[0].selectedViewId).toBe('v1');
+        expect(canvas.selectedViewId).toBe('v2');
+        expect(rendererSyncs()).toEqual([[IPC.WINDOW.REQUEST_CANVAS_MUTATION, 'c1', 'project', mutation, 'p']]);
+        expect(frames.find((frame) => frame.type === 'canvas:state')?.payload).toMatchObject({ projectId: 'p', state: { canvasId: 'c1', selectedViewId: 'v2' } });
+        expect(frames.find((frame) => frame.type === 'snapshot')!.payload.canvasState.p.canvases[0].selectedViewId).toBe('v2');
+      });
 
-    it('selectedViewId is included in CanvasInstanceJSON interface', () => {
-      // Verify the interface includes the field
-      const interfaceBlock = source.slice(
-        source.indexOf('interface CanvasInstanceJSON'),
-        source.indexOf('async function applyCanvasMutationServerSide'),
-      );
-      expect(interfaceBlock).toContain('selectedViewId');
-    });
+      it('updating a view stores the original agent and project ids for namespaced ones, top-level and in metadata', async () => {
+        const remote = (id: string) => `remote||sat-1||${id}`;
+        const { frames, canvas } = await mutate({
+          type: 'updateView',
+          viewId: 'v2',
+          updates: {
+            agentId: remote('a9'),
+            projectId: remote('p9'),
+            metadata: { agentId: remote('a9'), projectId: remote('p9'), note: 'kept' },
+          },
+        });
 
-    it('selectedViewId is broadcast to controller clients', () => {
-      // Verify broadcastCanvasStateToClients call includes selectedViewId
-      const broadcastBlock = source.slice(
-        source.indexOf('broadcastCanvasStateToClients(projectId'),
-        source.indexOf('broadcastCanvasStateToClients(projectId') + 400,
-      );
-      expect(broadcastBlock).toContain('selectedViewId');
-    });
+        const views = [view('v1'), view('v2', { agentId: 'a9', projectId: 'p9', metadata: { agentId: 'a9', projectId: 'p9', note: 'kept' } })];
+        expect(canvas.views).toEqual(views);
+        expect(frames.find((frame) => frame.type === 'canvas:state')?.payload.state.views).toEqual(views);
+      });
 
-    it('stripNamespacedIds is called in updateView handler', () => {
-      // Verify the updateView mutation case uses stripNamespacedIds
-      const updateViewBlock = source.slice(
-        source.indexOf("case 'updateView':"),
-        source.indexOf("case 'focusView':"),
-      );
-      expect(updateViewBlock).toContain('stripNamespacedIds');
-    });
+      it('updating a view keeps ordinary ids, and anything that is not a three-part remote id, as sent', async () => {
+        const updates = {
+          agentId: 'agent-1',
+          projectId: 'local||sat-1||proj-1',
+          title: 'remote||sat-1||not-an-id',
+          metadata: { agentId: 'remote||only-two', projectId: 'remote||a||b||c', other: 'remote||sat-1||x', count: 3 },
+        };
+        const { canvas } = await mutate({ type: 'updateView', viewId: 'v1', updates });
 
-    it('stripNamespacedIds function exists and handles agentId/projectId/metadata', () => {
-      const fnBlock = source.slice(
-        source.indexOf('function stripNamespacedIds'),
-        source.indexOf('async function applyCanvasMutationServerSide'),
-      );
-      // Must handle agentId and projectId fields
-      expect(fnBlock).toContain("'agentId'");
-      expect(fnBlock).toContain("'projectId'");
-      // Must handle nested metadata
-      expect(fnBlock).toContain('metadata');
-      // Must parse the remote|| prefix
-      expect(fnBlock).toContain("'remote'");
+        expect(canvas.views).toEqual([view('v1', updates), view('v2')]);
+      });
     });
   });
 

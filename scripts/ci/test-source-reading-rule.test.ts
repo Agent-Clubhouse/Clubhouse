@@ -97,7 +97,7 @@ it('refuses growth in the baseline data itself and preserves auditable existing 
   expect(data.version).toBe(1);
   expect(data.sourceCommit).toMatch(/^[a-f0-9]{40}$/);
   expect(Object.keys(reviewed)).toHaveLength(31);
-  expect(Object.values(reviewed).flatMap(targets => Object.values(targets)).reduce((sum, count) => sum + count, 0)).toBe(53);
+  expect(Object.values(reviewed).flatMap(targets => Object.values(targets)).reduce((sum, count) => sum + count, 0)).toBe(52);
   for (const [file, entry] of Object.entries(data.files)) {
     expect(existsSync(path.join(repoRoot, file)), `Retired test must be removed from baseline: ${file}`).toBe(true);
     expect(entry).toEqual({ reason: expect.stringContaining('#4530'), targets: reviewed[file] });
