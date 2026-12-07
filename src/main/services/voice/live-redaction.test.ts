@@ -42,6 +42,23 @@ describe('redactLiveText', () => {
     }
   });
 
+  it('ends a plain-text SDP at its last line, so a hint after it survives', () => {
+    for (const text of [`bad offer:\r\n${SDP}\r\n(code sdp_invalid)`, `bad offer:\n${SDP.replace(/\r\n/g, '\n')}(code sdp_invalid)`]) {
+      const out = redactLiveText(text);
+      expect(out).not.toContain('REDACTSENTINEL');
+      expect(out).not.toContain('IN IP4');
+      expect(out).toContain('(code sdp_invalid)');
+      expect(out).toMatch(/<sdp \d+ chars>/);
+    }
+  });
+
+  it.each([' | ', '; ', ' , ', '\t'])('blanks a one-line SDP joined with %j', (sep) => {
+    const out = redactLiveText(`offer: ${SDP.split('\r\n').join(sep)}`);
+    expect(out).not.toContain('REDACTSENTINEL');
+    expect(out).not.toContain('IN IP4');
+    expect(out).not.toContain('UDP/TLS');
+  });
+
   it('keeps the JSON around an escaped SDP', () => {
     const out = redactLiveText(`{"detail":"bad offer","sdp":${JSON.stringify(SDP)},"code":"x"}`);
     expect(out).toMatch(/^\{"detail":"bad offer","sdp":"<sdp \d+ chars>","code":"x"\}$/);

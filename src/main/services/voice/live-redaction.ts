@@ -27,11 +27,13 @@ const MAX_DETAIL_CHARS = 300;
 const SDP_BREAK = String.raw`(?:\r?\n|\\+r\\+n|\\+n)`;
 /**
  * A whole SDP, from `v=0` and a line break (or `v=0 o=` when its lines were
- * folded onto one) to the end of the string token it sits in: the first
- * unescaped quote, or the end of the text. Everything after `v=0` is
- * dropped, the o=/c= address lines included.
+ * folded onto one, joined by spaces, ` | ` or the like) through its last
+ * line. Escaped inside JSON, it runs to the end of that string token (the
+ * first unescaped quote), o=/c= address lines included. In plain text, a real
+ * line break continues it only when the next line is another SDP line, so a
+ * blank line or a trailing hint like "(code sdp_invalid)" survives.
  */
-const SDP_BLOB = new RegExp(String.raw`v=0(?:${SDP_BREAK}|[ \t]+o=)(?:[^"\\]|\\[\s\S])*`, 'g');
+const SDP_BLOB = new RegExp(String.raw`v=0(?:${SDP_BREAK}|[^A-Za-z0-9\r\n"\\]{1,5}o=)(?:[^"\\\r\n]|\\[\s\S]|\r?\n(?=[a-z]=))*`, 'g');
 /** A stray credential line, at any position: no word boundary, since an escaped `\n` puts a letter right before it. */
 const SDP_AUTH_LINE = /a=(ice-ufrag|ice-pwd|fingerprint):[^\r\n"\\]*/gi;
 const AUTH_HEADER = /\b(authorization)(["']?\s*[:=]\s*["']?)[^\r\n"',}]+/gi;
