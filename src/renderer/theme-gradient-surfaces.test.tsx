@@ -67,9 +67,24 @@ export function stringsIn(file: string, src: string): string[] {
   return out;
 }
 
-/** Literals that set a solid base/mantle/crust background, as written (whitespace kept). */
-function solidBgClassesIn(file: string, src: string): string[] {
+/**
+ * No match means no literal in the source can match SOLID_BG, so it needn't be
+ * parsed. A literal's text copies the source except for backslash escapes and
+ * line continuations (a template's CR LF → LF only changes whitespace). So a
+ * match needs the class name written out, an escape after `bg-ctp-`, or an
+ * escape that can build `bg-ctp-` itself: \x, \u, octal, \g \c \p \- or a line
+ * continuation. The parser leaves JSX entities as written; parse those anyway.
+ */
+const MAY_HOLD_SOLID_BG = /bg-ctp-(?:base|mantle|crust|[a-z]*\\)|\\[xu0-7gcp\r\n  -]|&#?[0-9A-Za-z]+;/;
+
+/** What the parser says: literals that set a solid base/mantle/crust background, as written (whitespace kept). */
+function parsedSolidBgClasses(file: string, src: string): string[] {
   return stringsIn(file, src).filter((raw) => SOLID_BG.test(raw.replace(/\s+/g, ' ')));
+}
+
+/** The same answer, parsing only sources that could have one. */
+function solidBgClassesIn(file: string, src: string): string[] {
+  return MAY_HOLD_SOLID_BG.test(src) ? parsedSolidBgClasses(file, src) : [];
 }
 
 /** Every renderer .ts/.tsx source (not tests) literal that sets a solid base/mantle/crust background. */
@@ -179,6 +194,52 @@ describe('gradient theme surfaces (#2095)', () => {
       for (const classes of ['relative\nz-10 bg-ctp-mantle', 'relative\tz-10 bg-ctp-base', 'p-2\nshadow-md bg-ctp-crust', 'p-2\tshadow-md bg-ctp-base']) {
         expect(isTransparent(el(classes)), JSON.stringify(classes)).toBe(false);
       }
+    });
+  });
+
+  describe('skipping the parse loses nothing', () => {
+    it.each([
+      { name: 'a hex escape', file: 'a.ts', src: 'const c = "\\x62g-ctp-base";' },
+      { name: 'a unicode escape', file: 'a.ts', src: 'const c = "bg\\u002Dctp-base";' },
+      { name: 'a braced unicode escape', file: 'a.ts', src: 'const c = "bg-ct\\u{70}-mantle";' },
+      { name: 'an octal escape', file: 'a.ts', src: 'const c = "bg-ctp\\055crust";' },
+      { name: 'identity escapes', file: 'a.ts', src: 'const c = "b\\g-\\ct\\p\\-base";' },
+      { name: 'an escape in the color name', file: 'a.ts', src: 'const c = "bg-ctp-ba\\se";' },
+      { name: 'an LF line continuation', file: 'a.ts', src: 'const c = "bg-ct\\\np-base";' },
+      { name: 'a CR LF line continuation', file: 'a.ts', src: 'const c = "bg-ctp-man\\\r\ntle";' },
+      { name: 'a U+2028 line continuation', file: 'a.ts', src: 'const c = "bg\\ -ctp-base";' },
+      { name: 'an escaped template', file: 'a.ts', src: 'const c = `bg\\x2dctp-base`;' },
+      { name: 'a template middle', file: 'a.ts', src: 'const c = `${x} shadow-lg bg-ctp-mantle ${y}`;' },
+      { name: 'an escaped template tail', file: 'a.ts', src: 'const c = `p-2 ${x} bg-ctp\\x2dcrust`;' },
+      { name: 'a CR LF template', file: 'a.ts', src: 'const c = `relative\r\nbg-ctp-base`;' },
+      { name: 'an escape in a JSX expression', file: 'a.tsx', src: 'const A = <div className={"bg\\u002Dctp-base"} />;' },
+    ])('finds a class written with $name', ({ file, src }) => {
+      const parsed = parsedSolidBgClasses(file, src);
+      expect(parsed).toHaveLength(1);
+      expect(solidBgClassesIn(file, src)).toEqual(parsed);
+    });
+
+    it.each([
+      { name: 'a JSX attribute entity', src: 'const A = <div className="bg-ctp&#45;base" />;' },
+      { name: 'a JSX attribute backslash', src: 'const A = <div className="bg\\x2dctp-base" />;' },
+    ])('leaves $name for the parser to decide', ({ src }) => {
+      expect(MAY_HOLD_SOLID_BG.test(src)).toBe(true);
+      expect(solidBgClassesIn('a.tsx', src)).toEqual(parsedSolidBgClasses('a.tsx', src));
+    });
+
+    it('misses no one-character escape, replacing or splitting any character of a class', () => {
+      const name = 'bg-ctp-base';
+      const escaped = [...Array.from({ length: 128 }, (_, code) => String.fromCharCode(code)), ' ', ' '];
+      const sources = [...name].flatMap((_, at) => escaped.flatMap((ch) => [at, at + 1].map(
+        (rest) => `const c = '${name.slice(0, at)}\\${ch}${name.slice(rest)}';`,
+      )));
+      expect(sources.filter((src) => !MAY_HOLD_SOLID_BG.test(src) && parsedSolidBgClasses('a.ts', src).length > 0)).toEqual([]);
+    });
+
+    it('skips sources that only hold other classes and escapes', () => {
+      const src = 'const a = /\\s+\\./; const b = "one\\ntwo"; const c = `bg-ct${x}p-base bg-ctp-surface0`;';
+      expect(MAY_HOLD_SOLID_BG.test(src)).toBe(false);
+      expect(parsedSolidBgClasses('a.ts', src)).toEqual([]);
     });
   });
 
