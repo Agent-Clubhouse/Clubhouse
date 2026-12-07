@@ -29,13 +29,13 @@ const RISK_GROUPS: { level: PermissionRiskLevel; title: string; help: string; ti
   {
     level: 'elevated',
     title: 'Can change things',
-    help: 'Writes files, runs terminals, processes and agents, or changes agent setup.',
+    help: 'Writes files or plugin data, runs terminals, processes and agents, or changes agent setup.',
     titleClass: 'text-ctp-text',
   },
   {
     level: 'safe',
     title: 'Read only',
-    help: 'Reads state, or keeps to its own storage and UI.',
+    help: 'Reads state or interacts with the UI.',
     titleClass: 'text-ctp-text',
   },
 ];

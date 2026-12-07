@@ -3,6 +3,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 const {
   handleProtocol,
   fromId,
+  ipcMainHandle,
+  fromWebContents,
   mockPorts,
   mockApp,
 } = vi.hoisted(() => {
@@ -17,6 +19,8 @@ const {
   return {
     handleProtocol: vi.fn(),
     fromId: vi.fn(),
+    ipcMainHandle: vi.fn(),
+    fromWebContents: vi.fn(),
     mockPorts,
     mockApp: { isPackaged: false },
   };
@@ -47,6 +51,8 @@ vi.mock('electron', () => {
 
   return {
     app: mockApp,
+    BrowserWindow: { fromWebContents },
+    ipcMain: { handle: ipcMainHandle },
     MessageChannelMain: MockMessageChannelMain,
     session: {
       defaultSession: {
@@ -57,14 +63,17 @@ vi.mock('electron', () => {
   };
 });
 
+import { ipcMain } from 'electron';
 import {
   PLUGIN_ISOLATION_PROBE_ENV,
   PLUGIN_ISOLATION_PROBE_GLOBAL,
+  beginPluginIsolationProbeIpcTap,
   handleProbeSandboxRequest,
   installPluginIsolationProbe,
   isAllowedProbeFrameUrl,
   isPluginIsolationProbeEnabled,
 } from './plugin-isolation-probe';
+import { HOST_SENDER_REFUSED_ERROR, setHostEntryUrl, withHostSender } from './ipc/host-sender';
 import {
   PLUGIN_ISOLATION_PROBE_PORT_CHANNEL,
   PLUGIN_SANDBOX_PROTOCOL_SCHEME,
@@ -183,5 +192,66 @@ describe('plugin-isolation-probe (dormant test-only seam)', () => {
 
     seam.closeAllPorts();
     expect(mockPorts[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps beginPluginIsolationProbeIpcTap dormant when disabled and records+restores when enabled', async () => {
+    const originalHandle = ipcMain.handle;
+    const noopUntap = beginPluginIsolationProbeIpcTap();
+    expect(ipcMain.handle).toBe(originalHandle);
+    noopUntap();
+
+    process.env[PLUGIN_ISOLATION_PROBE_ENV] = '1';
+    setHostEntryUrl('file:///app/index.html');
+    fromWebContents.mockReturnValue({ isDestroyed: () => false });
+
+    const untap = beginPluginIsolationProbeIpcTap();
+    expect(ipcMain.handle).not.toBe(originalHandle);
+    ipcMain.handle(
+      'plugin:safe-mode-active',
+      withHostSender(() => false),
+    );
+    untap();
+    expect(ipcMain.handle).toBe(originalHandle);
+    expect(ipcMainHandle).toHaveBeenCalledWith('plugin:safe-mode-active', expect.any(Function));
+
+    installPluginIsolationProbe();
+
+    const mainFrame: Record<string, unknown> = {
+      url: 'file:///app/index.html',
+      processId: 1,
+      routingId: 1,
+    };
+    const subFrame = {
+      url: 'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html',
+      processId: 2,
+      routingId: 3,
+    };
+    mainFrame.framesInSubtree = [mainFrame, subFrame];
+    fromId.mockReturnValue({
+      isDestroyed: () => false,
+      getType: () => 'window',
+      mainFrame,
+    });
+
+    const seam = (globalThis as unknown as Record<string, {
+      invokeRecordedHandlerAsFrame: (
+        channel: string,
+        webContentsId: number,
+        frameUrl: string,
+        args?: unknown[],
+      ) => Promise<{ ok: true; value: unknown } | { ok: false; error: string }>;
+    }>)[PLUGIN_ISOLATION_PROBE_GLOBAL];
+
+    expect(
+      await seam.invokeRecordedHandlerAsFrame('plugin:safe-mode-active', 7, 'file:///app/index.html'),
+    ).toEqual({ ok: true, value: false });
+
+    expect(
+      await seam.invokeRecordedHandlerAsFrame(
+        'plugin:safe-mode-active',
+        7,
+        'clubhouse-plugin-sandbox://probe-plugin-a/runtime.html',
+      ),
+    ).toEqual({ ok: false, error: HOST_SENDER_REFUSED_ERROR });
   });
 });

@@ -10,6 +10,7 @@ import { sweepHandoffQuarantines } from './services/handoff-quarantine';
 import { scheduleChatMediaPrune } from './services/agent-runtime/chat-media-retention';
 import { scheduleOrphanTranscriptSweep } from './services/agent-runtime/chat-transcript-orphans';
 import { registerAllHandlers } from './ipc';
+import { setHostEntryUrl } from './ipc/host-sender';
 import { startStaleSweep as startPtyStaleSweep, stopStaleSweep as stopPtyStaleSweep } from './services/pty-manager';
 import { cleanupWatchesForWindow, getActiveWatchCount, stopAllWatches } from './services/file-watch-service';
 import { startStaleSweep as startHeadlessStaleSweep, stopStaleSweep as stopHeadlessStaleSweep } from './services/headless-manager';
@@ -45,6 +46,7 @@ import {
   PLUGIN_SANDBOX_PROTOCOL_SCHEME,
 } from '../shared/plugin-protocol-url';
 import {
+  beginPluginIsolationProbeIpcTap,
   installPluginIsolationProbe,
   isPluginIsolationProbeEnabled,
 } from './plugin-isolation-probe';
@@ -330,9 +332,12 @@ app.on('ready', async () => {
   });
 
   setChatFileExpiryCheck(isExpiredMessageFile);
+  setHostEntryUrl(MAIN_WINDOW_WEBPACK_ENTRY);
+  const untapProbeIpc = beginPluginIsolationProbeIpcTap();
   markStartup('register_ipc_start');
   registerAllHandlers();
   markStartup('register_ipc_end');
+  untapProbeIpc();
   // E2E only: a no-op unless unpackaged and asked for (#2490).
   installHelperDeliverySeam();
   // E2E only: dormant isolation container spike probe (#4939).

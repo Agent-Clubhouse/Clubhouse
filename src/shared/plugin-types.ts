@@ -120,12 +120,12 @@ export const PERMISSION_HIERARCHY: Readonly<Partial<Record<PluginPermission, Plu
 
 /**
  * Risk classification for each permission.
- * - safe: read-only or sandboxed operations with minimal blast radius
- * - elevated: write access, cross-boundary operations, or system integration
+ * - safe: read-only or UI-only operations with minimal blast radius
+ * - elevated: write access, persistent storage, cross-boundary operations, or system integration
  * - dangerous: bypasses security boundaries or grants unrestricted control
  */
 export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, PermissionRiskLevel>> = {
-  // safe — read-only or sandboxed
+  // safe — read-only or UI-only
   logging: 'safe',
   theme: 'safe',
   events: 'safe',
@@ -135,10 +135,11 @@ export const PERMISSION_RISK_LEVELS: Readonly<Record<PluginPermission, Permissio
   navigation: 'safe',
   notifications: 'safe',
   sounds: 'safe',
-  storage: 'safe',
   git: 'safe',
 
-  // elevated — write access or system integration
+  // elevated — write access, persistent storage, or system integration
+  // storage writes persistent plugin data on disk and is not yet isolated by caller identity (#1682, #4939).
+  storage: 'elevated',
   files: 'elevated',
   'files.external': 'elevated',
   'files.watch': 'elevated',

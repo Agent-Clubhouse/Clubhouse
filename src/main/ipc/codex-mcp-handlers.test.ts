@@ -5,7 +5,11 @@ import * as path from 'path';
 import * as os from 'os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ home: '', running: false, provider: 'codex-cli', resolve: vi.fn() }));
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => state.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: vi.fn() },
+  app: { getPath: () => state.home, isPackaged: false, on: vi.fn(), once: vi.fn() },
+}));
 vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), watch: vi.fn() }));
 vi.mock('fs/promises', async original => ({ ...await original<typeof import('fs/promises')>() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
@@ -15,12 +19,13 @@ import { IPC } from '../../shared/ipc-channels';
 import type { CodexMcpValuesView } from '../../shared/codex-mcp-values';
 import { clearAgentConfigCache } from '../services/agent-config';
 import { registerAgentSettingsHandlers } from './agent-settings-handlers';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 let root: string, worktree: string, file: string, primary: string, handlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
-let sender: EventEmitter & { mainFrame: object; isDestroyed(): boolean }, event: { sender: typeof sender; senderFrame: object };
+let sender: EventEmitter & { mainFrame: { processId?: number; routingId?: number; url: string }; isDestroyed(): boolean; getType(): string }, event: { sender: typeof sender; senderFrame: object };
 const raw = '# keep model and comments\nmodel="private-model"\n[mcp_servers.a]\ncommand="node" # retained\nfuture={x=1}\n';
 const changes = [{ id: JSON.stringify(['mcp_servers', 'a', 'command']), value: '"new"' }];
 beforeEach(async () => {
-  vi.clearAllMocks(); state.home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'codex-ipc-')));
+  vi.clearAllMocks(); installTestHostEntryUrl(); state.home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'codex-ipc-')));
   root = path.join(state.home, 'project'); worktree = path.join(root, 'agent'); primary = path.join(root, '.clubhouse/agents.json'); file = path.join(worktree, '.codex/config.toml');
   await fs.mkdir(path.dirname(primary), { recursive: true }); await fs.mkdir(path.dirname(file), { recursive: true }); await fs.mkdir(path.join(state.home, '.clubhouse-dev'));
   await fs.writeFile(path.join(state.home, '.clubhouse-dev/projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: root, addedAt: '2026-01-01' }] }));
@@ -28,7 +33,7 @@ beforeEach(async () => {
   await fs.writeFile(file, raw); state.running = false; state.provider = 'codex-cli'; clearAgentConfigCache();
   state.resolve.mockImplementation(async () => ({ id: state.provider, conventions: { settingsFormat: 'toml', mcpConfigFile: '.codex/config.toml' } }));
   handlers = new Map(); vi.mocked(ipcMain.handle).mockImplementation((name, handler) => { handlers.set(name, handler as never); });
-  registerAgentSettingsHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: { processId: 1, routingId: 2 }, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
+  registerAgentSettingsHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: { processId: 1, routingId: 2, url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' }); event = { sender, senderFrame: sender.mainFrame };
 });
 afterEach(async () => { sender.emit('destroyed'); clearAgentConfigCache(); vi.restoreAllMocks(); await fs.rm(state.home, { recursive: true, force: true }); });
 const read = (work = worktree, agent = 'agent') => handlers.get(IPC.AGENT.READ_CODEX_MCP_VALUES)!(event, work, root, agent) as Promise<CodexMcpValuesView>;
@@ -40,11 +45,11 @@ it('writes only the original registered Codex MCP target and accepts no caller d
 });
 it.each(['provider', 'wrong-agent', 'wrong-root', 'subframe'])('refuses %s before source mutation', async kind => {
   if (kind === 'provider') state.provider = 'claude-code'; if (kind === 'subframe') event.senderFrame = {};
-  await expect(read(kind === 'wrong-root' ? root : worktree, kind === 'wrong-agent' ? 'other' : 'agent')).rejects.toThrow();
+  await expect(async () => read(kind === 'wrong-root' ? root : worktree, kind === 'wrong-agent' ? 'other' : 'agent')).rejects.toThrow();
   expect(await fs.readFile(file, 'utf8')).toBe(raw);
 });
 it('keeps read tokens private to their original physical document and retires same-frame navigation', async () => {
-  const view = await read(), otherSender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false });
+  const view = await read(), otherSender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' });
   expect(await save(view.token, changes, { sender: otherSender, senderFrame: otherSender.mainFrame } as typeof event)).toEqual({ status: 'read_retired' });
   sender.emit('did-start-navigation'); expect(await save(view.token)).toEqual({ status: 'read_retired' }); expect(await fs.readFile(file, 'utf8')).toBe(raw);
 });

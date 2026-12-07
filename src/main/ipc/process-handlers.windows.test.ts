@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { EventEmitter } from 'events';
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => os.tmpdir() } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: vi.fn() },
+  app: { getPath: () => os.tmpdir() },
+}));
 vi.mock('../util/shell', () => ({ getShellEnvironment: vi.fn() }));
 vi.mock('../services/plugin-manifest-registry', () => ({ getAllowedCommands: vi.fn(), refreshManifest: vi.fn() }));
 
@@ -12,12 +15,14 @@ import { ipcMain } from 'electron';
 import { getShellEnvironment } from '../util/shell';
 import { getAllowedCommands } from '../services/plugin-manifest-registry';
 import { registerProcessHandlers } from './process-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
 
 describe.runIf(process.platform === 'win32')('plugin process argv on real Windows (#2239)', () => {
   let tmp: string;
   let handler: (...args: any[]) => any;
   beforeEach(async () => {
+    installTestHostEntryUrl();
     tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'plugin argv '));
     vi.mocked(ipcMain.handle).mockImplementation((channel, callback) => {
       if (channel === IPC.PROCESS.EXEC) handler = callback;
@@ -38,7 +43,7 @@ describe.runIf(process.platform === 'win32')('plugin process argv on real Window
       await fs.promises.writeFile(path.join(tmp, command), '@node "%~dp0\\echo args.js" %*\r\n');
     }
     vi.mocked(getAllowedCommands).mockReturnValue([command]);
-    const result = await handler({ sender: new EventEmitter() }, {
+    const result = await handler(createMockHostEvent(), {
       pluginId: 'argv-plugin', command, args: kind === 'exe' ? [script, ...hostile] : hostile,
       projectPath: tmp,
     });
@@ -50,7 +55,7 @@ describe.runIf(process.platform === 'win32')('plugin process argv on real Window
     const command = `tool.${extension}`;
     await fs.promises.writeFile(path.join(tmp, command), `@echo should never run\r\n`);
     vi.mocked(getAllowedCommands).mockReturnValue([command]);
-    const result = await handler({ sender: new EventEmitter() }, {
+    const result = await handler(createMockHostEvent(), {
       pluginId: 'argv-plugin', command, args: ['a&calc'], projectPath: tmp,
     });
     expect(result.exitCode).toBe(1);

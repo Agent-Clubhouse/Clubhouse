@@ -39,6 +39,7 @@ export const safeStorage = {
 
 export const BrowserWindow = {
   getAllWindows: (): unknown[] => [],
+  fromWebContents: (): unknown => null,
 };
 
 export const Notification = class {

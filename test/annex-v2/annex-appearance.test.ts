@@ -29,7 +29,7 @@ const A = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: { getPath: () => A.dir, isPackaged: false, getVersion: () => '0.0.0-harness', getName: () => 'annex-appearance', on: () => {} },
-  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null },
+  BrowserWindow: { getAllWindows: () => [], getFocusedWindow: () => null, fromWebContents: () => ({ isDestroyed: () => false }) },
   safeStorage: { isEncryptionAvailable: () => false },
   ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => { A.handlers.set(channel, handler); }, on: () => {} },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => true }) },
@@ -61,6 +61,7 @@ import { NEW_CHROME_FLAG } from '../../src/shared/chrome-flag';
 import { agentRegistry } from '../../src/main/services/agent-registry';
 import { CLI_TOKEN_HEADER, handleCliRequest, publishCliEndpoint, unpublishCliEndpoint } from '../../src/main/services/cli-endpoint';
 import { registerAgentHandlers } from '../../src/main/ipc/agent-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from '../../src/main/ipc/__test-utils__/mock-host-event';
 import { registerProjectHandlers } from '../../src/main/ipc/project-handlers';
 import { registerAppearanceTools } from '../../src/main/services/clubhouse-mcp/tools/appearance-tools';
 import { callTool } from '../../src/main/services/clubhouse-mcp/tool-registry';
@@ -106,7 +107,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
   /** Lets one from the last step finish. `shows` looks for the new value, so one that's late can't pass for this. */
   const QUIET_MS = 200;
 
-  const ipc = (channel: string, ...args: unknown[]) => A.handlers.get(channel)!({}, ...args);
+  const ipc = (channel: string, ...args: unknown[]) => A.handlers.get(channel)!(createMockHostEvent(), ...args);
   const settle = () => new Promise((r) => setTimeout(r, SETTLE_MS));
   /** Until none has come for a while, so a later count only sees what comes after. */
   const quiet = async () => {
@@ -180,6 +181,7 @@ describe('every appearance change reaches a phone as a snapshot', () => {
   const currentProjectIconFile = async () => (await projectStore.iconFilePath((await projectStore.list()).find(p => p.id === projectId)!.icon!))!;
 
   beforeAll(async () => {
+    installTestHostEntryUrl();
     registerAgentHandlers();
     registerProjectHandlers();
     registerAppearanceTools();

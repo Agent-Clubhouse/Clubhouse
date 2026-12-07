@@ -10,7 +10,7 @@
  *
  * Makes no product behavior changes and does not load any real plugin files.
  */
-import { app, MessageChannelMain, session, webContents } from 'electron';
+import { app, ipcMain, MessageChannelMain, session, webContents } from 'electron';
 import {
   PLUGIN_ISOLATION_PROBE_PORT_CHANNEL,
   PLUGIN_SANDBOX_PROTOCOL_SCHEME,
@@ -257,6 +257,45 @@ export function handleProbeSandboxRequest(url: string): Response {
   return buildResponse();
 }
 
+type RecordedInvokeHandler = (
+  event: Electron.IpcMainInvokeEvent,
+  ...args: unknown[]
+) => unknown;
+
+const probeRecordedHandlers = new Map<string, RecordedInvokeHandler>();
+
+/**
+ * Temporarily tap `ipcMain.handle` around `registerAllHandlers()` when the
+ * probe is active so the E2E spec can dispatch realistic subframe events
+ * directly against the real registered main-process handlers.
+ *
+ * Completely dormant (returns a no-op without touching `ipcMain`) unless
+ * unpackaged and `CLUBHOUSE_TEST_PLUGIN_ISOLATION_PROBE=1`.
+ */
+export function beginPluginIsolationProbeIpcTap(): () => void {
+  if (!isPluginIsolationProbeEnabled()) {
+    return () => {};
+  }
+  probeRecordedHandlers.clear();
+  const origHandle = ipcMain.handle.bind(ipcMain);
+  const descriptor = Object.getOwnPropertyDescriptor(ipcMain, 'handle');
+  ipcMain.handle = ((channel: string, listener: RecordedInvokeHandler) => {
+    probeRecordedHandlers.set(channel, listener);
+    return origHandle(channel, listener);
+  }) as typeof ipcMain.handle;
+
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    if (descriptor) {
+      Object.defineProperty(ipcMain, 'handle', descriptor);
+    } else {
+      delete (ipcMain as unknown as Record<string, unknown>).handle;
+    }
+  };
+}
+
 export function installPluginIsolationProbe(): void {
   if (!isPluginIsolationProbeEnabled()) return;
 
@@ -288,6 +327,43 @@ export function installPluginIsolationProbe(): void {
       });
       target.postMessage(PLUGIN_ISOLATION_PROBE_PORT_CHANNEL, { boundPluginId }, [port2]);
       return true;
+    },
+    async invokeRecordedHandlerAsFrame(
+      channel: string,
+      webContentsId: number,
+      frameUrl: string,
+      args: unknown[] = [],
+    ): Promise<{ ok: true; value: unknown } | { ok: false; error: string }> {
+      const handler = probeRecordedHandlers.get(channel);
+      if (!handler) {
+        return { ok: false, error: `No recorded IPC handler for ${channel}` };
+      }
+      const target = webContents.fromId(webContentsId);
+      if (!target || target.isDestroyed()) {
+        return { ok: false, error: 'Target webContents unavailable' };
+      }
+      const mainFrame = target.mainFrame;
+      const targetFrame = mainFrame.url === frameUrl
+        ? mainFrame
+        : mainFrame.framesInSubtree.find((frame) => frame.url === frameUrl);
+      if (!targetFrame) {
+        return { ok: false, error: `Target frame not found: ${frameUrl}` };
+      }
+      const event = {
+        sender: target,
+        senderFrame: targetFrame,
+        processId: targetFrame.processId,
+        frameId: targetFrame.routingId,
+      } as unknown as Electron.IpcMainInvokeEvent;
+      try {
+        const value = await handler(event, ...args);
+        return { ok: true, value };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     },
     closeAllPorts(): void {
       for (const port of openPorts) {

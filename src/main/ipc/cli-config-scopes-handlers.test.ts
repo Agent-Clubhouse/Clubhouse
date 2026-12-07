@@ -4,7 +4,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ home: '', read: vi.fn(), remoteRead: vi.fn() }));
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() }, app: { getPath: () => state.home, isPackaged: false, on: vi.fn(), once: vi.fn() } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: vi.fn() },
+  app: { getPath: () => state.home, isPackaged: false, on: vi.fn(), once: vi.fn() },
+}));
 vi.mock('fs', async original => ({ ...await original<typeof import('fs')>(), watch: vi.fn() }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/cli-config-scopes', () => ({ readCliConfigScopes: (...args: unknown[]) => state.read(...args) }));
@@ -12,17 +16,19 @@ vi.mock('../services/annex-client', () => ({ remoteAgentSettings: { readCliConfi
 import { ipcMain } from 'electron';
 import { clearAgentConfigCache } from '../services/agent-config';
 import { registerCliConfigScopesHandlers } from './cli-config-scopes-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
 let project: string, primary: string, invoke: (...args: unknown[]) => Promise<unknown>;
-let sender: EventEmitter & { mainFrame: object; isDestroyed(): boolean }, event: { sender: typeof sender; senderFrame: object };
+let sender: EventEmitter & { mainFrame: { url: string }; isDestroyed(): boolean; getType(): string }, event: { sender: typeof sender; senderFrame: object };
 beforeEach(async () => {
-  vi.clearAllMocks(); state.home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-config-ipc-'))); project = path.join(state.home, 'project'); primary = path.join(project, '.clubhouse/agents.json');
+  vi.clearAllMocks(); installTestHostEntryUrl(); state.home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cli-config-ipc-'))); project = path.join(state.home, 'project'); primary = path.join(project, '.clubhouse/agents.json');
   await fs.mkdir(path.dirname(primary), { recursive: true }); await fs.mkdir(path.join(state.home, '.clubhouse-dev'));
   await fs.writeFile(path.join(state.home, '.clubhouse-dev/projects.json'), JSON.stringify({ version: 1, projects: [{ id: 'project', name: 'Project', path: project, addedAt: '2026-01-01' }] }));
   await fs.writeFile(primary, JSON.stringify([{ id: 'agent', name: 'Saved agent', color: 'blue', createdAt: '2026-01-01', worktreePath: project, orchestrator: 'codex-cli' }]));
   clearAgentConfigCache(); state.read.mockResolvedValue({ status: 'ok', scopes: [] }); state.remoteRead.mockResolvedValue({ status: 'ok', scopes: [] });
   vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => { if (channel === IPC.AGENT.READ_CLI_CONFIG_SCOPES) invoke = handler as never; });
-  registerCliConfigScopesHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false }); event = { sender, senderFrame: sender.mainFrame };
+  registerCliConfigScopesHandlers(); sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' }); event = { sender, senderFrame: sender.mainFrame };
 });
 afterEach(async () => { clearAgentConfigCache(); await fs.rm(state.home, { recursive: true, force: true }); });
 it.each(['claude-code', 'codex-cli', 'copilot-cli'])('reads only main-resolved %s for the selected registered agent', async provider => {
@@ -30,7 +36,12 @@ it.each(['claude-code', 'codex-cli', 'copilot-cli'])('reads only main-resolved %
   expect(sender.listenerCount('did-start-navigation')).toBe(0); expect(sender.listenerCount('destroyed')).toBe(0);
 });
 it.each(['project', 'agent', 'subframe', 'disposed'])('refuses an invalid %s without global file reads', async kind => {
-  if (kind === 'subframe') event.senderFrame = {};
+  if (kind === 'subframe') {
+    event.senderFrame = {};
+    await expect(async () => invoke(event, project, 'agent')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(state.read).not.toHaveBeenCalled();
+    return;
+  }
   if (kind === 'disposed') { const rows = JSON.parse(await fs.readFile(primary, 'utf8')); rows[0].disposedAt = '2026-01-02'; await fs.writeFile(primary, JSON.stringify(rows)); }
   expect(await invoke(event, kind === 'project' ? state.home : project, kind === 'agent' ? 'other' : 'agent')).toEqual({ status: 'unavailable', scopes: [] }); expect(state.read).not.toHaveBeenCalled();
 });
