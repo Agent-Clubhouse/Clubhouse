@@ -42,7 +42,7 @@
     "src/main/services/auto-update-apply.test.ts": 1,
     "src/main/services/auto-update-download-interrupt.test.ts": 1,
     "src/main/services/auto-update-service.test.ts": 2,
-    "src/main/services/clubhouse-mcp/bridge-server.test.ts": 7,
+    "src/main/services/clubhouse-mcp/bridge-server.test.ts": 1,
     "src/main/services/clubhouse-mcp/tools/connection-tools.test.ts": 4,
     "src/main/services/clubhouse-mcp/tools/dispatcher-delivery.test.ts": 1,
     "src/main/services/clubhouse-mcp/tools/helper-tools.test.ts": 2,
