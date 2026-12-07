@@ -432,41 +432,90 @@ describe('PluginBroker scoped data methods (#4939 step 5)', () => {
 
   describe('reserved namespaces (_system, _agentconfig:)', () => {
     it('makes _system and _agentconfig: unreachable via port minting, storage, settings, and cross-plugin workspace', async () => {
+      // Seed real _system KV on disk (valid path on all OSes). Do NOT create
+      // `_agentconfig:plugin-b` on disk because `:` is invalid in Windows paths;
+      // assert via spies that neither broker storage nor workspace ever touches
+      // a reserved namespace path.
       await pluginStorage.writeKey({ pluginId: '_system', scope: 'global', key: 'app-enabled', value: ['plugin-a'] });
-      await pluginStorage.writeKey({ pluginId: '_agentconfig:plugin-b', scope: 'project', key: 'injected-skills', value: ['s1'], projectPath: projectADir });
 
       for (const reserved of ['_system', '_agentconfig:plugin-a', '_agentconfig:plugin-b', '_agentconfig', '_private']) {
         manifests.set(reserved, makeManifest(reserved, ['storage', 'files', 'workspace', 'workspace.shared']));
         expect(() => broker.mintPort({ pluginId: reserved })).toThrow();
       }
 
-      manifests.set('plugin-a', makeManifest('plugin-a', ['storage', 'files', 'workspace', 'workspace.cross-plugin']));
-      const portA = broker.mintPort({ pluginId: 'plugin-a', projectId: 'proj-a' });
+      const resolveRealPathSpy = vi.fn(async (p: string) => path.resolve(p));
+      const guardedBroker = new PluginBroker({
+        enabled: true,
+        createChannel: () => createInMemoryChannelPair().channel,
+        liveness: {
+          isSafeModeActive: () => false,
+          isExternalPluginsEnabled: () => true,
+          getManifest: (id) => manifests.get(id),
+          isBuiltinPlugin: () => false,
+          isPluginEnabled: (pluginId, projectId) => {
+            if (!manifests.has(pluginId)) return false;
+            if (projectId !== undefined) {
+              return projectEnabledMap.get(projectId)?.has(pluginId) ?? false;
+            }
+            return true;
+          },
+          isPluginPendingApproval: () => false,
+        },
+      });
+      const guardedHandle = registerPluginBrokerDataMethods(guardedBroker, {
+        getHomeDir: () => homeDir,
+        listProjects: async () => projects,
+        getManifest: (id) => manifests.get(id),
+        isPluginEnabledInProject: async (pluginId, projectId) =>
+          projectEnabledMap.get(projectId)?.has(pluginId) ?? false,
+        resolveRealPath: resolveRealPathSpy,
+      });
 
-      // Cannot reach _system or _agentconfig via storage smuggling
-      const sysRead = await sendRpc(
-        portA.port,
-        'storage.global.read',
-        { key: 'app-enabled', pluginId: '_system' },
-        { pluginId: '_system' },
-      );
-      expect(sysRead.ok && sysRead.result).toBeUndefined();
+      const readKeySpy = vi.spyOn(pluginStorage, 'readKey');
 
-      const acRead = await sendRpc(
-        portA.port,
-        'storage.project.read',
-        { key: 'injected-skills', pluginId: '_agentconfig:plugin-b' },
-        { pluginId: '_agentconfig:plugin-b' },
-      );
-      expect(acRead.ok && acRead.result).toBeUndefined();
+      try {
+        manifests.set('plugin-a', makeManifest('plugin-a', ['storage', 'files', 'workspace', 'workspace.cross-plugin']));
+        const portA = guardedBroker.mintPort({ pluginId: 'plugin-a', projectId: 'proj-a' });
 
-      // Cannot reach _system or _agentconfig via workspace.forPlugin even if a stale manifest exists
-      for (const reserved of ['_system', '_agentconfig:plugin-b', '_agentconfig']) {
-        const wsRes = await sendRpc(portA.port, 'workspace.forPlugin.readFile', {
-          targetPluginId: reserved,
-          relativePath: 'any.txt',
-        });
-        expect(wsRes).toMatchObject({ ok: false, error: { code: 'namespace_violation' } });
+        // Cannot reach _system or _agentconfig via storage smuggling — main always
+        // ignores request/envelope pluginId and scopes strictly to port pluginId.
+        const sysRead = await sendRpc(
+          portA.port,
+          'storage.global.read',
+          { key: 'app-enabled', pluginId: '_system' },
+          { pluginId: '_system' },
+        );
+        expect(sysRead.ok && sysRead.result).toBeUndefined();
+
+        const acRead = await sendRpc(
+          portA.port,
+          'storage.project.read',
+          { key: 'injected-skills', pluginId: '_agentconfig:plugin-b' },
+          { pluginId: '_agentconfig:plugin-b' },
+        );
+        expect(acRead.ok && acRead.result).toBeUndefined();
+
+        // Confirm pluginStorage.readKey was only ever called for plugin-a, never a reserved namespace
+        expect(readKeySpy).toHaveBeenCalled();
+        for (const [req] of readKeySpy.mock.calls) {
+          expect(req.pluginId).toBe('plugin-a');
+        }
+
+        // Cannot reach _system or _agentconfig via workspace.forPlugin even if a stale manifest exists,
+        // and refusal must occur BEFORE any filesystem resolution.
+        resolveRealPathSpy.mockClear();
+        for (const reserved of ['_system', '_agentconfig:plugin-b', '_agentconfig']) {
+          const wsRes = await sendRpc(portA.port, 'workspace.forPlugin.readFile', {
+            targetPluginId: reserved,
+            relativePath: 'any.txt',
+          });
+          expect(wsRes).toMatchObject({ ok: false, error: { code: 'namespace_violation' } });
+        }
+        expect(resolveRealPathSpy).not.toHaveBeenCalled();
+      } finally {
+        readKeySpy.mockRestore();
+        guardedHandle.watchRegistry.stopAll();
+        guardedBroker.revokeAll('manual');
       }
     });
   });
