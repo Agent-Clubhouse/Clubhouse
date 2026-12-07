@@ -15,6 +15,7 @@
  *
  * The files are read by ESLint's parser (lintFiles), not by this test.
  */
+import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import { ESLint, type Rule } from 'eslint';
 import tseslint from 'typescript-eslint';
@@ -34,6 +35,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/agent-runtime/chat-sent-files.ts === user': 1,
   'src/main/services/agent-runtime/chat-sent-files.ts === annex': 1,
   'src/main/services/app-event-bus.ts === user': 1,
+  // The bridge finds the chat event for the message it just sent; it grants nothing.
+  'src/main/services/voice/dispatcher-bridge.ts !== voice': 1,
   'src/main/services/app-event-bus.ts === annex': 1,
   // Display only: who a message reads as from. Grants nothing.
   'src/shared/chat/message-routing.ts === user': 1,
@@ -54,20 +57,58 @@ const REVIEWED: Record<string, number> = {
 };
 
 type Node = TSESTree.Node;
-const unwrap = (n: Node): Node => (n.type === 'ChainExpression' || n.type === 'TSAsExpression' || n.type === 'TSNonNullExpression' ? unwrap(n.expression) : n);
-function isSourceValue(n: Node): boolean {
-  const u = unwrap(n);
-  return (u.type === 'Identifier' && /source$/i.test(u.name))
-    || (u.type === 'MemberExpression' && !u.computed && u.property.type === 'Identifier' && u.property.name === 'source');
-}
+const unwrap = (n: Node): Node => (n.type === 'ChainExpression' || n.type === 'TSAsExpression' || n.type === 'TSNonNullExpression' || n.type === 'TSSatisfiesExpression' ? unwrap(n.expression) : n);
 const sourceLiteral = (n: Node | null | undefined): string | undefined => (n?.type === 'Literal' && typeof n.value === 'string' && SOURCES.has(n.value) ? n.value : undefined);
+const isSourceKey = (key: Node): boolean => (key.type === 'Identifier' && key.name === 'source') || (key.type === 'Literal' && key.value === 'source');
 
-/** Reports `x.source === 'user'`, `switch (source) { case 'user' }` and `['user', …].includes(source)`. */
+/**
+ * Reports a message source compared with a source literal:
+ *
+ * - `x.source === 'user'`, `x['source'] !== 'annex'`, `source === 'voice'`;
+ * - the same through a destructured rename (`const { source: from } = msg`);
+ * - `switch (source) { case 'user': … }`;
+ * - `['user', 'annex'].includes(source)`, and `.includes` or `.has` on a
+ *   const array or Set of source literals declared in the same file.
+ *
+ * Known blind spots, reviewed by hand instead: a set built from a variable
+ * (provider-move-bootstrap's `new Set(MESSAGE_SOURCES)` admits every source on
+ * purpose), a source passed into a function under another parameter name, a
+ * list imported from another file, and comparisons in renderer stores that key
+ * on a message object without reading `source`.
+ */
 const gatesRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
   create(context) {
     const report = (node: unknown, text: string) => context.report({ node: node as Rule.Node, message: text });
+    const aliases = new Set<string>();
+    const lists = new Map<string, string[]>();
+    const isSourceValue = (n: Node): boolean => {
+      const u = unwrap(n);
+      if (u.type === 'Identifier') return /source$/i.test(u.name) || aliases.has(u.name);
+      if (u.type !== 'MemberExpression') return false;
+      return u.computed ? isSourceKey(u.property) : (u.property.type === 'Identifier' && u.property.name === 'source');
+    };
+    const literalsOf = (n: Node): string[] | undefined => {
+      const u = unwrap(n);
+      if (u.type === 'ArrayExpression') return u.elements.map((e) => sourceLiteral(e as Node)).filter((v): v is string => !!v);
+      if (u.type === 'NewExpression' && u.callee.type === 'Identifier' && u.callee.name === 'Set' && u.arguments[0]) return literalsOf(u.arguments[0] as Node);
+      if (u.type === 'Identifier') return lists.get(u.name);
+      return undefined;
+    };
     return {
+      ObjectPattern(raw: unknown) {
+        for (const prop of (raw as TSESTree.ObjectPattern).properties) {
+          if (prop.type !== 'Property' || !isSourceKey(prop.key)) continue;
+          const value = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+          if (value.type === 'Identifier') aliases.add(value.name);
+        }
+      },
+      VariableDeclarator(raw: unknown) {
+        const n = raw as TSESTree.VariableDeclarator;
+        if (n.id.type !== 'Identifier' || !n.init) return;
+        const literals = literalsOf(n.init);
+        if (literals?.length) lists.set(n.id.name, literals);
+      },
       BinaryExpression(raw: unknown) {
         const n = raw as TSESTree.BinaryExpression;
         if (!['===', '!==', '==', '!='].includes(n.operator)) return;
@@ -84,21 +125,39 @@ const gatesRule: Rule.RuleModule = {
       CallExpression(raw: unknown) {
         const n = raw as TSESTree.CallExpression;
         const callee = unwrap(n.callee);
-        if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier' || callee.property.name !== 'includes') return;
-        if (!n.arguments[0] || !isSourceValue(n.arguments[0])) return;
-        const list = unwrap(callee.object);
-        if (list.type !== 'ArrayExpression') return;
-        for (const e of list.elements) { const literal = sourceLiteral(e as Node); if (literal) report(n, `includes ${literal}`); }
+        if (callee.type !== 'MemberExpression' || callee.property.type !== 'Identifier') return;
+        const method = callee.property.name;
+        if ((method !== 'includes' && method !== 'has') || !n.arguments[0] || !isSourceValue(n.arguments[0] as Node)) return;
+        for (const literal of literalsOf(callee.object) ?? []) report(n, `${method} ${literal}`);
       },
     };
   },
 };
 
+/**
+ * Only files that could hold a gate are parsed: they name `source` and quote
+ * a source literal. Listed by git (names only); this test reads no file.
+ */
+function candidateFiles(): string[] {
+  const list = (args: string[]) => {
+    try {
+      return execFileSync('git', ['grep', '-l', ...args, '--', 'src/*.ts', 'src/*.tsx'], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).split('\n').filter(Boolean);
+    } catch {
+      // telemetry-exempt: git grep exits 1 when nothing matches.
+      return [];
+    }
+  };
+  const quoted = new Set(list(['-E', `['"\`](${MESSAGE_SOURCES.join('|')})['"\`]`]));
+  return list(['-i', '-e', 'source'])
+    .filter((f) => quoted.has(f))
+    .filter((f) => !/\.test\.tsx?$/.test(f) && !/(^|\/)(__fixtures__|fixtures|test)\//.test(f))
+    .map((f) => path.join(root, f));
+}
+
 const scan = new ESLint({
   cwd: root,
   overrideConfigFile: true,
   overrideConfig: [
-    { ignores: ['**/*.test.ts', '**/*.test.tsx', '**/__fixtures__/**', '**/fixtures/**', '**/test/**'] },
     {
       files: ['**/*.ts', '**/*.tsx'],
       languageOptions: { parser: tseslint.parser as never },
@@ -110,7 +169,9 @@ const scan = new ESLint({
 
 describe('message-source gates', () => {
   it('every comparison of a message source with a literal is reviewed, and only display reads voice', async () => {
-    const results = await scan.lintFiles([path.join(root, 'src')]);
+    const files = candidateFiles();
+    expect(files.length).toBeGreaterThan(5);
+    const results = await scan.lintFiles(files);
     const found: Record<string, number> = {};
     for (const r of results) {
       expect(r.fatalErrorCount, r.filePath).toBe(0);
@@ -118,8 +179,11 @@ describe('message-source gates', () => {
       for (const m of r.messages) if (m.ruleId === 'gates/source') found[`${file} ${m.message}`] = (found[`${file} ${m.message}`] ?? 0) + 1;
     }
     expect(found).toEqual(REVIEWED);
-    expect(Object.keys(found).filter((k) => / voice$/.test(k))).toEqual(['src/shared/chat/message-routing.ts === voice']);
-  }, 60_000);
+    expect(Object.keys(found).filter((k) => / voice$/.test(k)).sort()).toEqual([
+      'src/main/services/voice/dispatcher-bridge.ts !== voice',
+      'src/shared/chat/message-routing.ts === voice',
+    ]);
+  }, 20_000);
 
   it('shows spoken words as the person\'s own, which is display only', () => {
     expect(messageDisplay({ source: 'voice', text: 'turn the lights off' })).toEqual({ from: 'you', text: 'turn the lights off' });
