@@ -41,7 +41,7 @@ import {
  * Worktree-relative paths (git's `/` separators) of every config file a
  * provider has Clubhouse write: each provider's `conventions.mcpConfigFile`
  * and its hooks file (`configDir` + `hooksFile ?? localSettingsFile`).
- * clubhouse-owned-files.test.ts checks this against the providers.
+ * clubhouse-owned-files.git.test.ts checks this against the providers.
  */
 export const CLUBHOUSE_WRITTEN_FILES: readonly string[] = [
   '.mcp.json',                    // Claude Code MCP
