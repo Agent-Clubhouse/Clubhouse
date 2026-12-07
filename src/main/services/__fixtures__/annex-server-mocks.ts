@@ -10,6 +10,7 @@
  * are cleared by mockReset; each suite's beforeEach sets the ones it needs.
  */
 import { vi } from 'vitest';
+import './annex-server-common-mocks';
 
 // Hoisted factories shared by vi.mock blocks below (no TDZ risk during module load).
 const { mockBonjourService, mockBonjour, hostOpMock, stagedHostOpMock } = vi.hoisted(() => {
@@ -35,10 +36,8 @@ vi.mock('../human-group-roles', async (original) => ({
 vi.mock('../annex-notification-settings-host', () => ({ createAnnexNotificationSettingsRead: () => vi.fn() }));
 vi.mock('../annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: () => vi.fn() }));
 vi.mock('../annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => vi.fn() }));
-vi.mock('../mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
 vi.mock('../mobile-handoff-reads', () => ({ listMobileHandoffs: vi.fn(), mobileHandoffTargets: vi.fn() }));
 vi.mock('../annex-agent-launch-catalog-host', () => ({ createAnnexAgentLaunchCatalog: () => ({ read: vi.fn() }) }));
-vi.mock('../annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 vi.mock('../annex-actions-host', () => ({ annexActions: { catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 vi.mock('../annex-helper-settings-host', () => ({ annexHelperSettings: { read: vi.fn(), admission: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 vi.mock('../delete-patch-artifact-host', () => ({ hostDeletePatchArtifacts: () => ({ read: vi.fn(), assertAvailable: vi.fn() }) }));
@@ -61,46 +60,15 @@ vi.mock('../handoff-artifact-host', () => {
     artifactPeerOwner: owner,
   };
 });
-vi.mock('../remote-agent-changes', () => ({ readRemoteAgentChanges: vi.fn() }));
-vi.mock('../remote-agent-details', () => ({ readRemoteAgentDetails: vi.fn() }));
-vi.mock('../remote-agent-settings', () => ({ readRemoteAgentSettings: vi.fn() }));
 vi.mock('../project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => ({ groups: vi.fn(() => []), onChange: () => () => {} }) }));
-vi.mock('../project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
-vi.mock('../agent-runtime/chat-sent-files', async (original) => ({
-  ...await original<typeof import('../agent-runtime/chat-sent-files')>(),
-  readSentFile: vi.fn(),
-}));
-vi.mock('../group-project-network', () => ({
-  receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
-  receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
-  receiveGroupProjectChanged: vi.fn(),
-  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
-}));
-vi.mock('../handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
-vi.mock('../handoff-host', () => ({ receiveNetworkHandoff: vi.fn(), receiveHandoffTransfer: vi.fn() }));
-vi.mock('../group-project-host', async () =>
-  (await import('../__tests__/group-project-host-passthrough')).passthroughHostModule());
 vi.mock('../clubhouse-mcp/tools/annex-network-tools', () => ({ setAnnexNetworkToolHost: vi.fn() }));
-vi.mock('../annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
 vi.mock('../annex-devices', () => ({ listDevices: (): ReturnType<typeof import('../annex-devices').listDevices> => [], removeDevice: () => false }));
-vi.mock('../annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
-vi.mock('../agent-runtime/chat-files', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../agent-runtime/chat-files')>(),
-  agentFolders: vi.fn(async () => ['/test/project/.clubhouse/agents/a', '/test/project']),
-}));
-vi.mock('../mobile-helper-requests', () => ({
-  buildMobileHelperRequests: vi.fn(() => []),
-  runHelperCommand: vi.fn(async () => ({ requestId: 'hstart_1', kind: 'start', declined: true })),
-}));
 vi.mock('../annex-network-profile', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../annex-network-profile')>();
   return { ...actual, annexNetworkProfile: vi.fn(() => ({ host: '127.0.0.1', advertise: true })) };
 });
 vi.mock('bonjour-service', () => ({
   default: vi.fn().mockImplementation(() => mockBonjour),
-}));
-vi.mock('../log-service', () => ({
-  appLog: vi.fn(),
 }));
 vi.mock('../agent-delete', () => ({
   deleteAgent: vi.fn(),
@@ -196,14 +164,6 @@ vi.mock('../group-project-registry', () => ({
     update: vi.fn().mockResolvedValue(null),
     onChange: vi.fn().mockReturnValue(() => {}),
   },
-}));
-vi.mock('../group-project-bulletin', () => ({
-  getBulletinBoard: vi.fn().mockReturnValue({
-    getDigest: vi.fn().mockResolvedValue([]),
-    getTopicMessages: vi.fn().mockResolvedValue([]),
-    getAllMessages: vi.fn().mockResolvedValue([]),
-    postMessage: vi.fn().mockResolvedValue({ id: 'msg_1', sender: 'test', topic: 'test', body: 'test', timestamp: new Date().toISOString() }),
-  }),
 }));
 vi.mock('../group-project-roles', async (original) => ({
   ...await original<typeof import('../group-project-roles')>(),
