@@ -18,7 +18,7 @@ vi.mock('../src/main/util/shell', () => ({ getShellEnvironment: () => ({}), read
 
 import { VoiceApiKey } from '../src/main/services/voice/voice-credentials';
 import { createLiveSession, LiveSessionError, LIVE_MODEL, type LiveSession, type LiveSessionDeps, type LiveSocket } from '../src/main/services/voice/live-session';
-import type { LiveServerEvent } from '../src/main/services/voice/live-protocol';
+import { LIVE_EVENT_MAX_BYTES, type LiveServerEvent } from '../src/main/services/voice/live-protocol';
 
 // Key-shaped and SDP-shaped sentinels. Fake values only.
 const MARK = 'LIVESENTINEL';
@@ -113,8 +113,10 @@ function collect(session: LiveSession): LiveServerEvent[] {
 class FakeSocket extends EventEmitter {
   sent: Array<Record<string, unknown>> = [];
   closes = 0;
+  /** Whether close() is answered with a 'close' event (a real socket that is still connecting may not). */
+  answersClose = true;
   send(data: string): void { this.sent.push(JSON.parse(data)); }
-  close(): void { this.closes++; queueMicrotask(() => this.emit('close', 1000)); }
+  close(): void { this.closes++; if (this.answersClose) queueMicrotask(() => this.emit('close', 1000)); }
   terminate(): void { this.close(); }
   message(event: Record<string, unknown>): void { this.emit('message', Buffer.from(JSON.stringify(event))); }
 }
@@ -271,6 +273,8 @@ describe('the control socket after the end', () => {
 
   it('an open that arrives after close() during attach does not reopen the session', async () => {
     const socket = new FakeSocket();
+    // No 'close' event comes back first, so the late 'open' itself has to be refused.
+    socket.answersClose = false;
     const session = await sessionOver(socket);
     const attaching = session.attach();
     await session.close();
@@ -279,6 +283,7 @@ describe('the control socket after the end', () => {
     expect(err).toBeInstanceOf(LiveSessionError);
     expect(session.status).toBe('closed');
     expect(() => session.appendCommentary('item_1', 'x')).toThrow(LiveSessionError);
+    expect(socket.closes).toBe(2);
   });
 
   it('a second close() while closing waits for the same end', async () => {
@@ -309,6 +314,29 @@ describe('commentary', () => {
     const content = String(socket.sent.at(-1)?.content);
     expect(content).toBe('a'.repeat(1999));
     expect(content).not.toMatch(/[\uD800-\uDBFF]$/);
+  });
+});
+
+describe('size limits', () => {
+  it('ends the control socket on a frame larger than an event may be', async () => {
+    fake.onAttach = (ws) => ws.send('x'.repeat(LIVE_EVENT_MAX_BYTES + 4096));
+    const session = await createLiveSession(OFFER, { instructions: '' }, deps());
+    const ended = new Promise((resolve) => session.onClosed(resolve));
+    await session.attach();
+    expect(await ended).toEqual({ reason: 'connection_lost' });
+  });
+
+  it.each([[201, 'bad_answer'], [400, 'create_failed']] as const)('stops reading an oversized %i body and cancels the rest', async (status, code) => {
+    const cancel = vi.fn();
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) { sent += 16 * 1024; controller.enqueue(new Uint8Array(16 * 1024).fill(0x61)); },
+      cancel,
+    });
+    const err = await createLiveSession(OFFER, { instructions: '' }, deps({ fetch: (async () => new Response(body, { status })) as typeof fetch })).catch((e) => e);
+    expect((err as LiveSessionError).code).toBe(code);
+    expect(cancel).toHaveBeenCalled();
+    expect(sent).toBeLessThan(512 * 1024);
   });
 });
 
@@ -402,14 +430,25 @@ describe('redaction (the key, Authorization and SDP never leave in logs or error
     expect(log.mock.calls.some((c) => c[2] === 'Live session event listener failed')).toBe(true);
   });
 
+  it('a listener that throws on session.closed, with a key of any shape', async () => {
+    const socket = new FakeSocket();
+    const session = await attachedOver(socket, { resolveKey: () => new VoiceApiKey(ODD_KEY) });
+    session.onEvent((e) => { if (e.type === 'session.closed') throw new Error(`closing broke near ${ODD_KEY}`); });
+    socket.message({ type: 'session.closed', event_id: 'end', reason: 'expired' });
+    expect(session.status).toBe('closed');
+    expect(log.mock.calls.some((c) => c[2] === 'Live session event listener failed')).toBe(true);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(MARK);
+  });
+
   it('drops the key when the session ends', async () => {
     const socket = new FakeSocket();
-    const session = await attachedOver(socket);
+    const session = await attachedOver(socket, { resolveKey: () => new VoiceApiKey(ODD_KEY) });
     socket.message({ type: 'session.closed', event_id: 'end', reason: 'expired' });
     expect(session.status).toBe('closed');
     // The session object, the only holder of the key, lets go of it.
     expect(Reflect.get(session, 'key')).toBeNull();
-    socket.emit('error', new Error(`late error ${KEY}`));
+    // A key of no known shape: only the exact-value pass could catch it, and the key is gone.
+    socket.emit('error', new Error(`late error ${ODD_KEY}`));
     expect(JSON.stringify(log.mock.calls)).not.toContain(MARK);
   });
 

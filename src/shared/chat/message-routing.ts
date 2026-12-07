@@ -91,6 +91,8 @@ function shown(part: RoutedMessagePart): RoutedMessagePart {
 export function messageDisplay(message: { source: MessageSource; text: string; routed?: RoutedMessagePart[] }): MessageDisplay {
   const { source, text, routed } = message;
   if (source === 'user' || source === 'annex') return { from: 'you', text };
+  // What the person said aloud is theirs too. Display only: it grants nothing.
+  if (source === 'voice') return { from: 'you', text };
   if (routed?.length) return { from: 'others', parts: routed.map(shown) };
   if (source === 'system' || source === 'action') return { from: 'others', parts: [{ fromClubhouse: true, text }] };
   if (source === 'group_project') return { from: 'others', parts: [{ text }] };
