@@ -23,14 +23,14 @@ const port: FolderSettingsPort = {
   status: (h, t, o) => window.clubhouse.annexClient.folderSettingOutcome(h, t, o),
 };
 
-interface Intent { operation: string; receipt?: FolderSettingReceipt }
+interface Intent { operation: string; receipt?: FolderSettingReceipt; checked?: boolean }
 /** The last operation per setting, kept across remounts so a lost reply can still be checked. Never resubmitted. */
 const intents = new Map<string, Intent>();
 export function clearFolderSettingIntentsForTesting() { intents.clear(); }
 const rowKey = (host: string, target: FolderSettingTarget) => JSON.stringify([host, target]);
 
-function FolderSettingEditor({ host, row, label, generation, connected, api, onSaved }: {
-  host: string; row: FolderSettingRow; label: string; generation: string; connected: boolean; api: FolderSettingsPort; onSaved: () => Promise<void>;
+function FolderSettingEditor({ host, row, label, generation, connected, stale, api, onSaved }: {
+  host: string; row: FolderSettingRow; label: string; generation: string; connected: boolean; stale: boolean; api: FolderSettingsPort; onSaved: () => Promise<void>;
 }) {
   const key = rowKey(host, row.target), lifetime = JSON.stringify([key, generation, connected]);
   const [draft, setDraft] = useState(row.value);
@@ -42,6 +42,10 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
   if (owner.current.lifetime !== lifetime) owner.current = { lifetime, token: Symbol() };
   const token = owner.current.token, live = (t: symbol) => owner.current.token === t;
   const intent = intents.get(key);
+  const unresolved = intent && (!intent.receipt || intent.receipt.state === 'pending' || intent.receipt.applied === null);
+  // A new save would replace the stored ID, so it waits for a check. A checked, settled "could not confirm" is the
+  // host's last answer, so it no longer holds the setting.
+  const held = unresolved && !(intent.checked && intent.receipt?.state === 'settled');
   // The draft follows the host's value when that changes (after a save or a re-read), not on mount: the first render
   // already starts from it, and a mount-time reset can run after the first keystroke and wipe it.
   const shown = useRef({ value: row.value, revision: row.revision });
@@ -52,7 +56,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
   }, [row.value, row.revision]);
 
   const save = async () => {
-    if (busy || !connected || draft === row.value) return;
+    if (busy || !connected || stale || held || draft === row.value) return;
     const t = token;
     setBusy(true); setError(undefined); setMessage(undefined);
     const change: FolderSettingChange = { target: row.target, revision: row.revision, expected: row.value, value: draft.trim() };
@@ -65,9 +69,13 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
       if (live(t)) setMessage(describeReceipt(receipt, 'folder'));
       if (receipt.state === 'settled' && receipt.applied !== null) await onSaved();
     } catch (reason) {
+      // telemetry-exempt: the message names only the stage; host paths and error text never enter the view, and nothing is sent again.
       if (!live(t)) return;
-      if (reason instanceof ReviewedOperationError && reason.posted) setError('The host did not confirm this change. Check its original outcome; it will not be sent again.');
-      else setError(describeRefusal(reason instanceof ReviewedOperationError ? reason.code : undefined, 'folder'));
+      const failed = reason instanceof ReviewedOperationError ? reason : undefined;
+      // `posted` includes a submit this app refused before sending, so it cannot claim the change was sent.
+      if (failed?.posted) setError('This change may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.');
+      else if (!failed?.code || /_(busy|invalid_response|transport_retired)$/.test(failed.code)) setError('The host review did not finish, so this change was not sent. Read the current host state and choose again.');
+      else setError(`Not sent. ${describeRefusal(failed.code, 'folder')}`);
     } finally { if (live(t)) setBusy(false); }
   };
   const checkOriginal = async () => {
@@ -76,7 +84,7 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
     setBusy(true); setError(undefined);
     try {
       const receipt = await api.status(host, row.target, intent.operation);
-      intents.set(key, { operation: intent.operation, receipt });
+      intents.set(key, { operation: intent.operation, receipt, checked: true });
       if (live(t)) setMessage(describeReceipt(receipt, 'folder'));
       if (receipt.state === 'settled' && receipt.applied !== null) await onSaved();
     } catch {
@@ -84,16 +92,17 @@ function FolderSettingEditor({ host, row, label, generation, connected, api, onS
       if (live(t)) setError('The original outcome is unavailable. Nothing was sent again.');
     } finally { if (live(t)) setBusy(false); }
   };
-  const unresolved = intent && (!intent.receipt || intent.receipt.state === 'pending' || intent.receipt.applied === null);
-  const id = `remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
+  const id =`remote-folder-${key.length}-${row.revision.slice(0, 8)}`;
   return <SettingsField label={row.label} htmlFor={id}
     help={<span>{row.scope === 'App' ? row.description : `${row.scope}${row.description ? `. ${row.description}` : ''}`}
       {row.check && <span className={row.check.ok ? 'text-ctp-success' : 'text-ctp-error'}> {row.check.ok ? 'The host found a Goobers instance root here.' : row.check.message ?? 'The host did not find a Goobers instance root here.'}</span>}
-      {message && <span role="status"> {message}</span>}
-      {error && <span role="alert" className="text-ctp-error"> {error}</span>}</span>}>
+      {message && <span role="status"> {message}{stale && ' Reading the settings again failed.'}</span>}
+      {error && <span role="alert" className="text-ctp-error"> {error}</span>}
+      {held && !busy && <span> Check the original outcome before saving this setting again.</span>}
+      {unresolved && <span> If you reload the app, you can no longer check this outcome.</span>}</span>}>
     <input id={id} type="text" value={draft} placeholder={`Path on ${label}`} disabled={busy || !connected} maxLength={4096}
       onChange={e => setDraft(e.target.value)} className={`${settingsInput} w-[240px] font-mono`} aria-label={`${row.label}${row.scope === 'App' ? '' : ` for ${row.scope}`} on ${label}`} />
-    <Button disabled={busy || !connected || draft === row.value} onClick={() => void save()}>Save on {label}</Button>
+    <Button disabled={busy || !connected || stale || held || draft === row.value} onClick={() => void save()}>Save on {label}</Button>
     {unresolved && <Button kind="quiet" disabled={busy || !connected} onClick={() => void checkOriginal()}>Check original outcome</Button>}
   </SettingsField>;
 }
@@ -102,27 +111,32 @@ export function FolderSettingsPanel({ host, label, generation, connected, api = 
   host: string; label: string; generation: string; connected: boolean; api?: FolderSettingsPort;
 }) {
   const [view, setView] = useState<FolderSettingsView>();
+  // The rows a result was reported on. If the read after it fails they stay on screen, not saveable, so the result does too.
+  const [kept, keep] = useState<FolderSettingsView>();
+  const lastRead = useRef<FolderSettingsView>();
   const [error, setError] = useState<string>();
   const token = useRef(Symbol());
   const lifetime = JSON.stringify([host, generation, connected]);
   const read = async (t = token.current) => {
-    try { const next = await api.read(host); if (token.current === t) { setView(next); setError(undefined); } }
+    try { const next = await api.read(host); if (token.current === t) { lastRead.current = next; setView(next); keep(undefined); setError(undefined); } }
     catch {
-      // telemetry-exempt: no host path or private error is shown.
+      // telemetry-exempt: no host path or private error is shown. Rows kept for a reported result stay on screen.
       if (token.current === t) { setView(undefined); setError(`Folder settings could not be read on ${label}. It may be offline or need an update.`); }
     }
   };
   useEffect(() => {
-    token.current = Symbol(); setView(undefined); setError(undefined);
+    token.current = Symbol(); lastRead.current = undefined; setView(undefined); keep(undefined); setError(undefined);
     if (connected) void read(token.current);
   }, [lifetime]);
+  const readAfterResult = () => { keep(lastRead.current); return read(); };
+  const shown = view ?? kept;
   return <div className="text-xs">
     <p className="mb-2">Type a folder path on {label}. {label} checks that the folder exists and is readable by Clubhouse there; nothing is read from this computer.</p>
     {!connected && <p>Host offline. Retained outcomes do not authorize a change.</p>}
     {error && <p role="alert" className="text-ctp-error">{error}</p>}
-    {view && view.settings.length === 0 && <p>No folder settings on {label}.</p>}
-    {view?.settings.map(row => <FolderSettingEditor key={`${rowKey(host, row.target)}`} host={host} row={row} label={label} generation={generation} connected={connected} api={api} onSaved={() => read()} />)}
-    {view?.truncated && <p>Only the first {view.settings.length} settings are shown.</p>}
+    {shown && shown.settings.length === 0 && <p>No folder settings on {label}.</p>}
+    {shown?.settings.map(row => <FolderSettingEditor key={`${rowKey(host, row.target)}`} host={host} row={row} label={label} generation={generation} connected={connected} stale={!view} api={api} onSaved={readAfterResult} />)}
+    {shown?.truncated && <p>Only the first {shown.settings.length} settings are shown.</p>}
     <Button kind="quiet" disabled={!connected} onClick={() => void read()}>Read folder settings again</Button>
   </div>;
 }
