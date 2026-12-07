@@ -131,7 +131,10 @@ it('keeps uncertainty locked across an explicit fresh read and a failed status l
   await waitFor(() => expect(c.api.read).toHaveBeenCalledTimes(2));
   expect(screen.getByRole('button', { name: 'Save instructions' })).toBeDisabled();
   c.api.status.mockRejectedValueOnce(new Error('retired original document'));
-  fireEvent.click(screen.getByRole('button', { name: 'Check original instructions outcome' }));
+  // The read count above rises when read() is called. The button stays disabled until the read settles.
+  const check = screen.getByRole('button', { name: 'Check original instructions outcome' });
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.click(check);
   expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was sent again');
   expect(c.api.review).toHaveBeenCalledTimes(1); expect(c.api.submit).toHaveBeenCalledTimes(1);
 });
