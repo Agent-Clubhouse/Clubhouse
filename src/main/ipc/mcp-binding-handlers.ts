@@ -420,7 +420,6 @@ export function registerMcpBindingHandlers(): void {
     (event, agentId, targetId, disabledTools, options) => {
       assertCallerIsAppWindow(event);
       assertNotPluginBinding(agentId as string, targetId as string);
-      void auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId as string);
       // Allow modifying disabled tools for sleeping agents (same rationale as
       // SET_INSTRUCTIONS above — binding metadata is just stored, not executed).
       if (!agentRegistry.get(agentId as string)) {
@@ -430,7 +429,11 @@ export function registerMcpBindingHandlers(): void {
       // bound again only fills a store that has none (`restore`); a wire just drawn starts with wake on (`start`).
       const opts = options as { restore?: boolean; start?: boolean } | undefined;
       return applyConnectionTools(agentId as string, targetId as string, disabledTools as string[], { restore: opts?.restore === true, start: opts?.start === true })
-        .then(() => { appLog('core:mcp', 'info', 'Binding disabled tools updated', { meta: { agentId, targetId, disabledTools } }); });
+        .then(() => {
+          // Audited once made: a failed or unknown change isn't recorded as one (#5089).
+          void auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId as string);
+          appLog('core:mcp', 'info', 'Binding disabled tools updated', { meta: { agentId, targetId, disabledTools } });
+        });
     }, IPC.MCP_BINDING.SET_DISABLED_TOOLS,
   ));
 

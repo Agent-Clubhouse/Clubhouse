@@ -630,18 +630,22 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     if (!authorized()) return revoked();
     let committed = false;
     const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
+    const agentId = body.agentId;
+    // Audited once made: a refused or unknown change isn't recorded as one (#5089).
+    const audit = () => deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
     try {
-      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', body.agentId);
       await deps.applyConnectionTools(body.agentId, body.targetId, body.disabledTools, {
         restore: opts.restore === true,
         start: opts.start === true,
         precondition,
       });
       committed = true;
+      audit();
       if (!authorized()) return committedChanged();
       return { status: 200, body: { ok: true } };
     } catch (err) {
       // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
+      if (committed) audit();
       if (isConnectionsAuthRevokedError(err) || !authorized()) {
         return committed ? committedChanged() : revoked();
       }

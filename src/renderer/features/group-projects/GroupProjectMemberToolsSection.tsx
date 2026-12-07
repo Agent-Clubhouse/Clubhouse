@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Button } from '../../components/Button';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
+import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../stores/mcpBindingStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { WireToolPermissionsDialog } from '../../plugins/builtin/canvas/WireToolPermissionsDialog';
@@ -19,13 +21,21 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
   const setDisabledTools = useMcpBindingStore((s) => s.setDisabledTools);
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
+  const loadOperations = useGroupProjectStore((s) => s.loadOperations);
   const members = bindings.filter((b) => b.targetKind === 'group-project' && b.targetId === groupProjectId);
 
   const saveTools = (binding: McpBindingEntry, disabledTools: string[]) => {
     setError(null);
     setDisabledTools(binding.agentId, binding.targetId, disabledTools).catch((err: unknown) => {
-      // telemetry-exempt: shown inline; the member keeps its saved switches.
-      setError(`Not saved. ${ipcErrorMessage(err)}`);
+      // telemetry-exempt: shown inline. Main changes the member's live switches only after a save, so they
+      // are unchanged here; on a copy with no answer, the host's own record is unknown and shown as that.
+      const message = ipcErrorMessage(err);
+      if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
+        setError(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}`);
+        void loadOperations(binding.targetId);
+      } else {
+        setError(`Not saved. ${message}`);
+      }
     });
   };
 

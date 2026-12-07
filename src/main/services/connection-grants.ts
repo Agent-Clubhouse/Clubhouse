@@ -143,6 +143,63 @@ function restoreTools(agentId: string, targetId: string, targetKind: BindingTarg
   });
 }
 
+/** The tail of each group project member's switch changes. */
+const memberToolChanges = new Map<string, Promise<void>>();
+
+/**
+ * One member's switch changes run one at a time: the live binding follows each
+ * save, so a slower earlier save must not land after a later one (#5089).
+ */
+function inMemberOrder<T>(key: string, change: () => Promise<T>): Promise<T> {
+  const result = (memberToolChanges.get(key) ?? Promise.resolve()).then(change);
+  const tail = result.then(() => {}, () => {});
+  memberToolChanges.set(key, tail);
+  void tail.then(() => { if (memberToolChanges.get(key) === tail) memberToolChanges.delete(key); });
+  return result;
+}
+
+/**
+ * A group project member's switches live in the membership record (#2084), and
+ * the live binding changes only once the record has them: a save that fails, or
+ * whose outcome on the host is unknown, leaves both as they were (#5089). A
+ * copy's change that is queued for its host counts as saved. A stored canvas
+ * wire bound again (`restore`) only fills a record that has none.
+ */
+async function applyMemberTools(
+  agentId: string,
+  groupProjectId: string,
+  disabledTools: string[],
+  options: { restore?: boolean; precondition?: ConnectionCommitPrecondition },
+): Promise<string[]> {
+  const saved = options.restore ? await savedMemberDisabledTools(groupProjectId, agentId) : undefined;
+  const tools = saved ?? disabledTools;
+  if (options.precondition) {
+    await options.precondition.prepare();
+    options.precondition.check();
+    if (!saved) {
+      let diskCommitted = false;
+      const wrapped: ConnectionCommitPrecondition = {
+        ...options.precondition,
+        atomicCommitted: (body: string) => {
+          diskCommitted = true;
+          options.precondition!.atomicCommitted?.(body);
+        },
+      };
+      await recordMemberDisabledTools(groupProjectId, agentId, tools, { precondition: wrapped });
+      if (!diskCommitted) {
+        // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
+        options.precondition.check();
+      }
+    }
+    bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+    options.precondition.atomicCommitted?.('');
+    return tools;
+  }
+  if (!saved) await recordMemberDisabledTools(groupProjectId, agentId, tools);
+  bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+  return tools;
+}
+
 /**
  * Set one direction's disabled tools: the store for an agent-to-agent
  * direction (an edit from the canvas popover or the Connections card), the
@@ -159,35 +216,7 @@ export async function applyConnectionTools(
   const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === targetId);
   const targetKind = binding?.targetKind;
   if (targetKind === 'group-project') {
-    // A member's switches live in the group project's membership record (#2084):
-    // a stored canvas wire bound again only fills a record that has none.
-    const saved = options.restore ? await savedMemberDisabledTools(targetId, agentId) : undefined;
-    const tools = saved ?? disabledTools;
-    if (options.precondition) {
-      await options.precondition.prepare();
-      options.precondition.check();
-      if (!saved) {
-        let diskCommitted = false;
-        const wrapped: ConnectionCommitPrecondition = {
-          ...options.precondition,
-          atomicCommitted: (body: string) => {
-            diskCommitted = true;
-            options.precondition!.atomicCommitted?.(body);
-          },
-        };
-        await recordMemberDisabledTools(targetId, agentId, tools, { precondition: wrapped });
-        if (!diskCommitted) {
-          // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
-          options.precondition.check();
-        }
-      }
-      bindingManager.setDisabledTools(agentId, targetId, tools);
-      options.precondition.atomicCommitted?.('');
-      return tools;
-    }
-    bindingManager.setDisabledTools(agentId, targetId, tools);
-    if (!saved) await recordMemberDisabledTools(targetId, agentId, tools);
-    return tools;
+    return inMemberOrder(`${targetId}\n${agentId}`, () => applyMemberTools(agentId, targetId, disabledTools, options));
   }
   if (targetKind && targetKind !== 'agent') {
     if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
