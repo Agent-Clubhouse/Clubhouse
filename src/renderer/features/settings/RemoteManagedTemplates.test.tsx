@@ -67,6 +67,70 @@ it('keeps invalid settings text and validation-refused drafts editable', async (
   fireEvent.click(await ready('Create host template')); await screen.findByRole('alert'); expect(screen.getByLabelText('Host template name')).toHaveValue('Human template'); await ready('Create host template'); expect(api.submit).not.toHaveBeenCalled();
 });
 
+const APPLIED_NOT_REFRESHED = 'The host applied this action, but the refresh failed. Check the original outcome to refresh again. Nothing will be sent again.';
+const NOT_SENT = 'The host review did not finish, so this action was not sent. Read the host template again before you try again.';
+const SENT_UNKNOWN = 'This action was sent, but its outcome is unknown. Check the original outcome. It will not be sent again.';
+const CHECK_FAILED = 'The outcome check failed. Nothing was sent again.';
+const LOSES_CHECK = 'If you reconnect or leave this screen, you can no longer check this outcome here.';
+const unconfirmed: TemplateReceipt = { operation, subject: { templateId: 'template' }, state: 'settled', applied: null, error: 'managed_templates_partial_or_unknown' };
+const check = async () => fireEvent.click(await ready('Check original template outcome'));
+const edit = (description: string) => fireEvent.change(screen.getByLabelText('Host template description'), { target: { value: description } });
+const save = async () => { render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing(); edit('Changed'); fireEvent.click(await ready('Save host template')); };
+/** The next read after the host applied the action fails once. */
+const failRefresh = () => vi.mocked(api.submit).mockImplementationOnce(async (_host, target) => { applied = true; saved = proposed; vi.mocked(api.read).mockRejectedValueOnce(new Error('private read text')); return receipt(target); });
+
+it('says an action was not sent when the review fails before an operation ID exists, and offers no outcome check', async () => {
+  vi.mocked(api.review).mockRejectedValueOnce(new Error('private review text'));
+  await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent(NOT_SENT);
+  expect(screen.queryByRole('button', { name: 'Check original template outcome' })).not.toBeInTheDocument();
+  expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument(); expect(api.submit).not.toHaveBeenCalled();
+  expect(screen.getByRole('button', { name: 'Save host template' })).toBeDisabled();
+});
+it('says a sent action has an unknown outcome and that leaving the screen loses the check', async () => {
+  vi.mocked(api.submit).mockRejectedValueOnce(new Error('lost reply'));
+  await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent(SENT_UNKNOWN);
+  expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument(); await ready('Check original template outcome');
+});
+it('says only that the refresh failed after an applied receipt, then recovers with a status check', async () => {
+  failRefresh(); await save();
+  expect(await screen.findByRole('alert')).toHaveTextContent(APPLIED_NOT_REFRESHED);
+  expect(screen.getByText('The host applied the template change.')).toBeInTheDocument();
+  expect(screen.queryByText(/did not confirm|unavailable|unknown/)).not.toBeInTheDocument(); expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument();
+  await check(); await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.queryByRole('button', { name: 'Check original template outcome' })).not.toBeInTheDocument(); expect(api.submit).toHaveBeenCalledTimes(1);
+});
+it('says the refresh failed when a status check finds the action applied but the read fails', async () => {
+  vi.mocked(api.submit).mockImplementationOnce(async () => { applied = true; saved = proposed; throw new Error('lost reply'); });
+  await save(); await screen.findByText(SENT_UNKNOWN);
+  vi.mocked(api.read).mockRejectedValueOnce(new Error('private read text')); await check();
+  expect(await screen.findByText(APPLIED_NOT_REFRESHED)).toBeInTheDocument(); expect(screen.getByRole('alert')).toHaveTextContent(APPLIED_NOT_REFRESHED);
+  expect(screen.queryByText(SENT_UNKNOWN)).not.toBeInTheDocument(); expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument();
+});
+it('keeps reporting a known applied result when a later status check fails', async () => {
+  failRefresh(); await save(); await screen.findByText(APPLIED_NOT_REFRESHED);
+  vi.mocked(api.status).mockRejectedValueOnce(new Error('offline')); await check(); await waitFor(() => expect(api.status).toHaveBeenCalledTimes(1)); await ready('Check original template outcome');
+  expect(screen.getByRole('alert')).toHaveTextContent(APPLIED_NOT_REFRESHED); expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument();
+});
+it('clears a stale error after a status check succeeds while the outcome stays pending', async () => {
+  vi.mocked(api.submit).mockRejectedValueOnce(new Error('lost reply')); vi.mocked(api.status).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(unconfirmed);
+  await save(); await screen.findByText(SENT_UNKNOWN);
+  await check(); expect(await screen.findByText(CHECK_FAILED)).toBeInTheDocument(); expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument();
+  await check(); await screen.findByText(/could not confirm the template change/);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument(); expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument();
+  expect(api.review).toHaveBeenCalledTimes(1); expect(api.submit).toHaveBeenCalledTimes(1);
+});
+it.each(['pending', 'failed'] as const)('removes the earlier push preview and its Apply while a new preview is %s', async kind => {
+  render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing(); edit('Changed');
+  fireEvent.click(await ready('Preview template push')); await screen.findByRole('button', { name: 'Apply reviewed template push' });
+  vi.mocked(api.review).mockImplementationOnce(() => kind === 'failed' ? Promise.reject(new Error('refused')) : new Promise(() => {}));
+  fireEvent.click(await ready('Preview template push'));
+  if (kind === 'failed') await screen.findByRole('alert');
+  expect(screen.queryByRole('region', { name: 'Reviewed template push' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Apply reviewed template push' })).not.toBeInTheDocument(); expect(api.submit).not.toHaveBeenCalled();
+});
+
 it('saves a native-valid template description over 2000 characters without truncation', async () => {
   const description = 'd'.repeat(2001);
   render(<ManagedTemplatesField host="host" name="Studio" api={api} />); await existing();
