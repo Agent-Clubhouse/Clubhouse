@@ -26,7 +26,7 @@ tester.run('state-write-catch', stateWriteCatch as never, {
     `${fsp}try { run(); } catch { await fsp.rm(p); }`,
     'try { await store.rename(a, b); await writeFile(p, d); } catch {}',
     "import { writeFile } from './reports';\ntry { await writeFile(p, d); } catch {}",
-    "import { saveSettings } from './wizard';\ntry { await saveSettings(s); } catch {}",
+    "import fs from 'fs';\ntry { await fs[promises].rm(p); } catch {}",
     // The failure does not land in this catch.
     `${fsp}try { void fsp.rm(p); } catch {}`,
     `${fsp}async function f() { try { return fsp.rm(p); } catch {} }`,
@@ -50,9 +50,9 @@ tester.run('state-write-catch', stateWriteCatch as never, {
     { code: "import { rmSync } from 'fs';\ntry { rmSync(p); } catch {}", errors: unhandled },
     { code: "import fs from 'fs';\ntry { await fs.promises.truncate(p); } catch {}", errors: unhandled },
     { code: "import { promises as files } from 'fs';\ntry { await files.copyFile(a, b); } catch {}", errors: unhandled },
-    { code: "import { replaceFile } from './settings-store';\ntry { await replaceFile(p, body); } catch {}", errors: unhandled },
-    { code: "import { replaceFileSync } from '../settings-store';\ntry { replaceFileSync(p, body); } catch {}", errors: unhandled },
-    { code: "import { saveSettings as saveBadges } from './badge-settings';\ntry { await saveBadges(s); } catch {}", errors: unhandled },
+    // A nested catch or finally throws past its own try.
+    { code: `${fsp}try { try { await next(); } catch { await fsp.rm(p); } } catch {}`, errors: unhandled },
+    { code: `${fsp}try { try { await next(); } catch {} finally { await fsp.rm(p); } } catch {}`, errors: unhandled },
     // Awaited on return, through try/finally, and after a handled read.
     { code: `${fsp}async function f() { try { return await fsp.appendFile(p, d); } catch { return null; } }`, errors: unhandled },
     { code: `${fsp}try { try { await fsp.cp(a, b); } finally { done(); } } catch {}`, errors: unhandled },

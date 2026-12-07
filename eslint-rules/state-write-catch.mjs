@@ -6,35 +6,37 @@
  * Comments don't count, `telemetry-exempt:` included. This adds to
  * catch-must-report, which still applies on its own terms.
  *
- * Deliberately narrow. Writes are recognised by what they were imported from,
- * not by method name, and only when their failure lands in this catch: sync
- * calls, and promise calls that are directly awaited. Nested functions and
- * nested `try`s with their own catch are skipped, in the `try` and the catch.
+ * Deliberately narrow. Only Node `fs` calls, recognised by what they were
+ * imported from rather than by method name, and only when their failure lands
+ * in this catch: sync calls, and promise calls that are directly awaited.
+ * Nested functions are skipped. A nested `try` with its own catch handles what
+ * its block throws, but not what its catch or finally throws.
  */
 const FS_WRITES = ['writeFile', 'appendFile', 'rename', 'rm', 'rmdir', 'unlink', 'copyFile', 'cp', 'truncate'];
 const PROMISE_WRITES = new Set(FS_WRITES);
 const SYNC_WRITES = new Set(FS_WRITES.map((name) => `${name}Sync`));
 const FS_MODULES = new Set(['fs', 'node:fs']);
 const FS_PROMISE_MODULES = new Set(['fs/promises', 'node:fs/promises']);
-/** The modules that export an async `saveSettings`. */
-const SETTINGS_MODULES = new Set([
-  'annex-settings', 'badge-settings', 'chat-runtime-settings', 'experimental-settings', 'free-agent-settings',
-  'headless-settings', 'log-settings', 'notification-service', 'orchestration-settings', 'orchestrator-settings',
-  'session-settings', 'sound-service', 'source-control-settings', 'theme-service', 'update-settings',
-]);
 const LOG_LEVELS = new Set(['warn', 'error', 'fatal']);
 
 function isFunction(node) {
   return node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression';
 }
 
-/** Whether any node that runs as part of `node`, and isn't caught within it, passes `test`. */
-function runs(node, test) {
+/**
+ * Whether any node that runs as part of `node`, and isn't caught within it,
+ * passes `test`. A nested catch only runs on failure: its writes count, since
+ * they can throw outwards, but its logging doesn't handle the outer error.
+ */
+function runs(node, test, includeNestedCatch) {
   if (!node || typeof node.type !== 'string' || isFunction(node)) return false;
-  if (node.type === 'TryStatement' && node.handler) return runs(node.finalizer, test);
+  const visit = (child) => runs(child, test, includeNestedCatch);
+  if (node.type === 'TryStatement' && node.handler) {
+    return (includeNestedCatch && visit(node.handler.body)) || visit(node.finalizer);
+  }
   if (test(node)) return true;
   return Object.entries(node).some(([key, child]) => key !== 'parent'
-    && (Array.isArray(child) ? child.some((item) => runs(item, test)) : runs(child, test)));
+    && (Array.isArray(child) ? child.some(visit) : visit(child)));
 }
 
 function handles(node) {
@@ -69,7 +71,8 @@ export const stateWriteCatch = {
     /** 'fs' for the `fs` module object, 'promises' for the promise API object. */
     function fsObject(node) {
       if (node.type === 'MemberExpression') {
-        return node.property.name === 'promises' && fsObject(node.object) === 'fs' ? 'promises' : null;
+        // `fs[promises]` reads a variable, not the promise API.
+        return !node.computed && node.property.name === 'promises' && fsObject(node.object) === 'fs' ? 'promises' : null;
       }
       const imported = node.type === 'Identifier' ? importOf(node) : null;
       if (!imported) return null;
@@ -92,14 +95,7 @@ export const stateWriteCatch = {
       if (!imported) return null;
       const { source, name } = imported;
       if (FS_MODULES.has(source)) return SYNC_WRITES.has(name) ? 'sync' : null;
-      if (FS_PROMISE_MODULES.has(source)) return PROMISE_WRITES.has(name) ? 'async' : null;
-      if (!source.startsWith('.')) return null;
-      const file = source.slice(source.lastIndexOf('/') + 1);
-      if (file === 'settings-store') {
-        if (name === 'replaceFileSync') return 'sync';
-        return name === 'replaceFile' ? 'async' : null;
-      }
-      return name === 'saveSettings' && SETTINGS_MODULES.has(file) ? 'async' : null;
+      return FS_PROMISE_MODULES.has(source) && PROMISE_WRITES.has(name) ? 'async' : null;
     }
 
     function isWrite(node) {
@@ -111,7 +107,7 @@ export const stateWriteCatch = {
 
     return {
       CatchClause(node) {
-        if (runs(node.parent.block, isWrite) && !runs(node.body, handles)) {
+        if (runs(node.parent.block, isWrite, true) && !runs(node.body, handles, false)) {
           context.report({ node, messageId: 'unhandled' });
         }
       },
