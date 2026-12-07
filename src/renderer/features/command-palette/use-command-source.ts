@@ -144,7 +144,7 @@ export function useCommandSource(): CommandItem[] {
                 });
               }
             }
-          } catch { /* ignore read errors for individual projects */ }
+          } catch { /* telemetry-exempt: best-effort palette list; partial results, no notice */ }
         }
       }
       if (!cancelled) {
