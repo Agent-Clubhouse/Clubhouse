@@ -251,7 +251,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/HelperPresetsSection.tsx","sha256":"c96eb3bc15d9c1aa198b47d80f96203d8d6d977f26c85ce41a36a819afca9a2c"},
     {"file":"src/renderer/features/settings/HelpersSettingsView.tsx","sha256":"a01440e902ac9c6a9265b08bf7de13f2b55b56238a2eae8ede8a9478e0b11e06"},
     {"file":"src/renderer/features/settings/KeyboardShortcutsSettingsView.tsx","sha256":"470db432cfbd811e033e2324d95ea64f7a8380c228426b9a5d200c55040a0893"},
-    {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx","sha256":"9fb03c6eab5bf7f49f952d8bffb72de446c345e4a793b89e2f4f08e1c62bd090"},
+    {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx","sha256":"a8d6fcf1ebd1c4292529d1196d8defb8bf6b7de0cbf8b518a5ebe2ec2baaabd3"},
     {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx","sha256":"da23818b3f8f43fcc705c7b6ee536dd6467d7d71bede7473155e9cb09c1f6324"},
     {"file":"src/renderer/features/settings/LoggingSettingsView.tsx","sha256":"101980b5ec88b44a8fbe1a0190386b4aa787dcaa9b82d9d597d5a72c5269b7ca"},
     {"file":"src/renderer/features/settings/NotificationSettingsView.tsx","sha256":"be0f889996b189ecb99e12976da47fe799582b030785faea6d006ed162c774e6"},
