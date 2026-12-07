@@ -4,6 +4,8 @@ vi.mock('electron', () => ({
   session: { defaultSession: {}, fromPartition: vi.fn() },
 }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
+const voice = vi.hoisted(() => ({ enabled: false }));
+vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => voice.enabled }));
 
 import {
   APP_ALLOWED_PERMISSIONS,
@@ -11,6 +13,7 @@ import {
   installAppPermissionHandlers,
   isAppDocumentUrl,
 } from './app-permissions';
+import { MIC_TOKEN_TTL_MS, _resetMicTokensForTesting, grantMicToken } from './voice/mic-token';
 
 const PROD_ENTRY = 'file:///Applications/Clubhouse.app/Contents/Resources/app/.webpack/renderer/main_window/index.html';
 const PROD_DOC = `${PROD_ENTRY}#/project/abc`;
@@ -63,7 +66,7 @@ function setup(entry = PROD_ENTRY) {
     expect(cb).toHaveBeenCalledTimes(1);
     return cb.mock.calls[0][0] as boolean;
   };
-  const check = (s: ReturnType<typeof fakeSession>, wc: unknown, permission: string, details: { requestingUrl?: string; isMainFrame?: boolean }) =>
+  const check = (s: ReturnType<typeof fakeSession>, wc: unknown, permission: string, details: { requestingUrl?: string; isMainFrame?: boolean; mediaType?: string }) =>
     s.check(wc, permission, details.requestingUrl ? originOf(details.requestingUrl) : '', details);
   return { app, browser, request, check };
 }
@@ -223,6 +226,129 @@ describe('app permission handlers', () => {
       expect(s.setDevicePermissionHandler).toHaveBeenCalledTimes(1);
       expect(s.setDisplayMediaRequestHandler).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe('the microphone, for experimental voice', () => {
+  const clock = { now: 0 };
+  const win = (id: number) => ({ getType: () => 'window', id });
+  const AUDIO = { requestingUrl: PROD_DOC, isMainFrame: true, mediaTypes: ['audio'] };
+  const CHECK_AUDIO = { requestingUrl: PROD_DOC, isMainFrame: true, mediaType: 'audio' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clock.now = 1_000;
+    _resetMicTokensForTesting(() => clock.now);
+    voice.enabled = true;
+  });
+
+  it('allows an audio-only request from the window main granted the token, once', () => {
+    const { app, request } = setup();
+    grantMicToken(5);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+  });
+
+  it('a check answers from the token without using it up, and agrees once it is used', () => {
+    const { app, request, check } = setup();
+    expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(false);
+    grantMicToken(5);
+    expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(true);
+    expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(true);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+    expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(false);
+  });
+
+  it('refuses without a token', () => {
+    const { app, request } = setup();
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+  });
+
+  it('refuses once the token has expired', () => {
+    const { app, request } = setup();
+    grantMicToken(5);
+    clock.now += MIC_TOKEN_TTL_MS;
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+    clock.now -= MIC_TOKEN_TTL_MS;
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+  });
+
+  it("refuses another window's token, and leaves it for that window", () => {
+    const { app, request } = setup();
+    grantMicToken(5);
+    expect(request(app, win(6), 'media', AUDIO)).toBe(false);
+    expect(request(app, { getType: () => 'window' }, 'media', AUDIO)).toBe(false);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+  });
+
+  it.each([
+    ['the camera', { mediaTypes: ['video'] }],
+    ['the camera with the microphone', { mediaTypes: ['audio', 'video'] }],
+    ['no media type', { mediaTypes: [] }],
+    ['a missing media type', { mediaTypes: undefined }],
+    ['a media type that is not a list', { mediaTypes: 'audio' }],
+  ])('refuses %s, and keeps the token', (_name, media) => {
+    const { app, request } = setup();
+    grantMicToken(5);
+    expect(request(app, win(5), 'media', { ...AUDIO, ...media })).toBe(false);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+  });
+
+  it('refuses a check for the camera', () => {
+    const { app, check } = setup();
+    grantMicToken(5);
+    expect(check(app, win(5), 'media', { ...CHECK_AUDIO, mediaType: 'video' })).toBe(false);
+    expect(check(app, win(5), 'media', { ...CHECK_AUDIO, mediaType: 'unknown' })).toBe(false);
+  });
+
+  it('refuses with the voice flag off, even holding a token', () => {
+    const { app, request, check } = setup();
+    grantMicToken(5);
+    voice.enabled = false;
+    expect(check(app, win(5), 'media', CHECK_AUDIO)).toBe(false);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+  });
+
+  it.each([
+    ['a subframe', win(5), { ...AUDIO, isMainFrame: false }],
+    ['a missing isMainFrame', win(5), { requestingUrl: PROD_DOC, mediaTypes: ['audio'] }],
+    ['another origin', win(5), { ...AUDIO, requestingUrl: 'https://example.com/' }],
+    ['a file outside the renderer folder', win(5), { ...AUDIO, requestingUrl: 'file:///tmp/evil/index.html' }],
+    ['an isolated plugin frame', win(5), { ...AUDIO, requestingUrl: 'clubhouse-plugin-sandbox://p-123/runtime.html' }],
+    ['a webview', { getType: () => 'webview', id: 5 }, AUDIO],
+    ['null webContents', null, AUDIO],
+  ])('refuses %s, holding a token', (_name, wc, details) => {
+    const { app, request } = setup();
+    grantMicToken(5);
+    expect(request(app, wc, 'media', details)).toBe(false);
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+  });
+
+  it('a voice flag that throws while deciding is a refusal, answered once', () => {
+    const { app } = setup();
+    grantMicToken(5);
+    voice.enabled = true;
+    const cb = vi.fn();
+    app.request(win(5), 'media', cb, { ...AUDIO, get isMainFrame(): boolean { throw new Error('boom'); } });
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(cb).toHaveBeenCalledWith(false);
+  });
+
+  it('the Browser webview session refuses the microphone, token or not', () => {
+    const { browser, request, check } = setup();
+    grantMicToken(5);
+    expect(request(browser, win(5), 'media', AUDIO)).toBe(false);
+    expect(check(browser, win(5), 'media', CHECK_AUDIO)).toBe(false);
+    expect(request(browser, { getType: () => 'webview', id: 5 }, 'media', { ...AUDIO, requestingUrl: 'https://example.com/' })).toBe(false);
+  });
+
+  it('devices and display capture stay refused with a token', () => {
+    const { app } = setup();
+    grantMicToken(5);
+    expect(app.device({ deviceType: 'usb', origin: 'file://' })).toBe(false);
+    const cb = vi.fn();
+    app.display({ frame: null, securityOrigin: 'file://' }, cb);
+    expect(cb).toHaveBeenCalledWith(null);
   });
 });
 
