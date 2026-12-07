@@ -1095,6 +1095,11 @@ function render(): Map<string, string> {
   return out;
 }
 
+/** The text of index.json, for both writing it and checking it. */
+function renderIndex(names: Iterable<string>): string {
+  return `${JSON.stringify({ version: 1, files: [...names].sort() }, null, 2)}\n`;
+}
+
 // ── World ────────────────────────────────────────────────────────────────────
 
 const APP = '/work/app';
@@ -5085,7 +5090,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
         fs.mkdirSync(path.dirname(path.join(FIXTURE_DIR, name)), { recursive: true });
         fs.writeFileSync(path.join(FIXTURE_DIR, name), text);
       }
-      if (!ROUTING_PROFILE) fs.writeFileSync(path.join(FIXTURE_DIR, 'index.json'), `${JSON.stringify({ version: 1, files: [...rendered.keys()].sort() }, null, 2)}\n`);
+      if (!ROUTING_PROFILE) fs.writeFileSync(path.join(FIXTURE_DIR, 'index.json'), renderIndex(rendered.keys()));
       return;
     }
     const onDisk = fs.existsSync(FIXTURE_DIR) ? fs.readdirSync(FIXTURE_DIR, { recursive: true }).map(String).filter((f) => f.endsWith('.json') && f !== 'index.json').map((f) => f.split(path.sep).join('/')).sort() : [];
@@ -5101,7 +5106,7 @@ describe('Annex mobile contract fixtures', { timeout: TEST_TIMEOUT_MS }, () => {
       return [name, { line: line + 1, onDisk: was[line] ?? null, generated: now[line] ?? null }];
     }));
     expect({ stale, extra, firstDifference }, 'Annex mobile fixtures are out of date: run `npm run fixtures:annex-mobile` and commit the result').toEqual({ stale: [], extra: [], firstDifference: {} });
-    if (!ROUTING_PROFILE) expect(JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'index.json'), 'utf8'))).toEqual({ version: 1, files: [...rendered.keys()].sort() });
+    if (!ROUTING_PROFILE) expect(fs.readFileSync(path.join(FIXTURE_DIR, 'index.json'), 'utf8').replace(/\r\n/g, '\n')).toBe(renderIndex(rendered.keys()));
   });
 
   it('sends redacted pending snapshots only to paired desktop network members (#3696)', async () => {
