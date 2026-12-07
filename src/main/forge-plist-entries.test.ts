@@ -29,6 +29,23 @@ describe('forge.config.ts macOS plist entries', () => {
     expect(configSource).toContain('_clubhouse-annex._tcp.');
   });
 
+  it('explains the microphone, for experimental voice', () => {
+    expect(configSource).toContain('NSMicrophoneUsageDescription');
+    expect(configSource).toContain("'Clubhouse uses your microphone only when you start talking to the Dispatcher.'");
+  });
+
+  it('signs with the audio-input entitlement and keeps the others', () => {
+    const plist = fs.readFileSync(path.resolve(__dirname, '../../entitlements.plist'), 'utf-8');
+    const entitlements = [...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map((m) => m[1]).sort();
+    expect(entitlements).toEqual([
+      'com.apple.security.cs.allow-jit',
+      'com.apple.security.cs.allow-unsigned-executable-memory',
+      'com.apple.security.cs.disable-library-validation',
+      'com.apple.security.device.audio-input',
+    ]);
+    expect(configSource).toContain("entitlements: path.resolve(__dirname, 'entitlements.plist')");
+  });
+
   it('sets packagerConfig name to Clubhouse', () => {
     expect(configSource).toMatch(/name:\s*'Clubhouse'/);
   });

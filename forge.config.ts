@@ -164,6 +164,9 @@ const config: ForgeConfig = {
       NSLocalNetworkUsageDescription:
         'Clubhouse uses your local network to discover and connect to Annex companion devices.',
       NSBonjourServices: ['_clubhouse-annex._tcp.'],
+      // Experimental voice: macOS shows this when Clubhouse first asks for the microphone.
+      NSMicrophoneUsageDescription:
+        'Clubhouse uses your microphone only when you start talking to the Dispatcher.',
       // Register the clubhouse:// custom URL scheme so the app can be invoked
       // via protocol links (open-file / open-folder). Windows/Linux register
       // the scheme at runtime via app.setAsDefaultProtocolClient.
