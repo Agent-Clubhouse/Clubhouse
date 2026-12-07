@@ -632,7 +632,12 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     const precondition = makeAuthPrecondition(authorized, () => { committed = true; });
     const agentId = body.agentId;
     // Audited once made: a refused or unknown change isn't recorded as one (#5089).
-    const audit = () => deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
+    let audited = false;
+    const audit = () => {
+      if (audited) return;
+      audited = true;
+      deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
+    };
     try {
       await deps.applyConnectionTools(body.agentId, body.targetId, body.disabledTools, {
         restore: opts.restore === true,
