@@ -136,7 +136,7 @@ async function readCapped(res: Response, maxBytes: number): Promise<{ text: stri
       if (size + value.byteLength > maxBytes) {
         chunks.push(value.subarray(0, maxBytes - size));
         // telemetry-exempt: cancelling the rest of a body we stopped reading; nothing to report.
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((): void => undefined);
         return { text: Buffer.concat(chunks).toString('utf8'), over: true };
       }
       size += value.byteLength;
