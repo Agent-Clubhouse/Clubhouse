@@ -90,7 +90,6 @@
     "src/renderer/features/agents/details/RemoteAgentDetailsView.test.tsx": 9,
     "src/renderer/features/agents/helpers/OrchestrateCard.test.tsx": 2,
     "src/renderer/features/agents/helpers/SleepingRemoteOrchestration.test.tsx": 3,
-    "src/renderer/features/command-palette/use-command-source.test.ts": 12,
     "src/renderer/features/dispatcher/RemoteDispatcherDetails.test.tsx": 4,
     "src/renderer/features/settings/LinkedProjectsSection.test.tsx": 1,
     "src/renderer/features/settings/PluginListSettings.test.tsx": 2,
