@@ -52,7 +52,8 @@ interface OutboxFile {
   failed: string | null;
 }
 
-const store = createSettingsStore<OutboxFile>('dispatcher-lead-outbox.json', { items: [], expired: 0, failed: null }, undefined, { atomic: true });
+// A failed save is rolled back: a message reported as not kept must not wait in memory and be sent (#5063).
+const store = createSettingsStore<OutboxFile>('dispatcher-lead-outbox.json', { items: [], expired: 0, failed: null }, undefined, { atomic: true, rollBackFailedSaves: true });
 
 export interface LeadOutboxHooks {
   connected: (machine: string) => boolean;
@@ -83,8 +84,15 @@ function read(): OutboxFile {
   return { items: Array.isArray(file.items) ? file.items : [], expired: file.expired ?? 0, failed: file.failed ?? null };
 }
 
-async function save(next: OutboxFile): Promise<void> {
-  await store.save(next);
+/** `ids` are the first ids of the messages this write is about, for the log: never their text. */
+async function save(next: OutboxFile, operation: string, ids: string[]): Promise<void> {
+  try {
+    await store.save(next);
+  } catch (err) {
+    // The code only: the message of a file-system error names paths.
+    appLog('core:dispatcher', 'warn', 'Could not save the lead Dispatcher outbox', { meta: { operation, code: (err as NodeJS.ErrnoException)?.code ?? null, ids } });
+    throw err;
+  }
   for (const listener of [...listeners]) {
     try { listener(); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
   }
@@ -93,17 +101,17 @@ async function save(next: OutboxFile): Promise<void> {
 /** Only unsent messages expire away. An attempted or legacy message needs a dismissable notice. */
 async function expire(now: number): Promise<OutboxFile> {
   const file = read();
-  let changed = false;
+  const changed: string[] = [];
   const kept = file.items.flatMap(item => {
     // A held message is the person's to send or discard: it never expires on its own.
     if (!sendable(item) || item.failure || item.uncertain || now - Date.parse(item.queuedAt) < LEAD_OUTBOX_EXPIRY_MS) return [item];
-    changed = true;
+    changed.push(itemKey(item));
     return item.attemptEpoch || item.unsent !== true ? [{ ...item, uncertain: true }] : [];
   });
-  if (!changed) return file;
+  if (changed.length === 0) return file;
   const dropped = file.items.length - kept.length;
   const next = { ...file, items: kept, expired: file.expired + dropped };
-  await save(next);
+  await save(next, 'expire', changed);
   if (dropped) appLog('core:dispatcher', 'info', 'Messages for the lead Dispatcher expired', { meta: { count: dropped } });
   return next;
 }
@@ -169,7 +177,7 @@ export async function discardHeldLeadMessage(id: string): Promise<void> {
   const item = file.items.find((i) => i.id === id);
   if (!item) return;
   if (sendable(item)) throw new Error('That message is waiting to be sent, not held.');
-  await save({ ...file, items: file.items.filter((i) => i.id !== id) });
+  await save({ ...file, items: file.items.filter((i) => i.id !== id) }, 'discard', [itemKey(item)]);
 }
 
 /** A message for the lead's chat on `machine`, kept until that computer is back. */
@@ -185,7 +193,8 @@ export async function queueForLead(machine: string, text: string, now = Date.now
   const item: Waiting = { id, key: id, machine: machine.toLowerCase(), text, queuedAt: new Date(now).toISOString(), unsent: true };
   // Bound to the pairing with the lead's computer now; if that can't be recorded, it isn't queued.
   bindCreatedRecords('lead-outbox', [{ key: id, peers: remotePeers([item.machine]) }]);
-  await save({ ...file, items: [...file.items, item] });
+  await save({ ...file, items: [...file.items, item] }, 'queue', [id]);
+  appLog('core:dispatcher', 'info', 'Message kept for the lead Dispatcher', { meta: { id } });
   if (hooks?.connected(item.machine)) void flushLeadOutbox(item.machine);
   return { id: item.id };
 }
@@ -194,12 +203,12 @@ export async function queueForLead(machine: string, text: string, now = Date.now
 export async function dismissLeadOutboxNotice(): Promise<void> {
   const file = read();
   if (savedFailure(file)) {
-    await save({ ...file, items: file.items.filter(item => !item.failure), expired: 0, failed: null });
+    await save({ ...file, items: file.items.filter(item => !item.failure), expired: 0, failed: null }, 'dismiss', file.items.filter(item => item.failure).map(itemKey));
     return;
   }
   const uncertain = file.items.find(item => isUncertain(item, Date.now()));
   if (uncertain || file.expired || file.failed) {
-    await save({ ...file, items: file.items.filter(item => item.id !== uncertain?.id), expired: 0, failed: null });
+    await save({ ...file, items: file.items.filter(item => item.id !== uncertain?.id), expired: 0, failed: null }, 'dismiss', uncertain ? [itemKey(uncertain)] : []);
   }
 }
 
@@ -251,12 +260,12 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
           // The pairing ended while asking: nothing is sent under the new one.
           if (!pairing() || !read().items.some((i) => i.id === item.id && sendable(i))) return;
           const before = read();
-          await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) });
+          await save({ ...before, items: before.items.map(i => i.id === item.id ? { ...i, unsent: false, attemptEpoch: epoch } : i) }, 'attempt', [itemKey(item)]);
           // Again after saving the attempt, with nothing awaited before the send: the pairing may have ended meanwhile.
           if (!pairing() || !read().items.some((i) => i.id === item.id && sendable(i))) {
             // Nothing was sent: it stays unsent, so it is still the person's to send or discard.
             const after = read();
-            await save({ ...after, items: after.items.map(i => i.id === item.id ? { ...i, unsent: true, attemptEpoch: undefined } : i) });
+            await save({ ...after, items: after.items.map(i => i.id === item.id ? { ...i, unsent: true, attemptEpoch: undefined } : i) }, 'unattempt', [itemKey(item)]);
             return;
           }
           receipt = (live && sessionId
@@ -273,14 +282,15 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       const rest = file.items.filter((i) => i.id !== item.id);
       if (receipt?.status === 'completed') {
         retries.delete(fp);
-        await save({ ...file, items: rest });
+        appLog('core:dispatcher', 'info', 'Waiting message sent to the lead Dispatcher', { meta: { id: itemKey(item) } });
+        await save({ ...file, items: rest }, 'delivered', [itemKey(item)]);
         continue;
       }
       if (receipt?.status === 'failed') {
         // A failed command may already have had a partial effect. Never retry it under a new id.
         clearRetry(fp);
         await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: false, failure: receipt } : i),
-          failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.' });
+          failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.' }, 'delivery_failed', [itemKey(item)]);
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher failed a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
       }
@@ -288,19 +298,19 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       // The lead keeps each command id's receipt for an hour, a refusal included, so the next try is a new
       // command with a new id. An unknown or pending outcome keeps the id and epoch for read-only receipt reconciliation.
       if (receipt?.status === 'rejected' && RETRY_CODES.has(receipt.error?.code ?? '')) {
-        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, key: itemKey(i), id: randomUUID(), unsent: true, uncertain: false, attemptEpoch: undefined } : i)) });
+        await save({ ...file, items: file.items.map((i) => (i.id === item.id ? { ...i, key: itemKey(i), id: randomUUID(), unsent: true, uncertain: false, attemptEpoch: undefined } : i)) }, 'retry', [itemKey(item)]);
         retrySoon(fp);
         return;
       }
       // A refusal won't change on a retry: drop it and say so. Pending work is polled below.
       if (receipt?.status === 'rejected') {
-        await save({ ...file, items: rest, failed: receipt.error?.message || REFUSED });
+        await save({ ...file, items: rest, failed: receipt.error?.message || REFUSED }, 'refused', [itemKey(item)]);
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher refused a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
       }
       if (receipt?.status === 'pending') { retrySoon(fp); return; }
       clearRetry(fp);
-      await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: true } : i) });
+      await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: true } : i) }, 'unconfirmed', [itemKey(item)]);
       continue;
     }
   } catch (err) {

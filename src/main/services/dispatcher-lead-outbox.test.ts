@@ -12,6 +12,7 @@ vi.mock('./settings-store', () => ({
   }),
 }));
 
+import { appLog } from './log-service';
 import {
   _resetLeadOutboxForTesting, dismissLeadOutboxNotice, flushLeadOutbox, leadOutboxState, queueForLead, startLeadOutbox,
 } from './dispatcher-lead-outbox';
@@ -321,6 +322,14 @@ describe('the lead outbox (#3353)', () => {
       expect(sent.map(item => item.text)).toEqual(['deliverable', 'new']);
       expect(attempts.map(item => item.text)).toEqual(['deliverable', 'new']);
     } finally { release(); await queueing; }
+  });
+
+  it('logs a sent message by its id, never its text', async () => {
+    const { id } = await queueForLead('laptop', 'private words', NOW);
+    connected = true;
+    await flushLeadOutbox('laptop', NOW);
+    expect(appLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Waiting message sent to the lead Dispatcher', { meta: { id } });
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('private words');
   });
 
   it('is bounded', async () => {

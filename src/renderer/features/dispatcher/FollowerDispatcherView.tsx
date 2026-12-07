@@ -195,7 +195,8 @@ function OfflineLeadChat({ agent, machine, onError }: { agent: Agent; machine: s
   const [sending, setSending] = useState(false);
   const send = async () => {
     const message = text.trim();
-    if (!message) return;
+    // Enter submits too, so the pending check the button has is made here (#5063).
+    if (!message || sending) return;
     setSending(true);
     onError(null);
     try {

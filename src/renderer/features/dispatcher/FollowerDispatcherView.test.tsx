@@ -130,6 +130,19 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
     expect((screen.getByTestId('follower-offline-input') as HTMLTextAreaElement).value).toBe('one more');
   });
 
+  it('keeps one copy when Enter is pressed again while the message is being kept (#5063)', async () => {
+    let kept!: () => void;
+    window.clubhouse.dispatcher.queueForLead = vi.fn(() => new Promise<{ id: string }>((resolve) => { kept = () => resolve({ id: 'q1' }); }));
+    render(<FollowerDispatcherView lead={lead({ online: false })} localChatId="local-chat" localName="Rex" />);
+    const input = screen.getByTestId('follower-offline-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'only once' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(window.clubhouse.dispatcher.queueForLead).toHaveBeenCalledTimes(1);
+    kept();
+    await waitFor(() => expect(input.value).toBe(''));
+  });
+
   it('Take back is a person’s click', async () => {
     render(<FollowerDispatcherView lead={lead({ online: false })} localChatId="local-chat" localName="Rex" />);
     expect(window.clubhouse.dispatcher.takeBack).not.toHaveBeenCalled();
