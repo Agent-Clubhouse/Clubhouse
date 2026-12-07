@@ -1,6 +1,7 @@
 import { resolveProcessLaunch } from '../util/process-launch';
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import * as path from 'path';
+import { app } from 'electron';
 import * as os from 'os';
 
 vi.mock('fs', () => ({
@@ -1384,7 +1385,7 @@ describe('CodexCliProvider', () => {
 
   describe('listSessions', () => {
     // homePath() goes through the electron mock, which roots app paths in tmpdir
-    const HOME = path.join(os.tmpdir(), 'clubhouse-test-home');
+    const HOME = app.getPath('home');
     const SESSIONS = path.join(HOME, '.codex', 'sessions');
     const PROJECT = path.join(path.sep, 'work', 'my-project');
     const OTHER = path.join(path.sep, 'work', 'other-project');
@@ -1532,7 +1533,7 @@ describe('CodexCliProvider', () => {
   });
 
   describe('readSessionTranscript', () => {
-    const HOME = path.join(os.tmpdir(), 'clubhouse-test-home');
+    const HOME = app.getPath('home');
     const SESSIONS = path.join(HOME, '.codex', 'sessions');
     const ID = '01a0741d-6c83-7720-8fc2-6412909a95ab';
     const FILE = `rollout-2026-09-05T17-28-00-${ID}.jsonl`;

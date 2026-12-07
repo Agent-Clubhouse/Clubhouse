@@ -25,12 +25,11 @@ vi.mock('./tools/dispatcher-delivery', () => ({
 }));
 vi.mock('../pty-manager', () => ({ write: sleepingDelivery.write, getBuffer: () => '', isStopping: () => false }));
 
-vi.mock('electron', () => {
-  const _os = require('os');
-  const _path = require('path');
+vi.mock('electron', async (importOriginal) => {
+  const { app } = await importOriginal<typeof import('electron')>();
   return {
     app: {
-      getPath: (name: string) => _path.join(_os.tmpdir(), `clubhouse-test-${name}`),
+      getPath: app.getPath,
     },
     BrowserWindow: {
       getAllWindows: () => [],

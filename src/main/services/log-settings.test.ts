@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import * as os from 'os';
 import * as path from 'path';
+import { app } from 'electron';
 
 vi.mock('fs', async () => {
   const { atomicFsPromises } = await import('../../../test/atomic-fs-mock');
@@ -20,7 +20,7 @@ import * as fs from 'fs';
 import { resetAllSettingsStoresForTests } from './settings-store';
 import { getSettings, saveSettings } from './log-settings';
 
-const SETTINGS_PATH = path.join(os.tmpdir(), 'clubhouse-test-userData', 'logging-settings.json');
+const SETTINGS_PATH = path.join(app.getPath('userData'), 'logging-settings.json');
 
 describe('log-settings', () => {
   beforeEach(() => {

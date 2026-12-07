@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
+import { app } from 'electron';
 
 vi.mock('fs/promises', () => ({
   readFile: vi.fn(),
@@ -48,9 +49,9 @@ import { getSettings as getBadgeSettings, saveSettings as saveBadgeSettings } fr
 import { getSettings as getSoundSettings, saveSettings as saveSoundSettings } from './sound-service';
 import { moveFinishedQuickAgents } from './finished-quick-agents-store';
 
-// The module uses app.getPath('home') which returns path.join(os.tmpdir(), 'clubhouse-test-home')
+// The module uses app.getPath('home').
 // and app.isPackaged = false → dirName = '.clubhouse-dev'
-const BASE_DIR = path.join(os.tmpdir(), 'clubhouse-test-home', '.clubhouse-dev');
+const BASE_DIR = path.join(app.getPath('home'), '.clubhouse-dev');
 const STORE_PATH = path.join(BASE_DIR, 'projects.json');
 
 function mockStoreFile(content: any) {
