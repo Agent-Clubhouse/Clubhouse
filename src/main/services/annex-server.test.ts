@@ -1,3 +1,5 @@
+// Keep first: registers the mocks shared with the sibling suites before any other import loads.
+import './__fixtures__/annex-server-common-mocks';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatEvent } from '../../shared/chat';
 import { removeTestTempDir } from '../../../test/temp-dir';
 const gitHold = vi.hoisted(() => ({ show: null as null | (() => Promise<void>) }));
@@ -30,7 +32,6 @@ vi.mock('./annex-managed-library-host', () => ({ createAnnexManagedLibraryRead: 
 const appDefaultsReadFixture = vi.hoisted(() => ({ read: vi.fn() }));
 vi.mock('./annex-agent-app-defaults-host', () => ({ createAnnexAgentAppDefaultsRead: () => appDefaultsReadFixture.read }));
 import { runMobileHandoff } from './mobile-handoffs';
-vi.mock('./mobile-handoffs', () => ({ runMobileHandoff: vi.fn() }));
 const mobileHandoffReadFixture = vi.hoisted(() => ({ list: vi.fn(), targets: vi.fn() }));
 vi.mock('./mobile-handoff-reads', () => ({ listMobileHandoffs: mobileHandoffReadFixture.list, mobileHandoffTargets: mobileHandoffReadFixture.targets }));
 const launchCatalogFixture = vi.hoisted(() => ({ read: vi.fn() }));
@@ -43,7 +44,6 @@ import * as runtimeSwitchService from './agent-runtime-switch';
 import { beginProviderAttempt, noteProviderRecovery } from './provider-recovery';
 import * as managedAgentService from './managed-agents';
 import { annexMarketplace } from './annex-marketplace-host';
-vi.mock('./annex-marketplace-host', () => ({ annexMarketplace: { catalog: vi.fn(), submit: vi.fn(), status: vi.fn() } }));
 import { terminalPromptState } from './terminal-prompt-state';
 import commandReceiptFixture from '../../../test/fixtures/annex-mobile/command-receipts-v1.json';
 const actionsHostFixture = vi.hoisted(() => ({ catalog: vi.fn(), admission: vi.fn(), history: vi.fn(), submit: vi.fn(), status: vi.fn() }));
@@ -88,14 +88,10 @@ import { REMOTE_DETAILS_CARD_IDS, type RemoteAgentDetails } from '../../shared/r
 import { readRemoteAgentSettings } from './remote-agent-settings';
 import { readRemoteAgentDetails } from './remote-agent-details';
 import { readRemoteAgentChanges } from './remote-agent-changes';
-vi.mock('./remote-agent-changes', () => ({ readRemoteAgentChanges: vi.fn() }));
-vi.mock('./remote-agent-details', () => ({ readRemoteAgentDetails: vi.fn() }));
-vi.mock('./remote-agent-settings', () => ({ readRemoteAgentSettings: vi.fn() }));
 const snapshotLinks = vi.hoisted(() => ({ groups: vi.fn(() => []), onChange: () => () => {} }));
 vi.mock('./project-links-store', () => ({ hydrateProjectLinks: vi.fn(async () => ({})), projectLinksStore: () => snapshotLinks, changeProjectLinksFromController: vi.fn() }));
 import { hydrateProjectLinks } from './project-links-store';
 import { receiveProjectLinks } from './project-links-network';
-vi.mock('./project-links-network', () => ({ projectLinksCapabilities: () => ({ version: 1, maxRecords: 200 }), receiveProjectLinks: vi.fn(async () => ({ version: 1, records: [] })) }));
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { tel } from '../telemetry/facade';
@@ -122,33 +118,16 @@ import { HandoffArtifactError } from './handoff-artifact-files';
 import { ZIP_LISTING_CAPS, RECEIVED_ARTIFACT_PREVIEW_LIMITS } from '../../shared/received-artifact-previews';
 import { readMobileChatContent } from './annex-chat-content';
 import { readSentFile } from './agent-runtime/chat-sent-files';
-vi.mock('./agent-runtime/chat-sent-files', async original => ({ ...await original<typeof import('./agent-runtime/chat-sent-files')>(), readSentFile: vi.fn() }));
 import * as agentCalls from './annex-agent-calls';
 import { receiveCapacityProbe } from './handoff-capacity-host';
-vi.mock('./group-project-network', () => ({
-  receiveGroupProjectSync: vi.fn(async () => ({ v: 1, projects: [], unchanged: [], tombstones: [] })),
-  receiveGroupProjectWrites: vi.fn(async () => ({ v: 1, results: [] })),
-  receiveGroupProjectChanged: vi.fn(),
-  groupWriteIncarnation: vi.fn(() => 'test-group-write'),
-}));
-vi.mock('./handoff-capacity-host', () => ({ receiveCapacityProbe: vi.fn() }));
 import { receiveNetworkHandoff, receiveHandoffTransfer } from './handoff-host';
-vi.mock('./handoff-host', () => ({ receiveNetworkHandoff: vi.fn(), receiveHandoffTransfer: vi.fn() }));
 import type { AnnexSettings } from '../../shared/types';
 const networkToolHost = vi.hoisted(() => ({ host: undefined as import('./clubhouse-mcp/tools/annex-network-tools').AnnexNetworkToolHost | undefined }));
-vi.mock('./group-project-host', async () =>
-  (await import('./__tests__/group-project-host-passthrough')).passthroughHostModule());
 vi.mock('./clubhouse-mcp/tools/annex-network-tools', () => ({
   setAnnexNetworkToolHost: (host: import('./clubhouse-mcp/tools/annex-network-tools').AnnexNetworkToolHost) => { networkToolHost.host = host; },
 }));
-vi.mock('./annex-client', () => ({ getSatellites: vi.fn(() => []), scan: vi.fn(), startClient: vi.fn(), stopClient: vi.fn(), connect: vi.fn(), forgetSatellite: vi.fn(), retry: vi.fn() }));
 vi.mock('./annex-devices', () => ({ listDevices: () => [], removeDevice: () => false }));
-vi.mock('./annex-chat-content', () => ({ readMobileChatContent: vi.fn() }));
 import { agentFolders } from './agent-runtime/chat-files';
-vi.mock('./agent-runtime/chat-files', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./agent-runtime/chat-files')>(),
-  agentFolders: vi.fn(async () => ['/test/project/.clubhouse/agents/a', '/test/project']),
-}));
 import { retryAgentHandshake } from './agent-runtime/handshake-retry';
 vi.mock('./agent-runtime/handshake-retry', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./agent-runtime/handshake-retry')>();
@@ -160,10 +139,6 @@ vi.mock('./cli-config-scopes', async (importOriginal) => {
   return { ...actual, readCliConfigScopes: vi.fn(actual.readCliConfigScopes) };
 });
 import { getSettings as getExperimentalSettings } from './experimental-settings';
-vi.mock('./mobile-helper-requests', () => ({
-  buildMobileHelperRequests: vi.fn(() => []),
-  runHelperCommand: vi.fn(async () => ({ requestId: 'hstart_1', kind: 'start', declined: true })),
-}));
 vi.mock('./experimental-settings', () => {
   const getSettings = vi.fn((): Record<string, boolean> => ({}));
   const savedSettingsUnreadable = vi.fn(() => false);
@@ -262,11 +237,6 @@ const mockBonjour = {
 // Mock bonjour-service before importing annex-server
 vi.mock('bonjour-service', () => ({
   default: vi.fn(function () { return mockBonjour; }),
-}));
-
-// Mock log-service
-vi.mock('./log-service', () => ({
-  appLog: vi.fn(),
 }));
 
 // Mock project-store
@@ -455,16 +425,6 @@ vi.mock('./group-project-registry', () => ({
     onChange: vi.fn().mockReturnValue(() => {}),
   },
 }));
-
-vi.mock('./group-project-bulletin', () => ({
-  getBulletinBoard: vi.fn().mockReturnValue({
-    getDigest: vi.fn().mockResolvedValue([]),
-    getTopicMessages: vi.fn().mockResolvedValue([]),
-    getAllMessages: vi.fn().mockResolvedValue([]),
-    postMessage: vi.fn().mockResolvedValue({ id: 'msg_1', sender: 'test', topic: 'test', body: 'test', timestamp: new Date().toISOString() }),
-  }),
-}));
-
 
 const rolesView = { groupProjectId: 'gp_1', own: { deliver: 'allow', wake: 'off', actions: 'allow' }, holders: [{ agentId: 'a1', lead: 'allow', admin: 'off' }] };
 vi.mock('./group-project-roles', async (original) => ({
