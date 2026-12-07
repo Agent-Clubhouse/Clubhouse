@@ -446,34 +446,37 @@ describe('full-server audit inventory over one A to B forward', () => {
   });
 
   it.each(['A', 'B'] as const)('R17 %s: links, shared Pin and Mark inactive replicate into the real project state', async (who) => {
+    // Each step crosses to the other process and back; on a loaded runner that can take
+    // longer than waitFor's 1 s default, so allow the same budget as the lifecycle checks.
+    const replicated = { timeout: 5_000, interval: 25 };
     const link = (enabled: boolean) => who === 'A' ? a.projectLink(enabled) : b.call('projectLink', enabled);
     await link(true);
     await vi.waitFor(async () => {
       expect((await a.linkedState()).groups).toHaveLength(1);
       expect((await b.call<Awaited<ReturnType<InventoryPeer['linkedState']>>>('linkedState')).groups).toHaveLength(1);
-    });
+    }, replicated);
     if (who === 'A') a.projectPin(true); else await b.call('projectPin', true);
     await vi.waitFor(async () => {
       expect((await a.linkedState()).pinned).toBe(true);
       expect((await b.call<Awaited<ReturnType<InventoryPeer['linkedState']>>>('linkedState')).pinned).toBe(true);
-    });
+    }, replicated);
     if (who === 'A') a.projectPin(false); else await b.call('projectPin', false);
     await vi.waitFor(async () => {
       expect((await a.linkedState()).pinned).toBe(false);
       expect((await b.call<Awaited<ReturnType<InventoryPeer['linkedState']>>>('linkedState')).pinned).toBe(false);
-    });
+    }, replicated);
     const inactive = who === 'A';
     if (who === 'A') a.projectInactive(inactive); else await b.call('projectInactive', inactive);
     await vi.waitFor(async () => {
       expect((await a.linkedState()).inactive).toBe(inactive);
       expect((await b.call<Awaited<ReturnType<InventoryPeer['linkedState']>>>('linkedState')).inactive).toBe(inactive);
-    });
+    }, replicated);
     await link(false);
     await vi.waitFor(async () => {
       expect((await a.linkedState()).groups).toHaveLength(0);
       expect((await b.call<Awaited<ReturnType<InventoryPeer['linkedState']>>>('linkedState')).groups).toHaveLength(0);
-    });
-  });
+    }, replicated);
+  }, /* five cross-process waits of up to 5 s each */ 30_000);
 
   it.each(['A', 'B'] as const)('R18/R19 %s: host notices trigger reverse pulls, replica writes reach the host and rosters come from it', async (who) => {
     const id = who === 'A' ? await b.call<string>('createNetworkGroup') : await a.createNetworkGroup();
