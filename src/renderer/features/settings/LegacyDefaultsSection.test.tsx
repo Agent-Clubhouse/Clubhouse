@@ -81,6 +81,36 @@ describe('a failed import', () => {
     ['everything', parts('in_library', 'in_library'), 'Everything was imported.', true],
     ['an unclear amount', { parts: [], notes: [] }, 'Couldn\'t tell what was imported.', false],
   ])('reads again and says %s is done', async (_case, now, text, complete) => {
+    await importSays(now, text, complete);
+  });
+
+  /** The first part of the new list, renamed. */
+  const renamed = (name: string, block: Status = 'in_library', mcp: Status = 'in_library'): LegacyImportPreview => {
+    const list = parts(block, mcp);
+    return { ...list, parts: [{ ...list.parts[0], name }, list.parts[1]] };
+  };
+
+  it('counts a part made under a numbered name, because the planned one was taken', async () => {
+    await importSays(renamed('app instructions 2'), 'Everything was imported.', true);
+  });
+
+  it.each([
+    ['a different part', renamed('other instructions')],
+    ['a longer name that is not a number', renamed('app instructions copy')],
+    ['a numbered name on a part that was not made', renamed('app instructions 2', 'new', 'new')],
+  ])('can\'t tell when the new list holds %s', async (_case, now) => {
+    await importSays(now, 'Couldn\'t tell what was imported.', false);
+  });
+
+  it('allows no number on a part that was already in the library', async () => {
+    const before = parts('in_library', 'new');
+    api().previewImport = vi.fn().mockResolvedValueOnce(before).mockResolvedValue(renamed('app instructions 2'));
+    const dialog = await open('import');
+    await confirm('import');
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Couldn\'t tell what was imported.');
+  });
+
+  async function importSays(now: LegacyImportPreview, text: string, complete: boolean) {
     api().previewImport = vi.fn().mockResolvedValueOnce(parts('new', 'new')).mockResolvedValue(now);
     const dialog = await open('import');
     await confirm('import');
@@ -92,7 +122,7 @@ describe('a failed import', () => {
     expect(api().importAsParts).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Done' }) !== null).toBe(complete);
     expect(screen.queryByTestId('legacy-import-confirm') === null).toBe(complete);
-  });
+  }
 
   it('keeps Import off until the new list arrives', async () => {
     let arrive = (_: LegacyImportPreview) => {};
@@ -139,6 +169,36 @@ describe('a failed copy', () => {
     expect(screen.queryByTestId('legacy-copy-confirm') === null).toBe(complete);
   });
 
+  it.each([
+    // What main sends for a blocked agent.
+    ['with no changes', []],
+    // The block alone decides, whatever the changes would read as.
+    ['even if its changes read as done', copy('scout', 'unchanged', 'unchanged').changes],
+  ])('can\'t tell once the agent is blocked, %s', async (_case, changes) => {
+    const blocked: LegacyCopyPreview = { agentName: 'scout', cli: 'Claude Code', blocked: 'It\'s still being created.', changes };
+    api().previewCopy = vi.fn().mockResolvedValueOnce(copy('scout', 'write', 'set')).mockResolvedValue(blocked);
+    const dialog = await open('copy');
+    await confirm('copy');
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Couldn\'t tell everything that was copied into scout.');
+    expect(dialog).toHaveTextContent('It\'s still being created.');
+    expect(screen.getByTestId('legacy-copy-confirm')).toBeDisabled();
+  });
+
+  it.each(['fails', 'succeeds'])('keeps the agent select off while a copy that %s runs', async (ending) => {
+    let settle = () => {};
+    api().copyIntoAgent = vi.fn(() => new Promise<LegacyCopyPreview>((resolve, reject) => {
+      settle = () => (ending === 'fails' ? reject(refused()) : resolve(copy('scout', 'write', 'set')));
+    }));
+    const dialog = await open('copy');
+    expect(within(dialog).getByLabelText('Agent')).toBeEnabled();
+    await confirm('copy');
+    expect(within(dialog).getByLabelText('Agent')).toBeDisabled();
+    await act(async () => { settle(); });
+    // A successful copy replaces the choice with what was done.
+    if (ending === 'fails') expect(within(dialog).getByLabelText('Agent')).toBeEnabled();
+    else expect(dialog).toHaveTextContent('Copied into scout.');
+  });
+
   it('leaves Copy off when it can\'t check', async () => {
     api().previewCopy = vi.fn().mockResolvedValueOnce(copy('scout', 'write', 'set')).mockRejectedValue(refused());
     const dialog = await open('copy');
@@ -157,6 +217,7 @@ describe('a failed copy', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Couldn\'t refresh');
   });
 
+  // The select is off during a copy; these drive the change directly to hold the backstop behind it.
   it.each(['fails', 'succeeds'])('that %s after another agent is selected is ignored', async (ending) => {
     let settle = () => {};
     api().copyIntoAgent = vi.fn(() => new Promise<LegacyCopyPreview>((resolve, reject) => {

@@ -44,10 +44,20 @@ function outcomeOf(made: string[], left: string[], words: { none: string; all: s
   return { text: `${words.some}: ${joinNames(made)}. ${words.rest}: ${joinNames(left)}.`, complete: false };
 }
 
+type ImportPart = LegacyImportPreview['parts'][number];
+
+/** The same part in both lists. One just made may carry the number main adds when its name is taken ("docs 2"). */
+function samePart(was: ImportPart, is: ImportPart): boolean {
+  if (was.kind !== is.kind || was.pluginId !== is.pluginId) return false;
+  if (was.name === is.name) return true;
+  return was.status === 'new' && is.status === 'in_library'
+    && is.name.startsWith(`${was.name} `) && /^\d+$/.test(is.name.slice(was.name.length + 1));
+}
+
 /** Compares the confirmed list with one read after the failure. Parts keep their order; a found one takes its library name. */
 function importOutcome(before: LegacyImportPreview, now: LegacyImportPreview): Outcome {
   const same = before.parts.length === now.parts.length
-    && before.parts.every((p, i) => p.kind === now.parts[i].kind && p.pluginId === now.parts[i].pluginId);
+    && before.parts.every((p, i) => samePart(p, now.parts[i]));
   if (!same) return { text: 'Couldn\'t tell what was imported. The list below is what\'s there now.', complete: false };
   const promised = now.parts.filter((_, i) => before.parts[i].status === 'new');
   return outcomeOf(
@@ -395,7 +405,7 @@ function CopyDialog({ projectPath, agents, onClose, onRefresh }: {
         {!done && (
           <div className="flex items-center gap-2">
             <label htmlFor={selectId} className="text-ctp-text">Agent</label>
-            <select id={selectId} value={agentId} onChange={(e) => { selected.current = e.target.value; setAgentId(e.target.value); }} className={`${settingsInput} w-[260px]`}>
+            <select id={selectId} value={agentId} disabled={busy} onChange={(e) => { selected.current = e.target.value; setAgentId(e.target.value); }} className={`${settingsInput} w-[260px]`}>
               {agents.map((a) => <option key={a.id} value={a.id}>{a.name}{a.cli ? ` (${a.cli})` : ''}</option>)}
             </select>
           </div>
