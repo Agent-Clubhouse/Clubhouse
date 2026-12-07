@@ -9814,9 +9814,17 @@ describe('annex-server', () => {
       const counts = vi.spyOn(telemetry, 'recordClients');
       const { port } = await startAndPair();
       const sockets: tlsLib.TLSSocket[] = [];
-      // The mock `ws` writes no 101, so the server's new client is the sign that it accepted the upgrade.
-      const connect = (kind: 'desktop' | 'mobile') => {
-        const before = new Set(annexServer._testing.wss!.clients);
+      const socketErrors: Error[] = [];
+      // The mock `ws` writes no 101, so the server's 'connection' event is the sign that it accepted the
+      // upgrade. The server's own listener was added at start, so it has already run when this one does.
+      const connect = (kind: 'desktop' | 'mobile') => new Promise<import('ws').WebSocket>((resolve, reject) => {
+        const server = annexServer._testing.wss!;
+        const accept = (client: import('ws').WebSocket) => resolve(client);
+        const fail = (error: Error) => {
+          server.off('connection', accept);
+          reject(error);
+        };
+        server.once('connection', accept);
         const socket = tlsLib.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ...suiteCredentials() }, () => {
           socket.write([
             `GET /ws?client=${kind} HTTP/1.1`,
@@ -9825,12 +9833,15 @@ describe('annex-server', () => {
           ].join('\r\n'));
         });
         sockets.push(socket);
-        return vi.waitFor(() => {
-          const accepted = [...annexServer._testing.wss!.clients].find((client) => !before.has(client));
-          expect(accepted).toBeDefined();
-          return accepted!;
+        // Stays attached: an error after acceptance can no longer reject, so it is asserted below.
+        socket.on('error', (error) => {
+          socketErrors.push(error);
+          fail(error);
         });
-      };
+        // A refused upgrade ends the socket without an error; reading lets that end arrive.
+        socket.once('close', () => fail(new Error(`the ${kind} socket closed before the server accepted it`)));
+        socket.resume();
+      });
 
       try {
         const desktop = await connect('desktop');
@@ -9845,6 +9856,7 @@ describe('annex-server', () => {
         mobile.close();
         mobile.emit('close', 1000);
         expect(counts).toHaveBeenLastCalledWith(0, 0, 0);
+        expect(socketErrors).toEqual([]);
       } finally {
         for (const socket of sockets) socket.destroy();
       }
