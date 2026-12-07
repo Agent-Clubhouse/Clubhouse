@@ -10,11 +10,41 @@ import { promisify } from 'util';
 import { ANNEX_FILE_LIMITS as LIMIT, type RemoteFileRequest, type RemoteSaveDisposition } from '../../shared/annex-files';
 import { RemoteFileError, fileVersion, type FileAuthority } from './annex-file-identity';
 import type { StagedSaveMetadataBackend } from './staged-save-metadata';
-import type { StagedAsyncFiles, StagedSyncFiles, StagedStat } from './staged-file-io';
+import type { StagedAsyncFiles, StagedHandle, StagedSyncFiles, StagedStat } from './staged-file-io';
+import { EXACT_IDENTITY_PREFIX, exactStats, isExactStats, matchesRecordedIdentity } from './exact-stats';
 import { LinuxStagedFileIO, nativeLinuxSyscalls, linuxSaveError } from './linux-staged-file-io';
 import { WindowsStagedFileIO, nativeWindowsSyscalls, windowsSaveError } from './windows-staged-file-io';
 const exec = promisify(execFile);
-const identity = (s: StagedStat) => s.nativeIdentity ?? `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+const legacyIdentity = (s: StagedStat) => `${s.dev}:${s.ino}:${s.birthtimeMs}`;
+/** Native backends own their identity. The portable fallback records an exact, marked identity (#5017). */
+const identity = (s: StagedStat) => s.nativeIdentity
+  ?? (isExactStats(s) ? `${EXACT_IDENTITY_PREFIX}${s.exact.dev}:${s.exact.ino}:${s.exact.birthtimeNs}` : legacyIdentity(s));
+/** Unmarked fallback records were written by older builds and compare against their Number formatting. */
+const sameIdentity = (s: StagedStat, recorded: string | undefined) => s.nativeIdentity !== undefined || !isExactStats(s)
+  ? identity(s) === recorded
+  : matchesRecordedIdentity(recorded, identity(s), legacyIdentity(s));
+/** Portable fallback: each stat is one bigint call, returned as Node's Number Stats plus its exact values. */
+const exactHandle = (h: fs.FileHandle): StagedHandle => ({
+  stat: async () => exactStats(await h.stat({ bigint: true })),
+  close: () => h.close(), chmod: mode => h.chmod(mode), sync: () => h.sync(), writeFile: value => h.writeFile(value),
+  read: (buffer, offset, length, position) => h.read(buffer, offset, length, position),
+  write: (buffer, offset, length, position) => h.write(buffer, offset, length, position),
+});
+const exactAsyncFiles: StagedAsyncFiles = {
+  open: async (name, flags, mode) => exactHandle(await fs.open(name, flags, mode)),
+  lstat: async name => exactStats(await fs.lstat(name, { bigint: true })),
+  stat: async name => exactStats(await fs.stat(name, { bigint: true })),
+  mkdir: (name, options) => fs.mkdir(name, options), access: (name, mode) => fs.access(name, mode),
+  readdir: name => fs.readdir(name), readFile: (name, encoding) => fs.readFile(name, encoding),
+  rename: (from, to) => fs.rename(from, to), unlink: name => fs.unlink(name), rmdir: name => fs.rmdir(name),
+};
+const exactSyncFiles: StagedSyncFiles = {
+  openSync: (name, flags) => syncFs.openSync(name, flags), closeSync: fd => syncFs.closeSync(fd),
+  fstatSync: fd => exactStats(syncFs.fstatSync(fd, { bigint: true })),
+  lstatSync: name => exactStats(syncFs.lstatSync(name, { bigint: true })),
+  renameSync: (from, to) => syncFs.renameSync(from, to),
+  readSync: (fd, buffer, offset, length, position) => syncFs.readSync(fd, buffer, offset, length, position),
+};
 const token = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
 /** Linux and Windows require their owned native backends.
@@ -76,7 +106,7 @@ export class StagedFileSaves {
     this.windows = options.windowsBackend ?? (windows ? new WindowsStagedFileIO(windows) : undefined);
     this.native = this.windows ?? options.linuxBackend ?? (sys ? new LinuxStagedFileIO(sys) : undefined);
     this.paths = this.windows ? path.win32 : path;
-    this.io = this.native?.async ?? fs; this.sync = this.native?.sync ?? syncFs;
+    this.io = this.native?.async ?? exactAsyncFiles; this.sync = this.native?.sync ?? exactSyncFiles;
   }
   private nativeError(error: unknown) { return this.windows ? windowsSaveError(error) : this.native ? linuxSaveError(error) : error; }
   private owned(stat: StagedStat, uid = process.getuid?.()) { return this.windows ? this.windows.owned(stat) : stat.uid === uid; }
@@ -93,7 +123,7 @@ export class StagedFileSaves {
     if (this.windows) return; // Windows keeps its owner-only stage DACL until the synchronous publication handoff.
     const backend = this.metadataBackend(); if (!backend) return;
     const stage = await this.io.lstat(r.stage);
-    if (identity(stage) !== r.stageIdentity) throw new RemoteFileError('staging_recovery_needed');
+    if (!sameIdentity(stage, r.stageIdentity)) throw new RemoteFileError('staging_recovery_needed');
     const exact = this.native ? this.native.rawStat(r.stage) : await fs.lstat(r.stage, { bigint: true });
     await backend.prepare(r.target, r.stage, { metadata: r.metadata, originalVersion: r.original, stage: { dev: exact.dev.toString(), ino: exact.ino.toString(), ...(this.native && { identity: r.stageIdentity }) } });
   }
@@ -159,7 +189,7 @@ export class StagedFileSaves {
     if (r.stageDirectory) {
       let directory: Stats;
       try { directory = await this.io.lstat(r.stageDirectory); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { r.reserved = false; return; } throw error; }
-      if (identity(directory) !== r.directoryIdentity || !directory.isDirectory() || directory.isSymbolicLink() || !this.owned(directory, r.uid) || !this.privatePermissions(directory)) throw new RemoteFileError('staging_recovery_needed');
+      if (!sameIdentity(directory, r.directoryIdentity) || !directory.isDirectory() || directory.isSymbolicLink() || !this.owned(directory, r.uid) || !this.privatePermissions(directory)) throw new RemoteFileError('staging_recovery_needed');
     }
     let s: Stats;
     try { s = await this.io.lstat(r.stage); } catch (error) {
@@ -171,7 +201,7 @@ export class StagedFileSaves {
       }
       throw error;
     }
-    if (!r.stageIdentity || identity(s) !== r.stageIdentity || !s.isFile() || s.nlink !== 1 || identity(await this.io.lstat(this.paths.dirname(r.target))) !== r.parentIdentity) throw new RemoteFileError('staging_recovery_needed');
+    if (!r.stageIdentity || !sameIdentity(s, r.stageIdentity) || !s.isFile() || s.nlink !== 1 || !sameIdentity(await this.io.lstat(this.paths.dirname(r.target)), r.parentIdentity)) throw new RemoteFileError('staging_recovery_needed');
     if (this.native) this.native.unlinkOwned(r.stage, r.stageIdentity); else await this.io.unlink(r.stage);
     if (r.stageDirectory) {
       if (this.native) this.native.unlinkOwned(r.stageDirectory, r.directoryIdentity!, true); else await this.io.rmdir(r.stageDirectory);
@@ -195,12 +225,12 @@ export class StagedFileSaves {
   }
   private async reconcile(r: RecordState, current: FileAuthority) {
     const stat = await this.io.lstat(r.target);
-    if (!stat.isFile() || identity(stat) !== r.stageIdentity || stat.nlink !== 1 || stat.size !== r.total || (stat.mode & 0o777) !== r.mode || stat.uid !== r.uid || stat.gid !== r.gid) return;
+    if (!stat.isFile() || !sameIdentity(stat, r.stageIdentity) || stat.nlink !== 1 || stat.size !== r.total || (stat.mode & 0o777) !== r.mode || stat.uid !== r.uid || stat.gid !== r.gid) return;
     if ((await this.supported(r.target)).saveMetadata !== r.metadata) return;
     const h = await this.io.open(r.target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     let observed: StagedStat;
     try {
-      const before = await h.stat(); if (identity(before) !== r.stageIdentity) return;
+      const before = await h.stat(); if (!sameIdentity(before, r.stageIdentity)) return;
       const hash = createHash('sha256'); const buffer = Buffer.alloc(LIMIT.chunkBytes); let offset = 0;
       while (offset < r.total) { const { bytesRead } = await h.read(buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!bytesRead) return; hash.update(buffer.subarray(0, bytesRead)); offset += bytesRead; }
       observed = await h.stat();
@@ -231,13 +261,13 @@ export class StagedFileSaves {
       const before = this.sync.fstatSync(descriptor);
       if (name === r.stage && (!r.approvedStageVersion || fileVersion(before) !== r.approvedStageVersion)) throw new RemoteFileError('publication_stage_changed_after_approval');
       if (name === r.stage && this.native && before.nativeWitness !== r.approvedNativeStageVersion) throw new RemoteFileError('publication_stage_changed_after_approval');
-      if (!before.isFile() || before.nlink !== 1 || identity(before) !== r.stageIdentity || before.size !== r.total || before.uid !== r.uid || before.gid !== r.gid || (before.mode & 0o777) !== r.mode) throw new RemoteFileError('publication_identity_changed');
+      if (!before.isFile() || before.nlink !== 1 || !sameIdentity(before, r.stageIdentity) || before.size !== r.total || before.uid !== r.uid || before.gid !== r.gid || (before.mode & 0o777) !== r.mode) throw new RemoteFileError('publication_identity_changed');
       const hash = createHash('sha256'); const buffer = Buffer.alloc(LIMIT.chunkBytes); let offset = 0;
       while (offset < r.total) { const size = this.sync.readSync(descriptor, buffer, 0, Math.min(buffer.length, r.total - offset), offset); if (!size) throw new RemoteFileError('publication_bytes_changed'); hash.update(buffer.subarray(0, size)); offset += size; }
       const after = this.sync.fstatSync(descriptor);
       if (name === r.target) {
         const parent = this.sync.lstatSync(this.paths.dirname(r.target));
-        if (!parent.isDirectory() || parent.isSymbolicLink() || identity(parent) !== r.parentIdentity || !this.owned(parent, r.uid) || !this.safeParentPermissions(parent)) throw new RemoteFileError('publication_parent_changed');
+        if (!parent.isDirectory() || parent.isSymbolicLink() || !sameIdentity(parent, r.parentIdentity) || !this.owned(parent, r.uid) || !this.safeParentPermissions(parent)) throw new RemoteFileError('publication_parent_changed');
       }
       if (fileVersion(before) !== fileVersion(after) || fileVersion(this.sync.lstatSync(name)) !== fileVersion(after) || hash.digest('hex') !== r.digest) throw new RemoteFileError('publication_bytes_changed');
       return after;
@@ -247,7 +277,7 @@ export class StagedFileSaves {
     if (!r.stageDirectory || !r.directoryIdentity) throw new RemoteFileError('unsupported_unprotected_staging');
     const directory = this.sync.lstatSync(r.stageDirectory);
     const parent = this.sync.lstatSync(this.paths.dirname(r.target));
-    if (!directory.isDirectory() || directory.isSymbolicLink() || identity(directory) !== r.directoryIdentity || !this.owned(directory, r.uid) || !this.privatePermissions(directory) || !parent.isDirectory() || parent.isSymbolicLink() || identity(parent) !== r.parentIdentity || r.publicationParentVersion && fileVersion(parent) !== r.publicationParentVersion || !this.owned(parent, r.uid) || !this.safeParentPermissions(parent)) throw new RemoteFileError('publication_parent_changed');
+    if (!directory.isDirectory() || directory.isSymbolicLink() || !sameIdentity(directory, r.directoryIdentity) || !this.owned(directory, r.uid) || !this.privatePermissions(directory) || !parent.isDirectory() || parent.isSymbolicLink() || !sameIdentity(parent, r.parentIdentity) || r.publicationParentVersion && fileVersion(parent) !== r.publicationParentVersion || !this.owned(parent, r.uid) || !this.safeParentPermissions(parent)) throw new RemoteFileError('publication_parent_changed');
     if (this.native && parent.nativeWitness !== r.publicationNativeParentVersion) throw new RemoteFileError('publication_parent_changed');
     this.verifyBytesSync(r, r.stage);
     if (fileVersion(this.sync.lstatSync(r.target)) !== r.original) throw new RemoteFileError('changed_since_read');
@@ -367,10 +397,10 @@ export class StagedFileSaves {
       try {
         if (r.expires <= this.now()) throw new RemoteFileError('upload_expired');
         const stage = await this.io.lstat(r.stage);
-        if (!stage.isFile() || stage.nlink !== 1 || identity(stage) !== r.stageIdentity || identity(await this.io.lstat(this.paths.dirname(target))) !== r.parentIdentity) throw new RemoteFileError('staging_recovery_needed');
+        if (!stage.isFile() || stage.nlink !== 1 || !sameIdentity(stage, r.stageIdentity) || !sameIdentity(await this.io.lstat(this.paths.dirname(target)), r.parentIdentity)) throw new RemoteFileError('staging_recovery_needed');
         const h = await this.io.open(r.stage, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
-          if (identity(await h.stat()) !== r.stageIdentity) throw new RemoteFileError('staging_recovery_needed');
+          if (!sameIdentity(await h.stat(), r.stageIdentity)) throw new RemoteFileError('staging_recovery_needed');
           if (req.op === 'saveChunk') {
             if (typeof req.data !== 'string' || req.data.length > Math.ceil(LIMIT.chunkBytes / 3) * 4 || req.offset !== r.offset) throw new RemoteFileError('invalid_save_chunk');
             const bytes = Buffer.from(req.data, 'base64');
