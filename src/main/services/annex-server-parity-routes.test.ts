@@ -3,7 +3,7 @@
  * plugin config, connections, dispatcher, and chat image import and handshake
  * retry. Split from annex-server.test.ts (#4519), whose mocks it shares.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import { deletePatchCommandFixture, suiteTls } from './__fixtures__/annex-server-parent-mocks';
 import { app } from 'electron';
@@ -39,6 +39,10 @@ const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServe
 suiteTls.credentials = suiteCredentials;
 
 describe('annex-server', () => {
+  // The connection stores save under userData, which the app always has. The electron mock's
+  // folder is never created: in annex-server.test.ts, these cases ran after ones that made it.
+  beforeAll(() => { fs.mkdirSync(app.getPath('userData'), { recursive: true }); });
+
   beforeEach(() => {
     deletePatchCommandFixture.enabled = false;
   });
@@ -197,7 +201,7 @@ describe('annex-server', () => {
         members: [{ agentId: 'agent_1', name: 'Lead\u202E', kind: 'durable' as const, via: 'explicit' as const }],
         excluded: [],
       };
-      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn());
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => (fn as () => ReturnType<typeof fn>)());
       const addSpy = vi.spyOn(membershipMod, 'addMember').mockResolvedValue(memView);
       const excludeSpy = vi.spyOn(membershipMod, 'excludeMember').mockResolvedValue(memView);
       const confirmSpy = vi.spyOn(membershipMod, 'confirmUnlinkedMembers').mockResolvedValue(memView);
@@ -1166,7 +1170,7 @@ describe('annex-server', () => {
         // 6. Mid-request revocation after write commit -> 409 committed
         saveUserCardFn.mockImplementationOnce(async (_id, fields) => {
           vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-          return { state: 'ready' as const, card: fields };
+          return { state: 'ready' as const, card: fields as { purpose: string } };
         });
         const revokedWrite = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'api/' });
         expect(revokedWrite.status).toBe(409);
