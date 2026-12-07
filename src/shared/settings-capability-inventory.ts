@@ -186,7 +186,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/agents/settings/useConfirmedSave.ts","sha256":"7a39632a2886d0e2850dae84c49b6ebb883a9b1ae42594523b8256feda9f299c"},
     {"file":"src/renderer/features/agents/settings/useDraft.ts","sha256":"3ec50f082d7a20031e5cc2df73c5624200892d1b83d95ba2ce29bbcbbfb8b31f"},
     {"file":"src/renderer/features/agents/settings/useInstructionsSettings.ts","sha256":"76f298e3722203034067759e5b24c98d96c9f1301dcaf7c0780e5506c07584fe"},
-    {"file":"src/renderer/features/agents/settings/useLaunchWrapper.ts","sha256":"5627218250a8415ff75734b00e7c0c6b5ae7f3054178867ddf48d991f6a00087"},
+    {"file":"src/renderer/features/agents/settings/useLaunchWrapper.ts","sha256":"2b0eb1246415290668fa2cd68cad59bd8a251293bb56ffd7741ffbf7647d90a1"},
     {"file":"src/renderer/features/agents/settings/usePermissionRules.ts","sha256":"532ec6a1542f09e7a53b4b31532b63de02ef505f9f72fdf014bfb9ffa5d2f080"},
     {"file":"src/renderer/features/agents/settings/useQuickDefaults.ts","sha256":"51b7a29b46ee00f105f11c33273e8fa427a0ab907adf28e5bbb04ffc7e338462"},
     {"file":"src/main/services/cli-config-scopes.ts","sha256":"e2214e8670e6e5ca9dc14a5e4d0138a3c21747bb05019930336118bc04c86979"},

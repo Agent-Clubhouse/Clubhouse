@@ -36,7 +36,7 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
       try {
         const [read, config] = await Promise.all([
           window.clubhouse.project.readMcpCatalog(projectPath),
-          readConfig(projectPath, agentId).catch(() => {
+          readConfig(projectPath, agentId).catch((): null => {
             // telemetry-exempt: handled like a missing record below, which says it couldn't read and blocks writes.
             return null;
           }),
