@@ -11335,21 +11335,6 @@ describe('annex-server', () => {
       );
       expect(wireCall).toBeDefined();
     }, 10_000);
-
-    it('client-side hydrateFromRemote already accepts wireDefinitions (existing coverage)', async () => {
-      // This test documents that the annex client hydration path already
-      // handles wireDefinitions. Full behavioral tests exist in
-      // remote-canvas-wire-sync.test.ts (5 tests covering restore, non-overwrite,
-      // and replacement). This ensures the contract is stable.
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = await import('fs').then(fs => fs.readFileSync(
-        path.join(__dirname, '../../renderer/plugins/builtin/canvas/canvas-store.ts'), 'utf-8',
-      ));
-      // hydrateFromRemote accepts wireDefinitions as third parameter
-      // and zone wire definitions as fourth, followed by optional host/snapshot provenance.
-      expect(source).toContain('hydrateFromRemote: (canvasData, activeId, remoteWireDefinitions?, remoteZoneWireDefinitions?, source?)');
-      expect(source).toContain('remoteSource: source ?? null');
-    });
   });
 
   // -------------------------------------------------------------------------
