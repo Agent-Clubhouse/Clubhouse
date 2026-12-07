@@ -19,7 +19,7 @@ let flag = true;
 
 function install() {
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
-  vi.stubGlobal('RTCPeerConnection', vi.fn(() => { const p = new FakePeer(); peers.push(p); return p; }));
+  vi.stubGlobal('RTCPeerConnection', class extends FakePeer { constructor() { super(); peers.push(this); } });
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => undefined);
   const w = window as unknown as { clubhouse: Record<string, unknown> };
   w.clubhouse = {
@@ -145,5 +145,4 @@ describe('VoiceControls', () => {
     act(() => tracks()[0].lose());
     expect(indicator()).toBeNull();
   });
-
 });

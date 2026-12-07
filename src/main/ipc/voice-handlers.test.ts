@@ -12,7 +12,10 @@ const svc = vi.hoisted(() => ({
   endedListeners: new Set<(e: { sessionId: string; reason: string }) => void>(),
 }));
 
-vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
+vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn() },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+}));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn() }));
 vi.mock('../services/voice/voice-session-service', () => ({

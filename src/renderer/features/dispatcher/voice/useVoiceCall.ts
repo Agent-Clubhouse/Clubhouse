@@ -12,7 +12,7 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
       if (!el) return;
       el.srcObject = stream;
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
-      if (stream) void Promise.resolve(el.play()).catch(() => undefined);
+      if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
     },
     startSession: (offerSdp) => window.clubhouse.voice.startSession(offerSdp),
     stopSession: () => window.clubhouse.voice.stopSession(),

@@ -97,13 +97,13 @@ export class VoiceCall {
       if (!offer) throw new Error('no offer');
 
       const result = await this.deps.startSession(offer);
-      if (!result.ok) {
+      if (result.ok === false) {
         if (current()) this.end({ tellMain: false, error: result.message });
         return;
       }
       if (!current()) {
         // Ended while main was starting it: end that session too.
-        void this.deps.stopSession().catch(() => undefined);
+        void this.deps.stopSession().catch((): void => undefined);
         return;
       }
       this.sessionId = result.sessionId;
@@ -144,7 +144,7 @@ export class VoiceCall {
     }
     this.peer = null;
     this.deps.playRemote(null);
-    if (tellMain && wasActive) void this.deps.stopSession().catch(() => undefined);
+    if (tellMain && wasActive) void this.deps.stopSession().catch((): void => undefined);
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, error });
   }

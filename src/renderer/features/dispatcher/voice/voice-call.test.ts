@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VOICE_END_REASONS } from '../../../../shared/voice';
 import { VoiceCall } from './voice-call';
-import { FAKE_ANSWER, FAKE_OFFER, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
+import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
 function expectAllOff(main: FakeMain, call: VoiceCall): void {
@@ -101,12 +101,17 @@ describe('every end turns the microphone off', () => {
 
   it('an error while making the offer', async () => {
     const main = fakeMain();
+    const createPeer = main.deps.createPeer;
+    main.deps.createPeer = () => {
+      const peer = createPeer();
+      (peer as unknown as FakePeer).setLocalDescription.mockRejectedValueOnce(new Error('sdp'));
+      return peer;
+    };
     const call = new VoiceCall(main.deps);
-    const start = call.start();
-    await vi.waitFor(() => expect(main.peers).toHaveLength(1));
-    main.peers[0].setLocalDescription.mockRejectedValueOnce(new Error('sdp'));
-    await start;
+    await call.start();
     expectAllOff(main, call);
+    expect(main.startSession).not.toHaveBeenCalled();
+    expect(call.getState().error).toBe("Voice couldn't start.");
   });
 
   it('the microphone refused, with a plain reason', async () => {
