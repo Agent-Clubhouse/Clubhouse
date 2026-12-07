@@ -59,6 +59,24 @@ describe('redactLiveText', () => {
     expect(out).not.toContain('UDP/TLS');
   });
 
+  it('blanks an SDP whose lines end in a lone CR', () => {
+    const out = redactLiveText(`offer:\r${SDP.replace(/\r\n/g, '\r')}`);
+    expect(out).not.toContain('REDACTSENTINEL');
+    expect(out).not.toContain('IN IP4');
+    expect(out).toMatch(/<sdp \d+ chars>/);
+  });
+
+  it.each([
+    ['a stray candidate line', 'saw a=candidate:1 1 udp 2122260223 192.0.2.77 54400 typ host REDACTSENTINEL'],
+    ['a stray connection line', 'peer at c=IN IP4 192.0.2.77 REDACTSENTINEL, then failed'],
+    ['an escaped candidate line', 'x\\r\\na=candidate:1 1 udp 1 198.51.100.9 9 typ host REDACTSENTINEL\\r\\n'],
+    ['an IPv6 connection line', 'c=IN IP6 2001:db8::REDACTSENTINEL'],
+  ])('blanks %s', (_n, text) => {
+    const out = redactLiveText(text);
+    expect(out).not.toContain('REDACTSENTINEL');
+    expect(out).not.toMatch(/192\.0\.2\.77|198\.51\.100\.9|2001:db8/);
+  });
+
   it('keeps the JSON around an escaped SDP', () => {
     const out = redactLiveText(`{"detail":"bad offer","sdp":${JSON.stringify(SDP)},"code":"x"}`);
     expect(out).toMatch(/^\{"detail":"bad offer","sdp":"<sdp \d+ chars>","code":"x"\}$/);
