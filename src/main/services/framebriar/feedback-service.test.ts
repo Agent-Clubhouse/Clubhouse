@@ -11,6 +11,7 @@ import { ATTR, FEEDBACK_ACCESS_STATES } from '../../../shared/telemetry/attribut
 import { setProducingRuntime } from '../../telemetry/__test-utils__/producing-runtime';
 import { asyncOnlySafeStorage, bothApisSafeStorage, fakeKeychain, syncOnlySafeStorage } from '../../telemetry/__test-utils__/fake-safe-storage';
 import type { TelemetryRuntime } from '../../telemetry/types';
+import type { FeedbackStatus } from '../../../shared/feedback-types';
 import { createDiagRedactor } from '../../telemetry/diag-redaction';
 import { connectFailureClass, connectFailureReason, FeedbackService, type FeedbackLog, pngSize, sdkVersion, toFeedbackStatus } from './feedback-service';
 
@@ -1021,6 +1022,35 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     }
   }
 
+  /**
+   * Resolves on the first status, current or emitted, where check() holds, and rejects if check()
+   * throws (the service swallows listener errors). It has no budget of its own: the test's timeout
+   * bounds it, and the abort lets the caller's finally shut down.
+   */
+  async function onServiceState(service: FeedbackService, signal: AbortSignal, check: (status: FeedbackStatus) => boolean): Promise<void> {
+    let unsubscribe = () => {};
+    let abort = () => {};
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const observe = (status: FeedbackStatus) => {
+          try {
+            if (check(status)) resolve();
+          } catch (error) {
+            reject(error);
+          }
+        };
+        abort = () => reject(new Error('Timed out'));
+        if (signal.aborted) return abort();
+        signal.addEventListener('abort', abort, { once: true });
+        unsubscribe = service.onChange(observe);
+        observe(service.status());
+      });
+    } finally {
+      unsubscribe();
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   it('preserves the shared incident fixture across old-service hold, restart and capable delivery', withTestPhaseDiagnostic('sdk-incident', async (diagnostic) => {
     const old = server();
     const value = structuredClone(incidentFixture.incident);
@@ -1065,7 +1095,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     } finally { await diagnostic.step('sdk.shutdown', () => sdk.shutdown()); }
   }));
 
-  it('connects with an invitation, then delivers feedback with and without a screenshot', withTestPhaseDiagnostic('sdk-send', async (diagnostic) => {
+  it('connects with an invitation, then delivers feedback with and without a screenshot', (context) => withTestPhaseDiagnostic('sdk-send', async (diagnostic) => {
     const srv = server();
     const s = new FeedbackService({
       safeStorage, dataDir, appVersion: '0.42.0-beta.1', isOnline: () => true,
@@ -1095,14 +1125,14 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
       expect(withShot.status).toBe('saved-local');
       const textOnly = await diagnostic.step('service.send-text', async () => s.send({ draftId: (await diagnostic.step('service.capture', () => s.captureDraft(async () => PNG))).draftId, notes: 'text only', includeScreenshot: false }));
 
-      // A receipt can arrive just before the outbox removes the report: wait for both.
-      await diagnostic.step('poll.receipts-and-removal', () => until(() => {
+      // A receipt can arrive before the outbox publishes its new count: wait for both.
+      await diagnostic.step('wait.receipts-and-removal', () => onServiceState(s, context.signal, ({ received, outbox }) => {
         diagnostic.increment('polls');
         diagnostic.note('reports', srv.reports.size);
-        diagnostic.note('receivedWithShot', s.status().received.includes(withShot.id));
-        diagnostic.note('receivedTextOnly', s.status().received.includes(textOnly.id));
-        diagnostic.note('pending', s.status().outbox.pending);
-        return s.status().received.includes(withShot.id) && s.status().received.includes(textOnly.id) && s.status().outbox.pending === 0;
+        diagnostic.note('receivedWithShot', received.includes(withShot.id));
+        diagnostic.note('receivedTextOnly', received.includes(textOnly.id));
+        diagnostic.note('pending', outbox.pending);
+        return received.includes(withShot.id) && received.includes(textOnly.id) && outbox.pending === 0;
       }));
       expect(srv.reports.get(withShot.id)).toMatchObject({ report: { gameId: 'clubhouse', scene: 'agents', notes: 'see screenshot', appVersion: '0.42.0-beta.1' } });
       expect(srv.reports.get(withShot.id)!.media!.equals(PNG)).toBe(true);
@@ -1120,7 +1150,7 @@ describe('FeedbackService with the vendored Framebriar SDK (mocked transport)', 
     } finally {
       await diagnostic.step('service.shutdown', () => s.shutdown());
     }
-  }));
+  })(context));
 
   it.each([
     ['async', asyncOnlySafeStorage],
