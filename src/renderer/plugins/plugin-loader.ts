@@ -684,34 +684,6 @@ async function activatePluginNow(
     if (useIsolatedRuntime) {
       const activationMode = (!projectId && entry.manifest.scope === 'dual') ? 'app' as const : undefined;
 
-      if (entry.manifest.permissions?.includes('files')) {
-        try {
-          const dataDirRelative = projectId ? `files/${projectId}` : 'files';
-          await withTimeout(
-            `data directory mkdir for "${pluginId}"`,
-            PLUGIN_IPC_TIMEOUT_MS,
-            async () => { await checkPluginEffect(fence); return window.clubhouse.plugin.mkdir(pluginId, 'global', dataDirRelative); },
-          );
-        } catch (error) {
-          if (error instanceof PluginEffectFenceError) throw error;
-          rendererLog('core:plugins', 'warn', `Failed to create data directory for plugin "${pluginId}"`);
-        }
-      }
-
-      if (entry.manifest.permissions?.includes('workspace')) {
-        try {
-          const workspaceDir = computeWorkspaceRoot(pluginId);
-          await withTimeout(
-            `workspace mkdir for "${pluginId}"`,
-            PLUGIN_IPC_TIMEOUT_MS,
-            async () => { await checkPluginEffect(fence); return window.clubhouse.file.mkdir(workspaceDir); },
-          );
-        } catch (error) {
-          if (error instanceof PluginEffectFenceError) throw error;
-          rendererLog('core:plugins', 'warn', `Failed to create workspace directory for plugin "${pluginId}"`);
-        }
-      }
-
       try {
         await withTimeout(
           `activate() for "${pluginId}"`,

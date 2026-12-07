@@ -48,6 +48,7 @@ import {
   PLUGIN_BROKER_PROTOCOL_VERSION,
   type PluginBrokerErrorCode,
   type PluginBrokerErrorResponse,
+  type PluginBrokerEventMessage,
   type PluginBrokerHostForwardRequest,
   type PluginBrokerResponse,
   type PluginBrokerRevokedEvent,
@@ -127,6 +128,17 @@ export interface PluginBrokerCallContext {
    * invalid/traversal ID.
    */
   readonly assertOwnNamespace: (targetNamespace: string) => void;
+  /**
+   * Push a subscription event to the isolated plugin over this activation's port.
+   * Returns false (without throwing) if the port is revoked or the payload exceeds
+   * the response size budget.
+   */
+  readonly emitEvent: (channel: string, subscriptionId: string, payload: unknown) => boolean;
+  /**
+   * Register a cleanup callback that runs automatically if this port is revoked
+   * or closed (e.g. to release OS file watchers held by this activation).
+   */
+  readonly onPortRevoked: (cleanup: () => void) => () => void;
 }
 
 export interface PluginBrokerMethodDefinition<TParams = unknown, TResult = unknown> {
@@ -211,6 +223,7 @@ interface PluginPortBinding {
   readonly projectId?: string;
   readonly activationId: string;
   revoked: boolean;
+  readonly revocationCleanups: Set<() => void>;
   onMessage?: (event: { data: unknown }) => void;
   onClose?: () => void;
 }
@@ -447,6 +460,7 @@ export class PluginBroker {
       projectId,
       activationId,
       revoked: false,
+      revocationCleanups: new Set(),
     };
 
     const onMessage = (event: { data: unknown }) => {
@@ -508,6 +522,7 @@ export class PluginBroker {
 
     binding.revoked = true;
     this.revokedPorts.add(port);
+    this.runRevocationCleanups(binding);
     this.cleanupBinding(port);
     this.rejectPendingHostForwardsForPort(port);
 
@@ -750,6 +765,40 @@ export class PluginBroker {
           throw new PluginBrokerNamespaceError();
         }
       },
+      emitEvent: (channel: string, subscriptionId: string, payload: unknown): boolean => {
+        if (binding.revoked || !this.portBindings.has(port) || !this.enabled) {
+          return false;
+        }
+        const message: PluginBrokerEventMessage = {
+          v: PLUGIN_BROKER_PROTOCOL_VERSION,
+          type: 'event',
+          channel,
+          subscriptionId,
+          payload,
+        };
+        const bytes = estimateBrokerPayloadBytes(message, this.maxResponseBytes, this.maxPayloadDepth);
+        if (bytes === null) {
+          this.logRefusal({ code: 'payload_too_large', reason: 'payload_too_large', method: definition.method });
+          return false;
+        }
+        try {
+          port.postMessage(message);
+          return true;
+        } catch {
+          // telemetry-exempt: port closed while emitting subscription event
+          return false;
+        }
+      },
+      onPortRevoked: (cleanup: () => void): (() => void) => {
+        if (binding.revoked || !this.portBindings.has(port)) {
+          try { cleanup(); } catch { /* telemetry-exempt: best-effort cleanup */ }
+          return () => {};
+        }
+        binding.revocationCleanups.add(cleanup);
+        return () => {
+          binding.revocationCleanups.delete(cleanup);
+        };
+      },
     };
 
     // 12. Dispatch to main handler or host-only forward channel
@@ -909,12 +958,26 @@ export class PluginBroker {
     const binding = this.portBindings.get(port);
     if (binding) {
       binding.revoked = true;
+      this.runRevocationCleanups(binding);
       if (binding.onMessage) port.removeListener?.('message', binding.onMessage);
       if (binding.onClose) port.removeListener?.('close', binding.onClose);
     }
     this.revokedPorts.add(port);
     this.cleanupBinding(port);
     this.rejectPendingHostForwardsForPort(port);
+  }
+
+  private runRevocationCleanups(binding: PluginPortBinding): void {
+    if (binding.revocationCleanups.size === 0) return;
+    const cleanups = Array.from(binding.revocationCleanups);
+    binding.revocationCleanups.clear();
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+        // telemetry-exempt: best-effort resource cleanup on port revocation
+      }
+    }
   }
 
   private rejectPendingHostForwardsForPort(port: BrokerMessagePort): void {

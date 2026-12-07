@@ -93,6 +93,13 @@ function assertPluginDataAccess(
   }
   const pluginId = agentConfig ? req.pluginId.slice('_agentconfig:'.length) : req.pluginId;
   const required: PluginPermission = agentConfig ? 'agent-config' : permission;
+  // When isolated runtime mode is enabled (#4939 step 5), legacy caller-supplied
+  // pluginId channels remain available for built-ins and `_system` host config
+  // only; community/marketplace plugins must use their authenticated broker port.
+  // When the gate is off (production default), legacy behavior is unchanged.
+  if (isPluginIsolatedRuntimeEnabled() && !pluginManifestRegistry.isBuiltinPluginId(pluginId)) {
+    return refuse(required, 'isolated plugin must use broker');
+  }
   const manifest = pluginManifestRegistry.getManifest(pluginId);
   if (manifest?.permissions?.includes(required)) return;
   return refuse(required, manifest ? 'permission denied' : 'unregistered or disabled');

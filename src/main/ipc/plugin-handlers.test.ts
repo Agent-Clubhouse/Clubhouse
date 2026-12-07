@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  app: { isPackaged: false, getPath: vi.fn(() => '/tmp/clubhouse-plugin-handlers-test') },
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
 }));
@@ -44,6 +45,7 @@ vi.mock('../services/plugin-manifest-registry', () => ({
   unregisterManifest: vi.fn(),
   refreshManifest: vi.fn(async () => {}),
   getManifest: vi.fn(),
+  isBuiltinPluginId: vi.fn(() => false),
 }));
 
 import { ipcMain } from 'electron';
@@ -55,13 +57,16 @@ import * as pluginDiscovery from '../services/plugin-discovery';
 import * as safeMode from '../services/safe-mode';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
+import { PLUGIN_ISOLATED_RUNTIME_ENV } from '../services/plugin-isolation-runtime';
 import type { PluginManifest } from '../../shared/plugin-types';
 
 describe('plugin-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
+  const originalIsolatedRuntimeEnv = process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
     installTestHostEntryUrl();
     vi.mocked(pluginManifestRegistry.getManifest).mockReturnValue({
       id: 'p1', permissions: ['storage', 'files'],
@@ -71,6 +76,11 @@ describe('plugin-handlers', () => {
       handlers.set(channel, wrapTestHostHandler(handler));
     });
     registerPluginHandlers();
+  });
+
+  afterEach(() => {
+    if (originalIsolatedRuntimeEnv === undefined) delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
+    else process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = originalIsolatedRuntimeEnv;
   });
 
   it('waits for trusted manifest discovery before authorizing startup data calls', async () => {
@@ -155,6 +165,37 @@ describe('plugin-handlers', () => {
         ? { id: 'victim', permissions: [permission] } as PluginManifest : undefined);
       await invokeData(channel, 'victim');
       expect(pluginStorage[method]).toHaveBeenCalledOnce();
+    });
+
+    it('isolated mode (#4939 step 5, #2080): refuses forged community plugin IDs on legacy channels while allowing built-ins', async () => {
+      const prevEnv = process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
+      process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = '1';
+      try {
+        vi.mocked(pluginManifestRegistry.getManifest).mockImplementation((pluginId) =>
+          (pluginId === 'victim' || pluginId === 'files')
+            ? { id: pluginId, permissions: [permission] } as PluginManifest
+            : undefined,
+        );
+        vi.mocked(pluginManifestRegistry.isBuiltinPluginId).mockImplementation((id) => id === 'files');
+
+        // Community plugin ID on legacy channel is refused when isolation is active
+        await expect(invokeData(channel, 'victim')).rejects.toThrow('Plugin data access refused');
+        expect(pluginStorage[method]).not.toHaveBeenCalled();
+        expect(appLog).toHaveBeenCalledWith('core:plugins', 'warn', 'Plugin data access refused', {
+          meta: expect.objectContaining({ permission, reason: 'isolated plugin must use broker' }),
+        });
+        const logged = JSON.stringify(vi.mocked(appLog).mock.calls);
+        for (const privateValue of ['victim', 'secret-key', 'secret-value', 'private/path', 'secret-content']) {
+          expect(logged).not.toContain(privateValue);
+        }
+
+        // Built-in plugin ID remains allowed on legacy channel
+        await invokeData(channel, 'files');
+        expect(pluginStorage[method]).toHaveBeenCalledOnce();
+      } finally {
+        if (prevEnv === undefined) delete process.env[PLUGIN_ISOLATED_RUNTIME_ENV];
+        else process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = prevEnv;
+      }
     });
 
     it('keeps real storage path traversal checks after authorization', async () => {

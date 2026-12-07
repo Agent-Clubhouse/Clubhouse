@@ -5,6 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 
 const {
@@ -15,6 +16,7 @@ const {
   mockSetDevicePerm,
   mockSessionOn,
   mockDiscoverCommunity,
+  mockResolveRealPath,
 } = vi.hoisted(() => ({
   mockApp: {
     isPackaged: false,
@@ -27,6 +29,7 @@ const {
   mockSetDevicePerm: vi.fn(),
   mockSessionOn: vi.fn(),
   mockDiscoverCommunity: vi.fn(async () => []),
+  mockResolveRealPath: vi.fn(async (p: string) => path.resolve(p)),
 }));
 
 vi.mock('electron', () => ({
@@ -56,6 +59,9 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./plugin-discovery', () => ({
   discoverCommunityPlugins: mockDiscoverCommunity,
   getCommunityPluginsDir: () => path.resolve('/tmp/clubhouse-home/.clubhouse/plugins'),
+}));
+vi.mock('./path-sandbox', () => ({
+  resolveRealPath: mockResolveRealPath,
 }));
 
 import {
@@ -384,6 +390,71 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
 
     deactivateIsolatedPlugin(prep.activationId);
     expect(broker.getActivePortCount('nav-plugin')).toBe(0);
+  });
+
+  it('refuses activation mkdir when dataDir or workspaceRoot resolves outside getGlobalPluginDataDir', async () => {
+    process.env[PLUGIN_ISOLATED_RUNTIME_ENV] = '1';
+
+    const fakeWebContents = {
+      on: vi.fn(),
+      once: vi.fn(),
+      postMessage: vi.fn(),
+      isDestroyed: () => false,
+      getOSProcessId: () => 1000,
+      mainFrame: { osProcessId: 1000, framesInSubtree: [] },
+    };
+    const manifest = {
+      id: 'sym-plugin',
+      name: 'Sym Plugin',
+      version: '1.0.0',
+      engine: { api: 0.9 },
+      scope: 'app' as const,
+      main: 'dist/main.js',
+      permissions: ['files', 'workspace'] as const,
+    };
+    const broker = new PluginBroker({
+      enabled: true,
+      liveness: {
+        isSafeModeActive: () => false,
+        isExternalPluginsEnabled: () => true,
+        getManifest: () => ({ ...manifest, permissions: [...manifest.permissions] }),
+        isBuiltinPlugin: () => false,
+        isPluginEnabled: () => true,
+        isPluginPendingApproval: () => false,
+      },
+    });
+    vi.spyOn(pluginManifestRegistry, 'getManifest').mockReturnValue({
+      ...manifest,
+      permissions: [...manifest.permissions],
+    });
+    mockDiscoverCommunity.mockResolvedValue([
+      {
+        manifest: { id: 'sym-plugin', name: 'Sym Plugin', version: '1.0.0', engine: { api: 0.9 }, scope: 'app' },
+        pluginPath: '/tmp/clubhouse-home/.clubhouse/plugins/sym-plugin',
+        fromMarketplace: false,
+      },
+    ]);
+
+    const poisonedPluginDir = path.resolve('/tmp/clubhouse-home/.clubhouse/plugin-data/sym-plugin');
+    const escapedTarget = path.resolve('/tmp/outside-target');
+    const mkdirSpy = vi.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
+    mockResolveRealPath.mockImplementation(async (p: string) => {
+      const norm = path.resolve(p);
+      if (norm === poisonedPluginDir) return escapedTarget;
+      if (norm.startsWith(poisonedPluginDir + path.sep)) {
+        return path.join(escapedTarget, norm.slice(poisonedPluginDir.length + 1));
+      }
+      return norm;
+    });
+
+    try {
+      const prep = await activateIsolatedPlugin(fakeWebContents as never, { pluginId: 'sym-plugin' }, broker);
+      expect(mkdirSpy).not.toHaveBeenCalled();
+      deactivateIsolatedPlugin(prep.activationId);
+    } finally {
+      mkdirSpy.mockRestore();
+      mockResolveRealPath.mockImplementation(async (p: string) => path.resolve(p));
+    }
   });
 });
 

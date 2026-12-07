@@ -634,3 +634,166 @@ test('runs e2e-multifile in isolated OOPIF runtime with relative + dynamic impor
     fs.rmSync(pluginsDir, { recursive: true, force: true });
   }
 });
+
+test('isolated fixture writes, reads, and persists scoped storage, workspace data file, and settings across restart (#4939 step 5)', async () => {
+  const testInfo = test.info();
+  const pluginId = 'e2e-isolated-storage';
+  const pluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-e2e-isolated-storage-'));
+  const pluginDir = path.join(pluginsDir, pluginId);
+  fs.mkdirSync(pluginDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(pluginDir, 'manifest.json'),
+    JSON.stringify({
+      id: pluginId,
+      name: 'E2E Isolated Storage Fixture',
+      version: '1.0.0',
+      description: 'Proves broker-scoped storage, workspace data files, and settings persist across restart.',
+      author: 'Clubhouse E2E',
+      engine: { api: 0.9 },
+      scope: 'app',
+      main: './main.js',
+      permissions: ['storage', 'workspace'],
+      contributes: { help: {} },
+    }, null, 2),
+    'utf-8',
+  );
+
+  fs.writeFileSync(
+    path.join(pluginDir, 'main.js'),
+    `export async function activate(_ctx, api) {
+  const prevStorage = await api.storage.global.read('counter');
+  const nextCount = typeof prevStorage === 'number' ? prevStorage + 1 : 1;
+  await api.storage.global.write('counter', nextCount);
+  const readBack = await api.storage.global.read('counter');
+  const keys = await api.storage.global.list();
+
+  const fileName = 'probe-data.txt';
+  const prevFile = (await api.workspace.exists(fileName))
+    ? await api.workspace.readFile(fileName)
+    : null;
+  const nextFile = 'isolated-step5-run-' + nextCount;
+  await api.workspace.writeFile(fileName, nextFile);
+  const fileReadBack = await api.workspace.readFile(fileName);
+
+  let traversalBlocked = false;
+  try {
+    await api.workspace.readFile('../_system/kv/app-enabled.json');
+  } catch {
+    traversalBlocked = true;
+  }
+
+  const prevSetting = api.settings.get('probeSetting') ?? null;
+  api.settings.set('probeSetting', 'persisted-' + nextCount);
+
+  document.documentElement.setAttribute(
+    'data-e2e-isolated-storage',
+    JSON.stringify({
+      prevStorage: prevStorage ?? null,
+      readBack,
+      keys,
+      prevFile,
+      fileReadBack,
+      traversalBlocked,
+      prevSetting,
+      settingNow: api.settings.get('probeSetting'),
+    }),
+  );
+}
+`,
+    'utf-8',
+  );
+
+  const profile = createDisposableProfile({ label: 'isolated-storage' });
+  const systemKvDir = path.join(profile.userDataDir, '.clubhouse', 'plugin-data', '_system', 'kv');
+  fs.mkdirSync(systemKvDir, { recursive: true });
+  fs.writeFileSync(path.join(systemKvDir, 'external-plugins-enabled.json'), 'true', 'utf-8');
+  fs.writeFileSync(path.join(systemKvDir, 'app-enabled.json'), JSON.stringify([pluginId]), 'utf-8');
+
+  const readFixtureReport = async (appHandle: Awaited<ReturnType<typeof launchApp>>['electronApp']) => {
+    let parsed: Record<string, unknown> | null = null;
+    await expect(async () => {
+      const raw = await appHandle.evaluate(async ({ BrowserWindow }) => {
+        const win = BrowserWindow.getAllWindows().find(
+          (candidate) => !candidate.webContents.getURL().startsWith('devtools://'),
+        );
+        if (!win) return null;
+        const runtimeFrame = win.webContents.mainFrame.framesInSubtree.find(
+          (f) => f.url.startsWith('clubhouse-plugin-sandbox://') && f.url.endsWith('/runtime.html'),
+        );
+        if (!runtimeFrame) return null;
+        return runtimeFrame.executeJavaScript(
+          "document.documentElement.getAttribute('data-e2e-isolated-storage')",
+        );
+      });
+      expect(typeof raw).toBe('string');
+      parsed = JSON.parse(raw as string) as Record<string, unknown>;
+    }).toPass({ timeout: 25_000 });
+    return parsed!;
+  };
+
+  let electronApp: Awaited<ReturnType<typeof launchApp>>['electronApp'] | undefined;
+  try {
+    // Launch 1: write storage key, workspace data file, and setting through the broker
+    const launch1 = await launchApp({
+      profile,
+      pluginsDir,
+      env: { CLUBHOUSE_TEST_PLUGIN_ISOLATED_RUNTIME: '1' },
+    });
+    electronApp = launch1.electronApp;
+
+    const run1 = await readFixtureReport(electronApp);
+    expect(run1).toEqual({
+      prevStorage: null,
+      readBack: 1,
+      keys: ['counter'],
+      prevFile: null,
+      fileReadBack: 'isolated-step5-run-1',
+      traversalBlocked: true,
+      prevSetting: null,
+      settingNow: 'persisted-1',
+    });
+
+    // Confirm on-disk layout matches existing paths and fire-and-forget settings.set landed before restart
+    const kvFile = path.join(profile.userDataDir, '.clubhouse', 'plugin-data', pluginId, 'kv', 'counter.json');
+    const dataFile = path.join(profile.userDataDir, '.clubhouse', 'plugin-data', pluginId, 'workspace', 'probe-data.txt');
+    const settingsFile = path.join(systemKvDir, `settings-app-${pluginId}.json`);
+    await expect(async () => {
+      expect(JSON.parse(fs.readFileSync(kvFile, 'utf-8'))).toBe(1);
+      expect(fs.readFileSync(dataFile, 'utf-8')).toBe('isolated-step5-run-1');
+      expect(JSON.parse(fs.readFileSync(settingsFile, 'utf-8'))).toEqual({ probeSetting: 'persisted-1' });
+    }).toPass({ timeout: 10_000 });
+
+    await electronApp.close();
+    electronApp = undefined;
+
+    // Launch 2: restart against the same profile and verify persistence across restart
+    const launch2 = await launchApp({
+      profile,
+      pluginsDir,
+      env: { CLUBHOUSE_TEST_PLUGIN_ISOLATED_RUNTIME: '1' },
+    });
+    electronApp = launch2.electronApp;
+
+    const run2 = await readFixtureReport(electronApp);
+    await testInfo.attach('plugin-isolated-storage-proof.json', {
+      body: JSON.stringify({ run1, run2 }, null, 2),
+      contentType: 'application/json',
+    });
+
+    expect(run2).toEqual({
+      prevStorage: 1,
+      readBack: 2,
+      keys: ['counter'],
+      prevFile: 'isolated-step5-run-1',
+      fileReadBack: 'isolated-step5-run-2',
+      traversalBlocked: true,
+      prevSetting: 'persisted-1',
+      settingNow: 'persisted-2',
+    });
+  } finally {
+    await electronApp?.close();
+    profile.dispose();
+    fs.rmSync(pluginsDir, { recursive: true, force: true });
+  }
+});
