@@ -41,6 +41,14 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/app/nested/__catch_scope_probe.ts', 2],
     ['src/renderer/features/remote/__catch_scope_probe.ts', 2],
     ['src/renderer/features/remote/nested/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/plugins/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/plugins/nested/__catch_scope_probe.ts', 2],
+    ['src/renderer/features/popout/__catch_scope_probe.tsx', 2],
+    ['src/renderer/features/popout/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/canvas-layout/__catch_scope_probe.ts', 2],
+    ['src/main/services/canvas-layout/nested/__catch_scope_probe.ts', 2],
+    ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 2],
+    ['src/main/services/group-project-notice-ledger/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/framebriar/__catch_scope_probe.ts', 2],
     ['src/main/services/framebriar/nested/__catch_scope_probe.ts', 2],
     ['src/main/services/scribe/__catch_scope_probe.ts', 2],
@@ -55,6 +63,11 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/app-shell/__catch_scope_probe.tsx', 1],
     ['src/renderer/features/remote-hosts/__catch_scope_probe.ts', 1],
     ['src/renderer/features/helpers/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/plugins-extra/__catch_scope_probe.tsx', 1],
+    ['src/renderer/features/popouts/__catch_scope_probe.ts', 1],
+    ['src/main/services/canvas-layout-extra/__catch_scope_probe.ts', 1],
+    ['src/main/services/group-project-notice-ledger-extra/__catch_scope_probe.ts', 1],
+    ['src/main/services/group-project-notices/__catch_scope_probe.ts', 1],
   ] as const)('enforces %s at inherited severity %s', async (file, severity) => {
     const config = await eslint.calculateConfigForFile(path.join(root, file));
     expect(config.rules[ruleId]).toEqual([severity]);
@@ -80,6 +93,10 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/renderer/features/scribe/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/renderer/features/plugins/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/renderer/features/popout/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
+    ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch (error) { console.error(error); } }'],
   ] as const)('rejects swallowed catches in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([
       expect.objectContaining({ ruleId, messageId: 'report', severity: 2 }),
@@ -104,6 +121,10 @@ describe('catch reporting through the actual flat config', () => {
     ['src/renderer/features/welcome-tour/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/renderer/features/scribe/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
     ['src/main/services/scribe/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/renderer/features/plugins/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/renderer/features/popout/__catch_scope_probe.tsx', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/main/services/canvas-layout/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
+    ['src/main/services/group-project-notice-ledger/__catch_scope_probe.ts', 'export function probe(run: () => void) { try { run(); } catch { // telemetry-exempt: logged and handled locally\n return false; } }'],
   ] as const)('accepts existing reporters and exemption markers in newly promoted tree %s', async (file, code) => {
     expect(await lint(code, file)).toEqual([]);
   });
@@ -123,6 +144,10 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/feedback/nested/__catch_scope_probe.test.tsx',
     'src/renderer/features/app/__catch_scope_probe.test.tsx',
     'src/renderer/features/remote/__catch_scope_probe.test.ts',
+    'src/renderer/features/plugins/__catch_scope_probe.test.tsx',
+    'src/renderer/features/popout/nested/__catch_scope_probe.test.tsx',
+    'src/main/services/canvas-layout/__catch_scope_probe.test.ts',
+    'src/main/services/group-project-notice-ledger/nested/__catch_scope_probe.test.ts',
     'src/main/services/__catch_scope_probe.test.ts',
     'src/main/services/framebriar/__catch_scope_probe.test.ts',
     'src/main/services/scribe/__catch_scope_probe.test.ts',
@@ -170,6 +195,12 @@ describe('catch reporting through the actual flat config', () => {
     'src/renderer/features/feedback/FeedbackReviewDialog.tsx',
     'src/renderer/features/app/UpdateBanner.tsx',
     'src/renderer/features/remote/reviewed-operation.ts',
+    'src/renderer/features/plugins/PluginUpdateBanner.tsx',
+    'src/renderer/features/popout/PopoutWindow.tsx',
+    'src/main/services/canvas-layout/canvas-layout.ts',
+    'src/main/services/canvas-layout/elk-layout.ts',
+    'src/main/services/group-project-notice-ledger/durability.ts',
+    'src/main/services/group-project-notice-ledger/pages.ts',
   ])('lints representative real file in newly enforced tree without catch-rule errors: %s', async file => {
     const [result] = await eslint.lintFiles([path.join(root, file)]);
     expect(result.fatalErrorCount).toBe(0);
