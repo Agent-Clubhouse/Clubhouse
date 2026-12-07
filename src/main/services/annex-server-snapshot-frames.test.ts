@@ -146,7 +146,7 @@ import * as pluginManifestRegistry from './plugin-manifest-registry';
 import * as pluginStorage from './plugin-storage';
 import * as fileServiceModule from './file-service';
 import { appLog } from './log-service';
-import { MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
+import { ANNEX_FRAME_MAX_BYTES, MOBILE_WS_FRAME_MAX_BYTES, SNAPSHOT_FRAME_MAX_BYTES, SNAPSHOT_ICONS_MAX_BYTES } from '../../shared/icon-limits';
 import { publishChatEvent } from './agent-runtime';
 
 const { suiteCredentials, request, startAndPair, waitForListeners, asUnpaired } = createAnnexServerTestHarness({
@@ -2055,6 +2055,144 @@ describe('annex-server', () => {
         expect(annexServer._testing.heldBytes(ws as never)).toBeLessThanOrEqual(32 * 1024 * 1024);
       }
       expect(ws.close).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('theme for plugin and custom themes (#go-device-readiness)', () => {
+    beforeEach(async () => {
+      vi.mocked(projectStore.list).mockResolvedValue([]);
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+    });
+
+    it('sends the synced colors and gradients of the selected plugin theme', async () => {
+      const themeService = await import('./theme-service');
+      const activeThemeStore = await import('./active-theme-store');
+      const { THEMES } = await import('../../renderer/themes');
+      const id = 'plugin:workshop:forge';
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: id } as any);
+      const colors = { ...THEMES['catppuccin-mocha'].colors, accent: '#ff8800' };
+      const gradients = { accent: 'linear-gradient(90deg, #ff8800, #ffcc00)' };
+      activeThemeStore.syncActiveTheme({ id, type: 'dark', colors, gradients });
+      try {
+        const snapshot = await annexServer._testing.buildSnapshot();
+        expect(snapshot.theme).toEqual({ ...colors, gradients });
+      } finally {
+        activeThemeStore._reset();
+      }
+    });
+
+    /** Sync `theme` as the selected one; return what a phone gets in the snapshot and in theme:changed. */
+    async function phoneTheme(theme: Omit<import('./active-theme-store').ActiveThemeSnapshot, 'id'>) {
+      const themeService = await import('./theme-service');
+      const activeThemeStore = await import('./active-theme-store');
+      const id = 'plugin:neon-themes:cyberpunk';
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: id } as never);
+      activeThemeStore.syncActiveTheme({ id, ...theme });
+      await startAndPair();
+      const ws = { readyState: 1, send: vi.fn() };
+      annexServer._testing.wss!.clients.add(ws as never);
+      try {
+        const snapshot = await annexServer._testing.buildSnapshot();
+        annexServer.broadcastThemeChanged();
+        const changed = ws.send.mock.calls.map(([data]) => JSON.parse(data)).find((m) => m.type === 'theme:changed');
+        return { snapshot: snapshot.theme, snapshotTerminal: snapshot.terminalColors, changed: changed.payload as Record<string, unknown> };
+      } finally {
+        annexServer._testing.wss!.clients.delete(ws as never);
+        activeThemeStore._reset();
+        vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      }
+    }
+
+    it('sends a pack theme that omits accent2 and overlay*, with derived colors (#2472)', async () => {
+      const { NEON_CYBERPUNK_THEME } = await import('../../shared/__fixtures__/neon-cyberpunk-theme');
+      const { colors, terminal, gradients } = NEON_CYBERPUNK_THEME;
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors, terminal, gradients });
+      expect(snapshotTerminal).toEqual(terminal);
+      const expected = { ...colors, accent2: '#ff2090', overlay: '#5d5d83', overlay0: '#434365', overlay1: '#5d5d83', gradients };
+      expect(snapshot).toEqual(expected);
+      expect(changed).toEqual({ ...expected, terminalColors: terminal });
+    });
+
+    it('sends a full palette for a theme with only base, text and accent (#2472)', async () => {
+      const { THEMES } = await import('../../renderer/themes');
+      const mocha = THEMES['catppuccin-mocha'];
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'dark', colors: { base: '#101820', text: '#e0f0ff', accent: '#ff8800' } });
+      expect(snapshotTerminal).toMatchObject({ background: '#101820', foreground: '#e0f0ff', cursor: '#ff8800' });
+      expect(snapshotTerminal).toEqual(changed.terminalColors);
+      if (!snapshot || typeof snapshot !== 'object') throw new Error('The snapshot has no theme');
+      expect(Object.keys(snapshot).sort()).toEqual(Object.keys(mocha.colors).sort());
+      expect(snapshot).toMatchObject({ base: '#101820', text: '#e0f0ff', accent: '#ff8800', link: '#ff8800', success: mocha.colors.success });
+      for (const value of Object.values(snapshot)) expect(value).toMatch(/^#[0-9a-f]{6}$/);
+      const { terminalColors, ...changedColors } = changed;
+      expect(changedColors).toEqual(snapshot);
+      expect(terminalColors).toMatchObject({ background: '#101820', foreground: '#e0f0ff', cursor: '#ff8800' });
+      expect(Object.keys(terminalColors as object).sort()).toEqual(Object.keys(mocha.terminal).sort());
+    });
+
+    it('sends the Latte palette for a light theme with empty colors (#2472)', async () => {
+      const { THEMES } = await import('../../renderer/themes');
+      const latte = THEMES['catppuccin-latte'];
+      const { snapshot, snapshotTerminal, changed } = await phoneTheme({ type: 'light', colors: {} });
+      expect(snapshot).toEqual(latte.colors);
+      expect(snapshotTerminal).toEqual(latte.terminal);
+      expect(changed).toEqual({ ...latte.colors, terminalColors: latte.terminal });
+    });
+
+    it('keeps the built-in colors, without gradients, for a built-in theme', async () => {
+      const themeService = await import('./theme-service');
+      const { THEMES } = await import('../../renderer/themes');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'dracula' } as any);
+      const snapshot = await annexServer._testing.buildSnapshot();
+      expect(snapshot.theme).toEqual(THEMES.dracula.colors);
+      expect(snapshot.terminalColors).toEqual(THEMES.dracula.terminal);
+    });
+  });
+
+  // The last check reads only the socket's state and the frame, so these need no listeners or pairing.
+  describe('frame budget', () => {
+    const MIB = 1024 * 1024;
+    const overLimitLog = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message === 'A frame was over its limit');
+
+    const openSocket = () => ({ readyState: 1, send: vi.fn() });
+
+    it('never sends an oversized ack, even if one reaches the last check', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'pty:attach:ack', payload: { agentId: 'agent_pty', buffer: 'x'.repeat(9 * MIB), outputSeq: 7 } }));
+      expect(ws.send.mock.calls.map(([d]) => JSON.parse(d as string))).toEqual([
+        { type: 'error', payload: { message: 'terminal_unavailable', op: 'pty:attach', agentId: 'agent_pty' } },
+      ]);
+    });
+
+    it('reports a frame with no fallback yet, and sends it as before', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(9 * MIB) } }));
+
+      expect(ws.send).toHaveBeenCalledTimes(1);
+      expect(overLimitLog()[0]?.[3]?.meta).toMatchObject({ type: 'hook:event', action: 'sent_over_limit', limitBytes: ANNEX_FRAME_MAX_BYTES });
+      expect(JSON.stringify(overLimitLog()[0])).not.toContain('xxxx');
+    });
+
+    it('leaves frames under the limit alone, at no cost past a length check', () => {
+      const ws = openSocket();
+      const data = JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(1024) } });
+      annexServer._testing.safeSendForTest(ws as never, data);
+      expect(ws.send).toHaveBeenCalledWith(data);
+      expect(overLimitLog()).toEqual([]);
+    });
+
+    it('counts encoded bytes, not characters', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: '€'.repeat(3 * MIB) } }));
+      expect(overLimitLog()).toHaveLength(1);
+    });
+
+    it('leaves a snapshot to its own limits', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'snapshot', payload: { text: 'x'.repeat(9 * MIB) } }));
+      expect(overLimitLog()).toEqual([]);
+      expect(ws.send).toHaveBeenCalledTimes(1);
     });
   });
 });
