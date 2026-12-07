@@ -27,7 +27,7 @@ import { handleRemoteImageClick, hydrateLocalImages, mediaTargetOf, renderChatMa
 import { ChatMediaContext, ImageLightbox } from './rich/ChatImages';
 import { fileMatcher, hydrateFileChips, markCodePaths, useFileChips } from './rich/FileChips';
 import { useMediaCards } from './rich/MediaCards';
-import { AlertIcon, BrainIcon, ChevronDown, ChevronRight, PlanIcon, QuestionIcon } from './icons';
+import { AlertIcon, BrainIcon, ChevronDown, ChevronRight, MicIcon, PlanIcon, QuestionIcon } from './icons';
 import { formatCost, formatDuration, formatTokens } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
 import { formatAgo } from '../states/format';
@@ -327,11 +327,14 @@ export function NoticeRow({ item }: { item: NoticeItem }) {
       data-testid="chat-notice"
       data-code={item.code}
     >
-      <AlertIcon size={13} />
+      {SPOKEN_NOTICE_CODES.has(item.code) ? <MicIcon size={13} /> : <AlertIcon size={13} />}
       <span className="min-w-0 wrap-anywhere">{item.message}</span>
     </div>
   );
 }
+
+/** Voice talk written into the Dispatcher chat: what was said, not a problem. */
+const SPOKEN_NOTICE_CODES: ReadonlySet<string> = new Set(['voice_reply', 'voice_heard']);
 
 const ERROR_HINTS: Partial<Record<string, string>> = {
   auth_required: 'Sign in from the Terminal view, then send your message again.',
