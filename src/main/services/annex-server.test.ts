@@ -9375,6 +9375,7 @@ describe('annex-server', () => {
     });
 
     describe('GET /api/v1/agents/:id/buffer', () => {
+      // The parent hook has started the server; startAndPair() reuses those listeners.
       const getBuffer = (port: number, token: string) => new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
         https.get({ hostname: '127.0.0.1', port, ...suiteCredentials(), rejectUnauthorized: false, agent: false, path: '/api/v1/agents/agent_pty/buffer', headers: authHeaders(token) }, (res) => {
           const chunks: Buffer[] = [];
@@ -9384,7 +9385,6 @@ describe('annex-server', () => {
       });
 
       it('answers 503 for a buffer it can not fit, over a real connection', async () => {
-        annexServer.stop();
         vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'r'.repeat(19 * MIB), seq: 7, cols: 80, rows: 24 } as never);
         const { port, token } = await startAndPair();
 
@@ -9395,7 +9395,6 @@ describe('annex-server', () => {
       }, 30_000);
 
       it('says how much scrollback it kept when the terminal left some out', async () => {
-        annexServer.stop();
         vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'screen', seq: 7, cols: 80, rows: 24, scrollbackLines: 120 } as never);
         const { port, token } = await startAndPair();
 
@@ -9406,14 +9405,12 @@ describe('annex-server', () => {
       }, 30_000);
 
       it('counts bytes on the wire, not characters', async () => {
-        annexServer.stop();
         vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: '€'.repeat(3 * MIB), seq: 7 } as never);
         const { port, token } = await startAndPair();
         expect((await getBuffer(port, token)).status).toBe(503);
       }, 30_000);
 
       it('leaves an ordinary buffer alone, with no new headers', async () => {
-        annexServer.stop();
         vi.mocked(ptyManagerModule.getSerializedBufferSnapshot).mockResolvedValue({ data: 'hello', seq: 7 } as never);
         const { port, token } = await startAndPair();
         const res = await getBuffer(port, token);
