@@ -16,7 +16,7 @@ import type { SelectedDispatcherDetails } from '../../shared/selected-dispatcher
  * Bonjour, HTTP, and peer dependencies. The three root-cause bugs (startClient
  * never called, unpaired services dropped, no pairing flow) are each covered.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { networkInterfaces } from 'node:os';
 import * as tls from 'tls';
 import { Socket as NetSocket } from 'net';
@@ -4081,6 +4081,20 @@ describe('annex-client', () => {
 
   });
 
+  // Settles once this satellite socket's synchronous `open` handler has run.
+  // Call it before discovery so the notification can't be missed.
+  function nextSatelliteConnection(fingerprint: string): Promise<void> {
+    return new Promise((resolve) => {
+      const unsubscribe = annexClient.onSatelliteConnected((machine) => {
+        if (machine !== fingerprint.toLowerCase()) return;
+        unsubscribe();
+        resolve();
+      });
+      // Listeners survive stopClient(), so a timed-out test must not resume on a later connection.
+      onTestFinished(unsubscribe);
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Bug fix: sendToSatellite returns { sent, error } (1c)
   // -------------------------------------------------------------------------
@@ -4130,9 +4144,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const result = annexClient.sendToSatellite('PP:QQ:RR:SS', { type: 'pty:input', payload: { data: 'test' } });
       expect(result.sent).toBe(false);
@@ -4176,9 +4191,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const result = annexClient.sendToSatellite('PP:QQ:RR:SS', { type: 'test' });
       expect(result.sent).toBe(true);
@@ -4209,9 +4225,10 @@ describe('annex-client', () => {
         this.removeListener = vi.fn();
         return this;
       } as any);
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       const tc = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
       const flows: string[] = [];
@@ -4282,9 +4299,10 @@ describe('annex-client', () => {
         return this;
       } as any);
 
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
-      await new Promise((r) => setTimeout(r, 50));
+      await connected;
 
       vi.mocked(appLog).mockClear();
 

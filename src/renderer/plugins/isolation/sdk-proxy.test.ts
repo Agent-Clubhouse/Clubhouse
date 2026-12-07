@@ -387,5 +387,61 @@ describe('createIsolatedPluginAPI (#4939 step 4)', () => {
     expect(api.settings.get('greeting')).toBe('world');
     expect(changes).toEqual([['greeting', 'world']]);
     sub.dispose();
+
+    // Type guard matches plugin-api-settings.ts throw semantics on mismatch
+    const isNumber = (v: unknown): v is number => typeof v === 'number';
+    expect(() => api.settings.get('greeting', isNumber)).toThrow(/stored value failed type validation/);
+    expect(api.settings.get('missing', isNumber)).toBeUndefined();
+  });
+
+  it('streams broker watch events to files.watch and workspace*.watch callbacks and disposes cleanly (#4939 step 5)', () => {
+    const ctx = createMockContext({
+      pluginId: 'watch-plugin',
+      scope: 'dual',
+      projectId: 'proj-1',
+      projectPath: '/tmp/proj-1',
+    });
+    const fake = createFakePort();
+    const client = new IsolatedBrokerClient(fake.port);
+    const api = createIsolatedPluginAPI(ctx, 'project', makeManifest(0.9), {
+      transport: client,
+    });
+
+    const receivedFiles: unknown[] = [];
+    const filesSub = api.files.watch('**/*.ts', (events) => receivedFiles.push(events));
+    const startReq = fake.sent[0] as PluginBrokerRequest;
+    expect(startReq.method).toBe('files.watch');
+    const subId = (startReq.params as { subscriptionId: string; glob: string }).subscriptionId;
+    expect((startReq.params as { glob: string }).glob).toBe('**/*.ts');
+
+    fake.deliver({
+      v: PLUGIN_BROKER_PROTOCOL_VERSION,
+      type: 'event',
+      channel: 'files.watch',
+      subscriptionId: subId,
+      payload: [{ type: 'modified', path: '/tmp/proj-1/a.ts' }],
+    });
+    expect(receivedFiles).toEqual([[{ type: 'modified', path: '/tmp/proj-1/a.ts' }]]);
+
+    filesSub.dispose();
+    const disposeReq = fake.sent[1] as PluginBrokerRequest;
+    expect(disposeReq.method).toBe('files.watch.dispose');
+    expect(disposeReq.params).toEqual({ subscriptionId: subId });
+
+    // Events after dispose are ignored
+    fake.deliver({
+      v: PLUGIN_BROKER_PROTOCOL_VERSION,
+      type: 'event',
+      channel: 'files.watch',
+      subscriptionId: subId,
+      payload: [{ type: 'deleted', path: '/tmp/proj-1/a.ts' }],
+    });
+    expect(receivedFiles).toHaveLength(1);
+
+    // External root FilesAPI preserves createFilesAPIForRoot restrictions
+    const ext = api.files.forRoot('ext');
+    expect(() => ext.dataDir).toThrow('dataDir is not available on external root FilesAPI');
+    expect(() => ext.forRoot('ext')).toThrow('no nesting');
+    expect(() => ext.watch('**/*', () => {})).toThrow('watch() is not available on external root FilesAPI');
   });
 });

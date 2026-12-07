@@ -111,6 +111,15 @@ export interface PluginBrokerRevokedEvent {
   readonly reason: PluginBrokerRevokeReason;
 }
 
+/** Main -> isolated plugin push event for broker-managed subscriptions (e.g. file watchers). */
+export interface PluginBrokerEventMessage {
+  readonly v: typeof PLUGIN_BROKER_PROTOCOL_VERSION;
+  readonly type: 'event';
+  readonly channel: string;
+  readonly subscriptionId: string;
+  readonly payload: unknown;
+}
+
 /**
  * Main -> trusted host renderer message for `broker-host` methods.
  * `pluginId` is stamped exclusively by main from the `port1` binding.

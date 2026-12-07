@@ -49,7 +49,9 @@ import {
 } from '../plugin-protocol';
 import { isPluginIsolationProbeEnabled } from '../plugin-isolation-probe';
 import { appLog } from './log-service';
-import { pluginBroker, type PluginBroker } from './plugin-broker';
+import { resolveRealPath } from './path-sandbox';
+import { hasBrokerPermission, pluginBroker, type PluginBroker } from './plugin-broker';
+import { registerPluginBrokerDataMethods } from './plugin-broker-data';
 import { discoverCommunityPlugins, getCommunityPluginsDir } from './plugin-discovery';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { getGlobalPluginDataDir } from './plugin-storage';
@@ -358,6 +360,7 @@ export function installPluginIsolatedRuntime(broker: PluginBroker = pluginBroker
   runtimeInstalled = true;
 
   broker.setEnabled(true);
+  registerPluginBrokerDataMethods(broker);
 
   session.defaultSession.protocol.handle(PLUGIN_SANDBOX_PROTOCOL_SCHEME, (request) =>
     handleIsolatedSandboxRequest(request.url),
@@ -380,6 +383,21 @@ function computePluginDataDir(pluginId: string, projectId?: string): string {
 
 function computePluginWorkspaceRoot(pluginId: string): string {
   return path.join(getGlobalPluginDataDir(), pluginId, 'workspace');
+}
+
+async function isCanonicalGlobalPluginSubdir(
+  candidateDir: string,
+  relativeSegments: readonly string[],
+): Promise<boolean> {
+  const normGlobalRoot = path.resolve(getGlobalPluginDataDir());
+  const realGlobalRoot = await resolveRealPath(normGlobalRoot).catch((): null => null);
+  if (realGlobalRoot === null) return false;
+  const expected = path.join(realGlobalRoot, ...relativeSegments);
+  const actual = await resolveRealPath(path.resolve(candidateDir)).catch((): null => null);
+  if (actual === null) return false;
+  return process.platform === 'win32'
+    ? path.resolve(actual).toLowerCase() === path.resolve(expected).toLowerCase()
+    : path.resolve(actual) === path.resolve(expected);
 }
 
 function ensureOwnerCleanup(owner: WebContents): void {
@@ -441,6 +459,17 @@ export async function activateIsolatedPlugin(
   }
   if (!isValidPluginId(req.pluginId)) {
     throw new Error('Invalid plugin ID');
+  }
+  if (
+    req.projectId !== undefined
+    && (
+      req.projectId.length === 0
+      || req.projectId === '.'
+      || req.projectId === '..'
+      || /[/\\\0]/.test(req.projectId)
+    )
+  ) {
+    throw new Error('Invalid project ID');
   }
   if (pluginManifestRegistry.isBuiltinPluginId(req.pluginId)) {
     throw new Error('Built-in plugins do not run in isolated frames');
@@ -511,14 +540,47 @@ export async function activateIsolatedPlugin(
     onRetire: handleWatchdogRetire,
   });
 
+  const dataDir = computePluginDataDir(req.pluginId, req.projectId);
+  const workspaceRoot = computePluginWorkspaceRoot(req.pluginId);
+
+  // Auto-create main-computed data and workspace directories before activate()
+  // so isolated community plugins never need legacy renderer-side mkdir IPC.
+  // Verify each directory canonically sits under getGlobalPluginDataDir() before
+  // creating it so a pre-planted symlink cannot redirect mkdir outside the root.
+  if (hasBrokerPermission(manifest, 'files')) {
+    try {
+      const dataSegments = req.projectId ? [req.pluginId, 'files', req.projectId] : [req.pluginId, 'files'];
+      if (await isCanonicalGlobalPluginSubdir(dataDir, dataSegments)) {
+        await fs.promises.mkdir(dataDir, { recursive: true });
+      } else {
+        appLog('core:plugins', 'warn', 'Refused to create isolated plugin data directory outside plugin data root');
+      }
+    } catch {
+      // telemetry-exempt: best-effort data directory creation before activation
+      appLog('core:plugins', 'warn', 'Failed to create isolated plugin data directory');
+    }
+  }
+  if (hasBrokerPermission(manifest, 'workspace')) {
+    try {
+      if (await isCanonicalGlobalPluginSubdir(workspaceRoot, [req.pluginId, 'workspace'])) {
+        await fs.promises.mkdir(workspaceRoot, { recursive: true });
+      } else {
+        appLog('core:plugins', 'warn', 'Refused to create isolated plugin workspace directory outside plugin data root');
+      }
+    } catch {
+      // telemetry-exempt: best-effort workspace directory creation before activation
+      appLog('core:plugins', 'warn', 'Failed to create isolated plugin workspace directory');
+    }
+  }
+
   return {
     activationId,
     opaqueHost,
     origin,
     runtimeUrl,
     entryUrl,
-    dataDir: computePluginDataDir(req.pluginId, req.projectId),
-    workspaceRoot: computePluginWorkspaceRoot(req.pluginId),
+    dataDir,
+    workspaceRoot,
   };
 }
 

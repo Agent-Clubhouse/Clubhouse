@@ -28,7 +28,7 @@
     "src/main/services/agent-system.antigravity-mcp.test.ts": 4,
     "src/main/services/agent-system.test.ts": 3,
     "src/main/services/annex-agent-calls.test.ts": 3,
-    "src/main/services/annex-client.test.ts": 20,
+    "src/main/services/annex-client.test.ts": 16,
     "src/main/services/annex-control.test.ts": 2,
     "src/main/services/annex-group-agent-calls.test.ts": 1,
     "src/main/services/annex-mobile-contract.test.ts": 1,

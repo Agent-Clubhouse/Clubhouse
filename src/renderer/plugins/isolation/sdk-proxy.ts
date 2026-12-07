@@ -30,6 +30,7 @@ import type {
   CompletedQuickAgentInfo,
   Disposable,
   EventsAPI,
+  FileEvent,
   FilesAPI,
   GitAPI,
   LoggingAPI,
@@ -64,6 +65,7 @@ import type {
 import { getRequiredParentPermissions } from '../../../shared/plugin-types';
 import {
   PLUGIN_BROKER_PROTOCOL_VERSION,
+  type PluginBrokerEventMessage,
   type PluginBrokerRequest,
   type PluginBrokerResponse,
   type PluginBrokerRevokedEvent,
@@ -102,6 +104,7 @@ interface PendingCall {
 export class IsolatedBrokerClient {
   private readonly port: IsolatedMessagePortLike;
   private readonly pending = new Map<string, PendingCall>();
+  private readonly eventListeners = new Map<string, (payload: unknown) => void>();
   private readonly onMessage: (event: { data: unknown }) => void;
   private seq = 0;
   private revoked = false;
@@ -169,6 +172,21 @@ export class IsolatedBrokerClient {
     }
   }
 
+  subscribe(
+    channel: string,
+    subscriptionId: string,
+    listener: (payload: unknown) => void,
+  ): () => void {
+    if (this.revoked) return () => {};
+    const key = `${channel}:${subscriptionId}`;
+    this.eventListeners.set(key, listener);
+    return () => {
+      if (this.eventListeners.get(key) === listener) {
+        this.eventListeners.delete(key);
+      }
+    };
+  }
+
   close(): void {
     this.markRevoked('manual');
     this.port.removeEventListener('message', this.onMessage);
@@ -181,12 +199,29 @@ export class IsolatedBrokerClient {
 
   private handleMessage(raw: unknown): void {
     if (!raw || typeof raw !== 'object') return;
-    const msg = raw as Partial<PluginBrokerResponse> | Partial<PluginBrokerRevokedEvent>;
+    const msg = raw as
+      | Partial<PluginBrokerResponse>
+      | Partial<PluginBrokerRevokedEvent>
+      | Partial<PluginBrokerEventMessage>;
     if (msg.v !== PLUGIN_BROKER_PROTOCOL_VERSION) return;
 
     if (msg.type === 'revoked') {
       const revokedMsg = msg as Partial<PluginBrokerRevokedEvent>;
       this.markRevoked(revokedMsg.reason ?? 'manual');
+      return;
+    }
+
+    if (msg.type === 'event') {
+      const eventMsg = msg as Partial<PluginBrokerEventMessage>;
+      if (typeof eventMsg.channel !== 'string' || typeof eventMsg.subscriptionId !== 'string') return;
+      const listener = this.eventListeners.get(`${eventMsg.channel}:${eventMsg.subscriptionId}`);
+      if (listener) {
+        try {
+          listener(eventMsg.payload);
+        } catch {
+          // Isolate plugin listener errors from broker port message pump.
+        }
+      }
       return;
     }
 
@@ -211,6 +246,7 @@ export class IsolatedBrokerClient {
     if (this.revoked) return;
     this.revoked = true;
     this.revokeReason = reason;
+    this.eventListeners.clear();
     for (const [id, entry] of this.pending.entries()) {
       this.pending.delete(id);
       entry.reject(new IsolatedBrokerClientError('port_revoked', 'Plugin port has been revoked'));
@@ -328,7 +364,8 @@ export type IsolatedPermissionViolationHandler = (
 ) => void;
 
 export interface IsolatedPluginAPIDeps {
-  readonly transport: Pick<IsolatedBrokerClient, 'call' | 'notify'>;
+  readonly transport: Pick<IsolatedBrokerClient, 'call' | 'notify'>
+    & Partial<Pick<IsolatedBrokerClient, 'subscribe'>>;
   readonly readModel?: IsolatedReadModelStore;
   readonly onPermissionViolation?: IsolatedPermissionViolationHandler;
 }
@@ -520,12 +557,37 @@ export function createIsolatedPluginAPI(
     list: () => transport.call<string[]>(`storage.${scope}.list`, {}),
   });
 
+  let watchSubSeq = 0;
+
+  const startBrokerWatch = (
+    channel: string,
+    params: Record<string, unknown>,
+    callback: (events: FileEvent[]) => void,
+  ): Disposable => {
+    const subscriptionId = `w-${++watchSubSeq}`;
+    const unsubscribe = transport.subscribe?.(channel, subscriptionId, (payload) => {
+      if (Array.isArray(payload)) {
+        callback(payload as FileEvent[]);
+      }
+    });
+    transport.notify(channel, { ...params, subscriptionId });
+    let disposed = false;
+    return {
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        unsubscribe?.();
+        transport.notify(`${channel}.dispose`, { subscriptionId });
+      },
+    };
+  };
+
   const makeFilesSurface = (externalRoot?: string): FilesAPI => {
     const scopeArg = externalRoot ? { root: externalRoot } : {};
     return {
       get dataDir(): string {
         if (externalRoot) {
-          return readModel.get().externalRoots?.[externalRoot] ?? '';
+          throw new Error('dataDir is not available on external root FilesAPI');
         }
         return readModel.get().dataDir;
       },
@@ -550,6 +612,9 @@ export function createIsolatedPluginAPI(
       showInFolder: (relativePath: string) =>
         transport.call<void>('files.showInFolder', { ...scopeArg, relativePath }),
       forRoot: (rootName: string): FilesAPI => {
+        if (externalRoot) {
+          throw new Error('forRoot() cannot be called on an external root FilesAPI (no nesting)');
+        }
         assertSubPermission('files.external', 'files.forRoot');
         const declared = manifest?.externalRoots?.some((r) => r.root === rootName);
         if (!declared) {
@@ -557,10 +622,12 @@ export function createIsolatedPluginAPI(
         }
         return makeFilesSurface(rootName);
       },
-      watch: (glob: string, _callback: unknown): Disposable => {
+      watch: (glob: string, callback: (events: FileEvent[]) => void): Disposable => {
+        if (externalRoot) {
+          throw new Error('watch() is not available on external root FilesAPI');
+        }
         assertSubPermission('files.watch', 'files.watch');
-        transport.notify('files.watch', { ...scopeArg, glob });
-        return { dispose: () => { transport.notify('files.watch.dispose', { ...scopeArg, glob }); } };
+        return startBrokerWatch('files.watch', { glob }, callback);
       },
       search: (query: string, options?: unknown) =>
         transport.call('files.search', { ...scopeArg, query, options }),
@@ -581,10 +648,9 @@ export function createIsolatedPluginAPI(
         transport.call<boolean>('workspace.forPlugin.exists', { targetPluginId, relativePath }),
       listDir: (relativePath?: string) =>
         transport.call('workspace.forPlugin.listDir', { targetPluginId, relativePath }),
-      watch: (glob: string, _callback: unknown): Disposable => {
+      watch: (glob: string, callback: (events: FileEvent[]) => void): Disposable => {
         assertSubPermission('workspace.watch', 'workspace.forPlugin.watch');
-        transport.notify('workspace.forPlugin.watch', { targetPluginId, glob });
-        return { dispose: () => { transport.notify('workspace.forPlugin.watch.dispose', { targetPluginId, glob }); } };
+        return startBrokerWatch('workspace.forPlugin.watch', { targetPluginId, glob }, callback);
       },
     };
   };
@@ -606,10 +672,9 @@ export function createIsolatedPluginAPI(
         transport.call<boolean>('workspace.forProject.exists', { targetProjectId, relativePath }),
       listDir: (relativePath?: string) =>
         transport.call('workspace.forProject.listDir', { targetProjectId, relativePath }),
-      watch: (glob: string, _callback: unknown): Disposable => {
+      watch: (glob: string, callback: (events: FileEvent[]) => void): Disposable => {
         assertSubPermission('workspace.watch', 'workspace.forProject.watch');
-        transport.notify('workspace.forProject.watch', { targetProjectId, glob });
-        return { dispose: () => { transport.notify('workspace.forProject.watch.dispose', { targetProjectId, glob }); } };
+        return startBrokerWatch('workspace.forProject.watch', { targetProjectId, glob }, callback);
       },
     };
   };
@@ -753,7 +818,10 @@ export function createIsolatedPluginAPI(
     settings: {
       get: <T = unknown>(key: string, guard?: (value: unknown) => value is T): T | undefined => {
         const val = readModel.get().settings[key];
-        if (guard) return guard(val) ? val : undefined;
+        if (val === undefined) return undefined;
+        if (guard !== undefined && !guard(val)) {
+          throw new Error(`[plugin:${boundCtx.pluginId}] settings.get("${key}"): stored value failed type validation`);
+        }
         return val as T | undefined;
       },
       getAll: (): Record<string, unknown> => ({ ...readModel.get().settings }),
@@ -1029,10 +1097,9 @@ export function createIsolatedPluginAPI(
         listDir: (relativePath?: string) => transport.call('workspace.listDir', { relativePath }),
         readTree: (relativePath?: string, options?: unknown) =>
           transport.call('workspace.readTree', { relativePath, options }),
-        watch: (glob: string, _callback: unknown): Disposable => {
+        watch: (glob: string, callback: (events: FileEvent[]) => void): Disposable => {
           assertSubPermission('workspace.watch', 'workspace.watch');
-          transport.notify('workspace.watch', { glob });
-          return { dispose: () => { transport.notify('workspace.watch.dispose', { glob }); } };
+          return startBrokerWatch('workspace.watch', { glob }, callback);
         },
         forPlugin: (targetPluginId: string) => makeWorkspaceForPlugin(targetPluginId),
         forProject: (targetProjectId: string) => makeWorkspaceForProject(targetProjectId),
