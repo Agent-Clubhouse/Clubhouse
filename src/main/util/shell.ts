@@ -85,6 +85,11 @@ export function preWarmShellEnvironment(): void {
  * Clubhouse started with. Null when the shell can't be read. On Windows there
  * is no login shell to read: a variable set after launch reaches Clubhouse
  * only on restart, so this returns null there.
+ *
+ * Like getShellEnvironment, the shell's output is laid over process.env, so a
+ * variable Clubhouse inherited at launch (say, exported in the terminal that
+ * started it) still reads as set after it is removed from the shell profile,
+ * until Clubhouse restarts.
  */
 export function readLoginShellEnvironmentUncached(): Promise<Record<string, string> | null> {
   if (process.platform === 'win32') return Promise.resolve(null);

@@ -1,0 +1,68 @@
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../experimental-settings', () => ({ getSettings: () => ({}) }));
+vi.mock('../../util/shell', () => ({ getShellEnvironment: () => ({}), readLoginShellEnvironmentUncached: async () => null }));
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+
+import { VoiceApiKey } from './voice-credentials';
+import { LIVE_REDACTED, liveErrorDetail, redactLiveText } from './live-redaction';
+
+// Fake values only.
+const KEY = 'sk-test-REDACTSENTINEL-0123456789abcdef';
+/** A key with no well-known shape: only the exact-value pass can catch it. */
+const ODD_KEY = 'plainREDACTSENTINELvalue42';
+const SDP = [
+  'v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+  'a=ice-ufrag:REDACTSENTINELu', 'a=ice-pwd:REDACTSENTINELpassword', 'a=fingerprint:sha-256 AA:REDACTSENTINEL', '',
+].join('\r\n');
+
+describe('redactLiveText', () => {
+  it.each([
+    ['the key by its shape', `Incorrect API key provided: ${KEY}`],
+    ['a key of any shape, by its exact value', `token ${ODD_KEY} rejected`],
+    ['an Authorization header', `{"Authorization":"Bearer ${ODD_KEY}"}`],
+    ['an Authorization line', `Authorization: Bearer ${ODD_KEY}\r\nHost: x`],
+    ['a whole SDP', `offer was:\r\n${SDP}`],
+    ['stray SDP credential lines', 'saw a=ice-pwd:REDACTSENTINELpw and a=ice-ufrag:REDACTSENTINELu and a=fingerprint:sha-256 REDACTSENTINEL'],
+    ['a JSON-escaped SDP', `{"detail":"bad","request":{"transport":{"sdp":${JSON.stringify(SDP)}}}}`],
+    ['a twice-escaped SDP', JSON.stringify({ message: `body: ${JSON.stringify({ sdp: SDP })}` })],
+    ['an escaped SDP credential line on its own', 'x\\r\\na=ice-pwd:REDACTSENTINELpw\\r\\n'],
+    ['a flattened one-line SDP', SDP.replace(/\r\n/g, ' ')],
+  ])('removes %s', (_n, text) => {
+    const out = redactLiveText(text, new VoiceApiKey(ODD_KEY));
+    expect(out).not.toContain('REDACTSENTINEL');
+  });
+
+  it('blanks every line of an escaped or flattened SDP, not only the credential lines', () => {
+    for (const text of [JSON.stringify({ sdp: SDP }), `offer: ${SDP.replace(/\r\n/g, ' ')}`]) {
+      const out = redactLiveText(text);
+      expect(out).not.toContain('IN IP4');
+      expect(out).not.toContain('UDP/TLS');
+      expect(out).toMatch(/<sdp \d+ chars>/);
+    }
+  });
+
+  it('keeps the JSON around an escaped SDP', () => {
+    const out = redactLiveText(`{"detail":"bad offer","sdp":${JSON.stringify(SDP)},"code":"x"}`);
+    expect(out).toMatch(/^\{"detail":"bad offer","sdp":"<sdp \d+ chars>","code":"x"\}$/);
+  });
+
+  it('keeps ordinary text and says where something went', () => {
+    expect(redactLiveText('HTTP 429: rate limit reached for requests')).toBe('HTTP 429: rate limit reached for requests');
+    expect(redactLiveText(`key ${KEY}`)).toContain(LIVE_REDACTED);
+    expect(redactLiveText(`x\r\n${SDP}`)).toMatch(/<sdp \d+ chars>/);
+  });
+});
+
+describe('liveErrorDetail', () => {
+  it('scrubs, flattens and cuts an error', () => {
+    const detail = liveErrorDetail(new TypeError(`failed\nwith ${KEY} ${'x'.repeat(1000)}`), new VoiceApiKey(KEY));
+    expect(detail.startsWith('TypeError: failed with')).toBe(true);
+    expect(detail).not.toContain('REDACTSENTINEL');
+    expect(detail.length).toBeLessThanOrEqual(301);
+  });
+
+  it('reads nothing from a non-error, non-string', () => {
+    expect(liveErrorDetail({ message: KEY })).toBe('');
+  });
+});
