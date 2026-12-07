@@ -5,19 +5,21 @@
  * emitted, or the bundled chunk can't drive a fake `claude`.
  *
  * The webpack build takes ~30-60 s, so it runs on the Linux CI runner only
- * (chunking is platform-independent). Run it anywhere with
+ * (chunking is platform-independent). It runs in the script's own process, so
+ * coverage doesn't instrument it. Run it anywhere with
  * CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK=1, or `node scripts/check-claude-sdk-chunk.mjs`.
  */
 import { describe, expect, it } from 'vitest';
 import { chunkGuardEnabled } from './chunk-guard-enabled';
+import { runChunkGuardCli } from './run-chunk-guard-cli';
 
 const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_CLAUDE_SDK_CHUNK');
 
 describe.skipIf(!enabled)('Claude Agent SDK chunk', () => {
-  it('bundles the SDK as a lazy chunk without its binaries, and the chunk runs', async () => {
-    const { checkClaudeSdkChunk, LIMIT_BYTES } = await import('./check-claude-sdk-chunk.mjs');
-    const { report, failures } = await checkClaudeSdkChunk();
-    expect(failures).toEqual([]);
+  it('bundles the SDK as a lazy chunk without its binaries, and the chunk runs', async ({ signal }) => {
+    const { LIMIT_BYTES } = await import('./check-claude-sdk-chunk.mjs');
+    // Rejects, with the script's errors, if any of its checks failed.
+    const report = await runChunkGuardCli<{ sdkBytes: number }>('scripts/check-claude-sdk-chunk.mjs', { signal });
     expect(report.sdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
   }, 300_000);
 });

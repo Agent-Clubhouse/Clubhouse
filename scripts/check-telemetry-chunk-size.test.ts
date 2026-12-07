@@ -5,20 +5,26 @@
  * or if SDK + destination exceeds 2 MB minified.
  *
  * The webpack build takes ~30-60 s, so it runs on the Linux CI runner only
- * (chunking is platform-independent). Run it anywhere with
+ * (chunking is platform-independent). It runs in the script's own process, so
+ * coverage doesn't instrument it. Run it anywhere with
  * CLUBHOUSE_CHECK_TELEMETRY_CHUNKS=1, or `node scripts/check-telemetry-chunk-size.mjs`.
  */
 import { describe, expect, it } from 'vitest';
 import { chunkGuardEnabled } from './chunk-guard-enabled';
+import { runChunkGuardCli } from './run-chunk-guard-cli';
 
 const enabled = chunkGuardEnabled('CLUBHOUSE_CHECK_TELEMETRY_CHUNKS');
 
 describe.skipIf(!enabled)('telemetry chunk size', () => {
-  it('keeps the SDK out of the entry chunk and each destination under 2 MB', async () => {
-    const { checkTelemetryChunks, LIMIT_BYTES } = await import('./check-telemetry-chunk-size.mjs');
-    const { report, failures } = await checkTelemetryChunks();
-    expect(failures).toEqual([]);
-    for (const dest of Object.values(report.destinations) as Array<{ totalWithSdkBytes: number }>) {
+  it('keeps the SDK out of the entry chunk and each destination under 2 MB', async ({ signal }) => {
+    const { LIMIT_BYTES } = await import('./check-telemetry-chunk-size.mjs');
+    // Rejects, with the script's errors, if any of its checks failed.
+    const report = await runChunkGuardCli<{ destinations: Record<string, { totalWithSdkBytes: number }> }>(
+      'scripts/check-telemetry-chunk-size.mjs', { signal },
+    );
+    const destinations = Object.values(report.destinations);
+    expect(destinations.length).toBeGreaterThan(0);
+    for (const dest of destinations) {
       expect(dest.totalWithSdkBytes).toBeLessThanOrEqual(LIMIT_BYTES);
     }
   }, 300_000);
