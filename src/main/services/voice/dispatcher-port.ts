@@ -61,9 +61,9 @@ export interface VoiceDispatcherPort {
   turnCarries(turnId: string, messageId: string): boolean;
   /**
    * Whether a Dispatcher chat turn is news to someone on a voice call: it
-   * carries messages, and none is the person's own (typed, spoken, from
-   * Annex or a mission): a helper or agent reporting in, an Action, a group
-   * project. Read-only.
+   * carries messages, and none can be the person's own (typed, spoken, from
+   * Annex, a mission or a shoulder tap): a helper or agent reporting in, an
+   * Action, a group project. Read-only.
    */
   turnIsNews(turnId: string): boolean;
   onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
@@ -73,11 +73,16 @@ export const VOICE_NOTE_CODES = { said: 'voice_reply', heard: 'voice_heard' } as
 const NOTE_PREFIX = { said: 'Voice: ', heard: 'You (spoken): ' } as const;
 const NOTE_MAX_CHARS = 4_000;
 /**
- * Message sources that are the person's own: the chat shows them as "you"
- * (message-routing.ts). A mission counts as theirs even when tagged, to err
- * on the side of not reading it back.
+ * Message sources that can be the person's own, so a turn carrying one is
+ * never news. 'user', 'voice' and 'annex' always are. A mission is theirs
+ * when it carries no tag, and a shoulder tap is theirs when it came from the
+ * Clubhouse UI (message-routing.ts shows both as "you"). A turn input carries
+ * only the source, not the text that tells them apart, so every mission and
+ * every shoulder tap counts as theirs: it errs on the side of not reading
+ * the person's own words back. Shoulder taps are only replayed from saved
+ * queues now; new ones arrive as group project messages.
  */
-const PERSON_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission']);
+const PERSON_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission', 'shoulder_tap']);
 /** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
 const LEADING_BLANKS = /^[\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/;
 
@@ -140,7 +145,7 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     },
     turnIsNews(turnId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
-      // The person's own messages (typed, spoken, from Annex or a mission, all shown as "you") are never news.
+      // A message that can be the person's own (typed, spoken, from Annex, a mission or a shoulder tap) is never news.
       return inputs.length > 0 && inputs.every((input) => !PERSON_SOURCES.has(input.source));
     },
     onDispatcherEvent(listener) {

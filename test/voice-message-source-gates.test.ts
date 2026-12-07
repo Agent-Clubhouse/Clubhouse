@@ -41,12 +41,13 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice': 1,
   // The bridge finds the chat event for the message it just sent; it grants nothing.
   'src/main/services/voice/dispatcher-bridge.ts !== voice': 1,
-  // Refuses: a turn the person started (typed, spoken, from Annex or a mission) is never read back as news.
-  // It narrows what voice says; it grants nothing.
+  // Refuses: a turn the person may have started (typed, spoken, from Annex, a mission or a shoulder tap)
+  // is never read back as news. It narrows what voice says; it grants nothing.
   'src/main/services/voice/dispatcher-port.ts has user': 1,
   'src/main/services/voice/dispatcher-port.ts has voice': 1,
   'src/main/services/voice/dispatcher-port.ts has annex': 1,
   'src/main/services/voice/dispatcher-port.ts has mission': 1,
+  'src/main/services/voice/dispatcher-port.ts has shoulder_tap': 1,
   'src/main/services/app-event-bus.ts === annex': 1,
   // Display only: who a message reads as from. Grants nothing.
   'src/shared/chat/message-routing.ts === user': 1,
@@ -145,8 +146,12 @@ const gatesRule: Rule.RuleModule = {
 };
 
 /**
- * Only files that could hold a gate are parsed: they name `source` and quote
- * a source literal. Listed by git (names only); this test reads no file.
+ * Only files that could hold a gate are parsed: they quote a source literal
+ * and name `source` where it ends a word. Every value the rule takes for a
+ * source does (an identifier ending in it, `.source`, `['source']`, the key
+ * of a destructured rename), so a file with only `sources` or `sourceMap` is
+ * skipped and nothing is lost. Listed by git (names only); this test reads
+ * no file.
  */
 function candidateFiles(): string[] {
   const list = (args: string[]) => {
@@ -158,7 +163,7 @@ function candidateFiles(): string[] {
     }
   };
   const quoted = new Set(list(['-E', `['"\`](${MESSAGE_SOURCES.join('|')})['"\`]`]));
-  return list(['-i', '-e', 'source'])
+  return list(['-i', '-E', 'source([^A-Za-z0-9_$]|$)'])
     .filter((f) => quoted.has(f))
     .filter((f) => !/\.test\.tsx?$/.test(f) && !/(^|\/)(__fixtures__|fixtures|test)\//.test(f))
     .map((f) => path.join(root, f));
