@@ -27,7 +27,7 @@ const broadcasts = vi.hoisted(() => ({ calls: [] as unknown[][] }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: (...args: unknown[]) => { broadcasts.calls.push(args); } }));
 
 import { readChatTranscript } from './chat-transcript';
-import { ChatAgentRuntime, ChatStartCancelledError } from './chat-runtime';
+import { ChatAgentRuntime, ChatStartCancelledError, MAX_CONTROL_EVENTS } from './chat-runtime';
 import { appendChatEvent } from './chat-transcript';
 import { FakeChatDriver } from './fake-chat-driver';
 import { registerConcealedTools } from './concealed-tools';
@@ -2111,6 +2111,20 @@ describe('ChatAgentRuntime', () => {
     expect((await runtime.sendMessage('steer me', { source: 'user' })).delivery).toBe('steer');
   });
 
+  it('treats an undefined session_info field as not reported, never erasing an earlier value', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_info', data: { model: 'm-start', levelNames: { plan: 'Plan' }, capabilities: { steer: true } } });
+    // As the Claude driver writes it each turn: `model: ev.model || undefined`.
+    driver.last.emit({ type: 'session_info', data: { nativeSessionId: 'native-1', model: undefined, levelNames: undefined, capabilities: { steer: undefined } } });
+    await flush();
+    const info = runtime.getSessionControlEvents().find((e) => e.type === 'session_info');
+    expect(info?.data).toMatchObject({ nativeSessionId: 'native-1', model: 'm-start', levelNames: { plan: 'Plan' }, capabilities: { steer: true } });
+    expect(chatControls(runtime.getSessionControlEvents(), runtime.getCapabilities())).toMatchObject({ model: 'm-start', levelNames: { plan: 'Plan' } });
+    await runtime.stop();
+  });
+
   it('keeps startup pickers, level names and the handshake level across many per-turn session_info reports', async () => {
     const driver = new FakeChatDriver();
     const { runtime } = makeRuntime(driver);
@@ -2144,7 +2158,9 @@ describe('ChatAgentRuntime', () => {
     driver.last.emit({ type: 'agent_message_chunk', data: { text: 'not kept' } } as never);
     await flush();
     const events = runtime.getSessionControlEvents();
-    expect(events.length).toBeLessThanOrEqual(64);
+    // One start, one merged session_info, and the latest mode, model and commands at most.
+    expect(events.length).toBeLessThanOrEqual(5);
+    expect(events.length).toBeLessThanOrEqual(MAX_CONTROL_EVENTS);
     expect(events[0].type).toBe('session_started');
     expect(events.filter((e) => e.type === 'mode_changed').map((e) => (e.data as { level: string }).level)).toEqual(['ask']);
     expect(events.some((e) => e.type === 'commands_available')).toBe(true);

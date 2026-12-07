@@ -744,8 +744,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     const info = this.controlEvents.find((e): e is Extract<ChatEvent, { type: 'session_info' }> => e.type === 'session_info');
     let next: ChatEvent = event;
     if (event.type === 'session_info' && info) {
-      const data = { ...info.data, ...event.data };
-      if (info.data.capabilities || event.data.capabilities) data.capabilities = { ...info.data.capabilities, ...event.data.capabilities };
+      // An undefined field is "not reported", as the folds read it: it never erases an earlier value.
+      const data = { ...info.data, ...definedFields(event.data) };
+      if (info.data.capabilities || event.data.capabilities) data.capabilities = { ...info.data.capabilities, ...definedFields(event.data.capabilities ?? {}) };
       next = { ...event, data };
     } else if (info && (event.type === 'mode_changed' || event.type === 'model_changed')) {
       // A later change speaks for the level (or model and effort) over an earlier report.
@@ -757,8 +758,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     // One of each but the start; the newest goes last.
     if (event.type !== 'session_started') this.controlEvents = this.controlEvents.filter((e) => e.type !== event.type);
     this.controlEvents.push(next);
-    // Bounded: at most one of each type now, so this never drops anything.
-    if (this.controlEvents.length > MAX_CONTROL_EVENTS) this.controlEvents = this.controlEvents.slice(-MAX_CONTROL_EVENTS);
+    // Bounded: at most one of each type now, so this never drops anything; if it did, never the start.
+    if (this.controlEvents.length > MAX_CONTROL_EVENTS) {
+      const start = this.controlEvents[0]?.type === 'session_started' ? [this.controlEvents[0]] : [];
+      this.controlEvents = [...start, ...this.controlEvents.slice(start.length).slice(-(MAX_CONTROL_EVENTS - start.length))];
+    }
   }
 
   getSessionId(): string {
@@ -1891,7 +1895,12 @@ export class ChatAgentRuntime implements AgentRuntime {
 
 /** Events that set what the composer offers: see getSessionControlEvents. */
 const CONTROL_EVENT_TYPES: ReadonlySet<ChatEvent['type']> = new Set(['session_started', 'session_info', 'mode_changed', 'model_changed', 'commands_available']);
-const MAX_CONTROL_EVENTS = 8;
+export const MAX_CONTROL_EVENTS = 8;
+
+/** `obj` without its undefined-valued keys. */
+function definedFields<T extends object>(obj: T): Partial<T> {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
 
 /**
  * A driver's session_started, as the session_info the runtime writes for it
