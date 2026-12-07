@@ -103,7 +103,7 @@ export function HelpersCard({ agent, projectPath, helpers, maxHelpers, orchestra
     for (const { config: h, projectPath: where } of checkable) {
       Promise.resolve().then(() => window.clubhouse.agent.getDisposeChecks(where, h.id)).then(
         (c) => { if (alive && c) setChecks((prev) => ({ ...prev, [h.id]: c })); },
-        // telemetry-exempt: the row leaves out the unsaved-work line.
+        // The row leaves out the unsaved-work line.
         () => {},
       );
     }

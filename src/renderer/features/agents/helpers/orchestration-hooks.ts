@@ -38,7 +38,7 @@ export function useGlobalHelperCap(): { cap: number; loaded: boolean } {
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.app.getOrchestrationSettings()).then(
       (s) => { if (alive) setCap(s?.globalHelperCap ?? DEFAULT_GLOBAL_HELPER_CAP); },
-      // telemetry-exempt: the default cap shows; saving still reports its own error.
+      // The default cap shows; saving still reports its own error.
       () => { if (alive) setCap(DEFAULT_GLOBAL_HELPER_CAP); },
     );
     const off = window.clubhouse.app.onOrchestrationSettingsChanged?.((s) => setCap(s.globalHelperCap));
@@ -99,7 +99,7 @@ export function useProjectAgentConfigs(projectPath: string | undefined, projectI
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.agent.listDurable(projectPath)).then(
       (list) => { if (alive) setConfigs(Array.isArray(list) ? list as DurableAgentConfig[] : []); },
-      // telemetry-exempt: the cards say there are no helpers rather than break details.
+      // The cards say there are no helpers rather than break details.
       () => { if (alive) setConfigs([]); },
     );
     return () => { alive = false; };
@@ -127,7 +127,7 @@ export function useHelperLink(agent: Agent, projectPath: string | undefined): { 
           });
         }
       },
-      // telemetry-exempt: no helper header; the agent's view still works.
+      // No helper header; the agent's view still works.
       () => { if (alive) setLink(null); },
     );
     return () => { alive = false; };
@@ -198,7 +198,7 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.agent.getOrchestrationPolicy(projectPath, agent.id)).then(
       (p) => { if (alive) setPolicyState(p ?? null); },
-      // telemetry-exempt: the card shows orchestration as unavailable.
+      // The card shows orchestration as unavailable.
       () => { if (alive) setPolicyState(null); },
     );
     return () => { alive = false; };
@@ -220,7 +220,7 @@ export function useOrchestration(projectPath: string | undefined, agent: Pick<Ag
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.agent.resolveHelperAccess(projectPath, agent.id)).then(
       (r) => { if (alive) setAccess(r ?? null); },
-      // telemetry-exempt: the access row shows no ceiling line.
+      // The access row shows no ceiling line.
       () => { if (alive) setAccess(null); },
     );
     return () => { alive = false; };

@@ -149,7 +149,7 @@ export function TurnOffOrchestrationDialog({ agent, projectPath, helperIds, help
       ? () => window.clubhouse.annexClient.agentTurnOffOrchestration(remoteTarget.satelliteId, remoteTarget.projectId, remoteTarget.agentId, 'cancel')
       : () => window.clubhouse.agent.turnOffOrchestration(projectPath, agent.id, 'cancel');
     void Promise.resolve().then(cancelCall).catch(() => {
-      // telemetry-exempt: cancelling changes nothing, so a failed call has nothing to undo.
+      // Cancelling changes nothing, so a failed call has nothing to undo.
     });
     onDone();
   };
