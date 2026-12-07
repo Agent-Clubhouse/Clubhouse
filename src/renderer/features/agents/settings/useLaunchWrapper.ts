@@ -36,6 +36,9 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
         if (fresh('mcpConfigs')) setConfigs(config?.mcpConfigs || {});
         setLoaded(true);
       } catch {
+        // telemetry-exempt: a gap, not a handled failure. A failed first read leaves the catalog empty,
+        // so the section is hidden. A failed reload keeps the previous choices editable with no inline
+        // message (#5085).
         if (alive) setLoaded(true);
       }
     })();
