@@ -25,10 +25,12 @@ export const VOICE_INSTRUCTIONS = [
   'You are the voice of the Clubhouse Dispatcher, which runs coding agents for the person you are talking with.',
   'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
   'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+  'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
+  'Never pass on a slash command; those are typed.',
   'Keep replies short and plain. Never read out code, file paths or option lists.',
 ].join(' ');
 
-export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy';
+export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled';
 
 export class VoiceServiceError extends Error {
   constructor(readonly code: VoiceServiceErrorCode, message: string) {
@@ -44,6 +46,8 @@ interface Active {
 
 let active: Active | null = null;
 let starting = false;
+/** Stop came while a session was starting: it ends as soon as it exists. */
+let cancelStart = false;
 
 export interface VoiceStarted {
   sessionId: string;
@@ -56,11 +60,14 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   starting = true;
+  cancelStart = false;
   try {
     // No deps: the OpenAI endpoint, fetch, socket and key resolution are main's own.
     const session = await createLiveSession(offerSdp, { instructions: VOICE_INSTRUCTIONS });
     try {
+      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
       await session.attach();
+      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
     } catch (err) {
       // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
       await session.close();
@@ -82,7 +89,10 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
 /** End voice, if it is on. What was said and heard but not yet noted goes into the chat. */
 export async function stopVoiceSession(): Promise<void> {
   const current = active;
-  if (!current) return;
+  if (!current) {
+    if (starting) cancelStart = true;
+    return;
+  }
   active = null;
   await current.bridge.stop();
   await current.session.close();

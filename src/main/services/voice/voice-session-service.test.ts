@@ -94,3 +94,21 @@ describe('startVoiceSession', () => {
     expect(isVoiceSessionActive()).toBe(false);
   });
 });
+
+describe('Stop while starting', () => {
+  it.each(['while OpenAI creates the session', 'while it attaches'] as const)('ends the new session %s and starts no bridge', async (when) => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const session = fakeSession(when === 'while it attaches' ? vi.fn(async () => { await gate; }) : undefined);
+    live.create.mockImplementation(async () => { if (when === 'while OpenAI creates the session') await gate; return session; });
+    const started = startVoiceSession(OFFER).catch((e) => e);
+    await vi.waitFor(() => expect(live.create).toHaveBeenCalled());
+    await stopVoiceSession();
+    release();
+    const err = await started;
+    expect((err as VoiceServiceError).code).toBe('cancelled');
+    expect(session.close).toHaveBeenCalled();
+    expect(bridges).toHaveLength(0);
+    expect(isVoiceSessionActive()).toBe(false);
+  });
+});
