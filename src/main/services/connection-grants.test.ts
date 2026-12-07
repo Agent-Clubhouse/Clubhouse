@@ -31,6 +31,7 @@ import {
 } from './persisted-bindings';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import type { AnnexPeer } from '../../shared/types';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
@@ -813,5 +814,68 @@ describe('a wire the user draws (2026-11-09 defaults)', () => {
     await removeUserLink('a', 'b', postCommitPrecondition);
     expect(committed).toBe(true);
     expect(getConnectionDirection(A, B)?.link).toBeUndefined();
+  });
+});
+
+describe('a group project member’s switches follow the save (#5089)', () => {
+  const GP = 'gp-order';
+  const held = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const setup = async () => {
+    const membership = await import('./group-project-membership');
+    bindingManager.bind('a', { targetId: GP, targetKind: 'group-project', label: 'Group' });
+    bindingManager.setDisabledTools('a', GP, ['read_bulletin']);
+    vi.spyOn(membership, 'savedMemberDisabledTools').mockResolvedValue(undefined);
+    return vi.spyOn(membership, 'recordMemberDisabledTools').mockResolvedValue(undefined);
+  };
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each([
+    ['an edit whose save fails', {}, new Error('EACCES')],
+    ['a restored wire whose save fails', { restore: true }, new Error('EACCES')],
+    ['a change whose outcome on the host is unknown', {}, new Error(GROUP_WRITE_UNKNOWN_MESSAGE)],
+  ])('%s leaves the live switches as they were', async (_name, options, failure) => {
+    const record = await setup();
+    record.mockRejectedValueOnce(failure);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'], options)).rejects.toBe(failure);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin']);
+  });
+
+  it('changes the live switches only once the save is done', async () => {
+    const record = await setup();
+    const save = held();
+    record.mockReturnValueOnce(save.promise);
+    const applied = applyConnectionTools('a', GP, ['post_bulletin']);
+    await vi.waitFor(() => expect(record).toHaveBeenCalled());
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin']);
+    save.resolve();
+    await applied;
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+  });
+
+  it('keeps one member’s changes in order when an earlier save is slower', async () => {
+    const record = await setup();
+    const slow = held();
+    record.mockReturnValueOnce(slow.promise);
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['post_bulletin', 'read_topic']);
+    await vi.waitFor(() => expect(record).toHaveBeenCalled());
+    slow.resolve();
+    await Promise.all([first, second]);
+    expect(record.mock.calls.map((call) => call[2])).toEqual([['post_bulletin'], ['post_bulletin', 'read_topic']]);
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a failed save doesn’t hold up the next one', async () => {
+    const record = await setup();
+    record.mockRejectedValueOnce(new Error('EACCES'));
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['read_topic']);
+    await expect(first).rejects.toThrow('EACCES');
+    await second;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
   });
 });

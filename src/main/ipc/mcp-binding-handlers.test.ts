@@ -182,6 +182,7 @@ import * as annexClient from '../services/annex-client';
 import { runAgentToolForRemoteCaller } from '../services/clubhouse-mcp/tool-registry';
 import { authorizeQueuedAnnexCall, readProjectsForRemoteCaller, reportAnnexDeliveryFailure } from '../services/annex-agent-call-host';
 import * as projectStore from '../services/project-store';
+import * as settingsAudit from '../services/settings-audit';
 import * as agentConfig from '../services/agent-config';
 import * as dispatcherService from '../services/dispatcher/dispatcher-service';
 import * as callerGate from '../services/clubhouse-mcp/mcp-call-gate';
@@ -674,6 +675,19 @@ describe('SET_DISABLED_TOOLS', () => {
     mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
     const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
     expect(() => handler(fakeEvent, 'agent-1', 'target-1', [123])).toThrow();
+  });
+
+  it('audits the change only once it is made (#5089)', async () => {
+    const audit = vi.spyOn(settingsAudit, 'auditChanged').mockResolvedValue(undefined);
+    const handler = getHandler(IPC.MCP_BINDING.SET_DISABLED_TOOLS);
+
+    vi.mocked(applyConnectionTools).mockRejectedValueOnce(new Error('EACCES'));
+    await expect(handler(fakeEvent, 'agent-1', 'gp-1', ['post_bulletin'])).rejects.toThrow('EACCES');
+    expect(audit).not.toHaveBeenCalled();
+
+    await handler(fakeEvent, 'agent-1', 'gp-1', ['post_bulletin']);
+    expect(audit).toHaveBeenCalledExactlyOnceWith('agent', 'agent.mcp_binding.disabled_tools', 'agent-1');
+    audit.mockRestore();
   });
 });
 
