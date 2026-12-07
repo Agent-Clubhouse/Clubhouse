@@ -109,6 +109,12 @@ export type GroupWriteOutcome =
   | { status: 'unknown'; since: string; reason: string }
   | { status: 'refused'; reason: string };
 
+/**
+ * The message of a copy's `outcome_unknown` rejection. An error crosses IPC
+ * without its code, so the renderer recognizes this outcome by this text (#5076).
+ */
+export const GROUP_WRITE_UNKNOWN_MESSAGE = 'The host may have applied this change. Check its current state before making a new change; this operation will not be sent again automatically.';
+
 /** The part of the group project's page a change shows its status in. */
 export type GroupOperationSection = 'members' | 'details' | 'cleanup' | 'posts';
 

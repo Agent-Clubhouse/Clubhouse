@@ -1,7 +1,7 @@
 import { RemoteGroupProjectDeleteDialog, useRemoteGroupDelete } from '../settings/RemoteGroupProjectDeleteDialog';
 import { RemoteGroupProjectScopeApply } from '../settings/RemoteGroupProjectScopeApply';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import type { GroupProject, GroupProjectOperation } from '../../../shared/group-project-types';
+import { GROUP_WRITE_UNKNOWN_MESSAGE, type GroupProject, type GroupProjectOperation } from '../../../shared/group-project-types';
 import { Button } from '../../components/Button';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -90,7 +90,14 @@ export function GroupProjectDetailsSection({ project }: { project: GroupProject 
       setSaved(true);
     } catch (err) {
       // telemetry-exempt: the failed save is shown inline and its draft is retained.
-      setError(`Not saved. ${ipcErrorMessage(err)}`);
+      const message = ipcErrorMessage(err);
+      if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
+        // The host may have it: say so, and list the operation with its status and Dismiss (#5076).
+        setError(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}`);
+        await loadOperations(project.id);
+      } else {
+        setError(`Not saved. ${message}`);
+      }
     } finally {
       pending.current = false;
       setSaving(false);
