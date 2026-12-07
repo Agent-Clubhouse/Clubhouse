@@ -93,4 +93,73 @@ export const nativeImage = {
   }),
 };
 
-export default { app, BrowserWindow, Notification, ipcMain, dialog, shell, nativeImage };
+export class MessageChannelMain {
+  readonly port1: {
+    postMessage: (msg: unknown) => void;
+    start: () => void;
+    close: () => void;
+    on: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+  readonly port2: {
+    postMessage: (msg: unknown) => void;
+    start: () => void;
+    close: () => void;
+    on: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    removeListener: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  };
+
+  constructor() {
+    const makePort = (getPeer: () => { emit: (event: string, payload?: unknown) => void; closed: boolean }) => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const state = { closed: false };
+      const emit = (event: string, payload?: unknown) => {
+        for (const fn of listeners.get(event) ?? []) fn(payload);
+      };
+      return {
+        state,
+        emit,
+        api: {
+          postMessage: (data: unknown) => {
+            if (state.closed) return;
+            const peer = getPeer();
+            if (peer.closed) return;
+            queueMicrotask(() => {
+              if (!peer.closed) peer.emit('message', { data, ports: [] });
+            });
+          },
+          start: () => {},
+          close: () => {
+            if (state.closed) return;
+            state.closed = true;
+            emit('close');
+            const peer = getPeer();
+            if (!peer.closed) peer.emit('close');
+          },
+          on: (event: string, listener: (...args: unknown[]) => void): unknown => {
+            let set = listeners.get(event);
+            if (!set) {
+              set = new Set();
+              listeners.set(event, set);
+            }
+            set.add(listener);
+            return undefined;
+          },
+          removeListener: (event: string, listener: (...args: unknown[]) => void): unknown => {
+            listeners.get(event)?.delete(listener);
+            return undefined;
+          },
+        },
+      };
+    };
+
+    const ref: { p2?: ReturnType<typeof makePort> } = {};
+    const p1 = makePort(() => ({ emit: ref.p2!.emit, closed: ref.p2!.state.closed }));
+    const p2 = makePort(() => ({ emit: p1.emit, closed: p1.state.closed }));
+    ref.p2 = p2;
+    this.port1 = p1.api;
+    this.port2 = p2.api;
+  }
+}
+
+export default { app, BrowserWindow, Notification, ipcMain, dialog, shell, nativeImage, MessageChannelMain };

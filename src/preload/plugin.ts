@@ -1,5 +1,9 @@
 import { ipcRenderer } from 'electron';
 import { IPC } from '../shared/ipc-channels';
+import type {
+  PluginBrokerHostForwardReply,
+  PluginBrokerHostForwardRequest,
+} from '../shared/plugin-broker-protocol';
 
 export const plugin = {
   plugin: {
@@ -46,5 +50,14 @@ export const plugin = {
     ipcRenderer.on(IPC.PLUGIN.SETTING_SYNCED, listener);
     return () => { ipcRenderer.removeListener(IPC.PLUGIN.SETTING_SYNCED, listener); };
   },
+  /** Host-only listener for PluginBroker forwarded host-state requests (#4939; dormant in step 3). */
+  onBrokerHostRequest: (callback: (req: PluginBrokerHostForwardRequest) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, req: PluginBrokerHostForwardRequest) => callback(req);
+    ipcRenderer.on(IPC.PLUGIN.BROKER_HOST_REQUEST, listener);
+    return () => { ipcRenderer.removeListener(IPC.PLUGIN.BROKER_HOST_REQUEST, listener); };
+  },
+  /** Host-only reply for a PluginBroker forwarded host-state request (#4939; dormant in step 3). */
+  replyBrokerHostRequest: (reply: PluginBrokerHostForwardReply): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.PLUGIN.BROKER_HOST_REPLY, reply),
   },
 };

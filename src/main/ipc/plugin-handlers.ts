@@ -15,7 +15,13 @@ import * as safeMode from '../services/safe-mode';
 import { realPathWithinRoot } from '../plugin-protocol';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
-import { arrayArg, objectArg, optional, stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import { pluginBroker, type PluginBroker } from '../services/plugin-broker';
+import {
+  PLUGIN_BROKER_LIMITS,
+  PLUGIN_BROKER_PROTOCOL_VERSION,
+  type PluginBrokerHostForwardReply,
+} from '../../shared/plugin-broker-protocol';
+import { arrayArg, booleanArg, objectArg, optional, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
 type PluginScope = 'project' | 'project-local' | 'global';
 
@@ -199,4 +205,38 @@ export function registerPluginHandlers(): void {
     await pluginManifestRegistry.refreshManifest(pluginId);
     return pluginManifestRegistry.getManifest(pluginId) ?? null;
   }, IPC.PLUGIN.REFRESH_MANIFEST_FROM_DISK));
+
+  // ── PluginBroker host-only forward reply channel (#4939 step 3) ──────
+  // Dormant while `pluginBroker` is disabled by default; strictly guarded by
+  // `withHostValidatedArgs` so subframe/guest senders are always refused.
+  ipcMain.handle(IPC.PLUGIN.BROKER_HOST_REPLY, createBrokerHostReplyHandler(pluginBroker));
+}
+
+/**
+ * Construct the host-sender-guarded IPC handler for `IPC.PLUGIN.BROKER_HOST_REPLY`.
+ * Exported so integration tests can exercise the real IPC guard against a test
+ * `PluginBroker` instance without enabling the dormant production singleton.
+ */
+export function createBrokerHostReplyHandler(
+  broker: Pick<PluginBroker, 'handleHostForwardReply'> = pluginBroker,
+) {
+  return withHostValidatedArgs([objectArg<PluginBrokerHostForwardReply>({
+    validate: (reply, argName) => {
+      if (reply.v !== PLUGIN_BROKER_PROTOCOL_VERSION) {
+        throw new Error(`${argName}.v must be ${PLUGIN_BROKER_PROTOCOL_VERSION}`);
+      }
+      stringArg({ maxLength: PLUGIN_BROKER_LIMITS.MAX_REQUEST_ID_LENGTH })(reply.requestId, `${argName}.requestId`);
+      booleanArg()(reply.ok, `${argName}.ok`);
+      if (!reply.ok) {
+        objectArg<{ code: string; message: string }>({
+          validate: (err, errName) => {
+            stringArg()(err.code, `${errName}.code`);
+            stringArg({ minLength: 0 })(err.message, `${errName}.message`);
+          },
+        })(reply.error, `${argName}.error`);
+      }
+    },
+  })], (event, reply) => {
+    return broker.handleHostForwardReply(event.sender.id, reply);
+  }, IPC.PLUGIN.BROKER_HOST_REPLY);
 }
