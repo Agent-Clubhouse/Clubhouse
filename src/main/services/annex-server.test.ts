@@ -581,6 +581,7 @@ import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexIdentity from './annex-identity';
 import * as annexTls from './annex-tls';
+import { IPC } from '../../shared/ipc-channels';
 import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 import * as networkChannel from './annex-network-channel';
 import * as annexControl from './annex-control';
@@ -10702,61 +10703,101 @@ describe('annex-server', () => {
     });
   });
 
-  describe('canvas mutation error propagation', () => {
-    it('canvas:mutation handler sends error back to client on failure (structural)', () => {
-      // BUG-09: Verify that server-side canvas mutation failures are not
-      // silently swallowed but propagated back to the WebSocket client.
-      // This structural test reads the source to confirm the fix is in place.
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
+  describe('canvas mutation over the control socket', () => {
+    const canvasP = { id: 'c1', name: 'Old', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null };
+    const renameCanvas = { type: 'canvas:mutation', payload: { projectId: 'p', canvasId: 'c1', mutation: { type: 'renameCanvas', canvasId: 'c1', name: 'Renamed' } } };
+    const rendererSyncs = () => mockBroadcastToAllWindows.mock.calls.filter(([channel]) => channel === IPC.WINDOW.REQUEST_CANVAS_MUTATION);
+    const framesOf = (ws: { send: ReturnType<typeof vi.fn> }) => ws.send.mock.calls.map(([data]) => JSON.parse(String(data)) as { type: string; payload?: any });
 
-      // Find the canvas:mutation case and verify it sends an error message
-      const mutationBlock = source.slice(
-        source.indexOf("case 'canvas:mutation':"),
-        source.indexOf("case 'agent:reorder':"),
-      );
-
-      // Must send error back via safeSend with canvas:mutation:error type
-      expect(mutationBlock).toContain('canvas:mutation:error');
-      expect(mutationBlock).toContain('safeSend(ws,');
-      // Must log the error
-      expect(mutationBlock).toContain('appLog');
-      // Must NOT silently swallow — no empty catch body
-      expect(mutationBlock).not.toMatch(/\.catch\(\s*\(\s*\)\s*=>\s*\{\s*\}\s*\)/);
+    beforeEach(async () => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/project' }] as any);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue([]);
+      // A snapshot build reads these, and the suite's mock reset leaves them returning nothing.
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
     });
-  });
 
-  describe('canvas mutation triggers broadcastSnapshotRefresh', () => {
-    it('canvas:mutation handler calls broadcastSnapshotRefresh on success (structural)', () => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      const source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
+    /** A paired controller, registered to receive broadcasts, with its connection-time frames cleared. */
+    async function connectController() {
+      await startAndPair();
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn() });
+      annexServer._testing.wsAuthTypes.set(ws as any, 'mtls');
+      annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
+      annexServer._testing.wss!.emit('connection', ws);
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
+      // A failed first build would hold this socket's frames back and block later snapshots.
+      expect(framesOf(ws)[0].type).toBe('snapshot');
+      ws.send.mockClear();
+      annexServer._testing.wss!.clients.add(ws as never);
+      return ws;
+    }
 
-      // Find the canvas:mutation case block
-      const mutationBlock = source.slice(
-        source.indexOf("case 'canvas:mutation':"),
-        source.indexOf("case 'agent:reorder':"),
-      );
+    /** Plugin storage as a map, so a written canvas is what the next read, and so the next snapshot, sees. */
+    function canvasStorage() {
+      const stored = new Map<string, unknown>([['canvas-instances', [structuredClone(canvasP)]], ['canvas-active-id', 'c1']]);
+      vi.mocked(pluginStorage.readKey).mockImplementation((async (req: { scope: string; key: string }) => (
+        req.scope === 'project-local' ? stored.get(req.key) ?? null : null
+      )) as never);
+      vi.mocked(pluginStorage.writeKey).mockImplementation((async (req: { key: string; value: unknown }) => { stored.set(req.key, structuredClone(req.value)); }) as never);
+      return stored;
+    }
 
-      // Must call broadcastSnapshotRefresh after successful mutation
-      expect(mutationBlock).toContain('broadcastSnapshotRefresh()');
+    it.each([
+      ['an error', new Error('storage offline'), 'storage offline'],
+      ['something that is not an error', 'offline', 'canvas_mutation_failed'],
+    ])('a mutation that fails on %s is reported back to the sender and logged, and nothing is written or synced', async (_name, failure, message) => {
+      const ws = await connectController();
+      try {
+        vi.mocked(pluginStorage.readKey).mockRejectedValue(failure as never);
+        vi.mocked(pluginStorage.writeKey).mockResolvedValue(undefined);
+        vi.mocked(appLog).mockClear();
+        mockBroadcastToAllWindows.mockClear();
 
-      // broadcastSnapshotRefresh must be in the .then() path (success), not .catch() (error)
-      const thenIdx = mutationBlock.indexOf('.then(');
-      const refreshIdx = mutationBlock.indexOf('broadcastSnapshotRefresh()');
-      const catchIdx = mutationBlock.indexOf('.catch(');
-      expect(thenIdx).toBeGreaterThan(-1);
-      expect(refreshIdx).toBeGreaterThan(thenIdx);
-      expect(refreshIdx).toBeLessThan(catchIdx);
+        ws.emit('message', JSON.stringify(renameCanvas));
+        await vi.waitFor(() => expect(framesOf(ws).some((frame) => frame.type === 'canvas:mutation:error')).toBe(true));
+
+        // The sender is told which mutation failed, rather than the failure being swallowed.
+        expect(framesOf(ws)).toEqual([
+          { type: 'canvas:mutation:error', payload: { projectId: 'p', canvasId: 'c1', mutationType: 'renameCanvas', message } },
+        ]);
+        expect(appLog).toHaveBeenCalledWith('core:annex', 'error', 'Canvas mutation failed server-side', {
+          meta: { projectId: 'p', canvasId: 'c1', mutationType: 'renameCanvas', error: message },
+        });
+        // The failed mutation neither changed storage nor reached the renderer.
+        expect(pluginStorage.writeKey).not.toHaveBeenCalled();
+        expect(rendererSyncs()).toEqual([]);
+      } finally { annexServer._testing.wss!.clients.delete(ws as never); }
+    });
+
+    it('a successful mutation is written, synced to the renderer, and followed by a fresh snapshot that shows it', async () => {
+      const stored = canvasStorage();
+      const ws = await connectController();
+      try {
+        const before = await annexServer._testing.buildSnapshot() as { canvasState: Record<string, { canvases: Array<{ name: string }> }> };
+        expect(before.canvasState.p.canvases.map((canvas) => canvas.name)).toEqual(['Old']);
+        vi.mocked(appLog).mockClear();
+        mockBroadcastToAllWindows.mockClear();
+
+        ws.emit('message', JSON.stringify(renameCanvas));
+        await vi.waitFor(() => expect(framesOf(ws).some((frame) => frame.type === 'snapshot')).toBe(true));
+
+        expect(stored.get('canvas-instances')).toEqual([{ ...canvasP, name: 'Renamed' }]);
+        expect(rendererSyncs()).toEqual([[IPC.WINDOW.REQUEST_CANVAS_MUTATION, 'c1', 'project', renameCanvas.payload.mutation, 'p']]);
+        const frames = framesOf(ws);
+        // The controller is sent the new canvas, and then a snapshot read after the write.
+        expect(frames.find((frame) => frame.type === 'canvas:state')).toEqual({
+          type: 'canvas:state',
+          payload: { projectId: 'p', state: { canvasId: 'c1', name: 'Renamed', views: [], viewport: canvasP.viewport, nextZIndex: 0, zoomedViewId: null } },
+        });
+        const snapshot = frames.find((frame) => frame.type === 'snapshot')!;
+        expect(snapshot.payload.canvasState.p).toMatchObject({ activeCanvasId: 'c1', canvases: [{ id: 'c1', name: 'Renamed' }] });
+        // Nothing failed on the way.
+        expect(frames.filter((frame) => frame.type === 'canvas:mutation:error')).toEqual([]);
+        expect(vi.mocked(appLog).mock.calls.filter(([, level]) => level === 'error')).toEqual([]);
+      } finally { annexServer._testing.wss!.clients.delete(ws as never); }
     });
   });
 
