@@ -35,6 +35,7 @@ vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answe
 import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
 import {
   CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
+  PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, PROGRESS_MAX, progressLineFor,
   VoiceDispatcherBridge, speakable,
 } from './dispatcher-bridge';
 
@@ -126,11 +127,14 @@ let chat: FakeRuntime;
 let coordinator: FakeRuntime;
 let live: FakeVoiceSession;
 let timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
+/** The bridge's monotonic clock, in ms. */
+let nowMs = 0;
 
 function startBridge(): VoiceDispatcherBridge {
   return new VoiceDispatcherBridge(live, createDispatcherPort(), {
     setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
     clearTimer: (t) => { if (t) (t as { cleared: boolean }).cleared = true; },
+    now: () => nowMs,
   });
 }
 
@@ -175,6 +179,7 @@ beforeEach(() => {
   grantAnswers.answerRemoteGrantRequest.mockClear();
   live = new FakeVoiceSession();
   timers = [];
+  nowMs = 0;
 });
 
 describe('voice never answers an approval', () => {
@@ -463,6 +468,114 @@ describe('answers belong to the turn their own message started', () => {
     noted();
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
     expect(chat.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
+  });
+});
+
+describe('progress while the Dispatcher works', () => {
+  let n = 0;
+  /** The running chat turn starts a tool. Its title and input are things voice must never say. */
+  function tool(kind: string, extra: Record<string, unknown> = {}, turnId = sim.turn!) {
+    publish(chatEvent('dispatcher-chat', 'tool_call', {
+      toolCallId: `t${++n}`, kind, title: 'git push --force origin secret-branch-name', status: 'in_progress',
+      toolName: 'Bash', rawInput: { command: 'rm -rf secret-folder' }, ...extra,
+    } as never, turnId));
+  }
+  async function delegated(id = 'item_1'): Promise<void> {
+    live.hear('ship the release');
+    live.delegate(id);
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+  }
+
+  it('says what kind of work, as fixed text, never the tool title or input, and as interim answers', async () => {
+    startBridge();
+    await delegated();
+    nowMs = PROGRESS_FIRST_MS;
+    tool('execute');
+    expect(live.answers).toEqual([
+      { delegationId: 'item_1', text: CHECKING_LINE, kind: 'interim' },
+      { delegationId: 'item_1', text: PROGRESS_LINES.running, kind: 'interim' },
+    ]);
+    expect(JSON.stringify(live.answers)).not.toMatch(/secret|git push|rm -rf|Bash/);
+    endTurn('Release shipped.');
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: 'Release shipped.', kind: 'final' });
+  });
+
+  it('is rate-limited: nothing before the first wait, then spaced, and at most PROGRESS_MAX', async () => {
+    startBridge();
+    await delegated();
+    tool('read');
+    nowMs = PROGRESS_FIRST_MS - 1;
+    tool('read');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    nowMs = PROGRESS_FIRST_MS;
+    tool('read');
+    tool('edit');
+    nowMs += PROGRESS_GAP_MS - 1;
+    tool('edit');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
+    for (let i = 0; i < PROGRESS_MAX + 2; i++) {
+      nowMs += PROGRESS_GAP_MS;
+      tool('edit');
+    }
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading, ...Array(PROGRESS_MAX - 1).fill(PROGRESS_LINES.changing)]);
+  });
+
+  it.each([
+    ['read', PROGRESS_LINES.reading], ['search', PROGRESS_LINES.searching], ['edit', PROGRESS_LINES.changing],
+    ['delete', PROGRESS_LINES.changing], ['move', PROGRESS_LINES.changing], ['execute', PROGRESS_LINES.running],
+    ['fetch', PROGRESS_LINES.fetching], ['think', PROGRESS_LINES.working], ['switch_mode', PROGRESS_LINES.working],
+    ['other', PROGRESS_LINES.working],
+  ] as const)('a %s tool reads "%s"', (kind, line) => {
+    expect(progressLineFor(kind)).toBe(line);
+  });
+
+  it('says a helper is on it for a subagent, or a subagent\'s tool, never its name or description', async () => {
+    startBridge();
+    await delegated();
+    nowMs = PROGRESS_FIRST_MS;
+    publish(chatEvent('dispatcher-chat', 'subagent', { subagentId: 'sa1', name: 'secret-helper', description: 'deploy secret-branch', status: 'running' } as never, sim.turn!));
+    nowMs += PROGRESS_GAP_MS;
+    tool('execute', { subagentId: 'sa1' });
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.helper, PROGRESS_LINES.helper]);
+    expect(JSON.stringify(live.answers)).not.toContain('secret');
+  });
+
+  it('says nothing for finished tools, for work in a turn it does not answer, or for the coordinator', async () => {
+    startBridge();
+    const typed = typedTurn();
+    nowMs = PROGRESS_FIRST_MS * 10;
+    tool('execute', {}, typed);
+    live.hear('and the tests');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
+    nowMs += PROGRESS_FIRST_MS;
+    tool('execute', {}, typed);
+    publish(chatEvent('dispatcher', 'tool_call', { toolCallId: 'c1', kind: 'execute', title: 'x', status: 'in_progress' } as never, 'coord-turn'));
+    endTurn('typed answer');
+    deliverQueued();
+    tool('execute', { status: 'completed' });
+    tool('execute', { status: 'failed' });
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+  });
+
+  it('says nothing while the Dispatcher waits on the person', async () => {
+    startBridge();
+    await delegated();
+    nowMs = PROGRESS_FIRST_MS;
+    chat.pending.pendingPermissionIds = ['perm-1'];
+    tool('execute');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    expectNothingAnswered();
+  });
+
+  it('says nothing after the delegation ended', async () => {
+    startBridge();
+    await delegated();
+    const turn = sim.turn!;
+    endTurn('Done.');
+    nowMs = PROGRESS_FIRST_MS;
+    tool('execute', {}, turn);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Done.']);
   });
 });
 
