@@ -7,8 +7,10 @@
  *   person) do not include 'voice': attaching local images (chat-media),
  *   recording sent files (chat-sent-files) and clearing an agent's chain
  *   (app-event-bus);
- * - 'voice' is compared in one place only, message-routing's display, which
- *   shows the words as the person's and grants nothing.
+ * - 'voice' is compared only to display it (message-routing shows the words
+ *   as the person's), to match it (the bridge finds its own message) or to
+ *   refuse it (a helper's question; news on a voice call). None grants
+ *   anything.
  *
  * A new comparison fails this test until it is reviewed and added. If it
  * trusts 'user', decide whether 'voice' must stay out (it almost always must).
@@ -39,6 +41,12 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice': 1,
   // The bridge finds the chat event for the message it just sent; it grants nothing.
   'src/main/services/voice/dispatcher-bridge.ts !== voice': 1,
+  // Refuses: a turn the person started (typed, spoken, from Annex or a mission) is never read back as news.
+  // It narrows what voice says; it grants nothing.
+  'src/main/services/voice/dispatcher-port.ts has user': 1,
+  'src/main/services/voice/dispatcher-port.ts has voice': 1,
+  'src/main/services/voice/dispatcher-port.ts has annex': 1,
+  'src/main/services/voice/dispatcher-port.ts has mission': 1,
   'src/main/services/app-event-bus.ts === annex': 1,
   // Display only: who a message reads as from. Grants nothing.
   'src/shared/chat/message-routing.ts === user': 1,
@@ -184,6 +192,7 @@ describe('message-source gates', () => {
     expect(Object.keys(found).filter((k) => / voice$/.test(k)).sort()).toEqual([
       'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice',
       'src/main/services/voice/dispatcher-bridge.ts !== voice',
+      'src/main/services/voice/dispatcher-port.ts has voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
   }, 20_000); // parses and lints every candidate source file in one ESLint run
