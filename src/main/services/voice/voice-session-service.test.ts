@@ -13,8 +13,13 @@ vi.mock('./dispatcher-bridge', () => ({
   VoiceDispatcherBridge: class { stop = vi.fn(async () => undefined); constructor() { bridges.push(this); } },
 }));
 vi.mock('./live-session', () => ({ createLiveSession: live.create }));
+const flags = vi.hoisted(() => ({ voice: true }));
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 
-import { VOICE_INSTRUCTIONS, VoiceServiceError, isVoiceSessionActive, startVoiceSession, stopVoiceSession } from './voice-session-service';
+import {
+  VOICE_INSTRUCTIONS, VoiceServiceError, isVoiceSessionActive, onVoiceSessionEnded, onVoiceSettingsChanged,
+  startVoiceSession, stopVoiceSession,
+} from './voice-session-service';
 
 const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n';
 
@@ -29,6 +34,7 @@ function fakeSession(attach = vi.fn(async () => undefined)) {
 beforeEach(async () => {
   await stopVoiceSession();
   port.available.mockReturnValue(true);
+  flags.voice = true;
   live.create.mockReset();
   live.closedListeners = [];
   bridges.length = 0;
@@ -110,5 +116,59 @@ describe('Stop while starting', () => {
     expect(session.close).toHaveBeenCalled();
     expect(bridges).toHaveLength(0);
     expect(isVoiceSessionActive()).toBe(false);
+  });
+});
+
+describe('the end of a session', () => {
+  function collectEnds() {
+    const ends: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => ends.push(e));
+    return { ends, off };
+  }
+
+  it('reports Stop once, even when the session then closes', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    await stopVoiceSession();
+    for (const l of live.closedListeners) l({ reason: 'close_requested' });
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'stopped' }]);
+    off();
+  });
+
+  it('reports a server-side end with its reason', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    for (const l of live.closedListeners) l({ reason: 'expired' });
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'expired' }]);
+    off();
+  });
+
+  it('stops only the named session', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    await stopVoiceSession('window_closed', 'live_other');
+    expect(isVoiceSessionActive()).toBe(true);
+    await stopVoiceSession('window_closed', 'live_1');
+    expect(isVoiceSessionActive()).toBe(false);
+  });
+
+  it.each([
+    ['the voice flag', () => { flags.voice = false; }],
+    ['the Dispatcher', () => { port.available.mockReturnValue(false); }],
+  ])('ends voice when %s is turned off', async (_name, turnOff) => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    await onVoiceSettingsChanged();
+    expect(isVoiceSessionActive()).toBe(true);
+    turnOff();
+    await onVoiceSettingsChanged();
+    expect(isVoiceSessionActive()).toBe(false);
+    expect(session.close).toHaveBeenCalled();
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'turned_off' }]);
+    off();
   });
 });

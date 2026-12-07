@@ -139,8 +139,10 @@ describe('a key in the environment', () => {
 });
 
 describe('the IPC surface', () => {
-  it('has only the two status channels, both answering found or missing', () => {
-    expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual([IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS].sort());
+  it('has the two status channels and the session start and stop, and no other voice channel', () => {
+    expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
+      [IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION].sort(),
+    );
   });
 
   it('refuses a sender that is not the app window, before reading anything', async () => {

@@ -500,6 +500,9 @@ export function registerAppHandlers(): void {
       // Loaded on use: the service pulls in the agent system.
       const dispatcher = await import('../services/dispatcher/dispatcher-service');
       await dispatcher.onExperimentalSettingsChanged();
+      // Voice ends if its flag or the Dispatcher was turned off.
+      const voice = await import('../services/voice/voice-session-service');
+      await voice.onVoiceSettingsChanged();
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));
 

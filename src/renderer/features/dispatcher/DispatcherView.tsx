@@ -25,6 +25,7 @@ import { resolveRemoteDispatcherTarget } from './remoteDispatcherTarget';
 import { RemoteDispatcherDetails } from './RemoteDispatcherDetails';
 import { RemoteControllerChatView } from './RemoteControllerChatView';
 import { RemoteApprovals } from './RemoteApprovals';
+import { VoiceControls } from './voice/VoiceControls';
 
 /**
  * The Dispatcher's own view (#2538): the same agent pane a project agent
@@ -49,6 +50,9 @@ import { RemoteApprovals } from './RemoteApprovals';
  * works from: instructions, skills and memory (DispatcherInspector). The chat
  * stays mounted while Inspect shows. With debug off there is no tab and
  * nothing is fetched.
+ *
+ * With experimental voice on, Talk to the Dispatcher sits above this
+ * computer's running chat (VoiceControls); what is said goes into that chat.
  */
 export function DispatcherView() {
   const agentId = useDispatcherAgentId();
@@ -156,7 +160,15 @@ export function DispatcherView() {
   let pane: React.ReactNode;
   if (agent.status === 'sleeping' || agent.status === 'error') pane = <SleepingAgent agent={agent} details />;
   else if (agent.headless) pane = <HeadlessAgentView agent={agent} />;
-  else pane = <AgentRuntimePane key={agent.id} agent={agent} terminal={<AgentTerminal agentId={agent.id} focused={focused} />} />;
+  else {
+    // Experimental voice (shown only with its flag on) sits above this computer's running Dispatcher chat.
+    pane = (
+      <div className="h-full flex flex-col">
+        <VoiceControls />
+        <div className="flex-1 min-h-0"><AgentRuntimePane key={agent.id} agent={agent} terminal={<AgentTerminal agentId={agent.id} focused={focused} />} /></div>
+      </div>
+    );
+  }
 
   if (agent.status === 'sleeping' || agent.status === 'error' || agent.headless) {
     pane = <div className="h-full flex flex-col"><div className="flex-shrink-0 px-7"><RemoteApprovals /></div><div className="flex-1 min-h-0">{pane}</div></div>;
