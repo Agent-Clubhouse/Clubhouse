@@ -64,6 +64,11 @@ describe('unit-slow-files-report (#4526)', () => {
       expect(classifyVitestProject('./src/main/telemetry/telemetry-egress.test.ts')).toBe('io');
       expect(classifyVitestProject('src/main/services/auto-update-download.test.ts')).toBe('main');
       expect(classifyVitestProject('src/main/services/clubhouse-mcp/bridge-server.test.ts')).toBe('main');
+      expect(classifyVitestProject('src/main/services/annex-server-group-project.test.ts')).toBe('io');
+      expect(classifyVitestProject('src\\main\\services\\annex-server-controller-terminals.test.ts')).toBe('io');
+      expect(classifyVitestProject('./src/main/services/annex-server-snapshot-frames.test.ts')).toBe('io');
+      expect(classifyVitestProject('src/main/services/annex-server.test.ts')).toBe('main');
+      expect(classifyVitestProject('src/main/services/annex-server-group-project.test.tsx')).toBe('unknown');
       expect(classifyVitestProject('src/main/services/hook-server.test.tsx')).toBe('unknown');
     });
 

@@ -19,17 +19,21 @@ describe('AsyncQueue', () => {
   it('yields items pushed during iteration', async () => {
     const queue = new AsyncQueue<string>();
     const items: string[] = [];
+    let resolveSecondConsumed!: () => void;
+    const secondConsumed = new Promise<void>((res) => { resolveSecondConsumed = res; });
 
     const consumer = (async () => {
       for await (const item of queue) {
         items.push(item);
+        if (items.length === 2) resolveSecondConsumed();
       }
     })();
 
     queue.push('a');
     queue.push('b');
-    // Allow microtasks to resolve
-    await new Promise((r) => setTimeout(r, 10));
+    await secondConsumed;
+    expect(items).toEqual(['a', 'b']);
+
     queue.push('c');
     queue.finish();
 
@@ -63,20 +67,14 @@ describe('AsyncQueue', () => {
 
   it('handles finish() while waiting for next item', async () => {
     const queue = new AsyncQueue<number>();
-    const items: number[] = [];
+    const iter = queue[Symbol.asyncIterator]();
 
-    const consumer = (async () => {
-      for await (const item of queue) {
-        items.push(item);
-      }
-    })();
-
-    // Let consumer start waiting
-    await new Promise((r) => setTimeout(r, 10));
+    // Nothing buffered, so this next() is pending until finish() resolves it.
+    const pending = iter.next();
     queue.finish();
 
-    await consumer;
-    expect(items).toEqual([]);
+    await expect(pending).resolves.toEqual({ value: undefined, done: true });
+    await expect(iter.next()).resolves.toEqual({ value: undefined, done: true });
   });
 
   it('rejects on fail() when error is set', async () => {
@@ -94,21 +92,17 @@ describe('AsyncQueue', () => {
 
   it('rejects immediately when fail() called while waiting', async () => {
     const queue = new AsyncQueue<number>();
-    const items: number[] = [];
+    const iter = queue[Symbol.asyncIterator]();
 
-    const consumer = (async () => {
-      for await (const item of queue) {
-        items.push(item);
-      }
-    })();
-
-    // Let consumer start waiting
-    await new Promise((r) => setTimeout(r, 10));
+    // Nothing buffered, so this next() is pending until fail() resolves it.
+    const pending = iter.next();
     queue.fail(new Error('connection lost'));
 
-    // The for-await exits normally on fail (done: true), then next() rejects
-    await consumer;
-    expect(items).toEqual([]);
+    // The pending next() settles as done so a for-await loop exits normally...
+    await expect(pending).resolves.toEqual({ value: undefined, done: true });
+    // ...and the failure is surfaced by every subsequent next().
+    await expect(iter.next()).rejects.toThrow('connection lost');
+    await expect(iter.next()).rejects.toThrow('connection lost');
   });
 
   it('ignores push after fail()', async () => {
