@@ -6408,8 +6408,10 @@ describe('annex-server', () => {
       const capability = JSON.parse((await request(port, 'GET', '/api/v1/mobile/capabilities', undefined, authHeaders(token))).body);
       const { EventEmitter } = await import('events');
       const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn() });
+      const firstFrame = new Promise<void>((resolve) => { ws.send.mockImplementationOnce(() => resolve()); });
       annexServer._testing.wss!.emit('connection', ws);
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Replay frames are held until the first snapshot build ends, with a snapshot or an error frame.
+      await firstFrame;
       ws.send.mockClear();
       const seq = _eventReplay.pushEvent('chat:event', { agentId: 'a', event: { type: 'turn_ended' } });
       ws.emit('message', JSON.stringify({ type: 'mobile:replay', epoch: capability.epoch, since: seq - 1 }));
@@ -11423,6 +11425,7 @@ describe('annex-server', () => {
       mockBroadcastToAllWindows.mockClear();
 
       // Emit 'connection' — triggers the wss.on('connection', ...) handler
+      const firstFrame = new Promise<void>((resolve) => { mockWs.send.mockImplementationOnce(() => resolve()); });
       _testing.wss!.emit('connection', mockWs);
 
       // LOCK_STATE_CHANGED fires synchronously (before any await in the handler)
@@ -11435,7 +11438,7 @@ describe('annex-server', () => {
 
       // Let buildSnapshot complete (cleanup)
       resolveProjectList([]);
-      await new Promise((r) => setTimeout(r, 20));
+      await firstFrame;
     }, 10_000);
 
     it('shows a neutral name for a controller stored under this machine\'s own name (#2442)', async () => {
@@ -11446,9 +11449,10 @@ describe('annex-server', () => {
       const mockWs = Object.assign(new EventEmitter(), { send: vi.fn(), ping: vi.fn(), readyState: 1 }) as any;
       _testing.registerPeerSocket(mockWs, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
       mockBroadcastToAllWindows.mockClear();
+      const firstFrame = new Promise<void>((resolve) => { mockWs.send.mockImplementationOnce(() => resolve()); });
       _testing.wss!.emit('connection', mockWs);
       expect(mockBroadcastToAllWindows).toHaveBeenCalledWith('annex:lock-state-changed', expect.objectContaining({ locked: true, controllerAlias: 'Phone' }));
-      await new Promise((r) => setTimeout(r, 20));
+      await firstFrame;
     }, 10_000);
 
     it('a fellow network member connecting does not lock this screen, and its leaving does not unlock it (#3061)', async () => {
@@ -11512,6 +11516,7 @@ describe('annex-server', () => {
       });
 
       _testing.wsAuthTypes.set(mockWs, 'bearer');
+      const firstFrame = new Promise<void>((resolve) => { mockWs.send.mockImplementationOnce(() => resolve()); });
       _testing.wss!.emit('connection', mockWs);
 
       // close handler registered synchronously — before buildSnapshot awaits
@@ -11519,7 +11524,7 @@ describe('annex-server', () => {
       expect(mockWs.send).not.toHaveBeenCalled(); // buildSnapshot still pending
 
       resolveProjectList([]);
-      await new Promise((r) => setTimeout(r, 20));
+      await firstFrame;
     }, 10_000);
   });
 
