@@ -244,37 +244,22 @@ describe('plugin-isolation-runtime (main side, #4939 step 4)', () => {
     ).rejects.toThrow(/Access denied/);
   });
 
-  it('installs deny-all permission and download guards scoped to clubhouse-plugin-sandbox:', () => {
-    let reqHandler: (...args: any[]) => void;
-    let checkHandler: (...args: any[]) => boolean;
-    let deviceHandler: (...args: any[]) => boolean;
+  it('installs a download guard scoped to clubhouse-plugin-sandbox: and leaves permissions to the app handlers', () => {
     let downloadHandler: (...args: any[]) => void;
 
     const fakeSession = {
-      setPermissionRequestHandler: vi.fn((fn) => { reqHandler = fn; }),
-      setPermissionCheckHandler: vi.fn((fn) => { checkHandler = fn; }),
-      setDevicePermissionHandler: vi.fn((fn) => { deviceHandler = fn; }),
+      setPermissionRequestHandler: vi.fn(),
+      setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(),
       on: vi.fn((event, fn) => { if (event === 'will-download') downloadHandler = fn; }),
-    } as never;
+    };
 
-    installPluginSandboxSessionGuards(fakeSession);
+    installPluginSandboxSessionGuards(fakeSession as never);
 
-    // Sandbox origin permission request -> denied
-    const cbSandbox = vi.fn();
-    reqHandler!({}, 'notifications', cbSandbox, { requestingUrl: 'clubhouse-plugin-sandbox://p-123/runtime.html' });
-    expect(cbSandbox).toHaveBeenCalledWith(false);
-
-    // Host origin permission request -> preserved
-    const cbHost = vi.fn();
-    reqHandler!({}, 'notifications', cbHost, { requestingUrl: 'file:///app/index.html' });
-    expect(cbHost).toHaveBeenCalledWith(true);
-
-    // Permission checks
-    expect(checkHandler!({}, 'media', 'clubhouse-plugin-sandbox://p-123', {})).toBe(false);
-    expect(checkHandler!({}, 'media', 'file://', {})).toBe(true);
-
-    // Device permissions
-    expect(deviceHandler!({ origin: 'clubhouse-plugin-sandbox://p-123' })).toBe(false);
+    // Permission handlers on this session belong to app-permissions.ts.
+    expect(fakeSession.setPermissionRequestHandler).not.toHaveBeenCalled();
+    expect(fakeSession.setPermissionCheckHandler).not.toHaveBeenCalled();
+    expect(fakeSession.setDevicePermissionHandler).not.toHaveBeenCalled();
 
     // Downloads from sandbox origin -> cancelled & prevented
     const dlEvent = { preventDefault: vi.fn() };

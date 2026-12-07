@@ -304,39 +304,12 @@ export async function handleIsolatedSandboxRequest(
 }
 
 /**
- * Install deny-all permission & download guards for `clubhouse-plugin-sandbox:`
- * frames on `ses` without altering permissions or downloads for trusted host
- * documents.
+ * Install the download guard for `clubhouse-plugin-sandbox:` frames on `ses`
+ * without altering downloads for trusted host documents. Permissions on this
+ * session come from app-permissions.ts, which only allows the app's own
+ * main-frame documents.
  */
-export function installPluginSandboxSessionGuards(ses: Session): void {
-  ses.setPermissionRequestHandler((_webContents, _permission, callback, details) => {
-    const requestingUrl = (details as { requestingUrl?: string } | undefined)?.requestingUrl;
-    const securityOrigin = (details as { securityOrigin?: string } | undefined)?.securityOrigin;
-    if (isPluginSandboxUrl(requestingUrl) || isPluginSandboxUrl(securityOrigin)) {
-      appLog('core:security', 'warn', 'Denied permission request from isolated plugin frame');
-      callback(false);
-      return;
-    }
-    callback(true);
-  });
-
-  ses.setPermissionCheckHandler((_webContents, _permission, requestingOrigin, details) => {
-    const securityOrigin = (details as { securityOrigin?: string } | undefined)?.securityOrigin;
-    if (isPluginSandboxUrl(requestingOrigin) || isPluginSandboxUrl(securityOrigin)) {
-      return false;
-    }
-    return true;
-  });
-
-  if (typeof ses.setDevicePermissionHandler === 'function') {
-    ses.setDevicePermissionHandler((details) => {
-      if (isPluginSandboxUrl(details?.origin)) {
-        return false;
-      }
-      return false;
-    });
-  }
-
+export function installPluginSandboxSessionGuards(ses: Pick<Session, 'on'>): void {
   ses.on('will-download', (event, item) => {
     const url = typeof item?.getURL === 'function' ? item.getURL() : '';
     const chain = typeof item?.getURLChain === 'function' ? item.getURLChain() : [];
