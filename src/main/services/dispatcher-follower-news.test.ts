@@ -22,7 +22,7 @@ vi.mock('./dispatcher/dispatcher-channel', () => ({ deliverUpdateToChat: vi.fn(a
 import { forwardAgentCall } from './annex-agent-calls';
 import { deliverUpdateToChat } from './dispatcher/dispatcher-channel';
 import {
-  _resetFollowerNewsForTesting, dismissLocalNews, followerNewsMessage, forwardNewsToLead, isForwardedNewsCall, localNewsState,
+  _resetFollowerNewsForTesting, dismissLocalNews, followerNewsMessage, forwardNewsToLead, isForwardedNewsCall, localNewsLatest, localNewsState,
   newsDeliveryFailed, readForwardedNews, receiveFollowerNews, startFollowerNews,
 } from './dispatcher-follower-news';
 
@@ -61,8 +61,19 @@ describe('sending news to the lead (#3352)', () => {
     vi.mocked(forwardAgentCall).mockRejectedValueOnce(new Error('gone'));
     expect(await forwardNewsToLead(MESSAGE)).toBe(false);
     expect(localNewsState()).toEqual({ count: 4, needsUser: true });
-    dismissLocalNews();
+    expect(dismissLocalNews(localNewsLatest())).toBe(true);
     expect(localNewsState()).toEqual({ count: 0, needsUser: false });
+  });
+
+  it('keeps news that arrived after what was dismissed was shown (#5064)', async () => {
+    online = false;
+    await forwardNewsToLead(MESSAGE);
+    const first = localNewsLatest();
+    expect(dismissLocalNews(first)).toBe(true);
+    await forwardNewsToLead(MESSAGE);
+    // The same count as before, but not the news that was shown.
+    expect(dismissLocalNews(first)).toBe(false);
+    expect(localNewsState().count).toBe(1);
   });
 
   it('isn’t sent, or noted, when not following', async () => {

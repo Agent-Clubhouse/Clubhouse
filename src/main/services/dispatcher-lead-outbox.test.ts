@@ -12,6 +12,7 @@ vi.mock('./settings-store', () => ({
   }),
 }));
 
+import { appLog } from './log-service';
 import {
   _resetLeadOutboxForTesting, dismissLeadOutboxNotice, flushLeadOutbox, leadOutboxState, queueForLead, startLeadOutbox,
 } from './dispatcher-lead-outbox';
@@ -61,6 +62,10 @@ beforeEach(() => {
 // Relative to the real clock: automatic flushes and leadOutboxState() default to Date.now(),
 // so a fixed date expires these fixtures once it is a day old.
 const NOW = Date.now();
+
+/** Dismiss, as the window showing the notice now would. */
+const dismissShown = () => dismissLeadOutboxNotice(leadOutboxState(null).notice!);
+const keptIds = () => (files.get('dispatcher-lead-outbox.json') as { items: Array<{ id: string }> }).items.map(item => item.id);
 
 describe('the lead outbox (#3353)', () => {
   it('keeps messages while the lead is offline and sends them in order, once each, when it is back', async () => {
@@ -135,7 +140,7 @@ describe('the lead outbox (#3353)', () => {
     connected = false;
     for (let i = 1; i < LEAD_OUTBOX_MAX; i++) await queueForLead('laptop', `new ${i}`, NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
     await expect(queueForLead('laptop', 'full', NOW + LEAD_OUTBOX_EXPIRY_MS + 1)).rejects.toThrow('20 messages');
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(19);
     await queueForLead('laptop', 'space after dismissal', NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
   });
@@ -181,7 +186,7 @@ describe('the lead outbox (#3353)', () => {
     expect(leadOutboxState('laptop', NOW)).toMatchObject({ waiting: 0, expired: 0, failed: expect.stringContaining('check this original message 0') });
     expect((files.get('dispatcher-lead-outbox.json') as { items: Array<{ uncertain: boolean }> }).items.every(item => item.uncertain)).toBe(true);
     expect(sent).toEqual([]); expect(woken).toEqual([]);
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     const kept = (files.get('dispatcher-lead-outbox.json') as { items: Array<{ id: string }> }).items;
     expect(kept).toHaveLength(19);
     expect(kept.some(item => item.id === 'expired-0')).toBe(false);
@@ -199,13 +204,13 @@ describe('the lead outbox (#3353)', () => {
     connected = true;
     await flushLeadOutbox('laptop', NOW);
     expect(leadOutboxState('laptop').failed).toBe('The lead refused this instruction.');
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect(leadOutboxState('laptop').failed).toContain('“uncertain first” may have been delivered');
     expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(2);
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect(leadOutboxState('laptop').failed).toContain('“uncertain second” may have been delivered');
     expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(1);
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect(leadOutboxState('laptop').failed).toBeNull();
   });
 
@@ -238,7 +243,7 @@ describe('the lead outbox (#3353)', () => {
     await flushLeadOutbox('laptop', NOW);
     expect(sent.map((s) => s.text)).toEqual(['bad', 'good']);
     expect(leadOutboxState('laptop')).toMatchObject({ waiting: 0, failed: 'The lead refused it.' });
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect(leadOutboxState('laptop').failed).toBeNull();
   });
 
@@ -262,7 +267,7 @@ describe('the lead outbox (#3353)', () => {
     expect(leadReceipt(failed.id, live ? { type: 'chat.send', agentId: 'lead-chat', sessionId: 'sess', text: 'bad', delivery: 'auto' } : { type: 'agent.start', agentId: 'lead-chat', message: 'bad' }, () => { throw new Error('must not rerun'); })).toEqual(receipt);
     await flushLeadOutbox('laptop', NOW + LEAD_OUTBOX_EXPIRY_MS + 1);
     expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [{ id: failed.id, text: 'bad', failure: receipt }] });
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     expect(files.get('dispatcher-lead-outbox.json')).toMatchObject({ items: [], failed: null });
   });
 
@@ -281,7 +286,7 @@ describe('the lead outbox (#3353)', () => {
     expect(leadOutboxState('laptop').waiting).toBe(0);
     expect((files.get('dispatcher-lead-outbox.json') as { items: unknown[] }).items).toHaveLength(LEAD_OUTBOX_MAX);
     await expect(queueForLead('laptop', 'one more', NOW)).rejects.toThrow('20 messages');
-    await dismissLeadOutboxNotice();
+    await dismissShown();
     connected = false;
     await queueForLead('laptop', 'now there is room', NOW);
   });
@@ -321,6 +326,70 @@ describe('the lead outbox (#3353)', () => {
       expect(sent.map(item => item.text)).toEqual(['deliverable', 'new']);
       expect(attempts.map(item => item.text)).toEqual(['deliverable', 'new']);
     } finally { release(); await queueing; }
+  });
+
+  it('logs a sent message by its id, never its text', async () => {
+    const { id } = await queueForLead('laptop', 'private words', NOW);
+    connected = true;
+    await flushLeadOutbox('laptop', NOW);
+    expect(appLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Waiting message sent to the lead Dispatcher', { meta: { id } });
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('private words');
+  });
+
+  describe('dismissing what was shown (#5064)', () => {
+    const old = (id: string) => ({ id, machine: 'laptop', text: `words of ${id}`, queuedAt: new Date(NOW - 1_000).toISOString(), uncertain: true });
+
+    it('clears only that notice when Dismiss arrives twice', async () => {
+      files.set('dispatcher-lead-outbox.json', { items: [old('first'), old('second')], expired: 0, failed: null });
+      const shown = leadOutboxState(null).notice!;
+      // The second arrives while the first is still being written: the cache has changed, the window hasn't.
+      await Promise.all([dismissLeadOutboxNotice(shown), dismissLeadOutboxNotice(shown)]);
+      expect(keptIds()).toEqual(['second']);
+      expect(leadOutboxState(null).failed).toContain('“words of second”');
+      expect(appLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Lead Dispatcher notice dismissed',
+        { meta: { category: 'uncertain', cleared: true, remaining: { failed: 0, uncertain: 1, expired: 0 } } });
+      expect(appLog).toHaveBeenCalledWith('core:dispatcher', 'info', 'Lead Dispatcher notice dismissed',
+        { meta: { category: 'uncertain', cleared: false, remaining: { failed: 0, uncertain: 1, expired: 0 } } });
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('words of');
+    });
+
+    it('leaves a refusal and a failure that arrived after the notice was shown', async () => {
+      files.set('dispatcher-lead-outbox.json', { items: [old('first')], expired: 0, failed: null });
+      const shown = leadOutboxState(null).notice!;
+      await queueForLead('laptop', 'refused', NOW);
+      connected = true;
+      reply = () => ({ status: 'rejected', error: { code: 'invalid_command', message: 'The lead refused it.' } });
+      await flushLeadOutbox('laptop', NOW);
+      await dismissLeadOutboxNotice(shown);
+      expect(keptIds()).not.toContain('first');
+      expect(leadOutboxState(null).failed).toBe('The lead refused it.');
+      const refusal = leadOutboxState(null).notice!;
+      connected = false;
+      await queueForLead('laptop', 'failing', NOW);
+      connected = true;
+      reply = () => ({ status: 'failed', error: { code: 'command_failed', message: 'Could not deliver it.' } });
+      await flushLeadOutbox('laptop', NOW);
+      expect(await dismissLeadOutboxNotice(refusal)).toBe(false);
+      expect(leadOutboxState(null).failed).toBe('Could not deliver it.');
+    });
+
+    it('leaves expiries it did not count', async () => {
+      files.set('dispatcher-lead-outbox.json', { items: [], expired: 1, failed: null });
+      const shown = leadOutboxState(null).notice!;
+      files.set('dispatcher-lead-outbox.json', { items: [], expired: 2, failed: null });
+      expect(await dismissLeadOutboxNotice(shown)).toBe(false);
+      expect(leadOutboxState(null).expired).toBe(2);
+      expect(await dismissShown()).toBe(true);
+      expect(leadOutboxState(null)).toMatchObject({ expired: 0, failed: null });
+      expect(leadOutboxState(null).notice).toBeUndefined();
+    });
+
+    it('still shows and clears a refusal saved before it said which message it was about', async () => {
+      files.set('dispatcher-lead-outbox.json', { items: [], expired: 0, failed: 'Refused before.' });
+      expect(leadOutboxState(null)).toMatchObject({ failed: 'Refused before.', notice: { category: 'failed', ids: [], expired: 0 } });
+      expect(await dismissShown()).toBe(true);
+      expect(leadOutboxState(null).failed).toBeNull();
+    });
   });
 
   it('is bounded', async () => {

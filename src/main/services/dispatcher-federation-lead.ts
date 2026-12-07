@@ -43,7 +43,11 @@ interface LeadFile {
   tookBack?: LeadRecord;
 }
 
-const store = createSettingsStore<LeadFile>('dispatcher-lead.json', { record: NO_LEAD, heard: {} }, undefined, { atomic: true, audit: { key: 'dispatcher_lead' } });
+// A failed save is rolled back, so a retry isn't taken for "unchanged" and skipped (#5063).
+const store = createSettingsStore<LeadFile>('dispatcher-lead.json', { record: NO_LEAD, heard: {} }, undefined, { atomic: true, rollBackFailedSaves: true, audit: { key: 'dispatcher_lead' } });
+
+/** A learned record whose pairing ended before it was written: refused, not a failed write. */
+const STALE_PAIRING = new Error('The lead record came from an earlier network pairing.');
 
 const lower = (id: string) => id.toLowerCase();
 const selfId = (): string | undefined => annexIdentity.getIdentity()?.fingerprint.toLowerCase();
@@ -85,15 +89,21 @@ function changed(): void {
   }
 }
 
-async function save(next: LeadFile, push: boolean, precondition?: SettingsCommitPrecondition): Promise<void> {
+async function save(operation: string, next: LeadFile, push: boolean, precondition?: SettingsCommitPrecondition): Promise<void> {
   const lead = next.record.lead;
   const name = lead ? (lead === selfId() ? selfName() : computerMembers().find((p) => lower(p.fingerprint) === lead)?.alias) : undefined;
   const { leadName: _old, tookBack, ...rest } = next;
-  await store.save({
-    ...rest, ...(lead && (name ?? next.leadName) && { leadName: name ?? next.leadName }),
-    // A take-back only lasts while the record it was taken from does.
-    ...(tookBack && sameLeadRecord(tookBack, next.record) && { tookBack }),
-  }, precondition);
+  try {
+    await store.save({
+      ...rest, ...(lead && (name ?? next.leadName) && { leadName: name ?? next.leadName }),
+      // A take-back only lasts while the record it was taken from does.
+      ...(tookBack && sameLeadRecord(tookBack, next.record) && { tookBack }),
+    }, precondition);
+  } catch (err) {
+    // The code only: the message of a file-system error names paths.
+    if (err !== STALE_PAIRING) appLog('core:dispatcher', 'warn', 'Could not save the lead Dispatcher', { meta: { operation, code: (err as NodeJS.ErrnoException)?.code ?? null } });
+    throw err;
+  }
   changed();
   if (push) hooks?.push();
 }
@@ -125,16 +135,19 @@ export async function takeBackFromLead(): Promise<void> {
   const file = read();
   if (leadRole(file.record) !== 'follower') throw new Error('This computer isn’t following another computer’s Dispatcher.');
   if (sameLeadRecord(file.tookBack, file.record)) return;
-  await save({ ...file, tookBack: file.record }, false);
+  await save('take_back', { ...file, tookBack: file.record }, false);
   appLog('core:dispatcher', 'info', 'Took this computer’s Dispatcher back from the lead', { meta: { rev: file.record.rev } });
 }
 
 /** Follow the lead again after Take back, from Settings › Dispatcher. */
 export async function followLeadAgain(): Promise<void> {
   const file = read();
-  if (!file.tookBack) return;
+  if (!file.tookBack) {
+    appLog('core:dispatcher', 'debug', 'Follow again unchanged: not taken back', { meta: { rev: file.record.rev } });
+    return;
+  }
   const { tookBack: _gone, ...rest } = file;
-  await save(rest, false);
+  await save('follow_again', rest, false);
 }
 
 /**
@@ -151,9 +164,12 @@ export async function chooseLead(machine: string | null, now = Date.now()): Prom
     throw new Error('That computer isn’t in this Annex Network.');
   }
   const file = read();
-  if (file.record.lead === lead && !file.record.clearedFor) return file.record;
+  if (file.record.lead === lead && !file.record.clearedFor) {
+    appLog('core:dispatcher', 'debug', 'Lead Dispatcher choice unchanged', { meta: { rev: file.record.rev } });
+    return file.record;
+  }
   const record: LeadRecord = { v: 1, lead, rev: file.record.rev + 1, changedAt: new Date(now).toISOString(), by: self };
-  await save({ ...file, record }, true);
+  await save('choose', { ...file, record }, true);
   appLog('core:dispatcher', 'info', 'Lead Dispatcher chosen here', { meta: { role: leadRole(record), rev: record.rev } });
   return record;
 }
@@ -182,11 +198,10 @@ export async function learnLeadShare(machine: string, extra: unknown, publicatio
   const keep = new Set(computerMembers().map((p) => lower(p.fingerprint)));
   const heard = Object.fromEntries(Object.entries(file.heard).filter(([id]) => keep.has(id)));
   heard[from] = theirs;
-  const stale = new Error('The lead record came from an earlier network pairing.');
   try {
-    await save({ ...file, record: adopt ? theirs : file.record, heard }, adopt, { prepare: async () => {}, check: () => { if (!current()) throw stale; } });
+    await save('learn', { ...file, record: adopt ? theirs : file.record, heard }, adopt, { prepare: async () => {}, check: () => { if (!current()) throw STALE_PAIRING; } });
   } catch (err) {
-    if (err === stale) return;
+    if (err === STALE_PAIRING) return;
     throw err;
   }
   if (adopt) {
@@ -205,7 +220,7 @@ export async function reconcileMembership(now = Date.now()): Promise<void> {
   const file = read();
   const members = computerMembers();
   if (!self || (members.length === 0 && !ownPairing())) {
-    if (file.record.rev !== 0 || Object.keys(file.heard).length > 0) await save({ record: NO_LEAD, heard: {} }, false);
+    if (file.record.rev !== 0 || Object.keys(file.heard).length > 0) await save('leave_network', { record: NO_LEAD, heard: {} }, false);
     return;
   }
   const lead = file.record.lead;
@@ -216,7 +231,7 @@ export async function reconcileMembership(now = Date.now()): Promise<void> {
     v: 1, lead: null, rev: file.record.rev + 1, changedAt: new Date(now).toISOString(), by: self,
     clearedFor: { machine: lead, name: file.leadName ?? 'A computer' },
   };
-  await save({ ...file, record }, true);
+  await save('clear_removed', { ...file, record }, true);
   appLog('core:dispatcher', 'info', 'Lead Dispatcher cleared: its computer left the network', { meta: { rev: record.rev } });
 }
 

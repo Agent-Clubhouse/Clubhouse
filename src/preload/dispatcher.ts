@@ -76,8 +76,9 @@ export const dispatcher = {
     /** On the lead (#3354): answer an Ask-first request waiting on another computer. Throws with the reason when refused there. */
     answerRemoteApproval: (machine: string, requestId: string, answer: 'allow_once' | 'allow_lasting' | 'decline', reviewedDigest?: string, updateMode?: import('../shared/app-update').AppUpdateMode): Promise<void> =>
       ipcRenderer.invoke(IPC.DISPATCHER.ANSWER_REMOTE_APPROVAL, machine, requestId, answer, reviewedDigest, updateMode),
-    /** Clear the notices about expired or refused waiting messages. */
-    dismissLeadNotice: (): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.DISMISS_LEAD_NOTICE),
+    /** Clear the notices the person was shown: about waiting messages, local news, or both. */
+    dismissLeadNotice: (shown: import('../shared/dispatcher-lead').LeadNoticeShown): Promise<DispatcherLeadState> =>
+      ipcRenderer.invoke(IPC.DISPATCHER.DISMISS_LEAD_NOTICE, shown),
     /** Send a message held because its computer was removed or paired again. */
     sendHeldLeadMessage: (id: string): Promise<DispatcherLeadState> => ipcRenderer.invoke(IPC.DISPATCHER.SEND_HELD_LEAD_MESSAGE, id),
     /** Discard a held message. */

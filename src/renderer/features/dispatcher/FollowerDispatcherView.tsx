@@ -114,6 +114,7 @@ export function outboxLines(outbox: LeadOutboxState, machine: string): { waiting
 
 function OutboxNotice({ outbox, machine, onError }: { outbox: LeadOutboxState; machine: string; onError: (error: string | null) => void }) {
   const { waiting, problem } = outboxLines(outbox, machine);
+  const [dismissing, setDismissing] = useState(false);
   const held = outbox.held ?? [];
   if (!waiting && !problem && held.length === 0) return null;
   const decide = (action: 'sendHeldLeadMessage' | 'discardHeldLeadMessage', id: string) => {
@@ -142,11 +143,12 @@ function OutboxNotice({ outbox, machine, onError }: { outbox: LeadOutboxState; m
       {problem && (
         <p className="flex items-center gap-2" data-testid="follower-outbox-problem">
           <span>{problem}</span>
-          <Button onClick={() => {
-            window.clubhouse.dispatcher.dismissLeadNotice().catch((err: unknown) => {
+          <Button disabled={dismissing} onClick={() => {
+            setDismissing(true);
+            window.clubhouse.dispatcher.dismissLeadNotice({ outbox: outbox.notice }).catch((err: unknown) => {
               // telemetry-exempt: shown in the pane; the notice stays.
               onError(`Couldn’t dismiss it. ${ipcErrorMessage(err)}`);
-            });
+            }).finally(() => setDismissing(false));
           }} data-testid="follower-outbox-dismiss">Dismiss</Button>
         </p>
       )}
@@ -168,18 +170,20 @@ export function localNewsLine(news: { count: number; needsUser: boolean }, tookB
   return `${what} in its own chat, because the lead couldn’t take ${news.count === 1 ? 'it' : 'them'}.${news.needsUser ? ask : ''}`;
 }
 
-function LocalNewsNotice({ news, onShow, onError }: { news: { count: number; needsUser: boolean }; onShow: () => void; onError: (error: string | null) => void }) {
+function LocalNewsNotice({ news, onShow, onError }: { news: { count: number; needsUser: boolean; latest?: number }; onShow: () => void; onError: (error: string | null) => void }) {
+  const [dismissing, setDismissing] = useState(false);
   const line = localNewsLine(news);
   if (!line) return null;
   return (
     <p className={`flex items-center gap-2 ${news.needsUser ? 'text-ctp-warning' : ''}`} data-testid="follower-local-news">
       <span>{line}</span>
       <Button onClick={onShow} data-testid="follower-local-news-show">Show</Button>
-      <Button onClick={() => {
-        window.clubhouse.dispatcher.dismissLeadNotice().catch((err: unknown) => {
+      <Button disabled={dismissing} onClick={() => {
+        setDismissing(true);
+        window.clubhouse.dispatcher.dismissLeadNotice({ localNews: news.latest }).catch((err: unknown) => {
           // telemetry-exempt: shown in the pane; the notice stays.
           onError(`Couldn’t dismiss it. ${ipcErrorMessage(err)}`);
-        });
+        }).finally(() => setDismissing(false));
       }} data-testid="follower-local-news-dismiss">Dismiss</Button>
     </p>
   );
@@ -195,7 +199,8 @@ function OfflineLeadChat({ agent, machine, onError }: { agent: Agent; machine: s
   const [sending, setSending] = useState(false);
   const send = async () => {
     const message = text.trim();
-    if (!message) return;
+    // Enter submits too, so the pending check the button has is made here (#5063).
+    if (!message || sending) return;
     setSending(true);
     onError(null);
     try {

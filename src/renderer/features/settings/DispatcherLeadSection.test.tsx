@@ -90,7 +90,8 @@ describe('Settings › Dispatcher › Lead (#3351)', () => {
 
   it('after Take back, says what still waits for the lead and what didn’t make it', async () => {
     window.clubhouse.dispatcher.getLead = vi.fn(async () => ({ ...FOLLOWING, following: false, tookBack: true,
-      outbox: { waiting: 2, oldestAt: null, expired: 1, failed: null }, localNews: { count: 1, needsUser: false } }));
+      outbox: { waiting: 2, oldestAt: null, expired: 1, failed: null, notice: { category: 'expired' as const, ids: [], expired: 1 } },
+      localNews: { count: 1, needsUser: false, latest: 5 } }));
     window.clubhouse.dispatcher.dismissLeadNotice = vi.fn(async () => FOLLOWING);
     render(<LeadSection />);
     const box = await screen.findByTestId('dispatcher-lead-outbox');
@@ -98,7 +99,10 @@ describe('Settings › Dispatcher › Lead (#3351)', () => {
     expect(box.textContent).toContain('1 message expired before Laptop came back');
     expect(box.textContent).toContain('An update from this computer’s Dispatcher is in its own chat');
     fireEvent.click(screen.getByTestId('dispatcher-lead-outbox-dismiss'));
-    await waitFor(() => expect(window.clubhouse.dispatcher.dismissLeadNotice).toHaveBeenCalled());
+    // One button for both lines, so it names both.
+    await waitFor(() => expect(window.clubhouse.dispatcher.dismissLeadNotice).toHaveBeenCalledWith({
+      outbox: { category: 'expired', ids: [], expired: 1 }, localNews: 5,
+    }));
   });
 
   it('words each state plainly', () => {
