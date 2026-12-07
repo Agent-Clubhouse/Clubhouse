@@ -5,7 +5,7 @@
  * or the call ends stops the microphone.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { VOICE_DISPATCHER_FLAG, type VoiceSessionEnded } from '../../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import { VoiceControls } from './VoiceControls';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
@@ -20,6 +20,9 @@ let flag = true;
 let disclosureAccepted = true;
 const isDisclosureAccepted = vi.fn(async () => disclosureAccepted);
 const acceptDisclosure = vi.fn(async () => { disclosureAccepted = true; });
+const prepare = vi.fn(async (): Promise<VoicePrepareResult> => ({ ok: true }));
+let usageToday: unknown = { minutes: 12.4, dollars: 0.5 };
+const getUsage = vi.fn(async () => usageToday);
 /** Main's notice that the voice flag was saved, as every window hears it. */
 function saveFlag(enabled: boolean) {
   flag = enabled;
@@ -35,7 +38,7 @@ function install() {
     ...w.clubhouse,
     app: { ...(w.clubhouse?.app as object), getExperimentalSettings: vi.fn(async () => ({ [VOICE_DISPATCHER_FLAG]: flag })) },
     voice: {
-      getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure,
+      getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
     },
@@ -70,6 +73,10 @@ beforeEach(() => {
   isDisclosureAccepted.mockClear();
   acceptDisclosure.mockReset();
   acceptDisclosure.mockImplementation(async () => { disclosureAccepted = true; });
+  prepare.mockReset();
+  prepare.mockImplementation(async () => ({ ok: true }));
+  getUsage.mockClear();
+  usageToday = { minutes: 12.4, dollars: 0.5 };
   flag = true;
   disclosureAccepted = true;
   install();
@@ -189,17 +196,51 @@ describe('VoiceControls', () => {
     expect(indicator()).toBeNull();
   });
 
-  it.each([
-    ['session_cap', 'Voice stopped: this call reached its limit.'],
-    ['day_cap', "Voice stopped: today's voice limit is reached. It resets tomorrow."],
-    ['idle', 'Voice ended after a few quiet minutes.'],
-  ] as const)('a limit ending the session (%s) turns them off and says why', async (reason, text) => {
+  it('a call left quiet too long turns them off and says why', async () => {
     render(<VoiceControls />);
     await talk();
-    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason }); });
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'idle' }); });
     expect(liveTracks()).toHaveLength(0);
     expect(indicator()).toBeNull();
-    expect(screen.getByTestId('voice-error')).toHaveTextContent(text);
+    expect(screen.getByTestId('voice-error')).toHaveTextContent('Voice ended after a few quiet minutes.');
+  });
+
+  it('asks main to prepare before the microphone, every call, and asks for none when main refuses', async () => {
+    render(<VoiceControls />);
+    await talk();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
+    fireEvent.click(screen.getByTestId('voice-stop'));
+    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
+    fireEvent.click(screen.getByTestId('voice-start'));
+    expect(await screen.findByTestId('voice-error')).toHaveTextContent('Voice is turned off in Experimental settings.');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(startSession).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('VoiceControls usage', () => {
+  it("shows today's minutes and estimated cost quietly, and reads it again when a call ends", async () => {
+    render(<VoiceControls />);
+    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: 12 min, about $0.50');
+    await talk();
+    usageToday = { minutes: 15, dollars: 0.65 };
+    fireEvent.click(screen.getByTestId('voice-stop'));
+    await waitFor(() => expect(screen.getByTestId('voice-usage')).toHaveTextContent('Today: 15 min, about $0.65'));
+  });
+
+  it('hides the line when the usage can\'t be read or is malformed', async () => {
+    usageToday = { minutes: -1, dollars: 'free' };
+    render(<VoiceControls />);
+    await waitFor(() => expect(getUsage).toHaveBeenCalled());
+    expect(screen.queryByTestId('voice-usage')).toBeNull();
+  });
+
+  it('nothing stops on it: a large day still starts a call', async () => {
+    usageToday = { minutes: 600, dollars: 30 };
+    render(<VoiceControls />);
+    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: 600 min, about $30.00');
+    await talk();
   });
 });
 
@@ -214,8 +255,9 @@ describe('VoiceControls disclosure', () => {
     expect(dialog).toHaveTextContent('Before you talk to the Dispatcher');
     expect(dialog).toHaveTextContent('Your voice goes to OpenAI');
     expect(dialog).toHaveTextContent('OPENAI_API_KEY from your environment');
-    expect(dialog).toHaveTextContent('$0.05 a minute while you talk and $0.02 a minute while it waits');
-    expect(dialog).toHaveTextContent('A call stops after 20 minutes or $1.00, and voice stops for the day after 60 minutes or $3.00.');
+    expect(dialog).toHaveTextContent('A call costs about $0.05 a minute while it is active, dropping to $0.02 a minute after a minute of quiet.');
+    expect(dialog).toHaveTextContent('A call ends after 5 quiet minutes.');
+    expect(dialog.textContent).not.toMatch(/limit|per day|for the day|\$1\.00|\$3\.00/);
     expect(dialog).toHaveTextContent('Voice never answers approvals or permission requests.');
     expect(getUserMedia).not.toHaveBeenCalled();
 

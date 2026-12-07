@@ -15,9 +15,10 @@ import { ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
   VOICE_OFFER_MAX_CHARS, VOICE_START_ERROR_CODES,
-  type VoiceStartErrorCode, type VoiceStartResult,
+  type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
-import { checkVoiceKeyAgain, getVoiceKeyStatus } from '../services/voice/voice-credentials';
+import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { grantMicToken } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
 import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -96,7 +97,8 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
     if (owner?.sessionId === sessionId) owner = null;
     off();
     offLeave();
-    if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended);
+    // Sent on the next turn: an end can come from inside a navigation event of this same window.
+    setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
@@ -163,6 +165,22 @@ export function registerVoiceHandlers(): void {
       await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
     },
     IPC.VOICE.STOP_SESSION,
+  ));
+  // The only way a window gets to ask for the microphone: voice on, its
+  // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
+  ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
+    async (event): Promise<VoicePrepareResult> => {
+      if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
+      const { isVoiceDisclosureAccepted } = await import('../services/voice/disclosure');
+      if (!isVoiceDisclosureAccepted()) return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
+      grantMicToken(event.sender.id);
+      return { ok: true };
+    },
+    IPC.VOICE.PREPARE,
+  ));
+  ipcMain.handle(IPC.VOICE.GET_USAGE, withHostSender(
+    async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday(),
+    IPC.VOICE.GET_USAGE,
   ));
   ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
     async (): Promise<boolean> => (await import('../services/voice/disclosure')).isVoiceDisclosureAccepted(),

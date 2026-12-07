@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { Button } from '../../../components/Button';
 import { Modal } from '../../../components/Modal';
 import {
-  VOICE_CAP_DEFAULTS, VOICE_KEY_ENV_NAME, VOICE_RATE_ACTIVE_PER_MIN, VOICE_RATE_STANDBY_PER_MIN,
+  VOICE_KEY_ENV_NAME, VOICE_RATE_ACTIVE_PER_MIN, VOICE_RATE_STANDBY_PER_MIN, VOICE_STANDBY_END_MINUTES,
 } from '../../../../shared/voice';
 
 /** Whether the person accepted the disclosure, and recording that they did. Main keeps it. */
@@ -22,12 +22,11 @@ const dollars = (n: number) => `$${n.toFixed(2)}`;
 
 /**
  * Shown before the first voice call, and again only when its text changes in
- * substance. The microphone is asked for only after Start voice; Cancel asks
- * for nothing.
+ * substance (VOICE_DISCLOSURE_VERSION). The microphone is asked for only
+ * after Start voice; Cancel asks for nothing.
  */
 export function VoiceDisclosure({ open, onAccept, onCancel }: { open: boolean; onAccept: () => void; onCancel: () => void }) {
   const bodyId = useId();
-  const l = VOICE_CAP_DEFAULTS;
   return (
     <Modal
       open={open}
@@ -47,8 +46,8 @@ export function VoiceDisclosure({ open, onAccept, onCancel }: { open: boolean; o
         <li>Your voice goes to OpenAI, which hears it and speaks the Dispatcher&apos;s replies. What you say also shows in the Dispatcher chat.</li>
         <li>Voice uses {VOICE_KEY_ENV_NAME} from your environment, so OpenAI bills that key&apos;s account.</li>
         <li>
-          It costs about {dollars(VOICE_RATE_ACTIVE_PER_MIN)} a minute while you talk and {dollars(VOICE_RATE_STANDBY_PER_MIN)} a minute while it waits.
-          A call stops after {l.sessionMinutes} minutes or {dollars(l.sessionDollars)}, and voice stops for the day after {l.dayMinutes} minutes or {dollars(l.dayDollars)}.
+          A call costs about {dollars(VOICE_RATE_ACTIVE_PER_MIN)} a minute while it is active, dropping to {dollars(VOICE_RATE_STANDBY_PER_MIN)} a minute
+          after a minute of quiet. A call ends after {VOICE_STANDBY_END_MINUTES} quiet minutes.
         </li>
         <li>Voice never answers approvals or permission requests. Those wait for you in Clubhouse.</li>
       </ul>

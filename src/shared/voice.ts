@@ -26,49 +26,59 @@ export function isVoiceKeyStatus(value: unknown): value is VoiceKeyStatus {
     && (v.key === 'found' || v.key === 'missing');
 }
 
-/** OpenAI's GPT-Live prices, per minute of session time. */
+/**
+ * GPT-Live's price per minute of session time, active and in standby. Source:
+ * OpenAI's API pricing page (GPT-Live). Used only to estimate cost for
+ * display; nothing stops on it.
+ */
 export const VOICE_RATE_ACTIVE_PER_MIN = 0.05;
 export const VOICE_RATE_STANDBY_PER_MIN = 0.02;
 
-export interface VoiceCapLimits {
-  sessionMinutes: number;
-  sessionDollars: number;
-  dayMinutes: number;
-  dayDollars: number;
-  /** A session in standby (no speech) this long ends. */
-  standbyMinutes: number;
-}
-
-/** Voice limits, enforced in main. Whichever comes first ends the session. */
-export const VOICE_CAP_DEFAULTS: VoiceCapLimits = Object.freeze({
-  sessionMinutes: 20,
-  sessionDollars: 1,
-  dayMinutes: 60,
-  dayDollars: 3,
-  standbyMinutes: 5,
-});
-
 /** Seconds of silence before OpenAI puts a session in standby (its maximum). */
 export const VOICE_STANDBY_AFTER_S = 60;
+
+/** A call that stays in standby (no speech) this many minutes ends. */
+export const VOICE_STANDBY_END_MINUTES = 5;
+
+/** Today's voice use on this computer, for display only. */
+export interface VoiceUsageToday {
+  /** Minutes of session time today, active and standby together. */
+  minutes: number;
+  /** Estimated cost in US dollars at the rates above. */
+  dollars: number;
+}
+
+export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2
+    && typeof v.minutes === 'number' && Number.isFinite(v.minutes) && v.minutes >= 0
+    && typeof v.dollars === 'number' && Number.isFinite(v.dollars) && v.dollars >= 0;
+}
 
 /**
  * Raise this when the disclosure's text changes in substance: everyone sees
  * it again before their next start.
  */
-export const VOICE_DISCLOSURE_VERSION = 1;
+export const VOICE_DISCLOSURE_VERSION = 2;
+
+/** What voice:prepare answers: the window may now ask for the microphone once, or why not. */
+export type VoicePrepareResult =
+  | { ok: true }
+  | { ok: false; code: 'off' | 'disclosure'; message: string };
 
 /** Longest offer SDP the renderer may send. */
 export const VOICE_OFFER_MAX_CHARS = 64 * 1024;
 
-/** Why a voice session ended. The first six are Clubhouse's; the rest come from OpenAI's session.closed. */
+/** Why a voice session ended. The first four are Clubhouse's; the rest come from OpenAI's session.closed. */
 export const VOICE_END_REASONS = [
-  'stopped', 'window_closed', 'turned_off', 'session_cap', 'day_cap', 'idle',
+  'stopped', 'window_closed', 'turned_off', 'idle',
   'close_requested', 'expired', 'content', 'remote_hangup', 'connection_lost', 'other',
 ] as const;
 export type VoiceEndReason = (typeof VOICE_END_REASONS)[number];
 
 export const VOICE_START_ERROR_CODES = [
-  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'cancelled', 'day_cap', 'disclosure', 'failed',
+  'off', 'no_key', 'bad_offer', 'create_failed', 'bad_answer', 'attach_failed', 'dispatcher_off', 'busy', 'cancelled', 'disclosure', 'failed',
 ] as const;
 export type VoiceStartErrorCode = (typeof VOICE_START_ERROR_CODES)[number];
 

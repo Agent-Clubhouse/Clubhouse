@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../../components/Button';
 import { browserVoiceDeps, useVoiceCall, useVoiceFlag } from './useVoiceCall';
-import type { VoiceCallDeps } from './voice-call';
+import type { VoiceCallDeps, VoicePhase } from './voice-call';
+import { isVoiceUsageToday, type VoiceUsageToday } from '../../../../shared/voice';
 import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from './VoiceDisclosure';
 
 interface Props {
@@ -33,6 +34,33 @@ export function VoiceControls({ deps, poppedOut = false, disclosure }: Props) {
       <span className="text-xs text-ctp-subtext0" role="status" data-testid="voice-turned-off">Voice was turned off.</span>
     </div>
   );
+}
+
+/** Read today's use again this often while a call is live. */
+const USAGE_REFRESH_MS = 30_000;
+
+/**
+ * Today's voice minutes and estimated cost, from main: read when the controls
+ * show, when a call starts or ends, and every 30 s while one is live. For
+ * display only; null until read, or if it can't be.
+ */
+function useVoiceUsage(phase: VoicePhase): VoiceUsageToday | null {
+  const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
+  useEffect(() => {
+    let live = true;
+    const read = () => {
+      Promise.resolve()
+        .then(() => window.clubhouse.voice.getUsage())
+        .then((u) => { if (live) setUsage(isVoiceUsageToday(u) ? u : null); })
+        // telemetry-exempt: the estimate is display only; without it the line is hidden.
+        .catch(() => { if (live) setUsage(null); });
+    };
+    if (phase === 'starting') return () => { live = false; };
+    read();
+    const timer = phase === 'live' ? setInterval(read, USAGE_REFRESH_MS) : null;
+    return () => { live = false; if (timer) clearInterval(timer); };
+  }, [phase]);
+  return usage;
 }
 
 function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => VoiceCallDeps; poppedOut: boolean; disclosure?: VoiceDisclosureStore }) {
@@ -67,6 +95,7 @@ function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => Voice
       );
   };
 
+  const usage = useVoiceUsage(phase);
   const shownError = disclosureError ?? error;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="voice-controls">
@@ -84,6 +113,11 @@ function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => Voice
         </span>
       )}
       {shownError && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{shownError}</span>}
+      {usage && (
+        <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums" data-testid="voice-usage">
+          Today: {Math.round(usage.minutes)} min, about ${usage.dollars.toFixed(2)}
+        </span>
+      )}
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
       <VoiceDisclosure open={asking} onAccept={accept} onCancel={() => setAsking(false)} />
     </div>

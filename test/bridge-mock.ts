@@ -1056,6 +1056,8 @@ export function createBridgeMock() {
       stopSession: asyncNoop,
       isDisclosureAccepted: async () => false,
       acceptDisclosure: asyncNoop,
+      prepare: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
+      getUsage: async () => ({ minutes: 0, dollars: 0 }),
       onSessionEnded: () => () => {},
       onFlagChanged: () => () => {},
     },

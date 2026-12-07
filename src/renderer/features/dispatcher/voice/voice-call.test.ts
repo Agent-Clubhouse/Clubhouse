@@ -124,6 +124,29 @@ describe('every end turns the microphone off', () => {
     expect(main.startSession).not.toHaveBeenCalled();
   });
 
+  it('Stop while main is still preparing asks for no microphone', async () => {
+    const main = fakeMain();
+    let ready: () => void = () => undefined;
+    main.prepare.mockImplementationOnce(() => new Promise((resolve) => { ready = () => resolve({ ok: true }); }));
+    const call = new VoiceCall(main.deps);
+    const start = call.start();
+    call.stop();
+    ready();
+    await start;
+    expect(main.getUserMedia).not.toHaveBeenCalled();
+    expect(main.startSession).not.toHaveBeenCalled();
+    expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+  });
+
+  it('asks for no microphone when main refuses to prepare, and says why', async () => {
+    const main = fakeMain();
+    main.prepare.mockResolvedValueOnce({ ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' });
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(main.getUserMedia).not.toHaveBeenCalled();
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, error: 'Read and accept how voice works before starting it.' });
+  });
+
   it('Stop while the microphone is still being granted', async () => {
     const main = fakeMain();
     const stream = new FakeStream();
@@ -131,6 +154,7 @@ describe('every end turns the microphone off', () => {
     main.getUserMedia.mockImplementationOnce(() => new Promise((resolve) => { grant = () => resolve(stream); }));
     const call = new VoiceCall(main.deps);
     const start = call.start();
+    await vi.waitFor(() => expect(main.getUserMedia).toHaveBeenCalled());
     call.stop();
     grant();
     await start;
