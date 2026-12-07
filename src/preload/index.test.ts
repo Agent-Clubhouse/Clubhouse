@@ -31,6 +31,7 @@ import { log } from './log';
 import { mcpBinding } from './mcpBinding';
 import { hookServer } from './hookServer';
 import { goobers } from './goobers';
+import { voice } from './voice';
 import { telemetrySettings } from './telemetrySettings';
 import { feedback } from './feedback';
 import { telemetry } from './telemetry';
@@ -152,6 +153,7 @@ describe('preload IPC bridge', () => {
       canvas,
       hookServer,
       goobers,
+      voice,
       telemetrySettings,
       feedback,
       telemetry,
