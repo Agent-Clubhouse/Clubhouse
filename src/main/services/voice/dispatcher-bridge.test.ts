@@ -39,7 +39,7 @@ function fakeRuntime() {
   return {
     kind: 'chat' as const,
     pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[], hasActiveTurn: false },
-    sendMessage: vi.fn(async () => undefined),
+    sendMessage: vi.fn(async (_content: unknown, _options: { source: string; delivery: string }): Promise<undefined> => undefined),
     addNotice: vi.fn(async () => undefined),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
     respondPermission: vi.fn(),
