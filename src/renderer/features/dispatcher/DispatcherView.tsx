@@ -137,6 +137,8 @@ export function DispatcherView() {
   const popout = agentId ? findAgentPopout(agentId) : undefined;
   if (agent && popout) {
     // Voice stays in this window, outside Inspect, with a note that its talk shows in the popped-out chat.
+    // Popping the chat out or back in renders voice in another branch, which
+    // remounts it and ends a call in progress; the person starts it again.
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
         {notRunning ? null : <VoiceControls poppedOut />}
