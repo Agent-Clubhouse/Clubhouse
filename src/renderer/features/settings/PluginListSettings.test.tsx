@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { PluginListSettings } from './PluginListSettings';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { DEPRECATED_PLUGIN_API_VERSIONS } from '../../../shared/marketplace-types';
@@ -248,9 +248,11 @@ describe('PluginListSettings', () => {
     } as any);
 
     render(<PluginListSettings />);
+    // render() has already run the mount effect; this also drains a call
+    // deferred by a microtask.
+    await act(async () => {});
 
-    // Give effect time to run
-    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('switch', { name: 'Allow external plugins' })).toHaveAttribute('aria-checked', 'false');
     expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
   });
 
@@ -284,11 +286,33 @@ describe('PluginListSettings', () => {
       });
       mockRefreshCommunityPlugins.mockClear();
 
-      fireEvent.click(screen.getByRole('switch', { name: 'Allow external plugins' }));
+      // Hold the flag write: the handler decides whether to refresh after it.
+      let finishWrite!: () => void;
+      const heldWrite = new Promise<void>((resolve) => { finishWrite = resolve; });
+      const storageWrite = vi.spyOn(window.clubhouse.plugin, 'storageWrite').mockReturnValue(heldWrite);
 
-      // Give the handler time to run
-      await new Promise((r) => setTimeout(r, 50));
-      expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
+      try {
+        const toggle = screen.getByRole('switch', { name: 'Allow external plugins' });
+        fireEvent.click(toggle);
+
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+        expect(storageWrite).toHaveBeenCalledExactlyOnceWith({
+          pluginId: '_system',
+          scope: 'global',
+          key: 'external-plugins-enabled',
+          value: false,
+        });
+
+        // The handler is already awaiting the write, so the rest of it has run
+        // by the time act() returns.
+        await act(async () => { finishWrite(); });
+
+        expect(mockRefreshCommunityPlugins).not.toHaveBeenCalled();
+      } finally {
+        // Release the handler if an assertion above failed first.
+        finishWrite();
+        storageWrite.mockRestore();
+      }
     });
 
     it('passes active project context to refreshCommunityPlugins on auto-discover', async () => {
