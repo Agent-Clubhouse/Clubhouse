@@ -12,11 +12,11 @@ The rules, in short:
 
 | Trigger | Linux (and Windows where noted) | macOS |
 |---|---|---|
-| PR, docs only | nothing (`paths-ignore`; markdown directly under `.github/` isn't on that list, see [Deciding what a change needs](#deciding-what-a-change-needs)) | nothing |
+| PR, docs only | nothing, even with `full-ci` (`paths-ignore`; markdown directly under `.github/` isn't on that list, see [Deciding what a change needs](#deciding-what-a-change-needs)) | nothing |
 | PR, code | Linux only, unless Windows-relevant (below). lint; workflow lint (actionlint); Codex schema drift; typecheck + API surface (one Linux job); unit tests (Linux: 2 shards; Windows: 2 pooled shards + 2 isolated heavy jobs); Copilot SDK chunk (one job per OS); **one build per OS, then E2E (3 shards per OS), Annex E2E (6 shards), Chat E2E (3 shards), Stable-mode E2E and Classic layout E2E (1 shard) from that build** | **macOS unit** (~2.5 min), plus **macOS build + E2E smoke** (~9 min) only if the change touches packaging, dependencies or window/keyboard chrome |
-| PR touching only unit tests (native add-on tests excepted) | lint, workflow lint, Codex schema drift, typecheck, unit | macOS unit |
+| PR touching only unit tests (a native add-on test, or a `test/` helper that an E2E file imports, makes it a code PR) | lint, workflow lint, Codex schema drift, typecheck, unit | macOS unit |
 | Dependabot PR | as a code PR, plus the Linux package smoke test | as a code PR. Electron and native-module bumps trigger macOS build |
-| `full-ci` label, manual dispatch | everything, including the Linux package smoke test | everything (unit, build, sharded E2E, Annex E2E), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
+| `full-ci` label, manual dispatch | everything, including the Linux package smoke test | everything (unit, build, sharded E2E, Annex E2E, Copilot SDK chunk), except Chat E2E, Stable-mode E2E and Classic layout E2E, which stay on Linux and Windows |
 | Push to `main` | everything the push's own diff selects, plus the Linux package smoke test. A push whose diff doesn't select E2E (for example only docs, unit tests or stable-candidate files) gets no build, E2E or Copilot SDK chunk jobs | macOS unit, plus macOS build if the push is macOS-relevant |
 | Daily (cron 07:00 UTC) | everything, plus nightly Linux V8 coverage blobs merged by `coverage-summary` (`vitest --merge-reports`, #4530) and non-gating per-job slow unit-file step summaries (`scripts/ci/unit-slow-files-report.mjs`, partial visibility per job; #4810; scheduled Linux durations include V8 coverage instrumentation and are not comparable to uncovered benchmarks) | macOS unit and macOS build (when not paused). This catches runner-image and Xcode drift that no change would trigger, for about 12 macOS minutes a day. |
 | `stable-candidate.yml`, dispatched by hand | Linux and Windows package and launch | macOS package and launch. Nothing else runs, and nothing in Validate starts it |
@@ -35,7 +35,7 @@ Windows was 2 to 4 times slower than Linux on the same unit and E2E work, and ru
 |---|---|---|
 | Ordinary code PR | no | as above (paused, see "Pausing macOS") |
 | PR whose diff is Windows-relevant | everything, gating | as above |
-| `full-ci` label, manual run | everything | everything, unless paused |
+| `full-ci` label, manual run | everything | everything when macOS isn't paused; while paused, only a manual run with **Run macOS jobs** checked |
 | Push to `main` | everything the push selects ([What runs when](#what-runs-when)) | macOS unit, plus build if macOS-relevant |
 | Daily (cron 07:00 UTC) | everything | macOS unit and build |
 
@@ -96,7 +96,7 @@ also remains identical. Use the normal local test gate for this check.
 
 The `changes` job classifies the diff with `node scripts/ci/classify-changes.mjs`. For a PR it diffs the base against the head; for a push to main it diffs `before` against the new head. With no usable base, for example a new branch, it runs everything. The step summary prints the decision and the reason.
 
-- **Docs-only:** everything under `docs/`, top-level `*.md`, `.github/ISSUE_TEMPLATE/`, markdown directly under `.github/`, or `LICENSE`. The PR trigger's `paths-ignore` lists all of these except markdown directly under `.github/`. A PR whose files are all on that list starts no runner. One that touches markdown directly under `.github/` still starts Validate, and if the rest is docs too, the classifier selects no E2E and no macOS build. Pushes have no `paths-ignore`. Markdown under `src/` is bundled app content, so it doesn't count as docs.
+- **Docs-only:** everything under `docs/`, top-level `*.md`, `.github/ISSUE_TEMPLATE/`, markdown directly under `.github/`, or `LICENSE`. The PR trigger's `paths-ignore` lists all of these except markdown directly under `.github/`. A PR whose files are all on that list starts no runner, with or without `full-ci`. One that touches markdown directly under `.github/` still starts Validate, and if the rest is docs too, the classifier selects no E2E and no macOS build. Pushes have no `paths-ignore`. Markdown under `src/` is bundled app content, so it doesn't count as docs.
 - **E2E:** every change except docs, unit tests (`*.test.ts(x)`, `__fixtures__`, `__mocks__`, `test/`) and stable-candidate-only files. Two kinds of test change still select it: a helper under `test/` that an E2E file imports, and a native add-on test (`*.linux-native.test.ts`, `*.windows-native.test.ts`), which needs the build job's add-on. The stable-candidate-only files are `.github/workflows/stable-candidate.yml`, `scripts/ci/stable-candidate.mjs`, `scripts/ci/stable-candidate-lib.mjs` and `scripts/ci/stable-candidate.test.ts`; they select neither E2E nor the macOS build.
 - **macOS build:** any one of these.
   - **A packaging input:** `forge.config.ts`, `entitlements.plist`, `scripts/fix-node-pty.js` or `.icns` icons.
@@ -148,7 +148,7 @@ See CONTRIBUTING.md, "Testing".
 
 The `copilot-sdk-chunk` job runs `scripts/check-copilot-sdk-chunk.mjs --static-only` (docs/copilot-test-boundary.md): it checks chunk size and fails if a CLI, FFI host, native binary or test-only v3 SDK alias reaches any chunk. It also exercises Forge's native-package staging and rejects those packages from the staged node_modules. It also fails if `koffi` was compiled from source during `npm ci`. The runtime handshake is separately authorized QA; this CI job does not prove it. No E2E job needs it, so it is on no path to E2E, but it may finish last. Its Linux leg also runs [the Claude SDK and telemetry chunk guards](#the-claude-sdk-and-telemetry-chunk-guards).
 
-It runs on Linux and Windows for any change that affects the app, and on macOS only with `full-ci` or a manual run. A bump of `@microsoft/copilot-sdk` should carry `full-ci`.
+It runs only where E2E is selected ([Deciding what a change needs](#deciding-what-a-change-needs)), on the build job's runner list: Linux always; Windows only where the Plan turns Windows on, so not on an ordinary PR ([Where Windows and macOS run](#where-windows-and-macos-run)); and macOS only on a `full-ci` or manual run with macOS on. While macOS is paused, that means only a manual run with **Run macOS jobs** checked ([Pausing macOS](#pausing-macos)). A bump of `@microsoft/copilot-sdk` should carry `full-ci`.
 
 ## The Claude SDK and telemetry chunk guards
 
@@ -206,7 +206,7 @@ The table below shows where every behaviour the old macOS legs tested is covered
 Where a Linux or Windows row says "every PR", the Plan step still selects by job:
 
 - **Linux typecheck and unit tests:** every PR that `paths-ignore` doesn't skip.
-- **E2E rows** (core, Annex, Chat, Stable mode, layout default, Classic): only where E2E is selected. A PR or a push to `main` selects it from its own diff, so a docs, unit-test-only or stable-candidate-only change gets none ([Deciding what a change needs](#deciding-what-a-change-needs)). `full-ci`, manual and daily runs always select it.
+- **E2E rows** (core, Annex, Chat, Stable mode, layout default, Classic): only where E2E is selected. A PR or a push to `main` selects it from its own diff, so a docs, unit-test-only or stable-candidate-only change gets none ([Deciding what a change needs](#deciding-what-a-change-needs) lists the test changes that do select it). Manual runs, daily runs and `full-ci` PRs that `paths-ignore` doesn't skip always select it.
 - **Windows jobs:** only on Windows-relevant or `full-ci` PRs, pushes to `main`, manual runs and the daily run ("Where Windows and macOS run"). Windows E2E needs E2E selected as well.
 
 | Previously tested on macOS, on every PR | Now covered by | Why that's equivalent |
