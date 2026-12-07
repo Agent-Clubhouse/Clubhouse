@@ -223,7 +223,7 @@ export function isRemoteGroupCreateOnHostResponse(value: unknown): value is Remo
     return typeof o.expiresAt === 'string';
   }
   if (REMOTE_CREATE_REFUSAL_STATUSES.has(o.status as string)) {
-    return typeof o.reason === 'string';
+    return typeof o.reason === 'string' && (o.maybeCreated === undefined || o.maybeCreated === true);
   }
   return false;
 }
