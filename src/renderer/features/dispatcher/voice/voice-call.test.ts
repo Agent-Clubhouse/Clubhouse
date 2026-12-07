@@ -124,6 +124,50 @@ describe('every end turns the microphone off', () => {
     expect(main.startSession).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['macOS privacy settings', { clubhouse: 'granted', system: 'denied', platform: 'darwin' }, 'NotAllowedError', /^macOS is blocking Clubhouse.*System Settings > Privacy & Security > Microphone/],
+    ['macOS, restricted by a profile', { clubhouse: 'granted', system: 'restricted', platform: 'darwin' }, 'NotAllowedError', /^macOS is blocking/],
+    ['the Windows microphone privacy setting', { clubhouse: 'granted', system: 'denied', platform: 'win32' }, 'NotAllowedError', /^Windows is blocking the microphone.*Settings > Privacy & security > Microphone/],
+    ['Windows, reported as an unreadable device', { clubhouse: 'granted', system: 'denied', platform: 'win32' }, 'NotReadableError', /^Windows is blocking/],
+    ["Clubhouse's own permission", { clubhouse: 'refused', system: 'granted', platform: 'darwin' }, 'NotAllowedError', /^Clubhouse didn't allow the microphone/],
+    ["Clubhouse's own permission on Linux", { clubhouse: 'refused', system: 'unknown', platform: 'linux' }, 'NotAllowedError', /^Clubhouse didn't allow the microphone/],
+    ['Linux, with no system gate to name', { clubhouse: 'granted', system: 'unknown', platform: 'linux' }, 'NotAllowedError', /^The microphone was refused\. Check that your system has a working input/],
+    ['a device in use', { clubhouse: 'granted', system: 'granted', platform: 'win32' }, 'NotReadableError', /^The microphone couldn't start\. Another app/],
+  ] as const)('the microphone refused by %s says which gate', async (_name, status, errorName, message) => {
+    const main = fakeMain();
+    main.micStatus.mockResolvedValueOnce(status);
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: errorName }));
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(main.micStatus).toHaveBeenCalledTimes(1);
+    expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+    expect(call.getState().error).toMatch(message);
+    expect(main.startSession).not.toHaveBeenCalled();
+  });
+
+  it('a refusal whose status can\'t be read still says so, generally', async () => {
+    const main = fakeMain();
+    main.micStatus.mockRejectedValueOnce(new Error('gone'));
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(call.getState().error).toBe("The microphone was refused. Check your system's microphone settings, then start again.");
+  });
+
+  it('Stop while asking which gate refused leaves the call ended by Stop, without a message', async () => {
+    const main = fakeMain();
+    let answer: () => void = () => undefined;
+    main.micStatus.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ clubhouse: 'refused', system: 'granted', platform: 'darwin' }); }));
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const call = new VoiceCall(main.deps);
+    const start = call.start();
+    await vi.waitFor(() => expect(main.micStatus).toHaveBeenCalled());
+    call.stop();
+    answer();
+    await start;
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, error: null });
+  });
+
   it('Stop while main is still preparing asks for no microphone', async () => {
     const main = fakeMain();
     let ready: () => void = () => undefined;

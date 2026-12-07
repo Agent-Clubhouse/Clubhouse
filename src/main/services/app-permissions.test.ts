@@ -13,7 +13,7 @@ import {
   installAppPermissionHandlers,
   isAppDocumentUrl,
 } from './app-permissions';
-import { MIC_TOKEN_TTL_MS, _resetMicTokensForTesting, grantMicToken } from './voice/mic-token';
+import { MIC_TOKEN_TTL_MS, _resetMicTokensForTesting, grantMicToken, lastMicDecision } from './voice/mic-token';
 
 const PROD_ENTRY = 'file:///Applications/Clubhouse.app/Contents/Resources/app/.webpack/renderer/main_window/index.html';
 const PROD_DOC = `${PROD_ENTRY}#/project/abc`;
@@ -292,6 +292,22 @@ describe('the microphone, for experimental voice', () => {
       expect(request(app, win(5), 'media', audio)).toBe(true);
       expect(request(app, win(5), 'media', audio)).toBe(false);
     });
+  });
+
+  it("records each app window's microphone request answer, so a refusal can name Clubhouse; checks record nothing", () => {
+    const { app, request, check } = setup();
+    expect(lastMicDecision(5)).toBe('none');
+    grantMicToken(5);
+    check(app, win(5), 'media', CHECK_AUDIO);
+    expect(lastMicDecision(5)).toBe('none');
+    expect(request(app, win(5), 'media', AUDIO)).toBe(true);
+    expect(lastMicDecision(5)).toBe('granted');
+    expect(request(app, win(5), 'media', AUDIO)).toBe(false);
+    expect(lastMicDecision(5)).toBe('refused');
+    request(app, { getType: () => 'webview', id: 9 }, 'media', AUDIO);
+    expect(lastMicDecision(9)).toBe('none');
+    request(app, win(10), 'clipboard-read', { requestingUrl: PROD_DOC, isMainFrame: true });
+    expect(lastMicDecision(10)).toBe('none');
   });
 
   it('refuses without a token', () => {

@@ -11,14 +11,14 @@
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
  */
-import { ipcMain, type WebContents } from 'electron';
+import { ipcMain, systemPreferences, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import {
   VOICE_OFFER_MAX_CHARS, VOICE_START_ERROR_CODES,
-  type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
+  type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
-import { grantMicToken } from '../services/voice/mic-token';
+import { grantMicToken, lastMicDecision } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
 import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -107,6 +107,28 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
   });
 }
 
+function platformName(platform: string = process.platform): VoiceMicStatus['platform'] {
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux' ? platform : 'other';
+}
+
+const SYSTEM_MIC_STATES: ReadonlyArray<VoiceMicStatus['system']> = ['granted', 'denied', 'restricted', 'not-determined'];
+
+/**
+ * The operating system's microphone access for Clubhouse. Only macOS and
+ * Windows have one to report (Electron's getMediaAccessStatus); on Linux
+ * Clubhouse's own permission handler is the only gate, so this is 'unknown'.
+ */
+export function systemMicAccess(platform: string = process.platform): VoiceMicStatus['system'] {
+  if (platform !== 'darwin' && platform !== 'win32') return 'unknown';
+  try {
+    const status = systemPreferences.getMediaAccessStatus('microphone') as VoiceMicStatus['system'];
+    return SYSTEM_MIC_STATES.includes(status) ? status : 'unknown';
+  } catch {
+    // telemetry-exempt: an unreadable status only makes the refusal message general.
+    return 'unknown';
+  }
+}
+
 export function registerVoiceHandlers(): void {
   ipcMain.handle(IPC.VOICE.GET_KEY_STATUS, withHostSender(
     () => getVoiceKeyStatus(),
@@ -177,6 +199,14 @@ export function registerVoiceHandlers(): void {
       return { ok: true };
     },
     IPC.VOICE.PREPARE,
+  ));
+  ipcMain.handle(IPC.VOICE.MIC_STATUS, withHostSender(
+    (event): VoiceMicStatus => ({
+      clubhouse: lastMicDecision(event.sender.id),
+      system: systemMicAccess(),
+      platform: platformName(),
+    }),
+    IPC.VOICE.MIC_STATUS,
   ));
   ipcMain.handle(IPC.VOICE.GET_USAGE, withHostSender(
     async (): Promise<VoiceUsageToday> => (await voiceService()).getVoiceUsageToday(),

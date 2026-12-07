@@ -13,10 +13,12 @@ const svc = vi.hoisted(() => ({
   usage: vi.fn(() => ({ minutes: 3, dollars: 0.15 })),
 }));
 const gates = vi.hoisted(() => ({ voice: true, disclosure: true }));
+const os = vi.hoisted(() => ({ getMediaAccessStatus: vi.fn((_media: string): string => 'granted') }));
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  systemPreferences: { getMediaAccessStatus: os.getMediaAccessStatus },
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
 vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice }));
@@ -31,9 +33,9 @@ vi.mock('../services/voice/voice-session-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceStartResult } from '../../shared/voice';
-import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from './voice-handlers';
+import { _resetVoiceOwnerForTesting, registerVoiceHandlers, systemMicAccess } from './voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
-import { _resetMicTokensForTesting, hasMicToken } from '../services/voice/mic-token';
+import { _resetMicTokensForTesting, hasMicToken, noteMicDecision } from '../services/voice/mic-token';
 
 /** SESSION_ENDED is sent on the next turn. */
 const nextTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); });
@@ -92,6 +94,48 @@ describe('voice:prepare', () => {
     const stranger = createMockHostEvent({ id: 41, url: 'https://example.com/' });
     await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.PREPARE)!(stranger))).rejects.toThrow();
     expect(hasMicToken(41, false)).toBe(false);
+  });
+});
+
+describe('voice:mic-status', () => {
+  beforeEach(() => { os.getMediaAccessStatus.mockReset(); os.getMediaAccessStatus.mockReturnValue('granted'); });
+
+  it("answers Clubhouse's last decision for that window since prepare, and the platform", async () => {
+    const event = createMockHostEvent({ id: 41 });
+    const status = () => handlers.get(IPC.VOICE.MIC_STATUS)!(event) as { clubhouse: string; platform: string };
+    expect((await status()).clubhouse).toBe('none');
+    noteMicDecision(41, false);
+    noteMicDecision(42, true);
+    expect((await status()).clubhouse).toBe('refused');
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect((await status()).clubhouse).toBe('none');
+    noteMicDecision(41, true);
+    expect((await status()).clubhouse).toBe('granted');
+    expect(['darwin', 'win32', 'linux', 'other']).toContain((await status()).platform);
+  });
+
+  it.each([
+    ['darwin', 'denied', 'denied'],
+    ['darwin', 'restricted', 'restricted'],
+    ['darwin', 'not-determined', 'not-determined'],
+    ['win32', 'denied', 'denied'],
+    ['win32', 'granted', 'granted'],
+    ['win32', 'something-new', 'unknown'],
+  ])('reads the system microphone access on %s (%s)', (platform, reported, expected) => {
+    os.getMediaAccessStatus.mockReturnValue(reported);
+    expect(systemMicAccess(platform)).toBe(expected);
+    expect(os.getMediaAccessStatus).toHaveBeenCalledWith('microphone');
+  });
+
+  it('never asks the system on Linux, where Clubhouse is the only gate', () => {
+    expect(systemMicAccess('linux')).toBe('unknown');
+    expect(systemMicAccess('freebsd')).toBe('unknown');
+    expect(os.getMediaAccessStatus).not.toHaveBeenCalled();
+  });
+
+  it('a status call that throws is unknown', () => {
+    os.getMediaAccessStatus.mockImplementation(() => { throw new Error('unsupported'); });
+    expect(systemMicAccess('darwin')).toBe('unknown');
   });
 });
 

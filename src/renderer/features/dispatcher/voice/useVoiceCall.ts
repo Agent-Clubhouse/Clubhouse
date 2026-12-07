@@ -6,6 +6,7 @@ import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
   return {
     prepare: () => window.clubhouse.voice.prepare(),
+    micStatus: () => window.clubhouse.voice.micStatus(),
     getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
     createPeer: () => new RTCPeerConnection(),
     playRemote: (stream) => {

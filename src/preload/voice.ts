@@ -1,6 +1,6 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { VoiceKeyStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
+import type { VoiceKeyStatus, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key: a
@@ -28,6 +28,9 @@ export const voice = {
       ipcRenderer.invoke(IPC.VOICE.PREPARE),
     getUsage: (): Promise<VoiceUsageToday> =>
       ipcRenderer.invoke(IPC.VOICE.GET_USAGE),
+    /** After a refused microphone: which gate refused it. */
+    micStatus: (): Promise<VoiceMicStatus> =>
+      ipcRenderer.invoke(IPC.VOICE.MIC_STATUS),
     onSessionEnded: (callback: (ended: VoiceSessionEnded) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);

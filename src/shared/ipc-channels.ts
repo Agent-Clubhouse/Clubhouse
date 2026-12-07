@@ -1056,6 +1056,8 @@ export const IPC = {
     PREPARE: 'voice:prepare',
     /** Today's voice minutes and estimated cost on this computer, for display. Takes nothing. */
     GET_USAGE: 'voice:get-usage',
+    /** After a refused microphone: which gate refused it (VoiceMicStatus). Takes nothing. */
+    MIC_STATUS: 'voice:mic-status',
   },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',

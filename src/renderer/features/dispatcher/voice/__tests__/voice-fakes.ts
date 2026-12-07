@@ -1,6 +1,6 @@
 /** Test doubles for a voice call: microphone tracks, a stream, a peer connection and main. Tests only. */
 import { vi } from 'vitest';
-import type { VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
+import type { VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
 import type { VoiceCallDeps } from '../voice-call';
 
 export const FAKE_OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
@@ -38,6 +38,7 @@ export interface FakeMain {
   streams: FakeStream[];
   peers: FakePeer[];
   prepare: ReturnType<typeof vi.fn>;
+  micStatus: ReturnType<typeof vi.fn>;
   getUserMedia: ReturnType<typeof vi.fn>;
   startSession: ReturnType<typeof vi.fn>;
   stopSession: ReturnType<typeof vi.fn>;
@@ -57,8 +58,10 @@ export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live
   const stopSession = vi.fn(async () => undefined);
   const playRemote = vi.fn();
   const prepare = vi.fn(async (): Promise<VoicePrepareResult> => ({ ok: true }));
+  const micStatus = vi.fn(async (): Promise<VoiceMicStatus> => ({ clubhouse: 'granted', system: 'granted', platform: 'darwin' }));
   const deps: VoiceCallDeps = {
     prepare,
+    micStatus,
     getUserMedia: getUserMedia as unknown as VoiceCallDeps['getUserMedia'],
     createPeer: () => { const p = new FakePeer(); peers.push(p); return p as unknown as RTCPeerConnection; },
     playRemote,
@@ -67,7 +70,7 @@ export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live
     onSessionEnded: (l) => { endedListeners.add(l); return () => { endedListeners.delete(l); }; },
   };
   return {
-    deps, streams, peers, prepare, getUserMedia, startSession, stopSession, playRemote, endedListeners,
+    deps, streams, peers, prepare, micStatus, getUserMedia, startSession, stopSession, playRemote, endedListeners,
     end: (e) => { for (const l of [...endedListeners]) l(e); },
     tracks: () => streams.flatMap((s) => s.tracks),
   };

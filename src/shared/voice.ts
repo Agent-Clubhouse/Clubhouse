@@ -85,6 +85,18 @@ export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
  */
 export const VOICE_DISCLOSURE_VERSION = 2;
 
+/**
+ * Which gate refused the microphone, as far as this computer can tell: asked
+ * after a refusal, so the person is told where to fix it.
+ */
+export interface VoiceMicStatus {
+  /** Clubhouse's own permission handler: its answer to this window's last request since voice:prepare. */
+  clubhouse: 'granted' | 'refused' | 'none';
+  /** The operating system's microphone access for Clubhouse. macOS and Windows report it; Linux has none to report. */
+  system: 'granted' | 'denied' | 'restricted' | 'not-determined' | 'unknown';
+  platform: 'darwin' | 'win32' | 'linux' | 'other';
+}
+
 /** What voice:prepare answers: the window may now ask for the microphone once, or why not. */
 export type VoicePrepareResult =
   | { ok: true }
