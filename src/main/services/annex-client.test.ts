@@ -16,7 +16,7 @@ import type { SelectedDispatcherDetails } from '../../shared/selected-dispatcher
  * Bonjour, HTTP, and peer dependencies. The three root-cause bugs (startClient
  * never called, unpaired services dropped, no pairing flow) are each covered.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { networkInterfaces } from 'node:os';
 import * as tls from 'tls';
 import { Socket as NetSocket } from 'net';
@@ -4081,14 +4081,17 @@ describe('annex-client', () => {
 
   });
 
-  // Settles once the next satellite socket's synchronous `open` handler has run.
+  // Settles once this satellite socket's synchronous `open` handler has run.
   // Call it before discovery so the notification can't be missed.
-  function nextSatelliteConnection(): Promise<void> {
+  function nextSatelliteConnection(fingerprint: string): Promise<void> {
     return new Promise((resolve) => {
-      const unsubscribe = annexClient.onSatelliteConnected(() => {
+      const unsubscribe = annexClient.onSatelliteConnected((machine) => {
+        if (machine !== fingerprint.toLowerCase()) return;
         unsubscribe();
         resolve();
       });
+      // Listeners survive stopClient(), so a timed-out test must not resume on a later connection.
+      onTestFinished(unsubscribe);
     });
   }
 
@@ -4141,7 +4144,7 @@ describe('annex-client', () => {
         return this;
       } as any);
 
-      const connected = nextSatelliteConnection();
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
       await connected;
@@ -4188,7 +4191,7 @@ describe('annex-client', () => {
         return this;
       } as any);
 
-      const connected = nextSatelliteConnection();
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
       await connected;
@@ -4222,7 +4225,7 @@ describe('annex-client', () => {
         this.removeListener = vi.fn();
         return this;
       } as any);
-      const connected = nextSatelliteConnection();
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
       await connected;
@@ -4296,7 +4299,7 @@ describe('annex-client', () => {
         return this;
       } as any);
 
-      const connected = nextSatelliteConnection();
+      const connected = nextSatelliteConnection('PP:QQ:RR:SS');
       annexClient.startClient();
       await bonjourFindCallback!(makeService());
       await connected;
