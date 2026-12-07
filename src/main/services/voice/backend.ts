@@ -18,6 +18,12 @@ import type { VoiceBackendEnd, VoiceBackendInfo, VoiceMediaOffer } from '../../.
 export type VoiceEvent =
   /** Words as they are recognized: the person's, or what the voice says. */
   | { type: 'transcript'; speaker: 'person' | 'voice'; delta: string }
+  /**
+   * The person started speaking: once per utterance, before its words. The
+   * voice should yield (barge-in). It says nothing about the Dispatcher's work,
+   * which goes on.
+   */
+  | { type: 'speech_started' }
   /** The voice hands the person's request to Clubhouse. Answer it with answer(id, …). */
   | { type: 'delegation'; id: string }
   /** The backend paused the session after a quiet spell, or resumed it. Billing follows. */
@@ -57,6 +63,13 @@ export interface VoiceBackendSession {
    * method's presence. Throws when the session can't take it.
    */
   announce?(text: string): void;
+  /**
+   * Stop what the voice is saying now, and drop what it was about to say.
+   * Audio only: a delegation stays open and the Dispatcher's work goes on.
+   * Present only on a backend whose info has supportsCancelSpeech; the bridge
+   * reads that flag, never this method's presence.
+   */
+  cancelSpeech?(): void;
   /** End the session. A second call waits for the same end. */
   close(): Promise<VoiceBackendClosed>;
 }

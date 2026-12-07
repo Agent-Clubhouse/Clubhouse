@@ -20,10 +20,14 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   standbyAfterS: 30,
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
   supportsAnnounce: false,
+  supportsCancelSpeech: false,
 });
 
 /** The same test backend, able to speak with no delegation open. */
 export const FAKE_ANNOUNCING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsAnnounce: true });
+
+/** The same test backend, able to stop mid-sentence. */
+export const FAKE_CANCELLING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsCancelSpeech: true });
 
 export class FakeVoiceSession implements VoiceBackendSession {
   readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
@@ -31,6 +35,8 @@ export class FakeVoiceSession implements VoiceBackendSession {
   readonly announced: string[] = [];
   isClosed = false;
   closeCalls = 0;
+  /** Times cancelSpeech was called. */
+  cancelled = 0;
   private readonly events = new Set<(event: VoiceEvent) => void>();
   private readonly closes = new Set<(closed: VoiceBackendClosed) => void>();
 
@@ -63,6 +69,12 @@ export class FakeVoiceSession implements VoiceBackendSession {
     this.announced.push(text);
   }
 
+  /** Present on every test session; the bridge uses it only when told the backend supports it. */
+  cancelSpeech(): void {
+    if (this.isClosed) throw new Error('This test voice session has ended.');
+    this.cancelled++;
+  }
+
   async close(): Promise<VoiceBackendClosed> {
     this.closeCalls++;
     this.end('requested');
@@ -72,6 +84,8 @@ export class FakeVoiceSession implements VoiceBackendSession {
   // What the backend would report, in neutral terms.
   emit(event: VoiceEvent): void { for (const l of [...this.events]) l(event); }
   hear(delta: string): void { this.emit({ type: 'transcript', speaker: 'person', delta }); }
+  /** The person starts talking (over the voice, perhaps). */
+  speechStarted(): void { this.emit({ type: 'speech_started' }); }
   say(delta: string): void { this.emit({ type: 'transcript', speaker: 'voice', delta }); }
   delegate(id: string): void { this.emit({ type: 'delegation', id }); }
   mode(mode: 'active' | 'standby'): void { this.emit({ type: 'mode', mode }); }

@@ -14,6 +14,8 @@
  *   from the session.closed schema at
  *   https://developers.openai.com/api/reference/resources/live/sideband-websocket
  *   (read 2026-12-07).
+ * - Speech start: derived (SpeechStarts). GPT-Live has no call that stops
+ *   speech, so this session has no cancelSpeech; the descriptor says so.
  * - Answers: GPT-Live speaks both progress and the final answer through
  *   session.commentary.append on the open delegation. It has no separate call
  *   that closes a delegation, so `interim` and `final` are sent alike.
@@ -52,6 +54,38 @@ export function voiceEventOf(event: LiveServerEvent): VoiceEvent | null {
   }
 }
 
+/**
+ * When the person starts speaking, in GPT-Live's events. GPT-Live documents
+ * no speech-start or VAD event to clients (sideband-websocket server events,
+ * read 2026-12-07), so it is taken from two that it does document:
+ * session.resumed ("sent when speech wakes inference") and the first
+ * session.input_transcript.delta of an utterance, meaning the first after
+ * the start, after the voice spoke, or after a delegation. It comes as soon
+ * as the first words are recognized, a little after the sound itself.
+ */
+export class SpeechStarts {
+  private speaking = false;
+
+  /** True when this event begins the person's speech. */
+  startsWith(event: LiveServerEvent): boolean {
+    switch (event.type) {
+      case 'session.resumed':
+      case 'session.input_transcript.delta': {
+        const starts = !this.speaking;
+        this.speaking = true;
+        return starts;
+      }
+      case 'session.output_transcript.delta':
+      case 'session.delegation.created':
+      case 'session.paused':
+        this.speaking = false;
+        return false;
+      default:
+        return false;
+    }
+  }
+}
+
 function closedOf(closed: LiveSessionClosed): VoiceBackendClosed {
   return { reason: voiceEndOf(closed.reason), ...(closed.seconds !== undefined && { seconds: closed.seconds }) };
 }
@@ -69,7 +103,9 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
   attach(): Promise<void> { return this.live.attach(); }
 
   onEvent(listener: (event: VoiceEvent) => void): () => void {
+    const speech = new SpeechStarts();
     return this.live.onEvent((event) => {
+      if (speech.startsWith(event)) listener({ type: 'speech_started' });
       const mapped = voiceEventOf(event);
       if (mapped) listener(mapped);
     });

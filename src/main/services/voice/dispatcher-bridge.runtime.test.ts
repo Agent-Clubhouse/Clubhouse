@@ -35,7 +35,7 @@ import type { ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
-import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
@@ -82,6 +82,9 @@ class FakeLive implements LiveSessionLike {
   onEvent(l: (e: LiveServerEvent) => void) { this.events.add(l); return () => { this.events.delete(l); }; }
   onClosed(_l: (c: LiveSessionClosed) => void) { return () => undefined; }
   appendCommentary(delegationId: string, content: string) { this.spoken.push({ delegationId, content }); return `c${this.spoken.length}`; }
+  hear(words: string) {
+    for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
+  }
   ask(id: string, words: string) {
     for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
     for (const l of this.events) l({ type: 'session.delegation.created', delegationId: id, target: 'client' } as LiveServerEvent);
@@ -198,6 +201,28 @@ describe('over the real runtime and Claude driver', () => {
     await until(() => expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, 'Now this.']));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, NO_ANSWER_LINE]);
     expect(live.spoken.map((s) => s.content)).not.toContain('Late build answer.');
+  });
+
+  it('when the person talks over GPT-Live, the bridge forgets the work it was going to mention and waits a full gap; the Dispatcher works on', async () => {
+    live.ask('item_1', 'run the tests');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.emit({ kind: 'tool_call', toolCallId: 'b1', name: 'Bash', input: { command: 'npm test' } } as ClaudeChatEventBody);
+    await settle();
+    // timers: [0] the delegation's timeout, [1] its first progress tick.
+    expect(timers).toHaveLength(2);
+    nowMs = 5_000;
+    // GPT-Live reports new words from the person: the adapter says speech started.
+    live.hear('actually, wait');
+    expect(timers).toHaveLength(3);
+    nowMs = PROGRESS_FIRST_MS;
+    timers[1]();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    nowMs = 5_000 + PROGRESS_GAP_MS;
+    timers[2]();
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.working]);
+    expect(transport.sent).toHaveLength(1);
+    transport.answer('All tests pass.');
+    await until(() => expect(live.linesFor('item_1').at(-1)).toBe('All tests pass.'));
   });
 
   it('an agent reporting in is news GPT-Live says before the next checking line; a typed turn is not', async () => {

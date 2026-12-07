@@ -82,6 +82,12 @@ export interface VoiceBackendInfo {
    * answer.
    */
   supportsAnnounce: boolean;
+  /**
+   * Main can stop the voice mid-sentence when the person talks over it (its
+   * sessions have cancelSpeech()). Without it, the bridge still holds back
+   * its own lines, but what the backend already took is spoken.
+   */
+  supportsCancelSpeech: boolean;
 }
 
 /**
@@ -102,6 +108,11 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
   // GPT-Live documents no way to speak with no delegation open (live-delegation and
   // live-conversations guides, read 2026-12-07).
   supportsAnnounce: false,
+  // GPT-Live has no client event that stops speech in progress. Its docs put
+  // playback control at the client ("control playback at the client or media
+  // relay": voice-server-controls guide, read 2026-12-07), and here audio
+  // plays in the renderer, not main.
+  supportsCancelSpeech: false,
 });
 
 /** The voice backend this build uses. */
