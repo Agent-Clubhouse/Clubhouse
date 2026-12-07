@@ -305,7 +305,8 @@ export class LiveSession {
         const off = this.onClosed(() => { clearTimeout(timer); off(); resolve(); });
       });
     }
-    if (this.state !== 'closed') {
+    // Read through the getter: the session may have closed while close() waited.
+    if (this.status !== 'closed') {
       try { socket?.close(1000); } catch { /* telemetry-exempt: already closing; finish() below records the end. */ }
       this.finish(this.closedWith ?? { reason: 'close_requested' });
     }
