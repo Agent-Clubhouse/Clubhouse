@@ -154,6 +154,12 @@ export interface PluginBrokerMethodDefinition<TParams = unknown, TResult = unkno
   readonly validateParams: (rawParams: unknown) => TParams;
   /** Main-process handler (required for `broker-main`, omitted for `broker-host`). */
   readonly handler?: (ctx: PluginBrokerCallContext, params: TParams) => TResult | Promise<TResult>;
+  /**
+   * `broker-host` only: how long to wait for the host's reply, overriding the
+   * broker default. For methods that wait on a person (host dialogs) or on the
+   * plugin's own command handler.
+   */
+  readonly hostForwardTimeoutMs?: number;
 }
 
 export interface PluginLivenessProvider {
@@ -192,6 +198,7 @@ export interface PluginBrokerOptions {
   readonly rateLimitWindowMs?: number;
   readonly hostForwardTimeoutMs?: number;
   readonly maxPendingHostForwards?: number;
+  readonly maxPendingHostForwardsPerPlugin?: number;
   readonly now?: () => number;
   readonly createChannel?: () => BrokerMessageChannel;
   readonly getHostWebContents?: () => HostForwardWebContents | null;
@@ -322,6 +329,7 @@ export class PluginBroker {
   private readonly rateLimitWindowMs: number;
   private readonly hostForwardTimeoutMs: number;
   private readonly maxPendingHostForwards: number;
+  private readonly maxPendingHostForwardsPerPlugin: number;
   private readonly now: () => number;
   private readonly createChannel: () => BrokerMessageChannel;
   private readonly getHostWebContents: () => HostForwardWebContents | null;
@@ -344,6 +352,8 @@ export class PluginBroker {
     this.rateLimitWindowMs = options.rateLimitWindowMs ?? PLUGIN_BROKER_LIMITS.RATE_LIMIT_WINDOW_MS;
     this.hostForwardTimeoutMs = options.hostForwardTimeoutMs ?? PLUGIN_BROKER_LIMITS.HOST_FORWARD_TIMEOUT_MS;
     this.maxPendingHostForwards = options.maxPendingHostForwards ?? PLUGIN_BROKER_LIMITS.MAX_PENDING_HOST_FORWARDS;
+    this.maxPendingHostForwardsPerPlugin = options.maxPendingHostForwardsPerPlugin
+      ?? PLUGIN_BROKER_LIMITS.MAX_PENDING_HOST_FORWARDS_PER_PLUGIN;
     this.now = options.now ?? (() => Date.now());
     this.createChannel = options.createChannel ?? createElectronMessageChannel;
     this.getHostWebContents = options.getHostWebContents ?? getDefaultHostWebContents;
@@ -412,6 +422,12 @@ export class PluginBroker {
     }
     if (route === 'broker-host' && handler !== undefined) {
       throw new Error('broker-host method must not define a direct main handler');
+    }
+    if (
+      definition.hostForwardTimeoutMs !== undefined
+      && (route !== 'broker-host' || !Number.isFinite(definition.hostForwardTimeoutMs) || definition.hostForwardTimeoutMs <= 0)
+    ) {
+      throw new Error('hostForwardTimeoutMs must be a positive number on a broker-host method');
     }
     if (typeof definition.validateParams !== 'function') {
       throw new Error('Broker method requires a validateParams function');
@@ -512,8 +528,13 @@ export class PluginBroker {
     return Array.from(ids);
   }
 
-  getPendingHostForwardCount(): number {
-    return this.pendingHostForwards.size;
+  getPendingHostForwardCount(pluginId?: string): number {
+    if (pluginId === undefined) return this.pendingHostForwards.size;
+    let count = 0;
+    for (const pending of this.pendingHostForwards.values()) {
+      if (pending.pluginId === pluginId) count++;
+    }
+    return count;
   }
 
   revokePort(port: BrokerMessagePort, reason: PluginBrokerRevokeReason = 'manual'): boolean {
@@ -807,7 +828,7 @@ export class PluginBroker {
       if (definition.route === 'broker-main') {
         result = await definition.handler!(ctx, validatedParams);
       } else {
-        result = await this.forwardToHost(binding, definition.method, validatedParams);
+        result = await this.forwardToHost(binding, definition.method, validatedParams, definition.hostForwardTimeoutMs);
       }
     } catch (err) {
       // telemetry-exempt: broker refusals and handler failures are reported via structured refusal log
@@ -902,8 +923,17 @@ export class PluginBroker {
     binding: PluginPortBinding,
     method: string,
     params: unknown,
+    timeoutMs: number = this.hostForwardTimeoutMs,
   ): Promise<unknown> {
     if (this.pendingHostForwards.size >= this.maxPendingHostForwards) {
+      return Promise.reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
+    }
+    // Per-plugin cap (all of the plugin's ports), so one plugin cannot hold every global slot.
+    let pendingForPlugin = 0;
+    for (const pending of this.pendingHostForwards.values()) {
+      if (pending.pluginId === binding.pluginId) pendingForPlugin++;
+    }
+    if (pendingForPlugin >= this.maxPendingHostForwardsPerPlugin) {
       return Promise.reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
     }
 
@@ -930,7 +960,7 @@ export class PluginBroker {
       const timer = setTimeout(() => {
         this.pendingHostForwards.delete(requestId);
         reject(new PluginBrokerError('host_unavailable', 'host_unavailable'));
-      }, this.hostForwardTimeoutMs);
+      }, timeoutMs);
       (timer as unknown as { unref?: () => void }).unref?.();
 
       this.pendingHostForwards.set(requestId, {

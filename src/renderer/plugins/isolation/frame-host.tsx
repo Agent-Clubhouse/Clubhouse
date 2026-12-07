@@ -33,6 +33,41 @@ import { rendererLog } from '../renderer-logger';
 import { usePluginStore } from '../plugin-store';
 
 const DEACTIVATE_TIMEOUT_MS = 5_000;
+/** Upper bound for an isolated command handler to report back (#4939 step 6). */
+export const ISOLATED_COMMAND_TIMEOUT_MS = 60_000;
+
+/** Read-only view of an active isolated frame for the host forwarder and read-model publisher. */
+export interface ActiveIsolatedFrameInfo {
+  readonly contextKey: string;
+  readonly activationId: string;
+  readonly pluginId: string;
+  readonly projectId?: string;
+  readonly projectPath?: string;
+  readonly manifest: PluginManifest;
+}
+
+export interface IsolatedFrameLifecycleListener {
+  /** A frame finished `activate()` and may receive host pushes. */
+  readonly onFrameActivated?: (info: ActiveIsolatedFrameInfo) => void;
+  /** A frame was torn down (deactivate, failed activation, hot reload or watchdog). Fires once per frame. */
+  readonly onFrameRemoved?: (info: ActiveIsolatedFrameInfo) => void;
+}
+
+export type IsolatedSnapshotProvider = (input: {
+  readonly contextKey: string;
+  readonly activationId: string;
+  readonly pluginId: string;
+  readonly projectId?: string;
+  readonly projectPath?: string;
+  readonly manifest: PluginManifest;
+}) => Partial<IsolatedPluginReadModelSnapshot>;
+
+interface PendingCommandInvocation {
+  readonly activationId: string;
+  readonly resolve: () => void;
+  readonly reject: (err: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
 
 export class IsolatedPluginModuleError extends Error {
   readonly phase: 'bootstrap' | 'module' | 'activate';
@@ -65,6 +100,10 @@ interface ActiveFrameRecord {
   readonly contextKey: string;
   readonly activationId: string;
   readonly pluginId: string;
+  readonly projectId?: string;
+  readonly projectPath?: string;
+  readonly manifest: PluginManifest;
+  activated: boolean;
   readonly origin: string;
   readonly runtimeUrl: string;
   readonly entryUrl: string;
@@ -96,6 +135,122 @@ export class PluginFrameHostManager {
   >();
   private listenersInstalled = false;
   private unsubscribeRetired: (() => void) | null = null;
+  private readonly lifecycleListeners = new Set<IsolatedFrameLifecycleListener>();
+  private readonly pendingCommands = new Map<string, PendingCommandInvocation>();
+  private commandSeq = 0;
+  private snapshotProvider: IsolatedSnapshotProvider | null = null;
+
+  /** Supply the permission-filtered host read-model for a frame's bootstrap snapshot. */
+  setSnapshotProvider(provider: IsolatedSnapshotProvider | null): void {
+    this.snapshotProvider = provider;
+  }
+
+  /** Installed once, on first isolated activation, so nothing runs while isolation is off. */
+  private onFirstUse: (() => void) | null = null;
+
+  /**
+   * Register a callback that runs once, the first time an isolated plugin is
+   * activated (used to install the host forwarder lazily, #4939 step 6).
+   */
+  setOnFirstUse(cb: (() => void) | null): void {
+    this.onFirstUse = cb;
+  }
+
+  addLifecycleListener(listener: IsolatedFrameLifecycleListener): () => void {
+    this.lifecycleListeners.add(listener);
+    return () => { this.lifecycleListeners.delete(listener); };
+  }
+
+  /** Frames that finished `activate()`. */
+  listActiveFrames(): ActiveIsolatedFrameInfo[] {
+    return Array.from(this.frames.values()).filter((r) => r.activated).map((r) => this.toInfo(r));
+  }
+
+  /**
+   * The frame for `contextKey`, including one still inside `activate()` (a
+   * plugin registers commands and events while activating).
+   */
+  getFrame(contextKey: string): ActiveIsolatedFrameInfo | undefined {
+    const rec = this.frames.get(contextKey);
+    return rec ? this.toInfo(rec) : undefined;
+  }
+
+  /**
+   * Post a host message into one isolated frame, locked to its exact origin.
+   * Returns false when the frame is gone.
+   */
+  postToFrame(contextKey: string, message: Record<string, unknown>): boolean {
+    const rec = this.frames.get(contextKey);
+    if (!rec || !rec.iframe.contentWindow) return false;
+    try {
+      rec.iframe.contentWindow.postMessage({ ...message, activationId: rec.activationId }, rec.origin);
+      return true;
+    } catch {
+      // telemetry-exempt: a frame torn down mid-post just misses this push
+      return false;
+    }
+  }
+
+  /**
+   * Run a command handler registered inside an isolated frame and wait for its
+   * result. Rejects if the frame is gone, the handler throws, or it times out.
+   */
+  invokeFrameCommand(contextKey: string, commandId: string, args: unknown[]): Promise<void> {
+    const rec = this.frames.get(contextKey);
+    if (!rec || !rec.iframe.contentWindow) {
+      return Promise.reject(new Error(`Command not found: ${contextKey}:${commandId}`));
+    }
+    const invocationId = `cmd-${++this.commandSeq}`;
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingCommands.delete(invocationId);
+        reject(new Error(`Command timed out: ${rec.pluginId}:${commandId}`));
+      }, ISOLATED_COMMAND_TIMEOUT_MS);
+      this.pendingCommands.set(invocationId, { activationId: rec.activationId, resolve, reject, timer });
+      let posted = false;
+      try {
+        rec.iframe.contentWindow!.postMessage({
+          type: 'clubhouse-isolated:command-invoke',
+          activationId: rec.activationId,
+          invocationId,
+          commandId,
+          args,
+        }, rec.origin);
+        posted = true;
+      } catch {
+        // telemetry-exempt: uncloneable args or a closing frame reject the command below
+      }
+      if (!posted) {
+        clearTimeout(timer);
+        this.pendingCommands.delete(invocationId);
+        reject(new Error(`Command could not be delivered: ${rec.pluginId}:${commandId}`));
+      }
+    });
+  }
+
+  private toInfo(r: ActiveFrameRecord): ActiveIsolatedFrameInfo {
+    return {
+      contextKey: r.contextKey,
+      activationId: r.activationId,
+      pluginId: r.pluginId,
+      ...(r.projectId !== undefined ? { projectId: r.projectId } : {}),
+      ...(r.projectPath !== undefined ? { projectPath: r.projectPath } : {}),
+      manifest: r.manifest,
+    };
+  }
+
+  private notifyLifecycle(kind: 'onFrameActivated' | 'onFrameRemoved', record: ActiveFrameRecord): void {
+    const info = this.toInfo(record);
+    for (const listener of Array.from(this.lifecycleListeners)) {
+      try {
+        listener[kind]?.(info);
+      } catch (err) {
+        rendererLog('core:plugins', 'error', 'Isolated frame lifecycle listener failed', {
+          meta: { pluginId: record.pluginId, error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    }
+  }
 
   /** Attach an explicit React-mounted host container element. */
   setContainer(el: HTMLElement | null): void {
@@ -143,6 +298,10 @@ export class PluginFrameHostManager {
   private ensureListeners(): void {
     if (this.listenersInstalled) return;
     this.listenersInstalled = true;
+
+    const firstUse = this.onFirstUse;
+    this.onFirstUse = null;
+    firstUse?.();
 
     window.addEventListener('message', this.handleWindowMessage);
 
@@ -227,6 +386,20 @@ export class PluginFrameHostManager {
       if (data.activationId !== record.activationId) return;
       record.deactivateResolve?.();
       record.deactivateResolve = undefined;
+      return;
+    }
+
+    if (data.type === 'clubhouse-isolated:command-result') {
+      if (data.activationId !== record.activationId || typeof data.invocationId !== 'string') return;
+      const pending = this.pendingCommands.get(data.invocationId);
+      if (!pending || pending.activationId !== record.activationId) return;
+      this.pendingCommands.delete(data.invocationId);
+      clearTimeout(pending.timer);
+      if (data.ok === true) {
+        pending.resolve();
+      } else {
+        pending.reject(new Error(typeof data.message === 'string' ? data.message.slice(0, 2_000) : 'Command failed'));
+      }
     }
   };
 
@@ -287,8 +460,18 @@ export class PluginFrameHostManager {
   }
 
   private removeFrameRecord(record: ActiveFrameRecord): void {
-    this.frames.delete(record.contextKey);
+    if (this.framesByActivation.get(record.activationId) !== record) return;
+    // A stale record (already replaced for this context key) must not drop the new one.
+    if (this.frames.get(record.contextKey) === record) this.frames.delete(record.contextKey);
     this.framesByActivation.delete(record.activationId);
+    for (const [id, pending] of Array.from(this.pendingCommands.entries())) {
+      if (pending.activationId !== record.activationId) continue;
+      this.pendingCommands.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(new Error(`Plugin "${record.pluginId}" is no longer running`));
+    }
+    record.activated = false;
+    this.notifyLifecycle('onFrameRemoved', record);
     this.activationWaiters.delete(record.activationId);
     const buffered = this.bufferedPorts.get(record.activationId);
     if (buffered) {
@@ -331,6 +514,10 @@ export class PluginFrameHostManager {
       contextKey,
       activationId: prep.activationId,
       pluginId,
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(projectPath !== undefined ? { projectPath } : {}),
+      manifest,
+      activated: false,
       origin: prep.origin,
       runtimeUrl: prep.runtimeUrl,
       entryUrl: prep.entryUrl,
@@ -389,6 +576,8 @@ export class PluginFrameHostManager {
         popouts: [],
         dataDir: prep.dataDir,
         workspaceRoot: prep.workspaceRoot,
+        // Permission-filtered host state (#4939 step 6): no agents without `agents`, etc.
+        ...(this.snapshotProvider?.({ contextKey, activationId: prep.activationId, pluginId, projectId, projectPath, manifest }) ?? {}),
       };
 
       const bootstrapMsg: IsolatedFrameBootstrapMessage = {
@@ -413,6 +602,8 @@ export class PluginFrameHostManager {
       transferredPort = null;
 
       await activatePromise;
+      record.activated = true;
+      this.notifyLifecycle('onFrameActivated', record);
     } catch (err) {
       if (transferredPort) {
         try { transferredPort.close(); } catch { /* ignore */ }
@@ -477,6 +668,8 @@ export class PluginFrameHostManager {
     for (const record of Array.from(this.framesByActivation.values())) {
       this.removeFrameRecord(record);
     }
+    for (const pending of this.pendingCommands.values()) clearTimeout(pending.timer);
+    this.pendingCommands.clear();
     for (const port of this.bufferedPorts.values()) {
       try { port.close(); } catch { /* ignore */ }
     }

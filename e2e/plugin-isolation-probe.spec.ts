@@ -797,3 +797,121 @@ test('isolated fixture writes, reads, and persists scoped storage, workspace dat
     fs.rmSync(pluginsDir, { recursive: true, force: true });
   }
 });
+
+test('isolated fixture registers a command that runs from the command palette and shows a host notice (#4939 step 6)', async () => {
+  const testInfo = test.info();
+  const pluginId = 'e2e-isolated-commands';
+  const commandTitle = 'Isolated Fixture Say Hello';
+  const pluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clubhouse-e2e-isolated-commands-'));
+  const pluginDir = path.join(pluginsDir, pluginId);
+  fs.mkdirSync(pluginDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(pluginDir, 'manifest.json'),
+    JSON.stringify({
+      id: pluginId,
+      name: 'E2E Isolated Commands',
+      version: '1.0.0',
+      description: 'Registers a command in its isolated frame and shows a notice when the palette runs it.',
+      author: 'Clubhouse E2E',
+      engine: { api: 0.9 },
+      scope: 'app',
+      main: './main.js',
+      permissions: ['commands', 'notifications'],
+      contributes: { help: {} },
+    }, null, 2),
+    'utf-8',
+  );
+
+  // The handler lives only inside the isolated frame; the host knows the command ID and title.
+  fs.writeFileSync(
+    path.join(pluginDir, 'main.js'),
+    `let runs = 0;
+export function activate(ctx, api) {
+  ctx.subscriptions.push(api.commands.registerWithHotkey('say-hello', ${JSON.stringify(commandTitle)}, () => {
+    runs += 1;
+    document.documentElement.setAttribute('data-e2e-isolated-command-runs', String(runs));
+    api.ui.showNotice('Hello from the isolated frame');
+  }, ''));
+  document.documentElement.setAttribute('data-e2e-isolated-command-runs', '0');
+}
+`,
+    'utf-8',
+  );
+
+  const profile = createDisposableProfile({ label: 'isolated-commands' });
+  const systemKvDir = path.join(profile.userDataDir, '.clubhouse', 'plugin-data', '_system', 'kv');
+  fs.mkdirSync(systemKvDir, { recursive: true });
+  fs.writeFileSync(path.join(systemKvDir, 'external-plugins-enabled.json'), 'true', 'utf-8');
+  fs.writeFileSync(path.join(systemKvDir, 'app-enabled.json'), JSON.stringify([pluginId]), 'utf-8');
+
+  const readRuns = async (appHandle: Awaited<ReturnType<typeof launchApp>>['electronApp']) =>
+    appHandle.evaluate(async ({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(
+        (candidate) => !candidate.webContents.getURL().startsWith('devtools://'),
+      );
+      if (!win) return null;
+      const runtimeFrame = win.webContents.mainFrame.framesInSubtree.find(
+        (f) => f.url.startsWith('clubhouse-plugin-sandbox://') && f.url.endsWith('/runtime.html'),
+      );
+      if (!runtimeFrame) return null;
+      return runtimeFrame.executeJavaScript(
+        "document.documentElement.getAttribute('data-e2e-isolated-command-runs')",
+      ) as Promise<string | null>;
+    });
+
+  let electronApp: Awaited<ReturnType<typeof launchApp>>['electronApp'] | undefined;
+  try {
+    const launched = await launchApp({
+      profile,
+      pluginsDir,
+      env: { CLUBHOUSE_TEST_PLUGIN_ISOLATED_RUNTIME: '1' },
+    });
+    electronApp = launched.electronApp;
+    const { window } = launched;
+
+    // activate() ran in the isolated frame.
+    await expect(async () => {
+      expect(await readRuns(electronApp!)).toBe('0');
+    }).toPass({ timeout: 25_000 });
+
+    // Open the palette and find the isolated plugin's command by its title.
+    const overlay = window.locator('[data-testid="command-palette-overlay"]');
+    await expect(async () => {
+      if (!(await overlay.isVisible().catch(() => false))) {
+        await window.keyboard.press('Meta+k');
+      }
+      await expect(overlay).toBeVisible({ timeout: 2_000 });
+      await overlay.locator('input').fill(commandTitle);
+      await expect(
+        overlay.locator('[role="option"][aria-selected="true"]'),
+      ).toContainText(commandTitle, { timeout: 2_000 });
+    }).toPass({ timeout: 20_000 });
+
+    await window.keyboard.press('Enter');
+
+    // The in-frame handler ran, and its notice rendered as a host toast.
+    await expect(async () => {
+      expect(await readRuns(electronApp!)).toBe('1');
+    }).toPass({ timeout: 10_000 });
+    const toast = window.locator('[data-testid="toast-message"]', {
+      hasText: 'Plugin e2e-isolated-commands (E2E Isolated Commands): Hello from the isolated frame',
+    });
+    await expect(toast).toBeVisible({ timeout: 10_000 });
+
+    // The plugin's handler never ran in the host renderer.
+    const hostRuns = await window.evaluate(() =>
+      document.documentElement.getAttribute('data-e2e-isolated-command-runs'),
+    );
+    expect(hostRuns).toBeNull();
+
+    await testInfo.attach('plugin-isolated-commands-proof.json', {
+      body: JSON.stringify({ frameRuns: await readRuns(electronApp), toast: await toast.textContent() }, null, 2),
+      contentType: 'application/json',
+    });
+  } finally {
+    await electronApp?.close();
+    profile.dispose();
+    fs.rmSync(pluginsDir, { recursive: true, force: true });
+  }
+});

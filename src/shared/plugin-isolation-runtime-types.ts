@@ -189,16 +189,53 @@ export interface IsolatedFrameSnapshotUpdateMessage {
   readonly snapshot: Partial<IsolatedPluginReadModelSnapshot>;
 }
 
+/** Host -> frame: run a command handler the plugin registered in-frame (#4939 step 6). */
+export interface IsolatedFrameCommandInvokeMessage {
+  readonly type: 'clubhouse-isolated:command-invoke';
+  readonly activationId: string;
+  readonly invocationId: string;
+  readonly commandId: string;
+  readonly args: readonly unknown[];
+}
+
+/** Frame -> host: result of an `IsolatedFrameCommandInvokeMessage`. */
+export interface IsolatedFrameCommandResultMessage {
+  readonly type: 'clubhouse-isolated:command-result';
+  readonly activationId: string;
+  readonly invocationId: string;
+  readonly ok: boolean;
+  readonly message?: string;
+}
+
+/** Host -> frame: a host plugin event the plugin subscribed to with `events.on` (#4939 step 6). */
+export interface IsolatedFrameHostEventMessage {
+  readonly type: 'clubhouse-isolated:event';
+  readonly activationId: string;
+  readonly event: string;
+  readonly args: readonly unknown[];
+}
+
+/** Host -> frame: the host theme's CSS custom properties, applied to the frame's root (#4939 step 6). */
+export interface IsolatedFrameThemeVarsMessage {
+  readonly type: 'clubhouse-isolated:theme-vars';
+  readonly activationId: string;
+  readonly vars: Readonly<Record<string, string>>;
+}
+
 export type IsolatedFrameToHostMessage =
   | IsolatedFrameReadyMessage
   | IsolatedFrameActivateOkMessage
   | IsolatedFrameActivateErrorMessage
   | IsolatedFramePermissionViolationMessage
-  | IsolatedFrameDeactivateDoneMessage;
+  | IsolatedFrameDeactivateDoneMessage
+  | IsolatedFrameCommandResultMessage;
 
 export type IsolatedHostToFrameMessage =
   | IsolatedFrameBootstrapMessage
   | IsolatedFrameDeactivateMessage
-  | IsolatedFrameSnapshotUpdateMessage;
+  | IsolatedFrameSnapshotUpdateMessage
+  | IsolatedFrameCommandInvokeMessage
+  | IsolatedFrameHostEventMessage
+  | IsolatedFrameThemeVarsMessage;
 
 export type IsolatedPluginContextInfo = PluginContextInfo;

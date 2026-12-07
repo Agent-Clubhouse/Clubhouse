@@ -3,7 +3,7 @@ import { fireEvent, screen, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { showInputDialog, showConfirmDialog, showApprovalDialog } from './PluginDialog';
+import { showInputDialog, showConfirmDialog, showApprovalDialog, isTrustedUserEvent } from './PluginDialog';
 
 // Cleanup any leftover dialog containers after each test
 afterEach(() => {
@@ -573,5 +573,42 @@ describe('theme token validation', () => {
       expect(themeCss, `${token} is used in PluginDialog.tsx but --color-${token} is not registered in index.css @theme`)
         .toContain(`--color-${token}`);
     }
+  });
+});
+
+describe('trustedOnly dialogs (#4939 step 6)', () => {
+  it('isTrustedUserEvent reads isTrusted from DOM and React events', () => {
+    expect(isTrustedUserEvent(null)).toBe(false);
+    expect(isTrustedUserEvent(new MouseEvent('click'))).toBe(false);
+    expect(isTrustedUserEvent({ nativeEvent: { isTrusted: true } as Event })).toBe(true);
+    expect(isTrustedUserEvent({ nativeEvent: { isTrusted: false } as Event })).toBe(false);
+  });
+
+  it('a synthetic click does not answer a trustedOnly confirm, and cleanup still closes it', async () => {
+    let result: { promise: Promise<boolean>; cleanup: () => void } | undefined;
+    act(() => {
+      result = showConfirmDialog('Proceed?', undefined, { trustedOnly: true });
+    });
+    let settled = false;
+    void result!.promise.then(() => { settled = true; });
+
+    act(() => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    act(() => { fireEvent.keyDown(document, { key: 'Enter' }); });
+    act(() => { fireEvent.keyDown(document, { key: 'Escape' }); });
+    await act(async () => { await Promise.resolve(); });
+    expect(settled).toBe(false);
+    expect(screen.getByTestId('plugin-dialog')).toBeInTheDocument();
+
+    act(() => { result!.cleanup(); });
+    await expect(result!.promise).resolves.toBe(false);
+  });
+
+  it('without trustedOnly a synthetic click still answers (in-process behavior unchanged)', async () => {
+    let result: { promise: Promise<boolean>; cleanup: () => void } | undefined;
+    act(() => {
+      result = showConfirmDialog('Proceed?');
+    });
+    act(() => { fireEvent.click(screen.getByTestId('plugin-dialog-confirm')); });
+    await expect(result!.promise).resolves.toBe(true);
   });
 });

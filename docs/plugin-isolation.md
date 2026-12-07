@@ -77,3 +77,16 @@ The authoritative, machine-checked inventory for API `0.7`, `0.8`, and `0.9` liv
   - `in-frame`: pure presentational components reimplemented inside the frame (`ui.EmptyState`, `widgets.AgentAvatar`).
   - `removed`: compatibility stubs that reject or no-op in-frame with no broker handler (`mcp.*`, `agents.{spawnCompanion,getCompanionStatus,getCompanionWorkspace}`, `agentConfig.registerAgentTemplate`, and API 0.7/0.8 `hub`).
 - **Human-only approvals invariant**: No broker method answers agent or tool approval prompts; `ui.showConfirm`, `ui.showInput`, and `ui.showApprovalDialog` render in the host modal layer above all plugin frames and resolve only from trusted host interaction.
+
+## 6. Host-state APIs and read-models (step 6)
+
+Dormant behind the same gates as steps 3–5. In-process (built-in and legacy) plugins are unchanged.
+
+- **Main** (`src/main/services/plugin-broker-host.ts`) registers the `broker-host` methods (`ui` notices and dialogs, `commands.*`, `events.on`/`off`, `navigation.*`, `badges.*`, `window.setTitle`/`resetTitle`) with strict allow-list params, and the `broker-main` methods `logging.*` and `sounds.*`. `PluginBroker` stamps `pluginId`/`projectId` from the port binding; unknown params (including any `pluginId`) are dropped before forwarding.
+- **Host** (`src/renderer/plugins/isolation/host-forwarder.ts`) answers forwarded requests by the stamped identity only:
+  - Notices and errors render as host toasts labeled `Plugin <pluginId> (<name>)`: the validated ID comes first and the name is stripped of `()[]:` and control characters and capped at 40 characters. At most 3 per plugin show at once, counted by an owner tag on the toast, not by its text.
+  - `showConfirm`, `showInput` and `showApprovalDialog` use the host dialogs with `trustedOnly`, so only a real click or key press answers them; a synthetic event leaves them open. Tearing down the frame closes them unanswered.
+  - Commands are registered as `${pluginId}:${commandId}`. Command IDs cannot contain `:`, and `commands.execute` only runs the caller's own namespace (no raw-ID fallback), so a plugin cannot register, run, unregister or clear another plugin's command. Running a command (palette, hotkey or `execute`) invokes the handler inside the plugin's frame.
+  - `events.on` relays host plugin-bus events into the frame.
+- **Read-models** (`src/renderer/plugins/isolation/read-model.ts`) are built with the same in-process getters, then filtered by permission (`projects`, `agents`, `commands`, `theme`; the title is always available). A parent permission never satisfies a child. The bootstrap snapshot carries the initial values and only changed fields are pushed afterwards.
+- **Theme**: the host theme's CSS variables are pushed into each frame and applied to its root (sanitized to `--name` properties with bounded values). Like in-process plugins, which read them from the document, they need no permission; `api.theme.*` still needs `theme`.
