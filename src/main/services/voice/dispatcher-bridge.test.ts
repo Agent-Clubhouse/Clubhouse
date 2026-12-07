@@ -761,6 +761,37 @@ describe('news from turns nobody on the call started', () => {
       for (const text of [...QUESTION_TEXT, ...OPTION_LABELS]) expect(everythingVoiceWrote()).not.toContain(text);
     });
 
+    it('a news turn that started before the call, with the coordinator asking while it ran: its reply is never said', async () => {
+      // The turn starts before the bridge exists, so its start is never seen.
+      const turn = `mcp-${++sim.n}`;
+      sim.inputs.set(turn, ['early-msg']);
+      sim.sources.set('early-msg', 'mcp');
+      sim.turn = turn;
+      publish(chatEvent('dispatcher-chat', 'turn_started', { trigger: 'prompt' }, turn));
+      startBridge();
+      publish(chatEvent('dispatcher-chat', 'agent_message', { messageId: 'e1', text: 'Working on the push.' }, turn));
+      coordinator.pending.pendingQuestionIds = ['q-1'];
+      publish(questionEvent('dispatcher'));
+      coordinator.pending.pendingQuestionIds = [];
+      endTurn(GRANT_REPLY);
+      await ask();
+      expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it|Working on the push/);
+    });
+
+    it('keeps the ask mark of a turn still open, however many other asks come', async () => {
+      startBridge();
+      const turn = otherTurn('mcp');
+      publish(questionEvent('dispatcher'));
+      // Many asks in other turns: more marks than are otherwise kept.
+      for (let i = 0; i < 12; i++) publish({ ...questionEvent('dispatcher-chat'), turnId: `elsewhere-${i}` } as ChatEvent);
+      sim.turn = turn;
+      endTurn(GRANT_REPLY);
+      await ask();
+      expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it/);
+    });
+
     it('with an ask in that turn, on a backend that cannot announce: the reply is never queued', async () => {
       startBridge();
       const turn = otherTurn('mcp');

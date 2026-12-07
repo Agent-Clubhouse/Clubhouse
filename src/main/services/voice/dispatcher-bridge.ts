@@ -177,9 +177,15 @@ export function speakable(text: string): string {
 }
 
 /** Add to a bounded set of recent turn ids, dropping the oldest. */
-function remember(turns: Set<string>, turnId: string): void {
+function remember(turns: Set<string>, turnId: string, keep?: (turnId: string) => boolean): void {
   turns.add(turnId);
-  if (turns.size > NEWS_TURNS_KEPT) turns.delete(turns.values().next().value as string);
+  if (turns.size <= NEWS_TURNS_KEPT) return;
+  // The oldest that may go. One that must stay (`keep`) is never dropped, so the set can run over by those.
+  for (const old of turns) {
+    if (old === turnId || keep?.(old)) continue;
+    turns.delete(old);
+    return;
+  }
 }
 
 /** A Dispatcher event that asks a person for something. Its content is never read here. */
@@ -340,8 +346,12 @@ export class VoiceDispatcherBridge {
       // come of any delegation whose turn is running.
       const turnId = role === 'chat' ? event.turnId : undefined;
       // A turn that asked the person anything is never news: its reply may describe the ask.
-      if (turnId) remember(this.askedTurns, turnId);
-      else for (const open of this.openTurns) remember(this.askedTurns, open);
+      // With no chat turn (the coordinator asked), every turn that may have led to it is marked: those
+      // seen starting, and any with a reply waiting, which covers one that started before the call.
+      // A mark is kept while its turn is still open or has a reply waiting.
+      const markAsked = (id: string) => remember(this.askedTurns, id, (old) => this.openTurns.has(old) || this.otherTurnReplies.has(old));
+      if (turnId) markAsked(turnId);
+      else for (const open of new Set([...this.openTurns, ...this.otherTurnReplies.keys()])) markAsked(open);
       let told = false;
       for (const d of [...this.queue]) {
         if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
