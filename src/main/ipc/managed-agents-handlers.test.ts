@@ -13,7 +13,10 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../services/managed-agents/restart-status', () => ({ readRestartStatus: h.readRestart }));
-vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => Promise<unknown>) => { h.handlers.set(channel, fn); } },
+}));
 vi.mock('../services/managed-agents', () => ({
   managedAgents: () => h.service, dismissMigrationNotice: vi.fn(), restartManagedAgent: vi.fn(), statusFor: vi.fn(), isAgentWorking: vi.fn(),
 }));
@@ -27,14 +30,16 @@ vi.mock('../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, bro
 
 import { IPC } from '../../shared/ipc-channels';
 import { registerManagedAgentsHandlers, withoutActor } from './managed-agents-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 beforeEach(() => {
+  installTestHostEntryUrl();
   h.handlers.clear();
   for (const fn of Object.values(h.service)) fn.mockClear();
   registerManagedAgentsHandlers();
 });
 
-const call = (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args);
+const call = (channel: string, ...args: unknown[]) => h.handlers.get(channel)!(createMockHostEvent(), ...args);
 
 describe('the window never sets who made a change', () => {
   it('drops actor from a part create and update, and a template save', async () => {

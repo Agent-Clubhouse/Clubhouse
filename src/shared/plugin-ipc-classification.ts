@@ -131,20 +131,29 @@ export function isHostOnlyPluginManagementChannel(channel: string): boolean {
   return HOST_ONLY_PLUGIN_MANAGEMENT_SET.has(channel);
 }
 
-/**
- * IPC channel prefixes structurally guarded by `assertHostSender` (#4939).
- * Every `ipcMain.handle` and `ipcMain.on` registration in these namespaces must
- * refuse subframe, `<webview>` guest, destroyed, and non-entry senders.
- */
-export const HOST_GUARDED_IPC_PREFIXES = [
-  'plugin:',
-  'marketplace:',
-  'file:',
-  'pty:',
-  'process:',
-  'agent:',
-] as const;
+export interface HostSenderGuardExemption {
+  readonly kind: 'handle' | 'on';
+  readonly channel: string;
+  /** One-line reason proving a legitimate non-main-frame sender exists for this channel. */
+  readonly reason: string;
+}
 
-export function isHostGuardedIpcChannel(channel: string): boolean {
-  return HOST_GUARDED_IPC_PREFIXES.some((prefix) => channel.startsWith(prefix));
+/**
+ * Explicit typed exemption list for main-process `ipcMain.handle` and
+ * `ipcMain.on` registrations not wrapped by `assertHostSender` / `isHostSender`
+ * (#4939). Every registered channel must be host-guarded unless listed here
+ * with a code-proven reason.
+ *
+ * Currently empty: all legitimate callers are the main app window and
+ * agent/canvas popout windows, both of which load `MAIN_WINDOW_WEBPACK_ENTRY`
+ * in a `BrowserWindow` main frame.
+ */
+export const HOST_SENDER_GUARD_EXEMPTIONS: readonly HostSenderGuardExemption[] = [];
+
+const HOST_SENDER_GUARD_EXEMPTION_KEYS = new Set<string>(
+  HOST_SENDER_GUARD_EXEMPTIONS.map((entry) => `${entry.kind}:${entry.channel}`),
+);
+
+export function isHostSenderGuardExempt(kind: 'handle' | 'on', channel: string): boolean {
+  return HOST_SENDER_GUARD_EXEMPTION_KEYS.has(`${kind}:${channel}`);
 }

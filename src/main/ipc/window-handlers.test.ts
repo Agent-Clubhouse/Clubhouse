@@ -28,6 +28,9 @@ vi.mock('electron', () => {
       send: vi.fn(),
       on: vi.fn(),
       removeListener: vi.fn(),
+      mainFrame: { url: 'http://localhost:3000' },
+      isDestroyed: () => this.destroyed,
+      getType: () => 'window',
     };
 
     constructor(options: any) {
@@ -54,7 +57,11 @@ vi.mock('electron', () => {
     emit(event: string) { for (const cb of this.listeners.get(event) ?? []) cb(); }
 
     static getAllWindows() { return mockWindows.filter(w => !w.destroyed); }
-    static fromWebContents(contents: unknown) { return mockWindows.find(w => w.webContents === contents && !w.destroyed) ?? null; }
+    static fromWebContents(contents: unknown) {
+      const found = mockWindows.find(w => w.webContents === contents && !w.destroyed);
+      if (found) return found;
+      return (contents as { __mockHostWin?: boolean } | null)?.__mockHostWin ? { isDestroyed: () => false } : null;
+    }
     static _reset() { mockWindows.length = 0; nextId = 1; }
   }
 
@@ -124,25 +131,51 @@ vi.mock('../window-security-guards', () => ({
 
 import { BrowserWindow, ipcMain } from 'electron';
 import { registerWindowHandlers, _resetForTesting } from './window-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { IPC } from '../../shared/ipc-channels';
+
+function normalizeWindowEvent(rawEvent: unknown): unknown {
+  if (!rawEvent || typeof rawEvent !== 'object') {
+    const ev = createMockHostEvent({ url: 'http://localhost:3000' });
+    (ev.sender as unknown as Record<string, unknown>).__mockHostWin = true;
+    return ev;
+  }
+  const ev = rawEvent as Record<string, unknown>;
+  if (!ev.sender) {
+    const hostEv = createMockHostEvent({ url: 'http://localhost:3000' });
+    (hostEv.sender as unknown as Record<string, unknown>).__mockHostWin = true;
+    return hostEv;
+  }
+  if (!('senderFrame' in ev) && (ev.sender as { mainFrame?: unknown }).mainFrame) {
+    return { ...ev, senderFrame: (ev.sender as { mainFrame: unknown }).mainFrame };
+  }
+  return rawEvent;
+}
+
+function wrapWindowHandler<T extends (...args: any[]) => any>(fn: T): T {
+  return ((event: unknown, ...args: unknown[]) => fn(normalizeWindowEvent(event), ...args)) as T;
+}
 
 /** Helper: find an ipcMain.on() handler by channel name. */
 function findOnHandler(channel: string): ((...args: any[]) => void) | undefined {
   const onCalls = (ipcMain.on as any).mock.calls;
-  return onCalls.find((call: any[]) => call[0] === channel)?.[1];
+  const raw = onCalls.find((call: any[]) => call[0] === channel)?.[1];
+  return raw ? wrapWindowHandler(raw) : undefined;
 }
 
 describe('window-handlers', () => {
   let handlers: Map<string, (...args: any[]) => any>;
 
   beforeEach(() => {
+    installTestHostEntryUrl('http://localhost:3000');
     (BrowserWindow as any)._reset();
     (ipcMain as any)._resetOnceListeners();
     _resetForTesting();
     vi.clearAllMocks();
     handlers = new Map();
     (ipcMain.handle as any).mockImplementation((channel: string, handler: any) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapWindowHandler(handler));
     });
     registerWindowHandlers();
   });
@@ -535,7 +568,7 @@ describe('window-handlers', () => {
   it('rejects non-application callers, Home/project identity collisions and missing Canvas windows explicitly', async () => {
     const { mainWindow, request } = await existingCanvasDestination();
     const invoke = handlers.get(IPC.WINDOW.REVEAL_CANVAS_POPOUT)!;
-    expect(() => invoke({ sender: {} }, request)).toThrow('application window');
+    expect(() => invoke({ sender: {} }, request)).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(() => invoke({ sender: mainWindow.webContents }, { ...request, projectId: undefined })).toThrow('no longer available');
     expect(() => invoke({ sender: mainWindow.webContents }, { ...request, windowId: 999 })).toThrow('no longer available');
   });
@@ -656,7 +689,7 @@ describe('window-handlers', () => {
       _resetForTesting();
       // Reinitialize handlers after reset (reset clears module state)
       handlers = new Map();
-      (ipcMain.handle as any).mockImplementation((channel: string, h: any) => handlers.set(channel, h));
+      (ipcMain.handle as any).mockImplementation((channel: string, h: any) => handlers.set(channel, wrapWindowHandler(h)));
       registerWindowHandlers();
 
       const mainWin = new (BrowserWindow as any)({});

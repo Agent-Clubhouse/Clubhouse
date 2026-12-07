@@ -4,6 +4,7 @@ import * as path from 'path';
 // Mock electron before importing the module under test
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/test-app' },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: {
     handle: vi.fn(),
   },
@@ -32,6 +33,7 @@ import { settingsChanged } from '../telemetry/feature-events';
 import * as fs from 'fs';
 import { createSettingsStore, resetAllSettingsStoresForTests } from './settings-store';
 import { createManagedSettings } from './managed-settings';
+import { createMockHostEvent, installTestHostEntryUrl } from '../ipc/__test-utils__/mock-host-event';
 import type { SettingsDefinition } from '../../shared/settings-definitions';
 
 interface TestSettings {
@@ -48,6 +50,7 @@ const TEST_DEF: SettingsDefinition<TestSettings> = {
 describe('managed-settings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     resetAllSettingsStoresForTests();
     // Reset readFileSync to throw ENOENT (file not found)
     vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
@@ -94,7 +97,7 @@ describe('managed-settings', () => {
         ([ch]) => ch === 'settings:test:get',
       )![1];
 
-      const result = getHandler({} as any);
+      const result = getHandler(createMockHostEvent());
       expect(result).toEqual({ enabled: true, name: 'saved' });
     });
 
@@ -106,7 +109,7 @@ describe('managed-settings', () => {
         ([ch]) => ch === 'settings:test:get',
       )![1];
 
-      expect(getHandler({} as any)).toEqual(TEST_DEF.defaults);
+      expect(getHandler(createMockHostEvent())).toEqual(TEST_DEF.defaults);
     });
 
     it('save handler persists settings', async () => {
@@ -118,7 +121,7 @@ describe('managed-settings', () => {
       )![1];
 
       const newSettings: TestSettings = { enabled: true, name: 'updated' };
-      await saveHandler({} as any, newSettings);
+      await saveHandler(createMockHostEvent(), newSettings);
 
       expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledWith(
         expect.stringContaining('test-settings.json'),
@@ -160,7 +163,7 @@ describe('managed-settings', () => {
       )![1];
 
       const newSettings: TestSettings = { enabled: true, name: 'callback' };
-      await saveHandler({} as any, newSettings);
+      await saveHandler(createMockHostEvent(), newSettings);
 
       expect(onSave).toHaveBeenCalledWith(newSettings);
     });
@@ -175,7 +178,7 @@ describe('managed-settings', () => {
       )![1];
 
       const newSettings: TestSettings = { enabled: true, name: 'extra' };
-      await saveHandler({} as any, newSettings, '/some/path');
+      await saveHandler(createMockHostEvent(), newSettings, '/some/path');
 
       expect(onSave).toHaveBeenCalledWith(newSettings, '/some/path');
     });
@@ -252,8 +255,8 @@ describe('managed-settings', () => {
     vi.mocked(ipcMain.handle).mockImplementation(((ch: string, fn: (...a: unknown[]) => Promise<unknown>) => { handlers.set(ch, fn); }) as never);
     createManagedSettings({ key: 'editor', filename: 'editor-tel.json', defaults: { editorCommand: 'code' } }).register();
     createManagedSettings({ key: 'telemetry', filename: 'telemetry-tel.json', defaults: { enabled: false } }).register();
-    await handlers.get('settings:editor:save')!({}, { editorCommand: 'zed' });
-    await handlers.get('settings:telemetry:save')!({}, { enabled: true });
+    await handlers.get('settings:editor:save')!(createMockHostEvent(), { editorCommand: 'zed' });
+    await handlers.get('settings:telemetry:save')!(createMockHostEvent(), { enabled: true });
     expect(settingsChanged).toHaveBeenCalledTimes(1);
     expect(settingsChanged).toHaveBeenCalledWith('editor');
   });
@@ -272,13 +275,14 @@ describe('createManagedSettings with a shared store (#2589)', () => {
 
 describe('createManagedSettings with a read option (D61)', () => {
   it('returns the effective value from the get channel, and still saves to the store', async () => {
+    installTestHostEntryUrl();
     vi.mocked(ipcMain.handle).mockClear();
     const managed = createManagedSettings(TEST_DEF, { read: () => ({ enabled: true, name: 'effective' }) });
     managed.register();
     const handler = (ch: string) => vi.mocked(ipcMain.handle).mock.calls.find(([c]) => c === ch)![1];
-    expect(handler('settings:test:get')({} as any)).toEqual({ enabled: true, name: 'effective' });
+    expect(handler('settings:test:get')(createMockHostEvent())).toEqual({ enabled: true, name: 'effective' });
     expect(managed.getSettings()).toEqual(TEST_DEF.defaults);
-    await handler('settings:test:save')({} as any, { enabled: false, name: 'saved' });
+    await handler('settings:test:save')(createMockHostEvent(), { enabled: false, name: 'saved' });
     expect(managed.getSettings()).toEqual({ enabled: false, name: 'saved' });
   });
 });

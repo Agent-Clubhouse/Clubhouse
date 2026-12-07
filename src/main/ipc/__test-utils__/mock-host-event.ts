@@ -79,22 +79,26 @@ export function normalizeMockHostEvent(rawEvent: unknown): IpcMainInvokeEvent {
   ) {
     return rawEvent as IpcMainInvokeEvent;
   }
-  const mainFrame = (rawSender.mainFrame && typeof rawSender.mainFrame === 'object'
-    ? Object.assign({ url: TEST_HOST_ENTRY_URL, osProcessId: 1001, processId: 1, routingId: 1, parent: null }, rawSender.mainFrame)
-    : { url: TEST_HOST_ENTRY_URL, osProcessId: 1001, processId: 1, routingId: 1, parent: null });
-  const sender = Object.assign(
-    Object.create(Object.getPrototypeOf(rawSender)),
-    rawSender,
-    {
-      mainFrame,
-      isDestroyed: typeof rawSender.isDestroyed === 'function' ? rawSender.isDestroyed : () => false,
-      getType: typeof rawSender.getType === 'function' ? rawSender.getType : () => 'window',
-    },
-  );
-  const senderFrame = hasExplicitFrame
-    ? (ev.senderFrame === rawSender.mainFrame ? mainFrame : ev.senderFrame)
-    : mainFrame;
-  return { ...ev, sender, senderFrame } as unknown as IpcMainInvokeEvent;
+  let mainFrame: Record<string, unknown>;
+  if (rawSender.mainFrame && typeof rawSender.mainFrame === 'object') {
+    mainFrame = rawSender.mainFrame as Record<string, unknown>;
+    if (typeof mainFrame.url !== 'string') {
+      mainFrame.url = TEST_HOST_ENTRY_URL;
+    }
+  } else {
+    mainFrame = { url: TEST_HOST_ENTRY_URL, osProcessId: 1001, processId: 1, routingId: 1, parent: null };
+    if (!hasExplicitFrame) {
+      rawSender.mainFrame = mainFrame;
+    }
+  }
+  if (typeof rawSender.isDestroyed !== 'function') {
+    rawSender.isDestroyed = () => false;
+  }
+  if (typeof rawSender.getType !== 'function') {
+    rawSender.getType = () => 'window';
+  }
+  const senderFrame = hasExplicitFrame ? ev.senderFrame : mainFrame;
+  return { ...ev, sender: rawSender, senderFrame } as unknown as IpcMainInvokeEvent;
 }
 
 /**

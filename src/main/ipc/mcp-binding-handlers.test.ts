@@ -215,6 +215,8 @@ import {
   startMcpBridge,
   restorePersistedBindings,
   _resetHandlersForTesting, ensureMcpBridgeStarted } from './mcp-binding-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { createMockHostEvent, installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 
 type HandlerFn = (...args: unknown[]) => unknown;
 const handlers = new Map<string, HandlerFn>();
@@ -222,14 +224,15 @@ const handlers = new Map<string, HandlerFn>();
 const mockGet = vi.mocked(agentRegistry.get);
 const mockFromWebContents = vi.mocked(BrowserWindow.fromWebContents);
 
-const fakeEvent = { sender: { id: 1 } } as any;
+const fakeEvent = createMockHostEvent() as any;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   dispatcherIdentity.name = 'Dispatcher';
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: HandlerFn) => {
-    handlers.set(channel, handler);
+    handlers.set(channel, wrapTestHostHandler(handler));
     return undefined as any;
   });
   _resetHandlersForTesting();
@@ -238,7 +241,7 @@ beforeEach(() => {
   mockGet.mockReset();
   mockFromWebContents.mockReset();
   // Default: sender is a valid app window
-  mockFromWebContents.mockReturnValue({} as any);
+  mockFromWebContents.mockReturnValue({ isDestroyed: () => false } as any);
   vi.mocked(bindingManager.bind).mockClear();
   vi.mocked(bindingManager.unbind).mockClear();
   vi.mocked(bindingManager.setInstructions).mockClear();
@@ -449,7 +452,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
       const handler = getHandler(IPC.MCP_BINDING.BIND);
       const target = { targetId: 'w1', targetKind: 'browser', label: 'Widget' };
-      expect(() => handler(fakeEvent, 'agent-1', target)).toThrow('unauthorized caller');
+      expect(() => handler(fakeEvent, 'agent-1', target)).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.bind).not.toHaveBeenCalled();
     });
   });
@@ -504,7 +507,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       mockFromWebContents.mockReturnValue(null);
       mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
       const handler = getHandler(IPC.MCP_BINDING.UNBIND);
-      expect(() => handler(fakeEvent, 'agent-2', 'target-1')).toThrow('unauthorized caller');
+      expect(() => handler(fakeEvent, 'agent-2', 'target-1')).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.unbind).not.toHaveBeenCalled();
     });
   });
@@ -532,10 +535,10 @@ describe('SEC-06: MCP binding IPC authorization', () => {
 
       it('rejects unauthorized reads and writes before reaching the guidance service', () => {
         mockFromWebContents.mockReturnValue(null);
-        expect(() => getHandler(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b')).toThrow('unauthorized caller');
-        expect(() => getHandler(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b', { instructions: {}, revision: 'r1' })).toThrow('unauthorized caller');
-        expect(() => getHandler(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG)(fakeEvent, 'a', 'b')).toThrow('unauthorized caller');
-        expect(() => getHandler(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b', {})).toThrow('unauthorized caller');
+        expect(() => getHandler(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b')).toThrow(HOST_SENDER_REFUSED_ERROR);
+        expect(() => getHandler(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b', { instructions: {}, revision: 'r1' })).toThrow(HOST_SENDER_REFUSED_ERROR);
+        expect(() => getHandler(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG)(fakeEvent, 'a', 'b')).toThrow(HOST_SENDER_REFUSED_ERROR);
+        expect(() => getHandler(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE)(fakeEvent, 'a', 'b', {})).toThrow(HOST_SENDER_REFUSED_ERROR);
         expect(getConnectionGuidance).not.toHaveBeenCalled();
         expect(saveConnectionGuidance).not.toHaveBeenCalled();
         expect(getConnectionGuidanceCatalog).not.toHaveBeenCalled();
@@ -554,7 +557,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       mockFromWebContents.mockReturnValue(null);
       mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
       const handler = getHandler('mcp-binding:set-instructions');
-      expect(() => handler(fakeEvent, 'agent-3', 'target-1', { key: 'val' })).toThrow('unauthorized caller');
+      expect(() => handler(fakeEvent, 'agent-3', 'target-1', { key: 'val' })).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.setInstructions).not.toHaveBeenCalled();
     });
   });
@@ -578,7 +581,7 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       mockFromWebContents.mockReturnValue(null);
       mockGet.mockReturnValue({ projectPath: '/tmp', orchestrator: 'claude-code', runtime: 'pty' } as any);
       const handler = getHandler('mcp-binding:set-disabled-tools');
-      expect(() => handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'])).toThrow('unauthorized caller');
+      expect(() => handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'])).toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(bindingManager.setDisabledTools).not.toHaveBeenCalled();
     });
   });

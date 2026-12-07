@@ -9,8 +9,9 @@
  *   3. One-shot MessagePort relay (main -> preload -> host -> runtime iframe) echo round-trip
  *   4. Runtime frame renders into a same-origin sibling surface frame (sharing module state)
  *   5. Strict CSP response header is enforced (blocks eval, inline script, outbound fetch)
- *   6. Real OOPIF subframe is refused across all 6 guarded host IPC namespaces, while
- *      existing built-in host flows in the app window continue to work
+ *   6. Real OOPIF subframe is refused across host IPC namespaces (both step 2
+ *      and step 2b namespaces), while existing built-in host flows in the app
+ *      window continue to work
  *
  * Runs behind `CLUBHOUSE_TEST_PLUGIN_ISOLATION_PROBE=1` (dormant in production
  * and all other specs). CI only; never run locally.
@@ -318,7 +319,7 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
     expect(runtimeProof.moduleCountAfterClicks).toBe(2);
 
     // 5. Prove real built-in host IPC flows keep working from the app window,
-    //    while the real OOPIF subframe is refused across all 6 guarded IPC namespaces.
+    //    while the real OOPIF subframe is refused across host IPC namespaces.
     const hostFlowProof = await window.evaluate(async () => {
       const api = (window as unknown as {
         clubhouse: {
@@ -326,19 +327,52 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
           agent: { getOrchestrators: () => Promise<Array<{ id: string }>> };
           marketplace: { getMarketplaceSettings: () => Promise<{ showBetaPlugins: boolean }> };
           pty: { getBuffer: (id: string) => Promise<string> };
+          app: { getVersion: () => Promise<string> };
+          project: { list: () => Promise<unknown[]> };
+          window: { listPopouts: () => Promise<unknown[]> };
+          actions: { list: () => Promise<unknown[]> };
+          groupProject: { list: () => Promise<unknown[]> };
+          mcpBinding: { getBindings: () => Promise<unknown[]> };
+          settings: { get: (key: string) => Promise<unknown> };
         };
       }).clubhouse;
-      const [safeModeActive, orchestrators, marketplaceSettings, emptyBuffer] = await Promise.all([
+      const [
+        safeModeActive,
+        orchestrators,
+        marketplaceSettings,
+        emptyBuffer,
+        appVersion,
+        projects,
+        popouts,
+        actions,
+        groupProjects,
+        bindings,
+        clipboardSettings,
+      ] = await Promise.all([
         api.plugin.isSafeModeActive(),
         api.agent.getOrchestrators(),
         api.marketplace.getMarketplaceSettings(),
         api.pty.getBuffer('probe-nonexistent-id'),
+        api.app.getVersion(),
+        api.project.list(),
+        api.window.listPopouts(),
+        api.actions.list(),
+        api.groupProject.list(),
+        api.mcpBinding.getBindings(),
+        api.settings.get('clipboard'),
       ]);
       return {
         safeModeActive,
         orchestratorCount: Array.isArray(orchestrators) ? orchestrators.length : -1,
         hasBetaSetting: typeof marketplaceSettings?.showBetaPlugins === 'boolean',
         emptyBuffer,
+        hasAppVersion: typeof appVersion === 'string' && appVersion.length > 0,
+        projectsIsArray: Array.isArray(projects),
+        popoutsIsArray: Array.isArray(popouts),
+        actionsIsArray: Array.isArray(actions),
+        groupProjectsIsArray: Array.isArray(groupProjects),
+        bindingsIsArray: Array.isArray(bindings),
+        hasClipboardSettings: typeof clipboardSettings === 'object' && clipboardSettings !== null,
       };
     });
 
@@ -347,6 +381,13 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
       orchestratorCount: expect.any(Number),
       hasBetaSetting: true,
       emptyBuffer: '',
+      hasAppVersion: true,
+      projectsIsArray: true,
+      popoutsIsArray: true,
+      actionsIsArray: true,
+      groupProjectsIsArray: true,
+      bindingsIsArray: true,
+      hasClipboardSettings: true,
     });
     expect(hostFlowProof.orchestratorCount).toBeGreaterThan(0);
 
@@ -375,10 +416,34 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
         ['pty:get-buffer', ['probe-nonexistent-id']],
         ['process:exec', [{ projectPath: '.', command: 'echo', args: ['hi'] }]],
         ['agent:get-orchestrators', []],
+        ['app:get-version', []],
+        ['project:list', []],
+        ['git:info', ['.']],
+        ['window:list-popouts', []],
+        ['annex:get-status', []],
+        ['annex-client:get-satellites', []],
+        ['chat:get-runtime-settings', []],
+        ['actions:list', []],
+        ['dispatcher:get', []],
+        ['group-project:list', []],
+        ['mcp-binding:get-bindings', []],
+        ['managed:list-templates', []],
+        ['scribe:get-overview', []],
+        ['settings:clipboard:get', []],
+        ['html-preview:permissions', []],
+        ['feedback:get-status', []],
+        ['telemetry-settings:get-status', []],
+        ['goobers:get-state', []],
       ];
 
       const mainFrameResult = await probe.invokeRecordedHandlerAsFrame(
         'plugin:safe-mode-active',
+        win.webContents.id,
+        mainUrl,
+        [],
+      );
+      const mainFrameAppVersionResult = await probe.invokeRecordedHandlerAsFrame(
+        'app:get-version',
         win.webContents.id,
         mainUrl,
         [],
@@ -394,10 +459,11 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
         );
       }
 
-      return { mainFrameResult, subframeResults };
+      return { mainFrameResult, mainFrameAppVersionResult, subframeResults };
     }, PROBE_GLOBAL);
 
     expect(subframeGuardProof.mainFrameResult).toEqual({ ok: true, value: false });
+    expect(subframeGuardProof.mainFrameAppVersionResult).toEqual({ ok: true, value: expect.any(String) });
     for (const channel of [
       'plugin:safe-mode-active',
       'marketplace:get-settings',
@@ -405,6 +471,24 @@ test('proves OOPIF distinct PID, absent preload bridge, one-shot port echo, sibl
       'pty:get-buffer',
       'process:exec',
       'agent:get-orchestrators',
+      'app:get-version',
+      'project:list',
+      'git:info',
+      'window:list-popouts',
+      'annex:get-status',
+      'annex-client:get-satellites',
+      'chat:get-runtime-settings',
+      'actions:list',
+      'dispatcher:get',
+      'group-project:list',
+      'mcp-binding:get-bindings',
+      'managed:list-templates',
+      'scribe:get-overview',
+      'settings:clipboard:get',
+      'html-preview:permissions',
+      'feedback:get-status',
+      'telemetry-settings:get-status',
+      'goobers:get-state',
     ]) {
       expect(subframeGuardProof.subframeResults[channel]).toEqual({
         ok: false,

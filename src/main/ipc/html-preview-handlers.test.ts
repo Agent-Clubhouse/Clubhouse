@@ -22,12 +22,14 @@ vi.mock('../services/html-preview-permissions', () => ({
   revokeHtmlPreviewPermission: vi.fn(),
 }));
 import { registerHtmlPreviewHandlers } from './html-preview-handlers';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { openHtmlPreview, allowHtmlPreviewRemote } from '../services/html-preview-host';
 import { openHtmlFullView } from '../services/html-preview-full-view';
 import { IPC } from '../../shared/ipc-channels';
-const sender = { mainFrame: {} };
+const sender = { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: () => false, getType: () => 'window' };
 const event = () => ({ sender, senderFrame: sender.mainFrame });
 beforeEach(() => {
+  installTestHostEntryUrl();
   f.handlers.clear();
   f.window = true;
   registerHtmlPreviewHandlers();

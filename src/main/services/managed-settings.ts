@@ -30,6 +30,7 @@ import { ipcMain } from 'electron';
 import { createSettingsStore, SettingsStore } from './settings-store';
 import { SettingsDefinition, settingsChannels } from '../../shared/settings-definitions';
 import { isSettingsKey, settingsChanged } from '../telemetry/feature-events';
+import { withHostSender } from '../ipc/host-sender';
 
 export interface ManagedSettings<T> {
   /** Read current settings from disk (with defaults fallback). */
@@ -93,14 +94,14 @@ export function createManagedSettings<T>(
 
       const channels = settingsChannels(definition.key);
 
-      ipcMain.handle(channels.get, () => (options?.read ? options.read() : store.get()));
+      ipcMain.handle(channels.get, withHostSender(() => (options?.read ? options.read() : store.get()), channels.get));
 
-      ipcMain.handle(channels.save, async (_event: Electron.IpcMainInvokeEvent, settings: T, ...extraArgs: unknown[]) => {
+      ipcMain.handle(channels.save, withHostSender(async (_event, settings: T, ...extraArgs: unknown[]) => {
         await store.save(settings);
         // A test keeps every definition key in SETTINGS_KEYS (or explicitly excluded).
         if (isSettingsKey(definition.key)) settingsChanged(definition.key);
         options?.onSave?.(settings, ...extraArgs);
-      });
+      }, channels.save));
     },
   };
 }

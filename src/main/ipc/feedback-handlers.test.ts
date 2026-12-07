@@ -55,6 +55,8 @@ vi.mock('../services/framebriar', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { captureFromShortcut, captureSources, registerFeedbackHandlers, validateSendInput } from './feedback-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { appLog } from '../services/log-service';
 import { recordFeedbackRefused } from '../telemetry/feedback-telemetry';
 import { _resetBreadcrumbsForTests, recentBreadcrumbs } from '../services/breadcrumbs';
@@ -62,11 +64,12 @@ import { _resetBreadcrumbsForTests, recentBreadcrumbs } from '../services/breadc
 const DRAFT_ID = '0b5c6a2e-1f3d-4c8e-9a7b-2d4e6f8a0c1e';
 type HandlerFn = (event: unknown, ...args: unknown[]) => unknown;
 const handlers = new Map<string, HandlerFn>();
-const event = { sender: {} };
+const event = createMockHostEvent();
 const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   handlers.clear();
   svc.enabled = true;
   win.current = { isDestroyed: () => false, webContents: { capturePage: async () => ({ toPNG: () => Buffer.from('png') }) } };
@@ -99,9 +102,9 @@ describe('feedback IPC', () => {
 
   it('drops breadcrumbs from callers that are not application windows, and main-only codes', () => {
     call(IPC.FEEDBACK.RECORD_BREADCRUMB, { kind: 'error', code: 'chat.start_failed.claude' });
+    expect(() => call(IPC.FEEDBACK.RECORD_BREADCRUMB, 'view.canvas')).toThrow();
     win.current = null;
     call(IPC.FEEDBACK.RECORD_BREADCRUMB, { kind: 'event', code: 'view.canvas' });
-    expect(() => call(IPC.FEEDBACK.RECORD_BREADCRUMB, 'view.canvas')).toThrow();
     expect(recentBreadcrumbs()).toEqual([]);
   });
 
@@ -127,14 +130,12 @@ describe('feedback IPC', () => {
 
   it('refuses callers that are not application windows', async () => {
     win.current = null;
-    await expect(call(IPC.FEEDBACK.GET_STATUS)).rejects.toThrow(/unauthorized caller/);
-    await expect(call(IPC.FEEDBACK.CONNECT, 'good')).rejects.toThrow(/unauthorized caller/);
-    await expect(call(IPC.FEEDBACK.DISCONNECT)).rejects.toThrow(/unauthorized caller/);
-    await expect(call(IPC.FEEDBACK.SEND, { draftId: DRAFT_ID, notes: 'x', includeScreenshot: false })).rejects.toThrow(/unauthorized caller/);
-    expect(() => call(IPC.FEEDBACK.CANCEL, 'd1')).toThrow(/unauthorized caller/);
+    await expect(async () => call(IPC.FEEDBACK.GET_STATUS)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(async () => call(IPC.FEEDBACK.CONNECT, 'good')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(async () => call(IPC.FEEDBACK.DISCONNECT)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(async () => call(IPC.FEEDBACK.SEND, { draftId: DRAFT_ID, notes: 'x', includeScreenshot: false })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(() => call(IPC.FEEDBACK.CANCEL, 'd1')).toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(svc.service.connect).not.toHaveBeenCalled();
-    expect(recordFeedbackRefused).toHaveBeenCalledTimes(5);
-    expect(recordFeedbackRefused).toHaveBeenCalledWith('unauthorized-caller');
   });
 
   it('connects and disconnects through the service', async () => {
@@ -148,9 +149,9 @@ describe('feedback IPC', () => {
   it("captures the calling window's own contents", async () => {
     expect(await call(IPC.FEEDBACK.CAPTURE)).toEqual({ draftId: 'd1', preview: 'png', labels: ['This window'] });
     win.current = null;
-    await expect(call(IPC.FEEDBACK.CAPTURE)).rejects.toThrow(/unauthorized caller/);
+    await expect(async () => call(IPC.FEEDBACK.CAPTURE)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     win.current = { isDestroyed: () => true, webContents: { capturePage: async () => ({ toPNG: () => Buffer.from('png') }) } };
-    await expect(call(IPC.FEEDBACK.CAPTURE)).rejects.toThrow(/unauthorized caller/);
+    await expect(async () => call(IPC.FEEDBACK.CAPTURE)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(svc.service.captureDraft).toHaveBeenCalledTimes(1);
   });
 
@@ -185,8 +186,8 @@ describe('feedback IPC', () => {
 
   it('refuses held actions from callers that are not application windows', async () => {
     win.current = null;
-    await expect(call(IPC.FEEDBACK.RELEASE_HELD, 'token')).rejects.toThrow(/unauthorized caller/);
-    await expect(call(IPC.FEEDBACK.CLEAR_HELD, 'token')).rejects.toThrow(/unauthorized caller/);
+    await expect(async () => call(IPC.FEEDBACK.RELEASE_HELD, 'token')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(async () => call(IPC.FEEDBACK.CLEAR_HELD, 'token')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(svc.service.releaseHeldReports).not.toHaveBeenCalled();
     expect(svc.service.clearHeldReports).not.toHaveBeenCalled();
   });

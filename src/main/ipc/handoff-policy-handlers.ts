@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { parseHandoffPolicyChange, parseHandoffPolicyIntent, policyProjectId } from '../../shared/remote-handoff-policy';
 import { requestHandoffPolicy, requestHandoffPolicyOutcome, submitHandoffPolicy } from '../services/annex-client';
+import { withHostSender } from './validation';
 
 /** Human main-frame entry only. A retired frame never becomes current again. */
 export function registerHandoffPolicyHandlers(): void {
@@ -24,10 +25,10 @@ export function registerHandoffPolicyHandlers(): void {
       event.sender.off('destroyed', retire); event.sender.off('render-process-gone', retire); event.sender.off('did-start-navigation', navigate);
     }
   }
-  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, (event, host: unknown, projectId: unknown) =>
-    human(event, host, (target, current) => requestHandoffPolicy(target, policyProjectId(projectId), current)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, (event, host: unknown, intent: unknown, change: unknown) =>
-    human(event, host, (target, current) => submitHandoffPolicy(target, parseHandoffPolicyIntent(intent), parseHandoffPolicyChange(change), current)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, (event, host: unknown, intent: unknown) =>
-    human(event, host, (target, current) => requestHandoffPolicyOutcome(target, parseHandoffPolicyIntent(intent), current)));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ, withHostSender((event, host: unknown, projectId: unknown) =>
+    human(event as IpcMainInvokeEvent, host, (target, current) => requestHandoffPolicy(target, policyProjectId(projectId), current)), IPC.ANNEX_CLIENT.HANDOFF_POLICY_READ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT, withHostSender((event, host: unknown, intent: unknown, change: unknown) =>
+    human(event as IpcMainInvokeEvent, host, (target, current) => submitHandoffPolicy(target, parseHandoffPolicyIntent(intent), parseHandoffPolicyChange(change), current)), IPC.ANNEX_CLIENT.HANDOFF_POLICY_SUBMIT));
+  ipcMain.handle(IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS, withHostSender((event, host: unknown, intent: unknown) =>
+    human(event as IpcMainInvokeEvent, host, (target, current) => requestHandoffPolicyOutcome(target, parseHandoffPolicyIntent(intent), current)), IPC.ANNEX_CLIENT.HANDOFF_POLICY_STATUS));
 }

@@ -4,6 +4,7 @@ import { IPC } from '../../shared/ipc-channels';
 const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>();
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: {
     handle: vi.fn((channel: string, fn: (...args: unknown[]) => Promise<unknown>) => {
       handlers.set(channel, fn);
@@ -35,11 +36,13 @@ vi.mock('../services/annex-client', () => ({
 }));
 
 import { registerLegacyDefaultsHandlers } from './legacy-defaults-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
-const EVENT = {} as Electron.IpcMainInvokeEvent;
+const EVENT = createMockHostEvent();
 
 describe('legacy-defaults IPC handlers', () => {
   beforeEach(() => {
+    installTestHostEntryUrl();
     handlers.clear();
     vi.clearAllMocks();
     registerLegacyDefaultsHandlers();

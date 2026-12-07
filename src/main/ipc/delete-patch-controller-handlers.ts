@@ -9,6 +9,7 @@ import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
 import * as annexControl from '../services/annex-control';
 import { DELETE_PATCH_EXECUTOR_FEATURE } from '../../shared/delete-patch-command';
 import { DeletePatchControllerRegistry } from './delete-patch-controller-registry';
+import { withHostSender } from './validation';
 const registry = new DeletePatchControllerRegistry();
 const supportWindows = new Set<object>();
 async function safe<T>(run: () => Promise<T>): Promise<T> {
@@ -19,8 +20,8 @@ async function publish<T extends object>(event: IpcMainInvokeEvent, run: () => P
   catch { throw new Error('delete_patch_controller_unavailable'); } // telemetry-exempt: final original window/pairing/receipt/TTL refusal; never a private result.
 }
 export function registerDeletePatchControllerHandlers(): void {
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SUPPORT, (event, host: string): Promise<DeletePatchSupport> => safe(async () => {
-    const human = captureDeletePatchControllerWindow(event); let reserved = false;
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SUPPORT, withHostSender((event, host: string): Promise<DeletePatchSupport> => safe(async () => {
+    const human = captureDeletePatchControllerWindow(event as IpcMainInvokeEvent); let reserved = false;
     try {
       if (typeof host !== 'string' || !host || host.length > 256) throw new Error('invalid_host');
       // A disabled/unnegotiated host needs no capability HTTP request when its dialog opens.
@@ -32,15 +33,15 @@ export function registerDeletePatchControllerHandlers(): void {
       try { await client.support(); human.current(); client.assertCurrent(); return { supported: true }; }
       catch (error) { human.current(); return { supported: false, reason: error instanceof Error && error.message === 'delete_patch_update_selected_host' ? 'update_selected_host' : 'unavailable' }; }
     } finally { if (reserved) supportWindows.delete(human.key); human.release(); }
-  }));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE, (event, host, selection, commandId) => publish(event, () => registry.prepare(event, host, selection, commandId)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SUBMIT, (event, host, commandId) => publish(event, () => registry.submit(event, host, commandId)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_STATUS, (event, host, commandId) => publish(event, () => registry.status(event, host, commandId)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_READ, (event, host, commandId, reference, offset, length) => publish(event, () => registry.read(event, host, commandId, reference, offset, length)));
-  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SAVE, async (event, host, commandId, reference): Promise<LocalDeletePatchSaveResult> => {
+  }), IPC.ANNEX_CLIENT.DELETE_PATCH_SUPPORT));
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE, withHostSender((event, host, selection, commandId) => publish(event as IpcMainInvokeEvent, () => registry.prepare(event as IpcMainInvokeEvent, host, selection, commandId)), IPC.ANNEX_CLIENT.DELETE_PATCH_PREPARE));
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SUBMIT, withHostSender((event, host, commandId) => publish(event as IpcMainInvokeEvent, () => registry.submit(event as IpcMainInvokeEvent, host, commandId)), IPC.ANNEX_CLIENT.DELETE_PATCH_SUBMIT));
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_STATUS, withHostSender((event, host, commandId) => publish(event as IpcMainInvokeEvent, () => registry.status(event as IpcMainInvokeEvent, host, commandId)), IPC.ANNEX_CLIENT.DELETE_PATCH_STATUS));
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_READ, withHostSender((event, host, commandId, reference, offset, length) => publish(event as IpcMainInvokeEvent, () => registry.read(event as IpcMainInvokeEvent, host, commandId, reference, offset, length)), IPC.ANNEX_CLIENT.DELETE_PATCH_READ));
+  ipcMain.handle(IPC.ANNEX_CLIENT.DELETE_PATCH_SAVE, withHostSender(async (event, host, commandId, reference): Promise<LocalDeletePatchSaveResult> => {
     let human: ReturnType<typeof captureDeletePatchControllerWindow> | undefined, observed: LocalDeletePatchSaveResult | undefined;
-    try { human = captureDeletePatchControllerWindow(event); observed = await registry.save(event, host, commandId, reference); human.current(); return observed; }
+    try { human = captureDeletePatchControllerWindow(event as IpcMainInvokeEvent); observed = await registry.save(event as IpcMainInvokeEvent, host, commandId, reference); human.current(); return observed; }
     catch { return { state: observed?.state === 'saved' || observed?.state === 'unknown' ? 'unknown' : 'failed', reason: 'delete_patch_save_unavailable' }; } // telemetry-exempt: preserve dispatched uncertainty without native paths or bytes.
     finally { human?.release(); }
-  });
+  }, IPC.ANNEX_CLIENT.DELETE_PATCH_SAVE));
 }

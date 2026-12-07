@@ -98,7 +98,7 @@ vi.mock('https', async (importOriginal) => {
 });
 
 import * as https from 'https';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import * as annexClient from './annex-client';
 import * as annexServer from './annex-server';
@@ -108,6 +108,7 @@ import * as annexTls from './annex-tls';
 import * as annexSettings from './annex-settings';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { registerAnnexClientHandlers } from '../ipc/annex-client-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from '../ipc/__test-utils__/mock-host-event';
 
 const LOCAL_IDENTITY = {
   publicKey: 'local-pub-key',
@@ -225,8 +226,10 @@ describe('annex-client group project proxy, GP IPC handlers, and lifecycle event
       return Object.assign(new EventEmitter(), { setTimeout: vi.fn(), destroy: vi.fn() }) as unknown as ClientRequest;
     }) as unknown as typeof https.get);
 
+    installTestHostEntryUrl();
+    vi.spyOn(BrowserWindow, 'fromWebContents').mockReturnValue({ isDestroyed: () => false } as never);
     vi.spyOn(ipcMain, 'handle').mockImplementation(((channel: string, handler: (...args: unknown[]) => unknown) => {
-      handlers.set(channel, handler);
+      handlers.set(channel, wrapTestHostHandler(handler));
     }) as unknown as typeof ipcMain.handle);
 
     annexClient._addConnectedSatelliteForTesting(SAT_FP);

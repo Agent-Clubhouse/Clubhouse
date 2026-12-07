@@ -9,6 +9,7 @@ const { registeredHandlers } = vi.hoisted(() => {
 
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/test-app' },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (...args: any[]) => any) => {
       registeredHandlers.set(channel, handler);
@@ -38,15 +39,18 @@ import {
   registerSettingsHandlers,
 } from './settings-handlers';
 import { CLIPBOARD_COMPAT_DEFAULT, isClipboardCompatPlatform } from '../../shared/settings-definitions';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 
 // IPC handlers are deferred — call register to bind them
 beforeAll(() => {
+  installTestHostEntryUrl();
   registerSettingsHandlers();
 });
 
 describe('settings-handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     resetAllSettingsStoresForTests();
     vi.mocked(fs.readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
   });
@@ -101,12 +105,12 @@ describe('settings-handlers', () => {
     it('get handler returns current settings', () => {
       vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ clipboardCompat: true }));
       const handler = registeredHandlers.get('settings:clipboard:get')!;
-      expect(handler({} as any)).toEqual({ clipboardCompat: true });
+      expect(handler(createMockHostEvent())).toEqual({ clipboardCompat: true });
     });
 
     it('save handler persists settings', async () => {
       const handler = registeredHandlers.get('settings:clipboard:save')!;
-      await handler({} as any, { clipboardCompat: true });
+      await handler(createMockHostEvent(), { clipboardCompat: true });
       expect(vi.mocked(fs.promises.writeFile)).toHaveBeenCalledWith(
         expect.stringContaining('clipboard-settings.json'),
         JSON.stringify({ clipboardCompat: true }, null, 2),
@@ -123,7 +127,7 @@ describe('settings-handlers', () => {
         return JSON.stringify(value);
       }) as typeof fs.readFileSync);
     }
-    const get = () => registeredHandlers.get('settings:source_control:get')!({} as any);
+    const get = () => registeredHandlers.get('settings:source_control:get')!(createMockHostEvent());
 
     it('shows the effective app level: its own setting, then the old Clubhouse Mode one, then GitHub', () => {
       expect(get()).toEqual({ provider: 'github' });

@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', async (importActual) => ({
   ...(await importActual<typeof import('electron')>()),
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   app: {
     getPath: () => h.userData,
     get isPackaged() { return h.isPackaged; },
@@ -421,11 +422,13 @@ describe('Dispatcher inspector controller helpers & scribes (#4757)', () => {
     writeUserData('update-settings.json', { autoUpdate: false, previewChannel: false, lastCheck: null, dismissedVersion: null, lastSeenVersion: null });
     writeUserData('experimental-settings.json', { [DISPATCHER_DEBUG_FLAG]: true });
 
+    const { createMockHostEvent, installTestHostEntryUrl } = await import('../../ipc/__test-utils__/mock-host-event');
+    installTestHostEntryUrl();
     registerDispatcherInspectorHandlers();
     const helpersHandler = h.handlers.get(IPC.DISPATCHER.INSPECT_HELPERS)!;
     const scribeDetailHandler = h.handlers.get(IPC.DISPATCHER.INSPECT_SCRIBE_DETAIL)!;
 
-    await expect(Promise.resolve(helpersHandler({}))).rejects.toThrow('dispatcher_inspector:debug_off');
-    await expect(Promise.resolve(scribeDetailHandler({}, 'wave-watch'))).rejects.toThrow('dispatcher_inspector:debug_off');
+    await expect(Promise.resolve(helpersHandler(createMockHostEvent()))).rejects.toThrow('dispatcher_inspector:debug_off');
+    await expect(Promise.resolve(scribeDetailHandler(createMockHostEvent(), 'wave-watch'))).rejects.toThrow('dispatcher_inspector:debug_off');
   });
 });

@@ -8,6 +8,7 @@ import { artifactFailure, HandoffArtifactError } from '../services/handoff-artif
 import type { ArtifactHumanDocument } from '../services/handoff-artifact-selections';
 import * as annexIdentity from '../services/annex-identity';
 import type { ArtifactPreviewValue } from '../../shared/received-artifact-previews';
+import { withHostSender } from './validation';
 
 const invalid = (): never => { throw new HandoffArtifactError('invalid'); };
 const record = (raw: unknown, allowed: string[]): Record<string, unknown> => {
@@ -53,8 +54,8 @@ export function registerHandoffArtifactHandlers(): void {
       const value = { document, window, host, retire }; documents.set(sender, value); return value;
     } catch (error) { retire(); throw error; }
   };
-  ipcMain.handle(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, (event, raw: unknown) => result<ArtifactPickValue>(async () => {
-    const { document, window, host } = await human(event), input = record(raw, ['action', 'reference', 'machine', 'id']);
+  ipcMain.handle(IPC.PROJECT.PICK_HANDOFF_ARTIFACT, withHostSender((event, raw: unknown) => result<ArtifactPickValue>(async () => {
+    const { document, window, host } = await human(event as Electron.IpcMainInvokeEvent), input = record(raw, ['action', 'reference', 'machine', 'id']);
     let value: ArtifactPickValue;
     if (input.action === 'pick' && Object.keys(input).length === 1) {
       const selection = await host.pick(document, async () => {
@@ -72,13 +73,13 @@ export function registerHandoffArtifactHandlers(): void {
     try { document.current(); }
     catch { if (value.kind === 'offer' || value.kind === 'cancelled' && value.offer) throw new HandoffArtifactError('outcome_unknown'); throw new HandoffArtifactError('cancelled'); }
     return value;
-  }));
-  ipcMain.handle(IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, (event, refresh?: unknown) => result<ArtifactOfferView[]>(async () => {
-    const { document, host } = await human(event); if (refresh !== undefined && !isArtifactId(refresh)) return invalid();
+  }), IPC.PROJECT.PICK_HANDOFF_ARTIFACT));
+  ipcMain.handle(IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS, withHostSender((event, refresh?: unknown) => result<ArtifactOfferView[]>(async () => {
+    const { document, host } = await human(event as Electron.IpcMainInvokeEvent); if (refresh !== undefined && !isArtifactId(refresh)) return invalid();
     const value = await host.list(document, refresh as string | undefined); document.current(); return value;
-  }));
-  ipcMain.handle(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, (event, raw: unknown) => result<ArtifactSaveValue>(async () => {
-    const { document, window, host } = await human(event);
+  }), IPC.PROJECT.LIST_HANDOFF_ARTIFACT_OFFERS));
+  ipcMain.handle(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, withHostSender((event, raw: unknown) => result<ArtifactSaveValue>(async () => {
+    const { document, window, host } = await human(event as Electron.IpcMainInvokeEvent);
     let input: ReturnType<typeof parseArtifactSaveRequest>;
     try { input = parseArtifactSaveRequest(raw); } catch { return invalid(); }
     if (input.action === 'decline') {
@@ -101,11 +102,11 @@ export function registerHandoffArtifactHandlers(): void {
     });
     try { document.current(); } catch { throw new HandoffArtifactError('outcome_unknown'); }
     return { kind: 'saved', ...saved };
-  }));
-  ipcMain.handle(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, (event, raw: unknown) => result<ArtifactPreviewValue>(async () => {
-    const { document, host } = await human(event), input = record(raw, ['id']);
+  }), IPC.PROJECT.SAVE_HANDOFF_ARTIFACT));
+  ipcMain.handle(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, withHostSender((event, raw: unknown) => result<ArtifactPreviewValue>(async () => {
+    const { document, host } = await human(event as Electron.IpcMainInvokeEvent), input = record(raw, ['id']);
     if (Object.keys(input).length !== 1 || !isArtifactId(input.id)) return invalid();
     const publication = host.previewPublicationCurrent(input.id, () => document.current());
     const value = await host.preview(document, input.id); publication(); document.current(); return value;
-  }));
+  }), IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT));
 }

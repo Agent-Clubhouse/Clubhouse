@@ -21,7 +21,7 @@ vi.mock('../services/annex-client', () => ({
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   app: { getPath: () => path.join(os.tmpdir(), 'clubhouse-test') },
-  BrowserWindow: { getAllWindows: () => [], fromWebContents: vi.fn(() => null) },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
 }));
 
 vi.mock('../services/group-project-registry', () => ({
@@ -119,9 +119,10 @@ import { getBulletinBoard } from '../services/group-project-bulletin';
 import * as annexEventBus from '../services/annex-event-bus';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { registerGroupProjectHandlers, _resetHandlersForTesting } from './group-project-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import * as membershipService from '../services/group-project-membership';
 import * as coverageService from '../services/group-project-coverage';
-import { digestSinceArg } from './validation';
+import { digestSinceArg, HOST_SENDER_REFUSED_ERROR } from './validation';
 import * as annexClient from '../services/annex-client';
 
 type HandlerFn = (...args: unknown[]) => unknown;
@@ -131,9 +132,11 @@ const fakeEvent = { sender: { id: 1 } } as any;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
+  vi.mocked(BrowserWindow.fromWebContents).mockReturnValue({ isDestroyed: () => false } as never);
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: HandlerFn) => {
-    handlers.set(channel, handler);
+    handlers.set(channel, wrapTestHostHandler(handler));
     return undefined as any;
   });
   _resetHandlersForTesting();
@@ -165,7 +168,7 @@ describe('group-project-handlers', () => {
     expect(roleService.outcome).toHaveBeenCalledWith(owner, 'gp', intent.operation, expect.any(Function));
     sender.emit('did-start-navigation');
     expect(() => roleService.submit.mock.calls[0][2]()).toThrow('human_window_required');
-    await expect(getHandler(IPC.GROUP_PROJECT.SET_ROLE)({ sender, senderFrame: {} }, intent)).rejects.toThrow('human_window_required');
+    await expect(async () => getHandler(IPC.GROUP_PROJECT.SET_ROLE)({ sender, senderFrame: {} }, intent)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(roleService.submit).toHaveBeenCalledTimes(1);
   });
 
@@ -175,7 +178,7 @@ describe('group-project-handlers', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? window as never : null);
     const dismiss = vi.mocked(groupProjectHost.dismissUnknown);
     dismiss.mockClear();
-    await expect(getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: {} }, 'gp-1', 'op-1')).rejects.toThrow('human_window_required');
+    await expect(async () => getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: {} }, 'gp-1', 'op-1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(dismiss).not.toHaveBeenCalled();
     await expect(getHandler(IPC.GROUP_PROJECT.DISMISS_UNKNOWN)({ sender, senderFrame: sender.mainFrame }, 'gp-1', 'op-1')).resolves.toBe(true);
     expect(dismiss).toHaveBeenCalledWith('gp-1', 'op-1', expect.any(Function));
@@ -205,7 +208,7 @@ describe('group-project-handlers', () => {
     const operation = '00000000-0000-4000-8000-000000000000';
     it('serves only the original human main frame, with one window scope for every step', async () => {
       const sender = humanWindow(), handler = getHandler(IPC.GROUP_PROJECT.REMOTE_BOARD_RETENTION);
-      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'read', target)).rejects.toThrow('group_board_human_window_required');
+      await expect(async () => handler({ sender, senderFrame: {} }, 'aa:bb', 'read', target)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(annexClient.requestGroupBoard).not.toHaveBeenCalled();
       const event = { sender, senderFrame: sender.mainFrame };
       await handler(event, 'aa:bb', 'read', target);
@@ -241,7 +244,7 @@ describe('group-project-handlers', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? win as never : null);
     const handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_APPLY), target = { groupProjectId: 'gp_scope' }, scope = { level: 'app', reach: 'local' };
     const operation = '00000000-0000-4000-8000-000000000000';
-    await expect(handler({ sender, senderFrame: {} }, 'aa', 'read', { target, scope })).rejects.toThrow('human_window_required');
+    await expect(async () => handler({ sender, senderFrame: {} }, 'aa', 'read', { target, scope })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(annexClient.requestGroupScopeApply).not.toHaveBeenCalled();
     const event = { sender, senderFrame: sender.mainFrame };
     await handler(event, 'aa', 'read', { target, scope });
@@ -261,7 +264,7 @@ describe('group-project-handlers', () => {
     vi.mocked(BrowserWindow.fromWebContents).mockImplementation(contents => contents === sender as unknown ? win as never : null);
     const handler = getHandler(IPC.GROUP_PROJECT.REMOTE_DELETE), target = { groupProjectId: 'gp_delete' };
     const operation = '00000000-0000-4000-8000-000000000000';
-    await expect(handler({ sender, senderFrame: {} }, 'aa', 'read', { target })).rejects.toThrow('human_window_required');
+    await expect(async () => handler({ sender, senderFrame: {} }, 'aa', 'read', { target })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(annexClient.requestGroupDelete).not.toHaveBeenCalled();
     const event = { sender, senderFrame: sender.mainFrame };
     await handler(event, 'aa', 'read', { target });
@@ -285,7 +288,7 @@ describe('group-project-handlers', () => {
     const scope = { level: 'app', reach: 'network' };
     it('serves only a human main frame and forwards exactly the target and scope, changing nothing locally', async () => {
       const sender = humanWindow(), handler = getHandler(IPC.GROUP_PROJECT.REMOTE_SCOPE_PREVIEW);
-      await expect(handler({ sender, senderFrame: {} }, 'aa:bb', 'gp_scope', scope)).rejects.toThrow('group_scope_human_window_required');
+      await expect(async () => handler({ sender, senderFrame: {} }, 'aa:bb', 'gp_scope', scope)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
       expect(annexClient.requestGroupScopePreview).not.toHaveBeenCalled();
       await handler({ sender, senderFrame: sender.mainFrame }, 'aa:bb', 'gp_scope', scope);
       expect(vi.mocked(annexClient.requestGroupScopePreview).mock.calls[0].slice(0, 3)).toEqual(['aa:bb', { groupProjectId: 'gp_scope' }, scope]);

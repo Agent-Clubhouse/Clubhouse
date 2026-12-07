@@ -10,7 +10,11 @@ import { MINIMAL_CHAT_CAPABILITIES } from '../../../../shared/chat';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 const bridge = vi.hoisted(() => ({ runtime: undefined as ChatAgentRuntime | undefined, events: [] as ChatEvent[], handlers: new Map<string, Handler>() }));
-vi.mock('electron', () => ({ ipcMain: { handle: (name: string, fn: Handler) => bridge.handlers.set(name, fn) }, app: { getPath: () => '/synthetic-no-read', isPackaged: false } }));
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: () => ({ isDestroyed: () => false }) },
+  ipcMain: { handle: (name: string, fn: Handler) => bridge.handlers.set(name, fn) },
+  app: { getPath: () => '/synthetic-no-read', isPackaged: false },
+}));
 vi.mock('../../../../main/services/agent-runtime', () => ({ getAgentRuntime: () => bridge.runtime, onChatEvent: () => () => {}, readChatTranscript: vi.fn(), listChatSessions: vi.fn() }));
 vi.mock('../../../../main/services/agent-runtime/chat-transcript', () => ({ appendChatEvent: async (e: ChatEvent) => { bridge.events.push(e); }, readChatTranscript: async () => [] }));
 vi.mock('../../../../main/services/agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
@@ -26,6 +30,7 @@ vi.mock('../../../../main/services/experimental-settings', () => ({ getSettings:
 import { resolveRuntimeMode } from '../../../../main/services/chat-runtime-settings';
 import { ExperimentalSettingsView } from '../../../features/settings/ExperimentalSettingsView';
 import { registerChatHandlers } from '../../../../main/ipc/chat-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from '../../../../main/ipc/__test-utils__/mock-host-event';
 import { ChatAgentRuntime } from '../../../../main/services/agent-runtime/chat-runtime';
 import { FakeChatDriver } from '../../../../main/services/agent-runtime/fake-chat-driver';
 import { CopilotSdkChatDriver } from '../../../../main/chat/copilot/driver';
@@ -42,13 +47,14 @@ import { useChatDraftStore, type ChatActions } from './useChatSession';
 const agent: Agent = { id: 'steering-fixture', projectId: 'p', name: 'fixture', kind: 'durable', status: 'running', color: 'blue' };
 const runtimes: ChatAgentRuntime[] = [];
 beforeEach(() => {
+  installTestHostEntryUrl();
   bridge.events = [];
   preferences.flags = {}; preferences.saved = {};
   bridge.handlers.clear();
   useChatDraftStore.setState({ drafts: {}, attachments: {} });
   registerChatHandlers();
-  window.clubhouse.chat.sendMessage = (id, text, delivery) => bridge.handlers.get(IPC.CHAT.SEND_MESSAGE)!({}, id, text, delivery) as ReturnType<typeof window.clubhouse.chat.sendMessage>;
-  window.clubhouse.chat.interrupt = (id) => bridge.handlers.get(IPC.CHAT.INTERRUPT)!({}, id) as Promise<void>;
+  window.clubhouse.chat.sendMessage = (id, text, delivery) => bridge.handlers.get(IPC.CHAT.SEND_MESSAGE)!(createMockHostEvent(), id, text, delivery) as ReturnType<typeof window.clubhouse.chat.sendMessage>;
+  window.clubhouse.chat.interrupt = (id) => bridge.handlers.get(IPC.CHAT.INTERRUPT)!(createMockHostEvent(), id) as Promise<void>;
 });
 afterEach(async () => { cleanup(); for (const runtime of runtimes.splice(0)) await runtime.stop(); });
 

@@ -17,29 +17,31 @@
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { goobersService, validateInstanceRoot } from '../services/goobers-service';
-import { withValidatedArgs, stringArg, objectArg, ArgValidator } from './validation';
+import { withHostSender, withValidatedArgs, stringArg, objectArg, ArgValidator } from './validation';
 import type { RunListQuery } from '../../shared/goobers-types';
 
 type IpcHandlerFn<Args extends unknown[], Result> = (event: Electron.IpcMainInvokeEvent, ...args: Args) => Result;
 
-/** Runs the platform gate before anything else, including arg validation. */
+/** Runs host-sender guard, then platform gate before anything else, including arg validation. */
 function platformGated<Args extends unknown[], Result>(
   handler: IpcHandlerFn<Args, Result>,
+  channel: string,
 ): IpcHandlerFn<Args, Result | ReturnType<typeof goobersService.unsupportedPlatform>> {
-  return (event, ...args) => {
+  return withHostSender((event, ...args) => {
     if (!goobersService.isSupportedPlatform) {
       return goobersService.unsupportedPlatform();
     }
-    return handler(event, ...args);
-  };
+    return handler(event as Electron.IpcMainInvokeEvent, ...args);
+  }, channel) as IpcHandlerFn<Args, Result | ReturnType<typeof goobersService.unsupportedPlatform>>;
 }
 
-/** `withValidatedArgs` composed behind the platform gate. */
+/** `withValidatedArgs` composed behind the host-sender and platform gates. */
 function gatedHandler<Arg, Result>(
   validator: ArgValidator<Arg>,
   handler: IpcHandlerFn<[Arg], Result>,
+  channel: string,
 ) {
-  return platformGated(withValidatedArgs<[Arg], Result>([validator], handler));
+  return platformGated(withValidatedArgs<[Arg], Result>([validator], handler), channel);
 }
 
 function validateRunListQuery(value: RunListQuery, argName: string): void {
@@ -58,33 +60,35 @@ export function registerGoobersHandlers(): void {
   ipcMain.handle(IPC.GOOBERS.GET_STATE, platformGated(() => {
     goobersService.subscribe();
     return goobersService.getState();
-  }));
+  }, IPC.GOOBERS.GET_STATE));
 
   ipcMain.handle(IPC.GOOBERS.VALIDATE_ROOT, gatedHandler(
     objectArg<{ path: string }>({ validate: (v, argName) => { stringArg()(v.path, `${argName}.path`); } }),
     async (_event, args) => validateInstanceRoot(args.path),
+    IPC.GOOBERS.VALIDATE_ROOT,
   ));
 
   ipcMain.handle(IPC.GOOBERS.CONNECT, platformGated(async () => {
     return goobersService.connect();
-  }));
+  }, IPC.GOOBERS.CONNECT));
 
   ipcMain.handle(IPC.GOOBERS.DISCONNECT, platformGated(() => {
     return goobersService.disconnect();
-  }));
+  }, IPC.GOOBERS.DISCONNECT));
 
   ipcMain.handle(IPC.GOOBERS.LIST_RUNS, gatedHandler(
     objectArg<RunListQuery>({ optional: true, validate: validateRunListQuery }),
     async (_event, args) => goobersService.listRuns(args ?? {}),
+    IPC.GOOBERS.LIST_RUNS,
   ));
 
   ipcMain.handle(IPC.GOOBERS.DAEMON_START, platformGated(async () => {
     // Mutating — gated on `manageDaemon` inside daemonStart() itself.
     return goobersService.daemonStart();
-  }));
+  }, IPC.GOOBERS.DAEMON_START));
 
   ipcMain.handle(IPC.GOOBERS.DAEMON_STOP, platformGated(async () => {
     // Mutating — gated on `manageDaemon` inside daemonStop() itself.
     return goobersService.daemonStop();
-  }));
+  }, IPC.GOOBERS.DAEMON_STOP));
 }

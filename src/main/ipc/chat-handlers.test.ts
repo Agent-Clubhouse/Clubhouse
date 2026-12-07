@@ -67,6 +67,8 @@ import { retryAgentHandshake } from '../services/agent-runtime/handshake-retry';
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerChatHandlers, RICH_CHAT_CALLS_GLOBAL, RICH_CHAT_CHANNELS } from './chat-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { listChatSessions, readChatTranscript } from '../services/agent-runtime';
 import { clearStagedAttachments } from '../services/agent-runtime/chat-attachments';
 import { getAgentRuntimeInfo } from '../services/agent-runtime/runtime-info';
@@ -75,8 +77,8 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 9]);
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 let handlers: Map<string, Handler>;
 let dir: string;
-const mainFrame = { name: 'top' };
-const appWindow = { mainFrame };
+const mainFrame = { name: 'top', url: TEST_HOST_ENTRY_URL };
+const appWindow = { mainFrame, isDestroyed: () => false, getType: () => 'window' };
 /** An invoke from the top frame of a Clubhouse window, unless overridden. */
 const fromWindow = { sender: appWindow, senderFrame: mainFrame };
 // Argument validation throws synchronously; async turns that into a rejection.
@@ -85,6 +87,7 @@ const call = (channel: string, ...args: unknown[]) => callFrom(fromWindow, chann
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-handlers-'));
   paths.userData = path.join(dir, 'userData');
   runtime.caps = { ...MINIMAL_CHAT_CAPABILITIES, images: true };
@@ -106,8 +109,8 @@ describe('explicit local handshake recovery IPC', () => {
     await expect(call(IPC.CHAT.RETRY_HANDSHAKE, '', 'a')).rejects.toThrow();
   });
   it('refuses iframes and non-app callers before any probe resolution', async () => {
-    await expect(callFrom({}, IPC.CHAT.RETRY_HANDSHAKE, '/project', 'a')).rejects.toThrow('local Clubhouse window');
-    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.RETRY_HANDSHAKE, '/project', 'a')).rejects.toThrow('local Clubhouse window');
+    await expect(callFrom({}, IPC.CHAT.RETRY_HANDSHAKE, '/project', 'a')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.RETRY_HANDSHAKE, '/project', 'a')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     expect(retryAgentHandshake).not.toHaveBeenCalled();
   });
 });
@@ -155,7 +158,14 @@ describe('chat handlers: rich call counts (unpackaged test seam, #2491)', () => 
   it('counts a call before validation and the flag check, including ones that fail', async () => {
     await call(IPC.CHAT.STAT_PATHS, 'agent-1', ['/tmp/a.txt']).catch(() => {});
     await expect(call(IPC.CHAT.READ_MEDIA, 'agent-1', 'not-a-ref')).rejects.toThrow(/media reference/);
-    await expect(callFrom({ sender: {}, senderFrame: {} }, IPC.CHAT.FETCH_REMOTE_IMAGE, 'https://example.com/a.png')).rejects.toThrow();
+    await expect(callFrom({ sender: {}, senderFrame: {} }, IPC.CHAT.FETCH_REMOTE_IMAGE, 'https://example.com/a.png')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    expect(counts()[IPC.CHAT.FETCH_REMOTE_IMAGE]).toBe(0);
+    richContent.on = false;
+    try {
+      await expect(call(IPC.CHAT.FETCH_REMOTE_IMAGE, 'https://example.com/a.png')).rejects.toThrow('Rich chat content is off');
+    } finally {
+      richContent.on = true;
+    }
     await call(IPC.CHAT.SEND_MESSAGE, 'agent-1', 'hi').catch(() => {});
     expect(counts()).toMatchObject({ [IPC.CHAT.STAT_PATHS]: 1, [IPC.CHAT.READ_MEDIA]: 1, [IPC.CHAT.FETCH_REMOTE_IMAGE]: 1, [IPC.CHAT.READ_FILE_PREVIEW]: 0 });
     expect(counts()).not.toHaveProperty(IPC.CHAT.SEND_MESSAGE);
@@ -214,10 +224,10 @@ describe('chat handlers: attachments', () => {
     const notes = path.join(dir, 'notes.md');
     fs.writeFileSync(notes, 'x');
     await expect(callFrom({ sender: appWindow, senderFrame: { name: 'iframe' } }, IPC.CHAT.STAGE_ATTACHMENT, 'agent-1', { path: notes }))
-      .rejects.toThrow(/Clubhouse window/);
+      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     const webview = { mainFrame: {} };
     await expect(callFrom({ sender: webview, senderFrame: webview.mainFrame }, IPC.CHAT.STAGE_ATTACHMENT, 'agent-1', { path: notes }))
-      .rejects.toThrow(/Clubhouse window/);
+      .rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   });
 
   it('caps pasted bytes before staging, and saves nothing for a paste the agent cannot take', async () => {
@@ -445,7 +455,7 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(remoteHandshake).toHaveBeenCalledWith('host-a', 'agent');
     expect(retryAgentHandshake).not.toHaveBeenCalled();
     await expect(call(IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', 'remote||host-a')).rejects.toThrow('remote image target');
-    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', id)).rejects.toThrow('local Clubhouse window');
+    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.RETRY_HANDSHAKE, 'remote||host-a||proj', id)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   });
   it('keeps the rich content gate around remote file reads and image imports, before and after the host answers (#4668)', async () => {
     richContent.on = false;
@@ -480,8 +490,8 @@ describe('remote image IPC never resolves a controller-local path', () => {
     expect(clipboardWrite).not.toHaveBeenCalled(); richContent.on = true;
   });
   it('retains top-frame, flag and ref validation before remote IO', async () => {
-    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.READ_MEDIA, id, ref)).rejects.toThrow('Clubhouse window');
-    await expect(callFrom({}, IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), imagesAllowed: true })).rejects.toThrow('Clubhouse window');
+    await expect(callFrom({ sender: appWindow, senderFrame: {} }, IPC.CHAT.READ_MEDIA, id, ref)).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
+    await expect(callFrom({}, IPC.CHAT.STAGE_ATTACHMENT, id, { data: new Uint8Array(PNG), imagesAllowed: true })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
     await expect(call(IPC.CHAT.READ_MEDIA, id, '../../secret')).rejects.toThrow('media reference');
     richContent.on = false;
     await expect(call(IPC.CHAT.READ_MEDIA, id, ref)).rejects.toThrow('off');

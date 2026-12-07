@@ -9,10 +9,13 @@ import { BrowserWindow, dialog, ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { HandoffArtifactError } from '../services/handoff-artifact-errors';
 import { registerHandoffArtifactHandlers } from './handoff-artifact-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 const machine = Array(32).fill('aa').join(':'), id = '11111111-1111-4111-8111-111111111111';
 let handlers: Map<string, (...args: any[]) => Promise<any>>, sender: EventEmitter & any, event: any;
 beforeEach(() => {
-  fixture.identity = 'local-original'; sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) });
+  installTestHostEntryUrl();
+  fixture.identity = 'local-original'; sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: vi.fn(() => false), getType: () => 'window' });
   fixture.window = { isDestroyed: vi.fn(() => false) }; event = { sender, senderFrame: sender.mainFrame }; handlers = new Map();
   vi.mocked(ipcMain.handle).mockImplementation((channel, callback) => { handlers.set(channel, callback); }); registerHandoffArtifactHandlers();
   fixture.host.previewPublicationCurrent.mockImplementation(() => () => {});
@@ -33,7 +36,7 @@ it.each(['foreign-frame', 'no-window', 'destroyed-window', 'destroyed-sender'])(
   if (mode === 'no-window') fixture.window = null;
   if (mode === 'destroyed-window') fixture.window.isDestroyed.mockReturnValue(true);
   if (mode === 'destroyed-sender') sender.isDestroyed.mockReturnValue(true);
-  expect(await pick()).toMatchObject({ ok: false, error: { code: 'refused' } }); expect(dialog.showOpenDialog).not.toHaveBeenCalled(); expect(fixture.host.pick).not.toHaveBeenCalled();
+  await expect(async () => pick()).rejects.toThrow(HOST_SENDER_REFUSED_ERROR); expect(dialog.showOpenDialog).not.toHaveBeenCalled(); expect(fixture.host.pick).not.toHaveBeenCalled();
 });
 it.each([{ action: 'pick', source: '/renderer/path' }, { action: 'offer', reference: 'b'.repeat(64), machine, agentId: 'inherited' }, { action: 'save', id }, { action: 'cancel', id, reference: 'b'.repeat(64) }])('refuses extra or mixed shape %j without dispatch', async raw => {
   expect(await pick(raw)).toMatchObject({ ok: false, error: { code: 'invalid' } }); expect(fixture.host.pick).not.toHaveBeenCalled(); expect(fixture.host.offer).not.toHaveBeenCalled(); expect(fixture.host.cancel).not.toHaveBeenCalled();
@@ -87,7 +90,7 @@ it.each([{ action: 'decline', id, path: '/untrusted' }, { action: 'decline' }, {
 });
 it('refuses a foreign-frame decline before service access', async () => {
   event.senderFrame = {};
-  expect(await invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'decline', id })).toMatchObject({ ok: false, error: { code: 'refused' } });
+  await expect(async () => invoke(IPC.PROJECT.SAVE_HANDOFF_ARTIFACT, { action: 'decline', id })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   expect(fixture.host.decline).not.toHaveBeenCalled();
 });
 
@@ -99,6 +102,6 @@ it('prepares a preview only through an actual human main frame and rejects calle
   }
   expect(fixture.host.preview).toHaveBeenCalledTimes(1);
   event.senderFrame = {} as never;
-  expect(await invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, { id })).toMatchObject({ ok: false, error: { code: 'refused' } });
+  await expect(async () => invoke(IPC.PROJECT.PREVIEW_HANDOFF_ARTIFACT, { id })).rejects.toThrow(HOST_SENDER_REFUSED_ERROR);
   expect(fixture.host.preview).toHaveBeenCalledTimes(1);
 });

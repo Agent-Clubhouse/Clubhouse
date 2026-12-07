@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn() },
 }));
 
@@ -26,6 +27,7 @@ vi.mock('../services/goobers-service', () => ({
 import { ipcMain } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerGoobersHandlers } from './goobers-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from './__test-utils__/mock-host-event';
 import { validateInstanceRoot } from '../services/goobers-service';
 
 type HandlerFn = (event: unknown, ...args: unknown[]) => unknown;
@@ -33,6 +35,7 @@ const handlers = new Map<string, HandlerFn>();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  installTestHostEntryUrl();
   handlers.clear();
   goobersServiceMock.isSupportedPlatform = true;
   vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: HandlerFn) => {
@@ -47,7 +50,7 @@ function getHandler(channel: string): HandlerFn {
   return h;
 }
 
-const fakeEvent = {} as unknown;
+const fakeEvent = createMockHostEvent() as unknown;
 
 describe('goobers-handlers', () => {
   describe('registration', () => {

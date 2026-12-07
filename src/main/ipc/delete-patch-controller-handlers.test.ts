@@ -10,6 +10,8 @@ import { RemoteDeletePatchClient } from '../services/remote-delete-patch-client'
 import { deletePatchExecutorEnabled } from '../services/delete-patch-receipt';
 import { peerAgreedFeature } from '../services/annex-control';
 import { registerDeletePatchControllerHandlers } from './delete-patch-controller-handlers';
+import { HOST_SENDER_REFUSED_ERROR } from './validation';
+import { installTestHostEntryUrl, TEST_HOST_ENTRY_URL } from './__test-utils__/mock-host-event';
 import { DeletePatchControllerRegistry } from './delete-patch-controller-registry';
 import { deletePatchPreviewFixture, deletePatchOutcomeFixture } from '../../shared/__test-utils__/delete-patch-fixture';
 const f = vi.hoisted(() => ({ capture: vi.fn(), window: { isDestroyed: vi.fn(() => false) } }));
@@ -20,7 +22,7 @@ vi.mock('../services/annex-client', () => ({ captureDeletePatchControllerClient:
 vi.mock('../services/delete-patch-artifact-host', () => ({ deletePatchArtifactRoot: () => '/private/retention' }));
 vi.mock('node:fs/promises', () => ({ realpath: vi.fn(async p => p), writeFile: vi.fn(async () => {}) }));
 const events: IpcMainInvokeEvent[] = [];
-function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: vi.fn(() => false) }), event = { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; events.push(event); return event; }
+function event() { const sender = Object.assign(new EventEmitter(), { mainFrame: { url: TEST_HOST_ENTRY_URL }, isDestroyed: vi.fn(() => false), getType: () => 'window' }), event = { sender, senderFrame: sender.mainFrame } as unknown as IpcMainInvokeEvent; events.push(event); return event; }
 function handle(channel: string) { return vi.mocked(ipcMain.handle).mock.calls.find(([name]) => name === channel)![1]; }
 const reply = (body: unknown, status = 200) => ({ status, body: Buffer.from(JSON.stringify(body)) });
 function host(reviewWallSkew = 0) {
@@ -49,7 +51,7 @@ function host(reviewWallSkew = 0) {
   return { reviews, bytes, request, advanceReview: (ms: number) => { reviewMono += ms; }, replace: () => { pairing = {}; }, reconnect: () => { generation++; } };
 }
 beforeEach(() => {
-  vi.clearAllMocks(); vi.mocked(deletePatchExecutorEnabled).mockReturnValue(true); vi.mocked(peerAgreedFeature).mockReturnValue(true); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
+  vi.clearAllMocks(); installTestHostEntryUrl(); vi.mocked(deletePatchExecutorEnabled).mockReturnValue(true); vi.mocked(peerAgreedFeature).mockReturnValue(true); f.window.isDestroyed.mockReturnValue(false); vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(f.window as never); vi.mocked(BrowserWindow.getFocusedWindow).mockReturnValue(f.window as never);
   vi.mocked(fs.realpath).mockImplementation(async p => p as string); vi.mocked(fs.writeFile).mockResolvedValue(); vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: '/person/selected.patch' }); registerDeletePatchControllerHandlers();
 });
 afterEach(() => { for (const e of events.splice(0)) e.sender.emit('destroyed'); });
@@ -61,7 +63,7 @@ it('registers the six narrow main-frame entries and keeps negotiation read-only'
 });
 it.each(['subframe', 'unowned', 'destroyed'] as const)('refuses %s before any host request or native UI', async kind => {
   const h = host(), e = event(); if (kind === 'subframe') Object.assign(e, { senderFrame: {} }); if (kind === 'unowned') vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(null); if (kind === 'destroyed') vi.mocked(e.sender.isDestroyed).mockReturnValue(true);
-  await expect(handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).rejects.toThrow('controller_unavailable'); await expect(handle(channels.DELETE_PATCH_PREPARE)(e, 'selected-host', deletePatchPreviewFixture().selection, 'intent-1')).rejects.toThrow('controller_unavailable'); expect(h.request).not.toHaveBeenCalled(); expect(dialog.showSaveDialog).not.toHaveBeenCalled();
+  await expect(async () => handle(channels.DELETE_PATCH_SUPPORT)(e, 'selected-host')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR); await expect(async () => handle(channels.DELETE_PATCH_PREPARE)(e, 'selected-host', deletePatchPreviewFixture().selection, 'intent-1')).rejects.toThrow(HOST_SENDER_REFUSED_ERROR); expect(h.request).not.toHaveBeenCalled(); expect(dialog.showSaveDialog).not.toHaveBeenCalled();
 });
 it('uses the held digest exactly once; a different window cannot redeem the intent or its artifacts', async () => {
   const h = host(), e = event(), p = await prepared(h, e), outcome = await p.submit(); await expect(p.submit()).rejects.toThrow('controller_unavailable');

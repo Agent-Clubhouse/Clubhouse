@@ -60,7 +60,7 @@ import { dispatcherWireBindingSource, watchDispatcherWires } from '../services/d
 import { watchAgentCards } from '../services/dispatcher/dispatcher-agent-cards-watch';
 import { dispatcherConnectionSource, isRemovalUnsaved, listDispatcherLinksForUser, watchDispatcherConnections } from '../services/dispatcher-connections';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
-import { withValidatedArgs, stringArg, objectArg, arrayArg, booleanArg } from './validation';
+import { stringArg, objectArg, arrayArg, booleanArg, withHostSender, withHostValidatedArgs } from './validation';
 import { listConnectionSources, removeConnectionSource } from '../services/connection-sources';
 import type { ConnectionSourceKind } from '../../shared/connection-sources';
 import { migrateDispatcherLinkTools } from '../services/dispatcher-controls';
@@ -192,11 +192,11 @@ export function registerMcpBindingHandlers(): void {
     broadcastBindingsChanged();
   });
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_BINDINGS, () => {
+  ipcMain.handle(IPC.MCP_BINDING.GET_BINDINGS, withHostSender(() => {
     return bindingManager.getAllBindings();
-  });
+  }, IPC.MCP_BINDING.GET_BINDINGS));
 
-  ipcMain.handle(IPC.MCP_BINDING.BIND, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.BIND, withHostValidatedArgs(
     [stringArg(), objectArg<{ targetId: string; targetKind: string; label: string; agentName?: string; targetName?: string; projectName?: string }>(), stringArg({ optional: true })],
     (event, agentId, target, cause): McpBindResult | Promise<McpBindResult> => {
       assertCallerIsAppWindow(event);
@@ -237,10 +237,10 @@ export function registerMcpBindingHandlers(): void {
           broadcastBindingsChanged();
         },
       });
-    },
+    }, IPC.MCP_BINDING.BIND,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.UNBIND, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.UNBIND, withHostValidatedArgs(
     [stringArg(), stringArg(), stringArg({ optional: true })],
     (event, agentId, targetId, cause): McpUnbindResult | Promise<McpUnbindResult> => {
       assertCallerIsAppWindow(event);
@@ -271,35 +271,35 @@ export function registerMcpBindingHandlers(): void {
       appLog('core:mcp', 'info', 'Binding removed', { meta: { agentId, targetId } });
       return excluding.then(() => isRemovalUnsaved({ agentId: agentId as string, targetId: targetId as string }))
         .then((removalNotSaved) => ({ kept: false, ...(removalNotSaved && { removalNotSaved }) }));
-    },
+    }, IPC.MCP_BINDING.UNBIND,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.LIST_CARD_TARGETS, withValidatedArgs([stringArg({ maxLength: 200 })], async (event, agentId) => {
+  ipcMain.handle(IPC.MCP_BINDING.LIST_CARD_TARGETS, withHostValidatedArgs([stringArg({ maxLength: 200 })], async (event, agentId) => {
     assertCallerIsAppWindow(event);
     return listConnectionPickerTargets(agentId as string);
-  }));
-  ipcMain.handle(IPC.MCP_BINDING.ADD_CARD_CONNECTION, withValidatedArgs([objectArg()], async (event, request) => {
+  }, IPC.MCP_BINDING.LIST_CARD_TARGETS));
+  ipcMain.handle(IPC.MCP_BINDING.ADD_CARD_CONNECTION, withHostValidatedArgs([objectArg()], async (event, request) => {
     assertCallerIsAppWindow(event);
     await addCardConnection(request as AddCardConnection);
-  }));
-  ipcMain.handle(IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, withValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), stringArg({ maxLength: 30 })], async (event, agentId, address, kind) => {
+  }, IPC.MCP_BINDING.ADD_CARD_CONNECTION));
+  ipcMain.handle(IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE, withHostValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), stringArg({ maxLength: 30 })], async (event, agentId, address, kind) => {
     assertCallerIsAppWindow(event);
     if (kind !== 'user_link' && kind !== 'card_link' && kind !== 'tool_link') throw new Error('That connection source cannot be removed here.');
     await removeSourceAcrossMachines(agentId as string, address as string, kind);
-  }));
+  }, IPC.MCP_BINDING.REMOVE_REMOTE_SOURCE));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, (event) => {
+  ipcMain.handle(IPC.MCP_BINDING.GET_TOOL_CONNECTIONS, withHostSender((event) => {
     assertCallerIsAppWindow(event);
     return listSoleOwnedPairs(ORCHESTRATOR_CONNECTION_SOURCE_ID);
-  });
+  }, IPC.MCP_BINDING.GET_TOOL_CONNECTIONS));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, (event) => {
+  ipcMain.handle(IPC.MCP_BINDING.GET_DISPATCHER_LINKS, withHostSender((event) => {
     assertCallerIsAppWindow(event);
     return listDispatcherLinksForUser({ strict: true });
-  });
+  }, IPC.MCP_BINDING.GET_DISPATCHER_LINKS));
 
   // Agents across machines (#3064): the user connects an agent here with one on another machine.
-  ipcMain.handle(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), objectArg({ optional: true })],
     async (event, agentId, address, options) => {
       assertCallerIsAppWindow(event);
@@ -308,17 +308,17 @@ export function registerMcpBindingHandlers(): void {
         twoWay: o.twoWay === true,
         ...(typeof o.name === 'string' && o.name.length <= 200 && { name: o.name }),
       });
-    },
+    }, IPC.MCP_BINDING.CONNECT_ACROSS_MACHINES,
   ));
-  ipcMain.handle(IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 }), booleanArg(), arrayArg(stringArg({ maxLength: 100 }), { maxLength: 50 })],
     async (event, agentId, address, outgoing, tools) => {
       assertCallerIsAppWindow(event);
       await setToolsAcrossMachines(agentId as string, address as string, outgoing as boolean, tools as string[]);
-    },
+    }, IPC.MCP_BINDING.SET_TOOLS_ACROSS_MACHINES,
   ));
   // Only a person in this computer's own window turns a connection back on after its computer was removed or paired again.
-  ipcMain.handle(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 400 })],
     (event, agentId, address) => {
       assertCallerIsAppWindow(event);
@@ -327,42 +327,42 @@ export function registerMcpBindingHandlers(): void {
       if (!machine) throw new Error('That connection is not with another computer.');
       reenableRemoteConnection(agentId as string, machine, remoteAgentId);
       void auditChanged('agent', 'agent.mcp_binding.link', agentId as string);
-    },
+    }, IPC.MCP_BINDING.REENABLE_ACROSS_MACHINES,
   ));
   // Connection permissions (D129, #2972): the user's own surface.
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GRANTS, withValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
+  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GRANTS, withHostValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
     assertCallerIsAppWindow(event);
     return listConnectionDirectionsForInspection(agentId as string);
-  }));
-  ipcMain.handle(IPC.MCP_BINDING.MAKE_TWO_WAY, withValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, fromId, toId) => {
+  }, IPC.MCP_BINDING.GET_CONNECTION_GRANTS));
+  ipcMain.handle(IPC.MCP_BINDING.MAKE_TWO_WAY, withHostValidatedArgs([stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 })], async (event, fromId, toId) => {
     assertCallerIsAppWindow(event);
     void auditChanged('agent', 'agent.mcp_binding.link', fromId as string);
     await makeTwoWay(fromId as string, toId as string);
-  }));
+  }, IPC.MCP_BINDING.MAKE_TWO_WAY));
 
-  ipcMain.handle(IPC.MCP_BINDING.SET_LOCAL_WAKE, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.SET_LOCAL_WAKE, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), booleanArg()],
     async (event, fromId, toId, on) => {
       assertCallerIsAppWindow(event);
       void auditChanged('agent', 'agent.mcp_binding.disabled_tools', fromId as string);
       await setLocalWake(fromId as string, toId as string, on as boolean);
-    },
+    }, IPC.MCP_BINDING.SET_LOCAL_WAKE,
   ));
 
   // Connection sources (#2744): the user's own surface.
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_SOURCES, withValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
+  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_SOURCES, withHostValidatedArgs([stringArg({ maxLength: 200 })], (event, agentId) => {
     assertCallerIsAppWindow(event);
     return listConnectionSources(agentId as string);
-  }));
-  ipcMain.handle(IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, withValidatedArgs(
+  }, IPC.MCP_BINDING.GET_CONNECTION_SOURCES));
+  ipcMain.handle(IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE, withHostValidatedArgs(
     [stringArg({ maxLength: 200 }), stringArg({ maxLength: 200 }), stringArg({ maxLength: 40 })],
     (event, agentId, targetId, kind) => {
       assertCallerIsAppWindow(event);
       return removeConnectionSource(agentId as string, targetId as string, kind as ConnectionSourceKind);
-    },
+    }, IPC.MCP_BINDING.REMOVE_CONNECTION_SOURCE,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.SET_INSTRUCTIONS, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.SET_INSTRUCTIONS, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<Record<string, string>>()],
     (event, agentId, targetId, instructions) => {
       assertCallerIsAppWindow(event);
@@ -379,43 +379,43 @@ export function registerMcpBindingHandlers(): void {
       // Canvas hydration cannot replace the shared editor's saved directional override.
       bindingManager.restoreInstructions(agentId as string, targetId as string, instructions as Record<string, string>);
       appLog('core:mcp', 'info', 'Binding instructions updated', { meta: { agentId, targetId } });
-    },
+    }, IPC.MCP_BINDING.SET_INSTRUCTIONS,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (event, agentId, targetId) => {
       assertCallerIsAppWindow(event);
       return getConnectionGuidance(agentId as string, targetId as string);
-    },
+    }, IPC.MCP_BINDING.GET_CONNECTION_GUIDANCE,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<SaveConnectionGuidance>()],
     (event, agentId, targetId, request) => {
       assertCallerIsAppWindow(event);
       assertNotPluginBinding(agentId as string, targetId as string);
       return saveConnectionGuidance(agentId as string, targetId as string, request as SaveConnectionGuidance);
-    },
+    }, IPC.MCP_BINDING.SAVE_CONNECTION_GUIDANCE,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE, withHostValidatedArgs(
     [stringArg(), stringArg(), objectArg<Record<string, string>>()],
     (event, agentId, targetId, instructions) => {
       assertCallerIsAppWindow(event);
       return previewConnectionGuidance(agentId as string, targetId as string, instructions as Record<string, string>);
-    },
+    }, IPC.MCP_BINDING.PREVIEW_CONNECTION_GUIDANCE,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (event, agentId, targetId) => {
       assertCallerIsAppWindow(event);
       return getConnectionGuidanceCatalog(agentId as string, targetId as string);
-    },
+    }, IPC.MCP_BINDING.GET_CONNECTION_TOOL_CATALOG,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.SET_DISABLED_TOOLS, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.SET_DISABLED_TOOLS, withHostValidatedArgs(
     [stringArg(), stringArg(), arrayArg(stringArg()), objectArg<{ restore?: boolean; start?: boolean }>({ optional: true })],
     (event, agentId, targetId, disabledTools, options) => {
       assertCallerIsAppWindow(event);
@@ -431,29 +431,29 @@ export function registerMcpBindingHandlers(): void {
       const opts = options as { restore?: boolean; start?: boolean } | undefined;
       return applyConnectionTools(agentId as string, targetId as string, disabledTools as string[], { restore: opts?.restore === true, start: opts?.start === true })
         .then(() => { appLog('core:mcp', 'info', 'Binding disabled tools updated', { meta: { agentId, targetId, disabledTools } }); });
-    },
+    }, IPC.MCP_BINDING.SET_DISABLED_TOOLS,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.GET_AGENT_CONNECTION, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.GET_AGENT_CONNECTION, withHostValidatedArgs(
     [stringArg()],
     (event, agentId) => {
       assertCallerIsAppWindow(event);
       return bridgeServer.getAgentConnection(agentId as string);
-    },
+    }, IPC.MCP_BINDING.GET_AGENT_CONNECTION,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.REGISTER_WEBVIEW, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.REGISTER_WEBVIEW, withHostValidatedArgs(
     [stringArg(), stringArg()],
     (_event, widgetId, webContentsId) => {
       return registerWebview(widgetId as string, parseInt(webContentsId as string, 10));
-    },
+    }, IPC.MCP_BINDING.REGISTER_WEBVIEW,
   ));
 
-  ipcMain.handle(IPC.MCP_BINDING.UNREGISTER_WEBVIEW, withValidatedArgs(
+  ipcMain.handle(IPC.MCP_BINDING.UNREGISTER_WEBVIEW, withHostValidatedArgs(
     [stringArg()],
     (_event, widgetId) => {
       unregisterWebview(widgetId as string);
-    },
+    }, IPC.MCP_BINDING.UNREGISTER_WEBVIEW,
   ));
 }
 

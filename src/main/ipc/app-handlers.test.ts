@@ -27,6 +27,7 @@ vi.mock('electron', () => ({
       setTitleBarOverlay: vi.fn(),
     })),
     getAllWindows: vi.fn(() => []),
+    fromWebContents: vi.fn(() => ({ isDestroyed: () => false })),
   },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
   clipboard: { readText: vi.fn(() => 'native clipboard text') },
@@ -188,6 +189,7 @@ vi.mock('../services/agent-config', () => ({
 import { app, BrowserWindow, clipboard, ipcMain, nativeImage, shell } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { registerAppHandlers } from './app-handlers';
+import { installTestHostEntryUrl, wrapTestHostHandler } from './__test-utils__/mock-host-event';
 import { applyUpdateRestart } from '../services/update-restart-service';
 import { resetAppShutdownForTests } from '../services/app-shutdown';
 import { agentWorkOpen, launchesOpen } from '../services/launch-gate';
@@ -223,16 +225,17 @@ describe('app-handlers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    installTestHostEntryUrl();
     // The shutdown runs once per app; each test is a fresh app.
     resetAppShutdownForTests();
     vi.mocked(autoUpdateService.getStatus).mockReturnValue({ state: 'idle' } as never);
     handleHandlers = new Map();
     onHandlers = new Map();
     vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: any) => {
-      handleHandlers.set(channel, handler);
+      handleHandlers.set(channel, wrapTestHostHandler(handler));
     });
     vi.mocked(ipcMain.on).mockImplementation(((channel: string, handler: any) => {
-      onHandlers.set(channel, handler);
+      onHandlers.set(channel, wrapTestHostHandler(handler));
     }) as any);
     registerAppHandlers();
   });
