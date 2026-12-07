@@ -420,6 +420,15 @@ const { suiteCredentials, request, startAndPair, asUnpaired } = createAnnexServe
   annexTls,
 });
 
+/** Both listeners bind before their ports are published, so these ports are the startup-ready signal. */
+async function waitForListeners(): Promise<void> {
+  await vi.waitFor(() => {
+    const status = annexServer.getStatus();
+    expect(status.port).toBeGreaterThan(0);
+    expect(status.pairingPort).toBeGreaterThan(0);
+  }, { timeout: 10_000 });
+}
+
 describe('annex-server', () => {
   beforeEach(() => {
     vi.mocked(annexNetworkProfile).mockImplementation((_env, loopbackOnly) => ({ host: '127.0.0.1', advertise: !loopbackOnly }));
@@ -538,7 +547,7 @@ describe('annex-server', () => {
       vi.mocked(agentConfigModule.agentIconFilePath).mockImplementation(filePath);
       vi.mocked(projectStore.iconFilePath).mockImplementation(filePath);
       annexServer.start();
-      await new Promise((r) => setTimeout(r, 100));
+      await waitForListeners();
     });
 
     afterEach(() => {
@@ -769,7 +778,7 @@ describe('annex-server', () => {
         expect(vi.mocked(projectStore.list).mock.calls.length).toBe(before);
 
         annexServer.start();
-        await new Promise((r) => setTimeout(r, 50));
+        await waitForListeners();
         const ws = await connected();
         projectsChanged()();
         await vi.waitFor(() => expect(refreshes(ws)).toBe(1));
@@ -1251,7 +1260,7 @@ describe('annex-server', () => {
       vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
       vi.mocked(projectStore.list).mockReturnValue([] as never);
       annexServer.start();
-      await new Promise((r) => setTimeout(r, 50));
+      await waitForListeners();
     });
 
     function publish() {
