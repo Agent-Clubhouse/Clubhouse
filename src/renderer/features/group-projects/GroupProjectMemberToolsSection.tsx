@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Button } from '../../components/Button';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
+import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../stores/mcpBindingStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
 import { WireToolPermissionsDialog } from '../../plugins/builtin/canvas/WireToolPermissionsDialog';
@@ -19,13 +21,26 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
   const setDisabledTools = useMcpBindingStore((s) => s.setDisabledTools);
   const [editing, setEditing] = useState<Editing>(null);
   const [error, setError] = useState<string | null>(null);
+  const loadOperations = useGroupProjectStore((s) => s.loadOperations);
+  const loadBindings = useMcpBindingStore((s) => s.loadBindings);
   const members = bindings.filter((b) => b.targetKind === 'group-project' && b.targetId === groupProjectId);
 
   const saveTools = (binding: McpBindingEntry, disabledTools: string[]) => {
     setError(null);
+    const turnedOff = disabledTools.some((tool) => !binding.disabledTools?.includes(tool));
+    const stillOff = turnedOff ? ' Tools you turned off stay off for now.' : '';
     setDisabledTools(binding.agentId, binding.targetId, disabledTools).catch((err: unknown) => {
-      // telemetry-exempt: shown inline; the member keeps its saved switches.
-      setError(`Not saved. ${ipcErrorMessage(err)}`);
+      // telemetry-exempt: shown inline. Main turns tools off before the save and on only after it, so a failure
+      // can leave turned-off tools off though not saved; the bindings are read again to show what is live. On a
+      // copy with no answer, the host's own record is unknown and shown as that.
+      const message = ipcErrorMessage(err);
+      if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
+        setError(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}${stillOff}`);
+        void loadOperations(binding.targetId);
+      } else {
+        setError(`Not saved.${stillOff} ${message}`);
+      }
+      void loadBindings();
     });
   };
 

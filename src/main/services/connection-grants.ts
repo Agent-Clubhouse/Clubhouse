@@ -143,6 +143,93 @@ function restoreTools(agentId: string, targetId: string, targetKind: BindingTarg
   });
 }
 
+/** Turn these tools off on a member's live binding now, turning none on. */
+function turnOffMemberTools(agentId: string, groupProjectId: string, tools: readonly string[]): void {
+  const live = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === groupProjectId)?.disabledTools ?? [];
+  const stricter = [...new Set([...live, ...tools])];
+  if (stricter.length > live.length) bindingManager.setDisabledTools(agentId, groupProjectId, stricter);
+}
+
+/** One member's switch changes: the queue's tail, and the lists of the person's edits still to be saved. */
+interface MemberToolChanges { tail: Promise<void>; waiting: Set<readonly string[]> }
+const memberToolChanges = new Map<string, MemberToolChanges>();
+
+/**
+ * One member's switch changes run one at a time, so a slower earlier save can't
+ * land after a later one (#5089). `edit`: a list whose turned-off tools apply at
+ * once, before the queue, and stay off while an earlier change lands.
+ */
+function inMemberOrder<T>(agentId: string, groupProjectId: string, edit: readonly string[] | undefined, change: () => Promise<T>): Promise<T> {
+  const key = `${groupProjectId}\n${agentId}`;
+  const member = memberToolChanges.get(key) ?? { tail: Promise.resolve(), waiting: new Set<readonly string[]>() };
+  memberToolChanges.set(key, member);
+  const waiting = edit && [...edit];
+  if (waiting) {
+    member.waiting.add(waiting);
+    turnOffMemberTools(agentId, groupProjectId, waiting);
+  }
+  const result = member.tail.then(async () => {
+    try {
+      return await change();
+    } finally {
+      if (waiting) member.waiting.delete(waiting);
+      turnOffMemberTools(agentId, groupProjectId, [...member.waiting].flat());
+    }
+  });
+  const tail = result.then(() => {}, () => {});
+  member.tail = tail;
+  void tail.then(() => { if (member.tail === tail) memberToolChanges.delete(key); });
+  return result;
+}
+
+/**
+ * A group project member's switches live in the membership record (#2084).
+ * Turning a tool off applies to the live binding at once; turning one on waits
+ * for the record to have it. So after a save that fails, or whose outcome on the
+ * host is unknown, the live binding may be stricter than the record, never
+ * looser (#5089). A remote change (`precondition`) touches neither until it is
+ * saved (#4664). A copy's change that is queued for its host counts as saved. A
+ * stored canvas wire bound again (`restore`) only fills a record that has none.
+ */
+async function applyMemberTools(
+  agentId: string,
+  groupProjectId: string,
+  disabledTools: string[],
+  options: { restore?: boolean; precondition?: ConnectionCommitPrecondition },
+): Promise<string[]> {
+  const saved = options.restore ? await savedMemberDisabledTools(groupProjectId, agentId) : undefined;
+  const tools = saved ?? disabledTools;
+  if (options.precondition) {
+    await options.precondition.prepare();
+    options.precondition.check();
+    if (!saved) {
+      let diskCommitted = false;
+      const wrapped: ConnectionCommitPrecondition = {
+        ...options.precondition,
+        atomicCommitted: (body: string) => {
+          diskCommitted = true;
+          options.precondition!.atomicCommitted?.(body);
+        },
+      };
+      await recordMemberDisabledTools(groupProjectId, agentId, tools, { precondition: wrapped });
+      if (!diskCommitted) {
+        // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
+        options.precondition.check();
+      }
+    }
+    bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+    options.precondition.atomicCommitted?.('');
+    return tools;
+  }
+  if (!saved) {
+    // A restored wire keeps its tools off even if the record can't take its list (#2070).
+    turnOffMemberTools(agentId, groupProjectId, tools);
+    await recordMemberDisabledTools(groupProjectId, agentId, tools);
+  }
+  bindingManager.setDisabledTools(agentId, groupProjectId, tools);
+  return tools;
+}
+
 /**
  * Set one direction's disabled tools: the store for an agent-to-agent
  * direction (an edit from the canvas popover or the Connections card), the
@@ -159,35 +246,9 @@ export async function applyConnectionTools(
   const binding = bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === targetId);
   const targetKind = binding?.targetKind;
   if (targetKind === 'group-project') {
-    // A member's switches live in the group project's membership record (#2084):
-    // a stored canvas wire bound again only fills a record that has none.
-    const saved = options.restore ? await savedMemberDisabledTools(targetId, agentId) : undefined;
-    const tools = saved ?? disabledTools;
-    if (options.precondition) {
-      await options.precondition.prepare();
-      options.precondition.check();
-      if (!saved) {
-        let diskCommitted = false;
-        const wrapped: ConnectionCommitPrecondition = {
-          ...options.precondition,
-          atomicCommitted: (body: string) => {
-            diskCommitted = true;
-            options.precondition!.atomicCommitted?.(body);
-          },
-        };
-        await recordMemberDisabledTools(targetId, agentId, tools, { precondition: wrapped });
-        if (!diskCommitted) {
-          // Unmanaged group project (no disk write occurred): recheck after async lookup before updating live binding.
-          options.precondition.check();
-        }
-      }
-      bindingManager.setDisabledTools(agentId, targetId, tools);
-      options.precondition.atomicCommitted?.('');
-      return tools;
-    }
-    bindingManager.setDisabledTools(agentId, targetId, tools);
-    if (!saved) await recordMemberDisabledTools(targetId, agentId, tools);
-    return tools;
+    // A remote change waits for its authorization, and a restored wire for the record, which wins over it.
+    const edit = options.precondition || options.restore ? undefined : disabledTools;
+    return inMemberOrder(agentId, targetId, edit, () => applyMemberTools(agentId, targetId, disabledTools, options));
   }
   if (targetKind && targetKind !== 'agent') {
     if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }

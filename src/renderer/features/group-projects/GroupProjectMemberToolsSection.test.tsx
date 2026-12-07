@@ -1,0 +1,65 @@
+/** What a member's tool save says when it doesn't go through (#5089). */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
+import { useGroupProjectStore } from '../../stores/groupProjectStore';
+import { useMcpBindingStore } from '../../stores/mcpBindingStore';
+import { GroupProjectMemberToolsSection } from './GroupProjectMemberToolsSection';
+
+const GP = 'gp_tools';
+const STILL_OFF = 'Tools you turned off stay off for now.';
+const member = { agentId: 'a1', agentName: 'bold-falcon', targetId: GP, targetKind: 'group-project' as const, label: 'Release' };
+const unknown = () => new Error(`Error invoking remote method 'mcp-binding:set-disabled-tools': GroupProjectHostError: ${GROUP_WRITE_UNKNOWN_MESSAGE}`);
+
+/** Flips the first tool switch (off, or back on when it starts off) and saves. */
+async function save(failure: Error, startsOff = false) {
+  useMcpBindingStore.setState({
+    bindings: [{ ...member, ...(startsOff && { disabledTools: [GROUP_PROJECT_TOOL_SUFFIXES[0]] }) }],
+    setDisabledTools: vi.fn().mockRejectedValue(failure),
+    loadBindings: vi.fn().mockResolvedValue(undefined),
+  });
+  render(<GroupProjectMemberToolsSection groupProjectId={GP} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Tools for bold-falcon' }));
+  fireEvent.click(screen.getAllByRole('switch')[0]);
+  await act(async () => { fireEvent.click(screen.getByTestId('wire-permissions-save')); });
+}
+
+const { setDisabledTools, loadBindings } = useMcpBindingStore.getState();
+
+beforeEach(() => {
+  useGroupProjectStore.setState({ operations: {} });
+  vi.spyOn(window.clubhouse.groupProject, 'getOperations').mockResolvedValue({ operations: [], omittedQueued: 0 });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useMcpBindingStore.setState({ bindings: [], setDisabledTools, loadBindings });
+});
+
+describe('GroupProjectMemberToolsSection failed saves', () => {
+  it('says a tool turned off stays off, and reads the bindings again', async () => {
+    await save(new Error('EACCES'));
+    expect(screen.getByRole('alert').textContent).toBe(`Not saved. ${STILL_OFF} EACCES`);
+    expect(useMcpBindingStore.getState().loadBindings).toHaveBeenCalled();
+    expect(window.clubhouse.groupProject.getOperations).not.toHaveBeenCalled();
+  });
+
+  it('says only Not saved. when nothing was turned off', async () => {
+    await save(new Error('EACCES'), true);
+    expect(screen.getByRole('alert').textContent).toBe('Not saved. EACCES');
+  });
+
+  it('on a copy with no answer from the host, says the outcome is unknown and reads the changes again', async () => {
+    await save(unknown());
+    expect(screen.getByRole('alert').textContent).toBe(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE} ${STILL_OFF}`);
+    expect(window.clubhouse.groupProject.getOperations).toHaveBeenCalledWith(GP);
+    expect(useMcpBindingStore.getState().loadBindings).toHaveBeenCalled();
+  });
+
+  it('on a copy, adds nothing when no tool was turned off', async () => {
+    await save(unknown(), true);
+    expect(screen.getByRole('alert').textContent).toBe(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}`);
+  });
+});

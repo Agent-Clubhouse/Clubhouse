@@ -546,4 +546,25 @@ describe('annex-connections-parity host read handlers (#4664)', () => {
       () => ok,
     )).toEqual({ status: 403, body: { error: 'authorization_revoked' } });
   });
+
+  it('audits a tool change only once it is made (#5089)', async () => {
+    const body = { agentId: 'a1', targetId: 'gp-1', disabledTools: ['post_bulletin'] };
+
+    const failedDeps = makeDeps({ applyConnectionTools: vi.fn(async () => { throw new Error('EACCES'); }) });
+    expect((await createAnnexConnectionsParityHost(failedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(409);
+    expect(failedDeps.auditChanged).not.toHaveBeenCalled();
+
+    const savedDeps = makeDeps();
+    expect((await createAnnexConnectionsParityHost(savedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(200);
+    expect(savedDeps.auditChanged).toHaveBeenCalledExactlyOnceWith('agent', 'agent.mcp_binding.disabled_tools', 'a1');
+
+    const committedDeps = makeDeps({
+      applyConnectionTools: vi.fn(async (_agentId, _targetId, _tools, options) => {
+        options?.precondition?.atomicCommitted?.('');
+        throw new Error('failed after the save');
+      }),
+    });
+    expect((await createAnnexConnectionsParityHost(committedDeps).setDisabledToolsForRemote(body, () => true)).status).toBe(409);
+    expect(committedDeps.auditChanged).toHaveBeenCalledExactlyOnceWith('agent', 'agent.mcp_binding.disabled_tools', 'a1');
+  });
 });

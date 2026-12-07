@@ -31,6 +31,8 @@ import {
 } from './persisted-bindings';
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import type { AnnexPeer } from '../../shared/types';
+import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
+import { GroupProjectHostError } from './group-project-host';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
@@ -813,5 +815,122 @@ describe('a wire the user draws (2026-11-09 defaults)', () => {
     await removeUserLink('a', 'b', postCommitPrecondition);
     expect(committed).toBe(true);
     expect(getConnectionDirection(A, B)?.link).toBeUndefined();
+  });
+});
+
+describe('a group project member’s switches follow the save (#5089)', () => {
+  // One id per test: a held save that a failing test never releases must not hold up the next test.
+  let GP = '';
+  let run = 0;
+  beforeEach(() => { GP = `gp-order-${++run}`; });
+  const held = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const setup = async () => {
+    const membership = await import('./group-project-membership');
+    bindingManager.bind('a', { targetId: GP, targetKind: 'group-project', label: 'Group' });
+    bindingManager.setDisabledTools('a', GP, ['read_bulletin']);
+    vi.spyOn(membership, 'savedMemberDisabledTools').mockResolvedValue(undefined);
+    return vi.spyOn(membership, 'recordMemberDisabledTools').mockResolvedValue(undefined);
+  };
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('a failed edit leaves the tool it turned off still off, and turns nothing on', async () => {
+    const record = await setup();
+    const failure = new Error('EACCES');
+    record.mockRejectedValueOnce(failure);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'])).rejects.toBe(failure);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+  });
+
+  it('a restored wire whose save fails still has the wire’s list live (#2070)', async () => {
+    const record = await setup();
+    bindingManager.setDisabledTools('a', GP, []);
+    record.mockRejectedValueOnce(new Error('EACCES'));
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'], { restore: true })).rejects.toThrow('EACCES');
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+  });
+
+  it('a copy’s change with an unknown outcome leaves the stricter list live', async () => {
+    const record = await setup();
+    const failure = new GroupProjectHostError('outcome_unknown', GROUP_WRITE_UNKNOWN_MESSAGE);
+    record.mockRejectedValueOnce(failure);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'])).rejects.toBe(failure);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+  });
+
+  it('turns a tool off at once, and one on only once the save is done', async () => {
+    const record = await setup();
+    const save = held();
+    record.mockReturnValueOnce(save.promise);
+    const applied = applyConnectionTools('a', GP, ['post_bulletin']);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+    await vi.waitFor(() => expect(record).toHaveBeenCalled());
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+    save.resolve();
+    await applied;
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+  });
+
+  it.each([
+    ['saves', false],
+    ['fails', true],
+  ])('an earlier save doesn’t turn back on what a waiting change turned off, which then %s', async (_name, secondFails) => {
+    const record = await setup();
+    const slow = held();
+    const later = held();
+    record.mockReturnValueOnce(slow.promise).mockImplementationOnce(async () => {
+      await later.promise;
+      if (secondFails) throw new Error('EACCES');
+    });
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['post_bulletin', 'read_topic']);
+    expect(toolsOf('a', GP)).toContain('read_topic');
+    slow.resolve();
+    await first;
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+    later.resolve();
+    await second.catch(() => {});
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a remote save finishing doesn’t turn back on what a waiting change turned off', async () => {
+    const record = await setup();
+    const slow = held();
+    const later = held();
+    record.mockReturnValueOnce(slow.promise).mockReturnValueOnce(later.promise);
+    const remote = applyConnectionTools('a', GP, [], { precondition: { prepare: async () => {}, check: () => {} } });
+    const local = applyConnectionTools('a', GP, ['read_topic']);
+    slow.resolve();
+    await remote;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
+    later.resolve();
+    await local;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
+  });
+
+  it('keeps one member’s changes in order when an earlier save is slower', async () => {
+    const record = await setup();
+    const slow = held();
+    record.mockReturnValueOnce(slow.promise);
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['post_bulletin', 'read_topic']);
+    await vi.waitFor(() => expect(record).toHaveBeenCalled());
+    slow.resolve();
+    await Promise.all([first, second]);
+    expect(record.mock.calls.map((call) => call[2])).toEqual([['post_bulletin'], ['post_bulletin', 'read_topic']]);
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a failed save doesn’t hold up the next one', async () => {
+    const record = await setup();
+    record.mockRejectedValueOnce(new Error('EACCES'));
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['read_topic']);
+    await expect(first).rejects.toThrow('EACCES');
+    await second;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
   });
 });
