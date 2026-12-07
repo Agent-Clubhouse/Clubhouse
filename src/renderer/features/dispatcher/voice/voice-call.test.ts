@@ -1,0 +1,188 @@
+import { describe, it, expect, vi } from 'vitest';
+import { VOICE_END_REASONS } from '../../../../shared/voice';
+import { VoiceCall } from './voice-call';
+import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
+
+/** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
+function expectAllOff(main: FakeMain, call: VoiceCall): void {
+  for (const track of main.tracks()) expect(track.readyState).toBe('ended');
+  for (const peer of main.peers) expect(peer.close).toHaveBeenCalled();
+  expect(call.getState().micLive).toBe(false);
+  expect(call.getState().phase).toBe('idle');
+  expect(main.playRemote).toHaveBeenLastCalledWith(null);
+}
+
+async function liveCall(main = fakeMain()) {
+  const call = new VoiceCall(main.deps);
+  await call.start();
+  expect(call.getState()).toEqual({ phase: 'live', micLive: true, error: null });
+  return { call, main };
+}
+
+describe('starting a call', () => {
+  it('asks for the microphone only on start, audio only', async () => {
+    const main = fakeMain();
+    const call = new VoiceCall(main.deps);
+    expect(main.getUserMedia).not.toHaveBeenCalled();
+    await call.start();
+    expect(main.getUserMedia).toHaveBeenCalledTimes(1);
+    expect(main.getUserMedia.mock.calls[0][0]).toMatchObject({ video: false, audio: expect.any(Object) });
+  });
+
+  it('sends main the offer SDP alone and applies the answer', async () => {
+    const { main } = await liveCall();
+    expect(main.startSession).toHaveBeenCalledTimes(1);
+    expect(main.startSession.mock.calls[0]).toEqual([FAKE_OFFER]);
+    expect(main.peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
+    expect(main.peers[0].addTrack).toHaveBeenCalledWith(main.tracks()[0], main.streams[0]);
+  });
+
+  it('plays the Dispatcher\'s voice from the remote track', async () => {
+    const { main } = await liveCall();
+    const remote = { id: 'remote' };
+    main.peers[0].ontrack?.({ streams: [remote] });
+    expect(main.playRemote).toHaveBeenLastCalledWith(remote);
+  });
+
+  it('does nothing on a second start while one is on', async () => {
+    const { call, main } = await liveCall();
+    await call.start();
+    expect(main.getUserMedia).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('every end turns the microphone off', () => {
+  it('Stop, and main is told', async () => {
+    const { call, main } = await liveCall();
+    call.stop();
+    expectAllOff(main, call);
+    expect(main.stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(VOICE_END_REASONS)('main ending the session (%s)', async (reason) => {
+    const { call, main } = await liveCall();
+    main.end({ sessionId: 'live_1', reason });
+    expectAllOff(main, call);
+    expect(main.stopSession).not.toHaveBeenCalled();
+  });
+
+  it('main ending another session changes nothing', async () => {
+    const { call, main } = await liveCall();
+    main.end({ sessionId: 'live_other', reason: 'expired' });
+    expect(call.getState().micLive).toBe(true);
+  });
+
+  it('main ending the session before its id came back', async () => {
+    const main = fakeMain();
+    main.startSession.mockImplementation(async () => {
+      main.end({ sessionId: 'live_1', reason: 'expired' });
+      return { ok: true, sessionId: 'live_1', answerSdp: FAKE_ANSWER };
+    });
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expectAllOff(main, call);
+  });
+
+  it('the connection failing', async () => {
+    const { call, main } = await liveCall();
+    main.peers[0].fail();
+    expectAllOff(main, call);
+    expect(main.stopSession).toHaveBeenCalled();
+    expect(call.getState().error).toBe('Voice lost its connection.');
+  });
+
+  it('main refusing to start, with its message shown', async () => {
+    const main = fakeMain({ ok: false, code: 'no_key', message: 'OPENAI_API_KEY was not found.' });
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expectAllOff(main, call);
+    expect(call.getState().error).toBe('OPENAI_API_KEY was not found.');
+  });
+
+  it('an error while making the offer', async () => {
+    const main = fakeMain();
+    const createPeer = main.deps.createPeer;
+    main.deps.createPeer = () => {
+      const peer = createPeer();
+      (peer as unknown as FakePeer).setLocalDescription.mockRejectedValueOnce(new Error('sdp'));
+      return peer;
+    };
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expectAllOff(main, call);
+    expect(main.startSession).not.toHaveBeenCalled();
+    expect(call.getState().error).toBe("Voice couldn't start.");
+  });
+
+  it('the microphone refused, with a plain reason', async () => {
+    const main = fakeMain();
+    main.getUserMedia.mockRejectedValueOnce(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+    expect(call.getState().error).toMatch(/microphone/);
+    expect(main.startSession).not.toHaveBeenCalled();
+  });
+
+  it('Stop while the microphone is still being granted', async () => {
+    const main = fakeMain();
+    const stream = new FakeStream();
+    let grant: () => void = () => undefined;
+    main.getUserMedia.mockImplementationOnce(() => new Promise((resolve) => { grant = () => resolve(stream); }));
+    const call = new VoiceCall(main.deps);
+    const start = call.start();
+    call.stop();
+    grant();
+    await start;
+    expect(stream.tracks[0].stop).toHaveBeenCalled();
+    expect(stream.tracks[0].readyState).toBe('ended');
+    expect(main.peers).toHaveLength(0);
+    expect(main.startSession).not.toHaveBeenCalled();
+    expect(call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+  });
+
+  it('Stop while main is starting the session: that session is ended too', async () => {
+    const main = fakeMain();
+    let answer: () => void = () => undefined;
+    main.startSession.mockImplementationOnce(() => new Promise((resolve) => { answer = () => resolve({ ok: true, sessionId: 'live_1', answerSdp: FAKE_ANSWER }); }));
+    const call = new VoiceCall(main.deps);
+    const start = call.start();
+    await vi.waitFor(() => expect(main.startSession).toHaveBeenCalled());
+    call.stop();
+    expectAllOff(main, call);
+    main.stopSession.mockClear();
+    answer();
+    await start;
+    expect(main.stopSession).toHaveBeenCalledTimes(1);
+    expect(main.peers[0].setRemoteDescription).not.toHaveBeenCalled();
+    expectAllOff(main, call);
+  });
+
+  it('dispose (the view or window going away), and the call can start again after', async () => {
+    const { call, main } = await liveCall();
+    call.dispose();
+    expectAllOff(main, call);
+    expect(main.stopSession).toHaveBeenCalledTimes(1);
+    expect(main.endedListeners.size).toBe(0);
+    await call.start();
+    expect(call.getState().phase).toBe('live');
+  });
+});
+
+describe('the indicator follows the microphone', () => {
+  it('is on exactly while a track is live', async () => {
+    const main = fakeMain();
+    const call = new VoiceCall(main.deps);
+    const seen: Array<[boolean, boolean]> = [];
+    call.subscribe(() => seen.push([call.getState().micLive, main.tracks().some((t) => t.readyState === 'live')]));
+    await call.start();
+    call.stop();
+    for (const [indicator, live] of seen) expect(indicator).toBe(live);
+  });
+
+  it('goes off when the device goes away', async () => {
+    const { call, main } = await liveCall();
+    main.tracks()[0].lose();
+    expect(call.getState().micLive).toBe(false);
+  });
+});

@@ -1,0 +1,71 @@
+/** Test doubles for a voice call: microphone tracks, a stream, a peer connection and main. Tests only. */
+import { vi } from 'vitest';
+import type { VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
+import type { VoiceCallDeps } from '../voice-call';
+
+export const FAKE_OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+export const FAKE_ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
+
+export class FakeTrack extends EventTarget {
+  readonly kind = 'audio';
+  readyState: 'live' | 'ended' = 'live';
+  stop = vi.fn(() => { this.readyState = 'ended'; });
+  /** The device went away (unplugged): the browser ends the track. */
+  lose(): void { this.readyState = 'ended'; this.dispatchEvent(new Event('ended')); }
+}
+
+export class FakeStream {
+  constructor(readonly tracks: FakeTrack[] = [new FakeTrack()]) {}
+  getTracks() { return this.tracks; }
+  getAudioTracks() { return this.tracks; }
+}
+
+export class FakePeer {
+  connectionState = 'new';
+  localDescription: { type: string; sdp: string } | null = null;
+  ontrack: ((e: { streams: unknown[] }) => void) | null = null;
+  onconnectionstatechange: (() => void) | null = null;
+  addTrack = vi.fn();
+  createOffer = vi.fn(async () => ({ type: 'offer', sdp: FAKE_OFFER }));
+  setLocalDescription = vi.fn(async (d: { type: string; sdp: string }) => { this.localDescription = d; });
+  setRemoteDescription = vi.fn(async () => undefined);
+  close = vi.fn(() => { this.connectionState = 'closed'; });
+  fail(): void { this.connectionState = 'failed'; this.onconnectionstatechange?.(); }
+}
+
+export interface FakeMain {
+  deps: VoiceCallDeps;
+  streams: FakeStream[];
+  peers: FakePeer[];
+  getUserMedia: ReturnType<typeof vi.fn>;
+  startSession: ReturnType<typeof vi.fn>;
+  stopSession: ReturnType<typeof vi.fn>;
+  playRemote: ReturnType<typeof vi.fn>;
+  endedListeners: Set<(e: VoiceSessionEnded) => void>;
+  end(e: VoiceSessionEnded): void;
+  /** Every track any stream ever had. */
+  tracks(): FakeTrack[];
+}
+
+export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live_1', answerSdp: FAKE_ANSWER }): FakeMain {
+  const streams: FakeStream[] = [];
+  const peers: FakePeer[] = [];
+  const endedListeners = new Set<(e: VoiceSessionEnded) => void>();
+  const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });
+  const startSession = vi.fn(async (_offer: string) => result);
+  const stopSession = vi.fn(async () => undefined);
+  const playRemote = vi.fn();
+  const deps: VoiceCallDeps = {
+    getUserMedia: getUserMedia as unknown as VoiceCallDeps['getUserMedia'],
+    createPeer: () => { const p = new FakePeer(); peers.push(p); return p as unknown as RTCPeerConnection; },
+    playRemote,
+    startSession,
+    stopSession,
+    onSessionEnded: (l) => { endedListeners.add(l); return () => { endedListeners.delete(l); }; },
+  };
+  return {
+    deps, streams, peers, getUserMedia, startSession, stopSession, playRemote, endedListeners,
+    end: (e) => { for (const l of [...endedListeners]) l(e); },
+    tracks: () => streams.flatMap((s) => s.tracks),
+  };
+}

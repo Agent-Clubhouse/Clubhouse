@@ -1052,6 +1052,10 @@ export function createBridgeMock() {
     voice: {
       getKeyStatus: async () => ({ enabled: false, key: 'missing' as const }),
       checkKeyAgain: async () => ({ enabled: false, key: 'missing' as const }),
+      startSession: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
+      stopSession: asyncNoop,
+      onSessionEnded: () => () => {},
+      onFlagChanged: () => () => {},
     },
     goobers: {
       getState: async () => null,

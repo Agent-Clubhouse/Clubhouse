@@ -10,7 +10,9 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
+import type { VoiceEndReason, VoiceSessionEnded } from '../../../shared/voice';
 import { appLog } from '../log-service';
+import { isVoiceEnabled } from './voice-credentials';
 import { createLiveSession, type LiveSession } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
@@ -42,12 +44,33 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: LiveSession;
   bridge: VoiceDispatcherBridge;
+  /** Set once, by whichever end comes first. */
+  ended: boolean;
 }
 
 let active: Active | null = null;
 let starting = false;
 /** Stop came while a session was starting: it ends as soon as it exists. */
 let cancelStart = false;
+const endedListeners = new Set<(ended: VoiceSessionEnded) => void>();
+
+/** Told once per session when it ends, however it ends. */
+export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void {
+  endedListeners.add(listener);
+  return () => { endedListeners.delete(listener); };
+}
+
+function ended(current: Active, reason: VoiceEndReason): void {
+  if (current.ended) return;
+  current.ended = true;
+  if (active === current) active = null;
+  for (const listener of endedListeners) {
+    try { listener({ sessionId: current.session.id, reason }); } catch (err) {
+      // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
+      appLog(NS, 'warn', 'Voice ended listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+  }
+}
 
 export interface VoiceStarted {
   sessionId: string;
@@ -74,11 +97,11 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
       throw err;
     }
     const bridge = new VoiceDispatcherBridge(session, port);
-    const current: Active = { session, bridge };
+    const current: Active = { session, bridge, ended: false };
     active = current;
     session.onClosed((closed) => {
-      if (active === current) active = null;
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
+      ended(current, closed.reason);
     });
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
@@ -86,16 +109,28 @@ export async function startVoiceSession(offerSdp: unknown): Promise<VoiceStarted
   }
 }
 
-/** End voice, if it is on. What was said and heard but not yet noted goes into the chat. */
-export async function stopVoiceSession(): Promise<void> {
+/**
+ * End voice, if it is on (or only the given session, when an id is passed).
+ * What was said and heard but not yet noted goes into the chat.
+ */
+export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessionId?: string): Promise<void> {
   const current = active;
   if (!current) {
-    if (starting) cancelStart = true;
+    // The renderer has no session id before start returns, so only a plain stop can cancel a start.
+    if (starting && sessionId === undefined) cancelStart = true;
     return;
   }
-  active = null;
+  if (sessionId !== undefined && current.session.id !== sessionId) return;
+  ended(current, reason);
   await current.bridge.stop();
   await current.session.close();
+}
+
+/** After settings are saved: voice ends if its flag or the Dispatcher was turned off. */
+export async function onVoiceSettingsChanged(): Promise<void> {
+  if (!active && !starting) return;
+  // While starting, this cancels the start; the session it makes is closed at once.
+  if (!isVoiceEnabled() || !createDispatcherPort().available()) await stopVoiceSession('turned_off');
 }
 
 export function isVoiceSessionActive(): boolean {

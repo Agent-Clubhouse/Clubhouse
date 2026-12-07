@@ -1,0 +1,182 @@
+/**
+ * One voice call with the Dispatcher, in this window: the microphone, the
+ * WebRTC connection to OpenAI and the session in main.
+ *
+ * - The microphone is asked for only when the person starts a call.
+ * - Main gets this window's offer SDP and nothing else, and answers the SDP
+ *   answer and a session id. The key never reaches the renderer.
+ * - Every way a call ends goes through end(), which stops every microphone
+ *   track and closes the connection: Stop, main's notice that the session
+ *   ended (idle, a limit, OpenAI closing it, the flag or the Dispatcher turned
+ *   off, the window that owns it closing), a connection that fails, an error
+ *   while starting, the view unmounting and the window going away.
+ * - micLive is true exactly while a microphone track is live, so the
+ *   indicator can't be off while the microphone is on.
+ */
+import type { VoiceSessionEnded, VoiceStartResult } from '../../../../shared/voice';
+
+export type VoicePhase = 'idle' | 'starting' | 'live';
+
+export interface VoiceCallState {
+  phase: VoicePhase;
+  /** A microphone track is live. */
+  micLive: boolean;
+  /** Why the last call couldn't start or ended badly, in words for the person. */
+  error: string | null;
+}
+
+export interface VoiceCallDeps {
+  getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
+  createPeer(): RTCPeerConnection;
+  /** Plays the Dispatcher's voice. */
+  playRemote(stream: MediaStream | null): void;
+  startSession(offerSdp: string): Promise<VoiceStartResult>;
+  /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
+  stopSession(sessionId?: string): Promise<void>;
+  onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
+}
+
+const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+
+const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
+  turned_off: 'Voice ended because it or the Dispatcher was turned off.',
+  expired: 'Voice ended because the session reached its time limit.',
+  content: 'Voice ended by OpenAI.',
+  connection_lost: 'Voice lost its connection.',
+  remote_hangup: 'Voice lost its connection.',
+};
+
+export class VoiceCall {
+  private state: VoiceCallState = { phase: 'idle', micLive: false, error: null };
+  private readonly listeners = new Set<() => void>();
+  private stream: MediaStream | null = null;
+  private peer: RTCPeerConnection | null = null;
+  private sessionId: string | null = null;
+  /** Bumped by every end, so a start that is still awaiting sees it was ended. */
+  private generation = 0;
+  /** Listening for main's notice that the session ended, only while a call is on. */
+  private offEnded: (() => void) | null = null;
+
+  constructor(private readonly deps: VoiceCallDeps) {}
+
+  getState = (): VoiceCallState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  async start(): Promise<void> {
+    if (this.state.phase !== 'idle') return;
+    const generation = ++this.generation;
+    this.set({ phase: 'starting', error: null });
+    // A session can end before its id has come back to this window: remember those.
+    const endedEarly = new Map<string, VoiceSessionEnded>();
+    const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
+    this.offEnded = this.deps.onSessionEnded((ended) => {
+      if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
+      else if (ended.sessionId === this.sessionId) onEnded(ended);
+    });
+    const current = () => generation === this.generation;
+    try {
+      const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
+      if (!current()) { stopTracks(stream); return; }
+      this.stream = stream;
+      for (const track of stream.getTracks()) track.addEventListener('ended', this.refreshMic);
+      this.refreshMic();
+
+      const peer = this.deps.createPeer();
+      this.peer = peer;
+      peer.ontrack = (event) => this.deps.playRemote(event.streams[0] ?? null);
+      peer.onconnectionstatechange = () => {
+        if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
+      };
+      for (const track of stream.getAudioTracks()) peer.addTrack(track, stream);
+      await peer.setLocalDescription(await peer.createOffer());
+      if (!current()) return;
+      const offer = peer.localDescription?.sdp;
+      if (!offer) throw new Error('no offer');
+
+      const result = await this.deps.startSession(offer);
+      if (result.ok === false) {
+        if (current()) this.end({ tellMain: false, error: result.message });
+        return;
+      }
+      if (!current()) {
+        // Ended while main was starting it: end that session too.
+        this.tellMainToStop(result.sessionId);
+        return;
+      }
+      this.sessionId = result.sessionId;
+      const early = endedEarly.get(result.sessionId);
+      if (early) { onEnded(early); return; }
+      await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
+      if (current()) this.set({ phase: 'live' });
+    } catch (err) {
+      // telemetry-exempt: the person sees why in the view; nothing here is reportable beyond that.
+      if (current()) this.end({ tellMain: this.sessionId !== null, error: startError(err) });
+    }
+  }
+
+  /** The person's Stop. */
+  stop(): void {
+    this.end({ tellMain: true, error: null });
+  }
+
+  /** The view is going away: end the call. The object can start again later. */
+  dispose(): void {
+    this.end({ tellMain: true, error: null });
+  }
+
+  private end({ tellMain, error }: { tellMain: boolean; error: string | null }): void {
+    const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null;
+    this.generation++;
+    this.offEnded?.();
+    this.offEnded = null;
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
+      stopTracks(this.stream);
+    }
+    this.stream = null;
+    if (this.peer) {
+      this.peer.ontrack = null;
+      this.peer.onconnectionstatechange = null;
+      try { this.peer.close(); } catch { /* telemetry-exempt: already closed. */ }
+    }
+    this.peer = null;
+    this.deps.playRemote(null);
+    if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
+    this.sessionId = null;
+    this.set({ phase: 'idle', micLive: false, error });
+  }
+
+  /** Never throws, even if the bridge to main is already gone. */
+  private tellMainToStop(sessionId?: string): void {
+    try {
+      void Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
+    } catch {
+      // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
+    }
+  }
+
+  private refreshMic = (): void => {
+    const live = !!this.stream?.getTracks().some((t) => t.readyState === 'live');
+    if (live !== this.state.micLive) this.set({ micLive: live });
+  };
+
+  private set(patch: Partial<VoiceCallState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+}
+
+function stopTracks(stream: MediaStream): void {
+  for (const track of stream.getTracks()) track.stop();
+}
+
+function startError(err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'SecurityError') return "Clubhouse can't use the microphone. Allow it in your system settings.";
+  if (name === 'NotFoundError') return 'No microphone was found.';
+  return "Voice couldn't start.";
+}

@@ -6,6 +6,7 @@ vi.mock('../agents/chat/AgentRuntimePane', () => ({
 }));
 vi.mock('../agents/AgentTerminal', () => ({ AgentTerminal: () => null }));
 vi.mock('./DispatcherSetup', () => ({ DispatcherSetup: () => <div data-testid="dispatcher-setup-stub" /> }));
+vi.mock('./voice/VoiceControls', () => ({ VoiceControls: () => <div data-testid="voice-controls-stub" /> }));
 
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent } from '../../../shared/types';
@@ -160,6 +161,17 @@ describe('DispatcherView Inspect tab (#3912)', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-chat')); });
     expect(screen.queryByTestId('dispatcher-inspector')).toBeNull();
     expect(screen.getByTestId('dispatcher-chat-panel').className).not.toContain('hidden');
+  });
+
+  it('keeps voice, and its microphone indicator, outside the tabs: Inspect never hides it', async () => {
+    await act(async () => { useDispatcherDebugStore.setState({ on: true }); });
+    await renderSettled(<DispatcherView />);
+    await act(async () => { fireEvent.click(screen.getByTestId('dispatcher-tab-inspect')); });
+    await screen.findByTestId('dispatcher-inspector');
+    const voice = screen.getByTestId('voice-controls-stub');
+    expect(screen.getByTestId('dispatcher-chat-panel').contains(voice)).toBe(false);
+    expect(screen.getByRole('tablist').parentElement?.contains(voice) ?? false).toBe(false);
+    expect(voice.closest('.hidden')).toBeNull();
   });
 
   it('drops the tab and the inspector when debug is turned off, and comes back on Chat', async () => {

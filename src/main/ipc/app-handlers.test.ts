@@ -170,6 +170,9 @@ vi.mock('../services/experimental-settings', () => ({
 vi.mock('../services/dispatcher/dispatcher-service', () => ({
   onExperimentalSettingsChanged: vi.fn(async () => undefined),
 }));
+vi.mock('../services/voice/voice-session-service', () => ({
+  onVoiceSettingsChanged: vi.fn(async () => undefined),
+}));
 
 vi.mock('../services/provider-profiles-removed', () => ({ takeRemovedProfilesNotice: vi.fn(async () => null) }));
 vi.mock('../services/preview-eligible', () => ({
@@ -459,6 +462,12 @@ describe('app-handlers', () => {
     const dispatcher = await import('../services/dispatcher/dispatcher-service');
     await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { dispatcher: true });
     expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
+  });
+
+  it('SAVE_EXPERIMENTAL_SETTINGS lets voice end when it or the Dispatcher is turned off', async () => {
+    const voice = await import('../services/voice/voice-session-service');
+    await handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { voiceDispatcher: false });
+    expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
   });
 
   it('SAVE_THEME reports the theme change', async () => {
