@@ -390,6 +390,31 @@ vi.mock('../services/mcp-bridge-starter', async (importOriginal) => {
   return { ...actual, setMcpBridgeStarter: vi.fn(actual.setMcpBridgeStarter) };
 });
 
+// ── The bridge's HTTP listen boundary (#4526): the real bridge start runs and reaches ready, but its
+// 127.0.0.1:0 listen is answered here instead of binding a socket. Attempts are kept in plain state,
+// never cleared, so the evidence holds whether the start came from this test's beforeEach or an earlier one.
+const bridgeListen = vi.hoisted(() => ({ attempts: [] as Array<{ port: unknown; host: unknown }>, fakePort: 45526 }));
+vi.mock('http', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('http')>();
+  const createServer = ((...args: Parameters<typeof actual.createServer>) => {
+    const server = actual.createServer(...args);
+    const realListen = server.listen.bind(server) as (...a: unknown[]) => unknown;
+    const realAddress = server.address.bind(server);
+    let intercepted = false;
+    server.listen = ((...listenArgs: unknown[]) => {
+      const [port, host, onListening] = listenArgs;
+      if (port !== 0 || host !== '127.0.0.1' || typeof onListening !== 'function') return realListen(...listenArgs);
+      intercepted = true;
+      bridgeListen.attempts.push({ port, host });
+      queueMicrotask(() => onListening());
+      return server;
+    }) as typeof server.listen;
+    server.address = (() => (intercepted ? { address: '127.0.0.1', family: 'IPv4', port: bridgeListen.fakePort } : realAddress())) as typeof server.address;
+    return server;
+  }) as typeof actual.createServer;
+  return { ...actual, createServer, default: { ...actual, createServer } };
+});
+
 // ── Startup retention: keep real getLogDir/retention, spy on startup invocation order (#2313).
 vi.mock('../telemetry/local-control', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../telemetry/local-control')>();
@@ -417,6 +442,7 @@ import * as projectStore from '../services/project-store';
 import { getAllowedCommands } from '../services/plugin-manifest-registry';
 import { setMcpBridgeStarter } from '../services/mcp-bridge-starter';
 import { ensureMcpBridgeStarted } from './mcp-binding-handlers';
+import * as bridgeServer from '../services/clubhouse-mcp/bridge-server';
 import { registerTelemetryRendererHandlers } from './telemetry-renderer-handlers';
 
 // ════════════════════════════════════════════════════════════════════════
@@ -447,6 +473,11 @@ describe('registerAllHandlers — integration', () => {
 
   it('lets a starting agent bring up the MCP bridge (#2610)', () => {
     expect(setMcpBridgeStarter).toHaveBeenCalledWith(ensureMcpBridgeStarted);
+  });
+
+  it('starts the real bridge to ready through the intercepted listener, without binding a socket (#4526)', async () => {
+    expect(bridgeListen.attempts).toEqual([{ port: 0, host: '127.0.0.1' }]);
+    await expect(bridgeServer.waitReady()).resolves.toBe(bridgeListen.fakePort);
   });
 
   // ── Startup ordering & lifecycle wiring ─────────────────────────────
