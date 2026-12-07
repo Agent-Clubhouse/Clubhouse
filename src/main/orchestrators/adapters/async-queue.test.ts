@@ -19,28 +19,19 @@ describe('AsyncQueue', () => {
   it('yields items pushed during iteration', async () => {
     const queue = new AsyncQueue<string>();
     const items: string[] = [];
-    let notifyProgress: () => void = () => {};
+    let resolveSecondConsumed!: () => void;
+    const secondConsumed = new Promise<void>((res) => { resolveSecondConsumed = res; });
 
     const consumer = (async () => {
       for await (const item of queue) {
         items.push(item);
-        notifyProgress();
+        if (items.length === 2) resolveSecondConsumed();
       }
     })();
 
-    // Resolves once the consumer has observed at least `count` items.
-    const consumed = (count: number) =>
-      new Promise<void>((resolve) => {
-        const check = () => {
-          if (items.length >= count) resolve();
-          else notifyProgress = check;
-        };
-        check();
-      });
-
     queue.push('a');
     queue.push('b');
-    await consumed(2);
+    await secondConsumed;
     expect(items).toEqual(['a', 'b']);
 
     queue.push('c');
