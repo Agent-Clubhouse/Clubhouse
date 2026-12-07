@@ -2,13 +2,13 @@
  * #5017: directory and content identities read 64-bit file IDs exactly. Every object under the
  * artifact root gets a mocked file ID in [2^60, 2^60 + 128), so all of them share one Number
  * identity, the way nearby NTFS IDs above 2^53 do. Content witnesses also get one fixed
- * mtime/ctime so they collide after Number conversion too.
+ * mtime/ctime so they collide after Number conversion too. Number stat calls see the rounded
+ * values, so the pre-fix code sees exactly what a real Windows host would show it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import type { BigIntStats } from 'node:fs';
 import { DeletePatchArtifacts, type PatchArtifactOwner } from './delete-patch-artifacts';
 import { exactStats } from './exact-stats';
 
@@ -16,32 +16,35 @@ const ids = vi.hoisted(() => {
   const base = 2n ** 60n;
   const fixedNs = 1_765_000_000_123_456_789n;
   const state = { prefix: '', next: 0n, byIno: new Map<bigint, bigint>() };
-  const override = (s: BigIntStats, name?: string): BigIntStats => {
-    let fake = state.byIno.get(s.ino);
+  const fixedMs = Number(fixedNs / 1_000_000_000n) * 1e3 + Number(fixedNs % 1_000_000_000n) / 1e6;
+  /** Bigint calls see the exact mocked ID; Number calls see it rounded, as on a real host. */
+  const override = <T extends { ino: bigint | number }>(s: T, name?: string): T => {
+    const key = BigInt(s.ino);
+    let fake = state.byIno.get(key);
     if (fake === undefined && state.prefix && name !== undefined && String(name).startsWith(state.prefix)) {
       fake = base + state.next++;
-      state.byIno.set(s.ino, fake);
+      state.byIno.set(key, fake);
     }
     if (fake === undefined) return s;
-    return Object.assign(Object.create(Object.getPrototypeOf(s)), s, { ino: fake, birthtimeNs: fixedNs, mtimeNs: fixedNs, ctimeNs: fixedNs });
+    const values = typeof s.ino === 'bigint'
+      ? { ino: fake, birthtimeNs: fixedNs, mtimeNs: fixedNs, ctimeNs: fixedNs }
+      : { ino: Number(fake), birthtimeMs: fixedMs, mtimeMs: fixedMs, ctimeMs: fixedMs };
+    return Object.assign(Object.create(Object.getPrototypeOf(s)), s, values);
   };
   return { base, state, override };
 });
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
-  const isBig = (options: unknown) => !!(options && typeof options === 'object' && (options as { bigint?: boolean }).bigint);
   return {
     ...actual,
     lstat: async (name: string, options?: unknown) => {
-      const s = await actual.lstat(name, options as never);
-      return isBig(options) ? ids.override(s as unknown as BigIntStats, name) : s;
+      return ids.override(await actual.lstat(name, options as never), name);
     },
     open: async (name: string, ...rest: unknown[]) => {
       const handle = await (actual.open as (...args: unknown[]) => Promise<import('node:fs/promises').FileHandle>)(name, ...rest);
       return new Proxy(handle, { get(target, key) {
         if (key === 'stat') return async (options?: unknown) => {
-          const s = await target.stat(options as never);
-          return isBig(options) ? ids.override(s as unknown as BigIntStats, name) : s;
+          return ids.override(await target.stat(options as never), name);
         };
         const value = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -53,10 +56,7 @@ vi.mock('node:fs', async original => {
   const actual = await original<typeof import('node:fs')>();
   return {
     ...actual,
-    lstatSync: (name: string, options?: { bigint?: boolean }) => {
-      const s = actual.lstatSync(name, options as never);
-      return options?.bigint ? ids.override(s as unknown as BigIntStats, name) : s;
-    },
+    lstatSync: (name: string, options?: unknown) => ids.override(actual.lstatSync(name, options as never), name),
   };
 });
 

@@ -1,7 +1,8 @@
 /**
  * #5017: the portable (non-native) staged-save fallback reads 64-bit file IDs exactly.
  * Every staging object gets a mocked file ID in [2^60, 2^60 + 128) and one fixed birth time,
- * so all of them share one Number identity, the way nearby NTFS IDs above 2^53 do.
+ * so all of them share one Number identity, the way nearby NTFS IDs above 2^53 do. Number stat
+ * calls see the rounded values, so the pre-fix code sees exactly what a real host would show it.
  */
 import * as syncFs from 'fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,6 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { createHash, randomUUID } from 'crypto';
-import type { BigIntStats } from 'fs';
 import { StagedFileSaves } from './annex-staged-file-saves';
 import { fileVersion } from './annex-file-identity';
 import { exactStats } from './exact-stats';
@@ -18,23 +18,26 @@ import type { RemoteFileRequest, RemoteSaveDisposition } from '../../shared/anne
 const ids = vi.hoisted(() => {
   const base = 2n ** 60n;
   const state = { next: 0n, byIno: new Map<bigint, bigint>() };
-  const override = (s: BigIntStats, name?: unknown): BigIntStats => {
-    let fake = state.byIno.get(s.ino);
+  const birthNs = 1_765_000_000_123_456_789n;
+  const birthMs = Number(birthNs / 1_000_000_000n) * 1e3 + Number(birthNs % 1_000_000_000n) / 1e6;
+  /** Bigint calls see the exact mocked ID; Number calls see it rounded, as on a real host. */
+  const override = <T extends { ino: bigint | number }>(s: T, name?: unknown): T => {
+    const key = BigInt(s.ino);
+    let fake = state.byIno.get(key);
     if (fake === undefined && typeof name === 'string' && name.includes('.clubhouse-save-')) {
       fake = base + state.next++;
-      state.byIno.set(s.ino, fake);
+      state.byIno.set(key, fake);
     }
     if (fake === undefined) return s;
-    return Object.assign(Object.create(Object.getPrototypeOf(s)), s, { ino: fake, birthtimeNs: 1_765_000_000_123_456_789n });
+    const values = typeof s.ino === 'bigint' ? { ino: fake, birthtimeNs: birthNs } : { ino: Number(fake), birthtimeMs: birthMs };
+    return Object.assign(Object.create(Object.getPrototypeOf(s)), s, values);
   };
-  const isBig = (options: unknown) => !!(options && typeof options === 'object' && (options as { bigint?: boolean }).bigint);
-  return { state, override, isBig };
+  return { state, override };
 });
 vi.mock('fs/promises', async original => {
   const actual = await original<typeof import('fs/promises')>();
   const wrap = (stat: typeof actual.lstat) => async (name: string, options?: unknown) => {
-    const s = await stat(name, options as never);
-    return ids.isBig(options) ? ids.override(s as unknown as BigIntStats, name) : s;
+    return ids.override(await stat(name, options as never), name);
   };
   return {
     ...actual,
@@ -43,8 +46,7 @@ vi.mock('fs/promises', async original => {
       const handle = await (actual.open as (...args: unknown[]) => Promise<import('fs/promises').FileHandle>)(name, ...rest);
       return new Proxy(handle, { get(target, key) {
         if (key === 'stat') return async (options?: unknown) => {
-          const s = await target.stat(options as never);
-          return ids.isBig(options) ? ids.override(s as unknown as BigIntStats, name) : s;
+          return ids.override(await target.stat(options as never), name);
         };
         const value = Reflect.get(target, key, target);
         return typeof value === 'function' ? value.bind(target) : value;
@@ -56,14 +58,8 @@ vi.mock('fs', async original => {
   const actual = await original<typeof import('fs')>();
   return {
     ...actual,
-    lstatSync: (name: string, options?: unknown) => {
-      const s = actual.lstatSync(name, options as never);
-      return ids.isBig(options) ? ids.override(s as unknown as BigIntStats, name) : s;
-    },
-    fstatSync: (fd: number, options?: unknown) => {
-      const s = actual.fstatSync(fd, options as never);
-      return ids.isBig(options) ? ids.override(s as unknown as BigIntStats) : s;
-    },
+    lstatSync: (name: string, options?: unknown) => ids.override(actual.lstatSync(name, options as never), name),
+    fstatSync: (fd: number, options?: unknown) => ids.override(actual.fstatSync(fd, options as never)),
   };
 });
 
