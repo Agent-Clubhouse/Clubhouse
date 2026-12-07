@@ -28,12 +28,6 @@
         "src/renderer/features/help/content/settings-orchestrators.md": 1
       }
     },
-    "src/main/services/annex-server.test.ts": {
-      "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
-      "targets": {
-        "src/main/services/annex-server.ts": 1
-      }
-    },
     "src/main/services/annex-terminal-file-drops.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {

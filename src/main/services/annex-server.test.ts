@@ -6434,6 +6434,24 @@ describe('annex-server', () => {
       _eventReplay.clearForAgent('exited');
       ws.send.mockClear(); ws.emit('message', JSON.stringify({ type: 'mobile:replay', epoch: capability.epoch, since: other }));
       expect(JSON.parse(ws.send.mock.calls[0][0])).toMatchObject({ type: 'replay:gap', epoch: capability.epoch });
+
+      // Legacy replay takes no event after the first it cannot send.
+      const telemetry = await import('../telemetry/annex-telemetry');
+      const recorded = vi.spyOn(telemetry, 'recordReplay');
+      // `type` is read only when the replay loop takes the event up to send it.
+      const taken: number[] = [];
+      vi.spyOn(_eventReplay, 'getEventsSince').mockReturnValue([1, 2, 3, 4].map((id) => ({
+        seq: id, payload: {}, timestamp: 0, bytes: 2, get type() { taken.push(id); return 'chat:event'; },
+      })));
+      const replayClosingAfter = (closeAfter: number | null) => {
+        taken.length = 0; recorded.mockClear(); ws.send.mockClear();
+        ws.send.mockImplementation((data: string) => { if (JSON.parse(data).seq === closeAfter) ws.readyState = 3; });
+        ws.emit('message', JSON.stringify({ type: 'replay', since: 0 }));
+        const sent = ws.send.mock.calls.map(([data]) => JSON.parse(data)).map((frame) => frame.seq ?? frame.type);
+        return { taken: [...taken], sent, recorded: recorded.mock.calls.map(([result]) => result) };
+      };
+      expect(replayClosingAfter(null)).toEqual({ taken: [1, 2, 3, 4], sent: ['replay:start', 1, 2, 3, 4, 'replay:end'], recorded: ['ok'] });
+      expect(replayClosingAfter(1)).toEqual({ taken: [1, 2], sent: ['replay:start', 1], recorded: ['send_failed'] });
     });
 
     it('echoes user images to remote clients as mediaRefs without desktop paths (#2453)', async () => {
@@ -11358,47 +11376,20 @@ describe('annex-server', () => {
 
   // -------------------------------------------------------------------------
   // safeSend helper protects WebSocket sends
+  // That handleWsMessage replies through it is a lint rule: eslint-rules/ws-handler-safe-send.mjs.
   // -------------------------------------------------------------------------
 
   describe('safeSend guards all WebSocket sends', () => {
-    let source: string;
-
-    beforeAll(() => {
-      const fs = require('fs');
-      const path = require('path');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-    });
-
-    it('safeSend helper checks readyState before sending', () => {
-      // Verify the safeSend function exists and checks WebSocket.OPEN
-      expect(source).toContain('function safeSend(ws: WebSocket, data: string): boolean');
-      expect(source).toContain('ws.readyState === WebSocket.OPEN');
-    });
-
-    it('handleWsMessage uses safeSend instead of raw ws.send', () => {
-      // Extract handleWsMessage function body
-      const fnStart = source.indexOf('function handleWsMessage(');
-      const fnEnd = source.indexOf('\n// WS-based quick agent spawn');
-      const fnBody = source.slice(fnStart, fnEnd);
-
-      // No raw ws.send calls should remain (only safeSend)
-      const rawSendMatches = fnBody.match(/[^e]ws\.send\(/g);
-      expect(rawSendMatches).toBeNull();
-      expect(fnBody).toContain('safeSend(ws,');
-    });
-
-    it('replay loop breaks gracefully on safeSend failure', () => {
-      // The replay loop should check safeSend return value and break
-      const replaySection = source.slice(
-        source.indexOf("type === 'replay'"),
-        source.indexOf('// --- Control messages'),
-      );
-      expect(replaySection).toContain('if (!safeSend(ws,');
-      expect(replaySection).toContain('break');
+    it.each([
+      ['connecting', 0, false],
+      ['open', 1, true],
+      ['closing', 2, false],
+      ['closed', 3, false],
+    ])('sends only on an open socket, and says whether it did (%s)', (_state, readyState, sends) => {
+      const ws = { readyState, send: vi.fn() };
+      const data = JSON.stringify({ type: 'replay:end' });
+      expect(annexServer._testing.safeSendForTest(ws as never, data)).toBe(sends);
+      expect(ws.send.mock.calls).toEqual(sends ? [[data]] : []);
     });
   });
 

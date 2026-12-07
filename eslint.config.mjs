@@ -7,6 +7,7 @@ import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash
 import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
+import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -202,6 +203,11 @@ export default tseslint.config(
     files: ['src/renderer/plugins/builtin/**/*.{ts,tsx}'],
     plugins: { clubhouse: { rules: { 'builtin-import-boundary': builtinImportBoundary } } },
     rules: { 'clubhouse/builtin-import-boundary': 'error' },
+  },
+  {
+    files: ['src/main/services/annex-server.ts'],
+    plugins: { 'clubhouse-annex': { rules: { 'ws-handler-safe-send': wsHandlerSafeSend } } },
+    rules: { 'clubhouse-annex/ws-handler-safe-send': 'error' },
   },
   {
     files: [
