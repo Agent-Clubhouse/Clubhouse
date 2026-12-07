@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint';
 import importX from 'eslint-plugin-import-x';
 import { catchMustReport } from './eslint-rules/catch-must-report.mjs';
 import { noE2eWaitForTimeout, loadE2eWaitForTimeoutBaseline } from './eslint-rules/no-e2e-wait-for-timeout.mjs';
+import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint-rules/no-message-literal-match.mjs';
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
 import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
@@ -299,6 +300,17 @@ export default tseslint.config(
     files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
     plugins: { 'clubhouse-state': { rules: { 'state-write-catch': stateWriteCatch } } },
     rules: { 'clubhouse-state/state-write-catch': 'warn' },
+  },
+  {
+    // Outcomes are not decided by matching error text (#4524 Part B step 3).
+    // A separate rule, not no-restricted-syntax: a second block for that rule
+    // would replace the selectors above. Existing matches are counted per file.
+    files: ['src/main/**/*.ts'],
+    ignores: ['**/*.test.ts', '**/*.spec.ts', '**/*.qa.ts', '**/__fixtures__/**', '**/__tests__/**'],
+    plugins: { 'clubhouse-errors': { rules: { 'no-message-literal-match': noMessageLiteralMatch } } },
+    rules: {
+      'clubhouse-errors/no-message-literal-match': ['error', { baseline: loadMessageLiteralMatchBaseline() }],
+    },
   },
   {
     // Telemetry attributes go through the typed registry (src/shared/telemetry/
