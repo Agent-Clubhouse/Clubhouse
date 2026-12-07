@@ -12,9 +12,11 @@ const state = vi.hoisted(() => ({
   providerMode: 'chat' as 'chat' | 'terminal',
   /** The Chat flag. */
   chatOn: true,
+  /** The agent's runtime, for live session meta. */
+  runtime: undefined as undefined | Record<string, unknown>,
 }));
 
-vi.mock('./index', () => ({ isChatAgent: () => state.live }));
+vi.mock('./index', () => ({ isChatAgent: () => state.live, getAgentRuntime: () => state.runtime }));
 vi.mock('./chat-spawn', () => ({ hasChatStartInFlight: () => state.inflight }));
 vi.mock('./chat-drivers', () => ({ resolveChatDriver: (p: string) => (state.drivers.has(p) ? { id: 'driver', provider: p } : undefined) }));
 vi.mock('../pty-manager', () => ({ isRunning: () => state.ptyRunning }));
@@ -31,6 +33,7 @@ vi.mock('../chat-runtime-settings', () => ({
 }));
 
 import { getAgentRuntimeInfo } from './runtime-info';
+import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type ChatEvent } from '../../../shared/chat';
 import { getDurableConfig } from '../agent-config';
 
 const waking = { projectPath: '/work/proj', starting: true };
@@ -51,7 +54,7 @@ describe('getAgentRuntimeInfo (#2206)', () => {
   });
 
   beforeEach(() => {
-    Object.assign(state, { live: false, inflight: false, ptyRunning: false, config: null, configError: null, providerMode: 'chat' });
+    Object.assign(state, { runtime: undefined, live: false, inflight: false, ptyRunning: false, config: null, configError: null, providerMode: 'chat' });
     state.drivers = new Set(['claude-code', 'github-copilot']);
     vi.mocked(getDurableConfig).mockClear();
   });
@@ -108,5 +111,44 @@ describe('getAgentRuntimeInfo (#2206)', () => {
     expect((await getAgentRuntimeInfo('a1', 'claude-code', waking)).chat).toBe(false);
     state.configError = new Error('unreadable');
     expect((await getAgentRuntimeInfo('a1', 'claude-code', waking)).chat).toBe(false);
+  });
+});
+
+describe('live session meta (#4550 regression: paste refused, level Unknown)', () => {
+  beforeEach(() => {
+    Object.assign(state, { runtime: undefined, live: false, inflight: false, ptyRunning: false, config: null, configError: null, providerMode: 'chat' });
+  });
+
+  const caps = { ...MINIMAL_CHAT_CAPABILITIES, images: true, liveLevels: ['plan', 'ask'] } as ChatCapabilities;
+  const ev = (seq: number, type: string, data: unknown): ChatEvent => ({ v: 2, agentId: 'a1', sessionId: 's9', seq, ts: seq, type, data } as ChatEvent);
+
+  it("carries a live chat's capabilities, level, pickers and commands for its session", async () => {
+    state.live = true;
+    state.runtime = {
+      kind: 'chat',
+      getSessionId: () => 's9',
+      getCapabilities: () => caps,
+      getSessionControlEvents: () => [
+        ev(1, 'session_started', { driver: 'claude_agent_sdk', provider: 'claude-code', cwd: '/w', resumed: true, level: 'ask', capabilities: caps }),
+        ev(2, 'session_info', { models: [{ id: 'm1' }], efforts: ['low'], levelNames: { plan: 'Plan' } }),
+        ev(3, 'mode_changed', { level: 'plan' }),
+        ev(4, 'commands_available', { commands: [{ name: 'review' }] }),
+      ],
+    };
+    const info = await getAgentRuntimeInfo('a1', 'claude-code', {});
+    expect(info.session).toEqual({
+      sessionId: 's9', capabilities: caps, level: 'plan', levelNames: { plan: 'Plan' },
+      model: null, models: [{ id: 'm1' }], efforts: ['low'], commands: [{ name: 'review' }],
+    });
+  });
+
+  it('carries no session for a chat that is only starting, or a terminal agent', async () => {
+    state.inflight = true;
+    state.runtime = { kind: 'chat', getSessionId: () => 's9', getCapabilities: () => caps };
+    expect((await getAgentRuntimeInfo('a1', 'claude-code', {})).session).toBeUndefined();
+    state.inflight = false;
+    state.live = true;
+    state.runtime = { kind: 'pty' };
+    expect((await getAgentRuntimeInfo('a1', 'claude-code', {})).session).toBeUndefined();
   });
 });

@@ -26,6 +26,7 @@ import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coal
 import type {
   AvailableCommand,
   ChatCapabilities,
+  ChatRuntimeSessionMeta,
   ChatModelOption,
   ChatMcpServer,
   ChatDriverId,
@@ -1340,7 +1341,8 @@ function withRemoteMeta(state: ChatViewState, meta: RemoteChatMeta): ChatViewSta
   const controls = meta.chatControls ?? {};
   const next = { ...state };
   if (!state.sessionId && meta.sessionId) next.sessionId = meta.sessionId;
-  if (meta.capabilities && (!state.capabilities || state.capabilities === MINIMAL_CHAT_CAPABILITIES)) next.capabilities = meta.capabilities as unknown as ChatViewState['capabilities'];
+  // A page without session_started (driver unset) has at most session_info's capabilities merged over MINIMAL.
+  if (meta.capabilities && (!state.capabilities || state.capabilities === MINIMAL_CHAT_CAPABILITIES || state.driver === null)) next.capabilities = meta.capabilities as unknown as ChatViewState['capabilities'];
   if (Array.isArray(meta.slashCommands) && (!state.commands || state.commands.length === 0)) next.commands = meta.slashCommands as ChatViewState['commands'];
   if (state.models.length === 0 && Array.isArray(controls.models)) next.models = controls.models as ChatViewState['models'];
   if (state.efforts.length === 0 && Array.isArray(controls.efforts)) next.efforts = controls.efforts as string[];
@@ -1350,15 +1352,38 @@ function withRemoteMeta(state: ChatViewState, meta: RemoteChatMeta): ChatViewSta
   return next;
 }
 
-/** True or false when main says whether a chat runtime runs the agent; undefined when it can't say. */
-async function runtimeIsLive(agentId: string): Promise<boolean | undefined> {
+/**
+ * Fills what a local page read from the end left out when it starts after
+ * the session's start: main's live capabilities, level, pickers and slash
+ * commands, for that session only. What the page's events carried wins,
+ * except capabilities a page without the start only has partly.
+ */
+export function withLocalSessionMeta(state: ChatViewState, meta: ChatRuntimeSessionMeta | undefined): ChatViewState {
+  if (!meta || !state.sessionId || meta.sessionId !== state.sessionId) return state;
+  const next = { ...state };
+  // No session_started in the page (driver unset): what it has is session_info merged over MINIMAL.
+  if (meta.capabilities && (!state.capabilities || state.driver === null)) next.capabilities = meta.capabilities;
+  if (state.level === null && meta.level) next.level = meta.level;
+  if (Object.keys(state.levelNames).length === 0 && Object.keys(meta.levelNames).length > 0) next.levelNames = meta.levelNames;
+  if (state.models.length === 0 && meta.models.length > 0) next.models = meta.models;
+  if (state.efforts.length === 0 && meta.efforts.length > 0) next.efforts = meta.efforts;
+  if (!state.model && meta.model) next.model = meta.model;
+  if (state.commands.length === 0 && meta.commands.length > 0) next.commands = meta.commands;
+  return next;
+}
+
+/**
+ * Whether a chat runtime runs the agent (true or false when main can say,
+ * undefined when it can't), and its live session's facts when it does.
+ */
+async function localRuntimeInfo(agentId: string): Promise<{ live: boolean | undefined; session?: ChatRuntimeSessionMeta }> {
   try {
     const info = await window.clubhouse.chat.getAgentRuntime?.(agentId);
     // `chat` alone also covers an agent still starting into chat; `live` is "running now".
     const live = info?.live ?? info?.chat;
-    return typeof live === 'boolean' ? live : undefined;
+    return { live: typeof live === 'boolean' ? live : undefined, ...(info?.session && { session: info.session }) };
   } catch {
-    return undefined;
+    return { live: undefined };
   }
 }
 
@@ -1422,7 +1447,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       let historyBinding: import('../../shared/remote-session-history').RemoteSessionHistoryBinding | undefined;
       let remoteMeta: RemoteChatMeta = {};
       // Whether a chat runtime runs this agent now; asked alongside the read.
-      const live = remote ? Promise.resolve(undefined) : runtimeIsLive(agentId);
+      const live = remote ? Promise.resolve(undefined) : localRuntimeInfo(agentId);
       let remoteNotFound = false;
       try {
         if (remote) {
@@ -1445,7 +1470,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
           remoteNotFound = true;
         }
       }
-      const runtimeLive = remote ? remoteLive : await live;
+      const localInfo = remote ? undefined : await live;
+      const runtimeLive = remote ? remoteLive : localInfo?.live;
       if (pendingLive.get(agentId) !== pending) return; // Reset/replaced while the read was in flight.
       const refreshPending = remote !== null && remoteTranscriptRevisions.get(agentId) !== remoteRevision;
       const buffered = pending;
@@ -1478,6 +1504,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => {
       if (runtimeLive === false) fromTranscript = settleDeadSession(fromTranscript);
       // What a cut page left out about the session (its start, its picker lists), from the page itself.
       if (remote) fromTranscript = withRemoteMeta(fromTranscript, remoteMeta);
+      else if (runtimeLive) fromTranscript = withLocalSessionMeta(fromTranscript, localInfo?.session);
       // A tail that came back full may have cut earlier events off; a page from another desktop says so itself.
       const transcriptCut = remote ? remoteCut : tail !== undefined && events.length >= tail;
       // ...including the model_changed that reported the effort: show what's known.

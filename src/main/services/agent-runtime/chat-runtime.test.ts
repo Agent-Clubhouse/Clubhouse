@@ -2110,6 +2110,27 @@ describe('ChatAgentRuntime', () => {
     expect((await runtime.sendMessage('steer me', { source: 'user' })).delivery).toBe('steer');
   });
 
+  it('keeps the current session\'s start, level, pickers and commands for a page cut after them, bounded', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    driver.last.emit({ type: 'session_info', data: { levelNames: { plan: 'Plan' } } });
+    driver.last.emit({ type: 'mode_changed', data: { level: 'plan' } });
+    driver.last.emit({ type: 'mode_changed', data: { level: 'ask' } });
+    driver.last.emit({ type: 'commands_available', data: { commands: [{ name: 'a' }] } });
+    for (let i = 0; i < 100; i++) driver.last.emit({ type: 'session_info', data: { efforts: [`e${i}`] } });
+    driver.last.emit({ type: 'agent_message_chunk', data: { text: 'not kept' } } as never);
+    await flush();
+    const events = runtime.getSessionControlEvents();
+    expect(events.length).toBeLessThanOrEqual(64);
+    expect(events[0].type).toBe('session_started');
+    expect(events.filter((e) => e.type === 'mode_changed').map((e) => (e.data as { level: string }).level)).toEqual(['ask']);
+    expect(events.some((e) => e.type === 'commands_available')).toBe(true);
+    expect(events.every((e) => e.sessionId === runtime.getSessionId())).toBe(true);
+    expect(events.at(-1)).toMatchObject({ type: 'session_info', data: { efforts: ['e99'] } });
+    await runtime.stop();
+  });
+
   it('rotates display identity on native replacement and withholds facts immediately during awaited stop', async () => {
     const driver = new FakeChatDriver(); const { runtime } = makeRuntime(driver);
     await runtime.start();
