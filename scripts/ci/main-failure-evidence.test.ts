@@ -23,15 +23,22 @@ const windows = 'Unit + Component Tests (windows-latest, 2/2)';
 const ubuntu = 'Unit + Component Tests (ubuntu-latest, 1/2)';
 const xml = (cases: string) => `<testsuites><testsuite name="src/main/example.test.ts">${cases}</testsuite></testsuites>`;
 const failed = (name: string) => `<testcase classname="${name}"><failure message="PRIVATE MESSAGE">PRIVATE STACK</failure></testcase>`;
+// The harness writes these fixed stderr lines; a timeout reports the last one seen.
+const phaseLines = ['started', 'ready', 'prepared', 'collected'].map(phase => `fixture-phase:${phase}`);
 
 function collect(names: string[], artifacts: Artifact[], limits: Record<string, number> = {}, truncated = false): { output: string; loads: number[]; limits: Record<string, number> } {
   // Execute the exact workflow code against synthetic in-memory archives only.
   // No gh/network invocation, filesystem extraction or issue writes occur.
   const harness = String.raw`
-import io, json, sys, zipfile
+import sys
+def mark(phase):
+    print('fixture-phase:' + phase, file=sys.stderr, flush=True)
+mark('started')
+import io, json, zipfile
 payload = json.load(sys.stdin)
 ns = {'__name__': 'fixture'}
 exec(payload['source'], ns)
+mark('ready')
 original = {key: ns[key] for key in ('MAX_ARCHIVE', 'MAX_XML', 'MAX_TOTAL_XML', 'MAX_DOWNLOAD', 'MAX_ARTIFACTS', 'MAX_PATHS')}
 ns.update(payload['limits'])
 records, blobs, unavailable = [], {}, set()
@@ -52,11 +59,26 @@ def load(identifier):
     return blobs[identifier]
 jobs = {'jobs': [{'name': name, 'conclusion': 'failure'} for name in payload['names']], 'total_count': 101 if payload['truncated'] else len(payload['names'])}
 listing = {'artifacts': records, 'total_count': 101 if payload['truncated'] else len(records)}
-print(json.dumps({'output': ns['collect_evidence'](jobs, listing, load), 'loads': loads, 'limits': original}))
+mark('prepared')
+output = ns['collect_evidence'](jobs, listing, load)
+mark('collected')
+print(json.dumps({'output': output, 'loads': loads, 'limits': original}))
 `;
-  return JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', harness], {
-    input: JSON.stringify({ source, names, artifacts, limits, truncated }), encoding: 'utf8', timeout: 10_000,
-  }));
+  try {
+    return JSON.parse(execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', harness], {
+      input: JSON.stringify({ source, names, artifacts, limits, truncated }), encoding: 'utf8', timeout: 10_000,
+      // Capture stderr so the phase lines are not echoed on success.
+      stdio: 'pipe',
+    }));
+  } catch (error) {
+    const { code, stderr } = error as NodeJS.ErrnoException & { stderr?: string };
+    if (code === 'ETIMEDOUT') {
+      // Print only an exact allowlisted line, never other child output.
+      const last = stderr?.split(/\r?\n/).filter(line => phaseLines.includes(line)).pop();
+      console.error(last ?? 'fixture-phase:no marker');
+    }
+    throw error;
+  }
 }
 
 it('reads Vitest failure/error paths once without emitting messages, test titles or stacks', () => {

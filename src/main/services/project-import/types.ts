@@ -54,8 +54,17 @@ export function directoryIdentity(stat: BigIntDirectoryStat): string {
   return `${EXACT_DIRECTORY_IDENTITY_PREFIX}${stat.dev}:${stat.ino}`;
 }
 
+/**
+ * Node fills Number Stats from libuv's unsigned 64-bit fields as doubles, while bigint Stats
+ * hold the same bits as signed 64-bit values. Reinterpret as unsigned, then round, so an ID at
+ * or above 2^63 formats exactly as older builds recorded it.
+ */
+function legacyStatNumber(value: bigint): number {
+  return Number(BigInt.asUintN(64, value));
+}
+
 export function legacyDirectoryIdentity(stat: BigIntDirectoryStat): string {
-  return `${Number(stat.dev)}:${Number(stat.ino)}`;
+  return `${legacyStatNumber(stat.dev)}:${legacyStatNumber(stat.ino)}`;
 }
 
 export function compareDirectoryIdentity(stat: BigIntDirectoryStat, recorded: string | undefined): DirectoryIdentityComparison {
