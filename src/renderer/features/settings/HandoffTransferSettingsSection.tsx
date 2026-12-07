@@ -22,7 +22,7 @@ export function HandoffTransferSettingsSection({ projectId }: { projectId: strin
     if (!saved) return;
     setBusy(true); setError('');
     try { loaded(await window.clubhouse.project.setHandoffTransferBounds(projectId, { totalBytes: Number(total) * MiB, perFileBytes: Number(perFile) * MiB, maxFiles: saved.maxFiles })); }
-    catch { setError('Limits were not saved. Choose positive values up to 16,384 MiB, with the per-file limit no greater than the total.'); /* telemetry-exempt: bounded user-facing validation message */ }
+    catch { setError('Limits were not saved. Choose positive values up to 16,384 MiB, with the per-file limit no greater than the total.'); /* telemetry-exempt: one catch covers validation, host refusal, a failed write and the read after commit, so it can't tell a rejected save from an applied one; failed writes are counted in main */ }
     finally { setBusy(false); }
   }
   const changed = saved && (Number(total) * MiB !== saved.totalBytes || Number(perFile) * MiB !== saved.perFileBytes);
