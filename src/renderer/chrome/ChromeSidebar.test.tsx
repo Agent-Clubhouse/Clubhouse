@@ -70,6 +70,8 @@ const agent = (id: string, projectId: string, over: Partial<Agent> = {}): Agent 
 
 beforeEach(() => {
   localStorage.clear();
+  // The store outlives localStorage: a test that reveals a card would leave Agent details open for the rest.
+  useAgentDetailsStore.setState({ open: false, focus: null });
   useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: {} });
   useProjectStore.setState({ projects: projects as never, activeProjectId: 'p1', projectIcons: {} });
   useAgentStore.setState({
