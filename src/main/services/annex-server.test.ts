@@ -5471,15 +5471,18 @@ describe('annex-server', () => {
       wss!.clients.add(ws as never);
       try {
         const events: string[] = [];
-        const frames: any[] = [];
+        const frames: Array<{ type: string; payload?: any }> = [];
         let spawned = false;
         let running = false;
         let checks = 0;
-        // The spawn resolves without the runtime registered; it registers on the wait loop's second check.
+        // The spawn resolves without the runtime registered. It registers on the wait loop's second check.
         vi.mocked(agentSystem.spawnAgent).mockImplementation(async () => { spawned = true; });
-        vi.mocked(ptyManagerModule.isRunning).mockImplementation(() => {
-          if (spawned && !running && ++checks >= 2) { running = true; events.push('running'); }
-          return running;
+        vi.mocked(ptyManagerModule.isRunning).mockImplementation((agentId: string) => {
+          if (agentId === 'remote-agent' && spawned && !running && ++checks >= 2) {
+            running = true;
+            events.push('running');
+          }
+          return agentId === 'remote-agent' && running;
         });
         // A snapshot build starts by reading the project list.
         vi.mocked(projectStore.list).mockImplementation(async () => {
@@ -5488,25 +5491,36 @@ describe('annex-server', () => {
         });
         ws.send.mockImplementation((data: string) => {
           const frame = JSON.parse(data);
-          if (spawned && ['agent:woken', 'snapshot', 'agent:wake:ack'].includes(frame.type)) { events.push(frame.type); frames.push(frame); }
+          if (!spawned || !['agent:woken', 'snapshot', 'agent:wake:ack'].includes(frame.type)) return;
+          events.push(frame.type);
+          frames.push(frame);
         });
 
         ws.emit('message', JSON.stringify({ type: 'agent:wake', payload: { agentId: 'remote-agent' } }));
         await vi.waitFor(() => expect(events).toContain('snapshot'));
         await vi.waitFor(() => expect(events).toContain('agent:wake:ack'));
 
-        expect(agentSystem.spawnAgent).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'remote-agent', projectPath: '/project', kind: 'durable' }));
+        expect(agentSystem.spawnAgent).toHaveBeenCalledWith(
+          expect.objectContaining({ agentId: 'remote-agent', projectPath: '/project', kind: 'durable' }),
+        );
         // The wake is announced once the spawn is done, before the runtime registers.
+        const woken = events.indexOf('agent:woken');
         const registered = events.indexOf('running');
-        expect(registered).toBeGreaterThan(events.indexOf('agent:woken'));
-        // Nothing reads or sends a snapshot, and nothing is acknowledged, until it has registered.
-        expect(events.indexOf('snapshot-read')).toBeGreaterThan(registered);
-        expect(events.indexOf('snapshot')).toBeGreaterThan(registered);
-        expect(events.indexOf('agent:wake:ack')).toBeGreaterThan(registered);
+        expect(woken).toBeGreaterThanOrEqual(0);
+        expect(registered).toBeGreaterThan(woken);
+        // No snapshot is read or sent, and no acknowledgement is sent, before it has registered.
+        // The refresh is asynchronous, so its order against the acknowledgement is not asserted.
+        for (const event of ['snapshot-read', 'snapshot', 'agent:wake:ack']) {
+          expect(events.indexOf(event), event).toBeGreaterThan(registered);
+        }
         // So the refresh shows the agent running rather than still sleeping.
         const refreshed = frames.find((frame) => frame.type === 'snapshot');
-        expect(refreshed.payload.agents.p.find((agent: { id: string }) => agent.id === 'remote-agent')).toMatchObject({ status: 'running' });
-        expect(frames.find((frame) => frame.type === 'agent:wake:ack')).toEqual({ type: 'agent:wake:ack', payload: { agentId: 'remote-agent', status: 'starting' } });
+        const agent = refreshed?.payload.agents.p.find((item: { id: string }) => item.id === 'remote-agent');
+        expect(agent).toMatchObject({ status: 'running' });
+        expect(frames.find((frame) => frame.type === 'agent:wake:ack')).toEqual({
+          type: 'agent:wake:ack',
+          payload: { agentId: 'remote-agent', status: 'starting' },
+        });
       } finally { wss!.clients.delete(ws as never); }
     });
 
