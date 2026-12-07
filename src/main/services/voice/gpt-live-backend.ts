@@ -6,8 +6,14 @@
  *   usage and error codes become VoiceEvents. A delegation to anything but
  *   the client (GPT-Live's own Responses tools) and every other event is
  *   dropped here, so the bridge never sees one.
- * - Ends: session.closed reasons become VoiceBackendEnds. `content` (a
- *   policy stop) and `remote_hangup` are both the provider ending the call.
+ * - Ends: session.closed reasons become VoiceBackendEnds. `content` ("a
+ *   safety filter") is the provider ending the call. `remote_hangup` ("a
+ *   graceful remote disconnect") is the far end of the primary connection,
+ *   the one that carries the audio, going away: the media leg ended, so it
+ *   reads as connection_lost, as an unexpected drop does. Definitions are
+ *   from the session.closed schema at
+ *   https://developers.openai.com/api/reference/resources/live/sideband-websocket
+ *   (read 2026-12-07).
  * - Answers: GPT-Live speaks both progress and the final answer through
  *   session.commentary.append on the open delegation. It has no separate call
  *   that closes a delegation, so `interim` and `final` are sent alike.
@@ -24,10 +30,10 @@ export function voiceEndOf(reason: LiveCloseReason): VoiceBackendEnd {
   switch (reason) {
     case 'close_requested': return 'requested';
     case 'expired': return 'expired';
-    case 'content':
+    case 'content': return 'provider_ended';
     case 'remote_hangup':
-      return 'provider_ended';
-    case 'connection_lost': return 'connection_lost';
+    case 'connection_lost':
+      return 'connection_lost';
     default: return 'other';
   }
 }

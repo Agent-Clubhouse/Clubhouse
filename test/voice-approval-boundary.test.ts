@@ -110,7 +110,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 };
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
@@ -190,8 +190,17 @@ describe('voice import graph', () => {
   });
 
   it('keeps the bridge and the session service on the VoiceBackend interface: neither imports a backend', async () => {
-    // GPT-Live's protocol, session and adapter, and the one module that picks a backend (the service's only way to one).
-    const backendModules = new Set(['live-session', 'live-protocol', 'live-redaction', 'gpt-live-backend'].map((m) => `${VOICE_DIR}/${m}`));
+    // A backend's own modules, by name: live-* (GPT-Live's protocol, session and redaction) and *-backend
+    // (an adapter). backend.ts is the interface and voice-backends.ts the one place a backend is picked.
+    const isBackendModule = (target: string): boolean => {
+      if (!target.startsWith(`${VOICE_DIR}/`)) return false;
+      const name = target.slice(VOICE_DIR.length + 1).replace(/\.ts$/, '');
+      if (name === 'backend' || name === 'voice-backends') return false;
+      return name.startsWith('live-') || name.endsWith('-backend');
+    };
+    expect(['live-session', 'live-protocol', 'live-redaction', 'live-anything-new', 'gpt-live-backend', 'other-family-backend']
+      .every((m) => isBackendModule(`${VOICE_DIR}/${m}`))).toBe(true);
+    expect(['backend', 'voice-backends', 'dispatcher-port', 'usage'].some((m) => isBackendModule(`${VOICE_DIR}/${m}`))).toBe(false);
     const seam = new Map<string, string[]>([
       [`${VOICE_DIR}/dispatcher-bridge.ts`, []],
       [`${VOICE_DIR}/voice-session-service.ts`, []],
@@ -205,10 +214,19 @@ describe('voice import graph', () => {
     }
     for (const [file, imports] of seam) {
       expect(imports.length, file).toBeGreaterThan(0);
-      expect(imports.filter((target) => backendModules.has(target)), file).toEqual([]);
+      expect(imports.filter(isBackendModule), file).toEqual([]);
+      // A computed specifier could name any backend module at run time.
+      expect(imports.filter((target) => target === '<dynamic>'), `${file}: non-literal dynamic import`).toEqual([]);
     }
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
+  });
+
+  it.each(['dispatcher-bridge.ts', 'voice-session-service.ts'])('sees a non-literal dynamic import in %s, so the seam check would fail on one', async (file) => {
+    const source = "const which = ['gpt', 'live', 'backend'].join('-');\nexport const load = () => import(`./${which}`);\nexport const load2 = () => import('./live-' + which);\n";
+    const [result] = await graph.lintText(source, { filePath: path.join(root, VOICE_DIR, file) });
+    const imports = result.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message);
+    expect(imports).toEqual(['import:<dynamic>', 'import:<dynamic>']);
   });
 
   it('names no method that answers a permission, question, grant or held message', async () => {

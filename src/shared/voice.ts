@@ -76,6 +76,12 @@ export interface VoiceBackendInfo {
    * are the same for every backend.
    */
   delegationInstruction: string;
+  /**
+   * The backend can be made to speak with no delegation open (its sessions
+   * have announce()). Without it, news waits and is said before the next
+   * answer.
+   */
+  supportsAnnounce: boolean;
 }
 
 /**
@@ -93,6 +99,9 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
   delegationInstruction: 'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
+  // GPT-Live documents no way to speak with no delegation open (live-delegation and
+  // live-conversations guides, read 2026-12-07).
+  supportsAnnounce: false,
 });
 
 /** The voice backend this build uses. */
@@ -165,8 +174,8 @@ export function isVoiceMediaOffer(value: unknown): value is VoiceMediaOffer {
 
 /**
  * Why a backend ended a session, in any backend's terms: the session was
- * closed as asked, ran out its time, was ended by the provider (its policy,
- * or it hung up), or its connection dropped.
+ * closed as asked, ran out its time, was ended by the provider (such as its
+ * safety filter), or its connection dropped or went away.
  */
 export const VOICE_BACKEND_ENDS = ['requested', 'expired', 'provider_ended', 'connection_lost', 'other'] as const;
 export type VoiceBackendEnd = (typeof VOICE_BACKEND_ENDS)[number];

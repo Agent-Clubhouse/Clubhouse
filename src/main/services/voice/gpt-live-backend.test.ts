@@ -61,7 +61,8 @@ describe('GPT-Live ends in neutral terms', () => {
     ['close_requested', 'requested'],
     ['expired', 'expired'],
     ['content', 'provider_ended'],
-    ['remote_hangup', 'provider_ended'],
+    // The media leg went away gracefully: the person hears that voice lost its connection.
+    ['remote_hangup', 'connection_lost'],
     ['connection_lost', 'connection_lost'],
     ['other', 'other'],
   ])('%s is %s', (reason, end) => {
