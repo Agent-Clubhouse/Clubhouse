@@ -91,6 +91,9 @@ describe('clubhouse-unit-sleeps/no-literal-promise-sleep rule', () => {
     // Known limitations: wrapped callbacks and qualified timers are not matched.
     'await new Promise(resolve => setTimeout(() => resolve(), 10));',
     'await new Promise(r => globalThis.setTimeout(r, 10));',
+    // A lexically shadowed Promise is not the built-in.
+    'class Promise { constructor(run: (r: () => void) => void) { run(() => {}); } } await new Promise(r => setTimeout(r, 5));',
+    'function make(Promise: new (run: (r: () => void) => void) => unknown) { return new Promise(r => setTimeout(r, 5)); } make(Object as never);',
     // A local binding is not the global timer.
     'const setTimeout = (cb: () => void, _ms: number) => cb(); await new Promise(r => setTimeout(r, 5));',
     // Comments and strings.
@@ -101,7 +104,14 @@ describe('clubhouse-unit-sleeps/no-literal-promise-sleep rule', () => {
   });
 
   it('applies to the same sleep in .test.tsx, scripts/ and test/ unit-test files', () => {
-    for (const filename of ['src/renderer/planted.test.tsx', 'scripts/ci/planted.test.ts', 'test/planted.test.ts']) {
+    for (const filename of [
+      'src/renderer/planted.test.tsx',
+      'src/planted.test.ts',
+      'scripts/ci/planted.test.ts',
+      'scripts/planted.test.ts',
+      'test/planted.test.ts',
+      'test/annex-v2/planted.test.ts',
+    ]) {
       expect(lintWithRule(makePlantedSleepCode(1), {}, filename)).toEqual([
         expect.objectContaining({ ruleId, severity: 2, messageId: 'disallowed', line: 2 }),
       ]);
@@ -182,7 +192,7 @@ describe('checked-in baseline integrity', () => {
       total += count;
     }
     // Lower this ceiling whenever the baseline shrinks; it must never rise.
-    expect(total).toBeLessThanOrEqual(301);
+    expect(total).toBeLessThanOrEqual(303);
   });
 });
 
@@ -201,9 +211,12 @@ describe('actual flat config enforcement', () => {
 
   it('enables the ratchet with the baseline option for unit-test files only', async () => {
     for (const unitTest of [
+      'src/__planted_probe.test.ts',
       'src/main/__planted_probe.test.ts',
       'src/renderer/__planted_probe.test.tsx',
+      'scripts/__planted_probe.test.ts',
       'scripts/ci/__planted_probe.test.ts',
+      'test/__planted_probe.test.ts',
       'test/annex-v2/__planted_probe.test.ts',
     ]) {
       const config = await eslint.calculateConfigForFile(path.join(repoRoot, unitTest));
@@ -231,8 +244,10 @@ describe('actual flat config enforcement', () => {
     for (const file of [
       'src/main/__planted_new_sleep.test.ts',
       'src/renderer/__planted_new_sleep.test.tsx',
+      'scripts/__planted_new_sleep.test.ts',
       'scripts/ci/__planted_new_sleep.test.ts',
       'test/__planted_new_sleep.test.ts',
+      'test/annex-v2/__planted_new_sleep.test.ts',
     ]) {
       expect(await lintActual(makePlantedSleepCode(1), file), file).toEqual([
         expect.objectContaining({ ruleId, severity: 2, messageId: 'disallowed', line: 2 }),
@@ -242,8 +257,11 @@ describe('actual flat config enforcement', () => {
     // Baselined file controls: exact budget allowed, growth rejected, decrease flagged as stale.
     const multiEntry = Object.entries(baseline).find(([, count]) => count >= 2);
     const singleEntry = Object.entries(baseline).find(([, count]) => count === 1);
-    const sampleEntries = [multiEntry, singleEntry].filter((entry): entry is [string, number] => entry !== undefined);
-    expect(sampleEntries).toHaveLength(2);
+    // test/e2e-cleanup.test.ts is a depth-one unit test the first inventory missed (2 sites).
+    const depthOneEntry: [string, number] = ['test/e2e-cleanup.test.ts', baseline['test/e2e-cleanup.test.ts']];
+    expect(depthOneEntry[1]).toBe(2);
+    const sampleEntries = [multiEntry, singleEntry, depthOneEntry].filter((entry): entry is [string, number] => entry !== undefined);
+    expect(sampleEntries).toHaveLength(3);
 
     for (const [file, allowed] of sampleEntries) {
       expect(await lintActual(makePlantedSleepCode(allowed), file)).toEqual([]);

@@ -74,7 +74,7 @@ function findVariable(scope, name) {
  * Create the unit-test literal Promise sleep ratchet rule (#4529).
  *
  * It matches `setTimeout(<resolve>, <numeric literal>)` where `<resolve>` is the
- * first parameter of a `new Promise(...)` executor, under any parameter name
+ * first parameter of a built-in `new Promise(...)` executor, under any parameter name
  * (`resolve`, `r`, `res`). It is purely syntactic: it cannot tell a real sleep
  * from a call that a fake-timer test advances, and it does not follow helpers,
  * constants or wrapped callbacks. Passing the reviewed per-file baseline via
@@ -135,6 +135,8 @@ export function createUnitTestLiteralSleepRule({ root = ROOT } = {}) {
           && parent.callee.type === 'Identifier'
           && parent.callee.name === 'Promise'
           && parent.arguments[0] === executor
+          // A lexically shadowed Promise (local class, parameter, import) is not the built-in.
+          && !(findVariable(sourceCode.getScope(parent), 'Promise')?.defs.length)
         );
       };
 
