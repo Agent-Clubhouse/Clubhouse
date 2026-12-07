@@ -930,7 +930,6 @@ describe('BridgeServer', () => {
       const sid = await initialize();
       const stream = await openStream(port, '/mcp/agent-1', { ...SSE, 'Mcp-Session-Id': sid });
       expect(stream.statusCode).toBe(200);
-      await new Promise((r) => setTimeout(r, 30));
       bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
       await vi.waitFor(() => expect(stream.chunks.join('')).toContain('notifications/tools/list_changed'), { timeout: 2000 });
       // Every data line is a JSON-RPC message (the ping is a comment).
@@ -972,7 +971,6 @@ describe('BridgeServer', () => {
       const stream = await openStream(port, '/mcp/agent-1', { ...SSE, 'Mcp-Session-Id': sid });
       const unrelatedSid = await initialize('agent-3');
       const unrelated = await openStream(port, '/mcp/agent-3', { ...SSE, 'Mcp-Session-Id': unrelatedSid });
-      await new Promise((r) => setTimeout(r, 30));
       const notifications = () => stream.chunks.join('').split('list_changed').length - 1;
 
       // Wakes: registered, then a new nonce. No binding changes.
@@ -1031,7 +1029,6 @@ describe('BridgeServer', () => {
       expect(await list()).not.toContain('test_start_helper');
 
       const stream = await openStream(port, '/mcp/agent-1', { ...SSE, 'Mcp-Session-Id': sid });
-      await new Promise((r) => setTimeout(r, 30));
       setOrchestrationEnabled('agent-1', true);
       await vi.waitFor(() => expect(stream.chunks.join('')).toContain('notifications/tools/list_changed'), { timeout: 2000 });
       expect(await list()).toContain('test_start_helper');
@@ -1081,13 +1078,11 @@ describe('BridgeServer', () => {
       try {
         const sid = await initialize();
         const stream = await openStream(port, '/mcp/agent-1', { ...SSE, 'Mcp-Session-Id': sid });
-        await new Promise((r) => setTimeout(r, 20));
         expect((await rawRequest(port, 'DELETE', '/mcp/agent-1', { ...NONCE, 'Mcp-Session-Id': sid })).statusCode).toBe(200);
         await stream.ended;
         // Same for sessions ended by a nonce change: end, then a change in the same tick.
         const sid2 = await initialize();
         const stream2 = await openStream(port, '/mcp/agent-1', { ...SSE, 'Mcp-Session-Id': sid2 });
-        await new Promise((r) => setTimeout(r, 20));
         emitAuthChange('agent-1');
         bindingManager.bind('agent-1', { targetId: 'agent-3', targetKind: 'agent', label: 'A3' });
         await stream2.ended;
@@ -1172,40 +1167,39 @@ describe('BridgeServer', () => {
         inputSchema: { type: 'object' },
       }, vi.fn());
 
-      // Connect SSE
+      // Connect SSE, then change a binding once the stream is open. One deadline covers both.
       const events: string[] = [];
-      const ssePromise = new Promise<void>((resolve) => {
-        const req = http.request({
-          hostname: '127.0.0.1',
-          port,
-          path: '/mcp/agent-1/events',
-          method: 'GET',
-          headers: { 'X-Clubhouse-Nonce': 'test-nonce' },
-        }, (res) => {
-          res.on('data', (chunk) => {
-            const data = chunk.toString();
-            events.push(data);
-            // After receiving the notification, resolve
-            if (data.includes('list_changed')) {
-              res.destroy();
-              resolve();
+      let req!: http.ClientRequest;
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          deadline = setTimeout(() => reject(new Error('SSE timeout')), 2000);
+          req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/mcp/agent-1/events',
+            method: 'GET',
+            headers: { 'X-Clubhouse-Nonce': 'test-nonce' },
+          }, (res) => {
+            if (res.statusCode !== 200) {
+              reject(new Error(`SSE status ${res.statusCode}`));
+              return;
             }
+            res.on('data', (chunk) => {
+              const data = chunk.toString();
+              events.push(data);
+              if (data.includes('list_changed')) resolve();
+            });
+            // The server registers the stream before its response can arrive.
+            bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
           });
+          req.on('error', reject);
+          req.end();
         });
-        req.on('error', () => {}); // Ignore close errors
-        req.end();
-      });
-
-      // Wait a tick for SSE to connect
-      await new Promise((r) => setTimeout(r, 50));
-
-      // Trigger binding change
-      bindingManager.bind('agent-1', { targetId: 'agent-2', targetKind: 'agent', label: 'A2' });
-
-      await Promise.race([
-        ssePromise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE timeout')), 2000)),
-      ]);
+      } finally {
+        clearTimeout(deadline);
+        req.destroy();
+      }
 
       const hasNotification = events.some(e => e.includes('list_changed'));
       expect(hasNotification).toBe(true);
