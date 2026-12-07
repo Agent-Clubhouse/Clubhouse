@@ -15,13 +15,25 @@ import * as safeMode from '../services/safe-mode';
 import { realPathWithinRoot } from '../plugin-protocol';
 import * as pluginManifestRegistry from '../services/plugin-manifest-registry';
 import { appLog } from '../services/log-service';
+import { isValidPluginId } from '../../shared/manifest-validator';
 import { pluginBroker, type PluginBroker } from '../services/plugin-broker';
+import {
+  activateIsolatedPlugin,
+  deactivateIsolatedPlugin,
+  deactivateIsolatedPluginByPluginId,
+  isPluginIsolatedRuntimeEnabled,
+  shutdownPluginIsolatedRuntime,
+} from '../services/plugin-isolation-runtime';
 import {
   PLUGIN_BROKER_LIMITS,
   PLUGIN_BROKER_PROTOCOL_VERSION,
   type PluginBrokerHostForwardReply,
 } from '../../shared/plugin-broker-protocol';
-import { arrayArg, booleanArg, objectArg, optional, stringArg, withHostSender, withHostValidatedArgs } from './validation';
+import type {
+  IsolatedPluginActivateRequest,
+  IsolatedPluginDeactivateRequest,
+} from '../../shared/plugin-isolation-runtime-types';
+import { arrayArg, booleanArg, numberArg, objectArg, optional, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
 type PluginScope = 'project' | 'project-local' | 'global';
 
@@ -121,6 +133,29 @@ export function registerPluginHandlers(): void {
     await manifestsReady;
     assertPluginDataAccess(req, 'storage', 'write');
     await pluginStorage.writeKey(req);
+    if (req.pluginId === '_system' && req.scope === 'global') {
+      if (req.key === 'external-plugins-enabled' && req.value === false) {
+        pluginBroker.onExternalPluginsDisabled();
+        shutdownPluginIsolatedRuntime('external_disabled');
+      } else if (req.key === 'app-enabled' && Array.isArray(req.value)) {
+        const enabledSet = new Set(req.value.filter((v): v is string => typeof v === 'string'));
+        for (const activeId of pluginBroker.getActivePluginIds()) {
+          if (!enabledSet.has(activeId)) {
+            pluginBroker.onPluginDisabled(activeId);
+            deactivateIsolatedPluginByPluginId(activeId, 'disabled');
+          }
+        }
+      } else if (req.key.startsWith('project-enabled-') && Array.isArray(req.value)) {
+        const projectId = req.key.slice('project-enabled-'.length);
+        const enabledSet = new Set(req.value.filter((v): v is string => typeof v === 'string'));
+        for (const activeId of pluginBroker.getActivePluginIds(projectId)) {
+          if (!enabledSet.has(activeId)) {
+            pluginBroker.onPluginDisabled(activeId, projectId);
+            deactivateIsolatedPluginByPluginId(activeId, 'disabled', projectId);
+          }
+        }
+      }
+    }
   }, IPC.PLUGIN.STORAGE_WRITE));
 
   ipcMain.handle(IPC.PLUGIN.STORAGE_DELETE, withHostValidatedArgs([objectArg<PluginStorageDeleteRequest>({
@@ -170,6 +205,8 @@ export function registerPluginHandlers(): void {
   ipcMain.handle(IPC.PLUGIN.UNINSTALL, withHostValidatedArgs([stringArg()], async (_event, pluginId: string) => {
     await pluginDiscovery.uninstallPlugin(pluginId);
     pluginManifestRegistry.unregisterManifest(pluginId);
+    pluginBroker.onPluginUninstalled(pluginId);
+    deactivateIsolatedPluginByPluginId(pluginId, 'uninstalled');
   }, IPC.PLUGIN.UNINSTALL));
 
   ipcMain.handle(IPC.PLUGIN.LIST_PROJECT_INJECTIONS, withHostValidatedArgs([stringArg(), stringArg()], async (_event, pluginId: string, projectPath: string) => {
@@ -210,6 +247,44 @@ export function registerPluginHandlers(): void {
   // Dormant while `pluginBroker` is disabled by default; strictly guarded by
   // `withHostValidatedArgs` so subframe/guest senders are always refused.
   ipcMain.handle(IPC.PLUGIN.BROKER_HOST_REPLY, createBrokerHostReplyHandler(pluginBroker));
+
+  // ── Isolated plugin runtime lifecycle channels (#4939 step 4, dormant) ──
+  ipcMain.handle(IPC.PLUGIN.ISOLATED_ACTIVATE, withHostValidatedArgs([objectArg<IsolatedPluginActivateRequest>({
+    validate: (req, argName) => {
+      stringArg()(req.pluginId, `${argName}.pluginId`);
+      optional(stringArg())(req.projectId, `${argName}.projectId`);
+      optional(stringArg())(req.projectPath, `${argName}.projectPath`);
+      optional(numberArg())(req.version, `${argName}.version`);
+    },
+  })], async (event, req) => {
+    await manifestsReady;
+    return activateIsolatedPlugin(event.sender, req, pluginBroker);
+  }, IPC.PLUGIN.ISOLATED_ACTIVATE));
+
+  ipcMain.handle(IPC.PLUGIN.ISOLATED_DEACTIVATE, withHostValidatedArgs([objectArg<IsolatedPluginDeactivateRequest>({
+    validate: (req, argName) => {
+      stringArg()(req.activationId, `${argName}.activationId`);
+      optional(stringArg())(req.pluginId, `${argName}.pluginId`);
+      if (req.pluginId !== undefined && !isValidPluginId(req.pluginId)) {
+        throw new Error(`${argName}.pluginId must be a valid plugin ID`);
+      }
+    },
+  })], (_event, req) => {
+    if (!isPluginIsolatedRuntimeEnabled()) return false;
+    return deactivateIsolatedPlugin(req.activationId, 'manual');
+  }, IPC.PLUGIN.ISOLATED_DEACTIVATE));
+
+  ipcMain.handle(IPC.PLUGIN.SET_PENDING_APPROVAL, withHostValidatedArgs([stringArg(), booleanArg()], (_event, pluginId: string, pending: boolean) => {
+    if (!isValidPluginId(pluginId)) {
+      throw new Error('arg1 must be a valid plugin ID');
+    }
+    if (!isPluginIsolatedRuntimeEnabled()) return 0;
+    const revoked = pluginBroker.setPluginPendingApproval(pluginId, pending);
+    if (pending) {
+      deactivateIsolatedPluginByPluginId(pluginId, 'pending_approval');
+    }
+    return revoked;
+  }, IPC.PLUGIN.SET_PENDING_APPROVAL));
 }
 
 /**

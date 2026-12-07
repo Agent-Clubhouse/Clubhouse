@@ -123,6 +123,26 @@ export const PLUGIN_IPC_CHANNEL_CLASSIFICATION: Readonly<
     brokerEligible: false,
     reason: 'Host-window-only reply channel for PluginBroker forwarded host-state methods (#4939); never broker-eligible.',
   },
+  [IPC.PLUGIN.ISOLATED_ACTIVATE]: {
+    category: 'host-management',
+    brokerEligible: false,
+    reason: 'Host-window-only activation channel that registers opaque sandbox hosts and mints PluginBroker ports (#4939 step 4).',
+  },
+  [IPC.PLUGIN.ISOLATED_DEACTIVATE]: {
+    category: 'host-management',
+    brokerEligible: false,
+    reason: 'Host-window-only teardown channel that revokes isolated plugin ports and stops watchdog tracking (#4939 step 4).',
+  },
+  [IPC.PLUGIN.ISOLATED_RETIRED]: {
+    category: 'host-event',
+    brokerEligible: false,
+    reason: 'Main-to-host-window event notifying PluginFrameHost that the watchdog retired an isolated plugin (#4939 step 4).',
+  },
+  [IPC.PLUGIN.SET_PENDING_APPROVAL]: {
+    category: 'host-management',
+    brokerEligible: false,
+    reason: 'Host-window-only lifecycle hook mirroring pending-approval state into PluginBroker (#4939 step 4).',
+  },
 };
 
 /**

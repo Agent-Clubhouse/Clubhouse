@@ -290,6 +290,10 @@ const config: ForgeConfig = {
               config: preloadConfig,
             },
           },
+          {
+            js: './src/renderer/plugins/isolation/runtime-bootstrap-entry.ts',
+            name: 'plugin_sandbox_runtime',
+          },
         ],
       },
     }),

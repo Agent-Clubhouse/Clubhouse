@@ -9,7 +9,10 @@
  * unit-testable; the Electron wiring in `index.ts` passes `fs.promises.realpath`.
  */
 import * as path from 'path';
-import { parsePluginModuleUrl } from '../shared/plugin-protocol-url';
+import {
+  parsePluginModuleUrl,
+  parsePluginSandboxModuleUrl,
+} from '../shared/plugin-protocol-url';
 
 /**
  * HTTP response headers for serving a plugin module over the `clubhouse-plugin:`
@@ -50,9 +53,35 @@ export function pluginSandboxDocumentResponseHeaders(): Record<string, string> {
   };
 }
 
+/**
+ * Response headers for the isolated plugin runtime bootstrap document
+ * (`/runtime.html`). Uses a static `'sha256-...'` hash of the exact static
+ * import-map JSON so `<script type="importmap">` parses under CSP without
+ * enabling `'unsafe-inline'`, `'unsafe-eval'`, or any readable per-document
+ * `'nonce-...'` token.
+ */
+export function pluginSandboxRuntimeDocumentResponseHeaders(importMapSha256: string): Record<string, string> {
+  return {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy':
+      `default-src 'self'; script-src 'self' 'sha256-${importMapSha256}'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`,
+  };
+}
+
 export function pluginSandboxScriptResponseHeaders(): Record<string, string> {
   return {
     'content-type': 'text/javascript; charset=utf-8',
+    'content-security-policy': PLUGIN_SANDBOX_CSP,
+  };
+}
+
+export function pluginSandboxAssetResponseHeaders(filePath: string): Record<string, string> {
+  const ext = path.extname(filePath).toLowerCase();
+  let contentType = 'text/javascript; charset=utf-8';
+  if (ext === '.css') contentType = 'text/css; charset=utf-8';
+  else if (ext === '.json') contentType = 'application/json; charset=utf-8';
+  return {
+    'content-type': contentType,
     'content-security-policy': PLUGIN_SANDBOX_CSP,
   };
 }
@@ -117,4 +146,34 @@ export async function resolvePluginModulePath(
     throw new Error(`Access denied: "${parsed.filePath}" is outside the plugins root`);
   }
   return realPath;
+}
+
+/**
+ * Resolve a `clubhouse-plugin-sandbox://<opaque-host>/v<version>/<relative-path>`
+ * URL to a real, validated file path confined to BOTH this plugin's directory
+ * (`pluginRoot`) AND the overall community plugins directory (`pluginsRoot`).
+ *
+ * Reuses `realPathWithinRoot` so symlinks inside a plugin directory cannot
+ * escape into another plugin or elsewhere on disk.
+ */
+export async function resolvePluginSandboxModulePath(
+  url: string,
+  pluginRoot: string,
+  pluginsRoot: string,
+  realpathFn: (p: string) => Promise<string>,
+): Promise<string> {
+  const parsed = parsePluginSandboxModuleUrl(url);
+  if (!parsed) {
+    throw new Error(`Invalid plugin sandbox module URL: ${url}`);
+  }
+  const candidate = path.resolve(pluginRoot, parsed.relativePath);
+  const withinPlugin = await realPathWithinRoot(candidate, pluginRoot, realpathFn);
+  if (withinPlugin === null) {
+    throw new Error(`Access denied: "${parsed.relativePath}" is outside the plugin root`);
+  }
+  const withinPluginsRoot = await realPathWithinRoot(withinPlugin, pluginsRoot, realpathFn);
+  if (withinPluginsRoot === null) {
+    throw new Error(`Access denied: "${parsed.relativePath}" is outside the plugins root`);
+  }
+  return withinPluginsRoot;
 }

@@ -33,6 +33,122 @@ export const PLUGIN_ISOLATION_PROBE_ARG = '--clubhouse-test-plugin-isolation-pro
 /** Test-only IPC / postMessage channel for the isolation probe's MessagePort relay. */
 export const PLUGIN_ISOLATION_PROBE_PORT_CHANNEL = 'clubhouse-test:plugin-isolation-probe-port';
 
+/** Dev/E2E-only launch arg enabling the isolated plugin runtime host (#4939 step 4; dormant in production). */
+export const PLUGIN_ISOLATED_RUNTIME_ARG = '--clubhouse-test-plugin-isolated-runtime';
+
+/** Host-only IPC / postMessage channel for relaying a PluginBroker MessagePort once to the host renderer. */
+export const PLUGIN_ISOLATED_PORT_CHANNEL = 'clubhouse-plugin-isolated:port';
+
+/** Document paths served inside each plugin's opaque sandbox origin. */
+export const PLUGIN_SANDBOX_RUNTIME_PATH = '/runtime.html';
+export const PLUGIN_SANDBOX_SURFACE_PATH = '/surface.html';
+
+/** Internal reserved prefix on each plugin's sandbox origin for Clubhouse-supplied bootstrap & shims. */
+export const PLUGIN_SANDBOX_INTERNAL_PREFIX = '/__clubhouse_runtime/';
+export const PLUGIN_SANDBOX_BOOTSTRAP_PATH = '/__clubhouse_runtime/bootstrap.js';
+export const PLUGIN_SANDBOX_SHIM_PATHS = {
+  react: '/__clubhouse_runtime/shims/react.js',
+  'react-dom': '/__clubhouse_runtime/shims/react-dom.js',
+  'react-dom/client': '/__clubhouse_runtime/shims/react-dom-client.js',
+  'react/jsx-runtime': '/__clubhouse_runtime/shims/react-jsx-runtime.js',
+} as const;
+
+const OPAQUE_HOST_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isValidPluginSandboxHost(host: string): boolean {
+  return OPAQUE_HOST_REGEX.test(host);
+}
+
+/** Build the origin (`clubhouse-plugin-sandbox://<opaque-host>`) for an isolated plugin. */
+export function buildPluginSandboxOrigin(opaqueHost: string): string {
+  if (!isValidPluginSandboxHost(opaqueHost)) {
+    throw new Error(`Invalid plugin sandbox host: ${opaqueHost}`);
+  }
+  return `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}://${opaqueHost}`;
+}
+
+/** Build the runtime document URL (`clubhouse-plugin-sandbox://<opaque-host>/runtime.html`). */
+export function buildPluginSandboxRuntimeUrl(opaqueHost: string): string {
+  return `${buildPluginSandboxOrigin(opaqueHost)}${PLUGIN_SANDBOX_RUNTIME_PATH}`;
+}
+
+/**
+ * Build a `clubhouse-plugin-sandbox://<opaque-host>/v<version>/<relative-path>` URL
+ * for a module file inside an isolated plugin's root directory.
+ *
+ * The version prefix in the path propagates across relative ESM imports
+ * (`import './sibling.js'`) so hot-reload busts the entire module subtree,
+ * and omits OS drive letters / absolute paths so URLs are uniform on macOS,
+ * Linux, and Windows.
+ */
+export function buildPluginSandboxModuleUrl(
+  opaqueHost: string,
+  relativePath: string,
+  version: number | string,
+): string {
+  const origin = buildPluginSandboxOrigin(opaqueHost);
+  const normalized = relativePath
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/^\.\//, '');
+  if (!normalized || normalized.includes('\0')) {
+    throw new Error(`Invalid plugin sandbox relative path: ${relativePath}`);
+  }
+  const encodedPath = normalized
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `${origin}/v${version}/${encodedPath}`;
+}
+
+/**
+ * Parse a `clubhouse-plugin-sandbox://` module URL into `{ opaqueHost, version, relativePath }`.
+ * Returns `null` for malformed URLs, internal runtime paths, or path traversal attempts.
+ * PURE — main still runs `realPathWithinRoot` against the plugin root on disk.
+ */
+export function parsePluginSandboxModuleUrl(
+  url: string,
+): { opaqueHost: string; version: string; relativePath: string } | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== `${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`) return null;
+  if (!isValidPluginSandboxHost(parsed.hostname)) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+  const match = decoded.match(/^\/v([^/]+)\/(.+)$/);
+  if (!match) return null;
+
+  const version = match[1];
+  const relativePath = match[2];
+  if (!relativePath || relativePath.includes('\0') || relativePath.includes('\\')) return null;
+
+  const segments = relativePath.split('/');
+  if (segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..')) return null;
+
+  return { opaqueHost: parsed.hostname, version, relativePath };
+}
+
+/**
+ * True when `urlOrOrigin` belongs to the `clubhouse-plugin-sandbox:` scheme
+ * (including `blob:clubhouse-plugin-sandbox://...`).
+ */
+export function isPluginSandboxUrl(urlOrOrigin: string | undefined | null): boolean {
+  if (typeof urlOrOrigin !== 'string' || urlOrOrigin.length === 0) return false;
+  return (
+    urlOrOrigin.startsWith(`${PLUGIN_SANDBOX_PROTOCOL_SCHEME}://`) ||
+    urlOrOrigin.startsWith(`blob:${PLUGIN_SANDBOX_PROTOCOL_SCHEME}://`)
+  );
+}
+
 /** Fixed authority. The real plugin path lives in the URL path, not the host. */
 export const PLUGIN_PROTOCOL_HOST = 'plugin';
 

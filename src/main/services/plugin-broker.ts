@@ -58,6 +58,7 @@ import { appLog } from './log-service';
 import * as pluginManifestRegistry from './plugin-manifest-registry';
 import { getGlobalPluginDataDir } from './plugin-storage';
 import * as safeMode from './safe-mode';
+import { onSafeModeActivated } from './safe-mode-events';
 
 /**
  * Internal dormancy gate for step 3 (#4939).
@@ -300,7 +301,7 @@ function getDefaultHostWebContents(): HostForwardWebContents | null {
 }
 
 export class PluginBroker {
-  private readonly enabled: boolean;
+  private enabled: boolean;
   private readonly maxRequestBytes: number;
   private readonly maxResponseBytes: number;
   private readonly maxPayloadDepth: number;
@@ -363,6 +364,14 @@ export class PluginBroker {
   /** Whether this broker instance accepts port minting and requests. */
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  /**
+   * Toggle broker availability (used by the unpackaged dev/E2E isolated runtime
+   * gate in step 4; production stays dormant).
+   */
+  setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
   }
 
   // ── Method registry ──────────────────────────────────────────────────
@@ -475,6 +484,20 @@ export class PluginBroker {
     return this.portBindings.size;
   }
 
+  /** Return unique plugin IDs that currently hold at least one active port (optionally scoped to `projectId`). */
+  getActivePluginIds(projectId?: string): string[] {
+    if (projectId === undefined) {
+      return Array.from(this.portsByPlugin.keys());
+    }
+    const ids = new Set<string>();
+    for (const binding of this.portBindings.values()) {
+      if (!binding.revoked && binding.projectId === projectId) {
+        ids.add(binding.pluginId);
+      }
+    }
+    return Array.from(ids);
+  }
+
   getPendingHostForwardCount(): number {
     return this.pendingHostForwards.size;
   }
@@ -530,8 +553,20 @@ export class PluginBroker {
 
   // ── Lifecycle hooks (for disable / uninstall / update / safe mode) ───
 
-  onPluginDisabled(pluginId: string): number {
-    return this.revokePlugin(pluginId, 'disabled');
+  onPluginDisabled(pluginId: string, projectId?: string): number {
+    if (projectId === undefined) {
+      return this.revokePlugin(pluginId, 'disabled');
+    }
+    const ports = this.portsByPlugin.get(pluginId);
+    if (!ports || ports.size === 0) return 0;
+    let revoked = 0;
+    for (const port of Array.from(ports)) {
+      const binding = this.portBindings.get(port);
+      if (binding && binding.projectId === projectId && this.revokePort(port, 'disabled')) {
+        revoked++;
+      }
+    }
+    return revoked;
   }
 
   onPluginUninstalled(pluginId: string): number {
@@ -985,6 +1020,11 @@ export class PluginBroker {
 
 /**
  * Process-wide `PluginBroker` instance.
- * Remains DORMANT (`enabled: false`) in production until #4939 step 4.
+ * Remains DORMANT (`enabled: false`) in production; activated only when the
+ * unpackaged dev/E2E isolated runtime gate is enabled (#4939 step 4).
  */
 export const pluginBroker = new PluginBroker();
+
+onSafeModeActivated(() => {
+  pluginBroker.onSafeModeActivated();
+});

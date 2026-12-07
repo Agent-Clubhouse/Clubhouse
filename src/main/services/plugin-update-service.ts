@@ -6,6 +6,8 @@ import { IPC } from '../../shared/ipc-channels';
 import { appLog } from './log-service';
 import { broadcastToAllWindows } from '../util/ipc-broadcast';
 import { fetchAllRegistries, installPlugin } from './marketplace-service';
+import { pluginBroker } from './plugin-broker';
+import { deactivateIsolatedPluginByPluginId } from './plugin-isolation-runtime';
 import { listCustomMarketplaces } from './custom-marketplace-service';
 import { isNewerVersion } from './auto-update-service';
 import type {
@@ -267,6 +269,10 @@ async function updatePluginNow(pluginId: string): Promise<PluginUpdateResult> {
       broadcastStatus();
       return { success: false, pluginId, error: result.error };
     }
+
+    // Revoke any active broker ports and isolated runtimes for the old version
+    pluginBroker.onPluginUpdated(pluginId);
+    deactivateIsolatedPluginByPluginId(pluginId, 'updated');
 
     // Mark as reloading (renderer will handle the hot-reload)
     status = { ...status, updating: { ...status.updating, [pluginId]: 'reloading' } };

@@ -41,6 +41,7 @@ import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
 import {
+  PLUGIN_ISOLATED_RUNTIME_ARG,
   PLUGIN_ISOLATION_PROBE_ARG,
   PLUGIN_PROTOCOL_SCHEME,
   PLUGIN_SANDBOX_PROTOCOL_SCHEME,
@@ -50,6 +51,12 @@ import {
   installPluginIsolationProbe,
   isPluginIsolationProbeEnabled,
 } from './plugin-isolation-probe';
+import {
+  installPluginIsolatedRuntime,
+  isPluginIsolatedRuntimeEnabled,
+  shutdownPluginIsolatedRuntime,
+} from './services/plugin-isolation-runtime';
+import { pluginBroker } from './services/plugin-broker';
 import { getCommunityPluginsDir } from './services/plugin-discovery';
 import { getGlobalPluginDataDir } from './services/plugin-storage';
 import { cleanupRetiredPluginData } from './services/retired-plugin-cleanup';
@@ -171,7 +178,7 @@ const privilegedSchemes: Electron.CustomScheme[] = [
     },
   },
 ];
-if (isPluginIsolationProbeEnabled()) {
+if (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled()) {
   privilegedSchemes.push({
     scheme: PLUGIN_SANDBOX_PROTOCOL_SCHEME,
     privileges: {
@@ -179,6 +186,7 @@ if (isPluginIsolationProbeEnabled()) {
       secure: true,
       supportFetchAPI: true,
       corsEnabled: true,
+      stream: true,
     },
   });
 }
@@ -248,6 +256,7 @@ const createWindow = (): void => {
         ...(newChromeEnabled() ? [NEW_CHROME_ARG] : []),
         ...windowsPtyLaunchArgs(),
         ...(isPluginIsolationProbeEnabled() ? [PLUGIN_ISOLATION_PROBE_ARG] : []),
+        ...(isPluginIsolatedRuntimeEnabled() ? [PLUGIN_ISOLATED_RUNTIME_ARG] : []),
       ],
     },
   });
@@ -342,6 +351,8 @@ app.on('ready', async () => {
   installHelperDeliverySeam();
   // E2E only: dormant isolation container spike probe (#4939).
   installPluginIsolationProbe();
+  // Dormant in production: isolated plugin runtime host (#4939 step 4).
+  installPluginIsolatedRuntime();
   // In the background, never blocking startup: the settings migration (D61), and the built-in
   // agent parts (#2902) install or update, then sleeping legacy-configured agents switch to managed once (D59).
   void import('./services/managed-agents/auto-migrate').then(({ startManagedAtAppStart }) => startManagedAtAppStart(
@@ -526,7 +537,7 @@ app.on('ready', async () => {
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     if (details.resourceType === 'mainFrame' && details.url.startsWith('file://')) {
       const baseCsp = buildProductionCsp(getCspNonce());
-      const csp = isPluginIsolationProbeEnabled()
+      const csp = (isPluginIsolationProbeEnabled() || isPluginIsolatedRuntimeEnabled())
         ? `${baseCsp}; frame-src 'self' ${PLUGIN_SANDBOX_PROTOCOL_SCHEME}:`
         : baseCsp;
       callback({
@@ -655,6 +666,8 @@ setShutdownBegin(() => {
 
   stopPtyStaleSweep();
   stopHeadlessStaleSweep();
+  shutdownPluginIsolatedRuntime('shutdown');
+  pluginBroker.revokeAll('shutdown');
   annexServer.stop();
   mcpBridgeServer.stop();
   unpublishCliEndpoint();
