@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ProjectConfigBreakdown, ProvenancedConfigItem } from '../../../shared/types';
 import type { LegacyCopyPreview, LegacyDefaultsSummary, LegacyImportPreview, LegacyImportResult } from '../../../shared/legacy-defaults-types';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -30,6 +30,62 @@ function joinNames(names: string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+/** What is true after an import or copy that reported an error (#5113). */
+interface Outcome {
+  text: string;
+  /** Everything the confirmed list promised is there, so there's nothing left to confirm. */
+  complete: boolean;
+}
+
+/** `made` and `left` are the names of what the confirmed list promised, by whether it's there now. */
+function outcomeOf(made: string[], left: string[], words: { none: string; all: string; some: string; rest: string }): Outcome {
+  if (left.length === 0) return { text: words.all, complete: true };
+  if (made.length === 0) return { text: words.none, complete: false };
+  return { text: `${words.some}: ${joinNames(made)}. ${words.rest}: ${joinNames(left)}.`, complete: false };
+}
+
+type ImportPart = LegacyImportPreview['parts'][number];
+
+/** The same part in both lists. One just made may carry the number main adds when its name is taken ("docs 2"). */
+function samePart(was: ImportPart, is: ImportPart): boolean {
+  if (was.kind !== is.kind || was.pluginId !== is.pluginId) return false;
+  if (was.name === is.name) return true;
+  return was.status === 'new' && is.status === 'in_library'
+    && is.name.startsWith(`${was.name} `) && /^\d+$/.test(is.name.slice(was.name.length + 1));
+}
+
+/** Compares the confirmed list with one read after the failure. Parts keep their order; a found one takes its library name. */
+function importOutcome(before: LegacyImportPreview, now: LegacyImportPreview): Outcome {
+  const same = before.parts.length === now.parts.length
+    && before.parts.every((p, i) => samePart(p, now.parts[i]));
+  if (!same) return { text: 'Couldn\'t tell what was imported. The list below is what\'s there now.', complete: false };
+  const promised = now.parts.filter((_, i) => before.parts[i].status === 'new');
+  return outcomeOf(
+    promised.filter((p) => p.status === 'in_library').map((p) => p.name),
+    promised.filter((p) => p.status === 'new').map((p) => p.name),
+    { none: 'Nothing was imported.', all: 'Everything was imported.', some: 'Some of it was imported', rest: 'Not imported' },
+  );
+}
+
+const isWrite = (c: LegacyCopyPreview['changes'][number]) => c.action !== 'unchanged' && c.action !== 'skip';
+
+function copyOutcome(before: LegacyCopyPreview, now: LegacyCopyPreview): Outcome {
+  const name = now.agentName;
+  const promised = before.changes.filter(isWrite).map((c) => ({
+    target: c.target,
+    action: now.changes.find((n) => n.item === c.item && n.target === c.target)?.action,
+  }));
+  // A skip doesn't say whether the file was written (a TOML file that now exists is skipped).
+  if (now.blocked || promised.some((c) => !c.action || c.action === 'skip')) {
+    return { text: `Couldn't tell everything that was copied into ${name}. The list below is what's there now.`, complete: false };
+  }
+  return outcomeOf(
+    promised.filter((c) => c.action === 'unchanged').map((c) => c.target),
+    promised.filter((c) => c.action !== 'unchanged').map((c) => c.target),
+    { none: `Nothing was copied into ${name}.`, all: `Everything was copied into ${name}. It takes effect at its next start.`, some: `Some of it was copied into ${name}`, rest: 'Not copied' },
+  );
+}
+
 /**
  * The project's legacy agent defaults (#3245): shown read-only, with where
  * they still apply, and actions to import them as parts or copy them into a
@@ -46,7 +102,7 @@ export function LegacyDefaultsSection({ projectPath, plugins, reloadKey }: { pro
       setSummary(await window.clubhouse.legacyDefaults.describe(projectPath));
       setLoadError(null);
     } catch (err) {
-      // telemetry-exempt: shown to the person in place
+      // telemetry-exempt: shown in place with Try again, beside the last values read if there are any.
       setLoadError(ipcErrorMessage(err));
     }
   }, [projectPath]);
@@ -74,8 +130,16 @@ export function LegacyDefaultsSection({ projectPath, plugins, reloadKey }: { pro
       {id} now adds its instructions and servers as parts. Add them to an agent or template to use them.
     </p>
   ));
+  const refreshError = loadError && (
+    <div className="mb-2">
+      <p role="alert" className="text-xs text-ctp-error mb-2">Couldn&apos;t refresh this project&apos;s legacy defaults, so this may be out of date. {loadError}</p>
+      <Button onClick={load} kind="ghost">Try again</Button>
+    </div>
+  );
   if (!summary.hasValues && !hasPluginItems) {
-    return pluginNotices.length > 0 ? <div data-testid="legacy-defaults-section"><SettingsSection title="Legacy defaults">{pluginNotices}</SettingsSection></div> : null;
+    return pluginNotices.length > 0 || refreshError
+      ? <div data-testid="legacy-defaults-section"><SettingsSection title="Legacy defaults">{refreshError}{pluginNotices}</SettingsSection></div>
+      : null;
   }
 
   const isOrphan = (item: ProvenancedConfigItem) => item.provenance.source === 'plugin' && plugins.orphanedPluginIds.includes(item.provenance.pluginId);
@@ -100,6 +164,7 @@ export function LegacyDefaultsSection({ projectPath, plugins, reloadKey }: { pro
           New agents get them only when you choose to copy them in, and managed agents never do.
           Import them as parts to use them in managed agents, or copy them into a plain agent.
         </p>
+        {refreshError}
         {pluginNotices}
 
         <SettingsBlock>
@@ -152,17 +217,18 @@ export function LegacyDefaultsSection({ projectPath, plugins, reloadKey }: { pro
         </SettingsBlock>
       </SettingsSection>
 
-      {dialog === 'import' && <ImportDialog projectPath={projectPath} onClose={() => setDialog(null)} />}
-      {dialog === 'copy' && <CopyDialog projectPath={projectPath} agents={summary.plainAgents} onClose={() => setDialog(null)} onCopied={load} />}
+      {dialog === 'import' && <ImportDialog projectPath={projectPath} onClose={() => setDialog(null)} onRefresh={load} />}
+      {dialog === 'copy' && <CopyDialog projectPath={projectPath} agents={summary.plainAgents} onClose={() => setDialog(null)} onRefresh={load} />}
     </div>
   );
 }
 
-function ImportDialog({ projectPath, onClose }: { projectPath: string; onClose: () => void }) {
+function ImportDialog({ projectPath, onClose, onRefresh }: { projectPath: string; onClose: () => void; onRefresh: () => void }) {
   const [preview, setPreview] = useState<LegacyImportPreview | null>(null);
   const [result, setResult] = useState<LegacyImportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -174,13 +240,26 @@ function ImportDialog({ projectPath, onClose }: { projectPath: string; onClose: 
 
   const newParts = preview?.parts.filter((p) => p.status === 'new') ?? [];
   const run = async () => {
+    if (!preview) return;
     setBusy(true);
     setError(null);
+    setOutcome(null);
     try {
       setResult(await window.clubhouse.legacyDefaults.importAsParts(projectPath));
     } catch (err) {
-      // telemetry-exempt: shown to the person in place
+      // telemetry-exempt: the error is shown, then the dialog checks again and says what was imported.
       setError(ipcErrorMessage(err));
+      // Some or all of it may be done: no second confirm on the list from before the attempt.
+      setPreview(null);
+      onRefresh();
+      try {
+        const now = await window.clubhouse.legacyDefaults.previewImport(projectPath);
+        setPreview(now);
+        setOutcome(importOutcome(preview, now));
+      } catch {
+        // telemetry-exempt: the dialog says it couldn't check, and Import stays off.
+        setOutcome({ text: 'Couldn\'t check what was imported. Close this and open it again to see before importing again.', complete: false });
+      }
     }
     setBusy(false);
   };
@@ -189,7 +268,7 @@ function ImportDialog({ projectPath, onClose }: { projectPath: string; onClose: 
 
   return (
     <Modal open onClose={onClose} title="Import legacy defaults as parts" width="w-[480px] max-w-[calc(100vw-32px)]" footer={
-      result
+      result || outcome?.complete
         ? <Button onClick={onClose} kind="primary">Done</Button>
         : (
           <>
@@ -203,9 +282,11 @@ function ImportDialog({ projectPath, onClose }: { projectPath: string; onClose: 
       <div className="space-y-2 text-xs text-ctp-subtext0" data-testid="legacy-import-dialog">
         {error && <p role="alert" className="text-ctp-error">{error}</p>}
         {!preview && !error && <p>Working out what would be imported…</p>}
+        {error && busy && <p>Checking what was imported…</p>}
+        {outcome && <p role="status" className="text-ctp-text">{outcome.text}</p>}
         {preview && !result && (
           <>
-            <p>These become parts in your library, for any managed agent or template. The saved defaults stay as they are.</p>
+            {!outcome?.complete && <p>These become parts in your library, for any managed agent or template. The saved defaults stay as they are.</p>}
             {preview.parts.length === 0
               ? <p>Nothing here can become a part.</p>
               : (
@@ -245,14 +326,17 @@ function ImportDialog({ projectPath, onClose }: { projectPath: string; onClose: 
   );
 }
 
-function CopyDialog({ projectPath, agents, onClose, onCopied }: {
+function CopyDialog({ projectPath, agents, onClose, onRefresh }: {
   projectPath: string;
   agents: LegacyDefaultsSummary['plainAgents'];
   onClose: () => void;
-  onCopied: () => void;
+  onRefresh: () => void;
 }) {
   const selectId = useId();
   const [agentId, setAgentId] = useState(agents[0]?.id ?? '');
+  /** The agent selected now, for a copy that settles after the selection moved. */
+  const selected = useRef(agentId);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [preview, setPreview] = useState<LegacyCopyPreview | null>(null);
   const [done, setDone] = useState<LegacyCopyPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -263,29 +347,50 @@ function CopyDialog({ projectPath, agents, onClose, onCopied }: {
     let live = true;
     setPreview(null);
     setError(null);
+    setOutcome(null);
     window.clubhouse.legacyDefaults.previewCopy(projectPath, agentId)
       .then((p) => { if (live) setPreview(p); })
       .catch((err) => { if (live) setError(ipcErrorMessage(err)); });
     return () => { live = false; };
   }, [projectPath, agentId]);
 
-  const writes = preview?.changes.some((c) => c.action !== 'unchanged' && c.action !== 'skip') ?? false;
+  const writes = preview?.changes.some(isWrite) ?? false;
   const run = async () => {
+    if (!preview) return;
+    const target = agentId;
+    const stillSelected = () => selected.current === target;
     setBusy(true);
     setError(null);
+    setOutcome(null);
     try {
-      setDone(await window.clubhouse.legacyDefaults.copyIntoAgent(projectPath, agentId));
-      onCopied();
+      const copied = await window.clubhouse.legacyDefaults.copyIntoAgent(projectPath, target);
+      if (stillSelected()) setDone(copied);
     } catch (err) {
-      // telemetry-exempt: shown to the person in place
-      setError(ipcErrorMessage(err));
+      // telemetry-exempt: the error is shown, then the dialog checks again and says what was copied; ignored once another agent is selected.
+      if (stillSelected()) {
+        setError(ipcErrorMessage(err));
+        // Some or all of it may be done: no second confirm on the list from before the attempt.
+        setPreview(null);
+        try {
+          const now = await window.clubhouse.legacyDefaults.previewCopy(projectPath, target);
+          if (stillSelected()) {
+            setPreview(now);
+            setOutcome(copyOutcome(preview, now));
+          }
+        } catch {
+          // telemetry-exempt: the dialog says it couldn't check, and Copy stays off.
+          if (stillSelected()) setOutcome({ text: 'Couldn\'t check what was copied. Close this and open it again to see before copying again.', complete: false });
+        }
+      }
     }
     setBusy(false);
+    // Whatever happened, the agents the values still apply to may have changed.
+    onRefresh();
   };
 
   return (
     <Modal open onClose={onClose} title="Copy legacy defaults to a plain agent" width="w-[520px] max-w-[calc(100vw-32px)]" footer={
-      done
+      done || outcome?.complete
         ? <Button onClick={onClose} kind="primary">Done</Button>
         : (
           <>
@@ -300,15 +405,17 @@ function CopyDialog({ projectPath, agents, onClose, onCopied }: {
         {!done && (
           <div className="flex items-center gap-2">
             <label htmlFor={selectId} className="text-ctp-text">Agent</label>
-            <select id={selectId} value={agentId} onChange={(e) => setAgentId(e.target.value)} className={`${settingsInput} w-[260px]`}>
+            <select id={selectId} value={agentId} disabled={busy} onChange={(e) => { selected.current = e.target.value; setAgentId(e.target.value); }} className={`${settingsInput} w-[260px]`}>
               {agents.map((a) => <option key={a.id} value={a.id}>{a.name}{a.cli ? ` (${a.cli})` : ''}</option>)}
             </select>
           </div>
         )}
         {error && <p role="alert" className="text-ctp-error">{error}</p>}
+        {error && busy && <p>Checking what was copied…</p>}
+        {outcome && <p role="status" className="text-ctp-text">{outcome.text}</p>}
         {!done && preview && (
           <>
-            <p>What changes in {preview.agentName}&apos;s folder and settings. Nothing is written until you copy.</p>
+            {!outcome?.complete && <p>What changes in {preview.agentName}&apos;s folder and settings. Nothing is written until you copy.</p>}
             <CopyChangeList preview={preview} />
             {!preview.blocked && !writes && <p>It already has everything that can be copied.</p>}
             <p>It takes effect at its next start.</p>

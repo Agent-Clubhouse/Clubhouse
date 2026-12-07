@@ -49,7 +49,9 @@ function useChatRuntimeSettings() {
   const [chatResolved, setChatResolved] = useState(false);
   /** The last Chat view or Rich chat content change couldn't be saved. */
   const [flagSaveFailed, setFlagSaveFailed] = useState(false);
-  const [runtimeSettings, setRuntimeSettings] = useState<ChatRuntimeSettings>({});
+  const [flagSaving, setFlagSaving] = useState(false);
+  const flagSavePending = useRef(false);
+  const [runtimeSettings,setRuntimeSettings] = useState<ChatRuntimeSettings>({});
   const [runtimeSaving, setRuntimeSaving] = useState(false);
   const [runtimeSaveFailed, setRuntimeSaveFailed] = useState<string | null>(null);
   const runtimeSavePending = useRef(false);
@@ -76,8 +78,13 @@ function useChatRuntimeSettings() {
     return () => { cancelled = true; };
   }, []);
 
-  /** Show the change, save it, and go back to what's saved if that fails. True once it's saved. */
+  /** Show the change, save it, and show what's saved if that fails. True once it's saved. */
+  // The API saves all the flags at once. Serialize the two switches so
+  // overlapping changes cannot overwrite each other's read, as saveRuntime does.
   const saveFlag = async (key: string, on: boolean, show: (on: boolean) => void): Promise<boolean> => {
+    if (flagSavePending.current) return false;
+    flagSavePending.current = true;
+    setFlagSaving(true);
     show(on);
     setFlagSaveFailed(false);
     try {
@@ -86,9 +93,17 @@ function useChatRuntimeSettings() {
       return true;
     } catch {
       // telemetry-exempt: shown to the user, and the switch goes back to what's saved.
-      show(!on);
-      setFlagSaveFailed(true);
-      return false;
+      let saved = !on;
+      try {
+        saved = isGraduatedFlagOn(await window.clubhouse.app.getExperimentalSettings(), key);
+      } catch {
+        // telemetry-exempt: the failed save is already shown; keep the value from before it.
+      }
+      if (mounted.current) { show(saved); setFlagSaveFailed(saved !== on); }
+      return saved === on;
+    } finally {
+      flagSavePending.current = false;
+      if (mounted.current) setFlagSaving(false);
     }
   };
 
@@ -130,7 +145,7 @@ function useChatRuntimeSettings() {
     (current) => ({ ...current, [provider]: { ...current[provider], mode } }));
 
 
-  return { chatEnabled, richChatEnabled, chatResolved, flagSaveFailed, runtimeSaving, runtimeSaveFailed, runtimeSettings, setChatFlag, setRichChatFlag, setRuntimeMode };
+  return { chatEnabled, richChatEnabled, chatResolved, flagSaving, flagSaveFailed, runtimeSaving, runtimeSaveFailed, runtimeSettings, setChatFlag, setRichChatFlag, setRuntimeMode };
 }
 
 /** The offered choices, plus a hand-edited value that isn't one of them, so the select shows it. */
@@ -193,7 +208,7 @@ function AppAgentSettings() {
   const defaultAccess = useDefaultAccessStore((s) => s.defaultAccess);
   const setDefaultAccess = useDefaultAccessStore((s) => s.setDefaultAccess);
   const loadDefaultAccess = useDefaultAccessStore((s) => s.loadDefaultAccess);
-  const { chatEnabled, richChatEnabled, chatResolved, flagSaveFailed, runtimeSaving, runtimeSaveFailed, runtimeSettings, setChatFlag, setRichChatFlag, setRuntimeMode } = useChatRuntimeSettings();
+  const { chatEnabled, richChatEnabled, chatResolved, flagSaving, flagSaveFailed, runtimeSaving, runtimeSaveFailed, runtimeSettings, setChatFlag, setRichChatFlag, setRuntimeMode } = useChatRuntimeSettings();
   const idleMinutes = useChatIdleSettingsStore((st) => st.idleTimeoutMinutes as number);
   const saveIdle = useChatIdleSettingsStore((st) => st.saveSettings);
   const loadIdle = useChatIdleSettingsStore((st) => st.loadSettings);
@@ -336,14 +351,14 @@ function AppAgentSettings() {
             help="Agents open in a native chat view. Turn this off to show every agent in Terminal view, whatever its CLI or its own setting says. Agents already running stay as they are until they sleep."
             testId="chat-view-row"
           >
-            <Toggle aria-label="Chat view" checked={chatEnabled} onChange={(on) => { void setChatFlag(on); }} />
+            <Toggle aria-label="Chat view" checked={chatEnabled} disabled={flagSaving} onChange={(on) => { void setChatFlag(on); }} />
           </SettingsField>
           <SettingsField
             label="Rich chat content"
             help="Show images agents return inline in chat, links as links, file chips with previews, and GitHub pull requests, issues and commits as references with a hover card. Images from the web load only when you click them, and GitHub details load through the gh CLI only when you hover one. While this is on, paired phones (Clubhouse Go) can also read any file your user account can read on this computer, up to a size limit. Chats opened after a change use the new setting."
             testId="rich-chat-content-row"
           >
-            <Toggle aria-label="Rich chat content" checked={richChatEnabled} onChange={(on) => { void setRichChatFlag(on); }} />
+            <Toggle aria-label="Rich chat content" checked={richChatEnabled} disabled={flagSaving} onChange={(on) => { void setRichChatFlag(on); }} />
           </SettingsField>
           {flagSaveFailed && (
             <SettingsBlock>

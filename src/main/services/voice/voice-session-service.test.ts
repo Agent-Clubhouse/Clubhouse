@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
-const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown }>);
+const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
@@ -14,7 +14,7 @@ vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => port }));
 vi.mock('./dispatcher-bridge', () => ({
   VoiceDispatcherBridge: class {
     stop = vi.fn(async () => undefined);
-    constructor(readonly session: unknown) { bridges.push(this); }
+    constructor(readonly session: unknown, _port: unknown, readonly options: unknown) { bridges.push(this); }
   },
 }));
 // GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
@@ -32,7 +32,7 @@ import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
-import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
@@ -132,6 +132,20 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(bridges[0].session).toBe(session);
     expect(gptLive.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a backend that cannot announce', FAKE_VOICE_INFO, false],
+    ['a backend that can', FAKE_ANNOUNCING_VOICE_INFO, true],
+  ] as const)('tells the bridge, from the descriptor, whether %s', async (_name, info, supportsAnnounce) => {
+    _setVoiceBackendForTesting({ info, create: live.create });
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(bridges[0].options).toEqual({ supportsAnnounce });
+  });
+
+  it('GPT-Live cannot announce, so its news waits for the next answer', () => {
+    expect(GPT_LIVE_DESCRIPTOR.supportsAnnounce).toBe(false);
   });
 
   it("uses the build's backend (GPT-Live), with its own wording and standby time, when no other is set", async () => {

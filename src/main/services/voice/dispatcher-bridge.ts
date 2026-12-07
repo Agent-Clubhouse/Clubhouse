@@ -11,7 +11,9 @@
  *    transcript, to the Dispatcher's chat agent as an ordinary chat message
  *    with source 'voice' (dispatcher-port). Sends go one at a time, in the
  *    order the delegations came;
- * 3. speaks the final answer of the turn that message started (a final
+ * 3. while that turn works, says now and then what kind of work it is doing
+ *    (PROGRESS_LINES, interim answers; fixed text, rate-limited);
+ * 4. speaks the final answer of the turn that message started (a final
  *    answer), and the delegation ends there.
  *
  * Answers are matched by turn, never by position: the chat's turns may answer
@@ -33,7 +35,7 @@
  * Both sides of the talk land in the Dispatcher chat: the person's delegated
  * words as their voice message, the rest as display-only notes.
  */
-import type { ChatEvent } from '../../../shared/chat';
+import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
 import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
@@ -50,17 +52,82 @@ export const SLASH_LINE = 'Slash commands need the keyboard.';
 export const REVERTING_LINE = 'The Dispatcher is restoring files right now. Ask again when that is done.';
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
+
+/**
+ * Progress lines, spoken as interim answers while the Dispatcher works on a
+ * delegation's turn. Each is fixed text chosen by the kind of work alone: a
+ * tool's title, input or output, and anything a person is asked, are never
+ * read. A question or permission ends the delegation with NEEDS_YOU_LINE
+ * instead.
+ */
+export const PROGRESS_LINES = {
+  reading: 'Still checking. The Dispatcher is reading files.',
+  searching: 'Still checking. The Dispatcher is searching.',
+  changing: 'Still working. The Dispatcher is making changes.',
+  running: 'Still working. The Dispatcher is running a command.',
+  fetching: 'Still checking. The Dispatcher is looking something up.',
+  helper: 'Still working. A helper is on it.',
+  working: 'Still working on it.',
+} as const;
+/** No progress line sooner than this after the checking line. */
+export const PROGRESS_FIRST_MS = 8_000;
+/** Progress lines for one delegation are at least this far apart. */
+export const PROGRESS_GAP_MS = 20_000;
+/** At most this many progress lines for one delegation. */
+export const PROGRESS_MAX = 3;
+
+/**
+ * News: what the Dispatcher said in a turn nobody on the call started (a
+ * helper or agent reporting in, an Action, a remote request, its own system
+ * turn), and that it is waiting on the person. A backend that can speak with
+ * no delegation open (supportsAnnounce) says it at once. Otherwise, as with
+ * GPT-Live, news waits and is said before the next checking line or final
+ * answer, after NEWS_INTRO. Only the Dispatcher's own reply is
+ * read, made speakable and cut short; anything a person is asked is only
+ * ever NEEDS_YOU_LINE.
+ */
+export const NEWS_INTRO = 'Since we last spoke:';
+/** Only the newest this many news items are kept. */
+export const NEWS_MAX_ITEMS = 3;
+/** A news item longer than this is cut, and the rest left to Clubhouse. */
+export const NEWS_ITEM_MAX_CHARS = 300;
+const NEWS_TURNS_KEPT = 8;
+
+/** A news reply, fit to be spoken and short. */
+export function newsItem(text: string): string {
+  const plain = speakable(text);
+  return plain.length > NEWS_ITEM_MAX_CHARS ? `${plain.slice(0, NEWS_ITEM_MAX_CHARS)}… More in Clubhouse.` : plain;
+}
+
+/** The progress line for a kind of tool work. */
+export function progressLineFor(kind: ToolKind): string {
+  switch (kind) {
+    case 'read': return PROGRESS_LINES.reading;
+    case 'search': return PROGRESS_LINES.searching;
+    case 'edit':
+    case 'delete':
+    case 'move':
+      return PROGRESS_LINES.changing;
+    case 'execute': return PROGRESS_LINES.running;
+    case 'fetch': return PROGRESS_LINES.fetching;
+    default: return PROGRESS_LINES.working;
+  }
+}
 const SPOKEN_MAX_CHARS = 1_200;
 /** speakable reads no more than this, so no pattern ever runs over a long answer. */
 const SPEAKABLE_INPUT_MAX = 8 * 1024;
 
 /** The part of a backend session the bridge uses. */
-export type VoiceBridgeSession = Pick<VoiceBackendSession, 'onEvent' | 'onClosed' | 'answer'>;
+export type VoiceBridgeSession = Pick<VoiceBackendSession, 'onEvent' | 'onClosed' | 'answer' | 'announce'>;
 
 export interface VoiceBridgeOptions {
   timeoutMs?: number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
+  /** Monotonic milliseconds, for spacing progress lines. */
+  now?: () => number;
+  /** The backend's supportsAnnounce: news is spoken at once instead of waiting for the next answer. */
+  supportsAnnounce?: boolean;
   log?: typeof appLog;
 }
 
@@ -73,6 +140,13 @@ interface Delegation {
   turnId: string | null;
   answer: string | null;
   timer: unknown;
+  /** Progress lines spoken so far, and the earliest the next may be (monotonic ms). */
+  progress: number;
+  nextProgressAt: number;
+  /** The line for work seen while a progress line had to wait, said when the wait is over. */
+  work: string | null;
+  /** Says a progress line when the wait is over, even if no new work is reported (a single long tool). */
+  tick: unknown;
 }
 
 /**
@@ -100,6 +174,12 @@ export function speakable(text: string): string {
   return cut ? `${plain.slice(0, SPOKEN_MAX_CHARS)}… The rest is in Clubhouse.` : plain;
 }
 
+/** Add to a bounded set of recent turn ids, dropping the oldest. */
+function remember(turns: Set<string>, turnId: string): void {
+  turns.add(turnId);
+  if (turns.size > NEWS_TURNS_KEPT) turns.delete(turns.values().next().value as string);
+}
+
 /** A Dispatcher event that asks a person for something. Its content is never read here. */
 function asksPerson(event: ChatEvent): boolean {
   return event.type === 'permission_request' || event.type === 'question';
@@ -124,15 +204,31 @@ export class VoiceDispatcherBridge {
   private sending: Delegation | null = null;
   /** Sends run one after another, in delegation order. */
   private sendChain: Promise<void> = Promise.resolve();
+  /** News waiting to be said, oldest first. */
+  private news: string[] = [];
+  /** The Dispatcher asked the person something no delegation has told them about. */
+  private newsNeedsYou = false;
+  /** The latest reply of each recent turn no delegation owns, until it ends. */
+  private readonly otherTurnReplies = new Map<string, string>();
+  /** Recent turns the Dispatcher started on its own. */
+  private readonly systemTurns = new Set<string>();
+  /** Recent chat turns that have started and not ended. */
+  private readonly openTurns = new Set<string>();
+  /** Recent turns in which the person was asked something (a permission or a question). */
+  private readonly askedTurns = new Set<string>();
   private readonly timeoutMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
+  private readonly now: () => number;
+  private readonly supportsAnnounce: boolean;
   private readonly log: typeof appLog;
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.now = options.now ?? (() => performance.now());
+    this.supportsAnnounce = options.supportsAnnounce === true;
     this.log = options.log ?? appLog;
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -147,7 +243,13 @@ export class VoiceDispatcherBridge {
     if (this.stopped) return;
     this.stopped = true;
     for (const off of this.offs.splice(0)) off();
-    for (const d of this.queue.splice(0)) this.clearTimer(d.timer);
+    for (const d of this.queue.splice(0)) { this.clearTimer(d.timer); this.clearTimer(d.tick); }
+    this.news = [];
+    this.newsNeedsYou = false;
+    this.otherTurnReplies.clear();
+    this.systemTurns.clear();
+    this.openTurns.clear();
+    this.askedTurns.clear();
     await this.flushSaid();
     await this.flushHeard();
   }
@@ -179,9 +281,15 @@ export class VoiceDispatcherBridge {
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
-    const d: Delegation = { id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null };
+    const d: Delegation = {
+      id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
+      progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,
+    };
     this.queue.push(d);
-    this.speak(d, CHECKING_LINE, 'interim');
+    const checking = this.withNews(CHECKING_LINE);
+    // News makes the checking line long: the first progress line waits a full gap, so it doesn't follow on its heels.
+    if (checking !== CHECKING_LINE) d.nextProgressAt = this.now() + PROGRESS_GAP_MS;
+    this.speak(d, checking, 'interim');
     d.timer = this.setTimer(() => this.finish(d, NO_ANSWER_LINE), this.timeoutMs);
     // What the voice model said so far is noted before the words go, and each send waits for the one before it.
     const said = this.takeSaid();
@@ -218,13 +326,32 @@ export class VoiceDispatcherBridge {
       // A chat question belongs to its turn; anything the coordinator asks can
       // come of any delegation whose turn is running.
       const turnId = role === 'chat' ? event.turnId : undefined;
+      // A turn that asked the person anything is never news: its reply may describe the ask.
+      if (turnId) remember(this.askedTurns, turnId);
+      else for (const open of this.openTurns) remember(this.askedTurns, open);
+      let told = false;
       for (const d of [...this.queue]) {
-        if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) this.finish(d, NEEDS_YOU_LINE);
+        if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
       }
+      // No delegation was waiting on it: the person hears now, or at the next chance.
+      if (!told && !this.announce(NEEDS_YOU_LINE)) this.newsNeedsYou = true;
       return;
     }
     if (role !== 'chat') return;
     switch (event.type) {
+      case 'turn_started':
+        if (!event.turnId) return;
+        remember(this.openTurns, event.turnId);
+        if (event.data.trigger === 'system') remember(this.systemTurns, event.turnId);
+        return;
+      case 'tool_call':
+        if (event.data.status === 'pending' || event.data.status === 'in_progress') {
+          this.progress(event.turnId, event.data.subagentId ? PROGRESS_LINES.helper : progressLineFor(event.data.kind));
+        }
+        return;
+      case 'subagent':
+        if (event.data.status === 'running') this.progress(event.turnId, PROGRESS_LINES.helper);
+        return;
       case 'user_message': {
         // The voice message being sent, as the runtime took it. Its turn is
         // still looked up from the runtime, never taken from this event.
@@ -244,13 +371,21 @@ export class VoiceDispatcherBridge {
         return;
       }
       case 'agent_message': {
+        if (event.data.subagentId || !event.data.text.trim()) return;
         const d = this.forTurn(event.turnId);
-        if (d && !event.data.subagentId && event.data.text.trim()) d.answer = event.data.text;
+        if (d) d.answer = event.data.text;
+        else if (event.turnId) {
+          this.otherTurnReplies.delete(event.turnId);
+          this.otherTurnReplies.set(event.turnId, event.data.text);
+          if (this.otherTurnReplies.size > NEWS_TURNS_KEPT) this.otherTurnReplies.delete(this.otherTurnReplies.keys().next().value as string);
+        }
         return;
       }
       case 'turn_ended': {
+        const asked = event.turnId ? this.askedTurns.delete(event.turnId) : false;
+        if (event.turnId) this.openTurns.delete(event.turnId);
         const d = this.forTurn(event.turnId);
-        if (!d) return;
+        if (!d) { this.otherTurnEnded(event.turnId, asked); return; }
         // The final answer of its turn. If the Dispatcher still waits on the
         // person, that comes first; if only others do, the answer and a nudge.
         const waiting = this.port.waitingOnPerson();
@@ -264,10 +399,105 @@ export class VoiceDispatcherBridge {
     }
   }
 
+  /**
+   * The Dispatcher started work in a turn: say so, briefly, for the delegation
+   * that turn answers. Rate-limited per delegation (not before
+   * PROGRESS_FIRST_MS, PROGRESS_GAP_MS apart, at most PROGRESS_MAX). Work
+   * reported while a line must wait is said when the wait is over, by the
+   * delegation's tick; a turn that reports nothing new hears
+   * PROGRESS_LINES.working then. Nothing is said while the Dispatcher waits on
+   * the person, since NEEDS_YOU_LINE is what they hear then. Progress lines
+   * never carry news: that waits for the final answer.
+   */
+  private progress(turnId: string | undefined, line: string): void {
+    const d = this.forTurn(turnId);
+    if (!d || d.progress >= PROGRESS_MAX) return;
+    if (this.now() < d.nextProgressAt) { d.work = line; return; }
+    this.sayProgress(d, line);
+  }
+
+  /** Say a progress line now if the person isn't being waited on, and set the next tick. */
+  private sayProgress(d: Delegation, line: string): void {
+    const at = this.now();
+    if (this.port.waitingOnPerson() !== 'dispatcher') {
+      d.progress++;
+      d.work = null;
+      this.speak(d, line, 'interim');
+    }
+    d.nextProgressAt = at + PROGRESS_GAP_MS;
+    this.scheduleTick(d);
+  }
+
+  /** While a delegation's turn runs, the next progress line comes when its wait is over. */
+  private scheduleTick(d: Delegation): void {
+    this.clearTimer(d.tick);
+    d.tick = null;
+    if (this.stopped || d.turnId === null || d.progress >= PROGRESS_MAX || !this.queue.includes(d)) return;
+    d.tick = this.setTimer(() => this.onTick(d), Math.max(0, d.nextProgressAt - this.now()));
+  }
+
+  private onTick(d: Delegation): void {
+    d.tick = null;
+    if (this.stopped || !this.queue.includes(d) || d.progress >= PROGRESS_MAX) return;
+    // A timer can fire a little early; wait out the rest.
+    if (this.now() < d.nextProgressAt) { this.scheduleTick(d); return; }
+    this.sayProgress(d, d.work ?? PROGRESS_LINES.working);
+  }
+
+  /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
+  private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
+    if (!turnId) return;
+    const reply = this.otherTurnReplies.get(turnId);
+    this.otherTurnReplies.delete(turnId);
+    const ownTurn = this.systemTurns.delete(turnId);
+    if (!reply || !(ownTurn || this.port.turnIsNews(turnId))) return;
+    // The turn asked the person something: the ask itself already told them, as NEEDS_YOU_LINE. The reply is never said.
+    if (asked) return;
+    // The Dispatcher waits on the person (a grant or remote approval asks with no event): the reply may describe
+    // what it asks, so only NEEDS_YOU_LINE is said, as the delegated turns do.
+    if (this.port.waitingOnPerson() === 'dispatcher') {
+      if (!this.announce(NEEDS_YOU_LINE)) this.newsNeedsYou = true;
+      return;
+    }
+    const item = newsItem(reply);
+    if (!item || this.announce(item)) return;
+    this.news.push(item);
+    if (this.news.length > NEWS_MAX_ITEMS) this.news.splice(0, this.news.length - NEWS_MAX_ITEMS);
+  }
+
+  /**
+   * Speak news now, on a backend that can speak with no delegation open.
+   * False when it can't (GPT-Live) or the session refused: the news waits.
+   */
+  private announce(text: string): boolean {
+    if (!this.supportsAnnounce || !this.session.announce) return false;
+    try {
+      this.session.announce(text);
+      return true;
+    } catch (err) {
+      // telemetry-exempt: logged by kind; the news waits for the next answer instead.
+      this.log(NS, 'warn', 'Voice could not announce news', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      return false;
+    }
+  }
+
+  /** The line with any waiting news said first. The news is then gone. */
+  private withNews(line: string): string {
+    const items = this.news.splice(0);
+    const needsYou = this.newsNeedsYou;
+    this.newsNeedsYou = false;
+    // Said only if it still waits, and not when the line already says it.
+    if (needsYou && line !== NEEDS_YOU_LINE && this.port.waitingOnPerson() === 'dispatcher') items.push(NEEDS_YOU_LINE);
+    return items.length ? `${NEWS_INTRO} ${items.join(' ')} ${line}` : line;
+  }
+
   /** Delegations whose message this chat turn carries now belong to it. */
   private bind(turnId: string): void {
     for (const d of this.queue) {
-      if (d.turnId === null && d.messageId && this.port.turnCarries(turnId, d.messageId)) d.turnId = turnId;
+      if (d.turnId === null && d.messageId && this.port.turnCarries(turnId, d.messageId)) {
+        d.turnId = turnId;
+        this.scheduleTick(d);
+      }
     }
   }
 
@@ -281,7 +511,8 @@ export class VoiceDispatcherBridge {
     if (index < 0) return;
     this.queue.splice(index, 1);
     this.clearTimer(d.timer);
-    this.speak(d, line, 'final');
+    this.clearTimer(d.tick);
+    this.speak(d, this.withNews(line), 'final');
   }
 
   private speak(d: Delegation, line: string, kind: VoiceAnswerKind): void {

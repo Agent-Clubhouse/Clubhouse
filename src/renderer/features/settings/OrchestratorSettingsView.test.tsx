@@ -340,6 +340,68 @@ describe('OrchestratorSettingsView', () => {
         expect(save).toHaveBeenCalledTimes(2);
       });
 
+      it.each([
+        ['Chat view', 'Rich chat content'],
+        ['Rich chat content', 'Chat view'],
+      ])('saves %s and %s one at a time, so neither change is dropped (#5104)', async (first, second) => {
+        let stored: Record<string, boolean> = {};
+        let finish = () => {};
+        window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ ...stored }));
+        const save = vi.fn(async (next: Record<string, boolean>) => { stored = next; })
+          .mockImplementationOnce((next) => new Promise<void>((resolve) => { finish = () => { stored = next; resolve(); }; }));
+        window.clubhouse.app.saveExperimentalSettings = save;
+        await renderSettled(<OrchestratorSettingsView />);
+        const a = await screen.findByRole('switch', { name: first });
+        const b = screen.getByRole('switch', { name: second });
+
+        await act(async () => { fireEvent.click(a); });
+        await act(async () => { fireEvent.click(b); });
+        expect(a).toBeDisabled();
+        expect(b).toBeDisabled();
+        expect(b).toHaveAttribute('aria-checked', 'true');
+        expect(save).toHaveBeenCalledTimes(1);
+
+        await act(async () => { finish(); });
+        expect(b).toBeEnabled();
+        await act(async () => { fireEvent.click(b); });
+        expect(stored).toEqual({ chat: false, richChatContent: false });
+        expect(a).toHaveAttribute('aria-checked', 'false');
+        expect(b).toHaveAttribute('aria-checked', 'false');
+      });
+
+      it.each([
+        ['Chat view', 'chat'],
+        ['Rich chat content', 'richChatContent'],
+      ])('%s: a save that rejects after committing shows what is saved, with no error (#5104)', async (name, key) => {
+        let stored: Record<string, boolean> = {};
+        window.clubhouse.app.getExperimentalSettings = vi.fn(async () => ({ ...stored }));
+        window.clubhouse.app.saveExperimentalSettings = vi.fn(async (next: Record<string, boolean>) => {
+          stored = next;
+          throw new Error('follow-up failed');
+        });
+        await renderSettled(<OrchestratorSettingsView />);
+        const toggle = await screen.findByRole('switch', { name });
+        await act(async () => { fireEvent.click(toggle); });
+        expect(stored[key]).toBe(false);
+        expect(toggle).toHaveAttribute('aria-checked', 'false');
+        expect(toggle).toBeEnabled();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      it('shows the value from before the change when the saved one cannot be read back (#5104)', async () => {
+        window.clubhouse.app.getExperimentalSettings = vi.fn()
+          .mockResolvedValueOnce({})
+          .mockResolvedValueOnce({})
+          .mockRejectedValue(new Error('unreadable'));
+        window.clubhouse.app.saveExperimentalSettings = vi.fn().mockRejectedValue(new Error('refused'));
+        await renderSettled(<OrchestratorSettingsView />);
+        const toggle = await screen.findByRole('switch', { name: 'Chat view' });
+        await act(async () => { fireEvent.click(toggle); });
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save that setting");
+        expect(toggle).toHaveAttribute('aria-checked', 'true');
+        expect(toggle).toBeEnabled();
+      });
+
       it('treats a failed read before the save the same way', async () => {
         setChatFlag(true);
         window.clubhouse.app.getExperimentalSettings = vi.fn()

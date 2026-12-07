@@ -140,7 +140,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       meter.stop();
       throw err;
     }
-    const bridge = new VoiceDispatcherBridge(session, port);
+    // The bridge learns what the backend can do from its descriptor, never by probing the session.
+    const bridge = new VoiceDispatcherBridge(session, port, { supportsAnnounce: backend.info.supportsAnnounce });
     const current: Active = { session, bridge, meter, ended: false };
     active = current;
     session.onEvent((event) => {

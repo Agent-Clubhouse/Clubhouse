@@ -470,6 +470,40 @@ describe('app-handlers', () => {
     expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
   });
 
+  it.each([
+    ['dispatcher'],
+    ['voice'],
+    ['voice-flag'],
+  ])('SAVE_EXPERIMENTAL_SETTINGS: a failing %s follow-up after the save returns normally, logging only the error kind (#5104)', async (failing) => {
+    const dispatcher = await import('../services/dispatcher/dispatcher-service');
+    const voice = await import('../services/voice/voice-session-service');
+    const error = new TypeError('private detail /Users/someone/project');
+    if (failing === 'dispatcher') vi.mocked(dispatcher.onExperimentalSettingsChanged).mockRejectedValueOnce(error);
+    if (failing === 'voice') vi.mocked(voice.onVoiceSettingsChanged).mockRejectedValueOnce(error);
+    if (failing === 'voice-flag') orchestrationBroadcast.mockImplementationOnce(() => { throw error; });
+
+    await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { chat: false })).resolves.toBeUndefined();
+
+    // The other follow-ups still run.
+    expect(dispatcher.onExperimentalSettingsChanged).toHaveBeenCalled();
+    expect(voice.onVoiceSettingsChanged).toHaveBeenCalled();
+    expect(orchestrationBroadcast).toHaveBeenCalledWith(IPC.VOICE.FLAG_CHANGED, false);
+    expect(logService.appLog).toHaveBeenCalledWith('core:ipc', 'warn', 'Experimental settings were saved, but a follow-up failed', {
+      meta: { followUp: failing, errorType: 'TypeError' },
+    });
+    expect(JSON.stringify(vi.mocked(logService.appLog).mock.calls)).not.toContain('private detail');
+  });
+
+  it('SAVE_EXPERIMENTAL_SETTINGS still rejects when the save itself fails, with no follow-ups (#5104)', async () => {
+    const experimental = await import('../services/experimental-settings');
+    const dispatcher = await import('../services/dispatcher/dispatcher-service');
+    vi.mocked(experimental.saveSettings).mockRejectedValueOnce(new Error('disk full'));
+
+    await expect(handleHandlers.get(IPC.APP.SAVE_EXPERIMENTAL_SETTINGS)!({}, { chat: false })).rejects.toThrow('disk full');
+
+    expect(dispatcher.onExperimentalSettingsChanged).not.toHaveBeenCalled();
+  });
+
   it('SAVE_THEME reports the theme change', async () => {
     await handleHandlers.get(IPC.APP.SAVE_THEME)!({}, { themeId: 'nord' });
     expect(themeChanged).toHaveBeenCalledWith('nord');
