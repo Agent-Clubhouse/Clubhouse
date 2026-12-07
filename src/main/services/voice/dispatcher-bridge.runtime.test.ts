@@ -23,10 +23,9 @@ vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async (
 vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
 
 import { spawn } from 'child_process';
-import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
-import type { ClaudeChatEvent, ClaudeChatEventBody } from '../../chat/claude/events';
-import type { ClaudeTransport, ClaudeUserInput } from '../../chat/claude/transport';
+import type { ClaudeChatEventBody } from '../../chat/claude/events';
+import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { CodexChatDriver } from '../../orchestrators/adapters/codex-chat-driver';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
@@ -40,31 +39,6 @@ import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
 
-/** The Claude CLI side, as normalized transport events (as in claude-driver.conformance.test.ts). */
-class ScriptedClaudeTransport implements ClaudeTransport {
-  readonly kind = 'sdk' as const;
-  readonly sent: ClaudeUserInput[] = [];
-  readonly sessionId = 'claude-session-1';
-  private readonly queue = new AsyncQueue<ClaudeChatEvent>();
-  private seq = 0;
-  private n = 0;
-  get events(): AsyncIterable<ClaudeChatEvent> { return this.queue; }
-  emit(body: ClaudeChatEventBody): void { this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent); }
-  async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: [], raw: { claude_code_version: '2.1.300' } }); }
-  send(input: ClaudeUserInput): void { this.sent.push(input); }
-  respondToPermission(): void {}
-  async interrupt(): Promise<void> {}
-  async setPermissionMode(): Promise<void> {}
-  async setModel(): Promise<void> {}
-  async setEffort(): Promise<void> {}
-  async appliedSettings() { return {}; }
-  async close(): Promise<void> { this.queue.finish(); }
-  /** The CLI answers the turn it is running and ends it. A queued message's turn opens this way too. */
-  answer(text: string): void {
-    this.emit({ kind: 'message', messageId: `m${++this.n}`, text });
-    this.emit({ kind: 'turn_ended', subtype: 'success', isError: false, stopReason: 'end_turn' } as ClaudeChatEventBody);
-  }
-}
 
 /**
  * GPT-Live's attach socket as the adapter sees it: server events in, commentary
