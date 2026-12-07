@@ -325,12 +325,33 @@ export default tseslint.config(
     },
   },
   {
+    // Telemetry attributes go through the typed registry (src/shared/telemetry/
+    // attributes.ts); nobody outside the telemetry modules may reach the OTel
+    // API and call span.setAttribute('cwd', ...) directly (spec §5.1).
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
+    ignores: ['src/main/telemetry/**', 'src/renderer/telemetry/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Experimental voice never answers an approval or a Needs-you item: only a
     // person's click does. Code under src/main/services/voice can't import an
     // approval, grant or permission path, or call a method that answers one.
     // voice-approval-boundary.test.ts checks the same with the import graph.
-    // This block repeats the OpenTelemetry restriction below, since a later
-    // no-restricted-imports entry replaces an earlier one for the same files.
+    // It comes after the OpenTelemetry block and repeats its restriction: a
+    // later no-restricted-imports entry replaces an earlier one for the same
+    // files, so this block must be last to apply at all.
     files: ['src/main/services/voice/**/*.ts'],
     ignores: ['**/*.test.ts'],
     rules: {
@@ -367,26 +388,6 @@ export default tseslint.config(
         {
           selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
           message: 'Voice must not use the permission or question answer channels.',
-        },
-      ],
-    },
-  },
-  {
-    // Telemetry attributes go through the typed registry (src/shared/telemetry/
-    // attributes.ts); nobody outside the telemetry modules may reach the OTel
-    // API and call span.setAttribute('cwd', ...) directly (spec §5.1).
-    files: ['src/**/*.ts', 'src/**/*.tsx'],
-    ignores: ['src/main/telemetry/**', 'src/renderer/telemetry/**'],
-    rules: {
-      'no-restricted-imports': [
-        'error',
-        {
-          patterns: [
-            {
-              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
-              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
-            },
-          ],
         },
       ],
     },
