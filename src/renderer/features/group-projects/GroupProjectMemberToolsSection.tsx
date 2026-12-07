@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '../../components/Button';
 import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../../shared/group-project-permissions';
-import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
+import { GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../../shared/group-project-types';
 import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { useMcpBindingStore, type McpBindingEntry } from '../../stores/mcpBindingStore';
 import { ipcErrorMessage } from '../../utils/ipc-error';
@@ -34,7 +34,11 @@ export function GroupProjectMemberToolsSection({ groupProjectId }: { groupProjec
       // can leave turned-off tools off though not saved; the bindings are read again to show what is live. On a
       // copy with no answer, the host's own record is unknown and shown as that.
       const message = ipcErrorMessage(err);
-      if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
+      if (message.includes(GROUP_SAVED_ON_HOST_MESSAGE)) {
+        const turnedOn = binding.disabledTools?.some((tool) => !disabledTools.includes(tool));
+        setError(`${GROUP_SAVED_ON_HOST_MESSAGE}${turnedOn ? ' Tools you turned on stay off here for now.' : ''}`);
+        void loadOperations(binding.targetId);
+      } else if (message.includes(GROUP_WRITE_UNKNOWN_MESSAGE)) {
         setError(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}${stillOff}`);
         void loadOperations(binding.targetId);
       } else {

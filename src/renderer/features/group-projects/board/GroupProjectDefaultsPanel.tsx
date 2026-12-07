@@ -10,6 +10,7 @@ import {
   GROUP_PROJECT_PRIVILEGED_TOOL_SUFFIXES,
   getDefaultGroupProjectDisabledToolsFromMetadata,
 } from '../../../../shared/group-project-permissions';
+import { GROUP_SAVED_ON_HOST_MESSAGE } from '../../../../shared/group-project-types';
 import { FIELD, FieldLabel } from './GroupProjectBoardParts';
 
 /**
@@ -95,7 +96,8 @@ export function GroupProjectDefaultsPanel({ groupProjectId, ctx, includeText }: 
       }
     } catch (err) {
       // telemetry-exempt: shown beside Save, and the draft stays.
-      setSaveError(`Not saved. ${err instanceof Error ? err.message : String(err)}`);
+      const message = err instanceof Error ? err.message : String(err);
+      setSaveError(message.includes(GROUP_SAVED_ON_HOST_MESSAGE) ? GROUP_SAVED_ON_HOST_MESSAGE : `Not saved. ${message}`);
     } finally {
       setSaving(false);
     }

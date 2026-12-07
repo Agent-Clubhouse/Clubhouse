@@ -62,4 +62,18 @@ describe('GroupProjectMemberToolsSection failed saves', () => {
     await save(unknown(), true);
     expect(screen.getByRole('alert').textContent).toBe(`Outcome unknown. ${GROUP_WRITE_UNKNOWN_MESSAGE}`);
   });
+
+  // The literal, not the shared constant: this is the wording a person reads (#5096).
+  const savedOnHost = () => new Error("Error invoking remote method 'mcp-binding:set-disabled-tools': GroupProjectHostError: Saved on the host; this copy couldn't record it.");
+
+  it('never says Not saved. when the host applied it and only this copy failed (#5096)', async () => {
+    await save(savedOnHost());
+    expect(screen.getByRole('alert').textContent).toBe("Saved on the host; this copy couldn't record it.");
+    expect(useMcpBindingStore.getState().loadBindings).toHaveBeenCalled();
+  });
+
+  it('says a turn-on saved only on the host stays off here (#5096)', async () => {
+    await save(savedOnHost(), true);
+    expect(screen.getByRole('alert').textContent).toBe("Saved on the host; this copy couldn't record it. Tools you turned on stay off here for now.");
+  });
 });

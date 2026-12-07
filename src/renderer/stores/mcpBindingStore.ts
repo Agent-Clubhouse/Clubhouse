@@ -46,7 +46,7 @@ interface McpBindingStoreState {
   unregisterWebview: (widgetId: string) => Promise<void>;
 }
 
-export const useMcpBindingStore = create<McpBindingStoreState>((set) => ({
+export const useMcpBindingStore = create<McpBindingStoreState>((set, get) => ({
   bindings: [],
 
   loadBindings: async () => {
@@ -104,6 +104,11 @@ export const useMcpBindingStore = create<McpBindingStoreState>((set) => ({
 
   setDisabledTools: async (agentId, targetId, disabledTools, options) => {
     await window.clubhouse.mcpBinding.setDisabledTools(agentId, targetId, disabledTools, ...(options?.start ? [{ start: true }] : []));
+    // A group project member may not have every turn-on yet (a change waiting for its host, #5096): show what is live.
+    if (get().bindings.some((b) => b.agentId === agentId && b.targetId === targetId && b.targetKind === 'group-project')) {
+      await get().loadBindings();
+      return;
+    }
     // Optimistic update
     set((state) => ({
       bindings: state.bindings.map((b) =>

@@ -17,7 +17,7 @@ import type {
   GroupProjectOperation, GroupProjectOperations, GroupWriteOutcome,
   GroupProjectScope, GroupProjectScopeOptions, GroupProjectTombstone, TopicDigest,
 } from '../../shared/group-project-types';
-import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
+import { GROUP_SAVED_ON_HOST_MESSAGE, GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
 import {
   GroupProjectScopeError, memberInScope, membersLeavingScope, resolveGroupProjectScope, sameGroupProjectScope,
 } from '../../shared/group-project-scope';
@@ -772,7 +772,8 @@ class GroupProjectHostService {
     id: string,
     fn: (draft: GroupProjectMembership) => GroupProjectMembership | void | Promise<GroupProjectMembership | void>,
     options: { withinExclusive?: boolean; author?: WriteAuthor; precondition?: SettingsCommitPrecondition } = {},
-  ): Promise<{ membership: GroupProjectMembership; seq: number; queued?: boolean }> {
+    // On a copy: `queued` names the write waiting for the host; `unchanged` says nothing was sent.
+  ): Promise<{ membership: GroupProjectMembership; seq: number; queued?: boolean; operationId?: string; unchanged?: true }> {
     const replica = await this.replicaFor(id).catch((): null => null);
     if (replica) {
       // A copy sends the change as a patch, applied by the host to its own current record.
@@ -785,11 +786,11 @@ class GroupProjectHostService {
         throw new GroupProjectHostError('not_host', 'Only the computer that holds this group project can change automatic membership.');
       }
       const seq = await this.seqOf(id);
-      if (isEmptyPatch(patch)) return { membership: current, seq };
+      if (isEmptyPatch(patch)) return { membership: current, seq, unchanged: true };
       if (options.precondition) { await options.precondition.prepare(); options.precondition.check(); }
       beforeGroupWriteEffect(id, 'replica-forward');
       const result = await this.forward(replica, { op: 'membership', patch }, options.author ?? { label: 'membership' },
-        () => ({ membership: next, seq }), () => ({ membership: next, seq, queued: true }));
+        () => ({ membership: next, seq }), item => ({ membership: next, seq, queued: true, operationId: item.id }));
       options.precondition?.atomicCommitted?.('');
       return result;
     }
@@ -1820,13 +1821,23 @@ class GroupProjectHostService {
     if (outcome.result && !pairing()) throw outcomeUnknown();
     if (outcome.result?.status === 'applied') {
       if (write.op === 'post') noteLocalGroupRequestResult(item.id, project.id, (outcome.result.result as BulletinMessage).id);
-      if (await this.settle(item, { status: 'applied' }, fence)) await this.removeFromOutbox(new Set([item.id]), fence).catch(unlessStale);
-      else if (!pairing()) throw outcomeUnknown();
-      if (item.unattributed?.length) await this.recordRefusal(item, `A saved change for ${item.unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false, assertCurrent: fence }).catch(unlessStale);
+      let unrecorded = false;
+      try {
+        if (await this.settle(item, { status: 'applied' }, fence)) await this.removeFromOutbox(new Set([item.id]), fence).catch(unlessStale);
+        else if (!pairing()) throw outcomeUnknown();
+        if (item.unattributed?.length) await this.recordRefusal(item, `A saved change for ${item.unattributed.join(', ')} couldn't be applied: it wasn't clear which computer's agent it was for.`, { settle: false, assertCurrent: fence }).catch(unlessStale);
+      } catch (err) {
+        // telemetry-exempt: logged, and thrown below as saved on the host
+        if (err instanceof GroupProjectHostError && err.code === 'outcome_unknown') throw err;
+        appLog('core:group-project', 'warn', 'The host applied a change this copy could not record', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
+        unrecorded = true;
+      }
       await this.syncFrom(host).catch((err: unknown) => {
         // telemetry-exempt: the copy catches up on the host's next notice
         appLog('core:group-project', 'warn', 'Could not catch up after a write', { meta: { id: project.id, error: err instanceof Error ? err.message : String(err) } });
       });
+      // The host has it, so this is never "not saved" (#5096).
+      if (unrecorded) throw outcomeUnknown(GROUP_SAVED_ON_HOST_MESSAGE);
       return applied(outcome.result.result);
     }
     if (outcome.result?.status === 'refused') {
