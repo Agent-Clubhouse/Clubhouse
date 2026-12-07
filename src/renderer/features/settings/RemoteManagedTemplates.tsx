@@ -87,7 +87,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
         submit: admission => api.submit(host, target, admission), status: operation => api.status(host, target, operation),
       });
       await reconcile(t, { operation: admission.operation, action }, receipt);
-    } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, sent with no known outcome, or applied but not refreshed). Any original ID is kept; private error text never enters the view. */
+    } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, may have reached the host with no known outcome, or applied but not refreshed). Any original ID is kept; private error text never enters the view. */
       if (live(t)) {
         // The reviewed operation wraps its own failures, so anything else is the read after an applied receipt.
         const failed = reason instanceof ReviewedOperationError ? reason : undefined;
@@ -95,7 +95,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
         if (editable) block(false);
         setError(!failed ? APPLIED_NOT_REFRESHED
           : editable ? 'The host refused this draft. Check its name, parts and settings; your draft is still here.'
-          : failed.posted ? 'This action was sent, but its outcome is unknown. Check the original outcome. It will not be sent again.'
+          : failed.posted ? 'This action may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.'
           : 'The host review did not finish, so this action was not sent. Read the host template again before you try again.');
       }
     } finally { if (live(t)) { working.current = false; setBusy(false); setPreview(undefined); } }
@@ -110,7 +110,7 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
     if (!original || busy || working.current || !live(token)) return; const t = token; working.current = true; setBusy(true);
     let receipt: TemplateReceipt | undefined;
     try { receipt = await api.status(host, target, original.operation); if (live(t)) setError(''); await reconcile(t, original, receipt); }
-    catch { /* telemetry-exempt: the check or the read after it failed. A known applied result is still reported as applied, the ID is kept and recovery is GET-only. */ if (live(t)) setError((receipt ?? original.receipt)?.applied === true ? APPLIED_NOT_REFRESHED : 'The outcome check failed. Nothing was sent again.'); }
+    catch { /* telemetry-exempt: with a receipt, the read after an applied result failed; without one, the check itself did. A known applied result is still reported as applied, the ID is kept and recovery is GET-only. */ if (live(t)) setError(receipt ? APPLIED_NOT_REFRESHED : original.receipt?.applied === true ? 'The host applied this action, but the outcome check failed. Nothing was sent again.' : 'The outcome check failed. Nothing was sent again.'); }
     finally { if (live(t)) { working.current = false; setBusy(false); } }
   };
   return <SettingsSection title={`Templates on ${name}`}>

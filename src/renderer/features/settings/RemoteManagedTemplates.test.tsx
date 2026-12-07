@@ -69,8 +69,9 @@ it('keeps invalid settings text and validation-refused drafts editable', async (
 
 const APPLIED_NOT_REFRESHED = 'The host applied this action, but the refresh failed. Check the original outcome to refresh again. Nothing will be sent again.';
 const NOT_SENT = 'The host review did not finish, so this action was not sent. Read the host template again before you try again.';
-const SENT_UNKNOWN = 'This action was sent, but its outcome is unknown. Check the original outcome. It will not be sent again.';
+const SENT_UNKNOWN = 'This action may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.';
 const CHECK_FAILED = 'The outcome check failed. Nothing was sent again.';
+const APPLIED_CHECK_FAILED = 'The host applied this action, but the outcome check failed. Nothing was sent again.';
 const LOSES_CHECK = 'If you reconnect or leave this screen, you can no longer check this outcome here.';
 const unconfirmed: TemplateReceipt = { operation, subject: { templateId: 'template' }, state: 'settled', applied: null, error: 'managed_templates_partial_or_unknown' };
 const check = async () => fireEvent.click(await ready('Check original template outcome'));
@@ -87,8 +88,8 @@ it('says an action was not sent when the review fails before an operation ID exi
   expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument(); expect(api.submit).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: 'Save host template' })).toBeDisabled();
 });
-it('says a sent action has an unknown outcome and that leaving the screen loses the check', async () => {
-  vi.mocked(api.submit).mockRejectedValueOnce(new Error('lost reply'));
+it.each(['lost reply', 'managed_templates_transport_retired'])('does not claim an action was sent when submit fails with %s, and says leaving loses the check', async message => {
+  vi.mocked(api.submit).mockRejectedValueOnce(new Error(message));
   await save();
   expect(await screen.findByRole('alert')).toHaveTextContent(SENT_UNKNOWN);
   expect(screen.getByText(LOSES_CHECK)).toBeInTheDocument(); await ready('Check original template outcome');
@@ -108,10 +109,13 @@ it('says the refresh failed when a status check finds the action applied but the
   expect(await screen.findByText(APPLIED_NOT_REFRESHED)).toBeInTheDocument(); expect(screen.getByRole('alert')).toHaveTextContent(APPLIED_NOT_REFRESHED);
   expect(screen.queryByText(SENT_UNKNOWN)).not.toBeInTheDocument(); expect(screen.queryByText(LOSES_CHECK)).not.toBeInTheDocument();
 });
-it('keeps reporting a known applied result when a later status check fails', async () => {
-  failRefresh(); await save(); await screen.findByText(APPLIED_NOT_REFRESHED);
-  vi.mocked(api.status).mockRejectedValueOnce(new Error('offline')); await check(); await waitFor(() => expect(api.status).toHaveBeenCalledTimes(1)); await ready('Check original template outcome');
-  expect(screen.getByRole('alert')).toHaveTextContent(APPLIED_NOT_REFRESHED); expect(screen.queryByText(CHECK_FAILED)).not.toBeInTheDocument();
+it.each([true, false])('reports a known applied result and a failed check, not a failed refresh (complete: %s)', async complete => {
+  if (complete) failRefresh(); else vi.mocked(api.submit).mockImplementationOnce(async (_host, target) => receipt(target, false));
+  await save(); await screen.findByText(complete ? APPLIED_NOT_REFRESHED : /Some native stages remain unconfirmed/);
+  const reads = vi.mocked(api.read).mock.calls.length;
+  vi.mocked(api.status).mockRejectedValueOnce(new Error('offline')); await check();
+  expect(await screen.findByText(APPLIED_CHECK_FAILED)).toBeInTheDocument(); expect(screen.queryByText(APPLIED_NOT_REFRESHED)).not.toBeInTheDocument();
+  expect(api.read).toHaveBeenCalledTimes(reads); expect(api.submit).toHaveBeenCalledTimes(1);
 });
 it('clears a stale error after a status check succeeds while the outcome stays pending', async () => {
   vi.mocked(api.submit).mockRejectedValueOnce(new Error('lost reply')); vi.mocked(api.status).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(unconfirmed);
