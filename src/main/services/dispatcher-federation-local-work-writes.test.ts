@@ -108,7 +108,11 @@ describe('durable writes per local round trip', () => {
     const acknowledged = disk();
     // The next send's record is applied in memory only; the process dies before its checkpoint is written.
     const ledger = createLocalWorkStore();
-    await ledger.update((file) => { file.records.push({ id: 'unwritten', sender: 'controller', receiver: 'worker', taskId: 'second', hash: 'h', expiresAt: Date.now() + 60_000, inputs: [remote(6)] }); }, { durable: false });
+    // Its write timer must die with it: a real one fires during a later test and writes into that test's folder.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await ledger.update((file) => { file.records.push({ id: 'unwritten', sender: 'controller', receiver: 'worker', taskId: 'second', hash: 'h', expiresAt: Date.now() + 60_000, inputs: [remote(6)] }); }, { durable: false });
+    } finally { vi.useRealTimers(); }
     expect(ledger.get().records.some((r) => r.id === 'unwritten')).toBe(true);
     expect(disk()).toEqual(acknowledged);
     _setLocalWorkStoreForTesting(createLocalWorkStore()); // restart: the file on disk is all that remains

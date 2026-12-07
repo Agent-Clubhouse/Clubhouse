@@ -7,6 +7,7 @@ import { noMessageLiteralMatch, loadMessageLiteralMatchBaseline } from './eslint
 import { noProductionSourceRead, loadSourceReadBaseline, sourceReadInventoryHash } from './eslint-rules/no-production-source-read.mjs';
 import { noUnitTestLiteralSleep, loadUnitTestLiteralSleepBaseline } from './eslint-rules/no-unit-test-literal-sleep.mjs';
 import { requireDisableDescription } from './eslint-rules/require-disable-description.mjs';
+import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
 import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
 
@@ -229,6 +230,15 @@ export default tseslint.config(
     plugins: { 'clubhouse-unit-sleeps': { rules: { 'no-literal-promise-sleep': noUnitTestLiteralSleep } } },
     rules: {
       'clubhouse-unit-sleeps/no-literal-promise-sleep': ['error', { baseline: loadUnitTestLiteralSleepBaseline() }],
+    },
+  },
+  {
+    // A numeric test timeout says why (#4529). Same unit-test files as above;
+    // existing unexplained ones are counted per file.
+    files: ['src/**/*.test.{ts,tsx}', 'scripts/**/*.test.ts', 'test/**/*.test.ts'],
+    plugins: { 'clubhouse-unit-timeouts': { rules: { 'require-timeout-reason': requireUnitTestTimeoutReason } } },
+    rules: {
+      'clubhouse-unit-timeouts/require-timeout-reason': ['error', { baseline: loadUnitTestTimeoutReasonBaseline() }],
     },
   },
   {
