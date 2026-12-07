@@ -793,6 +793,7 @@ describe('a wire the user draws (2026-11-09 defaults)', () => {
     const gpSpy = vi.spyOn(membership, 'recordMemberDisabledTools').mockImplementationOnce(async (_gp, _agent, _tools, opts) => {
       opts?.precondition?.atomicCommitted?.('');
       authorized = false;
+      return undefined;
     });
     await applyConnectionTools('a', 'gp-1', ['post_message'], { precondition });
     gpSpy.mockRestore();
@@ -825,7 +826,7 @@ describe('a group project member’s switches follow the save (#5089)', () => {
   beforeEach(() => { GP = `gp-order-${++run}`; });
   const held = () => {
     let resolve!: () => void;
-    const promise = new Promise<void>((done) => { resolve = done; });
+    const promise = new Promise<undefined>((done) => { resolve = () => done(undefined); });
     return { promise, resolve };
   };
   const setup = async () => {
@@ -884,6 +885,7 @@ describe('a group project member’s switches follow the save (#5089)', () => {
     record.mockReturnValueOnce(slow.promise).mockImplementationOnce(async () => {
       await later.promise;
       if (secondFails) throw new Error('EACCES');
+      return undefined;
     });
     const first = applyConnectionTools('a', GP, ['post_bulletin']);
     const second = applyConnectionTools('a', GP, ['post_bulletin', 'read_topic']);

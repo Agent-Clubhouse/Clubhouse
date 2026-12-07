@@ -230,10 +230,12 @@ async function followHostAnswers(agentId: string, groupProjectId: string): Promi
 function awaitHostAnswer(agentId: string, groupProjectId: string, operationId: string, wanted: readonly string[]): void {
   const key = memberKey(agentId, groupProjectId);
   awaitingHost.set(key, (awaitingHost.get(key) ?? new Map<string, readonly string[]>()).set(operationId, [...wanted]));
-  const look = () => void inMemberOrder(agentId, groupProjectId, undefined, () => followHostAnswers(agentId, groupProjectId)).catch((err: unknown) => {
-    // telemetry-exempt: logged; the tools stay off, and the next change here looks again
-    appLog('core:mcp', 'warn', 'Could not read the host’s answer to a member’s tool switches', { meta: { agentId, groupProjectId, error: errorText(err) } });
-  });
+  const look = (): void => {
+    void inMemberOrder(agentId, groupProjectId, undefined, () => followHostAnswers(agentId, groupProjectId)).catch((err: unknown) => {
+      // telemetry-exempt: logged; the tools stay off, and the next change here looks again
+      appLog('core:mcp', 'warn', 'Could not read the host’s answer to a member’s tool switches', { meta: { agentId, groupProjectId, error: errorText(err) } });
+    });
+  };
   if (!hostWatches.has(key)) hostWatches.set(key, onQueuedWriteProgress(groupProjectId, look));
   // It may have been answered already.
   look();
@@ -270,7 +272,8 @@ async function applyMemberTools(
 ): Promise<string[]> {
   const saved = options.restore ? await savedMemberDisabledTools(groupProjectId, agentId) : undefined;
   const tools = saved ?? disabledTools;
-  let written: MemberToolsWrite | undefined;
+  // A restored wire the record already covers sends nothing.
+  let written: MemberToolsWrite | undefined = saved ? { unchanged: true } : undefined;
   if (options.precondition) {
     await options.precondition.prepare();
     options.precondition.check();

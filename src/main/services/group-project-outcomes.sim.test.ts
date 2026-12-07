@@ -592,17 +592,21 @@ describe('a member’s tool switches changed on a copy (#5096)', () => {
     // The copy's computer was loaded last, so this shares its modules.
     const grants = await import('./connection-grants');
     const bindings = B.bindings!.bindingManager;
-    const change = (tools: string[]) => as(B, () => grants.applyConnectionTools('agent_b', id, tools));
+    const change = (tools: string[], options?: { restore?: boolean }) => as(B, () => grants.applyConnectionTools('agent_b', id, tools, options));
     bindings.bind('agent_b', { targetId: id, targetKind: 'group-project', label: 'Launch' });
     await change(recorded);
     const live = () => bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? [];
     const onHost = async () => (await as(A, (h) => h.groupProjectHost.getMembership(id))).disabledTools?.[`agent_b@${B.fp}`];
     expect(await onHost()).toEqual(recorded);
-    return { id, change, live, onHost };
+    const answers = vi.spyOn(B.membership!, 'queuedMemberToolsAnswer');
+    /** The host's answer has been read as `status` this many times, and what follows from each has run. */
+    const read = (status: string, times = 1) => vi.waitFor(async () => {
+      const seen = await Promise.all(answers.mock.results.map((result) => result.value as Promise<{ status: string }>));
+      expect(seen.filter((answer) => answer.status === status).length).toBeGreaterThanOrEqual(times);
+    });
+    return { id, change, live, onHost, read };
   }
   const flush = () => as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
-  /** Every queued look at the host's answer has run. */
-  const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
   const refuseOnHost = () => B.host!.groupProjectHost.setNetworkLink({
     ...linkFor(B),
     sendWrites: async (_machine: string, writes: unknown[]) => readWriteResponse({
@@ -611,14 +615,14 @@ describe('a member’s tool switches changed on a copy (#5096)', () => {
   });
 
   it('a queued turn-on the host refuses never comes on', async () => {
-    const { change, live, onHost } = await member(['read_topic', 'post_bulletin']);
+    const { change, live, onHost, read } = await member(['read_topic', 'post_bulletin']);
     down.add('Desk');
     await change(['post_bulletin']);
     expect(live()).toEqual(['read_topic', 'post_bulletin']);
     down.delete('Desk');
     refuseOnHost();
     await flush();
-    await settled();
+    await read('dropped');
     expect(live()).toEqual(['read_topic', 'post_bulletin']);
     expect(await onHost()).toEqual(['read_topic', 'post_bulletin']);
   });
@@ -635,13 +639,21 @@ describe('a member’s tool switches changed on a copy (#5096)', () => {
   });
 
   it('a later queued turn-off is not undone by an earlier turn-on the host accepts', async () => {
-    const { change, live } = await member(['read_topic']);
+    const { change, live, read } = await member(['read_topic']);
     down.add('Desk');
     await change([]);
     await change(['read_topic', 'post_bulletin']);
     down.delete('Desk');
     await flush();
-    await settled();
+    await read('applied', 2);
+    expect(live().sort()).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a wire bound again doesn’t undo a turn-off still waiting for the host', async () => {
+    const { change, live } = await member(['read_topic']);
+    down.add('Desk');
+    await change(['read_topic', 'post_bulletin']);
+    await change(['read_topic'], { restore: true });
     expect(live().sort()).toEqual(['post_bulletin', 'read_topic']);
   });
 
