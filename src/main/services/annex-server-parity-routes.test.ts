@@ -201,7 +201,13 @@ describe('annex-server', () => {
         members: [{ agentId: 'agent_1', name: 'Lead\u202E', kind: 'durable' as const, via: 'explicit' as const }],
         excluded: [],
       };
-      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => (fn as () => ReturnType<typeof fn>)());
+      const exclusiveSpy = vi.spyOn(hostMod.groupProjectHost, 'exclusive').mockImplementation(async (_id, fn) => fn({
+        project: {
+          id: 'gp_w2', name: 'Squad', description: 'Desc', instructions: 'Rules',
+          createdAt: '2026-12-06T00:00:00.000Z', seq: 1, metadata: {},
+        },
+        seq: 1,
+      }));
       const addSpy = vi.spyOn(membershipMod, 'addMember').mockResolvedValue(memView);
       const excludeSpy = vi.spyOn(membershipMod, 'excludeMember').mockResolvedValue(memView);
       const confirmSpy = vi.spyOn(membershipMod, 'confirmUnlinkedMembers').mockResolvedValue(memView);
@@ -1170,7 +1176,7 @@ describe('annex-server', () => {
         // 6. Mid-request revocation after write commit -> 409 committed
         saveUserCardFn.mockImplementationOnce(async (_id, fields) => {
           vi.mocked(annexPeers.getPeer).mockReturnValue(undefined);
-          return { state: 'ready' as const, card: fields as { purpose: string } };
+          return { state: 'ready' as const, card: { purpose: 'Main purpose', ...fields } };
         });
         const revokedWrite = await request(port, 'PATCH', '/api/v1/dispatcher/agent-cards/durable-1', { owns: 'api/' });
         expect(revokedWrite.status).toBe(409);
