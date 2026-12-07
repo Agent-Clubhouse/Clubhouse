@@ -773,7 +773,7 @@ describe('CodexAppServerClient', () => {
       const client = await startClient({ onLog, onCodexServerRequest: async () => { throw new Error('async gone'); } });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await vi.waitFor(() => expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'async gone' }));
 
       expect(lastSent(mockProc)).toEqual({
         id: 0,
@@ -784,7 +784,9 @@ describe('CodexAppServerClient', () => {
     });
 
     it('an async handler that answers then rejects is not answered twice', async () => {
+      const onLog = vi.fn();
       const client: CodexAppServerClient = await startClient({
+        onLog,
         onCodexServerRequest: async (req) => {
           client.respondToCommandApproval(req.id, 'accept');
           throw new Error('after answering');
@@ -792,7 +794,8 @@ describe('CodexAppServerClient', () => {
       });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // The rejection handler (which must not answer again) has run once this is logged.
+      await vi.waitFor(() => expect(onLog).toHaveBeenCalledWith('error', 'Codex onCodexServerRequest handler rejected', { error: 'after answering' }));
 
       expect(sentMessages(mockProc)).toEqual([{ id: 0, result: { decision: 'accept' } }]);
     });
@@ -806,11 +809,10 @@ describe('CodexAppServerClient', () => {
       });
 
       emitMessage(mockProc, fx.commandApprovalRequest);
-      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(client.getOpenServerRequests().size).toBe(1);
+      expect(sentMessages(mockProc)).toEqual([]);
 
       answer();
-      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(sentMessages(mockProc)).toEqual([{ id: 0, result: { decision: 'decline' } }]);
     });
 
