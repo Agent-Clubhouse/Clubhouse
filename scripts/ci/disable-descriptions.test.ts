@@ -97,7 +97,13 @@ describe('ESLint disable descriptions', () => {
     expect(result.suppressedMessages).toContainEqual(expect.objectContaining({ ruleId: '@typescript-eslint/no-unused-vars' }));
   });
 
-  it('audits tracked linted source even when a directive would disable the guard itself', async () => {
+  it('audits tracked linted source even when a directive would disable the guard itself', async ({ onTestFinished }) => {
+    // Diagnostic: where this audit's time goes. Printed after a pass, a failure
+    // or a timeout; complete=0 means the loop hadn't finished by then.
+    const spent = { configCalls: 0, configMs: 0, verifyCalls: 0, verifyMs: 0, complete: 0 };
+    onTestFinished(() => {
+      console.log(`disable-audit config_calls=${spent.configCalls} config_ms=${Math.round(spent.configMs)} verify_calls=${spent.verifyCalls} verify_ms=${Math.round(spent.verifyMs)} complete=${spent.complete}`);
+    });
     const eslint = new ESLint({ cwd: root });
     const linter = new Linter({ cwd: root });
     // Git limits scope to tracked candidate files; matching text is only a cheap
@@ -120,7 +126,11 @@ describe('ESLint disable descriptions', () => {
       expect(totalBytes).toBeLessThanOrEqual(128 * 1024 * 1024);
       const code = fs.readFileSync(absolute, 'utf8');
       if (!code.includes('eslint-disable')) continue;
+      const configStart = performance.now();
       const config = await eslint.calculateConfigForFile(absolute);
+      spent.configMs += performance.now() - configStart;
+      spent.configCalls += 1;
+      const verifyStart = performance.now();
       const messages = linter.verify(code, [{
         files: [extensions],
         languageOptions: config.languageOptions,
@@ -130,11 +140,14 @@ describe('ESLint disable descriptions', () => {
         plugins: { 'clubhouse-comments': { rules: { 'require-disable-description': requireDisableDescription } } },
         rules: { [ruleId]: 'error' },
       }], { filename: absolute });
+      spent.verifyMs += performance.now() - verifyStart;
+      spent.verifyCalls += 1;
       expect(messages.filter(message => message.fatal), file).toEqual([]);
       for (const message of messages.filter(message => message.ruleId === ruleId)) {
         missing.push({ file, line: message.line, message: message.message });
       }
     }
+    spent.complete = 1;
     expect(missing).toEqual([]);
   });
 });
