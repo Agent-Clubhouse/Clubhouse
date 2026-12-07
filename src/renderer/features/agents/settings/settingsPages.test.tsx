@@ -31,7 +31,7 @@ const quick = (over: Partial<QuickDefaultsSettings> = {}): QuickDefaultsSettings
 const wrapper = (over: Partial<LaunchWrapperSettings> = {}): LaunchWrapperSettings => ({
   loaded: true,
   catalog: [{ id: 'search', name: 'Search', description: 'Searches', args: [{ name: '--root', description: 'Folder to search' }, { name: '--fast', description: 'Enable fast mode' }] }],
-  ids: [], configs: {}, toggle: vi.fn(), setParameter: vi.fn(), idsStatus: undefined, configsStatus: undefined, ...over,
+  ids: [], configs: {}, readError: false, writable: true, reload: vi.fn(), toggle: vi.fn(), setParameter: vi.fn(), idsStatus: undefined, configsStatus: undefined, ...over,
 });
 
 describe('InstructionsPage', () => {

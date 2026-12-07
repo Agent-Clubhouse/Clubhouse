@@ -19,6 +19,14 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
   const [ids, setIds] = useState<string[]>([]);
   const [configs, setConfigs] = useState<McpConfigs>({});
   const [loaded, setLoaded] = useState(false);
+  // A choice saves the whole list, so it's editable only while the latest read of this agent worked (#5085).
+  const target = JSON.stringify([projectPath, agentId]);
+  const [loadedTarget, setLoadedTarget] = useState('');
+  const [failedTarget, setFailedTarget] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const held = loadedTarget === target;
+  const readError = failedTarget === target;
+  const writable = held && !readError;
 
   useEffect(() => {
     if (!projectPath) return;
@@ -28,24 +36,35 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
       try {
         const [read, config] = await Promise.all([
           window.clubhouse.project.readMcpCatalog(projectPath),
-          readConfig(projectPath, agentId),
+          readConfig(projectPath, agentId).catch(() => {
+            // telemetry-exempt: handled like a missing record below, which says it couldn't read and blocks writes.
+            return null;
+          }),
         ]);
         if (!alive) return;
         setCatalog(read || []);
-        if (fresh('mcpIds')) setIds(config?.mcpIds || []);
-        if (fresh('mcpConfigs')) setConfigs(config?.mcpConfigs || {});
         setLoaded(true);
+        if (!config) {
+          // With no servers there is nothing to edit, so the section stays hidden.
+          setFailedTarget(read?.length ? target : '');
+          return;
+        }
+        if (fresh('mcpIds')) setIds(config.mcpIds || []);
+        if (fresh('mcpConfigs')) setConfigs(config.mcpConfigs || {});
+        setLoadedTarget(target);
+        setFailedTarget('');
       } catch {
-        // telemetry-exempt: a gap, not a handled failure. A failed first read leaves the catalog empty,
-        // so the section is hidden. A failed reload keeps the previous choices editable with no inline
-        // message (#5085).
-        if (alive) setLoaded(true);
+        // telemetry-exempt: the section says it couldn't read and blocks writes until a read succeeds.
+        if (!alive) return;
+        setLoaded(true);
+        setFailedTarget(target);
       }
     })();
     return () => { alive = false; };
-  }, [projectPath, agentId, refreshKey]);
+  }, [projectPath, agentId, refreshKey, attempt]);
 
   const toggle = (id: string) => {
+    if (!writable) return;
     const next = ids.includes(id) ? ids.filter((m) => m !== id) : [...ids, id];
     saves.save<string[]>('mcpIds', {
       value: next,
@@ -59,6 +78,7 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
   };
 
   const setParameter = (mcpId: string, flag: string, value: string) => {
+    if (!writable) return;
     const entry = { ...configs[mcpId] };
     if (value) {
       entry[flag] = value;
@@ -85,8 +105,11 @@ export function useLaunchWrapper({ projectPath, agentId, refreshKey, readConfig,
   return {
     loaded,
     catalog,
-    ids,
-    configs,
+    ids: held ? ids : [],
+    configs: held ? configs : {},
+    readError,
+    writable,
+    reload: () => setAttempt((n) => n + 1),
     toggle,
     setParameter,
     idsStatus: saves.status('mcpIds'),

@@ -8,6 +8,7 @@ import {
 } from '../../../../shared/agent-auto-routing';
 import { AUTO_LEVELS, isAutoCandidateProvider, type AutoLevel } from '../../../../shared/helper-routing';
 import { providerDescriptor } from '../../../../shared/providers/descriptors';
+import { Button } from '../../../components/Button';
 import { Field, SectionHeading, selectClass } from '../agentSettingsUi';
 
 const LEVEL_LABELS: Readonly<Record<AutoLevel, string>> = {
@@ -17,6 +18,9 @@ const LEVEL_LABELS: Readonly<Record<AutoLevel, string>> = {
   hard: 'Hard',
   maximum: 'Maximum',
 };
+
+/** Whether `config` is what's saved: only an 'ok' read may be edited (#5085). */
+export type AutoRoutingReadState = 'loading' | 'ok' | 'failed';
 
 export interface AutoRoutingProviderOption {
   id: string;
@@ -40,12 +44,16 @@ function defaultOrder(
  */
 export function AutoRoutingSection({
   config: savedConfig,
+  readState,
+  onReadAgain,
   lastSwitch = null,
   onUpdate,
   currentProvider,
   providerOptions,
 }: {
   config: DurableAgentAutoRouting | null | undefined;
+  readState: AutoRoutingReadState;
+  onReadAgain: () => void;
   lastSwitch?: DurableAgentAutoSwitchRecord | null;
   onUpdate: (next: DurableAgentAutoRouting) => Promise<void>;
   currentProvider: string;
@@ -62,6 +70,8 @@ export function AutoRoutingSection({
     ?? id;
 
   const commit = async (next: DurableAgentAutoRouting) => {
+    // Every change writes the whole object, so nothing is written over what hasn't been read.
+    if (readState !== 'ok') return;
     setSaving(true);
     setError(null);
     try {
@@ -82,6 +92,7 @@ export function AutoRoutingSection({
     : defaultOrder(currentProvider, candidateOptions);
   const level: AutoLevel = config?.level ?? DURABLE_AUTO_DEFAULT_LEVEL;
   const availableToAdd = candidateOptions.filter((o) => !order.includes(o.id));
+  const locked = saving || readState !== 'ok';
 
   const toggleEnabled = () => {
     if (enabled) {
@@ -163,6 +174,12 @@ export function AutoRoutingSection({
         title="Auto provider routing"
         sub="Opt-in failover on fresh wake and safe points when quota runs low"
       />
+      {readState === 'failed' && (
+        <p role="alert" className="text-xs text-ctp-error mb-2 flex items-center gap-2">
+          Couldn&apos;t read Auto routing settings.
+          <Button kind="quiet" onClick={onReadAgain}>Read again</Button>
+        </p>
+      )}
       <Field
         label="Auto provider routing"
         htmlFor="agent-settings-auto-routing-enabled"
@@ -173,7 +190,7 @@ export function AutoRoutingSection({
             id="agent-settings-auto-routing-enabled"
             type="checkbox"
             checked={enabled}
-            disabled={saving}
+            disabled={locked}
             onChange={toggleEnabled}
           />
           <span>Enable Auto provider routing</span>
@@ -191,7 +208,7 @@ export function AutoRoutingSection({
                 id="agent-settings-auto-routing-paused"
                 type="checkbox"
                 checked={paused}
-                disabled={saving}
+                disabled={locked}
                 onChange={togglePaused}
               />
               <span>Pause Auto switching</span>
@@ -205,7 +222,7 @@ export function AutoRoutingSection({
             <select
               id="agent-settings-auto-routing-level"
               value={level}
-              disabled={saving}
+              disabled={locked}
               onChange={(e) => changeLevel(e.target.value as AutoLevel)}
               className={selectClass}
             >
@@ -231,7 +248,7 @@ export function AutoRoutingSection({
                       <button
                         type="button"
                         aria-label={`Move ${name} up`}
-                        disabled={saving || idx === 0}
+                        disabled={locked || idx === 0}
                         onClick={() => moveProvider(idx, -1)}
                         className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                       >
@@ -240,7 +257,7 @@ export function AutoRoutingSection({
                       <button
                         type="button"
                         aria-label={`Move ${name} down`}
-                        disabled={saving || idx === order.length - 1}
+                        disabled={locked || idx === order.length - 1}
                         onClick={() => moveProvider(idx, 1)}
                         className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                       >
@@ -250,7 +267,7 @@ export function AutoRoutingSection({
                         <button
                           type="button"
                           aria-label={`Remove ${name}`}
-                          disabled={saving}
+                          disabled={locked}
                           onClick={() => removeProvider(id)}
                           className="px-1.5 py-0.5 text-xs text-ctp-subtext0 hover:text-ctp-text disabled:opacity-40"
                         >
@@ -265,7 +282,7 @@ export function AutoRoutingSection({
                 <select
                   aria-label="Add provider to order"
                   value=""
-                  disabled={saving}
+                  disabled={locked}
                   onChange={(e) => addProvider(e.target.value)}
                   className={selectClass}
                 >
@@ -278,7 +295,7 @@ export function AutoRoutingSection({
               <div className="pt-1">
                 <button
                   type="button"
-                  disabled={saving}
+                  disabled={locked}
                   onClick={pinProvider}
                   className="text-xs text-ctp-subtext0 hover:text-ctp-text underline"
                 >

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { McpCatalogArg, McpCatalogEntryWithState } from '../../../../shared/types';
+import { Button } from '../../../components/Button';
 import { inputClass, SectionHeading } from '../agentSettingsUi';
 import { SaveErrorLine } from './SaveErrorLine';
 import type { LaunchWrapperSettings } from './useLaunchWrapper';
@@ -106,22 +107,28 @@ function McpConfigRow({
   );
 }
 
-/** The launch wrapper's servers for this agent; nothing without a catalog. */
+/** The launch wrapper's servers for this agent; nothing without a catalog, unless it couldn't be read. */
 export function LaunchWrapperSection({ wrapper, disabled }: { wrapper: LaunchWrapperSettings; disabled: boolean }) {
-  if (!wrapper.loaded || wrapper.catalog.length === 0) return null;
+  if (!wrapper.loaded || (wrapper.catalog.length === 0 && !wrapper.readError)) return null;
   return (
     <div data-testid="agent-settings-launch-wrapper">
       <SectionHeading title="Launch wrapper" />
       <p className="text-xs text-ctp-overlay1 mb-2">
         Servers the launch wrapper adds when this agent starts. Expand one to set its parameters.
       </p>
+      {wrapper.readError && (
+        <p role="alert" className="text-xs text-ctp-error mb-2 flex items-center gap-2">
+          Couldn&apos;t read launch wrapper settings.
+          <Button kind="quiet" onClick={wrapper.reload}>Read again</Button>
+        </p>
+      )}
       {wrapper.catalog.map((entry) => (
         <McpConfigRow
           key={entry.id}
           entry={{ ...entry, state: 'stable' as const }}
           checked={wrapper.ids.includes(entry.id)}
           configs={wrapper.configs[entry.id] || {}}
-          disabled={disabled}
+          disabled={disabled || !wrapper.writable}
           onToggle={() => wrapper.toggle(entry.id)}
           onConfigChange={(flag, value) => wrapper.setParameter(entry.id, flag, value)}
         />

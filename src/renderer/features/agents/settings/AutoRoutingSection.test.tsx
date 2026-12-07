@@ -23,6 +23,8 @@ function Harness({
   return (
     <AutoRoutingSection
       config={config}
+      readState="ok"
+      onReadAgain={() => {}}
       lastSwitch={lastSwitch}
       onUpdate={async (next) => {
         setConfig(next);
