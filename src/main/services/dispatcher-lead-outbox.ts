@@ -22,7 +22,7 @@ import { randomUUID } from 'crypto';
 import type { MobileReceipt } from '../../shared/mobile-control';
 import { appLog } from './log-service';
 import { createSettingsStore } from './settings-store';
-import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_HELD_SHOWN, LEAD_OUTBOX_MAX, LEAD_OUTBOX_MAX_CHARS, type LeadOutboxState } from '../../shared/dispatcher-lead';
+import { LEAD_OUTBOX_EXPIRY_MS, LEAD_OUTBOX_HELD_SHOWN, LEAD_OUTBOX_MAX, LEAD_OUTBOX_MAX_CHARS, type LeadOutboxNotice, type LeadOutboxState } from '../../shared/dispatcher-lead';
 import { bindCreatedRecords, capturePairing, rebindRecord, recordActive, remotePeers } from './pairing-bindings';
 import { currentSettingsOrigin } from './settings-audit';
 
@@ -50,6 +50,8 @@ interface OutboxFile {
   items: Waiting[];
   expired: number;
   failed: string | null;
+  /** The message `failed` is about. Absent on files written before #5064. */
+  failedId?: string;
 }
 
 // A failed save is rolled back: a message reported as not kept must not wait in memory and be sent (#5063).
@@ -81,7 +83,8 @@ export function onLeadOutboxChanged(listener: () => void): () => void {
 
 function read(): OutboxFile {
   const file = store.get();
-  return { items: Array.isArray(file.items) ? file.items : [], expired: file.expired ?? 0, failed: file.failed ?? null };
+  return { items: Array.isArray(file.items) ? file.items : [], expired: file.expired ?? 0, failed: file.failed ?? null,
+    ...(file.failed && file.failedId && { failedId: file.failedId }) };
 }
 
 /** `ids` are the first ids of the messages this write is about, for the log: never their text. */
@@ -144,8 +147,23 @@ export function leadOutboxState(machine: string | null, now = Date.now()): LeadO
   // Held: not sendable under the pairing now. Failed or unconfirmed ones stay notices, never resent.
   const held = file.items.filter(item => !sendable(item) && !item.failure && !isUncertain(item, now)).slice(0, LEAD_OUTBOX_HELD_SHOWN)
     .map(({ id, machine: heldFor, text, queuedAt }) => ({ id, machine: heldFor, text, queuedAt }));
+  const notice = shownNotice(file, now);
   return { waiting: mine.length, oldestAt: mine[0]?.queuedAt ?? null, expired: file.expired,
-    failed: savedFailure(file) ?? (uncertain ? uncertainNotice(uncertain) : null), ...(held.length > 0 && { held }) };
+    failed: savedFailure(file) ?? (uncertain ? uncertainNotice(uncertain) : null), ...(held.length > 0 && { held }),
+    ...(notice && { notice }) };
+}
+
+/** Names what `expired` and `failed` are showing, in the same order of precedence. */
+function shownNotice(file: OutboxFile, now: number): LeadOutboxNotice | undefined {
+  const { expired } = file;
+  if (savedFailure(file)) {
+    const ids = new Set(file.items.filter(item => item.failure).map(item => item.id));
+    if (file.failedId) ids.add(file.failedId);
+    return { category: 'failed', ids: [...ids], expired };
+  }
+  const uncertain = file.items.find(item => isUncertain(item, now));
+  if (uncertain) return { category: 'uncertain', ids: [uncertain.id], expired };
+  return expired > 0 ? { category: 'expired', ids: [], expired } : undefined;
 }
 
 function assertPerson(): void {
@@ -199,17 +217,38 @@ export async function queueForLead(machine: string, text: string, now = Date.now
   return { id: item.id };
 }
 
-/** Clears the shown outcome category, leaving the next unseen notice for another dismissal. */
-export async function dismissLeadOutboxNotice(): Promise<void> {
+/**
+ * Clears the notice the person was shown and nothing newer (#5064): its
+ * messages by id, and the expired count only while it is still the one shown.
+ * When none of its messages are there any more, nothing changes. True when
+ * something was cleared.
+ */
+export async function dismissLeadOutboxNotice(shown: LeadOutboxNotice, now = Date.now()): Promise<boolean> {
   const file = read();
-  if (savedFailure(file)) {
-    await save({ ...file, items: file.items.filter(item => !item.failure), expired: 0, failed: null }, 'dismiss', file.items.filter(item => item.failure).map(itemKey));
-    return;
+  const ids = new Set(shown.ids);
+  const gone = file.items.filter(item => ids.has(item.id)
+    && (shown.category === 'failed' ? !!item.failure : shown.category === 'uncertain' && isUncertain(item, now)));
+  // A refusal's message is dropped, so only `failed` still says it. Files from before #5064 don't say whose it is.
+  const refusal = shown.category === 'failed' && !!file.failed && file.failed !== UNCERTAIN && (!file.failedId || ids.has(file.failedId));
+  const stale = ids.size > 0 && gone.length === 0 && !refusal;
+  const expired = !stale && file.expired > 0 && file.expired === shown.expired;
+  const cleared = gone.length > 0 || refusal || expired;
+  if (cleared) {
+    const { failedId, ...rest } = file;
+    const clearFailed = refusal || file.failed === UNCERTAIN;
+    await save({
+      ...rest, items: file.items.filter(item => !gone.includes(item)), expired: expired ? 0 : file.expired,
+      failed: clearFailed ? null : file.failed, ...(!clearFailed && failedId && { failedId }),
+    }, 'dismiss', gone.map(itemKey));
   }
-  const uncertain = file.items.find(item => isUncertain(item, Date.now()));
-  if (uncertain || file.expired || file.failed) {
-    await save({ ...file, items: file.items.filter(item => item.id !== uncertain?.id), expired: 0, failed: null }, 'dismiss', uncertain ? [itemKey(uncertain)] : []);
-  }
+  const left = read();
+  const failures = left.items.filter(item => item.failure);
+  const unlisted = !!left.failed && left.failed !== UNCERTAIN && !failures.some(item => item.id === left.failedId);
+  appLog('core:dispatcher', 'info', 'Lead Dispatcher notice dismissed', { meta: {
+    category: shown.category, cleared,
+    remaining: { failed: failures.length + (unlisted ? 1 : 0), uncertain: left.items.filter(item => isUncertain(item, now)).length, expired: left.expired },
+  } });
+  return cleared;
 }
 
 const UNCERTAIN = 'A waiting message may have been delivered. Check the lead’s conversation before sending it again.';
@@ -290,7 +329,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
         // A failed command may already have had a partial effect. Never retry it under a new id.
         clearRetry(fp);
         await save({ ...file, items: file.items.map(i => i.id === item.id ? { ...i, uncertain: false, failure: receipt } : i),
-          failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.' }, 'delivery_failed', [itemKey(item)]);
+          failed: receipt.error?.message || 'The lead’s Dispatcher could not deliver a waiting message.', failedId: item.id }, 'delivery_failed', [itemKey(item)]);
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher failed a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
       }
@@ -304,7 +343,7 @@ export async function flushLeadOutbox(machine: string, now = Date.now()): Promis
       }
       // A refusal won't change on a retry: drop it and say so. Pending work is polled below.
       if (receipt?.status === 'rejected') {
-        await save({ ...file, items: rest, failed: receipt.error?.message || REFUSED }, 'refused', [itemKey(item)]);
+        await save({ ...file, items: rest, failed: receipt.error?.message || REFUSED, failedId: item.id }, 'refused', [itemKey(item)]);
         appLog('core:dispatcher', 'warn', 'The lead Dispatcher refused a waiting message', { meta: { code: receipt.error?.code ?? null } });
         continue;
       }

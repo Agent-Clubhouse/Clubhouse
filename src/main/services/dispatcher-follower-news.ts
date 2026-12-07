@@ -58,6 +58,8 @@ export function startFollowerNews(h: FollowerNewsHooks): () => void {
  * watching the lead's chat there, until it's dismissed.
  */
 let localNews = { count: 0, needsUser: false };
+/** How many have ever been noted: names the newest one a window was shown (#5064). */
+let noted = 0;
 const listeners = new Set<() => void>();
 export function onLocalNewsChanged(listener: () => void): () => void {
   listeners.add(listener);
@@ -66,12 +68,19 @@ export function onLocalNewsChanged(listener: () => void): () => void {
 export function localNewsState(): { count: number; needsUser: boolean } {
   return { ...localNews };
 }
-export function dismissLocalNews(): void {
-  if (localNews.count === 0) return;
-  localNews = { count: 0, needsUser: false };
-  for (const listener of [...listeners]) listener();
+export function localNewsLatest(): number {
+  return noted;
+}
+/** Clears the news a window showed. A no-op when newer news has arrived since, or it was already dismissed. */
+export function dismissLocalNews(shown: number): boolean {
+  const cleared = localNews.count > 0 && shown === noted;
+  if (cleared) localNews = { count: 0, needsUser: false };
+  appLog('core:dispatcher', 'info', 'Lead Dispatcher notice dismissed', { meta: { category: 'local_news', cleared, remaining: { localNews: localNews.count } } });
+  if (cleared) for (const listener of [...listeners]) listener();
+  return cleared;
 }
 function noteLocalNews(kind: ForwardedNews['kind']): void {
+  noted += 1;
   localNews = { count: localNews.count + 1, needsUser: localNews.needsUser || kind === 'needs_user' };
   for (const listener of [...listeners]) listener();
 }
@@ -207,6 +216,7 @@ export function isForwardedNewsCall(tool: string, args: Record<string, unknown>)
 export function _resetFollowerNewsForTesting(): void {
   hooks = undefined;
   localNews = { count: 0, needsUser: false };
+  noted = 0;
   listeners.clear();
   pending.clear();
   inFlight.clear();

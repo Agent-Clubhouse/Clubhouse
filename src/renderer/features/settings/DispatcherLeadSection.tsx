@@ -104,7 +104,9 @@ export function LeadSection() {
             {problem && <p>{problem}</p>}
             {local && <p>{local}</p>}
             {(problem || local) && (
-              <Button className="self-start" disabled={saving} onClick={() => void act(() => window.clubhouse.dispatcher.dismissLeadNotice(), 'Couldn’t dismiss it.')} data-testid="dispatcher-lead-outbox-dismiss">
+              <Button className="self-start" disabled={saving} onClick={() => void act(() => window.clubhouse.dispatcher.dismissLeadNotice({
+                ...(problem && { outbox: state.outbox.notice }), ...(local && { localNews: state.localNews.latest }),
+              }), 'Couldn’t dismiss it.')} data-testid="dispatcher-lead-outbox-dismiss">
                 Dismiss
               </Button>
             )}

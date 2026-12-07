@@ -110,7 +110,22 @@ export interface DispatcherLeadState {
   /** Messages typed while the lead was offline (#3353). */
   outbox: LeadOutboxState;
   /** News this computer's Dispatcher kept in its own chat while following, because the lead couldn't take it (#3352). */
-  localNews: { count: number; needsUser: boolean };
+  localNews: { count: number; needsUser: boolean; latest?: number };
+}
+
+/** Which outbox notice is showing, so Dismiss clears that one and nothing newer (#5064). */
+export interface LeadOutboxNotice {
+  category: 'failed' | 'uncertain' | 'expired';
+  /** The messages it is about, by id. None for an expiry alone. */
+  ids: string[];
+  /** The expired count it includes. */
+  expired: number;
+}
+
+/** What a Dismiss button was showing: the outbox notice, the local news (`localNews.latest`), or both. */
+export interface LeadNoticeShown {
+  outbox?: LeadOutboxNotice;
+  localNews?: number;
 }
 
 export interface LeadOutboxState {
@@ -126,6 +141,8 @@ export interface LeadOutboxState {
    * again: kept here, unsent, until the person sends or discards each one.
    */
   held?: LeadOutboxHeld[];
+  /** The notice `expired` and `failed` make up, when there is one. For this computer's own windows. */
+  notice?: LeadOutboxNotice;
 }
 
 export interface LeadOutboxHeld { id: string; machine: string; text: string; queuedAt: string }

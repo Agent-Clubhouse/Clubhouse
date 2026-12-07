@@ -159,6 +159,26 @@ describe('the follower’s Dispatcher pane (#3352, #3353)', () => {
     expect(outboxLines({ ...OUTBOX, failed: 'Refused.' }, 'Laptop')).toEqual({ waiting: null, problem: 'Refused.' });
   });
 
+  it('sends each Dismiss what its own line shows, once while it is under way (#5064)', async () => {
+    const done: Array<() => void> = [];
+    window.clubhouse.dispatcher.dismissLeadNotice = vi.fn(() => new Promise<DispatcherLeadState>((resolve) => { done.push(() => resolve(STATE)); }));
+    const notice = { category: 'uncertain' as const, ids: ['m1'], expired: 0 };
+    render(<FollowerDispatcherView lead={lead({}, {
+      outbox: { ...OUTBOX, failed: 'Refused.', notice }, localNews: { count: 1, needsUser: false, latest: 3 },
+    })} localChatId="local-chat" localName="Rex" />);
+    const outbox = screen.getByTestId('follower-outbox-dismiss') as HTMLButtonElement;
+    const news = screen.getByTestId('follower-local-news-dismiss') as HTMLButtonElement;
+    fireEvent.click(outbox);
+    fireEvent.click(outbox);
+    expect(outbox.disabled).toBe(true);
+    fireEvent.click(news);
+    fireEvent.click(news);
+    expect(news.disabled).toBe(true);
+    expect(vi.mocked(window.clubhouse.dispatcher.dismissLeadNotice).mock.calls).toEqual([[{ outbox: notice }], [{ localNews: 3 }]]);
+    done.forEach((finish) => finish());
+    await waitFor(() => expect(outbox.disabled || news.disabled).toBe(false));
+  });
+
   it('shows messages held since the lead’s computer was paired again, with Send and Discard', async () => {
     window.clubhouse.dispatcher.sendHeldLeadMessage = vi.fn(async () => { throw new Error('That computer is not paired now.'); });
     window.clubhouse.dispatcher.discardHeldLeadMessage = vi.fn(async () => useLeadStore.getState().state!);

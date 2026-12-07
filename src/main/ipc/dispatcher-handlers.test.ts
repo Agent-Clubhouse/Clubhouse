@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  // No saved files: the lead and its outbox read as empty.
+  app: { getPath: () => 'no-such-user-data' },
   BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
   ipcMain: { handle: vi.fn((ch: string, fn: (...args: unknown[]) => unknown) => { h.handlers.set(ch, fn); }) },
 }));
@@ -154,6 +156,19 @@ describe('dispatcher handlers', () => {
       expect(dispatcher.completeDispatcherSetup).toHaveBeenCalledWith({ name: 'Rosie', color: 'rose', provider: 'codex-cli', behavior: 'light', personality: { preset: 'concise', text: 'Short.' } });
       await expect(call(IPC.DISPATCHER.COMPLETE_SETUP, { name: '', color: 'rose', provider: 'x', behavior: 'light' })).rejects.toThrow('Give it a name.');
       expect(dispatcher.completeDispatcherSetup).toHaveBeenCalledTimes(1);
+    });
+
+    it('dismisses only a notice named as it was shown (#5064)', async () => {
+      const dismiss = (...args: unknown[]) => call(IPC.DISPATCHER.DISMISS_LEAD_NOTICE, ...args);
+      const outbox = { category: 'uncertain', ids: ['m1'], expired: 0 };
+      for (const bad of [undefined, null, {}, [], 'all', { other: 1 }, { localNews: -1 }, { localNews: '1' },
+        { outbox: { ...outbox, category: 'all' } }, { outbox: { ...outbox, ids: 'm1' } }, { outbox: { ...outbox, ids: [''] } },
+        { outbox: { ...outbox, ids: Array(22).fill('m') } }, { outbox: { ...outbox, expired: 0.5 } }, { outbox: { ...outbox, text: 'x' } }]) {
+        await expect(Promise.resolve().then(() => dismiss(bad))).rejects.toThrow('must be the notice that was shown');
+      }
+      // Nothing here matches, so it changes nothing and sends the window what is here.
+      await expect(dismiss({ outbox, localNews: 1 })).resolves.toMatchObject({ outbox: { failed: null } });
+      expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.DISPATCHER.LEAD_CHANGED, expect.anything());
     });
 
     it('takes later or done for the setup status, never pending', async () => {
