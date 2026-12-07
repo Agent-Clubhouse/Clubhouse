@@ -177,9 +177,15 @@ export function speakable(text: string): string {
 }
 
 /** Add to a bounded set of recent turn ids, dropping the oldest. */
-function remember(turns: Set<string>, turnId: string): void {
+function remember(turns: Set<string>, turnId: string, keep?: (turnId: string) => boolean): void {
   turns.add(turnId);
-  if (turns.size > NEWS_TURNS_KEPT) turns.delete(turns.values().next().value as string);
+  if (turns.size <= NEWS_TURNS_KEPT) return;
+  // The oldest that may go. One that must stay (`keep`) is never dropped, so the set can run over by those.
+  for (const old of turns) {
+    if (old === turnId || keep?.(old)) continue;
+    turns.delete(old);
+    return;
+  }
 }
 
 /** A Dispatcher event that asks a person for something. Its content is never read here. */
@@ -275,11 +281,11 @@ export class VoiceDispatcherBridge {
         } else {
           if (this.heard) this.heardComplete = true;
           this.said += event.delta;
-          this.personSpeaking = false;
+          this.personDone();
         }
         break;
       case 'delegation':
-        this.personSpeaking = false;
+        this.personDone();
         this.delegate(event.id);
         break;
       case 'speech_started':
@@ -340,8 +346,12 @@ export class VoiceDispatcherBridge {
       // come of any delegation whose turn is running.
       const turnId = role === 'chat' ? event.turnId : undefined;
       // A turn that asked the person anything is never news: its reply may describe the ask.
-      if (turnId) remember(this.askedTurns, turnId);
-      else for (const open of this.openTurns) remember(this.askedTurns, open);
+      // With no chat turn (the coordinator asked), every turn that may have led to it is marked: those
+      // seen starting, and any with a reply waiting, which covers one that started before the call.
+      // A mark is kept while its turn is still open or has a reply waiting.
+      const markAsked = (id: string) => remember(this.askedTurns, id, (old) => this.openTurns.has(old) || this.otherTurnReplies.has(old));
+      if (turnId) markAsked(turnId);
+      else for (const open of new Set([...this.openTurns, ...this.otherTurnReplies.keys()])) markAsked(open);
       let told = false;
       for (const d of [...this.queue]) {
         if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
@@ -425,13 +435,25 @@ export class VoiceDispatcherBridge {
   private progress(turnId: string | undefined, line: string): void {
     const d = this.forTurn(turnId);
     if (!d || d.progress >= PROGRESS_MAX) return;
-    if (this.now() < d.nextProgressAt) { d.work = line; return; }
+    // Too soon, or the person is speaking: held for the tick, which says it once they finish.
+    if (this.personSpeaking || this.now() < d.nextProgressAt) { d.work = line; return; }
     this.sayProgress(d, line);
   }
 
-  /** Say a progress line now if the person isn't being waited on, and set the next tick. */
+  /**
+   * Say a progress line now if the person isn't being waited on, and set the
+   * next tick. While the person speaks, the line is held instead (as news is):
+   * it stays the delegation's work, nothing is counted, and the tick is
+   * re-armed the moment they finish (personDone), so it is said once.
+   */
   private sayProgress(d: Delegation, line: string): void {
     const at = this.now();
+    if (this.personSpeaking) {
+      d.work = line;
+      // In case the end of their speech is never reported, look again a gap later. The line stays due.
+      this.scheduleTick(d, PROGRESS_GAP_MS);
+      return;
+    }
     if (this.port.waitingOnPerson() !== 'dispatcher') {
       d.progress++;
       d.work = null;
@@ -442,11 +464,11 @@ export class VoiceDispatcherBridge {
   }
 
   /** While a delegation's turn runs, the next progress line comes when its wait is over. */
-  private scheduleTick(d: Delegation): void {
+  private scheduleTick(d: Delegation, delayMs = Math.max(0, d.nextProgressAt - this.now())): void {
     this.clearTimer(d.tick);
     d.tick = null;
     if (this.stopped || d.turnId === null || d.progress >= PROGRESS_MAX || !this.queue.includes(d)) return;
-    d.tick = this.setTimer(() => this.onTick(d), Math.max(0, d.nextProgressAt - this.now()));
+    d.tick = this.setTimer(() => this.onTick(d), delayMs);
   }
 
   private onTick(d: Delegation): void {
@@ -484,6 +506,13 @@ export class VoiceDispatcherBridge {
       // telemetry-exempt: logged by kind; the line plays out.
       this.log(NS, 'warn', 'Voice could not stop speaking', { meta: { kind: err instanceof Error ? err.name : typeof err } });
     }
+  }
+
+  /** The person finished speaking (the voice spoke or delegated): held progress lines are re-armed. */
+  private personDone(): void {
+    if (!this.personSpeaking) return;
+    this.personSpeaking = false;
+    for (const d of this.queue) this.scheduleTick(d);
   }
 
   /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
@@ -548,7 +577,13 @@ export class VoiceDispatcherBridge {
     return turnId ? this.queue.find((d) => d.turnId === turnId) : undefined;
   }
 
-  /** Speak the last line for a delegation and end it. Anything for it afterwards goes nowhere. */
+  /**
+   * Speak the last line for a delegation and end it. Anything for it
+   * afterwards goes nowhere. Unlike progress lines and news, this is not held
+   * while the person speaks: it is the answer they are waiting for (or
+   * NEEDS_YOU_LINE), and GPT-Live times its own speech of what is appended
+   * with session.commentary.append, so it isn't spoken over them by us.
+   */
   private finish(d: Delegation, line: string): void {
     const index = this.queue.indexOf(d);
     if (index < 0) return;

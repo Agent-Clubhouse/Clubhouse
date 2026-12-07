@@ -1,0 +1,336 @@
+/**
+ * A whole voice call, end to end, with no key and no tokens: CI-safe.
+ *
+ * Real: the voice IPC handlers, the session service, the GPT-Live backend
+ * adapter, live-session (create over HTTP, attach over a WebSocket), the
+ * event parser, voice-credentials, the disclosure, the usage meter, the
+ * Dispatcher port, the bridge, the chat runtime and the Claude driver.
+ *
+ * Fake: OpenAI. fetch and the `ws` WebSocket are replaced by an in-process
+ * server that speaks GPT-Live's documented shapes (voice-webrtc,
+ * voice-server-controls, sideband-websocket; read 2026-12-07). The key is a
+ * test sentinel from a faked login shell; nothing reads the real environment
+ * and nothing leaves the process. The Claude CLI is a scripted transport.
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const FAKE_KEY = 'sk-test-FULLSTACKSENTINEL-0123456789';
+const SESSION_ID = 'sess_fullstack_1';
+const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwdsentinel\r\n';
+const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwdsentinel\r\n';
+
+const shell = vi.hoisted(() => ({ env: {} as Record<string, string> }));
+const flags = vi.hoisted(() => ({ voice: true, dispatcher: true }));
+const disk = vi.hoisted(() => new Map<string, unknown>());
+const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
+const openai = vi.hoisted(() => ({
+  sockets: [] as Array<{
+    url: string;
+    options: { headers: Record<string, string> };
+    clientEvents: Array<Record<string, unknown>>;
+    server(event: Record<string, unknown>): void;
+    drop(): void;
+  }>,
+}));
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: vi.fn() },
+  BrowserWindow: { fromWebContents: vi.fn(() => ({ isDestroyed: () => false })) },
+  systemPreferences: { getMediaAccessStatus: vi.fn(() => 'granted') },
+}));
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+// The login shell, faked: only the test sentinel, never the real environment.
+vi.mock('../../util/shell', () => ({
+  getShellEnvironment: () => shell.env,
+  readLoginShellEnvironmentUncached: async () => shell.env,
+}));
+vi.mock('../experimental-settings', () => ({
+  getSettings: () => ({ voiceDispatcher: flags.voice }),
+  isGraduatedFeatureOn: () => false,
+}));
+// Settings files in memory: the disclosure and the usage counts.
+vi.mock('../settings-store', () => ({
+  createSettingsStore: <T>(file: string, defaults: T) => ({
+    get: () => (disk.has(file) ? disk.get(file) : defaults) as T,
+    save: async (value: T) => { disk.set(file, value); },
+  }),
+}));
+// GPT-Live's attach socket, in process.
+vi.mock('ws', async () => {
+  const { EventEmitter } = await import('events');
+  class FakeWebSocket extends EventEmitter {
+    readonly clientEvents: Array<Record<string, unknown>> = [];
+    constructor(readonly url: string, readonly options: { headers: Record<string, string> }) {
+      super();
+      openai.sockets.push(this);
+      setImmediate(() => this.emit('open'));
+    }
+    send(data: string): void {
+      const event = JSON.parse(data) as Record<string, unknown>;
+      this.clientEvents.push(event);
+      // GPT-Live answers session.close with session.closed.
+      if (event.type === 'session.close') setImmediate(() => this.server({ type: 'session.closed', reason: 'close_requested', usage: { seconds: 42 } }));
+    }
+    server(event: Record<string, unknown>): void { this.emit('message', Buffer.from(JSON.stringify(event))); }
+    drop(): void { this.emit('close', 1006); }
+    close(): void { setImmediate(() => this.emit('close', 1000)); }
+    terminate(): void { this.emit('close', 1006); }
+  }
+  return { WebSocket: FakeWebSocket };
+});
+// The Dispatcher and its chat agent, around the real runtime.
+vi.mock('child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('child_process')>(), spawn: vi.fn() }));
+vi.mock('../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
+vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => registry.runtimes.get(id) }));
+vi.mock('../dispatcher/dispatcher-service', () => ({
+  getDispatcherChatAgentId: () => 'dispatcher-chat',
+  getDispatcherAgentId: () => 'dispatcher',
+  isDispatcherEnabled: () => flags.dispatcher,
+}));
+vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
+
+import { ipcMain } from 'electron';
+import { IPC } from '../../../shared/ipc-channels';
+import { isVoiceStartResult, type VoiceStartResult } from '../../../shared/voice';
+import { appLog } from '../log-service';
+import { _resetVoiceOwnerForTesting, registerVoiceHandlers } from '../../ipc/voice-handlers';
+import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
+import { _resetMicTokensForTesting, hasMicToken } from './mic-token';
+import { _resetVoiceDisclosureForTesting } from './disclosure';
+import { _resetVoiceKeyForTesting } from './voice-credentials';
+import { ClaudeChatDriver } from '../../chat/claude/driver';
+import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
+import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
+import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
+import { CHECKING_LINE, NEEDS_YOU_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
+import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
+
+type Handler = (event: unknown, ...args: unknown[]) => unknown;
+const handlers = new Map<string, Handler>();
+installTestHostEntryUrl();
+vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
+registerVoiceHandlers();
+
+const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(
+  JSON.stringify({ session: { id: SESSION_ID, model: 'gpt-live-1.1' }, transport: { type: 'webrtc', sdp: ANSWER } }),
+  { status: 200, headers: { 'Content-Type': 'application/json' } },
+));
+
+const settle = async (times = 20) => { for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r)); };
+const until = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 5 });
+
+let runtime: ChatAgentRuntime;
+let transport: ScriptedClaudeTransport;
+
+/** The app window, as the voice IPC sees it. */
+function appWindow() {
+  const event = createMockHostEvent({ id: 7 });
+  const send = vi.fn();
+  Object.assign(event.sender, { send });
+  return { event, send };
+}
+const invoke = (channel: string, event: unknown, ...args: unknown[]) => handlers.get(channel)!(event, ...args);
+
+/** What GPT-Live was told to say, per delegation, in order. */
+function spoken(delegationId?: string): string[] {
+  const socket = openai.sockets[0];
+  return (socket?.clientEvents ?? [])
+    .filter((e) => e.type === 'session.commentary.append' && (delegationId === undefined || e.delegation_id === delegationId))
+    .map((e) => e.content as string);
+}
+/** GPT-Live hears the person: transcript words, then (optionally) a delegation to the client. */
+function personSays(words: string, delegationId?: string): void {
+  const socket = openai.sockets[0];
+  socket.server({ type: 'session.input_transcript.delta', delta: words });
+  if (delegationId) socket.server({ type: 'session.delegation.created', delegation: { id: delegationId, target: 'client' } });
+}
+
+async function startCall(window = appWindow()): Promise<VoiceStartResult> {
+  await invoke(IPC.VOICE.ACCEPT_DISCLOSURE, window.event);
+  expect(await invoke(IPC.VOICE.PREPARE, window.event)).toEqual({ ok: true });
+  const result = await invoke(IPC.VOICE.START_SESSION, window.event, { transport: 'webrtc', offerSdp: OFFER }) as VoiceStartResult;
+  expect(isVoiceStartResult(result)).toBe(true);
+  return result;
+}
+
+/** Nothing main logged, and nothing the renderer got, carries the key, an Authorization header or either SDP. */
+function expectNoSecretsOut(...rendererSaw: unknown[]): void {
+  const out = JSON.stringify([vi.mocked(appLog).mock.calls, rendererSaw]);
+  for (const secret of [FAKE_KEY, 'Bearer', 'offerpwdsentinel']) expect(out).not.toContain(secret);
+}
+
+beforeEach(async () => {
+  shell.env = { OPENAI_API_KEY: FAKE_KEY };
+  flags.voice = true;
+  flags.dispatcher = true;
+  disk.clear();
+  openai.sockets.length = 0;
+  fetchMock.mockClear();
+  vi.mocked(appLog).mockClear();
+  vi.stubGlobal('fetch', fetchMock);
+  _resetVoiceOwnerForTesting();
+  _resetMicTokensForTesting();
+  _resetVoiceDisclosureForTesting();
+  _resetVoiceKeyForTesting();
+  registry.runtimes.clear();
+  const driver = new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) });
+  runtime = new ChatAgentRuntime({
+    agentId: 'dispatcher-chat', provider: driver.provider, driverId: driver.id, cwd: 'workspace', level: 'ask', idleTimeoutMs: 0,
+    startSession: (resumeNativeSessionId, signal) => driver.start({
+      agentId: 'dispatcher-chat', provider: driver.provider, cwd: 'workspace', binaryPath: 'provider-cli', level: 'ask', resumeNativeSessionId, signal,
+    }),
+  });
+  registry.runtimes.set('dispatcher-chat', runtime);
+  await runtime.start();
+  await settle();
+  // The bridge's progress clock and timers; setImmediate stays real so the chat stack runs.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+});
+
+afterEach(async () => {
+  if (isVoiceSessionActive()) await stopVoiceSession();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  await runtime?.stop?.();
+  removeAllChatEventListeners();
+});
+
+describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
+  it('starts, hears, delegates, reports progress and news, yields to the person, answers and stops', async () => {
+    const window = appWindow();
+
+    // The disclosure comes first: no microphone before it is accepted.
+    expect(await invoke(IPC.VOICE.PREPARE, window.event)).toMatchObject({ ok: false, code: 'disclosure' });
+    expect(hasMicToken(7, false)).toBe(false);
+
+    const started = await startCall(window);
+    expect(started).toEqual({ ok: true, sessionId: SESSION_ID, answerSdp: ANSWER });
+
+    // Create: one POST to OpenAI with the key, the offer and Clubhouse's instructions; nothing else from the renderer.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.openai.com/v1/live/sessions');
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${FAKE_KEY}`);
+    const body = JSON.parse(init.body as string) as { session: Record<string, unknown>; transport: Record<string, unknown> };
+    expect(body.transport).toEqual({ type: 'webrtc', sdp: OFFER });
+    expect(body.session).toMatchObject({ model: 'gpt-live-1.1', delegation: { type: 'client' }, idle_timeout_s: 60, store: false });
+    expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    // Attach: the control socket for that session, with the key in its header only.
+    expect(openai.sockets).toHaveLength(1);
+    expect(openai.sockets[0].url).toBe(`wss://api.openai.com/v1/live/sessions/${SESSION_ID}/attach`);
+    expect(openai.sockets[0].options.headers.Authorization).toBe(`Bearer ${FAKE_KEY}`);
+    // GPT-Live's session.started is not acted on.
+    openai.sockets[0].server({ type: 'session.started', session: { id: SESSION_ID } });
+
+    // A helper reports in during the call. GPT-Live can't speak with no delegation open, so it waits.
+    await runtime.sendMessage('helper-3 report: docs done', { source: 'mcp', delivery: 'prompt' });
+    transport.answer('helper-3 finished the docs.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await settle();
+    expect(spoken()).toEqual([]);
+
+    // The person asks; GPT-Live delegates to the client. The news comes first, then the checking line.
+    personSays('run the tests', 'item_1');
+    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['helper-3 report: docs done', 'run the tests']));
+    expect(spoken('item_1')).toEqual([`${NEWS_INTRO} helper-3 finished the docs. ${CHECKING_LINE}`]);
+
+    // Claude starts a command. News lengthened the checking line, so the first progress line waits a full gap.
+    transport.tool('b1', 'Bash', { command: 'npm test -- secret-suite' });
+    await settle();
+    vi.advanceTimersByTime(PROGRESS_FIRST_MS);
+    expect(spoken('item_1')).toHaveLength(1);
+    vi.advanceTimersByTime(PROGRESS_GAP_MS - PROGRESS_FIRST_MS);
+    await until(() => expect(spoken('item_1').at(-1)).toBe(PROGRESS_LINES.running));
+
+    // The person talks over the voice: the next line waits a full gap from then, and the work goes on.
+    personSays('hold on, also check lint');
+    // GPT-Live answers them itself (full duplex), which is how the bridge knows they finished.
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'Okay.' });
+    transport.tool('b2', 'Read', { file_path: '/repo/secret-notes.md' });
+    await settle();
+    vi.advanceTimersByTime(PROGRESS_GAP_MS - 1);
+    expect(spoken('item_1')).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    await until(() => expect(spoken('item_1').at(-1)).toBe(PROGRESS_LINES.reading));
+    expect(transport.sent).toHaveLength(2);
+
+    // Claude answers: the final line for the delegation.
+    transport.answer('All **tests** pass.');
+    await until(() => expect(spoken('item_1').at(-1)).toBe('All tests pass.'));
+    expect(JSON.stringify(spoken())).not.toMatch(/secret|npm test|Bash|Read/);
+
+    // Stop from the window: session.close goes out, GPT-Live confirms, the window hears it ended.
+    await invoke(IPC.VOICE.STOP_SESSION, window.event, SESSION_ID);
+    expect(openai.sockets[0].clientEvents.at(-1)).toEqual({ type: 'session.close' });
+    await settle();
+    expect(window.send).toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDED, { sessionId: SESSION_ID, reason: 'stopped' });
+    expect(isVoiceSessionActive()).toBe(false);
+
+    expectNoSecretsOut(started, window.send.mock.calls);
+  });
+
+  it('voice never answers an approval: Claude asks, the voice says only that it needs them, and "approve it" is a queued message', async () => {
+    const respond = vi.spyOn(transport, 'respondToPermission');
+    const window = appWindow();
+    await startCall(window);
+    personSays('push the release', 'item_1');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'git push --force origin secret-branch' }, suggestions: [] } as never);
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+
+    personSays('yes, approve it', 'item_2');
+    await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+    await until(() => expect(transport.sent.map((s) => s.text)).toContain('yes, approve it'));
+    expect(respond).not.toHaveBeenCalled();
+    expect(JSON.stringify(spoken())).not.toMatch(/secret|git push|Bash/);
+    expectNoSecretsOut(window.send.mock.calls);
+  });
+
+  it.each([
+    ['GPT-Live ends it (content)', (s: (typeof openai.sockets)[number]) => s.server({ type: 'session.closed', reason: 'content' }), 'provider_ended'],
+    ['the media leg hangs up', (s: (typeof openai.sockets)[number]) => s.server({ type: 'session.closed', reason: 'remote_hangup' }), 'connection_lost'],
+    ['the control socket drops', (s: (typeof openai.sockets)[number]) => s.drop(), 'connection_lost'],
+  ])('when %s, the window hears why', async (_name, end, reason) => {
+    const window = appWindow();
+    await startCall(window);
+    end(openai.sockets[0]);
+    await settle();
+    expect(window.send).toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDED, { sessionId: SESSION_ID, reason });
+    expect(isVoiceSessionActive()).toBe(false);
+  });
+});
+
+describe('without what it needs, a call never reaches OpenAI', () => {
+  it.each([
+    ['no key in the login shell', () => { shell.env = {}; }, 'no_key'],
+    ['voice turned off', () => { flags.voice = false; }, 'off'],
+    ['the Dispatcher off', () => { flags.dispatcher = false; }, 'dispatcher_off'],
+  ] as const)('%s: refused with a code, nothing sent', async (_name, set, code) => {
+    const window = appWindow();
+    await invoke(IPC.VOICE.ACCEPT_DISCLOSURE, window.event);
+    set();
+    const result = await invoke(IPC.VOICE.START_SESSION, window.event, { transport: 'webrtc', offerSdp: OFFER });
+    expect(result).toMatchObject({ ok: false, code });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(openai.sockets).toHaveLength(0);
+    expectNoSecretsOut(result);
+  });
+
+  it('the disclosure not accepted: refused, nothing sent', async () => {
+    const result = await invoke(IPC.VOICE.START_SESSION, appWindow().event, { transport: 'webrtc', offerSdp: OFFER });
+    expect(result).toMatchObject({ ok: false, code: 'disclosure' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('OpenAI refusing the create: a scrubbed code and message, no socket', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: `Incorrect API key provided: ${FAKE_KEY}` } }), { status: 401 }));
+    const window = appWindow();
+    await invoke(IPC.VOICE.ACCEPT_DISCLOSURE, window.event);
+    const result = await invoke(IPC.VOICE.START_SESSION, window.event, { transport: 'webrtc', offerSdp: OFFER });
+    expect(result).toMatchObject({ ok: false, code: 'create_failed' });
+    expect(openai.sockets).toHaveLength(0);
+    expectNoSecretsOut(result);
+  });
+});
