@@ -44,6 +44,9 @@ const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
   content: 'Voice ended by OpenAI.',
   connection_lost: 'Voice lost its connection.',
   remote_hangup: 'Voice lost its connection.',
+  session_cap: 'Voice stopped: this call reached its limit.',
+  day_cap: "Voice stopped: today's voice limit is reached. It resets tomorrow.",
+  idle: 'Voice ended after a few quiet minutes.',
 };
 
 export class VoiceCall {

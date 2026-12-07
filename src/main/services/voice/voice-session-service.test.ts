@@ -13,21 +13,46 @@ vi.mock('./dispatcher-bridge', () => ({
   VoiceDispatcherBridge: class { stop = vi.fn(async () => undefined); constructor() { bridges.push(this); } },
 }));
 vi.mock('./live-session', () => ({ createLiveSession: live.create }));
-const flags = vi.hoisted(() => ({ voice: true }));
+const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
+vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
 
+import { VOICE_CAP_DEFAULTS, VOICE_STANDBY_AFTER_S } from '../../../shared/voice';
+import { localDay, type VoiceDayUsage } from './caps';
 import {
-  VOICE_INSTRUCTIONS, VoiceServiceError, isVoiceSessionActive, onVoiceSessionEnded, onVoiceSettingsChanged,
+  VOICE_INSTRUCTIONS, VoiceServiceError, _setVoiceCapDepsForTesting, isVoiceSessionActive, onVoiceSessionEnded, onVoiceSettingsChanged,
   startVoiceSession, stopVoiceSession,
 } from './voice-session-service';
 
 const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n';
+const CREATE_OPTIONS = { instructions: VOICE_INSTRUCTIONS, idleTimeoutS: VOICE_STANDBY_AFTER_S };
+const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
+
+/** A clock, timers and an in-memory usage store for the meter. */
+const clock = { now: START_MS, timers: [] as Array<{ at: number; fn: () => void; live: boolean }>, saved: null as VoiceDayUsage | null };
+function advance(ms: number) {
+  const until = clock.now + ms;
+  for (;;) {
+    const next = clock.timers.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    clock.now = next.at;
+    next.live = false;
+    next.fn();
+  }
+  clock.now = until;
+}
+
+const events = vi.hoisted(() => ({ listeners: [] as Array<(e: { type: string }) => void> }));
+function serverEvent(type: string) {
+  for (const l of events.listeners) l({ type });
+}
 
 function fakeSession(attach = vi.fn(async () => undefined)) {
   return {
     id: 'live_1', answerSdp: 'v=0\r\nanswer', attach,
     close: vi.fn(async () => ({ reason: 'close_requested' })),
     onClosed: (l: (c: { reason: string }) => void) => { live.closedListeners.push(l); return () => undefined; },
+    onEvent: (l: (e: { type: string }) => void) => { events.listeners.push(l); return () => undefined; },
   };
 }
 
@@ -35,9 +60,20 @@ beforeEach(async () => {
   await stopVoiceSession();
   port.available.mockReturnValue(true);
   flags.voice = true;
+  flags.disclosure = true;
   live.create.mockReset();
   live.closedListeners = [];
+  events.listeners = [];
   bridges.length = 0;
+  clock.now = START_MS;
+  clock.timers = [];
+  clock.saved = null;
+  _setVoiceCapDepsForTesting({
+    now: () => clock.now,
+    setTimer: (fn, ms) => { const t = { at: clock.now + ms, fn, live: true }; clock.timers.push(t); return t; },
+    clearTimer: (t) => { (t as { live: boolean }).live = false; },
+    store: { get: () => clock.saved ?? { day: '', activeSeconds: 0, standbySeconds: 0 }, save: (u) => { clock.saved = { ...u }; } },
+  });
 });
 
 describe('startVoiceSession', () => {
@@ -47,7 +83,7 @@ describe('startVoiceSession', () => {
     expect(started).toEqual({ sessionId: 'live_1', answerSdp: 'v=0\r\nanswer' });
     expect(startVoiceSession.length).toBe(1);
     expect(live.create).toHaveBeenCalledTimes(1);
-    expect(live.create.mock.calls[0]).toEqual([OFFER, { instructions: VOICE_INSTRUCTIONS }]);
+    expect(live.create.mock.calls[0]).toEqual([OFFER, CREATE_OPTIONS]);
   });
 
   it('passes a renderer object through as an invalid offer, never as settings', async () => {
@@ -55,7 +91,7 @@ describe('startVoiceSession', () => {
     const smuggled = { sdp: OFFER, baseUrl: 'http://127.0.0.1:1', deps: { baseUrl: 'http://evil' } };
     await startVoiceSession(smuggled);
     // createLiveSession rejects a non-string offer; it receives nothing else from the caller.
-    expect(live.create.mock.calls[0]).toEqual([smuggled, { instructions: VOICE_INSTRUCTIONS }]);
+    expect(live.create.mock.calls[0]).toEqual([smuggled, CREATE_OPTIONS]);
     expect(live.create.mock.calls[0]).toHaveLength(2);
   });
 
@@ -187,5 +223,91 @@ describe('Turned off while starting', () => {
     expect(((await started) as VoiceServiceError).code).toBe('cancelled');
     expect(session.close).toHaveBeenCalled();
     expect(isVoiceSessionActive()).toBe(false);
+  });
+});
+
+describe('disclosure and limits', () => {
+  function collectEnds() {
+    const ends: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => ends.push(e));
+    return { ends, off };
+  }
+
+  it('refuses before any request until the disclosure is accepted', async () => {
+    flags.disclosure = false;
+    const err = await startVoiceSession(OFFER).catch((e) => e);
+    expect((err as VoiceServiceError).code).toBe('disclosure');
+    expect(live.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses before any request once today's limit is used up", async () => {
+    clock.saved = { day: localDay(START_MS), activeSeconds: VOICE_CAP_DEFAULTS.dayMinutes * 60, standbySeconds: 0 };
+    const err = await startVoiceSession(OFFER).catch((e) => e);
+    expect((err as VoiceServiceError).code).toBe('day_cap');
+    expect(err.message).toBe("Today's voice limit is reached. It resets tomorrow.");
+    expect(live.create).not.toHaveBeenCalled();
+  });
+
+  it("yesterday's use doesn't count today", async () => {
+    clock.saved = { day: localDay(START_MS - 86_400_000), activeSeconds: 99_999, standbySeconds: 0 };
+    live.create.mockResolvedValue(fakeSession());
+    await expect(startVoiceSession(OFFER)).resolves.toMatchObject({ sessionId: 'live_1' });
+  });
+
+  it('ends a call at the session limit, closes it and reports session_cap once', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    advance(VOICE_CAP_DEFAULTS.sessionMinutes * 60_000 - 1_000);
+    expect(isVoiceSessionActive()).toBe(true);
+    advance(1_000);
+    expect(isVoiceSessionActive()).toBe(false);
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'session_cap' }]);
+    await vi.waitFor(() => expect(session.close).toHaveBeenCalled());
+    expect(bridges[0].stop).toHaveBeenCalled();
+    expect(clock.saved).toMatchObject({ day: localDay(START_MS), activeSeconds: VOICE_CAP_DEFAULTS.sessionMinutes * 60, standbySeconds: 0 });
+    off();
+  });
+
+  it('ends a call that reaches the day limit with day_cap', async () => {
+    const used = VOICE_CAP_DEFAULTS.dayMinutes * 60 - 120;
+    clock.saved = { day: localDay(START_MS), activeSeconds: used, standbySeconds: 0 };
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    advance(120_000);
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'day_cap' }]);
+    off();
+  });
+
+  it('counts standby at its own rate and ends a call left in standby with idle', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { ends, off } = collectEnds();
+    advance(60_000);
+    serverEvent('session.paused');
+    advance(VOICE_CAP_DEFAULTS.standbyMinutes * 60_000 - 1_000);
+    serverEvent('session.resumed');
+    serverEvent('session.paused');
+    // Talking again starts standby over.
+    advance(VOICE_CAP_DEFAULTS.standbyMinutes * 60_000 - 1_000);
+    expect(ends).toEqual([]);
+    advance(1_000);
+    expect(ends).toEqual([{ sessionId: 'live_1', reason: 'idle' }]);
+    expect(clock.saved?.activeSeconds).toBe(60);
+    expect(clock.saved?.standbySeconds).toBe((VOICE_CAP_DEFAULTS.standbyMinutes * 60_000 * 2 - 1_000) / 1000);
+    off();
+  });
+
+  it('Stop saves the call’s seconds and stops metering', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    advance(90_000);
+    await stopVoiceSession();
+    expect(clock.saved).toMatchObject({ activeSeconds: 90, standbySeconds: 0 });
+    expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
+    advance(VOICE_CAP_DEFAULTS.sessionMinutes * 60_000);
+    expect(clock.saved).toMatchObject({ activeSeconds: 90 });
   });
 });

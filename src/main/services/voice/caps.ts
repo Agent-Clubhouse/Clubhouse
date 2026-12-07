@@ -47,6 +47,11 @@ export function localDay(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+function startOfLocalDay(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
 export function costOf(activeSeconds: number, standbySeconds: number): number {
   return (activeSeconds / 60) * VOICE_RATE_ACTIVE_PER_MIN + (standbySeconds / 60) * VOICE_RATE_STANDBY_PER_MIN;
 }
@@ -157,21 +162,28 @@ export class VoiceCapMeter {
     // A new local day starts its own count; this session's seconds before midnight stay on the old day.
     const day = localDay(now);
     if (day !== this.day.day) {
+      const midnight = startOfLocalDay(now);
+      if (midnight > this.since) this.add(midnight);
       this.store.save({ ...this.day });
       this.day = { day, activeSeconds: 0, standbySeconds: 0 };
     }
-    const seconds = Math.max(0, (now - this.since) / 1000);
-    this.since = now;
+    this.add(now);
+    if (now - this.lastSave >= SAVE_EVERY_MS) {
+      this.lastSave = now;
+      this.store.save({ ...this.day });
+    }
+  }
+
+  /** Counts the seconds from `since` to `until` in the current mode, on the current day. */
+  private add(until: number): void {
+    const seconds = Math.max(0, (until - this.since) / 1000);
+    this.since = Math.max(this.since, until);
     if (this.mode === 'active') {
       this.sessionActive += seconds;
       this.day.activeSeconds += seconds;
     } else {
       this.sessionStandby += seconds;
       this.day.standbySeconds += seconds;
-    }
-    if (now - this.lastSave >= SAVE_EVERY_MS) {
-      this.lastSave = now;
-      this.store.save({ ...this.day });
     }
   }
 
