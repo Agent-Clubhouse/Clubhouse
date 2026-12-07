@@ -14,7 +14,7 @@
     "src/main/services/annex-agent-config-parity.ts": 2,
     "src/main/services/annex-agent-parity.ts": 4,
     "src/main/services/annex-client.ts": 5,
-    "src/main/services/annex-group-parity.ts": 7,
+    "src/main/services/annex-group-parity.ts": 6,
     "src/main/services/annex-helper-settings-host.ts": 1,
     "src/main/services/annex-managed-writes.ts": 2,
     "src/main/services/annex-plugin-agent-config.ts": 2,

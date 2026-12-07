@@ -4,6 +4,7 @@ import * as annexClientStore from '../../stores/annexClientStore';
 import { useNetworkSidebarStore } from '../../chrome/sidebar/networkSidebarStore';
 import { useRemoteProjectStore } from '../../stores/remoteProjectStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { useGroupProjectStore } from '../../stores/groupProjectStore';
 import { CreateGroupProjectForm as CreateGroupProject } from './CreateGroupProjectForm';
 
 const scope = { level: 'project' as const, projectId: 'atlas', reach: 'network' as const };
@@ -327,6 +328,125 @@ describe('choosing the host (#3547)', () => {
     expect(await screen.findByText(/Could not list your computers: Annex is restarting/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => expect(hostRadio('Studio')).toBeEnabled());
+  });
+
+  describe('an outcome that isn\'t known (#5094)', () => {
+    const noAnswer = 'Studio didn\'t answer. It may or may not have the request; Retry is safe and can\'t create two.';
+    const MISSING = 'That create request is no longer saved here. Start a new one.';
+    const unknownRegion = () => screen.getByTestId('create-outcome-unknown');
+    const send = () => fireEvent.click(screen.getByRole('button', { name: 'Create on Studio' }));
+
+    it('says so, keeps Create off, and checks again with the same id until Start over', async () => {
+      const createOnHost = vi.spyOn(window.clubhouse.groupProject, 'createOnHost')
+        .mockResolvedValueOnce({ ...base, status: 'unreachable', reason: noAnswer, maybeCreated: true } as never)
+        .mockResolvedValueOnce({ ...base, status: 'unreachable', reason: 'Studio is offline. Nothing was created and nothing is queued.' })
+        .mockResolvedValue({ ...base, requestId: 'rc_2', status: 'waiting', expiresAt: '2026-11-16T12:00:00.000Z' });
+      await onStudio();
+      send();
+      expect(await screen.findByText(`Outcome unknown. Studio may have created it. ${noAnswer}`)).toBeInTheDocument();
+      expect(screen.queryByText(/^Not created/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
+      expect(screen.getByLabelText('New group project name')).toBeDisabled();
+      expect(within(unknownRegion()).queryByRole('button', { name: 'Create on this computer instead' })).not.toBeInTheDocument();
+      fireEvent.submit(screen.getByLabelText('New group project name').closest('form')!);
+      expect(createOnHost).toHaveBeenCalledTimes(1);
+
+      // A check that couldn't reach the host says nothing about what the first send did.
+      fireEvent.click(within(unknownRegion()).getByRole('button', { name: 'Check again' }));
+      expect(await screen.findByText(/Couldn't check just now\. Studio is offline\./)).toBeInTheDocument();
+      expect(createOnHost).toHaveBeenLastCalledWith(studio, 'Launch', options, 'rc_1');
+      expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
+
+      fireEvent.click(within(unknownRegion()).getByRole('button', { name: 'Start over' }));
+      expect(screen.queryByText(/Outcome unknown/)).not.toBeInTheDocument();
+      send();
+      await waitFor(() => expect(createOnHost).toHaveBeenLastCalledWith(studio, 'Launch', options, undefined));
+    });
+
+    it('stops checking a waiting request that is no longer saved, and says so', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const createOnHost = vi.spyOn(window.clubhouse.groupProject, 'createOnHost')
+          .mockResolvedValueOnce({ ...base, status: 'waiting', expiresAt: '2026-11-16T12:00:00.000Z' })
+          .mockRejectedValue(new Error(`Error invoking remote method 'group-project:create-on-host': Error: ${MISSING}`));
+        await onStudio();
+        send();
+        await screen.findByText(/Waiting for approval on Studio/);
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(createOnHost).toHaveBeenCalledTimes(2);
+        expect(unknownRegion()).toHaveTextContent('This create request is no longer saved here, so it can\'t be checked.');
+        expect(within(unknownRegion()).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
+        expect(screen.queryByText(/Waiting for approval/)).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
+      } finally { vi.useRealTimers(); }
+    });
+
+    describe('through a paired desktop', () => {
+      const viaSatellite = async (failure: string) => {
+        vi.spyOn(window.clubhouse.annexClient, 'gpCreateHosts').mockResolvedValue(hosts);
+        const create = vi.spyOn(window.clubhouse.annexClient, 'gpCreateOnHost').mockRejectedValue(new Error(failure));
+        render(<CreateGroupProject satelliteId="sat-1" defaultScope={{ level: 'app', reach: 'network' }} />);
+        await screen.findByText('0 agents will join now.');
+        await waitFor(() => expect(hostRadio('Studio')).toBeEnabled());
+        fireEvent.click(hostRadio('Studio'));
+        fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Launch' } });
+        send();
+        return create;
+      };
+
+      it.each([
+        ['the host may have committed it', 'HTTP 409: {"error":"group_write_outcome_unknown","committed":true}'],
+        ['the connection dropped', 'socket hang up'],
+      ])('when %s, says the outcome is unknown and keeps Create off', async (_name, failure) => {
+        await viaSatellite(failure);
+        expect(await screen.findByTestId('create-outcome-unknown')).toHaveTextContent('This form can\'t check it.');
+        expect(screen.queryByText(/^Not created/)).not.toBeInTheDocument();
+        expect(within(unknownRegion()).queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeDisabled();
+      });
+
+      it('says Not created. when the desktop refused it outright', async () => {
+        await viaSatellite('HTTP 400: {"error":"invalid_body"}');
+        expect(await screen.findByText('Not created. HTTP 400: {"error":"invalid_body"}')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Create on Studio' })).toBeEnabled();
+      });
+    });
+  });
+});
+
+describe('a create on this computer that fails (#5094)', () => {
+  const submitLaunch = async () => {
+    render(<CreateGroupProject />);
+    await screen.findByText('0 agents will join now.');
+    fireEvent.change(screen.getByLabelText('New group project name'), { target: { value: 'Launch' } });
+    vi.spyOn(window.clubhouse.groupProject, 'create').mockRejectedValue(new Error('EACCES'));
+    fireEvent.click(screen.getByRole('button', { name: 'Create group project' }));
+  };
+  const record = (createdAt: string) => ({ id: 'gp_partial', name: 'Launch', description: '', instructions: '', createdAt, metadata: {} });
+
+  beforeEach(() => useGroupProjectStore.setState({ projects: [], loaded: true, loadError: null }));
+
+  it('shows the group project that was made before the failure', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'list').mockImplementation(async () => [record(new Date().toISOString())]);
+    await submitLaunch();
+    expect(await screen.findByText('Launch was created, but setting it up didn\'t finish. EACCES')).toBeInTheDocument();
+    expect(screen.queryByText(/^Not created/)).not.toBeInTheDocument();
+    expect(useGroupProjectStore.getState().projects.map((p) => p.id)).toEqual(['gp_partial']);
+    expect(screen.getByLabelText('New group project name')).toHaveValue('');
+  });
+
+  it('says Not created. when no new one exists, an older namesake aside', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'list').mockResolvedValue([record('2026-01-01T00:00:00.000Z')]);
+    await submitLaunch();
+    expect(await screen.findByText('Not created. EACCES')).toBeInTheDocument();
+    expect(screen.getByLabelText('New group project name')).toHaveValue('Launch');
+  });
+
+  it('says the outcome is unknown when the list can\'t be read', async () => {
+    vi.spyOn(window.clubhouse.groupProject, 'list').mockRejectedValue(new Error('registry unreadable'));
+    await submitLaunch();
+    expect(await screen.findByText('Outcome unknown. The group project list couldn\'t be read, so look for Launch there before creating it again. EACCES')).toBeInTheDocument();
   });
 });
 

@@ -271,6 +271,52 @@ describe('creating a group project on another computer (#3547)', { timeout: SIM_
     expect(await waitingOn(B)).toHaveLength(0);
   });
 
+  it('says which answers don’t rule out a creation (#5094)', async () => {
+    loseNext.add('Studio');
+    const lost = await ask(A, B, 'Unsure');
+    expect(lost).toMatchObject({ status: 'unreachable', maybeCreated: true });
+    down.add('Studio');
+    expect(await ask(A, B, 'Offline')).not.toHaveProperty('maybeCreated');
+    // A retry that can't be sent says nothing about what the first send did.
+    expect(await retry(A, B, lost.requestId)).toMatchObject({ reason: 'Studio is offline. Nothing is queued.' });
+    down.delete('Studio');
+    A.remote!.groupProjectRemoteCreate.setLink({ ...createLinkFor(A), post: async () => ({ status: 500, body: {} }) });
+    const failed = await ask(A, B, 'Server error');
+    expect(failed).toMatchObject({ status: 'unreachable', maybeCreated: true });
+    expect(JSON.stringify(failed)).not.toContain('Nothing was created');
+  });
+
+  it('a create that fails after the group is registered isn’t answered as nothing created (#5094)', async () => {
+    const host = B.host!.groupProjectHost;
+    const real = host.create.bind(host);
+    const create = vi.spyOn(host, 'create').mockImplementationOnce(async (...args) => {
+      await real(...args);
+      throw new Error('disk full');
+    });
+    const asked = await ask(A, B, 'Half made');
+    create.mockRestore();
+    expect(asked).toMatchObject({ status: 'busy', maybeCreated: true });
+    expect(await retry(A, B, asked.requestId)).toMatchObject({ status: 'created' });
+    expect(await hosted(B)).toHaveLength(1);
+  });
+
+  it('the host’s created answer stands when this computer can’t record it (#5094)', async () => {
+    const link = createLinkFor(A);
+    const requests = path.join(A.home, '.clubhouse-dev', 'group-projects', 'network-create-requests.json');
+    A.remote!.groupProjectRemoteCreate.setLink({
+      ...link,
+      post: async (machine, urlPath, body) => {
+        const response = await link.post(machine, urlPath, body);
+        // The send is saved; a non-empty directory in its place fails the save of the answer.
+        await fsp.rm(requests);
+        await fsp.mkdir(path.join(requests, 'blocked'), { recursive: true });
+        return response;
+      },
+    });
+    expect(await ask(A, B, 'Unrecorded')).toMatchObject({ status: 'created' });
+    expect(await hosted(B)).toHaveLength(1);
+  });
+
   it('a group made before a crash lost its answer is found by its mark', async () => {
     const asked = await ask(A, B, 'Crash');
     // The answer file is lost; the group's own record still names the request.

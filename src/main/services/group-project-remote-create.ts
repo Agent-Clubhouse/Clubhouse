@@ -24,8 +24,9 @@ import {
   readRemoteCreateAnswer, readRemoteCreateRequest, supportsRemoteCreate,
   type RemoteCreateAnswer, type RemoteCreateCapabilities, type RemoteCreateRequest, type RemoteCreateAuthor,
 } from '../../shared/group-project-network';
-import type {
-  GroupProject, GroupProjectCreateHost, GroupProjectCreateOptions, GroupProjectScope, RemoteCreateOutcome,
+import {
+  GROUP_CREATE_REQUEST_MISSING_MESSAGE,
+  type GroupProject, type GroupProjectCreateHost, type GroupProjectCreateOptions, type GroupProjectScope, type RemoteCreateOutcome,
 } from '../../shared/group-project-types';
 import { canonicalMemberAddress } from '../../shared/group-project-members';
 import { parseAgentAddress } from '../../shared/agent-address';
@@ -328,8 +329,9 @@ class GroupProjectRemoteCreate {
     }
     // Only the IPC person author skips extra consent; agent Allow still comes from this host's grants.
     await this.createPrepared({ ...entry, request, plan }, plan);
+    // No recorded answer means the group was made but not confirmed.
     return (await this.loadAnswers()).find((saved) => saved.machine === machine && saved.requestId === requestId)?.answer
-      ?? transient('busy', 'The host has not confirmed the create was saved. Retry this same request.');
+      ?? { v: 1, requestId, status: 'busy', reason: 'The host has not confirmed the create was saved. Retry this same request.', maybeCreated: true };
   }
 
   private async legacyApproval(entry: AnswerEntry, request: RemoteCreateRequest, plan: Plan): Promise<RemoteCreateAnswer> {
@@ -465,7 +467,13 @@ class GroupProjectRemoteCreate {
         metadata: { remoteCreate: { machine: entry.machine, requestId: entry.requestId, hash: entry.hash } },
       });
     } catch (err) {
-      // telemetry-exempt: answered to the asking computer, which shows it
+      // telemetry-exempt: answered to the asking computer, which shows it; a group already made is logged instead
+      // Setup runs after the group is registered (#5094): don't answer that nothing was made if one carries this request's mark.
+      const made = await this.madeFor(entry.machine, entry.requestId, entry.hash);
+      if (made) {
+        appLog('core:group-project', 'warn', 'A remote create was made but not fully set up', { meta: { id: made, error: errorText(err) } });
+        return;
+      }
       await refuse(`Creating it failed: ${errorText(err)} Nothing was created.`);
       return;
     }
@@ -544,7 +552,8 @@ class GroupProjectRemoteCreate {
   /**
    * Ask `host` to create a group project. A new request is saved before it's
    * sent; `retryOf` sends a saved one again exactly as it was, whatever the
-   * form says now.
+   * form says now. A new request throws only before it's sent, so a caller may
+   * take that to mean nothing was created (#5094).
    */
   async createOn(
     host: string,
@@ -561,7 +570,7 @@ class GroupProjectRemoteCreate {
     if (retryOf) {
       saved = (await this.loadSent()).find((s) => s.request.requestId === retryOf);
       commitGuard?.assertAuthorized();
-      if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error('That create request is no longer saved here. Start a new one.');
+      if (!saved || saved.host !== machine || saved.request.author && JSON.stringify(saved.request.author) !== JSON.stringify(author)) throw new Error(GROUP_CREATE_REQUEST_MISSING_MESSAGE);
     } else {
       saved = { host: machine, request: this.buildRequest(name, options, author), savedAt: new Date().toISOString() };
       await this.saveSent(saved, commitGuard);
@@ -569,8 +578,15 @@ class GroupProjectRemoteCreate {
     const { request } = saved;
     const base = { requestId: request.requestId, host: machine, hostName };
     const unreachable = (reason: string): RemoteCreateOutcome => ({ ...base, status: 'unreachable', reason });
-    if (!this.link?.isMember(machine)) return { ...base, status: 'refused', reason: `${hostName} isn't in your Annex Network. Nothing was created.` };
-    if (!this.link.connected(machine)) return unreachable(`${hostName} is offline. Nothing was created and nothing is queued.`);
+    const unsure = (reason: string): RemoteCreateOutcome => ({ ...base, status: 'unreachable', reason, maybeCreated: true });
+    if (!this.link?.isMember(machine)) {
+      // An earlier send of this id may have reached the host, which can't be asked now.
+      return retryOf
+        ? { ...base, status: 'refused', reason: `${hostName} isn't in your Annex Network, so this request can't be checked.`, maybeCreated: true }
+        : { ...base, status: 'refused', reason: `${hostName} isn't in your Annex Network. Nothing was created.` };
+    }
+    // A retry can't say what an earlier send of the same id did (#5094).
+    if (!this.link.connected(machine)) return unreachable(`${hostName} is offline. ${retryOf ? 'Nothing is queued.' : 'Nothing was created and nothing is queued.'}`);
     commitGuard?.assertAuthorized();
     commitGuard?.onCommitted();
     let response: { status: number; body: unknown };
@@ -579,23 +595,30 @@ class GroupProjectRemoteCreate {
     } catch (err) {
       // telemetry-exempt: shown with Retry, which sends the same request id
       appLog('core:group-project', 'info', 'A remote create got no answer', { meta: { host: machine, requestId: request.requestId, error: errorText(err) } });
-      return unreachable(`${hostName} didn't answer. It may or may not have the request; Retry is safe and can't create two.`);
+      return unsure(`${hostName} didn't answer. It may or may not have the request; Retry is safe and can't create two.`);
     }
-    if (response.status === 404) return { ...base, status: 'unsupported', reason: `${hostName} needs a Clubhouse update to host group projects created here. Nothing was created.` };
-    if (response.status !== 200) return unreachable(`${hostName} couldn't take the request (${response.status}). Nothing was created. Retry is safe.`);
+    if (response.status === 404) return { ...base, status: 'unsupported', reason: `${hostName} needs a Clubhouse update to host group projects created here.${retryOf ? '' : ' Nothing was created.'}` };
+    // The host can fail after creating it.
+    if (response.status !== 200) return unsure(`${hostName} couldn't finish the request (${response.status}). Retry is safe and can't create two.`);
     let answer: RemoteCreateAnswer;
     try {
       answer = readRemoteCreateAnswer(response.body, request.requestId);
     } catch {
       // telemetry-exempt: an unreadable answer reads as no answer; the retry is safe
-      return unreachable(`${hostName} sent an answer this computer couldn't read. Retry is safe.`);
+      return unsure(`${hostName} sent an answer this computer couldn't read. Retry is safe.`);
     }
     if (answer.status === 'waiting') return { ...base, status: 'waiting', expiresAt: answer.expiresAt };
+    // The host has answered: failing to note that here must not turn its answer into an error (#5094).
+    const sent = saved;
+    const noteFinal = (final: RemoteCreateOutcome['status']) => this.saveSent({ ...sent, final }).catch((err: unknown) => {
+      // telemetry-exempt: logged; the host's answer is returned, and a retry of the saved id gets it again
+      appLog('core:group-project', 'warn', 'Could not record the answer to a remote create', { meta: { host: machine, requestId: request.requestId, error: errorText(err) } });
+    });
     if (answer.status !== 'created') {
-      if (answer.status !== 'busy') await this.saveSent({ ...saved, final: answer.status });
-      return { ...base, status: answer.status, reason: answer.reason };
+      if (answer.status !== 'busy') await noteFinal(answer.status);
+      return { ...base, status: answer.status, reason: answer.reason, ...(answer.status === 'busy' && answer.maybeCreated ? { maybeCreated: true as const } : {}) };
     }
-    await this.saveSent({ ...saved, final: 'created' });
+    await noteFinal('created');
     await groupProjectHost.syncFrom(machine).catch((err: unknown) => {
       // telemetry-exempt: the copy arrives with the host's next notice
       appLog('core:group-project', 'warn', 'Could not fetch a group project created on another computer', { meta: { host: machine, error: errorText(err) } });
