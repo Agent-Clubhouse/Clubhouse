@@ -9304,8 +9304,54 @@ describe('annex-server', () => {
   // Every frame, whatever sent it, within the budget
   // ---------------------------------------------------------------------------
 
+  const MIB = 1024 * 1024;
+  const overLimitLog = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message === 'A frame was over its limit');
+
+  // The last check reads only the socket's state and the frame, so these need no listeners or pairing.
+  // Same title as the block below, so full test names stay as they were.
   describe('frame budget', () => {
-    const MIB = 1024 * 1024;
+    const openSocket = () => ({ readyState: 1, send: vi.fn() });
+
+    it('never sends an oversized ack, even if one reaches the last check', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'pty:attach:ack', payload: { agentId: 'agent_pty', buffer: 'x'.repeat(9 * MIB), outputSeq: 7 } }));
+      expect(ws.send.mock.calls.map(([d]) => JSON.parse(d as string))).toEqual([
+        { type: 'error', payload: { message: 'terminal_unavailable', op: 'pty:attach', agentId: 'agent_pty' } },
+      ]);
+    });
+
+    it('reports a frame with no fallback yet, and sends it as before', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(9 * MIB) } }));
+
+      expect(ws.send).toHaveBeenCalledTimes(1);
+      expect(overLimitLog()[0]?.[3]?.meta).toMatchObject({ type: 'hook:event', action: 'sent_over_limit', limitBytes: ANNEX_FRAME_MAX_BYTES });
+      expect(JSON.stringify(overLimitLog()[0])).not.toContain('xxxx');
+    });
+
+    it('leaves frames under the limit alone, at no cost past a length check', () => {
+      const ws = openSocket();
+      const data = JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(1024) } });
+      annexServer._testing.safeSendForTest(ws as never, data);
+      expect(ws.send).toHaveBeenCalledWith(data);
+      expect(overLimitLog()).toEqual([]);
+    });
+
+    it('counts encoded bytes, not characters', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: '€'.repeat(3 * MIB) } }));
+      expect(overLimitLog()).toHaveLength(1);
+    });
+
+    it('leaves a snapshot to its own limits', () => {
+      const ws = openSocket();
+      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'snapshot', payload: { text: 'x'.repeat(9 * MIB) } }));
+      expect(overLimitLog()).toEqual([]);
+      expect(ws.send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('frame budget', () => {
     const liveSocket = async (auth: 'mtls' | 'bearer' = 'mtls') => {
       const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: () => {}, close: vi.fn() });
       annexServer._testing.wsAuthTypes.set(ws as never, auth);
@@ -9316,7 +9362,6 @@ describe('annex-server', () => {
       ws.send.mockClear();
       return ws;
     };
-    const overLimitLog = () => vi.mocked(appLog).mock.calls.filter(([, , message]) => message === 'A frame was over its limit');
 
     beforeEach(async () => {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
@@ -9366,14 +9411,6 @@ describe('annex-server', () => {
       expect(JSON.stringify(line)).not.toContain('\\u001b');
     });
 
-    it('never sends an oversized ack, even if one reaches the last check', async () => {
-      const ws = await liveSocket();
-      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'pty:attach:ack', payload: { agentId: 'agent_pty', buffer: 'x'.repeat(9 * MIB), outputSeq: 7 } }));
-      expect(ws.send.mock.calls.map(([d]) => JSON.parse(d as string))).toEqual([
-        { type: 'error', payload: { message: 'terminal_unavailable', op: 'pty:attach', agentId: 'agent_pty' } },
-      ]);
-    });
-
     describe('GET /api/v1/agents/:id/buffer', () => {
       // The parent hook has started the server; startAndPair() reuses those listeners.
       const getBuffer = (port: number, token: string) => new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
@@ -9417,15 +9454,6 @@ describe('annex-server', () => {
         expect(res.body.toString()).toBe('hello');
         expect(res.headers).not.toHaveProperty('x-clubhouse-scrollback-lines');
       }, 30_000);
-    });
-
-    it('reports a frame with no fallback yet, and sends it as before', async () => {
-      const ws = await liveSocket();
-      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(9 * MIB) } }));
-
-      expect(ws.send).toHaveBeenCalledTimes(1);
-      expect(overLimitLog()[0]?.[3]?.meta).toMatchObject({ type: 'hook:event', action: 'sent_over_limit', limitBytes: ANNEX_FRAME_MAX_BYTES });
-      expect(JSON.stringify(overLimitLog()[0])).not.toContain('xxxx');
     });
 
     it('covers a broadcast and a replayed frame the same way as a direct one', async () => {
@@ -9564,20 +9592,6 @@ describe('annex-server', () => {
         expect(sent(ws).find((f) => f.type === 'chat:event').payload.event.type).toBe(type);
         expect(overLimitLog()[0]?.[3]?.meta).toMatchObject({ type: 'chat:event', action: 'sent_over_limit' });
       });
-    });
-
-    it('leaves frames under the limit alone, at no cost past a length check', async () => {
-      const ws = await liveSocket();
-      const data = JSON.stringify({ type: 'hook:event', payload: { text: 'x'.repeat(1024) } });
-      annexServer._testing.safeSendForTest(ws as never, data);
-      expect(ws.send).toHaveBeenCalledWith(data);
-      expect(overLimitLog()).toEqual([]);
-    });
-
-    it('counts encoded bytes, not characters', async () => {
-      const ws = await liveSocket();
-      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'hook:event', payload: { text: '€'.repeat(3 * MIB) } }));
-      expect(overLimitLog()).toHaveLength(1);
     });
 
     describe('tool output', () => {
@@ -9719,13 +9733,6 @@ describe('annex-server', () => {
         const small = permissionQueue.createPermission('durable_1', 'Bash', { command: 'ls' });
         expect((await post(small.requestId, 'allow')).status).toBe(200);
       }, 30_000);
-    });
-
-    it('leaves a snapshot to its own limits', async () => {
-      const ws = await liveSocket();
-      annexServer._testing.safeSendForTest(ws as never, JSON.stringify({ type: 'snapshot', payload: { text: 'x'.repeat(9 * MIB) } }));
-      expect(overLimitLog()).toEqual([]);
-      expect(ws.send).toHaveBeenCalledTimes(1);
     });
   });
 
