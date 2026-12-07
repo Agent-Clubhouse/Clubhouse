@@ -35,6 +35,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/agent-runtime/chat-sent-files.ts === user': 1,
   'src/main/services/agent-runtime/chat-sent-files.ts === annex': 1,
   'src/main/services/app-event-bus.ts === user': 1,
+  // Refuses: a turn only voice started can't answer a helper's question.
+  'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice': 1,
   // The bridge finds the chat event for the message it just sent; it grants nothing.
   'src/main/services/voice/dispatcher-bridge.ts !== voice': 1,
   'src/main/services/app-event-bus.ts === annex': 1,
@@ -141,7 +143,7 @@ const gatesRule: Rule.RuleModule = {
 function candidateFiles(): string[] {
   const list = (args: string[]) => {
     try {
-      return execFileSync('git', ['grep', '-l', ...args, '--', 'src/*.ts', 'src/*.tsx'], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).split('\n').filter(Boolean);
+      return execFileSync('git', ['grep', '--untracked', '-l', ...args, '--', 'src/*.ts', 'src/*.tsx'], { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).split('\n').filter(Boolean);
     } catch {
       // telemetry-exempt: git grep exits 1 when nothing matches.
       return [];
@@ -168,7 +170,7 @@ const scan = new ESLint({
 });
 
 describe('message-source gates', () => {
-  it('every comparison of a message source with a literal is reviewed, and only display reads voice', async () => {
+  it('every comparison of a message source with a literal is reviewed, and voice is only displayed, matched or refused', async () => {
     const files = candidateFiles();
     expect(files.length).toBeGreaterThan(5);
     const results = await scan.lintFiles(files);
@@ -180,6 +182,7 @@ describe('message-source gates', () => {
     }
     expect(found).toEqual(REVIEWED);
     expect(Object.keys(found).filter((k) => / voice$/.test(k)).sort()).toEqual([
+      'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice',
       'src/main/services/voice/dispatcher-bridge.ts !== voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);

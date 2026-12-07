@@ -35,6 +35,8 @@ interface FakeRuntime {
   exitListeners: Set<() => void>;
   refuse?: boolean;
   racedAnswer?: boolean;
+  /** Sources of the messages its running turn carries. */
+  turnSources?: string[];
 }
 const runtimes = new Map<string, FakeRuntime>();
 function fakeRuntime(id: string): FakeRuntime {
@@ -54,6 +56,7 @@ vi.mock('../../agent-runtime', () => ({
         return { delivery: 'prompt' };
       },
       hasPendingQuestion: (requestId: string) => rt.pending.has(requestId),
+      getCurrentTurnSources: () => new Set(rt.turnSources ?? []),
       answerQuestion: async (requestId: string, answers: unknown) => {
         if (rt.racedAnswer) throw new PendingChatRequestError();
         rt.pending.delete(requestId);
@@ -264,6 +267,26 @@ describe('answer_helper_question', () => {
     // The question is gone once answered.
     const again = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
     expect(again.isError).toBe(true);
+  });
+
+  it('won\'t answer in a turn only spoken words started, but still passes the question on', async () => {
+    const id = await ask(helper, 'q1', [BRANCH], orch);
+    orch.turnSources = ['voice'];
+    const refused = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain('escalate: true');
+    expect(helper.answers).toEqual([]);
+    const passed = await callTool('orch', 'answer_helper_question', { requestId: id, escalate: true });
+    expect(passed.isError).toBeFalsy();
+    expect(helper.escalated).toHaveLength(1);
+  });
+
+  it.each([[['voice', 'user']], [['mcp']], [[]]])('answers when the turn carries %j', async (sources) => {
+    const id = await ask(helper, 'q1', [BRANCH], orch);
+    orch.turnSources = sources;
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
+    expect(result.isError).toBeFalsy();
+    expect(helper.answers).toHaveLength(1);
   });
 
   it('takes several answers keyed by question number', async () => {
