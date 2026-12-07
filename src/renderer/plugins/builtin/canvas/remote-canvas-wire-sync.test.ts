@@ -200,13 +200,14 @@ describe('remote canvas wire sync', () => {
       const canvases = [{ id: canvasId, name: 'Tab 1', views: [], viewport: { panX: 0, panY: 0, zoom: 1 }, nextZIndex: 0, zoomedViewId: null }];
       const wires = [{ agentId: 'a1', targetId: 't1', targetKind: 'agent', label: 'Wire 1' }];
       const zoneWires = [{ id: 'zw_1', sourceZoneId: 'z1', targetId: 'a2', targetType: 'agent' }];
-      const source = { hostId: 'sat-1', snapshot: { canvases } };
+      const snapshot = { canvases };
 
-      store.getState().hydrateFromRemote(canvases, canvasId, wires, zoneWires, source);
+      store.getState().hydrateFromRemote(canvases, canvasId, wires, zoneWires, { hostId: 'sat-1', snapshot });
 
       expect(store.getState().wireDefinitions).toEqual(wires);
       expect(store.getState().zoneWireDefinitions).toEqual(zoneWires);
-      expect(store.getState().remoteSource).toBe(source);
+      expect(store.getState().remoteSource?.hostId).toBe('sat-1');
+      expect(store.getState().remoteSource?.snapshot).toBe(snapshot);
 
       store.getState().hydrateFromRemote(canvases, canvasId, wires, zoneWires);
 
