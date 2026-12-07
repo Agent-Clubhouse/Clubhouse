@@ -32,6 +32,7 @@ import {
 import { AUTOMATIC_CONNECTION_SWITCHES } from '../../shared/connection-grants';
 import type { AnnexPeer } from '../../shared/types';
 import { GROUP_WRITE_UNKNOWN_MESSAGE } from '../../shared/group-project-types';
+import { GroupProjectHostError } from './group-project-host';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
@@ -833,27 +834,78 @@ describe('a group project member’s switches follow the save (#5089)', () => {
   };
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it.each([
-    ['an edit whose save fails', {}, new Error('EACCES')],
-    ['a restored wire whose save fails', { restore: true }, new Error('EACCES')],
-    ['a change whose outcome on the host is unknown', {}, new Error(GROUP_WRITE_UNKNOWN_MESSAGE)],
-  ])('%s leaves the live switches as they were', async (_name, options, failure) => {
+  it('a failed edit leaves the tool it turned off still off, and turns nothing on', async () => {
     const record = await setup();
+    const failure = new Error('EACCES');
     record.mockRejectedValueOnce(failure);
-    await expect(applyConnectionTools('a', GP, ['post_bulletin'], options)).rejects.toBe(failure);
-    expect(toolsOf('a', GP)).toEqual(['read_bulletin']);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'])).rejects.toBe(failure);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
   });
 
-  it('changes the live switches only once the save is done', async () => {
+  it('a restored wire whose save fails still has the wire’s list live (#2070)', async () => {
+    const record = await setup();
+    bindingManager.setDisabledTools('a', GP, []);
+    record.mockRejectedValueOnce(new Error('EACCES'));
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'], { restore: true })).rejects.toThrow('EACCES');
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+  });
+
+  it('a copy’s change with an unknown outcome leaves the stricter list live', async () => {
+    const record = await setup();
+    const failure = new GroupProjectHostError('outcome_unknown', GROUP_WRITE_UNKNOWN_MESSAGE);
+    record.mockRejectedValueOnce(failure);
+    await expect(applyConnectionTools('a', GP, ['post_bulletin'])).rejects.toBe(failure);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
+  });
+
+  it('turns a tool off at once, and one on only once the save is done', async () => {
     const record = await setup();
     const save = held();
     record.mockReturnValueOnce(save.promise);
     const applied = applyConnectionTools('a', GP, ['post_bulletin']);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
     await vi.waitFor(() => expect(record).toHaveBeenCalled());
-    expect(toolsOf('a', GP)).toEqual(['read_bulletin']);
+    expect(toolsOf('a', GP)).toEqual(['read_bulletin', 'post_bulletin']);
     save.resolve();
     await applied;
     expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+  });
+
+  it.each([
+    ['saves', false],
+    ['fails', true],
+  ])('an earlier save doesn’t turn back on what a waiting change turned off, which then %s', async (_name, secondFails) => {
+    const record = await setup();
+    const slow = held();
+    const later = held();
+    record.mockReturnValueOnce(slow.promise).mockImplementationOnce(async () => {
+      await later.promise;
+      if (secondFails) throw new Error('EACCES');
+    });
+    const first = applyConnectionTools('a', GP, ['post_bulletin']);
+    const second = applyConnectionTools('a', GP, ['post_bulletin', 'read_topic']);
+    expect(toolsOf('a', GP)).toContain('read_topic');
+    slow.resolve();
+    await first;
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+    later.resolve();
+    await second.catch(() => {});
+    expect(toolsOf('a', GP)).toEqual(['post_bulletin', 'read_topic']);
+  });
+
+  it('a remote save finishing doesn’t turn back on what a waiting change turned off', async () => {
+    const record = await setup();
+    const slow = held();
+    const later = held();
+    record.mockReturnValueOnce(slow.promise).mockReturnValueOnce(later.promise);
+    const remote = applyConnectionTools('a', GP, [], { precondition: { prepare: async () => {}, check: () => {} } });
+    const local = applyConnectionTools('a', GP, ['read_topic']);
+    slow.resolve();
+    await remote;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
+    later.resolve();
+    await local;
+    expect(toolsOf('a', GP)).toEqual(['read_topic']);
   });
 
   it('keeps one member’s changes in order when an earlier save is slower', async () => {
