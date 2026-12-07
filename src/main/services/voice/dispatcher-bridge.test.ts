@@ -699,7 +699,7 @@ describe('news from turns nobody on the call started', () => {
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalled());
   }
 
-  it.each(['mcp', 'action', 'annex', 'mission', 'shoulder_tap', 'group_project', 'system'])(
+  it.each(['mcp', 'action', 'shoulder_tap', 'group_project', 'system'])(
     'on a backend that cannot announce, a %s turn\'s reply waits and is said before the next checking line, once',
     async (source) => {
       startBridge();
@@ -712,6 +712,65 @@ describe('news from turns nobody on the call started', () => {
       expect(live.linesFor('item_1').at(-1)).toBe('Nothing else.');
     },
   );
+
+  it.each(['user', 'annex', 'mission'])('a turn the person started (%s) is not news: the chat shows it as theirs', async (source) => {
+    startBridge();
+    reportIn(source, 'Their own answer.');
+    await ask();
+    expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+    expect(JSON.stringify(live.answers)).not.toContain('Their own answer');
+  });
+
+  describe('a news turn whose reply may describe what the person is asked', () => {
+    const GRANT_REPLY = 'I asked for permission to push secret-branch-name; approve it in Clubhouse.';
+
+    it('ending while the Dispatcher waits on the person (a grant asks with no event): only NEEDS_YOU_LINE is said', async () => {
+      startBridge();
+      otherTurn('mcp');
+      outside.mine = 1;
+      endTurn(GRANT_REPLY);
+      await ask();
+      await vi.waitFor(() => expect(live.linesFor('item_1')).toEqual([`${NEWS_INTRO} ${NEEDS_YOU_LINE} ${CHECKING_LINE}`, NEEDS_YOU_LINE]));
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it/);
+      expectNothingAnswered();
+    });
+
+    it('ending while the Dispatcher waits, on a backend that can announce: NEEDS_YOU_LINE at once, nothing else', () => {
+      startBridge({ supportsAnnounce: true });
+      otherTurn('action');
+      outside.mine = 1;
+      endTurn(GRANT_REPLY);
+      expect(live.announced).toEqual([NEEDS_YOU_LINE]);
+    });
+
+    it.each<[string, (turn: string) => ChatEvent]>([
+      ['a question in that turn', (turn) => ({ ...questionEvent('dispatcher-chat'), turnId: turn }) as ChatEvent],
+      ['a permission in that turn', (turn) => ({ ...permissionEvent('dispatcher-chat'), turnId: turn }) as ChatEvent],
+      ['the coordinator asking while it ran', () => questionEvent('dispatcher')],
+    ])('with %s, answered before the turn ends: only NEEDS_YOU_LINE is ever said, never its reply', async (_name, askEvent) => {
+      startBridge({ supportsAnnounce: true });
+      const turn = otherTurn('mcp');
+      publish(askEvent(turn));
+      expect(live.announced).toEqual([NEEDS_YOU_LINE]);
+      // Answered in Clubhouse; then the turn ends with a reply about it.
+      endTurn(GRANT_REPLY);
+      expect(live.announced).toEqual([NEEDS_YOU_LINE]);
+      await ask();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it/);
+      for (const text of [...QUESTION_TEXT, ...OPTION_LABELS]) expect(everythingVoiceWrote()).not.toContain(text);
+    });
+
+    it('with an ask in that turn, on a backend that cannot announce: the reply is never queued', async () => {
+      startBridge();
+      const turn = otherTurn('mcp');
+      publish({ ...questionEvent('dispatcher-chat'), turnId: turn } as ChatEvent);
+      endTurn(GRANT_REPLY);
+      await ask();
+      expect(live.linesFor('item_1')[0]).toBe(CHECKING_LINE);
+      expect(everythingVoiceWrote()).not.toMatch(/secret|permission to push|approve it/);
+    });
+  });
 
   it('a typed turn, a voice turn and a turn with no known message are not news', async () => {
     startBridge();

@@ -61,8 +61,9 @@ export interface VoiceDispatcherPort {
   turnCarries(turnId: string, messageId: string): boolean;
   /**
    * Whether a Dispatcher chat turn is news to someone on a voice call: it
-   * carries messages, and none was typed or spoken by the person (a helper
-   * or agent reporting in, an Action, a remote request). Read-only.
+   * carries messages, and none is the person's own (typed, spoken, from
+   * Annex or a mission): a helper or agent reporting in, an Action, a group
+   * project. Read-only.
    */
   turnIsNews(turnId: string): boolean;
   onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
@@ -71,6 +72,12 @@ export interface VoiceDispatcherPort {
 export const VOICE_NOTE_CODES = { said: 'voice_reply', heard: 'voice_heard' } as const;
 const NOTE_PREFIX = { said: 'Voice: ', heard: 'You (spoken): ' } as const;
 const NOTE_MAX_CHARS = 4_000;
+/**
+ * Message sources that are the person's own: the chat shows them as "you"
+ * (message-routing.ts). A mission counts as theirs even when tagged, to err
+ * on the side of not reading it back.
+ */
+const PERSON_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission']);
 /** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
 const LEADING_BLANKS = /^[\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/;
 
@@ -133,7 +140,8 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     },
     turnIsNews(turnId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
-      return inputs.length > 0 && inputs.every((input) => input.source !== 'user' && input.source !== 'voice');
+      // The person's own messages (typed, spoken, from Annex or a mission, all shown as "you") are never news.
+      return inputs.length > 0 && inputs.every((input) => !PERSON_SOURCES.has(input.source));
     },
     onDispatcherEvent(listener) {
       return onChatEvent((event) => {

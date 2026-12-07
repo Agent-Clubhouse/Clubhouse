@@ -212,6 +212,10 @@ export class VoiceDispatcherBridge {
   private readonly otherTurnReplies = new Map<string, string>();
   /** Recent turns the Dispatcher started on its own. */
   private readonly systemTurns = new Set<string>();
+  /** Recent chat turns that have started and not ended. */
+  private readonly openTurns = new Set<string>();
+  /** Recent turns in which the person was asked something (a permission or a question). */
+  private readonly askedTurns = new Set<string>();
   private readonly timeoutMs: number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
@@ -244,6 +248,8 @@ export class VoiceDispatcherBridge {
     this.newsNeedsYou = false;
     this.otherTurnReplies.clear();
     this.systemTurns.clear();
+    this.openTurns.clear();
+    this.askedTurns.clear();
     await this.flushSaid();
     await this.flushHeard();
   }
@@ -320,6 +326,9 @@ export class VoiceDispatcherBridge {
       // A chat question belongs to its turn; anything the coordinator asks can
       // come of any delegation whose turn is running.
       const turnId = role === 'chat' ? event.turnId : undefined;
+      // A turn that asked the person anything is never news: its reply may describe the ask.
+      if (turnId) remember(this.askedTurns, turnId);
+      else for (const open of this.openTurns) remember(this.askedTurns, open);
       let told = false;
       for (const d of [...this.queue]) {
         if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
@@ -331,7 +340,9 @@ export class VoiceDispatcherBridge {
     if (role !== 'chat') return;
     switch (event.type) {
       case 'turn_started':
-        if (event.turnId && event.data.trigger === 'system') remember(this.systemTurns, event.turnId);
+        if (!event.turnId) return;
+        remember(this.openTurns, event.turnId);
+        if (event.data.trigger === 'system') remember(this.systemTurns, event.turnId);
         return;
       case 'tool_call':
         if (event.data.status === 'pending' || event.data.status === 'in_progress') {
@@ -371,8 +382,10 @@ export class VoiceDispatcherBridge {
         return;
       }
       case 'turn_ended': {
+        const asked = event.turnId ? this.askedTurns.delete(event.turnId) : false;
+        if (event.turnId) this.openTurns.delete(event.turnId);
         const d = this.forTurn(event.turnId);
-        if (!d) { this.otherTurnEnded(event.turnId); return; }
+        if (!d) { this.otherTurnEnded(event.turnId, asked); return; }
         // The final answer of its turn. If the Dispatcher still waits on the
         // person, that comes first; if only others do, the answer and a nudge.
         const waiting = this.port.waitingOnPerson();
@@ -432,12 +445,20 @@ export class VoiceDispatcherBridge {
   }
 
   /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
-  private otherTurnEnded(turnId: string | undefined): void {
+  private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
     if (!turnId) return;
     const reply = this.otherTurnReplies.get(turnId);
     this.otherTurnReplies.delete(turnId);
     const ownTurn = this.systemTurns.delete(turnId);
     if (!reply || !(ownTurn || this.port.turnIsNews(turnId))) return;
+    // The turn asked the person something: the ask itself already told them, as NEEDS_YOU_LINE. The reply is never said.
+    if (asked) return;
+    // The Dispatcher waits on the person (a grant or remote approval asks with no event): the reply may describe
+    // what it asks, so only NEEDS_YOU_LINE is said, as the delegated turns do.
+    if (this.port.waitingOnPerson() === 'dispatcher') {
+      if (!this.announce(NEEDS_YOU_LINE)) this.newsNeedsYou = true;
+      return;
+    }
     const item = newsItem(reply);
     if (!item || this.announce(item)) return;
     this.news.push(item);
