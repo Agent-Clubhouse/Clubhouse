@@ -12,7 +12,7 @@ import { createImportGit, type ImportGit } from './git';
 import { checkoutFingerprint, protectedRuntimeName } from './checkout';
 import { ImportStore, IMPORT_HISTORY_MAX } from './store';
 import {
-  ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, containsControlCharacters, directoryIdentity, validateGithubUrl, validateImportBranch,
+  ACTIVE_PHASES, IMPORT_EFFECTS, ImportAgentReceiptError, ImportError, compareDirectoryIdentity, containsControlCharacters, directoryIdentity, matchesDirectoryIdentity, validateGithubUrl, validateImportBranch,
   type ImportInput, type ImportPlan, type ImportReceipt,
 } from './types';
 
@@ -42,13 +42,13 @@ function controlFiles(destination: string, branch: string): Map<string, string> 
 }
 
 function readControlFile(file: string, limit: number): Buffer {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > limit) {
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(limit)) {
     throw new ImportError('checkout_changed', 'Import Git control files changed. No further writes were attempted; inspect the preserved state.');
   }
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   try {
-    const opened = fs.fstatSync(fd);
+    const opened = fs.fstatSync(fd, { bigint: true });
     if (!opened.isFile() || directoryIdentity(opened) !== directoryIdentity(stat)) {
       throw new ImportError('checkout_changed', 'An import Git control file was replaced. Inspect the preserved state.');
     }
@@ -59,7 +59,7 @@ function readControlFile(file: string, limit: number): Buffer {
       if (!read) break;
       length += read;
     }
-    if (length > limit || length !== opened.size) throw new ImportError('checkout_changed', 'Import Git control files changed while being inspected. Inspect the preserved state.');
+    if (length > limit || BigInt(length) !== opened.size) throw new ImportError('checkout_changed', 'Import Git control files changed while being inspected. Inspect the preserved state.');
     return buffer.subarray(0, length);
   } finally {
     fs.closeSync(fd);
@@ -155,7 +155,7 @@ export class ProjectImportService {
     };
   }
 
-  private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string }> {
+  private async placement(input: string): Promise<{ destination: string; parent: string; parentIdentity: string; parentStat: fs.BigIntStats }> {
     if (!path.isAbsolute(input) || input.length > 4096 || containsControlCharacters(input)) {
       throw new ImportError('invalid_destination', 'Choose an explicit absolute destination, with an existing parent folder. Clubhouse does not choose a hidden import root.');
     }
@@ -166,9 +166,9 @@ export class ProjectImportService {
     const parentCheck = await checkProjectFolder(path.dirname(resolved));
     if ('reason' in parentCheck) throw new ImportError('unsafe_destination', parentCheck.message);
     const parent = await fsp.realpath(parentCheck.path);
-    const parentStat = await fsp.stat(parent);
+    const parentStat = await fsp.stat(parent, { bigint: true });
     const destination = path.join(parent, path.basename(resolved));
-    return { destination, parent, parentIdentity: directoryIdentity(parentStat) };
+    return { destination, parent, parentIdentity: directoryIdentity(parentStat), parentStat };
   }
 
   private async existingProject(url: string, destination: string): Promise<Project | undefined> {
@@ -188,7 +188,8 @@ export class ProjectImportService {
   async preview(agentId: string, input: ImportInput) {
     const url = validateGithubUrl(input.url);
     const requested = input.branch === undefined ? undefined : validateImportBranch(input.branch);
-    const placement = await this.placement(input.destination);
+    const { destination, parent, parentIdentity } = await this.placement(input.destination);
+    const placement = { destination, parent, parentIdentity };
     const existing = await this.existingProject(url, placement.destination);
     if (existing) {
       return {
@@ -237,7 +238,7 @@ export class ProjectImportService {
     if (this.deps.now() >= plan.expiresAt) throw new ImportError('plan_expired', 'The preview expired. Preview again and obtain fresh approval; nothing was created.');
     if (validateGithubUrl(plan.url) !== plan.url) throw new ImportError('plan_changed', 'Repository identity changed. Preview and approve again.');
     const placement = await this.placement(plan.destination);
-    if (placement.destination !== plan.destination || placement.parent !== plan.parent || placement.parentIdentity !== plan.parentIdentity) {
+    if (placement.destination !== plan.destination || placement.parent !== plan.parent || !matchesDirectoryIdentity(placement.parentStat, plan.parentIdentity)) {
       throw new ImportError('placement_changed', 'The destination parent changed after preview. Preview and approve the new placement before importing.');
     }
     if (await this.existingProject(plan.url, plan.destination)) throw new ImportError('project_changed', 'A matching project appeared after preview. Open/reuse it instead; no import was started.');
@@ -315,15 +316,15 @@ export class ProjectImportService {
 
   private verifyParent(plan: ImportPlan): void {
     const parent = fs.realpathSync.native(plan.parent);
-    if (parent !== plan.parent || directoryIdentity(fs.statSync(parent)) !== plan.parentIdentity) {
+    if (parent !== plan.parent || !matchesDirectoryIdentity(fs.statSync(parent, { bigint: true }), plan.parentIdentity)) {
       throw new ImportError('placement_changed', 'The approved parent changed before an import effect. Nothing further was created; inspect the preserved state.');
     }
   }
 
   private verifyOwnedDirectory(receipt: ImportReceipt): void {
     this.verifyParent(receipt.plan);
-    const target = fs.lstatSync(receipt.plan.destination);
-    if (target.isSymbolicLink() || !target.isDirectory() || directoryIdentity(target) !== receipt.directoryIdentity) {
+    const target = fs.lstatSync(receipt.plan.destination, { bigint: true });
+    if (target.isSymbolicLink() || !target.isDirectory() || !matchesDirectoryIdentity(target, receipt.directoryIdentity)) {
       throw new ImportError('owned_directory_changed', 'The import directory or its parent was replaced. No further writes were attempted. Inspect the preserved state before reusing it.');
     }
   }
@@ -331,7 +332,7 @@ export class ProjectImportService {
   private verifyOwned(receipt: ImportReceipt, initialized: boolean, seal?: GitSeal, expectedWrites?: ReadonlySet<string>): void {
     this.verifyOwnedDirectory(receipt);
     const gitPath = path.join(receipt.plan.destination, '.git');
-    const gitDir = fs.lstatSync(gitPath, { throwIfNoEntry: false });
+    const gitDir = fs.lstatSync(gitPath, { throwIfNoEntry: false, bigint: true });
     if ((!initialized && gitDir) || (initialized && (!gitDir || !gitDir.isDirectory() || gitDir.isSymbolicLink()))
       || (seal && gitDir && directoryIdentity(gitDir) !== seal.directoryIdentity)) {
       throw new ImportError('owned_directory_changed', 'The import Git directory/configuration was replaced. No further writes were attempted; inspect the preserved state.');
@@ -349,7 +350,7 @@ export class ProjectImportService {
         }
       }
       for (const relative of directories) {
-        const stat = fs.lstatSync(path.join(gitPath, relative), { throwIfNoEntry: false });
+        const stat = fs.lstatSync(path.join(gitPath, relative), { throwIfNoEntry: false, bigint: true });
         const prior = seal.directories.get(relative);
         if ((stat && (!stat.isDirectory() || stat.isSymbolicLink() || (prior && directoryIdentity(stat) !== prior))) || (!stat && prior)) {
           throw new ImportError('owned_directory_changed', 'Import Git control directories were replaced. No further Git command was attempted; inspect the preserved state.');
@@ -431,7 +432,7 @@ export class ProjectImportService {
     try {
       signal.throwIfAborted();
       const currentPlacement = await this.placement(destination);
-      if (currentPlacement.parentIdentity !== receipt.plan.parentIdentity || currentPlacement.destination !== destination) {
+      if (!matchesDirectoryIdentity(currentPlacement.parentStat, receipt.plan.parentIdentity) || currentPlacement.destination !== destination) {
         throw new ImportError('placement_changed', 'The approved parent changed before directory creation. No checkout was started.');
       }
       await this.validateRemote(receipt.plan, signal);
@@ -440,7 +441,7 @@ export class ProjectImportService {
       // No await separates the final canonical-parent check and exclusive creation.
       this.verifyParent(receipt.plan);
       fs.mkdirSync(destination);
-      receipt.directoryIdentity = directoryIdentity(fs.lstatSync(destination));
+      receipt.directoryIdentity = directoryIdentity(fs.lstatSync(destination, { bigint: true }));
       await this.save(receipt, 'initializing');
       await checkpoint();
       if ((await fsp.readdir(destination)).length) throw new ImportError('checkout_changed', 'Content appeared in the new import directory before initialization. It was preserved; inspect it before reusing this location.');
@@ -448,7 +449,7 @@ export class ProjectImportService {
       initialized = true;
       this.verifyOwned(receipt, initialized);
       seal = {
-        directoryIdentity: directoryIdentity(fs.lstatSync(path.join(destination, '.git'))),
+        directoryIdentity: directoryIdentity(fs.lstatSync(path.join(destination, '.git'), { bigint: true })),
         ...inspectConfig(destination), origin: false, directories: new Map(), files: controlFiles(destination, branch),
       };
       await checkpoint();
@@ -594,14 +595,14 @@ export class ProjectImportService {
     return this.cancel(receipt.plan.agentId, importId, destination);
   }
 
-  private retirementDirectory(receipt: ImportReceipt): string | undefined {
+  private retirementDirectoryStat(receipt: ImportReceipt): fs.BigIntStats | undefined {
     this.verifyParent(receipt.plan);
-    const stat = fs.lstatSync(receipt.plan.destination, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(receipt.plan.destination, { throwIfNoEntry: false, bigint: true });
     if (!stat) return undefined;
     if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync.native(receipt.plan.destination) !== receipt.plan.destination) {
       throw new ImportError('retirement_unsafe', 'The destination identity cannot be reviewed safely. No files or provenance were changed.');
     }
-    return directoryIdentity(stat);
+    return stat;
   }
 
   private async retirementReceipt(agentId: string, importId: string, destination: string): Promise<ImportReceipt> {
@@ -621,10 +622,22 @@ export class ProjectImportService {
     if (this.starting) throw new ImportError('import_busy', 'Wait for the current import validation to finish.');
     const receipt = await this.retirementReceipt(agentId, importId, destination);
     const registry = await projectStore.reviewRepositoryImportRetirement({ importId, agentId, destination });
-    const identity = this.retirementDirectory(receipt);
-    if (registry.project && !identity) throw new ImportError('retirement_unsafe', 'The registered independent project is missing. Inspect it before retiring provenance.');
-    if (!receipt.retirement && identity && identity === (this.terminal.get(importId) ?? receipt).directoryIdentity) {
-      throw new ImportError('retirement_ineligible', 'This is still the import-created directory. Retirement cannot adopt it as an independently acquired project.');
+    const stat = this.retirementDirectoryStat(receipt);
+    const identity = stat && directoryIdentity(stat);
+    if (registry.project && !stat) throw new ImportError('retirement_unsafe', 'The registered independent project is missing. Inspect it before retiring provenance.');
+    const recordedIdentity = (this.terminal.get(importId) ?? receipt).directoryIdentity;
+    if (!receipt.retirement && stat && recordedIdentity !== undefined) {
+      const match = compareDirectoryIdentity(stat, recordedIdentity);
+      if (match.matches) {
+        appLog('core:project', 'warn', 'Import retirement refused: destination matches recorded directory identity', {
+          meta: {
+            markerPresent: match.markerPresent,
+            exactEqual: match.exactEqual,
+            numberEqual: match.numberEqual,
+          },
+        });
+        throw new ImportError('retirement_ineligible', 'This is still the import-created directory. Retirement cannot adopt it as an independently acquired project.');
+      }
     }
     if (registry.membership.retiredBy && registry.membership.retiredBy !== receipt.retirement?.id) throw new ImportError('retirement_changed', 'The retirement journal and provenance do not match.');
     const observed = this.terminal.get(importId) ?? receipt;
@@ -657,7 +670,11 @@ export class ProjectImportService {
       if (JSON.stringify(receipt) !== approved.receipt) throw new ImportError('retirement_changed', 'Import history changed since review. Review the exact outcome again.');
       const assertCurrent = () => {
         if (!committed) hooks?.precondition?.();
-        if (this.retirementDirectory(receipt) !== review.directoryIdentity) throw new ImportError('retirement_changed', 'The reviewed destination identity changed. No project was adopted.');
+        const current = this.retirementDirectoryStat(receipt);
+        const same = review.directoryIdentity === undefined
+          ? current === undefined
+          : current !== undefined && matchesDirectoryIdentity(current, review.directoryIdentity);
+        if (!same) throw new ImportError('retirement_changed', 'The reviewed destination identity changed. No project was adopted.');
       };
       const storeHooks = hooks
         ? {
@@ -738,7 +755,7 @@ export class ProjectImportService {
     return (recordsOnly = false) => {
       this.verifyAgentFilesystem(receipt, project, recordsOnly);
       for (const relative of recordsOnly ? ['.clubhouse'] : ['.clubhouse', '.clubhouse/agents']) {
-        const stat = fs.lstatSync(path.join(project.path, relative), { throwIfNoEntry: false });
+        const stat = fs.lstatSync(path.join(project.path, relative), { throwIfNoEntry: false, bigint: true });
         const identity = stat && directoryIdentity(stat);
         const previous = directories.get(relative);
         if (previous && identity !== previous) throw new ImportError('agent_directory_changed', 'Owned Clubhouse agent storage was replaced. No further writes were attempted; inspect the preserved state.');

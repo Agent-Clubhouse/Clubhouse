@@ -80,19 +80,19 @@ function emptyGitConfig() {
   try {
     directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'clubhouse-import-git-'));
     const root = directory;
-    const rootIdentity = directoryIdentity(fs.lstatSync(root));
+    const rootIdentity = directoryIdentity(fs.lstatSync(root, { bigint: true }));
     const file = path.join(root, 'empty.config');
     fd = fs.openSync(file, 'wx', 0o600);
     const descriptor = fd;
-    const identity = directoryIdentity(fs.fstatSync(descriptor));
+    const identity = directoryIdentity(fs.fstatSync(descriptor, { bigint: true }));
     const assertSafe = () => {
       try {
-        const parent = fs.lstatSync(root);
-        const stat = fs.lstatSync(file);
-        const opened = fs.fstatSync(descriptor);
+        const parent = fs.lstatSync(root, { bigint: true });
+        const stat = fs.lstatSync(file, { bigint: true });
+        const opened = fs.fstatSync(descriptor, { bigint: true });
         if (!parent.isDirectory() || parent.isSymbolicLink() || directoryIdentity(parent) !== rootIdentity
-          || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== 0
-          || directoryIdentity(stat) !== identity || opened.size !== 0 || opened.nlink !== 1) throw new Error('changed');
+          || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n || stat.size !== 0n
+          || directoryIdentity(stat) !== identity || opened.size !== 0n || opened.nlink !== 1n) throw new Error('changed');
       } catch {
         // telemetry-exempt: temporary paths and raw filesystem errors stay private.
         throw new ImportError('git_config_unavailable', 'Git isolation configuration changed. No further Git command was started.');

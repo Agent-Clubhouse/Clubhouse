@@ -35,8 +35,44 @@ export const ACTIVE_PHASES: ReadonlySet<ImportPhase> = new Set([
   'reserved', 'initializing', 'fetching', 'checking_out', 'cloned', 'registering',
 ]);
 
-export function directoryIdentity(stat: { dev: number; ino: number }): string {
-  return `${stat.dev}:${stat.ino}`;
+export const EXACT_DIRECTORY_IDENTITY_PREFIX = 'bigint:';
+const EXACT_DIRECTORY_IDENTITY_PATTERN = /^bigint:(-?\d+):(-?\d+)$/;
+
+export type BigIntDirectoryStat = { dev: bigint; ino: bigint };
+
+export interface DirectoryIdentityComparison {
+  markerPresent: boolean;
+  exactEqual: boolean;
+  numberEqual: boolean;
+  matches: boolean;
+}
+
+export function directoryIdentity(stat: BigIntDirectoryStat): string {
+  return `${EXACT_DIRECTORY_IDENTITY_PREFIX}${stat.dev}:${stat.ino}`;
+}
+
+export function legacyDirectoryIdentity(stat: BigIntDirectoryStat): string {
+  return `${Number(stat.dev)}:${Number(stat.ino)}`;
+}
+
+export function compareDirectoryIdentity(stat: BigIntDirectoryStat, recorded: string | undefined): DirectoryIdentityComparison {
+  if (typeof recorded !== 'string' || !recorded) {
+    return { markerPresent: false, exactEqual: false, numberEqual: false, matches: false };
+  }
+  if (recorded.startsWith(EXACT_DIRECTORY_IDENTITY_PREFIX)) {
+    const exactEqual = recorded === directoryIdentity(stat);
+    const parsed = EXACT_DIRECTORY_IDENTITY_PATTERN.exec(recorded);
+    const numberEqual = parsed !== null
+      && legacyDirectoryIdentity({ dev: BigInt(parsed[1]), ino: BigInt(parsed[2]) }) === legacyDirectoryIdentity(stat);
+    return { markerPresent: true, exactEqual, numberEqual, matches: exactEqual };
+  }
+  const exactEqual = recorded === `${stat.dev}:${stat.ino}`;
+  const numberEqual = recorded === legacyDirectoryIdentity(stat);
+  return { markerPresent: false, exactEqual, numberEqual, matches: numberEqual };
+}
+
+export function matchesDirectoryIdentity(stat: BigIntDirectoryStat, recorded: string | undefined): boolean {
+  return compareDirectoryIdentity(stat, recorded).matches;
 }
 
 export function containsControlCharacters(value: string): boolean {
