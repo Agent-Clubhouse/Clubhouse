@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('electron', () => ({
   session: { defaultSession: {}, fromPartition: vi.fn() },
@@ -268,6 +268,30 @@ describe('the microphone, for experimental voice', () => {
     expect(check(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaType: 'audio' })).toBe(true);
     expect(request(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaTypes: ['audio'] })).toBe(true);
     expect(request(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaTypes: ['audio'] })).toBe(false);
+  });
+
+  describe.each(['darwin', 'win32', 'linux'] as const)('on %s', (platform) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    beforeEach(() => { Object.defineProperty(process, 'platform', { ...original, value: platform }); });
+    afterEach(() => { Object.defineProperty(process, 'platform', original); });
+
+    it('decides only from the session handler: granted once with the token, refused without it, for video, with the flag off, from a subframe', () => {
+      const entry = platform === 'win32' ? WIN_ENTRY : PROD_ENTRY;
+      const doc = `${entry}#/dispatcher`;
+      const audio = { requestingUrl: doc, isMainFrame: true, mediaTypes: ['audio'] };
+      const { app, request, check } = setup(entry);
+      expect(process.platform).toBe(platform);
+      expect(request(app, win(5), 'media', audio)).toBe(false);
+      grantMicToken(5);
+      expect(request(app, win(5), 'media', { ...audio, mediaTypes: ['video'] })).toBe(false);
+      expect(request(app, win(5), 'media', { ...audio, isMainFrame: false })).toBe(false);
+      voice.enabled = false;
+      expect(request(app, win(5), 'media', audio)).toBe(false);
+      voice.enabled = true;
+      expect(check(app, win(5), 'media', { requestingUrl: doc, isMainFrame: true, mediaType: 'audio' })).toBe(true);
+      expect(request(app, win(5), 'media', audio)).toBe(true);
+      expect(request(app, win(5), 'media', audio)).toBe(false);
+    });
   });
 
   it('refuses without a token', () => {

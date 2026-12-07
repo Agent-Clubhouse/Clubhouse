@@ -148,6 +148,11 @@ function isAudioOnly(details: FrameContext, kind: PermissionKind): boolean {
  * - the window holds the one-time token main granted on voice:prepare, after
  *   checking the disclosure was accepted. A request uses the token up; a
  *   check only looks.
+ *
+ * The same on every platform: nothing here reads process.platform or calls
+ * systemPreferences. The operating system's own microphone consent (macOS
+ * privacy prompt, Windows privacy settings) sits below this and Linux has
+ * none, so this session handler is the whole Clubhouse-side gate.
  */
 export function isAppMicAllowed(
   scope: AppDocumentScope | null,
