@@ -327,7 +327,7 @@ function useToolConnectionPairs(active: boolean, bindings: readonly McpBindingEn
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.mcpBinding.getToolConnections()).then(
       (list) => { if (alive) setPairs(new Set((list ?? []).map((p) => pairKey(p.agentId, p.targetId)))); },
-      // telemetry-exempt: the card stays read-only.
+      // The card stays read-only.
       () => { if (alive) setPairs(new Set()); },
     );
     return () => { alive = false; };
@@ -368,7 +368,7 @@ function useConnectionGrants(active: boolean, agentId: string, bindings: readonl
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.mcpBinding.getConnectionGrants(agentId)).then(
       (list) => { if (alive) setGrants(list ?? []); },
-      // telemetry-exempt: the view falls back to the live bindings' lists.
+      // The view falls back to the live bindings' lists.
       () => { if (alive) setGrants([]); },
     );
     return () => { alive = false; };
@@ -384,7 +384,7 @@ function useDispatcherLinks(active: boolean, bindings: readonly McpBindingEntry[
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.mcpBinding.getDispatcherLinks()).then(
       (list) => { if (alive) setLinks(list ?? []); },
-      // telemetry-exempt: the card shows the wires it has.
+      // The card shows the wires it has.
       () => { if (alive) setLinks([]); },
     );
     return () => { alive = false; };

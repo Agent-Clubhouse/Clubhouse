@@ -14,7 +14,7 @@ import type { HelperDisposeDecision } from '../../../../shared/types';
 
 function report(projectPath: string, helperId: string, decision: HelperDisposeDecision): void {
   void Promise.resolve().then(() => window.clubhouse.agent.reportDisposeDecision(projectPath, helperId, decision)).catch(() => {
-    // telemetry-exempt: the decision stands; an orchestrator that missed it can list its helpers.
+    // The decision stands; an orchestrator that missed it can list its helpers.
   });
 }
 

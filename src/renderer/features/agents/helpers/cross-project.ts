@@ -63,7 +63,7 @@ export function useHelpersEverywhere(projectPath: string | undefined, agentId: s
     let alive = true;
     Promise.resolve().then(() => window.clubhouse.agent.listHelpers(projectPath, agentId, false, true)).then(
       (list) => { if (alive) setHelpers(Array.isArray(list) ? list : []); },
-      // telemetry-exempt: the card says there are no helpers rather than break details.
+      // The card says there are no helpers rather than break details.
       () => { if (alive) setHelpers([]); },
     );
     return () => { alive = false; };

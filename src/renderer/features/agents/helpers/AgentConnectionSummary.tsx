@@ -26,7 +26,7 @@ export function AgentConnectionSummary({ agentId, onNavigate }: { agentId: strin
     if (window.clubhouse.window.isPopout()) {
       void window.clubhouse.window.focusMain(id, 'connections').then(
         () => onNavigate?.(),
-        // telemetry-exempt: the link reports that it couldn't open the card.
+        // The link reports that it couldn't open the card.
         () => setError(true),
       );
       return;
