@@ -11194,37 +11194,41 @@ describe('annex-server', () => {
     });
   });
 
-  describe('WebSocket findProjectById promise chains have .catch() (CQ-01)', () => {
-    let source: string;
+  describe('WebSocket project lookup failures (CQ-01)', () => {
+    it.each([
+      ['agent:spawn', { projectId: 'p', prompt: 'hi' }],
+      ['agent:reorder', { projectId: 'p', orderedIds: ['b', 'a'] }],
+    ])('%s whose project lookup rejects is logged and answered internal_error, and nothing is changed', async (type, payload) => {
+      vi.mocked(projectStore.list).mockReturnValue([{ id: 'p', name: 'Project', path: '/project' }] as any);
+      // The connection's first snapshot reads these, and the suite's mock reset leaves them returning nothing.
+      vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
+      await startAndPair();
+      const ws = Object.assign(new EventEmitter(), { readyState: 1, send: vi.fn(), ping: vi.fn() });
+      const framesSent = () => ws.send.mock.calls.map(([data]) => JSON.parse(String(data)) as { type: string });
+      annexServer._testing.wsAuthTypes.set(ws as any, 'mtls');
+      annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
+      annexServer._testing.wss!.emit('connection', ws);
+      // Wait for that snapshot, so the one rejected read below is the command's own lookup.
+      await vi.waitFor(() => expect(framesSent()[0]?.type).toBe('snapshot'));
+      ws.send.mockClear();
+      vi.mocked(appLog).mockClear();
+      vi.mocked(agentSystem.spawnAgent).mockClear();
+      vi.mocked(agentConfigModule.reorderDurable).mockClear();
+      vi.mocked(projectStore.list).mockRejectedValueOnce(new Error('registry unreadable'));
 
-    beforeAll(() => {
-      const fs = require('fs');
-      // TODO(TC-CRIT-03): structural test pending behavioral conversion
-      source = fs.readFileSync(
-        path.resolve(__dirname, 'annex-server.ts'),
-        'utf-8',
-      );
-    });
+      ws.emit('message', JSON.stringify({ type, payload }));
+      await vi.waitFor(() => expect(ws.send).toHaveBeenCalled());
 
-    it('agent:spawn handler catches findProjectById rejection', () => {
-      const block = source.slice(
-        source.indexOf("case 'agent:spawn':"),
-        source.indexOf("case 'agent:wake':"),
-      );
-      expect(block).toContain('findProjectById');
-      expect(block).toContain('.catch(');
-      expect(block).toContain('appLog');
-    });
-
-    it('agent:reorder handler catches findProjectById rejection', () => {
-      // agent:reorder is the last case before the closing brace
-      const block = source.slice(
-        source.indexOf("case 'agent:reorder':"),
-        source.indexOf("case 'agent:reorder':") + 1500,
-      );
-      expect(block).toContain('findProjectById');
-      expect(block).toContain('.catch(');
-      expect(block).toContain('appLog');
+      expect(framesSent()).toEqual([{ type: 'error', payload: { message: 'internal_error' } }]);
+      expect(vi.mocked(appLog).mock.calls.filter(([, , message]) => message === `${type} lookup failed`)).toEqual([
+        ['core:annex', 'error', `${type} lookup failed`, { meta: { projectId: 'p', error: 'registry unreadable' } }],
+      ]);
+      expect(agentSystem.spawnAgent).not.toHaveBeenCalled();
+      expect(agentConfigModule.reorderDurable).not.toHaveBeenCalled();
     });
   });
 
