@@ -9267,17 +9267,24 @@ describe('annex-server', () => {
   // ---------------------------------------------------------------------------
 
   describe('snapshot plugins', () => {
-    it('listAllManifests is available for snapshot building', () => {
+    it('puts a summary of each installed plugin in the snapshot, marking the ones that declare annex', async () => {
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([
-        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', engine: { api: 0.8 }, contributes: { tab: { label: 'Hub' } } },
-        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', engine: { api: 0.8 }, contributes: { tab: { label: 'Files' } } },
-      ] as any);
+        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', engine: { api: 0.8 }, permissions: ['annex'], contributes: { tab: { label: 'Hub' } } },
+        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', engine: { api: 0.8 }, permissions: ['files'], contributes: { tab: { label: 'Files' } } },
+      ] as never);
+      const { groupProjectRegistry } = await import('./group-project-registry');
+      vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
+      const themeService = await import('./theme-service');
+      vi.mocked(themeService.getSettings).mockReturnValue({ themeId: 'catppuccin-mocha' } as never);
 
-      // Verify mock is properly configured — buildSnapshot calls this on WS connect
-      const manifests = pluginManifestRegistry.listAllManifests();
-      expect(manifests).toHaveLength(2);
-      expect(manifests[0].id).toBe('hub');
-      expect(manifests[1].id).toBe('files');
+      const snapshot = await annexServer._testing.buildSnapshot();
+
+      // Count and membership, not order: the snapshot contract promises none.
+      expect(snapshot.plugins).toHaveLength(2);
+      expect(snapshot.plugins).toEqual(expect.arrayContaining([
+        { id: 'hub', name: 'Hub', version: '1.0.0', scope: 'app', contributes: { tab: { label: 'Hub' } }, annexEnabled: true },
+        { id: 'files', name: 'Files', version: '1.0.0', scope: 'project', contributes: { tab: { label: 'Files' } }, annexEnabled: false },
+      ]));
     });
   });
 
