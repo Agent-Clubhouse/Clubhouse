@@ -41,12 +41,16 @@ export class VoiceApiKey {
 /** What the last "Check again" found, for voice only. Undefined until one ran. */
 let rechecked: { key: VoiceApiKey | null } | undefined;
 
+// Both are read by name below (voice code has no computed member reads); these stop compiling if the shared names change.
+const _FLAG_READ = 'voiceDispatcher' satisfies typeof VOICE_DISPATCHER_FLAG;
+const _KEY_READ = 'OPENAI_API_KEY' satisfies typeof VOICE_KEY_ENV_NAME;
+
 export function isVoiceEnabled(): boolean {
-  return getExperimentalSettings()[VOICE_DISPATCHER_FLAG] === true;
+  return getExperimentalSettings().voiceDispatcher === true;
 }
 
 function keyIn(env: Record<string, string>): VoiceApiKey | null {
-  const value = env[VOICE_KEY_ENV_NAME];
+  const value = env.OPENAI_API_KEY;
   const trimmed = typeof value === 'string' ? value.trim() : '';
   return trimmed ? new VoiceApiKey(trimmed) : null;
 }

@@ -103,8 +103,24 @@ const exportsRule: Rule.RuleModule = {
 
 /** What the port and the waiting count may export. Anything more is a new way into the Dispatcher. */
 const ALLOWED_EXPORTS: Record<string, string[]> = {
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
-  'src/main/services/person-waiting.ts': ['personWaitingCount'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
+  'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
+};
+
+/** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'waitingOnPerson'];
+
+const portMembersRule: Rule.RuleModule = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    return {
+      'TSInterfaceDeclaration[id.name="VoiceDispatcherPort"] > TSInterfaceBody > *': (node: Rule.Node) => {
+        const member = node as unknown as { type: string; key?: { type: string; name?: string }; computed?: boolean };
+        const name = member.key?.type === 'Identifier' && !member.computed ? member.key.name : `<${member.type}>`;
+        context.report({ node, message: `member:${name}` });
+      },
+    };
+  },
 };
 
 const exportsScan = new ESLint({
@@ -112,8 +128,8 @@ const exportsScan = new ESLint({
   overrideConfigFile: path.join(root, 'eslint.config.mjs'),
   overrideConfig: [{
     files: Object.keys(ALLOWED_EXPORTS),
-    plugins: { 'voice-exports': { rules: { exports: exportsRule } } },
-    rules: { 'voice-exports/exports': 'warn' },
+    plugins: { 'voice-exports': { rules: { exports: exportsRule, members: portMembersRule } } },
+    rules: { 'voice-exports/exports': 'warn', 'voice-exports/members': 'warn' },
   }],
 });
 
@@ -192,6 +208,12 @@ describe('the port and the waiting count export only what voice needs', () => {
     const found = result.messages.filter((m) => m.ruleId === 'voice-exports/exports').map((m) => m.message).sort();
     expect(found).toEqual(allowed.map((name) => `export:${name}`).sort());
   });
+
+  it('the port interface declares only the reviewed members', async () => {
+    const [result] = await exportsScan.lintFiles([path.join(root, `${VOICE_DIR}/dispatcher-port.ts`)]);
+    const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();
+    expect(members).toEqual(PORT_MEMBERS);
+  });
 });
 
 describe('the voice ESLint block, through the real flat config', () => {
@@ -230,6 +252,11 @@ describe('the voice ESLint block, through the real flat config', () => {
     'export function f(rt: Record<string, () => void>) { rt[`respondPermission`](); }',
     "export const load = () => require('../grant-request-answers');",
     'declare const m: { require: (s: string) => unknown }; export const load = () => m.require("x");',
+    'export function f(rt: Record<string, () => void>, name: string) { rt[name](); }',
+    'export function f(rt: Record<string, () => void>, a: string) { rt[`${a}Question`](); }',
+    'export function f(rt: Record<string, () => void>) { rt["answer" + "Question"](); }',
+    'export const f = () => globalThis.process;',
+    'export const f = () => global.process;',
   ])('rejects %s', async (code) => {
     const messages = await lint(code);
     expect(messages.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);

@@ -396,6 +396,16 @@ export default tseslint.config(
           message: 'Voice imports with import statements only, so the boundary rules can check them.',
         },
         {
+          // obj[name], obj[`${a}${b}`] or obj[a + b]: a name built at runtime that the rules above can't see.
+          selector: "MemberExpression[computed=true]:not([property.type='Literal'])",
+          message: 'Voice reads members by name only: a computed key could spell an answer method the boundary rules cannot see.',
+        },
+        {
+          // The global object reaches anything loaded in the process.
+          selector: "Identifier[name=/^(globalThis|global)$/]",
+          message: 'Voice does not reach into the global object.',
+        },
+        {
           selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
           message: 'Voice must not use the permission or question answer channels.',
         },
