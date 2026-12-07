@@ -29,12 +29,16 @@ describe('first porcelain row retains columns and full path', () => {
     // A row changes only after the real stage/unstage and then a fresh real info read. Wait for those
     // two calls themselves, so Testing Library's default wait covers only the render that follows.
     const clickAndSettle = async (checkbox: HTMLElement, operation: 'stage' | 'unstage') => {
+      // An abort listener added after the abort never fires, so do not start waiting then.
+      signal.throwIfAborted();
       const mutation = nextRequest(operation), freshInfo = nextRequest('info');
       await act(async () => {
         fireEvent.click(checkbox);
         expect(await (await mutation).result).toMatchObject({ ok: true });
       });
       const { result } = await freshInfo;
+      // An abort resolves the waiter with a placeholder, which is not an info result.
+      signal.throwIfAborted();
       await act(async () => { await result; });
     };
     try {
