@@ -36,6 +36,12 @@ export function VoiceControls({ deps, poppedOut = false, disclosure }: Props) {
   );
 }
 
+/** Minutes for the usage line: none at all is "0 min", any use under a minute is "<1 min". */
+export function usageMinutes(minutes: number): string {
+  if (minutes > 0 && minutes < 0.5) return '<1 min';
+  return `${Math.round(minutes)} min`;
+}
+
 /** Read today's use again this often while a call is live. */
 const USAGE_REFRESH_MS = 30_000;
 
@@ -115,7 +121,7 @@ function VoiceCallControls({ deps, poppedOut, disclosure }: { deps?: () => Voice
       {shownError && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{shownError}</span>}
       {usage && (
         <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums" data-testid="voice-usage">
-          Today: {Math.round(usage.minutes)} min, about ${usage.dollars.toFixed(2)}
+          Today: {usageMinutes(usage.minutes)}, about ${usage.dollars.toFixed(2)}
         </span>
       )}
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />

@@ -6,7 +6,9 @@
  * handler (app-permissions.ts) allows an audio-only request only from a
  * window holding a live token, and the request uses it up. A token is bound
  * to one webContents id, is used once and expires after MIC_TOKEN_TTL_MS on
- * a monotonic clock. Nothing else grants the microphone.
+ * a monotonic clock (performance.now, which pauses while the computer sleeps,
+ * so time asleep doesn't count toward the 30 s). The token also goes when the
+ * window's page does (voice-handlers.ts). Nothing else grants the microphone.
  */
 
 /** How long a window has, after voice:prepare, to ask for the microphone. */

@@ -81,6 +81,36 @@ describe('voice:prepare', () => {
   });
 
   it.each([
+    ['a reload or navigation to another document', (s: NodeJS.EventEmitter) => s.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })],
+    ['the window closing', (s: NodeJS.EventEmitter) => s.emit('destroyed')],
+    ['its renderer going away', (s: NodeJS.EventEmitter) => s.emit('render-process-gone', {}, { reason: 'crashed' })],
+  ])('drops the token on %s, and the next page must prepare again', async (_name, leave) => {
+    const { event, sender } = senderEvent();
+    const id = (event.sender as unknown as { id: number }).id;
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    noteMicDecision(id, false);
+    leave(sender);
+    expect(hasMicToken(id, false)).toBe(false);
+    expect(sender.listenerCount('did-start-navigation')).toBe(0);
+    expect(sender.listenerCount('destroyed')).toBe(0);
+    expect(sender.listenerCount('render-process-gone')).toBe(0);
+    expect(await handlers.get(IPC.VOICE.MIC_STATUS)!(event)).toMatchObject({ clubhouse: 'none' });
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect(hasMicToken(id, false)).toBe(true);
+  });
+
+  it('keeps the token through a same-document navigation, and watches each page once', async () => {
+    const { event, sender } = senderEvent();
+    const id = (event.sender as unknown as { id: number }).id;
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    await handlers.get(IPC.VOICE.PREPARE)!(event);
+    expect(sender.listenerCount('did-start-navigation')).toBe(1);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+    expect(hasMicToken(id, false)).toBe(true);
+  });
+
+  it.each([
     ['voice is off', () => { gates.voice = false; }, 'off'],
     ['the disclosure is not accepted', () => { gates.disclosure = false; }, 'disclosure'],
   ] as const)('grants nothing when %s', async (_name, set, code) => {

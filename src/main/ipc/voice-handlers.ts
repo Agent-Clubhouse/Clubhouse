@@ -18,7 +18,7 @@ import {
   type VoiceMicStatus, type VoicePrepareResult, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
-import { grantMicToken, lastMicDecision } from '../services/voice/mic-token';
+import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
 import { appLog } from '../services/log-service';
 import { stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -45,6 +45,25 @@ let owner: { senderId: number; sessionId: string | null } | null = null;
 /** For tests: forget the owning window. */
 export function _resetVoiceOwnerForTesting(): void {
   owner = null;
+  tokenWatch.clear();
+}
+
+/** Windows whose page is watched so their microphone token goes when the page does. */
+const tokenWatch = new Set<number>();
+
+/**
+ * A window's microphone token goes when its page goes: closed, reloaded,
+ * navigated to another document or its renderer gone. A new page must call
+ * voice:prepare again. One watch per page.
+ */
+function revokeTokenOnLeave(sender: WebContents): void {
+  const id = sender.id;
+  if (tokenWatch.has(id)) return;
+  tokenWatch.add(id);
+  watchPageLeave(sender, () => {
+    tokenWatch.delete(id);
+    revokeMicToken(id);
+  });
 }
 
 /**
@@ -190,12 +209,17 @@ export function registerVoiceHandlers(): void {
   ));
   // The only way a window gets to ask for the microphone: voice on, its
   // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).
+  // SECURITY: voice:prepare must never be broker-eligible. When plugin
+  // isolation lands, no plugin, webview or brokered caller may reach this
+  // channel: it is what lets a window ask for the microphone. Only the app
+  // window itself (withHostSender) may call it.
   ipcMain.handle(IPC.VOICE.PREPARE, withHostSender(
     async (event): Promise<VoicePrepareResult> => {
       if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
       const { isVoiceDisclosureAccepted } = await import('../services/voice/disclosure');
       if (!isVoiceDisclosureAccepted()) return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
       grantMicToken(event.sender.id);
+      revokeTokenOnLeave(event.sender);
       return { ok: true };
     },
     IPC.VOICE.PREPARE,

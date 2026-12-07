@@ -6,7 +6,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { VOICE_DISPATCHER_FLAG, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
-import { VoiceControls } from './VoiceControls';
+import { VoiceControls, usageMinutes } from './VoiceControls';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
 const streams: FakeStream[] = [];
@@ -227,6 +227,16 @@ describe('VoiceControls usage', () => {
     usageToday = { minutes: 15, dollars: 0.65 };
     fireEvent.click(screen.getByTestId('voice-stop'));
     await waitFor(() => expect(screen.getByTestId('voice-usage')).toHaveTextContent('Today: 15 min, about $0.65'));
+  });
+
+  it('a few seconds of use read "<1 min", not "0 min"', async () => {
+    usageToday = { minutes: 0.2, dollars: 0.01 };
+    render(<VoiceControls />);
+    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: <1 min, about $0.01');
+  });
+
+  it.each([[0, '0 min'], [0.2, '<1 min'], [0.49, '<1 min'], [0.5, '1 min'], [12.4, '12 min']])('usageMinutes(%s) is %s', (minutes, text) => {
+    expect(usageMinutes(minutes)).toBe(text);
   });
 
   it('hides the line when the usage can\'t be read or is malformed', async () => {
