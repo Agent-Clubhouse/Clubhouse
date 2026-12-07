@@ -14,6 +14,13 @@ describe('clis-usage help in the new layout', () => {
       expect(topic('agents-clis-usage').title).toBe('CLIs and usage');
     });
 
+    it('describes plan limit bars as percent remaining (#4834)', () => {
+      const content = topic('agents-clis-usage').content;
+      expect(content).toContain('filled to the percent remaining');
+      expect(content).toContain('the share of the window still to go');
+      expect(content).not.toContain('percent used');
+    });
+
     it('covers accounts, model and context, changing the CLI, versions and Usage', () => {
       const content = topic('agents-clis-usage').content;
       for (const part of [
