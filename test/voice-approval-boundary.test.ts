@@ -190,8 +190,17 @@ describe('voice import graph', () => {
   });
 
   it('keeps the bridge and the session service on the VoiceBackend interface: neither imports a backend', async () => {
-    // GPT-Live's protocol, session and adapter, and the one module that picks a backend (the service's only way to one).
-    const backendModules = new Set(['live-session', 'live-protocol', 'live-redaction', 'gpt-live-backend'].map((m) => `${VOICE_DIR}/${m}`));
+    // A backend's own modules, by name: live-* (GPT-Live's protocol, session and redaction) and *-backend
+    // (an adapter). backend.ts is the interface and voice-backends.ts the one place a backend is picked.
+    const isBackendModule = (target: string): boolean => {
+      if (!target.startsWith(`${VOICE_DIR}/`)) return false;
+      const name = target.slice(VOICE_DIR.length + 1).replace(/\.ts$/, '');
+      if (name === 'backend' || name === 'voice-backends') return false;
+      return name.startsWith('live-') || name.endsWith('-backend');
+    };
+    expect(['live-session', 'live-protocol', 'live-redaction', 'live-anything-new', 'gpt-live-backend', 'other-family-backend']
+      .every((m) => isBackendModule(`${VOICE_DIR}/${m}`))).toBe(true);
+    expect(['backend', 'voice-backends', 'dispatcher-port', 'usage'].some((m) => isBackendModule(`${VOICE_DIR}/${m}`))).toBe(false);
     const seam = new Map<string, string[]>([
       [`${VOICE_DIR}/dispatcher-bridge.ts`, []],
       [`${VOICE_DIR}/voice-session-service.ts`, []],
@@ -205,7 +214,7 @@ describe('voice import graph', () => {
     }
     for (const [file, imports] of seam) {
       expect(imports.length, file).toBeGreaterThan(0);
-      expect(imports.filter((target) => backendModules.has(target)), file).toEqual([]);
+      expect(imports.filter(isBackendModule), file).toEqual([]);
     }
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
