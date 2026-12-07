@@ -122,13 +122,13 @@ export function registerVoiceHandlers(): void {
       if (claim) owner = claim;
       // A page that leaves while its session starts cancels the start; nothing is left to stop it.
       let pageLeft = false;
-      const offLeave = claim
+      const offLeave: () => void = claim
         ? watchPageLeave(event.sender, () => {
           pageLeft = true;
           if (owner === claim) owner = null;
           void voiceService().then((s) => s.stopVoiceSession('window_closed'));
         })
-        : () => undefined;
+        : (): void => undefined;
       try {
         const service = await voiceService();
         // The offer alone: no endpoint, dependency or credential comes from the renderer.
