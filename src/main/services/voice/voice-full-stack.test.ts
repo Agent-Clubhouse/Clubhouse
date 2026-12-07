@@ -246,6 +246,8 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
 
     // The person talks over the voice: the next line waits a full gap from then, and the work goes on.
     personSays('hold on, also check lint');
+    // GPT-Live answers them itself (full duplex), which is how the bridge knows they finished.
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'Okay.' });
     transport.tool('b2', 'Read', { file_path: '/repo/secret-notes.md' });
     await settle();
     vi.advanceTimersByTime(PROGRESS_GAP_MS - 1);

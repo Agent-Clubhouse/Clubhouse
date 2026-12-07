@@ -59,6 +59,9 @@ class FakeLive implements LiveSessionLike {
   hear(words: string) {
     for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
   }
+  say(words: string) {
+    for (const l of this.events) l({ type: 'session.output_transcript.delta', delta: words } as LiveServerEvent);
+  }
   ask(id: string, words: string) {
     for (const l of this.events) l({ type: 'session.input_transcript.delta', delta: words } as LiveServerEvent);
     for (const l of this.events) l({ type: 'session.delegation.created', delegationId: id, target: 'client' } as LiveServerEvent);
@@ -188,6 +191,9 @@ describe('over the real runtime and Claude driver', () => {
     // GPT-Live reports new words from the person: the adapter says speech started.
     live.hear('actually, wait');
     expect(timers).toHaveLength(3);
+    // GPT-Live answers them, so they have finished: the tick is re-armed for the same due time.
+    live.say('Sure.');
+    expect(timers).toHaveLength(4);
     nowMs = PROGRESS_FIRST_MS;
     timers[1]();
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);

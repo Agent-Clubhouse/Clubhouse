@@ -967,6 +967,7 @@ describe('barge-in: the person talks over the voice', () => {
     nowMs = 5_000;
     live.speechStarted();
     expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
+    live.say('Sure.');
     nowMs = PROGRESS_FIRST_MS;
     publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
@@ -974,6 +975,65 @@ describe('barge-in: the person talks over the voice', () => {
     fireTick();
     // The read seen after the person spoke is said; the command before it was forgotten.
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
+  });
+
+  describe('a progress line that comes due while the person speaks', () => {
+    async function talkingOverDueLine(): Promise<void> {
+      await ask('item_1', 'run the tests', 1);
+      live.speechStarted();
+      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't1', kind: 'execute', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      // The line comes due mid-utterance: held, nothing said or counted, and looked at again a gap later.
+      fireTick();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+      expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
+    }
+
+    it('is held, then said once as soon as the voice speaks again', async () => {
+      startBridge();
+      await talkingOverDueLine();
+      // New work while they still speak is held the same way.
+      publish(chatEvent('dispatcher-chat', 'tool_call', { toolCallId: 't2', kind: 'read', title: 'x', status: 'in_progress' } as never, sim.turn!));
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+      live.say('One moment.');
+      // Re-armed at once (it is overdue); the poll set while they spoke is gone.
+      expect(ticks().map((t) => t.ms)).toEqual([0]);
+      fireTick();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.reading]);
+      // Next one a full gap on: nothing doubled.
+      expect(ticks().map((t) => t.ms)).toEqual([PROGRESS_GAP_MS]);
+    });
+
+    it('is held, then said once when the person\'s next request is delegated', async () => {
+      startBridge();
+      await talkingOverDueLine();
+      live.hear('and lint');
+      live.delegate('item_2');
+      const due = timers.filter((t) => t.ms === 0 && !t.cleared);
+      expect(due).toHaveLength(1);
+      due[0].cleared = true;
+      due[0].fn();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, PROGRESS_LINES.running]);
+    });
+
+    it('stays held while they keep speaking, however many gaps pass', async () => {
+      startBridge();
+      await talkingOverDueLine();
+      fireTick();
+      fireTick();
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    });
+
+    it('does not hold the final answer or NEEDS_YOU_LINE: those are what the person waits for', async () => {
+      startBridge();
+      await ask('item_1', 'status', 1);
+      live.speechStarted();
+      endTurn('All quiet.');
+      expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'All quiet.']);
+      await ask('item_2', 'push it', 2);
+      live.speechStarted();
+      publish(permissionEvent('dispatcher-chat'));
+      expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]);
+    });
   });
 
   it('never cancels the Dispatcher\'s work: the delegation stays open, nothing is sent, and its answer still comes', async () => {
