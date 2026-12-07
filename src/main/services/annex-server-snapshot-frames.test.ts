@@ -778,7 +778,7 @@ describe('annex-server', () => {
         expect(vi.mocked(projectStore.list).mock.calls.length).toBe(before);
 
         annexServer.start();
-        await new Promise((r) => setTimeout(r, 50));
+        await waitForListeners();
         const ws = await connected();
         projectsChanged()();
         await vi.waitFor(() => expect(refreshes(ws)).toBe(1));
