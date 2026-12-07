@@ -3,7 +3,7 @@ import { Button } from '../../components/Button';
 import { SettingsField, SettingsSection, settingsInput, settingsLabel } from './SettingsLayout';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { remoteHumanLifetime, useRemoteHumanLifetime } from '../actions/remoteHumanLifetime';
-import { describeReceipt, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
+import { describeReceipt, refusalCode, ReviewedOperationError, runReviewedOperation } from '../remote/reviewed-operation';
 import { CLUBHOUSE_MCP_PART_ID } from '../../../shared/managed-agents-types';
 import { ACCESS_LEVELS } from '../../../shared/agent-access';
 import { SANDBOX_MODES, APPROVAL_POLICIES } from '../../../shared/execution-policy';
@@ -24,6 +24,8 @@ const blank = (): TemplateDraft => ({ name: '', description: '', setup: { blocks
 const consumerKey = (v: { projectId: string; agentId: string }) => JSON.stringify([v.projectId, v.agentId]);
 const ignore = (_busy: boolean) => {};
 const APPLIED_NOT_REFRESHED = 'The host applied this action, but the refresh failed. Check the original outcome to refresh again. Nothing will be sent again.';
+const PUSH_NOT_SENT = 'This push was not sent because its preview is no longer valid. Preview the push again before you apply it.';
+const REVIEW_NOT_SENT = 'This action was not sent because its review is no longer valid. Choose it again to start a new review.';
 /** No local managed hooks, provider catalog, dispatch, activation or tool approvals. */
 export function ManagedTemplatesField({ host, name, current = () => true, onBusy = ignore, api = port }: { host: string; name: string; current?(): boolean; onBusy?(value: boolean): void; api?: TemplatesPort }) {
   const [target, select] = useState<TemplateTarget>({}), identity = JSON.stringify(target), owner = useRef({ identity, token: Symbol() }), mounted = useRef(true), working = useRef(false);
@@ -80,20 +82,26 @@ export function ManagedTemplatesField({ host, name, current = () => true, onBusy
     let proposal = value;
     if (action === 'copy' && proposal.name === source.template?.name) { const names = new Set(source.templates.map(v => v.name.toLowerCase())); let wanted = `${proposal.name} copy`, index = 2; while (names.has(wanted.toLowerCase())) wanted = `${proposal.name} copy ${index++}`; proposal = { ...proposal, name: wanted }; }
     const change = prepared?.change ?? request(action, proposal);
+    // The client raises this code from submit only when it refuses the admission before the POST. The same code from a later status poll proves nothing about sending.
+    let notSent = false;
     try {
       const { admission, receipt } = await runReviewedOperation({ current: () => live(t),
         review: async () => { const admission = prepared?.admission ?? await api.review(host, change); if (!isTemplateAdmission(admission, change)) throw new Error('invalid'); return admission; },
         admitted: admission => { if (live(t)) setOriginal({ operation: admission.operation, action }); },
-        submit: admission => api.submit(host, target, admission), status: operation => api.status(host, target, operation),
+        submit: admission => api.submit(host, target, admission).catch((reason: unknown) => { notSent = refusalCode(reason) === 'managed_templates_transport_retired'; throw reason; }),
+        status: operation => api.status(host, target, operation),
       });
       await reconcile(t, { operation: admission.operation, action }, receipt);
-    } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, may have reached the host with no known outcome, or applied but not refreshed). Any original ID is kept; private error text never enters the view. */
+    } catch (reason) { /* telemetry-exempt: the message names only the stage (not sent, may have reached the host with no known outcome, or applied but not refreshed). Any original ID that may have been sent is kept; private error text never enters the view. */
       if (live(t)) {
         // The reviewed operation wraps its own failures, so anything else is the read after an applied receipt.
         const failed = reason instanceof ReviewedOperationError ? reason : undefined;
         const editable = !!failed && !failed.posted && ['managed_templates_invalid', 'managed_templates_name_taken', 'managed_templates_not_applied'].includes(failed.code ?? '');
-        if (editable) block(false);
+        // Nothing was sent, so there is no outcome to check. Drop the ID and keep the draft for a new review.
+        if (notSent) setOriginal(undefined);
+        if (editable || notSent) block(false);
         setError(!failed ? APPLIED_NOT_REFRESHED
+          : notSent ? (action === 'push' ? PUSH_NOT_SENT : REVIEW_NOT_SENT)
           : editable ? 'The host refused this draft. Check its name, parts and settings; your draft is still here.'
           : failed.posted ? 'This action may have reached the host. Its outcome is unknown. Check the original outcome; it will not be sent again.'
           : 'The host review did not finish, so this action was not sent. Read the host template again before you try again.');
