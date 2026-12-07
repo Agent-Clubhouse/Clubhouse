@@ -168,7 +168,7 @@ describe('checked-in message match baseline', () => {
     }
     // Lower these ceilings whenever the baseline shrinks; they must never rise.
     expect(keys.length).toBeLessThanOrEqual(29);
-    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(55);
+    expect(Object.values(baseline).reduce((sum, count) => sum + count, 0)).toBeLessThanOrEqual(54);
   });
 });
 
