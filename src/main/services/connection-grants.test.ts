@@ -819,7 +819,10 @@ describe('a wire the user draws (2026-11-09 defaults)', () => {
 });
 
 describe('a group project member’s switches follow the save (#5089)', () => {
-  const GP = 'gp-order';
+  // One id per test: a held save that a failing test never releases must not hold up the next test.
+  let GP = '';
+  let run = 0;
+  beforeEach(() => { GP = `gp-order-${++run}`; });
   const held = () => {
     let resolve!: () => void;
     const promise = new Promise<void>((done) => { resolve = done; });
