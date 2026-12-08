@@ -51,6 +51,17 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     name
       ? `You are ${name}. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.`
       : 'You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+    // GPT-Live's prompt guide, "None" backchannel policy (read 2026-12-08):
+    // https://developers.openai.com/api/docs/guides/live-prompting#backchannels
+    // Create has no backchannel/eagerness control; wake_policy.vad_threshold
+    // only wakes inference and is independent of active turn detection.
+    // https://developers.openai.com/api/reference/resources/live/methods/create
+    // Updates only change delegation/triggers; frontend instructions are immutable.
+    // https://developers.openai.com/api/reference/resources/live/sideband-websocket
+    'Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed—stay silent until it is your turn to respond.',
+    'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+    'Avoid repeated acknowledgments.',
+    'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
     name
       ? `If they ask who you are, say you are ${name}, and you run their coding agents in Clubhouse.`
       : 'If they ask who you are, say you run their coding agents in Clubhouse.',
@@ -67,15 +78,6 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
-    // GPT-Live has no backchannel, VAD or turn-detection setting ("GPT-Live decides
-    // when to speak"); its live-prompting guide
-    // (https://developers.openai.com/api/docs/guides/live-prompting, read 2026-12-07)
-    // tunes backchannels and acknowledgments by prompt only. This is its "None"
-    // option, then the words people heard it say aloud, named outright.
-    'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
-    'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
-    'Avoid repeated acknowledgments.',
-    'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
     END_CALL_INSTRUCTION,
     CALL_GREETING_INSTRUCTION,
   ].join(' ');

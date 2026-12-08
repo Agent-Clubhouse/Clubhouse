@@ -335,7 +335,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     // Never the role's name or its controller: those prime the model to speak of itself in the third person.
     expect(JSON.stringify(body)).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
     // Backchannels are set by prompt only: GPT-Live has no field for them.
-    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking. While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.');
+    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed—stay silent until it is your turn to respond. While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.');
     expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');
     expect(body.session.instructions).toContain('Keep listening while the person pauses to think.');
     expect(Object.keys(body.session)).not.toContain('wake_policy');

@@ -167,6 +167,10 @@ describe('startVoiceSession', () => {
     const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
     expect(instructions).toBe([
       'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed—stay silent until it is your turn to respond.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+      'Avoid repeated acknowledgments.',
+      'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
       'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
       'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
       FAKE_VOICE_INFO.delegationInstruction,
@@ -181,16 +185,22 @@ describe('startVoiceSession', () => {
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
-      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
-      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
-      'Avoid repeated acknowledgments.',
-      'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
       END_CALL_INSTRUCTION,
       CALL_GREETING_INSTRUCTION,
     ].join(' '));
     // Never the live-prompting template's default.
     expect(instructions).not.toMatch(/moderate backchannel/i);
     expect(instructions).not.toMatch(/Navi/);
+  });
+
+  it('puts the strict no-backchannel policy before delegation, keeping pauses silent', () => {
+    const instructions = voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper');
+    const policy = instructions.indexOf('Backchannel policy:');
+    expect(policy).toBeGreaterThan(0);
+    expect(policy).toBeLessThan(instructions.indexOf('Delegate everything else:'));
+    expect(instructions).toContain('Backchanneling is entirely disallowed—stay silent until it is your turn to respond.');
+    expect(instructions).toContain('While the person is talking or pausing, stay silent:');
+    expect(instructions).toContain('Never interrupt the person, including with acknowledgments or backchannels.');
   });
 
   it('leaves the name out when it is blank', () => {
