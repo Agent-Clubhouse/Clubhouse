@@ -344,7 +344,7 @@ describe('annex-server', () => {
           replaceOnDiscovery = true;
           await beforeEffect();
           effects++;
-          return { ok: true };
+          return { ok: true, message: '' };
         });
         const capabilities = receipt ? await call('GET', '/api/v1/operations/capabilities', phone) : null;
         const body = { ...(scope === 'agent' ? { agentId: 'selected', expectedWorktreePath: folder } : {}),
