@@ -11,6 +11,8 @@ import { useEffect, useRef } from 'react';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from '../voice/useAudioLevel';
 import { CALL_STATUS_TEXT } from '../voice/VoiceCallTimer';
+import { pillShowing } from '../voice/VoiceCallPill';
+import { useVoiceCallStore } from '../voice/voiceCallStore';
 import { CallIndicator, type CallIndicatorStatus } from '../voice/indicator/CallIndicator';
 import { remoteCallName } from './RemoteVoiceCallControls';
 import { remotePillShowing, remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
@@ -35,7 +37,10 @@ const button = 'w-8 h-8 flex-shrink-0 rounded-full grid place-items-center focus
 
 export function RemoteVoiceCallPill({ onReturn, levelDeps, reducedMotion }: Props) {
   const showing = useRemoteVoiceCallStore(remotePillShowing);
-  if (!showing) return null;
+  const remoteEnded = useRemoteVoiceCallStore((s) => s.call.phase === 'idle' && s.screen === 'ended');
+  const localLiveOrPill = useVoiceCallStore((s) => s.call.phase !== 'idle' || pillShowing(s));
+  // Show at most one pill: a live call (or an existing local pill) wins over an ended remote pill.
+  if (!showing || (remoteEnded && localLiveOrPill)) return null;
   return <Pill onReturn={onReturn} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
 }
 

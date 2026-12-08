@@ -1,4 +1,5 @@
 import { useDispatcherAgentId } from '../dispatcherStore';
+import { useRemoteVoiceCallStore } from '../voice-remote/remoteVoiceCallStore';
 import { useVoiceAvailable, useVoiceCallStore, voiceCall } from './voiceCallStore';
 
 /** A phone receiver, on the chat icons' 24px grid. */
@@ -24,16 +25,19 @@ export function VoiceCallButton({ agentId }: { agentId: string }) {
   const available = useVoiceAvailable();
   const dispatcherAgentId = useDispatcherAgentId();
   const phase = useVoiceCallStore((s) => s.call.phase);
+  const remoteLive = useRemoteVoiceCallStore((s) => s.call.phase !== 'idle');
   if (!available || !agentId || agentId !== dispatcherAgentId) return null;
   const idle = phase === 'idle';
+  const busyElsewhere = idle && remoteLive;
   const label = idle ? 'Start voice call' : 'Show voice call';
   return (
     <button
       type="button"
       onClick={idle ? voiceCall.begin : voiceCall.show}
+      disabled={busyElsewhere}
       aria-label={label}
-      title={label}
-      className={`w-[30px] h-[30px] rounded-lg grid place-items-center ${idle ? 'text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0' : 'bg-surface-1 text-ctp-text'}`}
+      title={busyElsewhere ? 'Another call is in progress' : label}
+      className={`w-[30px] h-[30px] rounded-lg grid place-items-center disabled:opacity-40 disabled:cursor-not-allowed ${idle ? 'text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0' : 'bg-surface-1 text-ctp-text'}`}
       data-testid="voice-call-button"
       data-phase={phase}
     >

@@ -20,6 +20,7 @@ import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { _resetLeadStoreForTesting, useLeadStore } from '../leadStore';
 import { useDispatcherStore } from '../dispatcherStore';
 import { RemoteDispatcherCall } from '../RemoteDispatcherCall';
+import { VoiceCallButton } from '../voice/VoiceCallButton';
 import { VoiceCallHost } from '../voice/VoiceCallHost';
 import { VoiceCallPill } from '../voice/VoiceCallPill';
 import { VoiceControls } from '../voice/VoiceControls';
@@ -271,5 +272,95 @@ describe('remote and local voice call persistence (#5259)', () => {
     await act(async () => { voiceCall.begin(); });
     expect(localStartSession).not.toHaveBeenCalled();
     expect(useVoiceCallStore.getState().call.phase).toBe('idle');
+  });
+
+  it('keeps Show chat hidden on transcript/mode events after an attention notice, and reopens only on a new attention notice', async () => {
+    render(
+      <>
+        <RemoteVoiceCallHost>
+          <RemoteVoiceCallPill onReturn={vi.fn()} />
+        </RemoteVoiceCallHost>
+        <RemoteDispatcherCall machine={MACHINE} />
+      </>,
+    );
+
+    fireEvent.click(await screen.findByTestId('remote-voice-call'));
+    await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
+
+    // First attention notice arrives, then user clicks Show chat to hide the overlay.
+    emitRemote({ type: 'voice.attention', sessionId: 'vs_1', kind: 'approval', agentId: 'docs' });
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+
+    // Subsequent transcript and mode events must NOT reopen the hidden overlay.
+    emitRemote({ type: 'voice.transcript', sessionId: 'vs_1', speaker: 'voice', delta: 'Still here.' });
+    emitRemote({ type: 'voice.mode', sessionId: 'vs_1', mode: 'standby' });
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+
+    // A NEW attention notice reopens the overlay.
+    emitRemote({ type: 'voice.attention', sessionId: 'vs_1', kind: 'approval', agentId: 'docs' });
+    expect(await screen.findByTestId('voice-call-overlay')).toBeInTheDocument();
+  });
+
+  it('disables other call buttons with a tooltip while a call is live', async () => {
+    const otherSat = { ...satellite(), id: 'sat-other', alias: 'Laptop', fingerprint: 'LAPTOP' };
+    useAnnexClientStore.setState({ satellites: [satellite(), otherSat] } as never);
+    render(
+      <>
+        <VoiceCallHost>
+          <VoiceCallPill pending={0} onExpand={vi.fn()} />
+        </VoiceCallHost>
+        <RemoteVoiceCallHost>
+          <RemoteVoiceCallPill onReturn={vi.fn()} />
+        </RemoteVoiceCallHost>
+        <VoiceCallButton agentId="disp_local" />
+        <RemoteDispatcherCall machine={MACHINE} />
+        <RemoteDispatcherCall machine="LAPTOP" />
+      </>,
+    );
+
+    const remoteButtons = await screen.findAllByTestId('remote-voice-call');
+    const localBtn = await screen.findByTestId('voice-call-button');
+    expect(localBtn).toBeEnabled();
+    expect(remoteButtons[1]).toBeEnabled();
+
+    // Start remote call on MACMINI -> local button and LAPTOP remote button disable with tooltip.
+    fireEvent.click(remoteButtons[0]);
+    await waitFor(() => expect(useRemoteVoiceCallStore.getState().call.phase).toBe('live'));
+    expect(localBtn).toBeDisabled();
+    expect(localBtn).toHaveAttribute('title', 'Another call is in progress');
+    const remainingRemoteBtn = screen.getByTestId('remote-voice-call');
+    expect(remainingRemoteBtn).toBeDisabled();
+    expect(remainingRemoteBtn).toHaveAttribute('title', 'Another call is in progress');
+  });
+
+  it('shows at most one pill: a live local call pill wins over an ended remote pill', async () => {
+    render(
+      <>
+        <VoiceCallHost>
+          <VoiceCallPill pending={0} onExpand={vi.fn()} />
+        </VoiceCallHost>
+        <RemoteVoiceCallHost>
+          <RemoteVoiceCallPill onReturn={vi.fn()} />
+        </RemoteVoiceCallHost>
+      </>,
+    );
+
+    // Put remote call into an ended-pill state (no view mounted, screen === 'ended').
+    act(() => {
+      useRemoteVoiceCallStore.setState({
+        machine: 'macmini',
+        peer: { name: 'Tael', computer: 'Mac Mini' },
+        screen: 'ended',
+        call: { ...useRemoteVoiceCallStore.getState().call, phase: 'idle', error: 'Mac Mini ended the call.' },
+      });
+    });
+    expect(await screen.findByTestId('remote-voice-call-pill')).toBeInTheDocument();
+
+    // Start a live local call (with no local view mounted -> local pill shows); ended remote pill must hide.
+    await act(async () => { voiceCall.begin(); });
+    await waitFor(() => expect(useVoiceCallStore.getState().call.phase).toBe('live'));
+    expect(screen.getByTestId('voice-call-pill')).toBeInTheDocument();
+    expect(screen.queryByTestId('remote-voice-call-pill')).toBeNull();
   });
 });

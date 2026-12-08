@@ -16,6 +16,7 @@ import { useAgentStore } from '../../../stores/agentStore';
 import { dispatcherAgentDisplayName, useDispatcherAgentId, useDispatcherStore } from '../dispatcherStore';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import { CALL_STATUS_TEXT, VoiceCallTimer, useVoiceCallStatus } from './VoiceCallTimer';
+import { useRemoteVoiceCallStore } from '../voice-remote/remoteVoiceCallStore';
 import { callScreenShowing, useVoiceCallStore, voiceCall, type VoiceCallShellState } from './voiceCallStore';
 import { CallIndicator } from './indicator/CallIndicator';
 
@@ -49,7 +50,10 @@ const button = 'w-8 h-8 flex-shrink-0 rounded-full grid place-items-center focus
 
 export function VoiceCallPill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   const showing = useVoiceCallStore(pillShowing);
-  if (!showing) return null;
+  const localEnded = useVoiceCallStore((s) => s.call.phase === 'idle' && s.screen === 'ended');
+  const remoteLive = useRemoteVoiceCallStore((s) => s.call.phase !== 'idle');
+  // Show at most one pill: a live remote call always wins over an ended local pill.
+  if (!showing || (localEnded && remoteLive)) return null;
   return <Pill pending={pending} onExpand={onExpand} levelDeps={levelDeps} reducedMotion={reducedMotion} />;
 }
 

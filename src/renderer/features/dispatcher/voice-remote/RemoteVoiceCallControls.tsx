@@ -17,6 +17,7 @@ import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
 import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
+import { useVoiceCallStore } from '../voice/voiceCallStore';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
 import type { VoiceDisclosureStore } from '../voice/VoiceDisclosure';
@@ -99,8 +100,11 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   const storeCall = useRemoteVoiceCallStore((s) => s.call);
   const storeScreen = useRemoteVoiceCallStore((s) => s.screen);
   const disclosureError = useRemoteVoiceCallStore((s) => s.disclosureError);
+  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
 
   const isThisMachine = activeMachine === normMachine;
+  const otherRemoteLive = storeCall.phase !== 'idle' && !isThisMachine;
+  const anotherCallLive = localLive || otherRemoteLive;
   const state = isThisMachine ? storeCall : IDLE_REMOTE_CALL;
   const shown = isThisMachine ? storeScreen : 'closed';
   const { phase, micLive, error, attention } = state;
@@ -125,7 +129,14 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="remote-voice-controls" data-machine={normMachine}>
       {phase === 'idle' ? (
-        <Button onClick={begin} disabled={whyNot.length > 0} data-testid="remote-voice-call">Call {peer.name}</Button>
+        <Button
+          onClick={begin}
+          disabled={whyNot.length > 0 || anotherCallLive}
+          title={anotherCallLive ? 'Another call is in progress' : undefined}
+          data-testid="remote-voice-call"
+        >
+          Call {peer.name}
+        </Button>
       ) : (
         <Button onClick={remoteVoiceCall.hangUp} data-testid="remote-voice-hang-up">{phase === 'starting' ? 'Cancel' : 'Hang up'}</Button>
       )}
