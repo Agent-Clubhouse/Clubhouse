@@ -1328,3 +1328,26 @@ describe('app-generated call context delivery', () => {
     } finally { context.cancel(); vi.useRealTimers(); }
   });
 });
+
+describe('one-voice delegation gating (#5252)', () => {
+  it('never delegates a conversational turn, delegates an action turn once, and speaks its answer through the voice', async () => {
+    startBridge();
+    // Conversational turn: voice answers directly, no delegation event -> chat model receives nothing.
+    live.emit({ type: 'transcript', speaker: 'person', delta: 'Hey, how are you?' });
+    live.emit({ type: 'transcript', speaker: 'voice', delta: 'Doing well, ready when you are.' });
+    await Promise.resolve();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+
+    // Action turn: voice delegates once -> chat model receives the request once and its reply comes back through voice.
+    live.emit({ type: 'transcript', speaker: 'person', delta: 'Check the build status.' });
+    live.delegate('act_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    expect(chat.sendMessage).toHaveBeenCalledWith(
+      [{ type: 'text', text: 'Check the build status.' }],
+      { source: 'voice', delivery: 'auto' },
+    );
+    endTurn('The build is **green**.');
+    expect(live.linesFor('act_1')).toEqual([CHECKING_LINE, 'The build is green.']);
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'act_1', text: 'The build is green.', kind: 'final' });
+  });
+});
