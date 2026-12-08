@@ -336,12 +336,11 @@ describe('approvals on the voice call screen', () => {
     expect(answerQuestion).toHaveBeenCalledTimes(1);
   });
 
-  it('Reduce Motion: the ring on the call screen is static', async () => {
+  it('Reduce Motion: the indicator on the call screen runs at its reduced cadence', async () => {
     await startCall();
     const ring = screen.getByTestId('voice-call-ring');
     expect(ring).toHaveAttribute('data-motion', 'reduced');
-    expect(screen.queryAllByTestId('voice-call-wave')).toHaveLength(0);
-    expect(screen.getByTestId('voice-call-ring-stroke').style.transform).toBe('');
+    expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-reduced-motion', 'true');
   });
 
   it('Mute disables the microphone track and the call stays live; Unmute sends audio again; neither answers the approval', async () => {
