@@ -267,3 +267,36 @@ describe('the host\'s events', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('my key is');
   });
 });
+
+describe('the host\'s voice availability', () => {
+  const AVAILABILITY = {
+    dispatcherId: 'disp', voice: { enabled: false, provider: 'GPT-Live', providerAvailable: false, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: ['key_missing', 'made_up'] },
+  };
+
+  it('is read fresh from the catalog each time, keeping only known reasons', async () => {
+    const host = fakeHost({ GET: { status: 200, body: { providers: [{ id: 'gpt-live', secret: KEY }], availability: AVAILABILITY } } });
+    const { c, log } = caller({}, host);
+    const first = await c.availability('MacMini');
+    expect(first).toEqual({ ok: true, availability: { ...AVAILABILITY, voice: { ...AVAILABILITY.voice, reasons: ['key_missing'] } } });
+    await c.availability(MACHINE);
+    expect(host.calls.map((x) => [x.machine, x.input.method, x.input.path])).toEqual([
+      [MACHINE, 'GET', '/api/v1/mobile/voice/catalog'], [MACHINE, 'GET', '/api/v1/mobile/voice/catalog'],
+    ]);
+    expectCleanLogs(log);
+  });
+
+  it('an unpaired or offline host, or voice off here, isn\'t asked', async () => {
+    for (const [overrides, code] of [[{ peerState: () => 'unpaired' as const }, 'not_paired'], [{ peerState: () => 'offline' as const }, 'unreachable'], [{ isVoiceEnabled: () => false }, 'off']] as const) {
+      const { c, host } = caller(overrides);
+      expect(await c.availability(MACHINE)).toEqual({ ok: false, code });
+      expect(host.request).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a refusal or an answer without the block says nothing about why', async () => {
+    const { c } = caller({}, fakeHost({ GET: { status: 401, body: { code: 'not_paired', message: 'x' } } }));
+    expect(await c.availability(MACHINE)).toEqual({ ok: false, code: 'not_paired' });
+    const { c: c2 } = caller({}, fakeHost({ GET: { status: 200, body: { dispatcherId: 'd', voice: AVAILABILITY.voice } } }));
+    expect(await c2.availability(MACHINE)).toEqual({ ok: false, code: 'bad_answer' });
+  });
+});

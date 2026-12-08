@@ -18,6 +18,8 @@ import { VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from '../eslint-r
 
 const root = path.resolve(__dirname, '..');
 const VOICE_DIR = 'src/main/services/voice';
+/** The phone voice broker drives voice from Annex; it is held to every rule the voice folder is. */
+const BROKER = 'src/main/services/annex-voice-broker.ts';
 const forbiddenImport = new RegExp(VOICE_FORBIDDEN_IMPORT_REGEX);
 const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$`);
 
@@ -25,6 +27,10 @@ const forbiddenName = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_P
 const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/chat',
   'src/shared/voice',
+  // The phone broker's wire contract (types, limits and fixed refusals).
+  'src/shared/voice-broker',
+  // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
+  'src/shared/voice-call-log',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
@@ -107,7 +113,17 @@ const exportsRule: Rule.RuleModule = {
 const ALLOWED_EXPORTS: Record<string, string[]> = {
   [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
+  // Start, renegotiate, hang up and the ends: no export answers anything.
+  [BROKER]: [
+    'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
+    'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+  ],
 };
+
+/** Every member of the broker's API, the whole surface the Annex server wires. */
+const BROKER_MEMBERS = [
+  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
 const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
@@ -116,7 +132,7 @@ const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
   create(context) {
     return {
-      'TSInterfaceDeclaration[id.name="VoiceDispatcherPort"] > TSInterfaceBody > *': (node: Rule.Node) => {
+      'TSInterfaceDeclaration[id.name=/^(VoiceDispatcherPort|AnnexVoiceBroker)$/] > TSInterfaceBody > *': (node: Rule.Node) => {
         const member = node as unknown as { type: string; key?: { type: string; name?: string }; computed?: boolean };
         const name = member.key?.type === 'Identifier' && !member.computed ? member.key.name : `<${member.type}>`;
         context.report({ node, message: `member:${name}` });
@@ -139,7 +155,7 @@ const graph = new ESLint({
   cwd: root,
   overrideConfigFile: path.join(root, 'eslint.config.mjs'),
   overrideConfig: [{
-    files: [`${VOICE_DIR}/**/*.ts`],
+    files: [`${VOICE_DIR}/**/*.ts`, BROKER],
     plugins: { 'voice-graph': { rules: { imports: importsRule, names: namesRule } } },
     rules: { 'voice-graph/imports': 'warn', 'voice-graph/names': 'warn' },
   }],
@@ -147,7 +163,7 @@ const graph = new ESLint({
 const real = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.mjs') });
 
 async function voiceSources() {
-  const results = await graph.lintFiles([path.join(root, VOICE_DIR)]);
+  const results = await graph.lintFiles([path.join(root, VOICE_DIR), path.join(root, BROKER)]);
   return results
     .map((r) => ({ ...r, file: path.relative(root, r.filePath).split(path.sep).join('/') }))
     .filter((r) => !/\.test\.ts$/.test(r.file));
@@ -162,7 +178,7 @@ describe('voice import graph', () => {
   it('finds the voice sources', async () => {
     const files = (await voiceSources()).map((r) => r.file);
     expect(files).toEqual(expect.arrayContaining([
-      `${VOICE_DIR}/dispatcher-bridge.ts`, `${VOICE_DIR}/dispatcher-port.ts`, `${VOICE_DIR}/live-session.ts`, `${VOICE_DIR}/voice-credentials.ts`,
+      `${VOICE_DIR}/dispatcher-bridge.ts`, `${VOICE_DIR}/dispatcher-port.ts`, `${VOICE_DIR}/live-session.ts`, `${VOICE_DIR}/voice-credentials.ts`, BROKER,
     ]));
   });
 
@@ -204,6 +220,7 @@ describe('voice import graph', () => {
     const seam = new Map<string, string[]>([
       [`${VOICE_DIR}/dispatcher-bridge.ts`, []],
       [`${VOICE_DIR}/voice-session-service.ts`, []],
+      [BROKER, []],
     ]);
     for (const result of await voiceSources()) {
       const imports = seam.get(result.file);
@@ -220,6 +237,7 @@ describe('voice import graph', () => {
     }
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
+    expect(seam.get(BROKER)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`, `${VOICE_DIR}/dispatcher-port`]));
   });
 
   it.each(['dispatcher-bridge.ts', 'voice-session-service.ts'])('sees a non-literal dynamic import in %s, so the seam check would fail on one', async (file) => {
@@ -237,7 +255,7 @@ describe('voice import graph', () => {
   });
 
   it('passes the real lint config with no boundary error', async () => {
-    const results = await real.lintFiles([path.join(root, VOICE_DIR)]);
+    const results = await real.lintFiles([path.join(root, VOICE_DIR), path.join(root, BROKER)]);
     const errors = results.flatMap((r) => r.messages.filter((m) => m.severity === 2).map((m) => `${path.relative(root, r.filePath)}:${m.line} ${m.ruleId} ${m.message}`));
     expect(errors).toEqual([]);
   });
@@ -255,6 +273,14 @@ describe('the port and the waiting count export only what voice needs', () => {
     const [result] = await exportsScan.lintFiles([path.join(root, `${VOICE_DIR}/dispatcher-port.ts`)]);
     const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();
     expect(members).toEqual(PORT_MEMBERS);
+  });
+
+  it('the phone broker exposes only start, renegotiate, hang-up, after-call reads, a heartbeat and ending calls: none answers anything', async () => {
+    const [result] = await exportsScan.lintFiles([path.join(root, BROKER)]);
+    expect(result.fatalErrorCount).toBe(0);
+    const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();
+    expect(members).toEqual(BROKER_MEMBERS);
+    expect(members.filter((m) => forbiddenName.test(m) || /answer|approv|grant|permission|respond|resolve/i.test(m))).toEqual([]);
   });
 });
 
@@ -302,6 +328,17 @@ describe('the voice ESLint block, through the real flat config', () => {
   ])('rejects %s', async (code) => {
     const messages = await lint(code);
     expect(messages.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);
+  });
+
+  it.each([
+    "import { answerGrantRequest } from './grant-request-answers';\nexport const f = () => answerGrantRequest;",
+    "import { x } from './annex-server';\nexport const y = x;",
+    "import { x } from './clubhouse-mcp/ask-first';\nexport const y = x;",
+    'export function f(rt: { respondPermission(a: string): void }) { rt.respondPermission("a"); }',
+    'export function f(rt: Record<string, () => void>, name: string) { rt[name](); }',
+  ])('holds the phone broker to the same block: rejects %s', async (code) => {
+    const messages = await lint(code, BROKER);
+    expect(messages.length).toBeGreaterThan(0);
   });
 
   it('allows the voice port and ordinary code', async () => {

@@ -29,8 +29,8 @@ vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosu
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
 import {
-  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
-  onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
+  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, onVoiceSessionEnded,
+  onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
@@ -174,6 +174,23 @@ describe('startVoiceSession', () => {
     const err = await startVoiceSession(OFFER).catch((e) => e);
     expect((err as VoiceServiceError).code).toBe('busy');
     expect(live.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('is busy while the phone voice broker has a call, and says when it has one itself', async () => {
+    let phoneCall = true;
+    setOtherVoiceBusy(() => phoneCall);
+    try {
+      const err = await startVoiceSession(OFFER).catch((e) => e);
+      expect((err as VoiceServiceError).code).toBe('busy');
+      expect(live.create).not.toHaveBeenCalled();
+      phoneCall = false;
+      live.create.mockResolvedValue(fakeSession());
+      expect(isVoiceSessionBusy()).toBe(false);
+      await startVoiceSession(OFFER);
+      expect(isVoiceSessionBusy()).toBe(true);
+    } finally {
+      setOtherVoiceBusy(null);
+    }
   });
 
   it('closes the session when attach fails and starts no bridge', async () => {

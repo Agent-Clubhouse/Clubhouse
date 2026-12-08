@@ -13,7 +13,7 @@
 import { ipcMain, type WebContents } from 'electron';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceMediaOffer, type VoiceMediaOffer } from '../../shared/voice';
-import type { RemoteVoiceRestartResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
+import type { RemoteVoiceAvailabilityResult, RemoteVoiceRestartResult, RemoteVoiceStartResult, RemoteVoiceEventNotice } from '../../shared/voice-remote';
 import { RemoteVoiceCaller, type RemoteVoiceDeps } from '../services/annex-voice-remote';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostValidatedArgs } from './validation';
@@ -111,6 +111,11 @@ export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
       return result;
     },
     IPC.VOICE_REMOTE.START,
+  ));
+  ipcMain.handle(IPC.VOICE_REMOTE.AVAILABILITY, withHostValidatedArgs(
+    [stringArg({ maxLength: 256 })],
+    async (_event, machine): Promise<RemoteVoiceAvailabilityResult> => (await getCaller()).availability(machine),
+    IPC.VOICE_REMOTE.AVAILABILITY,
   ));
   ipcMain.handle(IPC.VOICE_REMOTE.STOP, withHostValidatedArgs(
     [stringArg({ maxLength: 128 })],

@@ -17,15 +17,15 @@
  */
 import { randomUUID } from 'crypto';
 import {
-  REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
+  REMOTE_VOICE_CATALOG_PATH, REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, availabilityFromCatalog, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
   isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceOfferPath, remoteVoiceSessionPath,
-  type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
+  type RemoteVoiceAvailabilityResult, type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
 
 export interface RemoteVoiceRequest {
-  method: 'POST' | 'DELETE' | 'PUT';
+  method: 'GET' | 'POST' | 'DELETE' | 'PUT';
   path: string;
   body?: string;
   headers?: Record<string, string>;
@@ -56,6 +56,8 @@ const START_TIMEOUT_MS = 20_000;
 const STOP_TIMEOUT_MS = 10_000;
 /** The answer is at most an SDP plus a little JSON. */
 const MAX_RESPONSE = VOICE_OFFER_MAX_CHARS + 4_096;
+/** The catalog: providers with their voices, and the availability block. */
+const CATALOG_MAX = 256 * 1024;
 
 interface Session {
   machine: string;
@@ -131,6 +133,30 @@ export class RemoteVoiceCaller {
     return { ok: true, sessionId: parsed.sessionId, answerSdp: parsed.answerSdp, expiresAt: parsed.expiresAt };
   }
 
+  /**
+   * Whether the host's Dispatcher would take a call from this computer now:
+   * read fresh from the host's catalog every time, never kept. Advisory; a
+   * start is checked again there.
+   */
+  async availability(machine: string): Promise<RemoteVoiceAvailabilityResult> {
+    const machineKey = machine.toLowerCase();
+    if (!this.deps.isVoiceEnabled()) return { ok: false, code: 'off' };
+    const peer = this.deps.peerState(machineKey);
+    if (peer === 'unpaired') return { ok: false, code: 'not_paired' };
+    if (peer === 'offline') return { ok: false, code: 'unreachable' };
+    let response: { status: number; body: Buffer };
+    try {
+      response = await this.deps.request(machineKey, { method: 'GET', path: REMOTE_VOICE_CATALOG_PATH, timeoutMs: STOP_TIMEOUT_MS, maxResponseBytes: CATALOG_MAX });
+    } catch (err) {
+      // telemetry-exempt: answered as 'unreachable'; only the error's kind is logged.
+      this.deps.log('info', 'Remote voice availability unreadable', { machine: machineKey, kind: errorKind(err) });
+      return { ok: false, code: 'unreachable' };
+    }
+    if (response.status < 200 || response.status >= 300) return { ok: false, code: refusalCode(response) };
+    const availability = availabilityFromCatalog(parseJson(response.body));
+    return availability ? { ok: true, availability } : { ok: false, code: 'bad_answer' };
+  }
+
   /** Hangs up: DELETE on the host. Only the owner's own session. Never throws. */
   async stop(owner: RemoteVoiceOwner, sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
@@ -149,7 +175,7 @@ export class RemoteVoiceCaller {
     let response: { status: number; body: Buffer };
     try {
       response = await this.deps.request(session.machine, {
-        method: 'PUT', path: remoteVoiceOfferPath(sessionId), body: JSON.stringify({ offerSdp }),
+        method: 'PUT', path: remoteVoiceOfferPath(sessionId), body: JSON.stringify({ sessionId, offerSdp }),
         headers: { 'content-type': 'application/json' }, timeoutMs: START_TIMEOUT_MS, maxResponseBytes: MAX_RESPONSE,
       });
     } catch (err) {

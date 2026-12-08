@@ -12,7 +12,8 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
-import type { RemoteVoicePeer } from '../../../../shared/voice-remote';
+import { VOICE_DISCLOSURE_VERSION } from '../../../../shared/voice';
+import { remoteVoiceWhyNot, type RemoteVoiceAvailabilityResult, type RemoteVoicePeer } from '../../../../shared/voice-remote';
 import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
@@ -33,6 +34,8 @@ export interface RemoteVoiceCallControlsProps {
    */
   approvals?: (args: { attention: boolean; showChat: () => void }) => ReactNode;
   deps?: () => RemoteVoiceCallDeps;
+  /** Reads the host's catalog availability; main's, unless a test gives one. */
+  readAvailability?: (machine: string) => Promise<RemoteVoiceAvailabilityResult>;
   disclosure?: VoiceDisclosureStore;
   levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
@@ -51,10 +54,40 @@ export function RemoteVoiceCallControls(props: RemoteVoiceCallControlsProps) {
 
 type ScreenState = 'closed' | 'shown' | 'hidden' | 'ended';
 
-function Controls({ machine, peer, agent, approvals, deps, disclosure, levelDeps, reducedMotion }: RemoteVoiceCallControlsProps) {
+/**
+ * Why the host's Dispatcher can't take a call now, as the host's catalog says,
+ * read fresh when the controls show, when the window regains focus and after
+ * each call. Never inferred here and never kept beyond the next read: an
+ * unreadable catalog says nothing, and a start is checked on the host anyway.
+ */
+function useWhyNot(machine: string, peer: RemoteVoicePeer, phase: RemoteVoicePhase, read: (machine: string) => Promise<RemoteVoiceAvailabilityResult>): string[] {
+  const [lines, setLines] = useState<string[]>([]);
+  const peerRef = useRef(peer);
+  peerRef.current = peer;
+  useEffect(() => {
+    if (phase !== 'idle') return;
+    let live = true;
+    const refresh = () => {
+      Promise.resolve()
+        .then(() => read(machine))
+        .then((result) => { if (live) setLines(result?.ok === true ? remoteVoiceWhyNot(result.availability, peerRef.current, VOICE_DISCLOSURE_VERSION) : []); })
+        // telemetry-exempt: availability is advisory; without it the call button stays and the host decides.
+        .catch(() => { if (live) setLines([]); });
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => { live = false; window.removeEventListener('focus', refresh); };
+  }, [machine, phase, read]);
+  return lines;
+}
+
+const mainAvailability = (machine: string) => window.clubhouse.voiceRemote.availability(machine);
+
+function Controls({ machine, peer, agent, approvals, deps, readAvailability, disclosure, levelDeps, reducedMotion }: RemoteVoiceCallControlsProps) {
   const audio = useRef<HTMLAudioElement | null>(null);
   const { state, start, hangUp: hangUpCall } = useRemoteVoiceCall(machine, peer, deps ?? (() => browserRemoteVoiceDeps(() => audio.current)));
   const { phase, micLive, error, code, attention } = state;
+  const whyNot = useWhyNot(machine, peer, phase, readAvailability ?? mainAvailability);
   const store = useRef(disclosure ?? browserVoiceDisclosure()).current;
   const [asking, setAsking] = useState(false);
   const [disclosureError, setDisclosureError] = useState<string | null>(null);
@@ -110,9 +143,14 @@ function Controls({ machine, peer, agent, approvals, deps, disclosure, levelDeps
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="remote-voice-controls" data-machine={machine}>
       {phase === 'idle' ? (
-        <Button onClick={begin} data-testid="remote-voice-call">Call {peer.name}</Button>
+        <Button onClick={begin} disabled={whyNot.length > 0} data-testid="remote-voice-call">Call {peer.name}</Button>
       ) : (
         <Button onClick={hangUp} data-testid="remote-voice-hang-up">{phase === 'starting' ? 'Cancel' : 'Hang up'}</Button>
+      )}
+      {phase === 'idle' && whyNot.length > 0 && (
+        <span className="flex flex-col text-xs text-ctp-subtext0" role="status" data-testid="remote-voice-why-not">
+          {whyNot.map((line) => <span key={line}>{line}</span>)}
+        </span>
       )}
       {phase === 'starting' && <span className="text-xs text-ctp-subtext0" role="status">Calling {peer.computer}</span>}
       {phase === 'reconnecting' && <span className="text-xs text-ctp-subtext0" role="status" data-testid="remote-voice-reconnecting">Reconnecting</span>}

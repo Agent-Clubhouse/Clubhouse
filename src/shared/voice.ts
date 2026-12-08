@@ -13,6 +13,14 @@
 /** The preview-only experimental flag. Off unless turned on. */
 export const VOICE_DISPATCHER_FLAG = 'voiceDispatcher';
 
+/**
+ * Host setting: "Allow calls from paired devices". Off unless turned on, and
+ * only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
+ * computer calling this one's Dispatcher is refused as voice_off and a call
+ * in progress ends (voice.ended revoked).
+ */
+export const VOICE_REMOTE_CALLS_FLAG = 'voiceRemoteCalls';
+
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
 

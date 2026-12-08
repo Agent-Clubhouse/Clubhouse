@@ -41,8 +41,8 @@ describe('remote voice wire shapes', () => {
   });
 
   it('checks a start request and result', () => {
-    expect(isRemoteVoiceStartRequest({ offerSdp: 'v=0\r\n', clientSessionId: 'c1', disclosureVersion: 2 })).toBe(true);
-    expect(isRemoteVoiceStartRequest({ offerSdp: 'v=0\r\n', clientSessionId: 'c1', disclosureVersion: 2, key: 'x' })).toBe(false);
+    expect(isRemoteVoiceStartRequest({ offerSdp: 'v=0\r\n', clientSessionId: 'client_session_0001', disclosureVersion: 2 })).toBe(true);
+    expect(isRemoteVoiceStartRequest({ offerSdp: 'v=0\r\n', clientSessionId: 'client_session_0001', disclosureVersion: 2, key: 'x' })).toBe(false);
     expect(isRemoteVoiceStartResult({ ok: false, code: 'busy' })).toBe(true);
     expect(isRemoteVoiceStartResult({ ok: false, code: 'busy', message: 'x' })).toBe(false);
   });

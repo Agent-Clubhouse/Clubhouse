@@ -4670,7 +4670,7 @@ export function setRemoteVoiceFrameHandler(handler: ((machine: string, type: str
  */
 export async function requestRemoteVoice(
   machine: string,
-  input: { method: 'POST' | 'DELETE' | 'PUT'; path: string; body?: string; headers?: Record<string, string>; timeoutMs: number; maxResponseBytes: number },
+  input: { method: 'GET' | 'POST' | 'DELETE' | 'PUT'; path: string; body?: string; headers?: Record<string, string>; timeoutMs: number; maxResponseBytes: number },
 ): Promise<{ status: number; body: Buffer }> {
   if (input.method === 'PUT') throw new Error('renegotiate_unsupported');
   const response = await requestSatelliteRaw(machine, { ...input, method: input.method });

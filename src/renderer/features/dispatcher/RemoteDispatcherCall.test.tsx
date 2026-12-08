@@ -9,7 +9,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DispatcherLeadState } from '../../../shared/dispatcher-lead';
 import type { MobileGrantRequest } from '../../../shared/mobile-control';
-import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer } from '../../../shared/voice';
+import { VOICE_DISCLOSURE_VERSION, VOICE_DISPATCHER_FLAG, type VoiceMediaOffer } from '../../../shared/voice';
 import type { RemoteVoiceEvent, RemoteVoiceEventNotice, RemoteVoiceStartResult } from '../../../shared/voice-remote';
 import { useAnnexClientStore } from '../../stores/annexClientStore';
 import { _resetLeadStoreForTesting, useLeadStore } from './leadStore';
@@ -46,6 +46,9 @@ const streams: FakeStream[] = [];
 const start = vi.fn(async (_m: string, _o: VoiceMediaOffer, _r?: string): Promise<RemoteVoiceStartResult> => ({ ok: true, sessionId: 'vs_1', answerSdp: FAKE_ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' }));
 const stop = vi.fn(async () => undefined);
 const answerRemoteApproval = vi.fn(async () => undefined);
+type Availability = Awaited<ReturnType<typeof window.clubhouse.voiceRemote.availability>>;
+const AVAILABLE: Availability = { ok: true, availability: { dispatcherId: 'disp', voice: { enabled: true, provider: 'GPT-Live', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [] } } };
+const availability = vi.fn(async (_machine: string): Promise<Availability> => AVAILABLE);
 
 function emit(event: RemoteVoiceEvent) {
   act(() => { for (const l of [...eventListeners]) l({ machine: MACHINE.toLowerCase(), event }); });
@@ -60,6 +63,8 @@ beforeEach(() => {
   start.mockClear();
   stop.mockClear();
   answerRemoteApproval.mockClear();
+  availability.mockReset();
+  availability.mockImplementation(async () => AVAILABLE);
   vi.stubGlobal('crypto', webcrypto);
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; }) } });
   vi.stubGlobal('RTCPeerConnection', FakePeer);
@@ -75,7 +80,7 @@ beforeEach(() => {
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
   };
   w.clubhouse.voiceRemote = {
-    start, stop, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
+    start, stop, availability, restart: vi.fn(async () => ({ ok: false, code: 'renegotiate_unsupported' })),
     onEvent: (l: (n: RemoteVoiceEventNotice) => void) => { eventListeners.add(l); return () => { eventListeners.delete(l); }; },
   };
   w.clubhouse.dispatcher = { ...w.clubhouse.dispatcher, answerRemoteApproval, getLead: vi.fn(async () => LEAD) };
@@ -158,6 +163,44 @@ describe('calling another computer\'s Dispatcher', () => {
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'ended');
     expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Mac Mini stopped allowing calls from this computer.');
     expect(stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('why the host can\'t take a call', () => {
+  const unavailable = (reasons: string[], disclosureVersion = VOICE_DISCLOSURE_VERSION): Availability => ({
+    ok: true,
+    availability: { dispatcherId: 'disp', voice: { enabled: reasons.length === 0, provider: 'GPT-Live', providerAvailable: !reasons.includes('key_missing'), allowPairedCalls: !reasons.includes('calls_from_devices_off'), disclosureVersion, reasons: reasons as never } },
+  });
+
+  it('shows the host\'s own reasons and holds the call, from a fresh read', async () => {
+    availability.mockResolvedValue(unavailable(['calls_from_devices_off', 'key_missing']));
+    render(<RemoteDispatcherCall machine={MACHINE} />);
+    const why = await screen.findByTestId('remote-voice-why-not');
+    expect(why).toHaveTextContent("Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.");
+    expect(why).toHaveTextContent('Mac Mini has no OpenAI key for voice.');
+    expect(screen.getByTestId('remote-voice-call')).toBeDisabled();
+    expect(availability).toHaveBeenCalledWith('macmini');
+
+    // Fixed on the host: the next read (window focus) clears it. Nothing is kept from before.
+    availability.mockResolvedValue(AVAILABLE);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(screen.queryByTestId('remote-voice-why-not')).toBeNull());
+    expect(screen.getByTestId('remote-voice-call')).toBeEnabled();
+  });
+
+  it('a host showing different voice terms says so', async () => {
+    availability.mockResolvedValue(unavailable([], VOICE_DISCLOSURE_VERSION + 1));
+    render(<RemoteDispatcherCall machine={MACHINE} />);
+    expect(await screen.findByTestId('remote-voice-why-not')).toHaveTextContent('show different voice terms');
+  });
+
+  it('an unreadable catalog infers nothing: the call is offered and the host decides', async () => {
+    availability.mockResolvedValue({ ok: false, code: 'unreachable' });
+    render(<RemoteDispatcherCall machine={MACHINE} />);
+    await waitFor(() => expect(availability).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByTestId('remote-voice-why-not')).toBeNull();
+    expect(screen.getByTestId('remote-voice-call')).toBeEnabled();
   });
 });
 

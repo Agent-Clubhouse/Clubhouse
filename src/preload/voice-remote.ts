@@ -1,7 +1,7 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import type { VoiceMediaOffer } from '../shared/voice';
-import type { RemoteVoiceEventNotice, RemoteVoiceRestartResult, RemoteVoiceStartResult } from '../shared/voice-remote';
+import type { RemoteVoiceAvailabilityResult, RemoteVoiceEventNotice, RemoteVoiceRestartResult, RemoteVoiceStartResult } from '../shared/voice-remote';
 
 /**
  * Experimental voice calls to another paired computer's Dispatcher. Only the
@@ -16,6 +16,9 @@ export const voiceRemote = {
         ? ipcRenderer.invoke(IPC.VOICE_REMOTE.START, String(machine), offer)
         : ipcRenderer.invoke(IPC.VOICE_REMOTE.START, String(machine), offer, String(resumeOf));
     },
+    /** Whether that computer's Dispatcher would take a call now, read fresh. Advisory. */
+    availability: (machine: string): Promise<RemoteVoiceAvailabilityResult> =>
+      ipcRenderer.invoke(IPC.VOICE_REMOTE.AVAILABILITY, String(machine)),
     stop: (sessionId: string): Promise<void> =>
       ipcRenderer.invoke(IPC.VOICE_REMOTE.STOP, String(sessionId)),
     restart: (sessionId: string, media: VoiceMediaOffer): Promise<RemoteVoiceRestartResult> =>

@@ -1065,6 +1065,7 @@ export function createBridgeMock() {
     },
     voiceRemote: {
       start: async () => ({ ok: false as const, code: 'off' as const }),
+      availability: async () => ({ ok: false as const, code: 'off' as const }),
       stop: asyncNoop,
       restart: async () => ({ ok: false as const, code: 'session_gone' as const }),
       onEvent: () => () => {},
