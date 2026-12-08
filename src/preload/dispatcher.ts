@@ -8,6 +8,7 @@ import type { DispatcherPersonality } from '../shared/dispatcher-personality';
 import type { DispatcherSetupInput, TryItOutRequest, TryItOutResult } from '../shared/dispatcher-setup';
 import type { ConnectableAgent, ForgetEverythingResult } from '../shared/dispatcher-settings-page';
 import type { DispatcherTeaching } from '../shared/dispatcher-teaching';
+import type { CallLogRead } from '../shared/chat/events';
 import type { DispatcherUsageSplit } from '../shared/dispatcher-usage';
 import type { DispatcherLeadState } from '../shared/dispatcher-lead';
 import type { DispatcherPresenceSnapshot } from '../shared/dispatcher-presence';
@@ -109,6 +110,8 @@ export const dispatcher = {
     },
     /** Its controller helpers for the sidebar's Helpers row: name, task, state and time in it. Not debug-gated. */
     helperSummaries: (): Promise<DispatcherHelperSummary[]> => ipcRenderer.invoke(IPC.DISPATCHER.HELPER_SUMMARIES),
+    /** A voice call card's View transcript: the stored call log page (calls/ only). Read-only. */
+    readCallLog: (page: string): Promise<CallLogRead> => ipcRenderer.invoke(IPC.DISPATCHER.READ_CALL_LOG, page),
     /**
      * The Dispatcher inspector (#3912): read-only, local only. Main refuses each
      * call unless Dispatcher debug is on, so these reject with

@@ -1153,6 +1153,7 @@ export function createBridgeMock() {
       clearChat: async () => ({ cleared: 'now' as const }),
       startFresh: async () => ({ work: 'now' as const }),
       forgetEverything: async () => ({ removed: 1, heldNews: 0 }),
+      readCallLog: async (page) => ({ page, text: '', truncated: false }),
       getUsage: async () => ({ day: '2026-11-08', conversations: emptyUsageTotals(), background: emptyUsageTotals() }),
       listConnectableAgents: async () => [],
       setBehavior: async () => DISPATCHER_OFF,

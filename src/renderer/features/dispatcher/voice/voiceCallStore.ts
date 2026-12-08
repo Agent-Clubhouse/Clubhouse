@@ -4,7 +4,7 @@
  * here for the window's lifetime; the Dispatcher view, the composer's call
  * button and the call pill only read this store and call its actions.
  * Opening another view never ends a call: only Hang up, main's notice that the
- * session ended, a failed connection, voice being turned off, or the window
+ * session ended, a failed connection, the Dispatcher stopping, voice being turned off, or the window
  * going away does.
  */
 import { create } from 'zustand';
@@ -49,6 +49,7 @@ const INITIAL: VoiceCallShellState = {
 export const useVoiceCallStore = create<VoiceCallShellState>(() => ({ ...INITIAL }));
 
 const TURNED_OFF = 'Voice ended because it or the Dispatcher was turned off.';
+const DISPATCHER_STOPPED = 'Voice ended because the Dispatcher stopped.';
 
 interface Owner {
   call: VoiceCall;
@@ -148,6 +149,11 @@ export const voiceCall = {
   turnedOff(): void {
     if (!owner || owner.call.getState().phase === 'idle') return;
     owner.call.stop(TURNED_OFF);
+  },
+  /** The Dispatcher chat stopped outside a settings save: end the call and say why. */
+  dispatcherStopped(): void {
+    if (!owner || owner.call.getState().phase === 'idle') return;
+    owner.call.stop(DISPATCHER_STOPPED);
   },
   /** Back to the chat; the call goes on, in the pill. */
   hide(): void {

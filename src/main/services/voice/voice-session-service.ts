@@ -26,6 +26,7 @@ import { stopVoiceSample } from './voice-preview';
 import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
+import { END_CALL_INSTRUCTION, VoiceEndCall } from './voice-end-call';
 
 const NS = 'voice:bridge';
 
@@ -70,6 +71,7 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
     'Avoid repeated acknowledgments.',
     'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+    END_CALL_INSTRUCTION,
     CALL_GREETING_INSTRUCTION,
   ].join(' ');
 }
@@ -195,9 +197,16 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     }
     const callLog = followCall(session.id);
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
-    const bridge = new VoiceDispatcherBridge(session, port, {
+    // Hanging up by voice ends through stopVoiceSession, like the red button. It gets no port: it can't send or answer anything.
+    const endCall: VoiceEndCall = new VoiceEndCall(session, {
+      pendingRequests: (): number => bridge.pending.length,
+      waitingOnPerson: () => port.waitingOnPerson() !== null,
+      end: () => { void stopVoiceSession('stopped', session.id); },
+    });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
     });
     const current: Active = { session, bridge, meter, callLog, ended: false, release };

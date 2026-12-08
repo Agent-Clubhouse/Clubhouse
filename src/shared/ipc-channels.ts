@@ -990,6 +990,8 @@ export const IPC = {
     INSPECT_SCRIBE_DETAIL: 'dispatcher:inspect-scribe-detail',
     /** The Dispatcher's controller helpers for the sidebar's Helpers row: name, task, state and time in it, waiting taps. Not debug-gated. */
     HELPER_SUMMARIES: 'dispatcher:helper-summaries',
+    /** A voice call's stored log (`page`, under memory calls/ or archive/calls/ only), for the call card's View transcript. Read-only. */
+    READ_CALL_LOG: 'dispatcher:read-call-log',
   },
   HOOK_SERVER: {
   },
