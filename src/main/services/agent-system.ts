@@ -182,6 +182,8 @@ export interface SpawnAgentParams extends ExecutionPolicy {
   beforeInput?: () => void;
   /** Told where the start ended up and whether it resumed, once the runtime has started (#4619). */
   onOutcome?: (outcome: SpawnOutcome) => void;
+  /** Main-only: receives this exact launch attempt's resolved access, independent of SpawnOutcome (#5260). */
+  onLaunchAccess?: (launchAccess: LaunchAccess) => void;
   /** Main-only: marks a safe-point Auto failover wake so saved CLI model/effort/context are not bled across providers (#4766). */
   autoFailoverSwitch?: boolean;
   /** Main-only: marks that helper Auto wake re-routing already ran for this launch (e.g. from start_helper or wake_helper). */
@@ -209,8 +211,6 @@ export interface SpawnOutcome {
   notStarted?: 'start_failed' | 'cancelled';
   /** With `start_failed`: the reason the agent shows, in the user's words. */
   failure?: string;
-  /** The final effective launch access applied by spawnAgent, captured before exit can untrack it (#5260). */
-  launchAccess?: LaunchAccess;
 }
 
 export function isHeadlessAgent(agentId: string): boolean {
@@ -542,8 +542,8 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         ...(extra.terminalFallback && { terminalFallback: extra.terminalFallback }),
         ...(extra.notStarted && { notStarted: extra.notStarted }),
         ...(extra.failure && { failure: extra.failure }),
-        ...(launchAccess && { launchAccess }),
       });
+      if (launchAccess) inParams.onLaunchAccess?.(launchAccess);
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
   };
   assertDispatcherCanStart(params);

@@ -614,7 +614,8 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
       ...fields,
     } as never);
     mockMcpWaitReady.mockResolvedValue(23456);
-    let outcome: { launchAccess?: { access?: string; freeAgentMode: boolean } } | undefined;
+    let outcome: Record<string, unknown> | undefined;
+    let reportedLaunchAccess: { access?: string; freeAgentMode: boolean } | undefined;
     try {
       await spawnAgent({
         agentId: 'agent-1',
@@ -622,11 +623,13 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
         cwd: '/project/worktree',
         kind: 'durable',
         orchestrator: 'antigravity-cli',
-        onOutcome: (o) => { outcome = o; },
+        onOutcome: (o) => { outcome = o as unknown as Record<string, unknown>; },
+        onLaunchAccess: (a) => { reportedLaunchAccess = a; },
       });
       expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
       expect(mockPtySpawn.mock.calls[0][3]).not.toContain('--dangerously-skip-permissions');
-      expect(outcome?.launchAccess).toMatchObject({ access: expectedAccess, freeAgentMode: false });
+      expect(reportedLaunchAccess).toMatchObject({ access: expectedAccess, freeAgentMode: false });
+      expect(outcome).not.toHaveProperty('launchAccess');
     } finally {
       mockGetDurableConfig.mockReturnValue(null);
       mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));

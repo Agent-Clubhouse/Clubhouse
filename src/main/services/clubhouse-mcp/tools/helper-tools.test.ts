@@ -311,6 +311,7 @@ import { CLUBHOUSE_MCP_PART_ID } from '../../../../shared/managed-agents-types';
 /** The orchestrator's live launch access, the ceiling the policy mock ranks against. */
 let live: AgentLaunchAccess;
 const setLiveAccess = (value: AgentLaunchAccess) => { live = value; };
+const getLiveAccess = () => live;
 
 const PROJECT = path.join(path.sep, 'tmp', 'project');
 /** Another registered project, in another repository (#2515). */
@@ -426,19 +427,20 @@ beforeEach(() => {
     freeAgentMode?: boolean;
     permissionMode?: 'auto' | 'skip-all';
     access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
-    onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean; launchAccess?: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' } }) => void;
+    onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+    onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
   }) => {
     running.add(params.agentId);
+    if (params.freeAgentMode !== undefined) {
+      params.onLaunchAccess?.({
+        freeAgentMode: params.freeAgentMode,
+        ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+        ...(params.access !== undefined && { access: params.access }),
+      });
+    }
     params.onOutcome?.({
       runtime: 'chat',
       resumed: !!params.resume,
-      ...(params.freeAgentMode !== undefined && {
-        launchAccess: {
-          freeAgentMode: params.freeAgentMode,
-          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
-          ...(params.access !== undefined && { access: params.access }),
-        },
-      }),
     });
   });
   // With waitForExit, killAgent resolves once the process is gone.
@@ -1910,7 +1912,8 @@ describe('start_helper cli "auto" (#2671)', () => {
         freeAgentMode?: boolean;
         permissionMode?: 'auto' | 'skip-all';
         access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access';
-        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean; launchAccess?: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' } }) => void;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
       }) => {
         running.add(params.agentId);
         const launchAccess = {
@@ -1920,7 +1923,8 @@ describe('start_helper cli "auto" (#2671)', () => {
         };
         agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
         agentRegistry.setLaunchCap(params.agentId, launchAccess);
-        params.onOutcome?.({ runtime: 'chat', resumed: !!params.resume, launchAccess });
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: !!params.resume });
       });
 
       const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resume on Antigravity' }));
@@ -2071,7 +2075,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       running.delete('helper_h');
       mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
         agents.delete('helper_h');
-        return resolveHelperAccess(live, 'same', options.helperProvider);
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
       });
       mockSpawnAgent.mockClear();
       const deletedWake = await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'After delete' });
@@ -2080,7 +2084,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       expect(mockSpawnAgent).not.toHaveBeenCalled();
 
       // 4. Exit-before-receipt tests:
-      // (a) Helper exits immediately after spawnAgent reports clamped launchAccess via onOutcome -> receipt stays exact.
+      // (a) Helper exits immediately after spawnAgent reports clamped launchAccess via onLaunchAccess -> receipt stays exact.
       addAgent({
         id: 'helper_exit',
         name: 'exit-helper',
@@ -2093,10 +2097,12 @@ describe('start_helper cli "auto" (#2671)', () => {
       });
       mockSpawnAgent.mockImplementationOnce(async (params: {
         agentId: string;
-        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean; launchAccess?: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' } }) => void;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
       }) => {
         // Spawn clamped to Ask first, then process exited and untracked before wake_helper reads agentRegistry.
-        params.onOutcome?.({ runtime: 'chat', resumed: false, launchAccess: { freeAgentMode: false, permissionMode: 'auto', access: 'ask' } });
+        params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
         agentRegistry.untrack(params.agentId);
       });
       const wokeExitedCaptured = parse(await callTool('orch', 'wake_helper', { helper: 'helper_exit' }));
@@ -2106,7 +2112,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         accessProvenance: 'launched',
       });
 
-      // (b) Helper exits before registry lookup without onOutcome.launchAccess -> receipt marks unverified/unknown, never presenting pre-spawn estimate as actual.
+      // (b) Helper exits before registry lookup without onLaunchAccess -> receipt marks unverified/unknown, never presenting pre-spawn estimate as actual.
       mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
         agentRegistry.untrack(params.agentId);
       });
@@ -2165,13 +2171,15 @@ describe('start_helper cli "auto" (#2671)', () => {
       mockSpawnAgent.mockClear();
       mockSpawnAgent.mockImplementationOnce(async (params: {
         agentId: string;
-        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean; launchAccess?: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' } }) => void;
+        onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+        onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
       }) => {
         running.add(params.agentId);
         const launchAccess = { freeAgentMode: false, permissionMode: 'auto' as const, access: 'ask' as const };
         agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
         agentRegistry.setLaunchCap(params.agentId, launchAccess);
-        params.onOutcome?.({ runtime: 'chat', resumed: false, launchAccess });
+        params.onLaunchAccess?.(launchAccess);
+        params.onOutcome?.({ runtime: 'chat', resumed: false });
       });
       const wokeClamped = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Clamped at spawn' }));
       expect(wokeClamped).toMatchObject({ status: 'running', access: 'standard', accessLevel: 'ask', accessProvenance: 'launched' });
@@ -2212,7 +2220,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       worktreePath: worktreeOf('race-helper'),
     });
 
-    // 1. wake_helper: this attempt has no onOutcome.launchAccess while a newer run already registered full_access in agentRegistry.
+    // 1. wake_helper: this attempt has no onLaunchAccess while a newer run already registered full_access in agentRegistry.
     mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
       agentRegistry.untrack(params.agentId);
       agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
@@ -2226,12 +2234,14 @@ describe('start_helper cli "auto" (#2671)', () => {
     });
     expect(wokeUnverified).not.toHaveProperty('accessLevel');
 
-    // 2. wake_helper: this attempt captured clamped ask via onOutcome, then a newer run registered full_access in agentRegistry.
+    // 2. wake_helper: this attempt captured clamped ask via onLaunchAccess, then a newer run registered full_access in agentRegistry.
     mockSpawnAgent.mockImplementationOnce(async (params: {
       agentId: string;
-      onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean; launchAccess?: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' } }) => void;
+      onOutcome?: (outcome: { runtime: 'chat'; resumed: boolean }) => void;
+      onLaunchAccess?: (launchAccess: { freeAgentMode: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => void;
     }) => {
-      params.onOutcome?.({ runtime: 'chat', resumed: false, launchAccess: { freeAgentMode: false, permissionMode: 'auto', access: 'ask' } });
+      params.onLaunchAccess?.({ freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+      params.onOutcome?.({ runtime: 'chat', resumed: false });
       agentRegistry.untrack(params.agentId);
       agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
       agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
@@ -2244,7 +2254,7 @@ describe('start_helper cli "auto" (#2671)', () => {
     });
     expect(wokeAttemptOnly).not.toHaveProperty('estimatedAccess');
 
-    // 3. start_helper / finishHelperStart: no onOutcome.launchAccess while a newer run registered full_access in agentRegistry.
+    // 3. start_helper / finishHelperStart: no onLaunchAccess while a newer run registered full_access in agentRegistry.
     const creation = controllableCreation();
     mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
       agentRegistry.untrack(params.agentId);
@@ -2342,7 +2352,7 @@ describe('start_helper cli "auto" (#2671)', () => {
           effort: 'high',
           sandbox: 'read-only',
         });
-        return resolveHelperAccess(live, 'same', options.helperProvider);
+        return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
       });
       mockSpawnAgent.mockClear();
       await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resolve race' });
@@ -2420,7 +2430,7 @@ describe('start_helper cli "auto" (#2671)', () => {
     });
     mockResolveLaunch.mockImplementationOnce(async (_p: string, _o: string, options: { helperProvider?: string } = {}) => {
       agents.set('helper_wake_task', { ...agents.get('helper_wake_task')!, pendingTask: 'Wake B' });
-      return resolveHelperAccess(live, 'same', options.helperProvider);
+      return resolveHelperAccess(getLiveAccess(), 'same', options.helperProvider);
     });
     mockSpawnAgent.mockClear();
     const wakeReplaced = await callTool('orch', 'wake_helper', { helper: 'helper_wake_task' });

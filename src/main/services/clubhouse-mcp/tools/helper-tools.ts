@@ -53,7 +53,7 @@ import { waitReady as waitBridgeReady } from '../bridge-server';
 import { ensureMcpBridge } from '../../mcp-bridge-starter';
 import type { McpToolResult } from '../types';
 import * as agentConfig from '../../agent-config';
-import { agentRegistry } from '../../agent-registry';
+import { agentRegistry, type LaunchAccess } from '../../agent-registry';
 import { startDurableCreation } from '../../agent-creation';
 import * as agentSystem from '../../agent-system';
 import { getAgentRuntime } from '../../agent-runtime';
@@ -586,6 +586,7 @@ async function finishHelperStart(
     taskTaken = true;
 
     let spawnOutcome: agentSystem.SpawnOutcome | undefined;
+    let actualLaunch: LaunchAccess | undefined;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helperId);
     await agentSystem.spawnAgent({
       agentId: helperId,
@@ -603,6 +604,7 @@ async function finishHelperStart(
       access: finalLaunch.access,
       helperRoutingResolved: true,
       onOutcome: (o) => { spawnOutcome = o; },
+      onLaunchAccess: (a) => { actualLaunch = a; },
     });
     if (spawnOutcome?.runtime === 'not_started') {
       throw new Error(spawnOutcome.failure ?? 'the helper did not start');
@@ -610,9 +612,8 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
-    // Use ONLY this attempt's captured spawnOutcome.launchAccess as actual; never
+    // Use ONLY this attempt's captured onLaunchAccess as actual; never
     // fall back to agentRegistry, which may belong to a newer run (#5260).
-    const actualLaunch = spawnOutcome?.launchAccess;
     const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : 'unknown';
     const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
     appLog('core:mcp', 'info', 'start_helper: helper started', {
@@ -1631,6 +1632,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   let launch: HelperLaunch | undefined;
   let preSpawnEstimate: HelperLaunch['level'] | undefined;
   let spawnOutcome: agentSystem.SpawnOutcome | undefined;
+  let actualLaunch: LaunchAccess | undefined;
   let taskTaken = false;
   let wakeResult: HelperSpawnResult = 'spawn_failed';
   let wakeError: unknown;
@@ -1723,6 +1725,7 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
       ...(resume && sessionId && { sessionId }),
       helperRoutingResolved: true,
       onOutcome: (o) => { spawnOutcome = o; },
+      onLaunchAccess: (a) => { actualLaunch = a; },
     });
     if (pendingInputs.length) {
       const inputs = await bindLocalCausalInputs(agentId, helper.id, helper.id, mission, [...pendingInputs, ...currentInputs]);
@@ -1756,9 +1759,8 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  // Use ONLY this attempt's captured spawnOutcome.launchAccess as actual; never
+  // Use ONLY this attempt's captured onLaunchAccess as actual; never
   // fall back to agentRegistry, which may belong to a newer run (#5260).
-  const actualLaunch = spawnOutcome?.launchAccess;
   const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : 'unknown';
   const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
   const accessProvenance = actualLaunch ? 'launched' : 'unverified';
