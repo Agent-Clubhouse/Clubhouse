@@ -135,7 +135,7 @@ function usePlanLimits() {
         setMissed(new Set(unread));
         setRefreshing(false);
       },
-      // telemetry-exempt: the page says the limits couldn’t be refreshed.
+      // The page says the limits couldn’t be refreshed.
       () => {
         if (!alive) return;
         setMissed(new Set(PLAN_PROVIDERS.map((p) => p.id)));
@@ -164,7 +164,7 @@ export function UsageSettingsView() {
         setSummary(loaded);
         take(loaded);
       },
-      // telemetry-exempt: shown on the page.
+      // Shown on the page.
       (err: unknown) => { if (alive) setError(`Couldn’t read usage. ${err instanceof Error ? err.message : String(err)}`); },
     );
     return () => { alive = false; };
