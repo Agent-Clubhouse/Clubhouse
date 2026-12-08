@@ -201,7 +201,12 @@ afterEach(() => {
 
 describe('Dispatcher inspector IPC', () => {
   it('registers every channel', () => {
-    expect([...h.handlers.keys()].sort()).toEqual(CHANNELS.map(([c]) => c).sort());
+    expect([...h.handlers.keys()].sort()).toEqual([...CHANNELS.map(([c]) => c), IPC.DISPATCHER.HELPER_SUMMARIES].sort());
+  });
+
+  it('lists the Helpers row\'s controller helpers with debug off: the normal sidebar\'s, not the inspector\'s (helper ownership)', async () => {
+    h.debug = false;
+    await expect(call(IPC.DISPATCHER.HELPER_SUMMARIES)).resolves.toEqual(expect.any(Array));
   });
 
   it.each(CHANNELS)('%s refuses with debug off, before looking at its arguments', async (channel, args) => {

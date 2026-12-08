@@ -729,6 +729,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "dispatcher:inspect-memory-page": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-access": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-helpers": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of controller generic helpers and scribes (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
+  "dispatcher:helper-summaries": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/helpers' } }, reason: 'Helper ownership: the Dispatcher controller\u2019s helpers are listed through the same helper route on its folder project, each live helper carrying the same ownership state fields (state, since, taps, pendingTaps) from helperOwnershipStatus that the desktop Helpers row shows.' },
   "dispatcher:inspect-scribe-detail": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of one scribe’s brief, cursor, working notes, episodes and spend (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
   // HOOK_SERVER
   // TELEMETRY_SETTINGS

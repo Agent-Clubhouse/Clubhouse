@@ -4,7 +4,9 @@ import type { ChatEvent } from '../../../shared/chat';
 import { foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { DispatcherWorkRow } from '../../chrome/sidebar/DispatcherRow';
-import { DispatcherHelperDebugView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
+import { DispatcherHelperDebugView, DispatcherHelperView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
+import { useDispatcherHelpersStore } from './dispatcherHelpers';
+import { fireEvent } from '@testing-library/react';
 import { useDispatcherDebugStore } from './dispatcherDebug';
 import { activeRunFailing, activeRunSince } from './work-conversation';
 
@@ -288,5 +290,38 @@ describe('Dispatcher debug helper and scribe stream views (#4757)', () => {
     render(<DispatcherScribeDebugView scribeId="fresh-scribe" fallbackAgentId={null} />);
     await waitFor(() => expect(screen.getByTestId('scribe-debug-spend').textContent).toContain('0 turns, tokens unknown'));
     expect(screen.getByTestId('scribe-debug-empty-stream').textContent).toBe('No scribe pass has run yet.');
+  });
+});
+
+describe('a controller helper opened from the Helpers row (helper ownership)', () => {
+  function helperEvents(): ChatEvent[] {
+    const hev = (ts: number, type: string, data: unknown, turnId?: string) => ({ ...ev('h', ts, type, data, turnId), agentId: 'h1' }) as ChatEvent;
+    return [
+      { ...started('h', 1_000, false, 'n1'), agentId: 'h1' } as ChatEvent,
+      hev(1_050, 'turn_started', { trigger: 'immediate' }, 't1'),
+      hev(1_100, 'permission_request', {
+        requestId: 'p1', title: 'Run npm test', toolName: 'Bash',
+        options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'deny', kind: 'reject_once', label: 'Deny' }],
+      }, 't1'),
+    ];
+  }
+
+  it('shows its state and task, and its permission prompt waits for a person\'s click', async () => {
+    const respond = vi.fn(async () => {});
+    useChatStore.setState({
+      agents: { h1: foldChatEvents(undefined, 'h1', helperEvents()) }, loading: {}, partial: {}, loaded: { h1: true },
+      respondPermission: respond,
+    } as never);
+    useDispatcherHelpersStore.setState({ helpers: [{ agentId: 'h1', name: 'Fixer', task: 'Fix the flaky test', status: { state: 'waiting_permission', since: null, taps: 0, pendingTaps: 0 } }] });
+    render(<DispatcherHelperView agentId="h1" />);
+    expect(screen.getByRole('heading', { name: 'Fixer' })).toBeInTheDocument();
+    expect(screen.getByTestId('dispatcher-helper-view-status')).toHaveTextContent('Waiting on a permission');
+    expect(screen.getByTestId('dispatcher-helper-view-task')).toHaveTextContent('Fix the flaky test');
+    const card = screen.getByTestId('dispatcher-helper-permission');
+    // Nothing answers it on its own.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(respond).not.toHaveBeenCalled();
+    fireEvent.click(within(card).getByRole('button', { name: /Allow/ }));
+    await waitFor(() => expect(respond).toHaveBeenCalledWith('h1', 'p1', 'allow', undefined));
   });
 });
