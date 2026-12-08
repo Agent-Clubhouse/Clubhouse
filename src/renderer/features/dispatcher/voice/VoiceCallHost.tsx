@@ -60,10 +60,11 @@ export function VoiceCallHost({ deps, disclosure, children }: Props) {
   }, [dispatcherRunning, phase]);
 
   const asking = useVoiceCallStore((s) => s.asking);
+  const disclosurePrompt = useVoiceCallStore((s) => s.disclosurePrompt);
   return (
     <>
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
-      <VoiceDisclosure open={asking} onAccept={voiceCall.accept} onCancel={voiceCall.cancelDisclosure} />
+      <VoiceDisclosure open={asking} prompt={disclosurePrompt} onAccept={voiceCall.accept} onCancel={voiceCall.cancelDisclosure} />
       {on && children}
     </>
   );

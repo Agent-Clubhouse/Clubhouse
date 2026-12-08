@@ -96,6 +96,7 @@ beforeEach(() => {
     startSession: localStartSession,
     stopSession: localStopSession,
     micStatus: vi.fn(async () => 'granted'),
+    getDisclosurePrompt: undefined,
     isDisclosureAccepted: vi.fn(async () => true),
     acceptDisclosure: vi.fn(async () => undefined),
     onFlagChanged: (l: (on: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
@@ -362,5 +363,30 @@ describe('remote and local voice call persistence (#5259)', () => {
     await waitFor(() => expect(useVoiceCallStore.getState().call.phase).toBe('live'));
     expect(screen.getByTestId('voice-call-pill')).toBeInTheDocument();
     expect(screen.queryByTestId('remote-voice-call-pill')).toBeNull();
+  });
+
+  it('always checks and records GPT-Live consent through RemoteVoiceCallHost even when Azure is the local provider', async () => {
+    const isDisclosureAccepted = vi.fn(async (provider?: string) => provider === 'azure-voice-live');
+    const acceptDisclosure = vi.fn(async () => undefined);
+    const getSettings = vi.fn(async () => ({ provider: 'azure-voice-live', voice: 'marin' }));
+    Object.assign(window.clubhouse.voice, { isDisclosureAccepted, acceptDisclosure, getSettings });
+
+    render(
+      <>
+        <RemoteVoiceCallHost>
+          <RemoteVoiceCallPill onReturn={vi.fn()} />
+        </RemoteVoiceCallHost>
+        <RemoteDispatcherCall machine={MACHINE} />
+      </>,
+    );
+
+    fireEvent.click(await screen.findByTestId('remote-voice-call'));
+    expect(await screen.findByTestId('voice-disclosure')).toBeInTheDocument();
+    expect(isDisclosureAccepted).toHaveBeenCalledWith('gpt-live');
+    expect(remoteStart).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
+    await waitFor(() => expect(remoteStart).toHaveBeenCalled());
+    expect(acceptDisclosure).toHaveBeenCalledWith('gpt-live');
   });
 });

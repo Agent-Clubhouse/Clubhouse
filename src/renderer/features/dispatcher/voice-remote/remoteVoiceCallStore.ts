@@ -48,6 +48,8 @@ export interface RemoteVoiceCallShellState {
   flag: boolean | null;
   /** A host owns remote calls in this window (app shell or standalone fallback). */
   hosted: boolean;
+  /** An app-level (non-fallback) host owns remote calls in this window. */
+  appHosted: boolean;
   /** Mounted view slots per normalized lowercase machine id. */
   views: Record<string, number>;
   /** Move focus to the pill when it next shows (after Show chat). */
@@ -66,6 +68,7 @@ const INITIAL: RemoteVoiceCallShellState = {
   disclosureError: null,
   flag: null,
   hosted: false,
+  appHosted: false,
   views: {},
   focusPill: false,
 };
@@ -181,7 +184,7 @@ export function attachRemoteVoiceHost(
   }
   const mine: HostOwner = { depsFactory, disclosure, now, fallback };
   hostOwner = mine;
-  useRemoteVoiceCallStore.setState({ hosted: true });
+  useRemoteVoiceCallStore.setState({ hosted: true, appHosted: !fallback });
   return () => {
     if (hostOwner !== mine) return;
     disposeActive();

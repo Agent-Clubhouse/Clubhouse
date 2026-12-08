@@ -1162,6 +1162,7 @@ export const PREVIEW_ONLY_EXPERIMENTAL_FLAGS: readonly string[] = [
   'copilotSdk', // Legacy preference retained for downgrade compatibility only.
   'antigravityProvider', // ANTIGRAVITY_EXPERIMENTAL_FLAG (#3785).
   'voiceDispatcher', // VOICE_DISPATCHER_FLAG (shared/voice): GPT-Live voice chat with the Dispatcher.
+  'voiceAzureLive', // VOICE_AZURE_FLAG (shared/voice): Azure Voice Live provider behind its own toggle.
   'voiceRemoteCalls', // VOICE_REMOTE_CALLS_FLAG (shared/voice): paired devices may call this computer's Dispatcher.
 ];
 

@@ -26,11 +26,12 @@ vi.mock('./voice-backends', async () => {
   return {
     selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
     selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
+    disclosureContextForBackend: undefined,
   };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
-vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
-vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice, isVoiceAzureEnabled: () => false }));
+vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure, sameVoiceDisclosureContext: () => true }));
 // Voice approvals have their own suites (consent-arbiter, voice-full-stack); here only that a call gets one.
 vi.mock('./consent-arbiter', () => ({
   ConsentArbiter: class {

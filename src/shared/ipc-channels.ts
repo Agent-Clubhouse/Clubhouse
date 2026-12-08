@@ -1052,14 +1052,16 @@ export const IPC = {
     TRANSCRIPT_CHANGED: 'voice:transcript-changed',
     /** Main → every window: the voice flag was saved, on or off (a boolean). */
     FLAG_CHANGED: 'voice:flag-changed',
-    /** Whether the voice disclosure was accepted for its current text. Answers a boolean. */
+    /** Whether the voice disclosure was accepted for its current provider and context. Answers a boolean. */
     GET_DISCLOSURE: 'voice:get-disclosure',
-    /** Renderer → main: the person accepted the voice disclosure. Takes nothing. */
+    /** Current provider-aware disclosure prompt and consent binding challenge (VoiceDisclosurePrompt). */
+    GET_DISCLOSURE_PROMPT: 'voice:get-disclosure-prompt',
+    /** Renderer → main: the person accepted the voice disclosure (optional VoiceDisclosureBinding). */
     ACCEPT_DISCLOSURE: 'voice:accept-disclosure',
     /**
      * Renderer → main, just before asking for the microphone: with voice on and
      * its disclosure accepted, this window may ask once in the next 30 s.
-     * Takes nothing; answers a VoicePrepareResult.
+     * Takes nothing; answers a VoicePrepareResult (with per-call dataChannel when Azure is selected).
      */
     PREPARE: 'voice:prepare',
     /** Today's voice minutes and estimated cost on this computer, for display. Takes nothing. */
@@ -1070,6 +1072,18 @@ export const IPC = {
     GET_SETTINGS: 'voice:get-settings',
     /** Renderer → main: a VoiceChoiceUpdate (provider ids and voice ids only). Answers the new VoiceSettingsState. */
     SAVE_CHOICE: 'voice:save-choice',
+    /** Renderer → main: save Azure Voice Live non-secret endpoint config. Answers the new VoiceSettingsState. */
+    SAVE_AZURE_CONFIG: 'voice:save-azure-config',
+    /** Renderer → main: per-call data port opened on the WebRTC peer connection. */
+    DATA_PORT_OPEN: 'voice:data-port-open',
+    /** Renderer → main: one ordered text frame from the per-call WebRTC data channel (<= 1 MiB). */
+    DATA_PORT_FRAME: 'voice:data-port-frame',
+    /** Renderer → main: acknowledges one outbound frame delivered to the WebRTC data channel (backpressure). */
+    DATA_PORT_ACK: 'voice:data-port-ack',
+    /** Bidirectional: tear down a per-call data port. */
+    DATA_PORT_CLOSE: 'voice:data-port-close',
+    /** Main → owning window: one outbound text frame to send on the per-call WebRTC data channel. */
+    DATA_PORT_SEND: 'voice:data-port-send',
     /** Renderer → main, from a click on Play sample: a media offer. Answers a VoiceSampleResult; main ends it within VOICE_SAMPLE_MAX_MS. */
     PLAY_SAMPLE: 'voice:play-sample',
     /** Renderer → main: end the sample this window started, by its id. */

@@ -88,12 +88,13 @@ The review covers the controls in `AppAgentSettings`:
 - Default access
 - Default quick agent mode
 - Prompt for session name
-- Source control provider
 - Sleep idle chat agents after
 - Chat view
 - Rich chat content
 - The per-CLI enable toggle, View and Hook server rows
 - CLI availability, which is a non-persisted status
+
+`app.orchestrators.source-control-provider` (the app-wide Source control provider row) was retired in #4747: the UI row was removed, while the store, the read and the resolution order are unchanged.
 
 Each row names its persisted file and field, default, inheritance, lifecycle,
 local write channel, audit key and revision behavior. Its remote reads are the

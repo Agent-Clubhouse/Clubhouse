@@ -409,7 +409,7 @@ describe('plugin-storage', () => {
       const freshFsp = await import('fs/promises');
       const freshStorage = await import('./plugin-storage');
 
-      vi.mocked(freshFsp.readFile).mockRejectedValue(new Error('ENOENT'));
+      vi.mocked(freshFsp.readFile).mockRejectedValue(fsError('ENOENT'));
 
       await freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 'v', projectPath: path.join(path.sep, 'projects', 'baz') });
 
@@ -418,6 +418,25 @@ describe('plugin-storage', () => {
       );
       expect(gitignoreWrites).toHaveLength(1);
       expect(gitignoreWrites[0][1]).toBe('.clubhouse/plugin-data-local/\n');
+    });
+
+    it.each(['EACCES', 'EIO', 'EISDIR', 'EBUSY'])('never replaces an existing .gitignore it could not read (%s), and still saves the key (#5239)', async (code) => {
+      vi.resetModules();
+      const freshFsp = await import('fs/promises');
+      const freshStorage = await import('./plugin-storage');
+
+      vi.mocked(freshFsp.readFile).mockImplementation((async (p: string) => {
+        if (typeof p === 'string' && p.endsWith('.gitignore')) throw fsError(code);
+        throw fsError('ENOENT');
+      }) as any);
+
+      await expect(
+        freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 'v', projectPath: path.join(path.sep, 'projects', `unreadable-${code}`) }),
+      ).resolves.not.toThrow();
+
+      const writes = vi.mocked(freshFsp.writeFile).mock.calls;
+      expect(writes.filter((c) => typeof c[0] === 'string' && c[0].endsWith('.gitignore'))).toHaveLength(0);
+      expect(writes.some((c) => typeof c[0] === 'string' && !c[0].endsWith('.gitignore'))).toBe(true);
     });
 
     it('adds newline separator when existing content lacks trailing newline', async () => {

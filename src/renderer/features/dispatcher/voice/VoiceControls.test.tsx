@@ -258,13 +258,14 @@ describe('the window\'s voice call', () => {
     });
     const lines = () => [...screen.getByTestId('voice-call-transcript').querySelectorAll(':scope > li')].map((li) => li.textContent?.trim());
     hear('Can you approve that?', 'It needs you in');
-    expect(lines()).toEqual(['DispatcherI need an approval.', 'YouCan you approve that?', 'DispatcherIt needs you in']);
+    // One voice (#5252): once spoken call turns arrive, the chat model's written agent_message stays out of the call transcript.
+    expect(lines()).toEqual(['YouCan you approve that?', 'DispatcherIt needs you in']);
     hear('Can you approve that?', 'It needs you in Clubhouse.', 'Okay.');
-    expect(lines().slice(2)).toEqual(['DispatcherIt needs you in Clubhouse.', 'YouOkay.']);
+    expect(lines().slice(1)).toEqual(['DispatcherIt needs you in Clubhouse.', 'YouOkay.']);
     // Still there once the call ends on its own.
     act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
     expect(overlay()).toHaveAttribute('data-status', 'ended');
-    expect(lines()).toHaveLength(4);
+    expect(lines()).toHaveLength(3);
     expect(wordsListeners.size).toBe(0);
     useChatStore.getState().reset(CHAT);
   });

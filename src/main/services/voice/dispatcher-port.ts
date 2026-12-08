@@ -25,7 +25,9 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
-import { personWaitingCount } from '../person-waiting';
+import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
+
+export type { PersonWaitingItem, PersonWaitingSnapshot };
 
 /** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
 export interface VoiceCallRef {
@@ -81,6 +83,11 @@ export interface VoiceDispatcherPort {
    * requested), 'elsewhere' when only other agents did, null when nothing does.
    */
   waitingOnPerson(): PersonWaiting;
+  /**
+   * Read-only live snapshot of identifiable items waiting on the person (#5270).
+   * Returns `{ status: 'unknown' }` if the projection is unavailable or fails.
+   */
+  waitingItems(): PersonWaitingSnapshot;
   /** Whether the Dispatcher chat's turn carries this message (it started the turn, or joined it). */
   turnCarries(turnId: string, messageId: string): boolean;
   /**
@@ -190,6 +197,22 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       if (waiting(chatId) || waiting(coordinatorId)) return 'dispatcher';
       const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
       return count.mine > 0 ? 'dispatcher' : count.others > 0 ? 'elsewhere' : null;
+    },
+    waitingItems() {
+      try {
+        const chatId = getDispatcherChatAgentId();
+        const coordinatorId = getDispatcherAgentId();
+        const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
+        if (!Array.isArray(count.items)) return { status: 'unknown' };
+        return {
+          status: 'fresh',
+          capturedAt: performance.now(),
+          items: count.items,
+        };
+      } catch {
+        // telemetry-exempt: unavailable snapshot must fail closed to 'unknown' without fallback speech.
+        return { status: 'unknown' };
+      }
     },
     turnCarries(turnId, messageId) {
       const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
