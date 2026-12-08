@@ -1202,8 +1202,31 @@ describe('what voice will not send', () => {
 });
 
 describe('speakable', () => {
+  it.each(['12. All of them are ready.', '2024. That was a good year.'])('preserves a sentence beginning with a number: %s', (text) => {
+    expect(speakable(text)).toBe(text);
+  });
+
+  it('preserves consent filenames byte for byte when speaking an interim question', async () => {
+    let onLine: () => void = () => {};
+    let line: string | null = null;
+    const consent = {
+      onLine: (listener: () => void) => { onLine = listener; return () => {}; },
+      takeLine: () => { const taken = line; line = null; return taken; },
+      needsYouLine: (fallback: string) => fallback,
+      takeAnsweredDelegation: () => false,
+    };
+    startBridge({ consent });
+    live.hear('check the file');
+    live.delegate('item_1');
+    await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
+    const question = 'May I edit __main__.py and _config.yml?';
+    line = question;
+    onLine();
+    expect(live.answers.at(-1)).toEqual({ delegationId: 'item_1', text: question, kind: 'interim' });
+  });
+
   it('speaks formatted answers and lists without markdown markers', () => {
-    expect(speakable('# Summary\n- **Done**\n* _Ready_\n+ `tested`\n1. [Details](https://example.test)')).toBe('Summary Done Ready tested Details');
+    expect(speakable('# Summary\n- **Done**\n* _Ready_\n+ `tested`\n- [Details](https://example.test)')).toBe('Summary Done Ready tested Details');
     expect(speakable('Keep snake_case and a - b.')).toBe('Keep snake_case and a - b.');
   });
 
