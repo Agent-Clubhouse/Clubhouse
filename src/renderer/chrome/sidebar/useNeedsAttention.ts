@@ -11,17 +11,21 @@
 import { useMemo } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { isRemoteAgentId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../../stores/helperStartRequestStore';
 import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useDispatcherAgentId, useDispatcherStore, visibleRequestAgentId } from '../../features/dispatcher/dispatcherStore';
+import { useDispatcherHelpers } from '../../features/dispatcher/dispatcherHelpers';
 import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApprovals';
 import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
-import { selectNeedsAttention, type NeedsAttentionItem } from './treeModel';
+import { permissionRequestMessage, selectNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
 
 type Pending = Record<string, { message: string; at: number }>;
 
@@ -64,15 +68,75 @@ export function useLocalNeedsAttention(
     if (chatId && line) out[chatId] = line;
     return out;
   }, [pendingGrants, dispatcherState, followerApprovals]);
+  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
+  const localPendingPermissions = useMemo<PendingPermissionAttention[]>(
+    () => Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId)),
+    [pendingPermissionsById],
+  );
+  const dispatcherHelpers = useDispatcherHelpers();
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
   const needsProjectIds = useMemo(
     () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
     [localProjectIds, dispatcherAgentId],
   );
-  return useMemo(
-    () => selectNeedsAttention(agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests),
-    [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests],
-  );
+  return useMemo(() => {
+    const items = selectNeedsAttention(
+      agents,
+      detailed,
+      needsProjectIds,
+      disposeRequests,
+      startRequests,
+      grantRequests,
+      localPendingPermissions,
+    );
+    if (!dispatcherAgentId || dispatcherHelpers.length === 0) return items;
+    // Controller helpers are isolated from agentStore (#4749); surface their live CLI approvals once per request (#5261).
+    const helperItems: NeedsAttentionItem[] = [];
+    const seenHelperIds = new Set<string>();
+    for (const helper of dispatcherHelpers) {
+      if (agents[helper.agentId] || seenHelperIds.has(helper.agentId)) continue;
+      seenHelperIds.add(helper.agentId);
+      if (helper.status.state === 'asleep') continue;
+      const syntheticAgent = {
+        id: helper.agentId,
+        projectId: DISPATCHER_PROJECT_ID,
+        name: helper.name,
+        kind: 'durable',
+        status: 'running',
+        color: 'indigo',
+        parentAgentId: dispatcherState?.agentId ?? undefined,
+      } as Agent;
+      const seenReq = new Set<string>();
+      const helperPerms: PendingPermissionAttention[] = [];
+      for (const perm of localPendingPermissions) {
+        if (perm.agentId !== helper.agentId || !perm.requestId || seenReq.has(perm.requestId)) continue;
+        if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
+        seenReq.add(perm.requestId);
+        helperPerms.push(perm);
+      }
+      if (helperPerms.length > 0) {
+        for (const perm of helperPerms) {
+          helperItems.push({
+            agent: syntheticAgent,
+            at: perm.createdAt,
+            reason: 'permission',
+            requestId: perm.requestId,
+            controllerHelper: true,
+            message: permissionRequestMessage(perm),
+          });
+        }
+      } else if (helper.status.state === 'waiting_permission') {
+        helperItems.push({
+          agent: syntheticAgent,
+          at: helper.status.since ?? 0,
+          reason: 'permission',
+          controllerHelper: true,
+          message: 'Needs permission',
+        });
+      }
+    }
+    return helperItems.length > 0 ? [...items, ...helperItems].sort((a, b) => a.at - b.at) : items;
+  }, [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, localPendingPermissions, dispatcherAgentId, dispatcherHelpers, dispatcherState?.agentId]);
 }
 
 /** The same queue, reading the agent, status and project stores itself; with each project's name. */

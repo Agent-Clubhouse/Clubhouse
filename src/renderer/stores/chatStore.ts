@@ -798,6 +798,7 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
         runs: withLastRun(state.runs, { endedAt: event.ts }),
         items: expireQuestions(stopStreaming(state.items, undefined), (q) => q.sessionId === sid),
         pendingQuestions: [],
+        pendingPermissions: [],
       };
 
     case 'turn_started': {

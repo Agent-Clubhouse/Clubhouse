@@ -7,7 +7,8 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
-import { useRemoteProjectStore, satellitePrefix, parseNamespacedId } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, satellitePrefix, parseNamespacedId, isRemoteAgentId } from '../stores/remoteProjectStore';
+import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -599,14 +600,19 @@ export function ChromeSidebar() {
   // A row's Recent activity counts its linked copies and its running agents on any machine (#3542).
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
+  const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
+  const remotePendingPermissions = useMemo(
+    () => Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId)),
+    [pendingPermissionsById],
+  );
   // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
   // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
   const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
   // Needs you covers every host, so a blocked agent anywhere is one click away.
   const needs = useMemo(() => mergeNeedsAttention(
     localNeeds,
-    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed),
-  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
+    selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions),
+  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed, remotePendingPermissions]);
   const needsByHost = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;
@@ -742,6 +748,11 @@ export function ChromeSidebar() {
       reportChromeFeature('needs_you_select');
       return;
     }
+    if (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id)) {
+      openDispatcher({ helper: agent.id });
+      reportChromeFeature('needs_you_select');
+      return;
+    }
     const dispatcherHost = satellites.find((sat) => agent.projectId === `${satellitePrefix(sat.id)}${DISPATCHER_PROJECT_ID}`);
     if (dispatcherHost) {
       openDispatcher({ remoteMachine: dispatcherHost.fingerprint });
@@ -761,7 +772,7 @@ export function ChromeSidebar() {
       useAgentDetailsStore.getState().reveal({ agentId: agent.id, card: 'helpers' });
     }
     reportChromeFeature(remote ? 'needs_you_remote_select' : 'needs_you_select');
-  }, [openAgent, satellites]);
+  }, [openAgent, satellites, dispatcherHelpers]);
 
   const openDispatcherRow = useCallback(() => {
     openDispatcher({ local: true });
@@ -1028,7 +1039,7 @@ export function ChromeSidebar() {
         <NeedsYou
           items={needs}
           projectNames={projectNames}
-          activeAgentId={dispatcherShown ? dispatcherAgentId : activeAgentId}
+          activeAgentId={dispatcherShown ? (selectedDispatcherHelper ?? dispatcherAgentId) : activeAgentId}
           onSelect={selectNeedsYou}
           onReview={reviewEnabled ? openNeedsYouReview : undefined}
         />

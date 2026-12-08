@@ -23,9 +23,33 @@ export interface NeedsAttentionItem {
   message: string;
   /** When the agent started waiting, for ordering across hosts. */
   at: number;
+  /** Authoritative request id when backed by a concrete CLI permission request (#5261). */
+  requestId?: string;
+  /** True when the item represents a local Dispatcher controller helper (routes to DispatcherHelperView). */
+  controllerHelper?: boolean;
   /** The satellite the agent runs on; absent for the local host. */
   hostId?: string;
   hostLabel?: string;
+}
+
+/** Concrete live CLI permission record used to key Needs you entries by `(host, agentId, requestId)` (#5261). */
+export interface PendingPermissionAttention {
+  requestId: string;
+  agentId: string;
+  toolName: string;
+  message?: string;
+  createdAt: number;
+}
+
+/**
+ * Canonical identity key for a Needs you item: `(host, agentId, requestId)`
+ * when backed by a concrete permission request, else `(host, agentId, reason)`.
+ */
+export function needsAttentionKey(item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId'>): string {
+  const host = item.hostId ?? 'local';
+  return item.requestId
+    ? `${host}::${item.agent.id}::req::${item.requestId}`
+    : `${host}::${item.agent.id}::${item.reason}`;
 }
 
 /** A tool's own name, without an MCP server prefix (`mcp__clubhouse__message_parent` → `message_parent`). */
@@ -44,6 +68,12 @@ function permissionMessage(d: AgentDetailedStatus): string {
   return d.toolName ? `Needs permission to use ${shortToolName(d.toolName)}` : 'Needs permission';
 }
 
+/** Message line for a concrete queued CLI permission request (#5261). */
+export function permissionRequestMessage(p: Pick<PendingPermissionAttention, 'toolName' | 'message'>): string {
+  if (p.message && p.message !== 'Needs permission') return p.message;
+  return p.toolName ? `Needs permission to use ${shortToolName(p.toolName)}` : 'Needs permission';
+}
+
 /**
  * Agents waiting on the user, across every given project. Mirrors the old Home
  * "Needs attention" rule: a question, a permission prompt, a failed tool, or an
@@ -53,6 +83,10 @@ function permissionMessage(d: AgentDetailedStatus): string {
  * orchestrators waiting for approval to start a helper (#2234), and
  * `grantRequests` (keyed by agent id) agents asking for a Clubhouse permission
  * (#2970); an agent already listed for another reason keeps that one.
+ * Concrete CLI permission requests (`pendingPermissions`) are keyed per
+ * `(agentId, requestId)` so simultaneous distinct requests are preserved and
+ * helper CLI approvals surface once while helper questions/errors stay with
+ * their owner (#5261).
  */
 export function selectNeedsAttention(
   agents: Record<string, Agent>,
@@ -61,22 +95,50 @@ export function selectNeedsAttention(
   disposeRequests: Readonly<Record<string, { message: string; at: number }>> = {},
   startRequests: Readonly<Record<string, { message: string; at: number }>> = {},
   grantRequests: Readonly<Record<string, { message: string; at: number }>> = {},
+  pendingPermissions: readonly PendingPermissionAttention[] = [],
 ): NeedsAttentionItem[] {
+  const permsByAgent = new Map<string, PendingPermissionAttention[]>();
+  const seenRequestIds = new Map<string, Set<string>>();
+  for (const p of pendingPermissions) {
+    if (!p.requestId || !p.agentId) continue;
+    // Provider question tools (e.g. AskUserQuestion) are not human-only CLI approvals.
+    if (isQuestionStatus({ state: 'needs_permission', toolName: p.toolName, message: p.message ?? '' })) continue;
+    let seen = seenRequestIds.get(p.agentId);
+    if (!seen) {
+      seen = new Set();
+      seenRequestIds.set(p.agentId, seen);
+    }
+    if (seen.has(p.requestId)) continue;
+    seen.add(p.requestId);
+    let list = permsByAgent.get(p.agentId);
+    if (!list) {
+      list = [];
+      permsByAgent.set(p.agentId, list);
+    }
+    list.push(p);
+  }
+
   const items: NeedsAttentionItem[] = [];
   for (const agent of Object.values(agents)) {
     if (!projectIds.has(agent.projectId)) continue;
     const d = detailed[agent.id];
     const at = d?.timestamp ?? 0;
-    // Helper ownership: an agent with a parent is its owner's to watch, so its
-    // state (a prompt, a question, an error) is never a Needs you row. Its
-    // owner gets shoulder taps; a permission prompt stays in its own chat.
+    // Helper ownership: an agent with a parent routes questions, tool errors,
+    // terminal waits and crashes to its owner via shoulder taps (#5183), while
+    // human-only CLI approvals surface in Needs you while the helper runs (#5261).
     const owned = !!agent.parentAgentId;
+    const agentPerms = agent.status === 'running' ? (permsByAgent.get(agent.id) ?? []) : [];
+    const helperCliPermission = d?.state === 'needs_permission' && !isQuestionStatus(d) && agent.status === 'running';
     if (!owned && isQuestionStatus(d)) {
       items.push({ agent, at, reason: 'question', message: 'Has a question for you' });
     } else if (!owned && d?.state === 'waiting_input' && agent.status === 'running') {
       items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
-    } else if (!owned && d?.state === 'needs_permission') {
-      items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
+    } else if (agentPerms.length > 0) {
+      for (const perm of agentPerms) {
+        items.push({ agent, at: perm.createdAt, reason: 'permission', requestId: perm.requestId, message: permissionRequestMessage(perm) });
+      }
+    } else if (owned ? helperCliPermission : d?.state === 'needs_permission') {
+      items.push({ agent, at, reason: 'permission', message: permissionMessage(d!) });
     } else if (!owned && d?.state === 'tool_error') {
       // Named as a failure, never just the tool, so it isn't read as a permission prompt.
       const message = d.toolName ? `Tool call failed (${shortToolName(d.toolName)})` : d.message || 'Tool call failed';
@@ -100,21 +162,27 @@ export function selectNeedsAttention(
 
 /**
  * The same rule across every connected satellite (spec §2, hosts option 1), each
- * item tagged with its host. Remote agents and statuses are keyed by namespaced
- * id, and a satellite's projects by its id (remoteProjectStore).
+ * item tagged with its host. Remote agents, statuses and pending permissions are
+ * keyed by namespaced id, and a satellite's projects by its id (remoteProjectStore).
  */
 export function selectRemoteNeedsAttention(
   satellites: ReadonlyArray<{ id: string; alias: string; state: string }>,
   satelliteProjects: Record<string, ReadonlyArray<{ id: string }>>,
   remoteAgents: Record<string, Agent>,
   remoteDetailed: Record<string, AgentDetailedStatus>,
+  remotePendingPermissions: readonly PendingPermissionAttention[] = [],
 ): NeedsAttentionItem[] {
   const items: NeedsAttentionItem[] = [];
   for (const sat of satellites) {
     if (sat.state !== 'connected') continue;
+    const prefix = `remote||${sat.id}||`;
     const projectIds = new Set((satelliteProjects[sat.id] ?? []).map((p) => p.id));
-    projectIds.add(`remote||${sat.id}||${DISPATCHER_PROJECT_ID}`);
-    for (const item of selectNeedsAttention(remoteAgents, remoteDetailed, projectIds)) {
+    projectIds.add(`${prefix}${DISPATCHER_PROJECT_ID}`);
+    // Enforce satellite ownership on both agentId and requestId so cross-host records never leak.
+    const satPerms = remotePendingPermissions.filter(
+      (p) => p.agentId.startsWith(prefix) && p.requestId.startsWith(prefix),
+    );
+    for (const item of selectNeedsAttention(remoteAgents, remoteDetailed, projectIds, {}, {}, {}, satPerms)) {
       items.push({ ...item, hostId: sat.id, hostLabel: sat.alias, ...(item.reason === 'terminal_input' && { message: `Waiting for input on ${sat.alias} · ${remoteDetailed[item.agent.id].message}` }) });
     }
   }

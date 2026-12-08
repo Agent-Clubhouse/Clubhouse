@@ -6,7 +6,7 @@ import { RemoteApprovals } from '../../features/dispatcher/RemoteApprovals';
 import { useFollowerApprovals, followerApprovalId } from '../../features/dispatcher/leadStore';
 import type { Agent } from '../../../shared/types';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
-import { isWaitingReason, type NeedsAttentionItem } from './treeModel';
+import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from './treeModel';
 import { StatusDot } from '../../features/agents/agent-status';
 
 /**
@@ -38,15 +38,17 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
         )}
       </div>
       <div className="flex flex-col gap-px px-1.5">
-        {items.map(({ agent, reason, message, hostLabel }) => {
+        {items.map((item) => {
+          const { agent, reason, message, hostLabel, requestId } = item;
           const active = agent.id === activeAgentId;
           const waiting = isWaitingReason(reason);
           return (
             <button
-              key={agent.id}
+              key={needsAttentionKey(item)}
               type="button"
               data-testid={`needs-you-row-${agent.id}`}
               data-agent-id={agent.id}
+              data-request-id={requestId}
               onClick={() => {
                 const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
@@ -103,9 +105,9 @@ export function NeedsYouStrip({ items, onSelect, onReview }: {
       >
         <StatusDot dot="needs" />
         <span className="flex items-center">
-          {items.slice(0, 4).map(({ agent }, i) => (
-            <span key={agent.id} className={`rounded-full ring-1 ring-ctp-mantle ${i ? '-ml-1' : ''}`}>
-              <AgentAvatar agent={agent} size="2xs" />
+          {items.slice(0, 4).map((item, i) => (
+            <span key={needsAttentionKey(item)} className={`rounded-full ring-1 ring-ctp-mantle ${i ? '-ml-1' : ''}`}>
+              <AgentAvatar agent={item.agent} size="2xs" />
             </span>
           ))}
         </span>

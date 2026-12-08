@@ -72,13 +72,25 @@ export interface SatelliteConnection {
 function remotePermission(satelliteId: string, value: unknown): PendingPermissionInfo | null {
   const p = value && typeof value === 'object' ? value as Partial<PendingPermissionInfo & { timeout: number; deadline: number; remainingMs: number }> : {};
   const timeoutMs = p.timeoutMs ?? p.timeout;
-  // New hosts send a duration so host/controller wall-clock skew cannot
-  // expire a live card. Legacy hosts retain their existing timestamp behavior.
-  const createdAt = Number.isFinite(p.remainingMs) && p.remainingMs >= 0 && p.remainingMs <= timeoutMs
-    ? Date.now() + p.remainingMs - timeoutMs
-    : p.createdAt ?? p.deadline - timeoutMs;
-  if (typeof p.requestId !== 'string' || typeof p.agentId !== 'string' || typeof p.toolName !== 'string'
-    || !Number.isFinite(createdAt) || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  if (typeof p.requestId !== 'string' || p.requestId.length === 0
+    || typeof p.agentId !== 'string' || p.agentId.length === 0
+    || typeof p.toolName !== 'string' || p.toolName.length === 0
+    || typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    console.warn('[annex-client] Invalid remote permission projection');
+    return null;
+  }
+  // Host-computed remainingMs avoids cross-host wall-clock skew; an explicit <= 0 is already expired on the host (#5261).
+  let createdAt: number;
+  if (p.remainingMs !== undefined) {
+    if (typeof p.remainingMs !== 'number' || !Number.isFinite(p.remainingMs) || p.remainingMs <= 0 || p.remainingMs > timeoutMs) {
+      console.warn('[annex-client] Stale or invalid remote permission remainingMs');
+      return null;
+    }
+    createdAt = Date.now() + p.remainingMs - timeoutMs;
+  } else {
+    createdAt = p.createdAt ?? (typeof p.deadline === 'number' ? p.deadline - timeoutMs : Number.NaN);
+  }
+  if (!Number.isFinite(createdAt)) {
     console.warn('[annex-client] Invalid remote permission projection');
     return null;
   }
@@ -111,8 +123,8 @@ const comparisonFor = (satellite: SatelliteConnection): SnapshotComparison => {
 
 // Invalidate before handlers/timers, including no-op/unknown-ID settlements.
 const eventDomains: Record<string, number> = {
-  'pty:exit': CachedDomain.Agents | CachedDomain.Permissions,
-  'agent:completed': CachedDomain.Agents | CachedDomain.Permissions,
+  'pty:exit': CachedDomain.Agents | CachedDomain.Details | CachedDomain.Permissions,
+  'agent:completed': CachedDomain.Agents | CachedDomain.Details | CachedDomain.Permissions,
   'agent:woken': CachedDomain.Agents,
   'agent:spawned': CachedDomain.Agents,
   'agent:status': CachedDomain.Agents | CachedDomain.Details,
@@ -372,7 +384,10 @@ function startupJournal() {
       let domains = 0;
       for (const operation of hosts.get(id)?.operations ?? []) {
         const store = useRemoteProjectStore.getState();
-        domains |= operation.kind === 'run' ? CachedDomain.Agents | (operation.clearPermissions ? CachedDomain.Permissions : 0)
+        domains |= operation.kind === 'run'
+          ? CachedDomain.Agents
+            | (operation.clearPermissions ? CachedDomain.Permissions : 0)
+            | (operation.status === 'sleeping' || operation.status === 'error' ? CachedDomain.Details : 0)
           : operation.kind === 'status' ? CachedDomain.Details : operation.kind === 'pause' ? CachedDomain.Pause : CachedDomain.Permissions;
         if (operation.kind === 'run') {
           if (operation.clearPermissions) usePendingPermissionStore.getState().clearForAgent(namespacedAgentId(id, operation.agentId));
@@ -395,6 +410,7 @@ function reconcileSatellites(satellites: SatelliteConnection[], journal?: Startu
   for (const sat of previous) {
     if (!satellites.some((next) => next.id === sat.id && next.state === 'connected')) {
       syncRemotePermissions(sat.id, []);
+      useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
       delete paused[sat.id];
     }
     // Keep last-known catalog on disconnect, as before; forgetting removes it.
@@ -419,6 +435,7 @@ function reconcileSatellites(satellites: SatelliteConnection[], journal?: Startu
     comparedSnapshots.set(connection, nextComparison);
     if (sat.state !== 'connected') {
       syncRemotePermissions(sat.id, []);
+      useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
       delete paused[sat.id];
       journal?.clear(sat.id);
       nextComparison.uncertain |= ALL_CACHED_DOMAINS;
