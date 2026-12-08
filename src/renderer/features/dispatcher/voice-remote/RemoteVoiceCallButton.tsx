@@ -2,13 +2,16 @@
  * The call button in a remote Dispatcher chat's composer (#5255).
  *
  * Matches the local VoiceCallButton's exact visual treatment and composer
- * placement, shown ONLY when local voice is on AND the receiver probe passes
- * (hidden otherwise, never disabled). Clicking triggers the same app-level
- * remoteVoiceCall flow used by RemoteVoiceCallControls.
+ * placement, shown ONLY when a RemoteVoiceCallHost is mounted in this window,
+ * local voice is on, and the receiver probe passes (hidden otherwise, never
+ * disabled except when another call is already live). Clicking triggers the
+ * same app-level remoteVoiceCall flow used by RemoteVoiceCallControls.
  */
 import type { Agent } from '../../../../shared/types';
 import type { RemoteVoiceAvailabilityResult } from '../../../../shared/voice-remote';
 import { parseNamespacedId } from '../../../stores/remoteProjectStore';
+import { openDispatcher } from '../dispatcherNav';
+import { useVoiceCallStore } from '../voice/voiceCallStore';
 import { useRemoteVoiceAvailability } from './remote-voice-availability';
 import { remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
@@ -28,15 +31,19 @@ export interface RemoteVoiceCallButtonProps {
 }
 
 export function RemoteVoiceCallButton({ agent, readAvailability }: RemoteVoiceCallButtonProps) {
+  const hosted = useRemoteVoiceCallStore((s) => s.hosted);
   const satelliteId = parseNamespacedId(agent.id)?.satelliteId ?? parseNamespacedId(agent.projectId)?.satelliteId ?? null;
-  const { available, machine, computer } = useRemoteVoiceAvailability(satelliteId, readAvailability);
+  const { available, machine, computer } = useRemoteVoiceAvailability(hosted ? satelliteId : null, readAvailability);
   const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
   const activePhase = useRemoteVoiceCallStore((s) => s.call.phase);
+  const localLive = useVoiceCallStore((s) => s.call.phase !== 'idle');
 
   const isActiveHere = !!machine && activeMachine === machine && activePhase !== 'idle';
-  if (!machine || (!available && !isActiveHere)) return null;
+  if (!hosted || !machine || (!available && !isActiveHere)) return null;
 
   const idle = !isActiveHere;
+  const otherRemoteLive = activePhase !== 'idle' && !isActiveHere;
+  const busyElsewhere = idle && (localLive || otherRemoteLive);
   const label = idle ? 'Start voice call' : 'Show voice call';
   const peer = { name: agent.name || 'Dispatcher', computer: computer || 'another computer' };
 
@@ -45,6 +52,7 @@ export function RemoteVoiceCallButton({ agent, readAvailability }: RemoteVoiceCa
       remoteVoiceCall.begin({ machine, peer, agent });
     } else {
       remoteVoiceCall.show();
+      openDispatcher({ remoteMachine: machine });
     }
   };
 
@@ -52,9 +60,10 @@ export function RemoteVoiceCallButton({ agent, readAvailability }: RemoteVoiceCa
     <button
       type="button"
       onClick={onClick}
+      disabled={busyElsewhere}
       aria-label={label}
-      title={label}
-      className={`w-[30px] h-[30px] rounded-lg grid place-items-center ${idle ? 'text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0' : 'bg-surface-1 text-ctp-text'}`}
+      title={busyElsewhere ? 'Another call is in progress' : label}
+      className={`w-[30px] h-[30px] rounded-lg grid place-items-center disabled:opacity-40 disabled:cursor-not-allowed ${idle ? 'text-ctp-subtext1 hover:text-ctp-text hover:bg-surface-0' : 'bg-surface-1 text-ctp-text'}`}
       data-testid="voice-call-button"
       data-remote-machine={machine}
       data-phase={isActiveHere ? activePhase : 'idle'}

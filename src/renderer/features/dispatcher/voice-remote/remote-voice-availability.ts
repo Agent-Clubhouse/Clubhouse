@@ -184,7 +184,9 @@ export function useRemoteVoiceAvailability(
 
   useEffect(() => {
     const pairingChanged = prevPairing.current !== pairingKey;
-    const voiceChanged = prevVoiceOn.current !== voiceOn;
+    // Only a real true <-> false local voice-settings change invalidates the 30 s cache;
+    // the initial null -> true flag read on every mount must reuse the cached probe.
+    const voiceChanged = prevVoiceOn.current !== null && voiceOn !== null && prevVoiceOn.current !== voiceOn;
     prevPairing.current = pairingKey;
     prevVoiceOn.current = voiceOn;
 

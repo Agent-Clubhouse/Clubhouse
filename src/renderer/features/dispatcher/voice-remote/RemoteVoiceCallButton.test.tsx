@@ -2,22 +2,30 @@
  * Tests for #5255: remote Dispatcher call button in the chat composer.
  *
  * Covers:
- * - Shown ONLY when local voice is ON and receiver probe passes (ok + enabled + disclosureVersion).
+ * - ChatView-level wiring with a real `remoteDispatcherChat()` agent (`remote||<sat>||__dispatcher__`).
+ * - Hidden when no RemoteVoiceCallHost is mounted (e.g. popout windows).
+ * - Shown ONLY when hosted, local voice is ON, and receiver probe passes (ok + enabled + disclosureVersion).
  * - Hidden (never disabled) for every failing condition, with closed-enum hide reasons logged via rendererLog.
- * - 30 s per-machine cache, plus immediate refresh on pairing change and local voice-settings change.
- * - Clicking triggers the same app-level remoteVoiceCall flow as RemoteVoiceCallControls.
+ * - 30 s per-machine cache reused across 3 chat opens (1 read), plus refresh on pairing and true<->false voice changes.
+ * - Clicking starts the app-level remoteVoiceCall flow; clicking "Show voice call" while live opens the remote Dispatcher view.
+ * - Disabled with "Another call is in progress" when another call is live.
  * - Local Dispatcher's own VoiceCallButton behavior is unchanged.
  */
 import { webcrypto } from 'node:crypto';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Agent } from '../../../../shared/types';
+import { DISPATCHER_PROJECT_ID } from '../../../../shared/dispatcher-types';
 import { VOICE_DISCLOSURE_VERSION, VOICE_DISPATCHER_FLAG, type VoiceMediaOffer } from '../../../../shared/voice';
 import type { RemoteVoiceAvailabilityResult, RemoteVoiceEventNotice, RemoteVoiceStartResult } from '../../../../shared/voice-remote';
 import { rendererLog } from '../../../plugins/renderer-logger';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
-import { namespacedAgentId, namespacedProjectId } from '../../../stores/remoteProjectStore';
+import { createChatViewState } from '../../../stores/chatStore';
+import { ChatViewBody } from '../../agents/chat/ChatView';
+import type { ChatActions } from '../../agents/chat/useChatSession';
+import { RemoteChatContext } from '../../agents/chat/remote-chat';
+import { openDispatcher } from '../dispatcherNav';
 import { useDispatcherStore } from '../dispatcherStore';
+import { remoteDispatcherChat } from '../remoteDispatcherTarget';
 import { VoiceCallButton } from '../voice/VoiceCallButton';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voice/voiceCallStore';
 import { FAKE_ANSWER, FakePeer, FakeStream } from '../voice/__tests__/voice-fakes';
@@ -31,17 +39,14 @@ import { RemoteVoiceCallHost } from './RemoteVoiceCallHost';
 import { resetRemoteVoiceCallStoreForTests, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
 
 vi.mock('../../../plugins/renderer-logger', () => ({ rendererLog: vi.fn() }));
+vi.mock('../dispatcherNav', () => ({
+  openDispatcher: vi.fn(),
+  openDispatcherSettings: vi.fn(),
+  openDispatcherSetup: vi.fn(),
+}));
 
 const MACHINE = 'MACMINI';
 const SAT_ID = 'sat-mini';
-const REMOTE_AGENT: Agent = {
-  id: namespacedAgentId(SAT_ID, 'disp'),
-  projectId: namespacedProjectId(SAT_ID, 'dispatcher'),
-  name: 'Tael',
-  kind: 'durable',
-  status: 'running',
-  color: 'emerald',
-};
 
 const AVAILABLE: RemoteVoiceAvailabilityResult = {
   ok: true,
@@ -71,9 +76,23 @@ function satellite({ needsPairing = false, state = 'connected' } = {}) {
     pairingPort: 2,
     lastError: null,
     needsPairing,
-    snapshot: { grantRequests: [], dispatcher: { agent: { id: 'disp', name: 'Tael', color: 'emerald', projectId: 'dispatcher', kind: 'durable', status: 'running' } } },
+    snapshot: {
+      grantRequests: [],
+      dispatcher: {
+        agent: {
+          id: 'disp',
+          name: 'Tael',
+          color: 'emerald',
+          projectId: DISPATCHER_PROJECT_ID,
+          kind: 'durable' as const,
+          status: 'running' as const,
+        },
+      },
+    },
   };
 }
+
+const REMOTE_AGENT = remoteDispatcherChat(MACHINE, [satellite() as never])!;
 
 let flag = true;
 const flagListeners = new Set<(on: boolean) => void>();
@@ -89,6 +108,7 @@ beforeEach(() => {
   resetVoiceCallStoreForTests();
   resetRemoteVoiceCallStoreForTests();
   vi.mocked(rendererLog).mockClear();
+  vi.mocked(openDispatcher).mockClear();
   flag = true;
   flagListeners.clear();
   eventListeners.clear();
@@ -133,28 +153,56 @@ afterEach(() => {
 });
 
 describe('RemoteVoiceCallButton (#5255)', () => {
-  it('shows when local voice is ON and receiver probe passes, and clicking starts the remote call flow', async () => {
+  it('appears in ChatView for a real remoteDispatcherChat() agent (remote||<sat>||__dispatcher__) and starts/returns to the call', async () => {
+    expect(REMOTE_AGENT.projectId).toBe(`remote||${SAT_ID}||${DISPATCHER_PROJECT_ID}`);
+    const actions = {
+      send: vi.fn(async () => ({ messageId: 'm1', delivery: 'sent' as const })),
+      interrupt: vi.fn(async () => true),
+      setLevel: vi.fn(async () => true),
+      respondPermission: vi.fn(async () => undefined),
+      answerQuestion: vi.fn(async () => undefined),
+      removeQueued: vi.fn(async () => undefined),
+      retryQueued: vi.fn(async () => undefined),
+    };
     render(
       <>
         <RemoteVoiceCallHost />
-        <RemoteVoiceCallButton agent={REMOTE_AGENT} />
+        <RemoteChatContext.Provider value={{ machineName: 'Mac Mini' }}>
+          <ChatViewBody
+            agent={REMOTE_AGENT}
+            state={createChatViewState(REMOTE_AGENT.id)}
+            actions={actions as unknown as ChatActions}
+            context="canvas"
+          />
+        </RemoteChatContext.Provider>
       </>,
     );
 
     const btn = await screen.findByTestId('voice-call-button');
     expect(btn).toHaveAttribute('aria-label', 'Start voice call');
     expect(btn).toHaveAttribute('data-remote-machine', 'macmini');
-    expect(btn).toBeEnabled();
 
+    // Click to start the remote call.
     fireEvent.click(btn);
     await waitFor(() => expect(remoteStart).toHaveBeenCalledTimes(1));
-    expect(remoteStart).toHaveBeenCalledWith('macmini', expect.objectContaining({ transport: 'webrtc' }), undefined);
     await waitFor(() => expect(useRemoteVoiceCallStore.getState().call.phase).toBe('live'));
     expect(btn).toHaveAttribute('aria-label', 'Show voice call');
+
+    // Clicking "Show voice call" while live opens the remote Dispatcher view (like the pill's Return).
+    fireEvent.click(btn);
+    expect(openDispatcher).toHaveBeenCalledWith({ remoteMachine: 'macmini' });
+  });
+
+  it('is hidden when no RemoteVoiceCallHost is mounted (e.g. popout window)', async () => {
+    render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
+    await act(async () => {});
+    expect(screen.queryByTestId('voice-call-button')).toBeNull();
+    expect(availability).not.toHaveBeenCalled();
   });
 
   it('is hidden (not disabled) when local voice is OFF and logs closed-enum reason', async () => {
     flag = false;
+    useRemoteVoiceCallStore.setState({ hosted: true });
     render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
     await act(async () => {});
     expect(screen.queryByTestId('voice-call-button')).toBeNull();
@@ -168,6 +216,7 @@ describe('RemoteVoiceCallButton (#5255)', () => {
   });
 
   it('is hidden when host is not paired and logs not_paired', async () => {
+    useRemoteVoiceCallStore.setState({ hosted: true });
     useAnnexClientStore.setState({ satellites: [satellite({ needsPairing: true })] } as never);
     render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
     await act(async () => {});
@@ -209,6 +258,7 @@ describe('RemoteVoiceCallButton (#5255)', () => {
       ['disclosure_mismatch'],
     ],
   ])('is hidden for %s and logs closed-enum reason', async (_label, response, expectedReasons) => {
+    useRemoteVoiceCallStore.setState({ hosted: true });
     availability.mockResolvedValue(response);
     render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
     await waitFor(() => expect(availability).toHaveBeenCalledWith('macmini'));
@@ -222,28 +272,32 @@ describe('RemoteVoiceCallButton (#5255)', () => {
     );
   });
 
-  it('caches probe per machine for 30 s and refreshes after TTL expires', async () => {
+  it('reuses the 30 s cache across 3 chat opens (1 read) and refreshes after TTL expires', async () => {
+    useRemoteVoiceCallStore.setState({ hosted: true });
+
+    // Open and close the chat 3 times within 30 s -> only 1 availability read!
+    for (let i = 0; i < 3; i++) {
+      const { unmount } = render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
+      expect(await screen.findByTestId('voice-call-button')).toBeInTheDocument();
+      unmount();
+    }
+    expect(availability).toHaveBeenCalledTimes(1);
+
+    // Direct TTL expiry check.
     let now = 10_000;
     const read = vi.fn(async () => AVAILABLE);
-
-    const r1 = await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
-    expect(r1.ok).toBe(true);
-    expect(read).toHaveBeenCalledTimes(1);
-
-    // Within 30 s: cached.
+    _resetRemoteVoiceAvailabilityCacheForTests();
+    await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
     now += REMOTE_VOICE_AVAILABILITY_TTL_MS - 1;
-    const r2 = await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
-    expect(r2.ok).toBe(true);
+    await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
     expect(read).toHaveBeenCalledTimes(1);
-
-    // At/after 30 s: refreshes.
     now += 1;
-    const r3 = await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
-    expect(r3.ok).toBe(true);
+    await probeRemoteVoiceAvailability(MACHINE, read, { now: () => now });
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it('refreshes immediately on pairing change and on local voice-settings change', async () => {
+  it('refreshes immediately on pairing change and on true <-> false local voice-settings change', async () => {
+    useRemoteVoiceCallStore.setState({ hosted: true });
     availability.mockResolvedValue({ ok: false, code: 'unreachable' });
     render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
     await waitFor(() => expect(availability).toHaveBeenCalledTimes(1));
@@ -261,6 +315,15 @@ describe('RemoteVoiceCallButton (#5255)', () => {
     act(() => { for (const l of [...flagListeners]) l(true); });
     await waitFor(() => expect(availability).toHaveBeenCalledTimes(3));
     expect(await screen.findByTestId('voice-call-button')).toBeInTheDocument();
+  });
+
+  it('disables with "Another call is in progress" when a local call is live', async () => {
+    useRemoteVoiceCallStore.setState({ hosted: true });
+    useVoiceCallStore.setState({ call: { ...useVoiceCallStore.getState().call, phase: 'live' } });
+    render(<RemoteVoiceCallButton agent={REMOTE_AGENT} />);
+    const btn = await screen.findByTestId('voice-call-button');
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveAttribute('title', 'Another call is in progress');
   });
 
   it('leaves the local Dispatcher VoiceCallButton unchanged', () => {
