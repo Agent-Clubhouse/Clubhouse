@@ -29,6 +29,9 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
 /** The same test backend, able to speak with no delegation open. */
 export const FAKE_ANNOUNCING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsAnnounce: true });
 
+/** The same test backend, able to trigger a one-shot opening prompt after attach. */
+export const FAKE_OPENING_PROMPT_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsOpeningPrompt: true });
+
 /** The same test backend, able to stop mid-sentence. */
 export const FAKE_CANCELLING_VOICE_INFO: VoiceBackendInfo = Object.freeze({ ...FAKE_VOICE_INFO, supportsCancelSpeech: true });
 
@@ -36,6 +39,9 @@ export class FakeVoiceSession implements VoiceBackendSession {
   readonly answers: Array<{ delegationId: string; text: string; kind: VoiceAnswerKind }> = [];
   /** What was said with no delegation open (announce), in order. */
   readonly announced: string[] = [];
+  /** One-shot opening prompts sent right after attach (promptStart), in order. */
+  readonly startPrompts: string[] = [];
+  private startPrompted = false;
   isClosed = false;
   closeCalls = 0;
   /** Times cancelSpeech was called. */
@@ -70,6 +76,13 @@ export class FakeVoiceSession implements VoiceBackendSession {
   announce(text: string): void {
     if (this.isClosed) throw new Error('This test voice session has ended.');
     this.announced.push(text);
+  }
+
+  /** Present on every test session; used only when the backend info enables supportsOpeningPrompt. */
+  promptStart(instruction: string): void {
+    if (this.startPrompted || this.isClosed) return;
+    this.startPrompted = true;
+    this.startPrompts.push(instruction);
   }
 
   /** Present on every test session; the bridge uses it only when told the backend supports it. */

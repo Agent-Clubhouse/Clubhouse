@@ -20,7 +20,11 @@ export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
  * it, is left out. It delegates everything but small talk and must never act
  * as if it can approve anything.
  */
-export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): string {
+export function voiceInstructions(
+  info: VoiceBackendInfo,
+  dispatcherName = '',
+  options: { greeting?: boolean } = {},
+): string {
   const cleaned = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64);
   const name = THIRD_PERSON_WORDS.test(cleaned) ? '' : cleaned;
   return [
@@ -55,6 +59,6 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
     END_CALL_INSTRUCTION,
-    CALL_GREETING_INSTRUCTION,
+    ...(options.greeting === false ? [] : [CALL_GREETING_INSTRUCTION]),
   ].join(' ');
 }

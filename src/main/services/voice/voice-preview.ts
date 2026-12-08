@@ -70,6 +70,11 @@ export function sampleInstructions(speaker: VoiceSampleSpeaker): string {
   ].join(' ');
 }
 
+/** One-shot startup trigger sent after attach when the backend uses promptStart for voice previews. */
+export function sampleStartPrompt(speaker: VoiceSampleSpeaker): string {
+  return `Speak right now and say exactly this once, then stop: "${sampleIntro(speaker)}" Say nothing else and do not answer anything.`;
+}
+
 /** The Dispatcher's name and personality, read only through the port. Loaded on first use (it pulls in the agent system). */
 async function readSpeaker(): Promise<VoiceSampleSpeaker> {
   const port = (await import('./dispatcher-port')).createDispatcherPort();
@@ -165,7 +170,8 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
     try {
       await refuseDuringCall();
       const backend = (deps.backend ?? selectedVoiceBackend)();
-      if (!backend.info.supportsAnnounce) {
+      const canPreview = backend.info.supportsAnnounce || backend.info.supportsOpeningPrompt === true;
+      if (!canPreview) {
         throw new VoiceSampleError('failed', `${backend.info.label} can't play a sample yet. You'll hear this voice when you start a call.`);
       }
       const speaker = await (deps.speaker ?? readSpeaker)();
@@ -175,7 +181,11 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       const voice = selectedVoice(backend.info);
       const session = await backend.create(media, { instructions: sampleInstructions(speaker), idleTimeoutS: 5, voice });
       mine.session = session;
-      if (!session.announce) throw new VoiceSampleError('failed', "This provider can't play a voice sample yet.");
+      const useAnnounce = backend.info.supportsAnnounce && typeof session.announce === 'function';
+      const useOpeningPrompt = !useAnnounce && backend.info.supportsOpeningPrompt === true && typeof session.promptStart === 'function';
+      if (!useAnnounce && !useOpeningPrompt) {
+        throw new VoiceSampleError('failed', "This provider can't play a voice sample yet.");
+      }
       mine.startedAt = now();
       // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
       mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.usage);
@@ -191,7 +201,8 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       // Attached only so main can end it at the provider; its events are never read.
       await session.attach();
       if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
-      session.announce(sampleIntro(speaker));
+      if (useAnnounce) session.announce!(sampleIntro(speaker));
+      else session.promptStart!(sampleStartPrompt(speaker));
       return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
     } finally {
       // A stopper may now close the session, including one returned by a cancelled create.

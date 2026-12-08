@@ -69,6 +69,7 @@ import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
 import { voiceInstructions } from './voice/voice-instructions';
+import { triggerCallGreeting } from './voice/voice-greeting';
 import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './voice/voice-reservation';
 
 const NS = 'voice:broker';
@@ -758,7 +759,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       backend = deps.backend ?? selectedVoiceBackend();
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
-        instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
+        instructions: brokerInstructions(voiceInstructions(backend.info, '', { greeting: old === null }), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
         // The voice chosen in this host's settings, as desktop calls use (voice-session-service.ts).
         voice: selectedVoice(backend.info),
@@ -822,6 +823,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       return failStart(err);
     }
     call.state = 'live';
+    // Fire the one-shot opening greeting on a fresh phone call only (never on resume or standby).
+    triggerCallGreeting(live, liveBackend.info, { resumed: old !== null });
     call.lifetimeTimer = setTimer(() => { void end(call, 'lifetime_cap'); }, Math.max(0, call.deadline - now()));
     armRecheck();
     log(NS, 'info', 'Phone voice session started', { meta: { resumed: old !== null } });

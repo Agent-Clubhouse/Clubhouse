@@ -91,9 +91,14 @@ function closedOf(closed: LiveSessionClosed): VoiceBackendClosed {
 }
 
 /** The part of a LiveSession the adapter uses, so a test can stand in. */
-export type LiveSessionLike = Pick<LiveSession, 'id' | 'answerSdp' | 'status' | 'attach' | 'onEvent' | 'onClosed' | 'appendCommentary' | 'close'>;
+export type LiveSessionLike = Pick<
+  LiveSession,
+  'id' | 'answerSdp' | 'status' | 'attach' | 'onEvent' | 'onClosed' | 'appendCommentary' | 'appendInstructions' | 'close'
+>;
 
 export class GptLiveVoiceSession implements VoiceBackendSession {
+  private startPrompted = false;
+
   constructor(private readonly live: LiveSessionLike) {}
 
   get id(): string { return this.live.id; }
@@ -117,6 +122,16 @@ export class GptLiveVoiceSession implements VoiceBackendSession {
 
   answer(delegationId: string, text: string, _kind: VoiceAnswerKind): void {
     this.live.appendCommentary(delegationId, text);
+  }
+
+  /**
+   * One-shot opening prompt right after attach via `session.instructions.append`
+   * with `delegation_id: null`. Guaranteed at most once per session.
+   */
+  promptStart(instruction: string): void {
+    if (this.startPrompted || this.isClosed) return;
+    this.startPrompted = true;
+    this.live.appendInstructions(instruction, null);
   }
 
   async close(): Promise<VoiceBackendClosed> {
