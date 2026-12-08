@@ -11,6 +11,8 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
+import type { Agent } from '../../../../shared/types';
+import { useAgentStore } from '../../../stores/agentStore';
 import { useDispatcherStore } from '../dispatcherStore';
 import { VoiceControls } from './VoiceControls';
 import { VoiceCallHost } from './VoiceCallHost';
@@ -61,6 +63,7 @@ function install() {
     project: { id: 'dispatcher', name: 'Dispatcher', path: '/tmp/dispatcher' } as never,
     state: { enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState,
   });
+  useAgentStore.setState({ agents: { [CHAT]: { id: CHAT, projectId: 'dispatcher', name: 'Dispatcher', kind: 'durable', status: 'running', color: 'teal' } as Agent } });
 }
 
 const tracks = () => streams.flatMap((s) => s.tracks);
@@ -189,6 +192,20 @@ describe('the composer call button (#5161)', () => {
 });
 
 describe('the window\'s voice call', () => {
+  it.each(['sleeping', 'error'] as const)('stops when the Dispatcher chat becomes %s while the pill is showing', async (status) => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('On call');
+    act(() => useAgentStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], status } } })));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.getByTestId('voice-call-pill-ended-message')).toHaveTextContent('Voice ended because the Dispatcher stopped.');
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(flag).toBe(true);
+  });
+
   it('asks for the microphone only after the call button, and sends main only the offer', async () => {
     render(<App />);
     await screen.findByTestId('voice-call-button');
