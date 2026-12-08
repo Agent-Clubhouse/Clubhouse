@@ -70,6 +70,7 @@ export class RemoteVoiceCall {
   private resumes = 0;
   private lineSeq = 0;
   private offEvents: (() => void) | null = null;
+  private awaitingResume = false;
   /** Events for a session whose id hasn't come back yet. */
   private early: RemoteVoiceEvent[] = [];
 
@@ -91,7 +92,7 @@ export class RemoteVoiceCall {
     const current = () => generation === this.generation;
     this.offEvents = this.deps.onEvent((notice) => {
       if (!current() || notice.machine.toLowerCase() !== this.machine.toLowerCase()) return;
-      if (this.sessionId === null) { this.early.push(notice.event); return; }
+      if (this.sessionId === null || this.awaitingResume) { this.early.push(notice.event); return; }
       if (notice.event.sessionId === this.sessionId) this.onHostEvent(notice.event);
     });
     try {
@@ -198,13 +199,14 @@ export class RemoteVoiceCall {
     const offer = peer.localDescription?.sdp;
     if (!offer) throw new Error('no offer');
     // Events for the new session may come before its id: held until it's known.
-    this.sessionId = null;
+    // Retain the old id until replaced so an exception or hang-up still stops
+    // its heartbeat in main and attempts the host's bounded DELETE.
+    this.awaitingResume = true;
     this.early = [];
     const result = await this.deps.start(this.machine, { transport: 'webrtc', offerSdp: offer }, previous);
     if (!current()) { if (result.ok) this.tellHostToStop(result.sessionId); return; }
+    this.awaitingResume = false;
     if (result.ok === false) {
-      // The old session is left to the host: hang it up so nothing lingers.
-      this.tellHostToStop(previous);
       this.fail(result.code);
       return;
     }
@@ -249,7 +251,7 @@ export class RemoteVoiceCall {
   }
 
   private fail(code: RemoteVoiceErrorCode): void {
-    this.end({ tellHost: false, error: remoteVoiceErrorMessage(code, this.who()), code });
+    this.end({ tellHost: true, error: remoteVoiceErrorMessage(code, this.who()), code });
   }
 
   private end({ tellHost, error, code }: { tellHost: boolean; error: string | null; code: RemoteVoiceErrorCode | null }): void {
@@ -265,6 +267,7 @@ export class RemoteVoiceCall {
     this.deps.playRemote(null);
     if (tellHost && this.sessionId) this.tellHostToStop(this.sessionId);
     this.sessionId = null;
+    this.awaitingResume = false;
     this.early = [];
     // The transcript stays for the ended screen; the next call clears it.
     this.set({ phase: 'idle', micLive: false, mode: 'active', remote: null, attention: null, error, code });

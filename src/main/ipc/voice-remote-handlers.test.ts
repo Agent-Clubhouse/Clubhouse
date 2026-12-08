@@ -26,7 +26,7 @@ installTestHostEntryUrl();
 
 let requests: RemoteVoiceRequest[];
 let frames: unknown[];
-let log: ReturnType<typeof vi.fn>;
+let log: ReturnType<typeof vi.fn<RemoteVoiceDeps['log']>>;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
   requests = [];
   frames = [];
-  log = vi.fn();
+  log = vi.fn<RemoteVoiceDeps['log']>();
   _resetVoiceRemoteHandlersForTesting();
   const deps: RemoteVoiceDeps = {
     request: async (_machine, input) => {

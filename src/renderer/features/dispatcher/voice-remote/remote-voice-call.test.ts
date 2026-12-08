@@ -3,7 +3,8 @@
  * hang-up tells the host, refusals are worded, the host's events feed the
  * screen, and a dropped call resumes within its guards.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RemoteVoiceCaller, type RemoteVoiceRequest } from '../../../../main/services/annex-voice-remote';
 import type { VoiceMediaOffer } from '../../../../shared/voice';
 import {
   REMOTE_VOICE_REFUSAL_CODES, REMOTE_VOICE_RESUME_MAX, remoteVoiceErrorMessage,
@@ -140,6 +141,7 @@ describe('a remote voice call', () => {
     await vi.waitFor(() => expect(host.call.getState().phase).toBe('idle'));
     expect(host.start).toHaveBeenCalledTimes(REMOTE_VOICE_RESUME_MAX + 1);
     expect(host.call.getState().error).toBe('The call with Tael lost its connection.');
+    expect(host.stop).toHaveBeenCalledExactlyOnceWith(`vs_${REMOTE_VOICE_RESUME_MAX + 1}`);
     expect(host.live()).toHaveLength(0);
   });
 
@@ -161,5 +163,93 @@ describe('a remote voice call', () => {
     await vi.waitFor(() => expect(host.call.getState().phase).toBe('live'));
     expect(host.peers[0].createOffer).toHaveBeenLastCalledWith({ iceRestart: true });
     expect(host.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('hang-up during a resume stops the old session and the replacement if it arrives later', async () => {
+    const host = fakeHost();
+    await connected(host);
+    let answer!: (r: RemoteVoiceStartResult) => void;
+    host.start.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    host.peers[0].fail();
+    await vi.waitFor(() => expect(host.start).toHaveBeenCalledTimes(2));
+    host.call.hangUp();
+    expect(host.stop).toHaveBeenCalledExactlyOnceWith('vs_1');
+    answer({ ok: true, sessionId: 'vs_late', answerSdp: FAKE_ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' });
+    await vi.waitFor(() => expect(host.stop).toHaveBeenCalledWith('vs_late'));
+    expect(host.call.getState().phase).toBe('idle');
+    expect(host.live()).toHaveLength(0);
+  });
+});
+
+describe('terminal failures with the main caller', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    'resume limit', 'restart refusal', 'restart exception', 'offer exception',
+    'resume exception', 'resume refusal', 'replacement answer exception',
+  ])('%s attempts bounded DELETE and stops the heartbeat even if DELETE fails', async (failure) => {
+    const host = fakeHost();
+    const requests: RemoteVoiceRequest[] = [];
+    const sendFrame = vi.fn();
+    let session = 0;
+    const main = new RemoteVoiceCaller({
+      request: async (_machine, input) => {
+        requests.push(input);
+        if (input.method === 'DELETE') throw new Error('offline');
+        return { status: 200, body: Buffer.from(JSON.stringify({
+          sessionId: `vb_${String(++session).padStart(32, '0')}`,
+          answerSdp: FAKE_ANSWER, expiresAt: '2099-01-01T00:00:00.000Z',
+        })) };
+      },
+      peerState: () => 'connected', isVoiceEnabled: () => true,
+      isDisclosureAccepted: () => true, supportsPut: false, log: vi.fn(), sendFrame,
+    });
+    host.deps.start = (machine, media, resumeOf) => main.start(7, machine, media.offerSdp, resumeOf);
+    host.deps.stop = (id) => main.stop(7, id);
+    host.deps.restart = (id, media) => main.restart(7, id, media.offerSdp);
+    await connected(host);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(sendFrame).toHaveBeenCalledTimes(2);
+
+    if (failure === 'resume limit') {
+      for (let i = 0; i < REMOTE_VOICE_RESUME_MAX; i++) {
+        host.peers.at(-1)!.fail();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.call.getState().phase).toBe('live');
+      }
+    } else if (failure === 'restart refusal') {
+      host.deps.restart = async () => ({ ok: false, code: 'unreachable' });
+    } else if (failure === 'restart exception') {
+      host.deps.restart = async () => { throw new Error('bridge unavailable'); };
+    } else if (failure === 'offer exception') {
+      host.peers[0].createOffer.mockRejectedValueOnce(new Error('no offer'));
+    } else if (failure === 'resume exception') {
+      host.deps.start = async () => { throw new Error('bridge unavailable'); };
+    } else if (failure === 'resume refusal') {
+      host.deps.start = async () => ({ ok: false, code: 'resume_refused' });
+    } else {
+      const createPeer = host.deps.createPeer;
+      host.deps.createPeer = () => {
+        const peer = createPeer();
+        host.peers.at(-1)!.setRemoteDescription.mockRejectedValueOnce(new Error('bad answer'));
+        return peer;
+      };
+    }
+    host.peers.at(-1)!.fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(host.call.getState()).toMatchObject({ phase: 'idle', micLive: false });
+    expect(host.live()).toHaveLength(0);
+    expect(main._sessionCount()).toBe(0);
+    expect(requests.filter((r) => r.method === 'DELETE')).toEqual([
+      expect.objectContaining({
+        path: `/api/v1/mobile/voice/session/vb_${String(session).padStart(32, '0')}`,
+        timeoutMs: 10_000,
+      }),
+    ]);
+    const beats = sendFrame.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sendFrame).toHaveBeenCalledTimes(beats);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

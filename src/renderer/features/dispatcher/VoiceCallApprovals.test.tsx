@@ -208,7 +208,7 @@ describe('approvals on the voice call screen', () => {
     await startCall();
     act(() => {
       setPending([]);
-      useChatStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], state: 'waiting_input', pendingQuestions: [{ requestId: 'q1', questions: [{ question: 'Which branch?', header: 'Branch', options: [{ label: 'main' }, { label: 'dev' }] }], ts: Date.now() }] } } }));
+      useChatStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], state: 'waiting_input', pendingQuestions: [{ requestId: 'q1', questions: [{ id: 'branch', prompt: 'Which branch?', header: 'Branch', options: [{ id: 'main', label: 'main' }, { id: 'dev', label: 'dev' }], allowFreeText: true }], ts: Date.now() }] } } }));
     });
     expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-reason', 'question');
     expect(within(screen.getByTestId('voice-call-approvals')).getByTestId('chat-question')).toBeInTheDocument();
