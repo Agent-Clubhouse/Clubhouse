@@ -201,6 +201,12 @@ export interface VoiceUsageToday {
   dollars: number;
 }
 
+/** "12 min, about $0.84": none at all is "0 min", any use under a minute is "<1 min". */
+export function formatVoiceUsage(usage: VoiceUsageToday): string {
+  const minutes = usage.minutes > 0 && usage.minutes < 0.5 ? '<1 min' : `${Math.round(usage.minutes)} min`;
+  return `${minutes}, about $${usage.dollars.toFixed(2)}`;
+}
+
 export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;

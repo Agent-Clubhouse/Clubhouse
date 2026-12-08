@@ -7,7 +7,10 @@
  * fixed when it starts.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { VOICE_SAMPLE_MAX_MS, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
+import {
+  VOICE_SAMPLE_MAX_MS, formatVoiceUsage, isVoiceUsageToday,
+  type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState, type VoiceUsageToday,
+} from '../../../shared/voice';
 import { Button } from '../../components/Button';
 import { useUIStore } from '../../stores/uiStore';
 import { VoiceDisclosure } from '../dispatcher/voice/VoiceDisclosure';
@@ -54,6 +57,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [reviewing, setReviewing] = useState(false);
   const [sample, setSample] = useState<PlayingSample | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
   const [startingShown, setStartingShown] = useState(false);
   const starting = useRef(false);
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -73,11 +77,23 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     }
   };
 
+  /** Today's minutes and estimate, from the same usage IPC the call controls read. Display only: hidden if unreadable. */
+  const readUsage = () => {
+    Promise.resolve()
+      .then(() => window.clubhouse.voice.getUsage())
+      .then((u) => { if (live.current) setUsage(isVoiceUsageToday(u) ? u : null); })
+      // telemetry-exempt: the estimate is display only; without it the line is hidden.
+      .catch(() => { if (live.current) setUsage(null); });
+  };
+
   useEffect(() => {
     live.current = true;
     void reload();
+    readUsage();
     const off = window.clubhouse.voice.onFlagChanged(() => { void reload(); });
-    return () => { live.current = false; off(); };
+    // A call that ends adds to today's use.
+    const offEnded = window.clubhouse.voice.onSessionEnded(() => readUsage());
+    return () => { live.current = false; off(); offEnded(); };
   }, []);
 
   // A sample still playing when the section goes away is stopped.
@@ -247,6 +263,11 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           <audio ref={audio} hidden />
         </div>
       </SettingsField>
+      {usage && (
+        <SettingsField label="Usage today" help="Voice calls on this computer, at the provider's list prices. An estimate.">
+          <p className="text-xs text-ctp-subtext1 tabular-nums" data-testid="voice-usage-today">{formatVoiceUsage(usage)}</p>
+        </SettingsField>
+      )}
       {error && <p className={`${settingsError} mt-1.5`} role="alert">{error}</p>}
       <VoiceDisclosure
         open={reviewing}

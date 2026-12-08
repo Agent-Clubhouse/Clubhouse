@@ -24,6 +24,8 @@ const saveChoice = vi.fn<(u: { provider: string; voice?: string }) => Promise<Vo
 const micStatus = vi.fn<() => Promise<VoiceMicStatus>>();
 const checkKeyAgain = vi.fn();
 const acceptDisclosure = vi.fn<() => Promise<void>>();
+const getUsage = vi.fn<() => Promise<unknown>>();
+let sessionEnded: (() => void) | null = null;
 
 function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
   const w = window as unknown as { clubhouse?: Record<string, unknown> };
@@ -32,8 +34,9 @@ function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
     platform,
     voice: {
       ...(w.clubhouse?.voice as object),
-      getSettings, saveChoice, micStatus, checkKeyAgain, acceptDisclosure,
+      getSettings, saveChoice, micStatus, checkKeyAgain, acceptDisclosure, getUsage,
       onFlagChanged: () => () => undefined,
+      onSessionEnded: (cb: () => void) => { sessionEnded = cb; return () => { sessionEnded = null; }; },
     },
   };
 }
@@ -69,6 +72,45 @@ beforeEach(() => {
   getSettings.mockResolvedValue(ready());
   saveChoice.mockImplementation(async (u) => ready({ provider: u.provider }, u.voice ? { voice: u.voice } : {}));
   acceptDisclosure.mockResolvedValue(undefined);
+  getUsage.mockResolvedValue({ minutes: 0, dollars: 0 });
+  sessionEnded = null;
+});
+
+describe('Usage today', () => {
+  it('shows today\'s minutes and estimated cost as plain text', async () => {
+    getUsage.mockResolvedValue({ minutes: 12.4, dollars: 0.837 });
+    render(<DispatcherVoiceSection name="Navi" />);
+    expect(await screen.findByTestId('voice-usage-today')).toHaveTextContent('12 min, about $0.84');
+    expect(screen.getByText('Usage today')).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ minutes: 0, dollars: 0 }, '0 min, about $0.00'],
+    [{ minutes: 0.2, dollars: 0.01 }, '<1 min, about $0.01'],
+  ])('reads %o as "%s"', async (u, text) => {
+    getUsage.mockResolvedValue(u);
+    render(<DispatcherVoiceSection name="Navi" />);
+    expect(await screen.findByTestId('voice-usage-today')).toHaveTextContent(text);
+  });
+
+  it('reads again when a call ends', async () => {
+    render(<DispatcherVoiceSection name="Navi" />);
+    await screen.findByTestId('voice-usage-today');
+    getUsage.mockResolvedValue({ minutes: 3, dollars: 0.2 });
+    sessionEnded?.();
+    await waitFor(() => expect(screen.getByTestId('voice-usage-today')).toHaveTextContent('3 min, about $0.20'));
+  });
+
+  it.each([
+    ['fails', () => getUsage.mockRejectedValue(new Error('ipc'))],
+    ['answers something else', () => getUsage.mockResolvedValue({ minutes: 1, dollars: 1, key: 'x' })],
+  ])('is hidden when the read %s', async (_n, set) => {
+    set();
+    render(<DispatcherVoiceSection name="Navi" />);
+    await screen.findByRole('radiogroup', { name: 'Voice provider' });
+    await waitFor(() => expect(getUsage).toHaveBeenCalled());
+    expect(screen.queryByTestId('voice-usage-today')).toBeNull();
+  });
 });
 
 describe('voiceUnavailable', () => {
