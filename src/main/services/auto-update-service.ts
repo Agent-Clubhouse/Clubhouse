@@ -52,6 +52,8 @@ type UpdaterFsOp =
   | 'retry-installer-unlink'
   | 'pending-update-info-write'
   | 'pending-update-info-unlink'
+  | 'pending-update-rejection-write'
+  | 'pending-update-rejection-unlink'
   | 'apply-attempt-write'
   | 'apply-attempt-unlink'
   | 'pending-release-notes-write'
@@ -737,7 +739,7 @@ async function runUpdateCheck(
       await stampCheck(null);
       if (readyBefore) {
         // The ready one was pulled (or the channel moved back): don't install it at quit or on relaunch.
-        await clearPendingUpdateInfo();
+        await discardPendingUpdate(readyBefore.availableVersion, 'pulled');
         setState('idle', { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 });
       } else setState('idle');
       recordCheck('up_to_date');
@@ -781,7 +783,7 @@ async function runUpdateCheck(
         setState('ready', readyBefore);
       } else {
         // Downloaded before its minimum was known, this OS can't run it.
-        if (readyBefore) await clearPendingUpdateInfo();
+        if (readyBefore) await discardPendingUpdate(readyBefore.availableVersion, 'os_too_old');
         setState('idle', readyBefore ? { availableVersion: null, downloadPath: null, artifactUrl: null, downloadProgress: 0 } : undefined);
       }
       recordCheck('os_too_old');
@@ -1452,7 +1454,10 @@ export async function writePendingUpdateInfo(info: PendingUpdateInfo): Promise<v
     appLog('update:restore', 'warn', 'Could not persist pending update info', {
       meta: { op: 'pending-update-info-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
     });
+    return;
   }
+  // A freshly written update supersedes an earlier rejection (republished, or the OS was upgraded).
+  await clearPendingUpdateRejection();
 }
 
 export async function readPendingUpdateInfo(): Promise<PendingUpdateInfo | null> {
@@ -1464,7 +1469,8 @@ export async function readPendingUpdateInfo(): Promise<PendingUpdateInfo | null>
   }
 }
 
-export async function clearPendingUpdateInfo(): Promise<void> {
+/** False when the file may still be on disk. Never throws. */
+export async function clearPendingUpdateInfo(): Promise<boolean> {
   try {
     await fsp.unlink(pendingUpdateInfoPath());
   } catch (err) {
@@ -1472,6 +1478,55 @@ export async function clearPendingUpdateInfo(): Promise<void> {
     if (!isMissingFileError(err, true)) {
       appLog('update:restore', 'warn', 'Could not remove pending update info', {
         meta: { op: 'pending-update-info-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+      });
+      return false;
+    }
+  }
+  return true;
+}
+
+// A tombstone for a pulled or unsupported update whose pending info could not be
+// removed (#5240). It is a separate file because the pending one may be locked.
+
+interface PendingUpdateRejection {
+  version: string;
+  reason: 'pulled' | 'os_too_old';
+}
+
+function pendingUpdateRejectionPath(): string {
+  return path.join(app.getPath('userData'), 'pending-update-rejected.json');
+}
+
+async function discardPendingUpdate(version: string | null, reason: PendingUpdateRejection['reason']): Promise<void> {
+  if (await clearPendingUpdateInfo() || !version) return;
+  const rejection: PendingUpdateRejection = { version, reason };
+  try {
+    await fsp.writeFile(pendingUpdateRejectionPath(), JSON.stringify(rejection), 'utf-8');
+  } catch (err) {
+    // Nothing else can be persisted; failure is logged locally and the check continues
+    appLog('update:restore', 'warn', 'Could not record rejected pending update', {
+      meta: { op: 'pending-update-rejection-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+    });
+  }
+}
+
+async function readPendingUpdateRejection(): Promise<PendingUpdateRejection | null> {
+  try {
+    const data = JSON.parse(await fsp.readFile(pendingUpdateRejectionPath(), 'utf-8')) as PendingUpdateRejection;
+    return data?.reason === 'pulled' || data?.reason === 'os_too_old' ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearPendingUpdateRejection(): Promise<void> {
+  try {
+    await fsp.unlink(pendingUpdateRejectionPath());
+  } catch (err) {
+    // Best-effort tombstone cleanup; a leftover only delays a restore until the next check
+    if (!isMissingFileError(err, true)) {
+      appLog('update:restore', 'warn', 'Could not remove rejected update record', {
+        meta: { op: 'pending-update-rejection-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
       });
     }
   }
@@ -1769,7 +1824,15 @@ export async function startPeriodicChecks(): Promise<void> {
 
   // Restore ready state immediately if a pending update was downloaded in a
   // previous session and the file is still on disk.
-  const pending = await readPendingUpdateInfo();
+  let pending = await readPendingUpdateInfo();
+  const rejection = pending && await readPendingUpdateRejection();
+  if (pending && rejection && rejection.version === pending.version) {
+    appLog('update:restore', 'warn', 'Not restoring a rejected pending update', {
+      meta: { version: pending.version, reason: rejection.reason },
+    });
+    if (await clearPendingUpdateInfo()) await clearPendingUpdateRejection();
+    pending = null;
+  }
   // On Windows, Update.exe handles downloads so downloadPath is empty.
   // On macOS, the downloaded file must still exist on disk.
   const pendingReady = pending && (
