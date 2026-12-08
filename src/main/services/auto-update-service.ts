@@ -911,7 +911,7 @@ async function downloadUpdate(
     precheckOp = 'stale-installer-unlink';
     await fsp.unlink(destPath);
   } catch (err) {
-    // telemetry-exempt: best-effort pre-download cache check; non-ENOENT failures are logged locally and download continues
+    // Best-effort pre-download cache check; non-ENOENT failures are logged locally and download continues
     if (!isMissingFileError(err)) {
       appLog('update:download', 'warn', 'Could not prepare update installer path', {
         meta: { op: precheckOp, code: safeFsErrorCode(err) },
@@ -935,7 +935,7 @@ async function downloadUpdate(
         try {
           await fsp.unlink(destPath);
         } catch (err) {
-          // telemetry-exempt: best-effort retry cleanup; non-ENOENT failures are logged locally and retry continues
+          // Best-effort retry cleanup; non-ENOENT failures are logged locally and retry continues
           if (!isMissingFileError(err)) {
             appLog('update:download', 'warn', 'Could not prepare update installer path', {
               meta: { op: 'retry-installer-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
@@ -1448,7 +1448,7 @@ export async function writePendingUpdateInfo(info: PendingUpdateInfo): Promise<v
   try {
     await fsp.writeFile(pendingUpdateInfoPath(), JSON.stringify(info), 'utf-8');
   } catch (err) {
-    // telemetry-exempt: non-critical restore cache; failure is logged locally without blocking update readiness
+    // Non-critical restore cache; failure is logged locally without blocking update readiness
     appLog('update:restore', 'warn', 'Could not persist pending update info', {
       meta: { op: 'pending-update-info-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
     });
@@ -1468,7 +1468,7 @@ export async function clearPendingUpdateInfo(): Promise<void> {
   try {
     await fsp.unlink(pendingUpdateInfoPath());
   } catch (err) {
-    // telemetry-exempt: best-effort restore cache cleanup; non-absence failures are logged locally
+    // Best-effort restore cache cleanup; non-absence failures are logged locally
     if (!isMissingFileError(err, true)) {
       appLog('update:restore', 'warn', 'Could not remove pending update info', {
         meta: { op: 'pending-update-info-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
@@ -1496,7 +1496,7 @@ async function persistApplyAttempt(attempt: ApplyAttempt): Promise<boolean> {
     await fsp.writeFile(applyAttemptPath(), JSON.stringify(attempt), 'utf-8');
     return true;
   } catch (err) {
-    // telemetry-exempt: non-critical apply-attempt marker; failure is logged locally and apply continues
+    // Non-critical apply-attempt marker; failure is logged locally and apply continues
     appLog('update:apply-detect', 'warn', 'Could not persist update apply attempt', {
       meta: { op: 'apply-attempt-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
     });
@@ -1521,7 +1521,7 @@ export async function clearApplyAttempt(): Promise<void> {
   try {
     await fsp.unlink(applyAttemptPath());
   } catch (err) {
-    // telemetry-exempt: best-effort apply-attempt cleanup; non-absence failures are logged locally
+    // Best-effort apply-attempt cleanup; non-absence failures are logged locally
     if (!isMissingFileError(err, true)) {
       appLog('update:apply-detect', 'warn', 'Could not remove update apply attempt', {
         meta: { op: 'apply-attempt-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
@@ -1542,7 +1542,7 @@ async function writePendingReleaseNotes(notes: PendingReleaseNotes): Promise<voi
   try {
     await fsp.writeFile(pendingNotesPath(), JSON.stringify(notes), 'utf-8');
   } catch (err) {
-    // telemetry-exempt: non-critical What's New cache; failure is logged locally and never blocks apply
+    // Non-critical What's New cache; failure is logged locally and never blocks apply
     appLog('update:apply', 'warn', 'Could not persist pending release notes', {
       meta: { op: 'pending-release-notes-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
     });
@@ -1562,7 +1562,7 @@ export async function clearPendingReleaseNotes(): Promise<void> {
   try {
     await fsp.unlink(pendingNotesPath());
   } catch (err) {
-    // telemetry-exempt: best-effort What's New cleanup; non-absence failures are logged locally so caller state updates continue
+    // Best-effort What's New cleanup; non-absence failures are logged locally so caller state updates continue
     if (!isMissingFileError(err, true)) {
       appLog('update:apply', 'warn', 'Could not remove pending release notes', {
         meta: { op: 'pending-release-notes-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
