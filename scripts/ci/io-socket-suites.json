@@ -1,7 +1,9 @@
 {
   "files": [
+    "src/main/services/annex-server-agent-display.test.ts",
     "src/main/services/annex-server-controller-terminals.test.ts",
     "src/main/services/annex-server-group-project.test.ts",
+    "src/main/services/annex-server-management-parity-routes.test.ts",
     "src/main/services/annex-server-parity-routes.test.ts",
     "src/main/services/annex-server-snapshot-frames.test.ts",
     "src/main/services/cli-endpoint.test.ts",

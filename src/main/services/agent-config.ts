@@ -294,7 +294,8 @@ interface CacheEntry {
   /** Bumped on every mutation so a flush can tell whether it covered the latest state. */
   revision: number;
   flushTimer: ReturnType<typeof setTimeout> | null;
-  pendingFlush: { promise: Promise<void>; creation: boolean } | null;
+  /** `refused`: a guard refused this attempt before its primary commit; only its cleanup may still be running. */
+  pendingFlush: { promise: Promise<void>; creation: boolean; readonly refused?: boolean } | null;
   flushFailures: number;
   flushBarriers: number;
   /** Commit fences travel with accepted dirty revisions, including unscoped debounce/shutdown drains. */
@@ -1309,9 +1310,13 @@ async function flushEntry(
     const pending = entry.pendingFlush;
     const attempt = pending ?? startFlush(projectPath, entry);
     const waitStart = pending ? Date.now() : undefined;
+    // Refused before this caller arrived: the refused changes are already retired,
+    // so wait out the cleanup and let this caller's own attempt judge what is left.
+    const refusedEarlier = pending?.refused;
     try {
       await attempt.promise;
     } catch (error) {
+      if (refusedEarlier) continue;
       // Classify the attempt being joined, not the barrier caller's authority.
       onFailure?.(flushFailureKind(error, attempt.creation));
       throw error;
@@ -1324,8 +1329,10 @@ async function flushEntry(
 function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEntry['pendingFlush']> {
   const creationScope = currentCreationGit();
   let primaryCommitted = false;
+  let refused = false;
   const refuse = (row: PendingAgentPersistence, error: unknown): never => {
     if (!primaryCommitted) {
+      refused = true;
       retireUnpersistedAgentConfig(row.precondition, error instanceof Error ? error : new Error('Agent config persistence refused'));
       retireRefusedAgentChanges(projectPath, entry);
     }
@@ -1431,7 +1438,7 @@ function startFlush(projectPath: string, entry: CacheEntry): NonNullable<CacheEn
       }
     });
 
-  const attempt = { promise: flushPromise, creation: !!creationScope };
+  const attempt = { promise: flushPromise, creation: !!creationScope, get refused() { return refused; } };
   entry.pendingFlush = attempt;
   return attempt;
 }
