@@ -453,15 +453,25 @@ async function restoreTask(projectPath: string, helperId: string, task: string):
   }
 }
 
+/** Snapshot of helper fields that decide launch CLI and access, for concurrent-edit revalidation (#5260). */
+function helperLaunchFingerprint(config: DurableAgentConfig): string {
+  return JSON.stringify([
+    config.orchestrator ?? null,
+    config.access ?? null,
+    config.freeAgentMode ?? null,
+    config.requestedAccess ?? null,
+  ]);
+}
+
 /**
  * The background half of start_helper: wait for the worktree, then spawn
  * the helper with its task and tell the orchestrator. The task is saved on
  * the helper until a spawn delivers it, so a helper left asleep (a restart,
  * a failed spawn, a check below) gets it on its next wake. Everything that
  * decides the spawn is read again here, after the wait: the helper's
- * config (its CLI may have changed meanwhile), the orchestrator's gate and
- * liveness, and the access, ranked for the helper's CLI. The helper is in
- * `spawning` from the record write until this settles. Never throws.
+ * config (its CLI or Access may have changed meanwhile), the orchestrator's
+ * gate and liveness, and the access, ranked for the helper's CLI. The helper
+ * is in `spawning` from the record write until this settles. Never throws.
  *
  * `homePath` is the orchestrator's project (its liveness and the launch
  * access); `helperPath` is the project the helper's row is in.
@@ -482,6 +492,17 @@ async function finishHelperStart(
   // What became of an Auto decision. Anything that ends this without a spawn is a failure to start.
   let result: HelperSpawnResult = 'spawn_failed';
   let cooldownKind: ReturnType<typeof classifyStartFailure> | undefined;
+  const leaveAsleep = async (reason: string, restoreOnDisk: boolean): Promise<void> => {
+    appLog('core:mcp', 'info', 'start_helper: helper left asleep', {
+      meta: { orchestratorId: orchestrator.id, helperId, reason },
+    });
+    if (restoreOnDisk) await restoreTask(helperPath, helperId, task);
+    taskTaken = false;
+    result = 'left_asleep';
+    notifyOrchestrator(orchestrator.id,
+      `Helper "${helperName}" (${helperId}) is ready but was not started because ${reason}. ` +
+      'Its task is saved: wake_helper delivers it.');
+  };
   try {
     const outcome = await done;
     if (outcome === 'cancelled') {
@@ -489,57 +510,65 @@ async function finishHelperStart(
       notifyOrchestrator(orchestrator.id, `Helper "${helperName}" (${helperId}) was cancelled before it started.`);
       return;
     }
-    let config = await agentConfig.getDurableConfig(helperPath, helperId).catch((): null => null);
+    const config = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
     if (outcome === 'failed' || !config || config.creation) {
       const reason = config?.creation?.reason ?? 'its worktree could not be created.';
       notifyOrchestrator(orchestrator.id, `Helper "${helperName}" (${helperId}) failed to start: ${reason}`);
       return;
     }
 
-    // The task and the requested level stay on the helper: a helper left
-    // asleep gets the task on its next wake, and no wake goes above the level.
-    // Saved as the policy value when there is one, so an older Clubhouse after a rollback reads it (#3000).
-    const request = requestedAccess ? helperAccessRequest(requestedAccess) : undefined;
-    const asked: HelperRequestedAccess | null = request ? helperRequestedAccessFor(request.access) : null;
-    await agentConfig.setHelperStartFields(helperPath, helperId, { pendingTask: task, requestedAccess: asked });
-    const provider = config.orchestrator ?? orchestrator.orchestrator;
-    const launch = await resolveLaunchFor(homePath, orchestrator.id, provider, requestedAccess);
-    config = await agentConfig.getDurableConfig(helperPath, helperId).catch((): null => null);
-    // The CLI may have changed while the worktree was made: rank again for it.
-    const finalProvider = config?.orchestrator ?? provider;
-    const finalLaunch = finalProvider === provider
-      ? launch
-      : await resolveLaunchFor(homePath, orchestrator.id, finalProvider, requestedAccess);
-
     // Taken off before the spawn, so a wake can't deliver it a second time;
-    // put back below if the helper doesn't start.
+    // put back below if the helper doesn't start. Never overwrite requestedAccess
+    // here: runHelperStart saved the initial request before worktree creation, so
+    // any concurrent human Access edit in Settings stays intact (#5260).
     await agentConfig.setHelperStartFields(helperPath, helperId, { pendingTask: null });
     taskTaken = true;
 
-    // The last read: nothing is awaited between it, the checks and the spawn.
-    config = await agentConfig.getDurableConfig(helperPath, helperId).catch((): null => null);
-    const blocker = spawnBlocker(homePath, orchestrator.id, config)
-      ?? ((config?.orchestrator ?? provider) !== finalProvider ? 'its CLI changed while it was starting' : null);
-    if (blocker) {
-      appLog('core:mcp', 'info', 'start_helper: helper left asleep', {
-        meta: { orchestratorId: orchestrator.id, helperId, reason: blocker },
-      });
-      if (config) await restoreTask(helperPath, helperId, task);
-      taskTaken = false;
-      result = 'left_asleep';
-      notifyOrchestrator(orchestrator.id,
-        `Helper "${helperName}" (${helperId}) is ready but was not started because ${blocker}. ` +
-        'Its task is saved: wake_helper delivers it.');
+    let finalConfig: DurableAgentConfig | null = null;
+    let finalProvider: string | undefined;
+    let finalLaunch: HelperLaunch | undefined;
+    for (let pass = 0; pass < 2; pass++) {
+      const current = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
+      const preBlocker = spawnBlocker(homePath, orchestrator.id, current);
+      if (preBlocker || !current) {
+        await leaveAsleep(preBlocker ?? 'it no longer exists', !!current);
+        return;
+      }
+      const beforeFp = helperLaunchFingerprint(current);
+      const resolvedProvider = current.orchestrator ?? orchestrator.orchestrator;
+      const resolvedLaunch = await resolveLaunchFor(
+        homePath,
+        orchestrator.id,
+        resolvedProvider,
+        effectiveHelperRequestedAccess(current) ?? requestedAccess,
+      );
+      // The last read: nothing is awaited between it, the checks and the spawn.
+      const confirmed = await agentConfig.getDurableConfig(helperPath, helperId, { forLaunch: true });
+      const postBlocker = spawnBlocker(homePath, orchestrator.id, confirmed);
+      if (postBlocker || !confirmed) {
+        await leaveAsleep(postBlocker ?? 'it no longer exists', !!confirmed);
+        return;
+      }
+      if (helperLaunchFingerprint(confirmed) === beforeFp) {
+        finalConfig = confirmed;
+        finalProvider = resolvedProvider;
+        finalLaunch = resolvedLaunch;
+        break;
+      }
+    }
+    if (!finalConfig || !finalLaunch) {
+      await leaveAsleep('its settings changed while it was starting', true);
       return;
     }
 
+    let spawnOutcome: agentSystem.SpawnOutcome | undefined;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helperId);
     await agentSystem.spawnAgent({
       agentId: helperId,
       projectPath: helperPath,
-      cwd: config.worktreePath || helperPath,
+      cwd: finalConfig.worktreePath || helperPath,
       kind: 'durable',
-      model: config.model,
+      model: finalConfig.model,
       mission: helperMission(orchestrator.name, task),
       missionRouted: [{ sender: { agentId: orchestrator.id, name: orchestrator.name }, text: task }],
       orchestrator: finalProvider as OrchestratorId | undefined,
@@ -549,23 +578,36 @@ async function finishHelperStart(
       permissionMode: finalLaunch.permissionMode,
       access: finalLaunch.access,
       helperRoutingResolved: true,
+      onOutcome: (o) => { spawnOutcome = o; },
     });
+    if (spawnOutcome?.runtime === 'not_started') {
+      throw new Error(spawnOutcome.failure ?? 'the helper did not start');
+    }
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
-    const actualLaunch = agentRegistry.get(helperId)?.launchAccess;
-    const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : finalLaunch.level;
+    const actualLaunch = spawnOutcome?.launchAccess ?? agentRegistry.get(helperId)?.launchAccess;
+    const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : 'unknown';
+    const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
     appLog('core:mcp', 'info', 'start_helper: helper started', {
-      meta: { orchestratorId: orchestrator.id, helperId, access: effectiveLevel },
+      meta: {
+        orchestratorId: orchestrator.id,
+        helperId,
+        access: effectiveLevel,
+        ...(effectiveAccess && { accessLevel: effectiveAccess }),
+        accessProvenance: actualLaunch ? 'launched' : 'unverified',
+        ...(!actualLaunch && { estimatedAccess: finalLaunch.level }),
+      },
     });
-    const branch = config.branch ? ` on branch ${config.branch}` : '';
+    const branch = finalConfig.branch ? ` on branch ${finalConfig.branch}` : '';
     // A model or CLI changed during creation clears the level.
-    await noteContextOutcome(helperPath, helperId, finalProvider, config);
-    const effortNote = requestedEffort && !config.effort
+    await noteContextOutcome(helperPath, helperId, finalProvider, finalConfig);
+    const effortNote = requestedEffort && !finalConfig.effort
       ? ` Its model or CLI changed, so the effort you asked for (${requestedEffort}) was not used.`
       : '';
+    const accessPhrase = actualLaunch ? `${effectiveLevel} access` : `unverified access (estimated ${finalLaunch.level})`;
     notifyOrchestrator(orchestrator.id,
-      `Helper "${helperName}" (${helperId}) is ready${branch} with ${finalLaunch.level} access and has started its task.${effortNote}`);
+      `Helper "${helperName}" (${helperId}) is ready${branch} with ${accessPhrase} and has started its task.${effortNote}`);
   } catch (err) {
     // telemetry-exempt: the failure reaches the orchestrator and list_helpers
     const reason = errorText(err);
@@ -947,12 +989,17 @@ async function runHelperStart(orchestratorId: string, args: HelperStartArgs, app
 
     const { agentId: helperId, config, done } = started;
     markHelperSpawning(helperId, orchestratorId);
-    // Keep the pending task beside its main-only lineage even if Clubhouse
-    // restarts while worktree creation is still running. start_helper is acknowledged before the spawn
-    // checkpoint, so its record is written now: a crash in between must not turn the helper into a root.
+    // Keep the pending task and requested access beside its main-only lineage before
+    // worktree creation starts so concurrent human Access edits are never overwritten
+    // later and a crash in between preserves both (#2227, #3000, #5260).
     let helperInputs: readonly FederatedRequest[];
     try {
-      await agentConfig.setHelperStartFields(target.path, helperId, { pendingTask: task });
+      const initialRequest = access ? helperAccessRequest(access) : undefined;
+      const initialAsked: HelperRequestedAccess | null = initialRequest ? helperRequestedAccessFor(initialRequest.access) : null;
+      await agentConfig.setHelperStartFields(target.path, helperId, {
+        pendingTask: task,
+        ...(initialAsked !== null && { requestedAccess: initialAsked }),
+      });
       helperInputs = await bindLocalCausalInputs(orchestratorId, helperId, helperId, helperMission(orchestrator.name, task), causalInputs, true);
     } catch (err) {
       // telemetry-exempt: leave the helper asleep when its task provenance cannot be saved
@@ -1387,6 +1434,9 @@ export async function rerouteAutoHelperOnWake(options: {
         || latest.orchestrator !== helper.orchestrator
         || norm(latest.model) !== norm(helper.model)
         || (latest.effort || undefined) !== (helper.effort || undefined)
+        || latest.access !== helper.access
+        || latest.freeAgentMode !== helper.freeAgentMode
+        || latest.requestedAccess !== helper.requestedAccess
       ) {
         return {
           ok: false,
@@ -1528,10 +1578,18 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
   let effort = helper.effort;
   let resume = !!helper.lastSessionId;
   let sessionId = resume ? helper.lastSessionId : undefined;
-  let launch: HelperLaunch;
+  let launch: HelperLaunch | undefined;
+  let preSpawnEstimate: HelperLaunch['level'] | undefined;
+  let spawnOutcome: agentSystem.SpawnOutcome | undefined;
   let taskTaken = false;
   let wakeResult: HelperSpawnResult = 'spawn_failed';
   let wakeError: unknown;
+  const assertWakeable = (current: DurableAgentConfig | null): DurableAgentConfig => {
+    if (!current) throw new HelperToolError('The helper is no longer available.');
+    if (isDisposedAgent(current)) throw new HelperToolError(`${current.name} was disposed and cannot be woken.`);
+    if (current.parentAgentId !== agentId) throw new HelperToolError(`${current.name} is no longer your helper.`);
+    return current;
+  };
   try {
     reroute = await rerouteAutoHelperOnWake({
       helperPath,
@@ -1548,38 +1606,70 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         sessionId = undefined;
       }
     }
-    const latestHelper = (await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true })) ?? helper;
-    // Never above the helper's canonical access or its orchestrator's live ceiling (#5260).
-    launch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(latestHelper));
     if (helper.pendingTask) {
       // Taken off first so it is delivered once; put back if the spawn fails.
       await agentConfig.setHelperStartFields(helperPath, helper.id, { pendingTask: null });
       taskTaken = true;
     }
+    // Re-read and revalidate across reroute/persist/launch resolution without
+    // falling back to stale snapshots on deletion, disposal, reparenting, or
+    // concurrent human edits (#5260).
+    let finalHelper: DurableAgentConfig | null = null;
+    for (let pass = 0; pass < 2; pass++) {
+      const current = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
+      const nextProvider = current.orchestrator ?? caller.config.orchestrator;
+      if (!reroute.rerouted || nextProvider !== provider) {
+        if (nextProvider !== provider) {
+          resume = false;
+          sessionId = undefined;
+        }
+        provider = nextProvider;
+        model = current.model;
+        effort = current.effort;
+      }
+      const beforeFp = helperLaunchFingerprint(current);
+      const resolvedLaunch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(current));
+      const confirmed = assertWakeable(await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true }));
+      if (helperLaunchFingerprint(confirmed) === beforeFp) {
+        launch = resolvedLaunch;
+        preSpawnEstimate = resolvedLaunch.level;
+        finalHelper = confirmed;
+        break;
+      }
+    }
+    if (!launch || !finalHelper) {
+      throw new HelperToolError(`${helper.name}'s settings changed while waking; try again.`);
+    }
+    const launchToRun = launch;
+    const helperToRun = finalHelper;
     broadcastToAllWindows(IPC.AGENT.AGENT_WAKING, helper.id);
     const pendingInputs = helper.pendingTask ? savedLocalWorkInputs(agentId, helper.id, helper.id, helperMission(caller.config.name, helper.pendingTask)) : [];
     const currentInputs = hasFederationInputScope() ? captureFederationInputs() : localCallInputs();
     const wake = () => agentSystem.spawnAgent({
       agentId: helper.id,
       projectPath: helperPath,
-      cwd: helper.worktreePath || helperPath,
+      cwd: helperToRun.worktreePath || helperPath,
       kind: 'durable',
       model,
       ...(effort && { effort }),
       ...(mission && { mission, missionRouted: [{ sender: callerSender, text: missionText }] }),
       orchestrator: provider,
-      freeAgentMode: launch.freeAgentMode,
-      permissionMode: launch.permissionMode,
-      access: launch.access,
+      freeAgentMode: launchToRun.freeAgentMode,
+      permissionMode: launchToRun.permissionMode,
+      access: launchToRun.access,
       resume,
       ...(resume && sessionId && { sessionId }),
       helperRoutingResolved: true,
+      onOutcome: (o) => { spawnOutcome = o; },
     });
     if (pendingInputs.length) {
       const inputs = await bindLocalCausalInputs(agentId, helper.id, helper.id, mission, [...pendingInputs, ...currentInputs]);
       await withFederationInputs(inputs, wake);
     }
     else await wake();
+    if (spawnOutcome?.runtime === 'not_started') {
+      throw new Error(spawnOutcome.failure ?? `${helper.name} did not start.`);
+    }
     wakeResult = 'started';
   } catch (err) {
     wakeError = err;
@@ -1604,14 +1694,31 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  const actualLaunch = agentRegistry.get(helper.id)?.launchAccess;
-  const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : launch.level;
-  const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : launch.access;
+  const actualLaunch = spawnOutcome?.launchAccess ?? agentRegistry.get(helper.id)?.launchAccess;
+  const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : 'unknown';
+  const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : undefined;
+  const accessProvenance = actualLaunch ? 'launched' : 'unverified';
   appLog('core:mcp', 'info', 'wake_helper: helper woken', {
-    meta: { agentId, helperId: helper.id, resume, access: effectiveLevel, accessLevel: effectiveAccess, rerouted: reroute.rerouted },
+    meta: {
+      agentId,
+      helperId: helper.id,
+      resume,
+      access: effectiveLevel,
+      ...(effectiveAccess && { accessLevel: effectiveAccess }),
+      accessProvenance,
+      ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
+      rerouted: reroute.rerouted,
+    },
   });
   return jsonResult({
-    helperId: helper.id, name: helper.name, status: 'running', resumed: resume, access: effectiveLevel,
+    helperId: helper.id,
+    name: helper.name,
+    status: 'running',
+    resumed: resume,
+    access: effectiveLevel,
+    ...(effectiveAccess && { accessLevel: effectiveAccess }),
+    accessProvenance,
+    ...(!actualLaunch && preSpawnEstimate && { estimatedAccess: preSpawnEstimate }),
     ...(helper.pendingTask && { taskDelivered: true }),
     ...(reroute.rerouted && {
       rerouted: true,

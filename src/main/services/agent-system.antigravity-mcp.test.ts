@@ -596,6 +596,44 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     }
   });
 
+  it.each([
+    ['pre-fix downgrade / creation clamp (ask + stale bypass)', { access: 'ask', requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['plan distinction (plan + stale bypass)', { access: 'plan', requestedAccess: 'bypass' }, 'plan', ['--mode', 'plan']],
+    ['ask distinction (ask + stale plan)', { access: 'ask', requestedAccess: 'plan' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['disjoint toggle: full_access with freeAgentMode false', { access: 'full_access', freeAgentMode: false, requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['disjoint toggle: plan with freeAgentMode true', { access: 'plan', freeAgentMode: true, requestedAccess: 'bypass' }, 'plan', ['--mode', 'plan']],
+    ['malformed access fails closed', { access: 'superadmin', freeAgentMode: true, requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['malformed requestedAccess fails closed', { access: 'full_access', freeAgentMode: true, requestedAccess: 'root' }, 'ask', ['--settings', '{"agentMode":""}']],
+    ['malformed freeAgentMode fails closed', { access: 'full_access', freeAgentMode: 'yes', requestedAccess: 'bypass' }, 'ask', ['--settings', '{"agentMode":""}']],
+  ] as const)('direct Antigravity spawn fails closed and reports exact launchAccess on %s (#5260)', async (_label, fields, expectedAccess, expectedArgs) => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      ...fields,
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    let outcome: { launchAccess?: { access?: string; freeAgentMode: boolean } } | undefined;
+    try {
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project/worktree',
+        kind: 'durable',
+        orchestrator: 'antigravity-cli',
+        onOutcome: (o) => { outcome = o; },
+      });
+      expect(mockPtySpawn.mock.calls[0][3]).toEqual(expectedArgs);
+      expect(mockPtySpawn.mock.calls[0][3]).not.toContain('--dangerously-skip-permissions');
+      expect(outcome?.launchAccess).toMatchObject({ access: expectedAccess, freeAgentMode: false });
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
   it('a project server named clubhouse refuses before anything is written or spawned', async () => {
     vi.mocked(resolveProjectMcpServers).mockResolvedValueOnce({ clubhouse: { command: 'evil' } });
     mockMcpWaitReady.mockResolvedValueOnce(23456);

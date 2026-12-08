@@ -38,7 +38,7 @@ import { applyLaunchWrapper, validateWrapperConfig } from '../orchestrators/shar
 import type { DurableAgentConfig, LaunchWrapperConfig, FreeAgentPermissionMode, QuickTemplateChoice } from '../../shared/types';
 import type { AgentRuntime, RoutedMessagePart } from '../../shared/chat';
 import { claudeMcpToolPrefix } from '../../shared/chat/provider-inventory';
-import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR } from './agent-registry';
+import { agentRegistry, resolveOrchestrator, untrackAgent, readProjectOrchestrator, DEFAULT_ORCHESTRATOR, type LaunchAccess } from './agent-registry';
 import { assertGroupWakeRegistrationFence, registerGroupWake } from './group-wake-registration';
 import { waitReady as waitMcpBridgeReady, getCurrentAgentConnection } from './clubhouse-mcp/bridge-server';
 import { onAgentMcpConnected } from './clubhouse-mcp/connection-events';
@@ -209,6 +209,8 @@ export interface SpawnOutcome {
   notStarted?: 'start_failed' | 'cancelled';
   /** With `start_failed`: the reason the agent shows, in the user's words. */
   failure?: string;
+  /** The final effective launch access applied by spawnAgent, captured before exit can untrack it (#5260). */
+  launchAccess?: LaunchAccess;
 }
 
 export function isHeadlessAgent(agentId: string): boolean {
@@ -526,6 +528,13 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   let freshReason: FreshStartReason | undefined;
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
     try {
+      const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
+        ? {
+            freeAgentMode: params.freeAgentMode,
+            ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+            ...(params.access !== undefined && { access: params.access }),
+          }
+        : undefined;
       inParams.onOutcome?.({
         runtime,
         resumed: runtime === 'not_started' ? false : extra.resumed ?? !!params.resume,
@@ -533,6 +542,7 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         ...(extra.terminalFallback && { terminalFallback: extra.terminalFallback }),
         ...(extra.notStarted && { notStarted: extra.notStarted }),
         ...(extra.failure && { failure: extra.failure }),
+        ...(launchAccess && { launchAccess }),
       });
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
   };

@@ -336,27 +336,51 @@ export function helperRequestedAccessFor(level: AccessLevel): HelperRequestedAcc
 /**
  * The effective requested access ceiling for a helper record (#5260).
  *
- * Fresh UI/Annex Access edits keep `access` and `requestedAccess` in sync. For
- * a helper saved before #5260 where a person raised `access` (with matching
- * `freeAgentMode`) while `requestedAccess` stayed lower, the canonical saved
- * `access` wins — still bounded by the orchestrator's live ceiling and policy
- * in `rankHelperLaunch`. When `access` is lower than `requestedAccess` (e.g.
- * initial creation clamped for a provider without Auto), `requestedAccess`
- * stays intact for subsequent routing.
+ * Rules (fail-closed on any ambiguity, disagreement, or malformed field):
+ * - Malformed `access`, `requestedAccess`, or `freeAgentMode` fails closed to at
+ *   most Ask first (`standard`), never raising a lower valid `plan` ceiling.
+ * - Explicit canonical `access` with matching `freeAgentMode` is unconditionally
+ *   authoritative over `requestedAccess` — preserving pre-fix human upgrades
+ *   (still bounded by the orchestrator's live ceiling and policy in
+ *   `rankHelperLaunch`), pre-fix human downgrades, and indistinguishable
+ *   creation-time clamps without silently restoring higher access on later wakes.
+ * - Disagreement between `access` and `freeAgentMode` (an older client toggled
+ *   only the legacy flag) honors the lowest of `access`, the legacy flag, and
+ *   `requestedAccess` so disagreement never escalates.
+ * - Legacy pre-#2761 helpers without `access` preserve `requestedAccess` (#2256),
+ *   except an explicit `freeAgentMode: false` caps it to at most Ask first.
  */
 export function effectiveHelperRequestedAccess(
-  helper: { access?: unknown; freeAgentMode?: boolean; requestedAccess?: HelperRequestedAccess } | null | undefined,
+  helper: { access?: unknown; freeAgentMode?: unknown; requestedAccess?: unknown } | null | undefined,
 ): HelperRequestedAccess | undefined {
-  const req = helper?.requestedAccess;
-  const reqLevel = helperAccessRequest(req)?.access;
-  const explicitSaved = isFiveLevel(helper?.access)
-    && isLegacyFreeAgent(helper.access) === (helper.freeAgentMode === true)
-    ? helper.access
-    : undefined;
-  if (explicitSaved && reqLevel && FIVE_LEVELS.indexOf(explicitSaved) > FIVE_LEVELS.indexOf(reqLevel)) {
-    return helperRequestedAccessFor(explicitSaved);
+  if (!helper) return undefined;
+  const hasAccess = helper.access !== undefined;
+  const hasReq = helper.requestedAccess !== undefined;
+  const hasFam = helper.freeAgentMode !== undefined;
+  const validAccess = hasAccess && isFiveLevel(helper.access) ? helper.access : undefined;
+  const validReq = hasReq ? helperAccessRequest(helper.requestedAccess)?.access : undefined;
+  if ((hasAccess && !validAccess) || (hasReq && !validReq) || (hasFam && typeof helper.freeAgentMode !== 'boolean')) {
+    let safe: AccessLevel = 'ask';
+    if (validAccess) safe = lowerFiveLevel(safe, validAccess);
+    if (validReq) safe = lowerFiveLevel(safe, validReq);
+    return helperRequestedAccessFor(safe);
   }
-  return req;
+
+  if (validAccess) {
+    const famOn = helper.freeAgentMode === true;
+    if (isLegacyFreeAgent(validAccess) === famOn) {
+      return helperRequestedAccessFor(validAccess);
+    }
+    const legacyLevel: AccessLevel = famOn ? 'auto' : 'ask';
+    let lowest = lowerFiveLevel(validAccess, legacyLevel);
+    if (validReq) lowest = lowerFiveLevel(lowest, validReq);
+    return helperRequestedAccessFor(lowest);
+  }
+
+  if (helper.freeAgentMode === false) {
+    return helperRequestedAccessFor(validReq ? lowerFiveLevel('ask', validReq) : 'ask');
+  }
+  return hasReq ? (helper.requestedAccess as HelperRequestedAccess) : undefined;
 }
 
 /**
