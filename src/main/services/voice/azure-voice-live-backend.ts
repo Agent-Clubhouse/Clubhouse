@@ -911,7 +911,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
    * has one: a repeat is dropped, while the same words in a new event are
    * kept. Without an event_id a repeated delta can't be told from words said
    * twice, so it is passed on, and the final-text check below is what
-   * catches it.
+   * detects it, after the fact: nothing already passed on is recalled.
    */
   private transcript(speaker: Speaker, key: string, words: string, whole: boolean, eventId: string | undefined): void {
     const was = this.items.get(key);
