@@ -73,21 +73,35 @@ const callButton = () => screen.queryByTestId('voice-call-button');
  * `view` is on, the Dispatcher view's call screen slot. Navigating away is
  * turning `view` off: the slot unmounts, the host stays.
  */
-/** A level meter whose context the tests can see closing. */
+/** A level meter whose context the tests can see closing. Its frames run only when a test runs them, at `meterAmp`. */
 const contexts: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+let meterAmp = 0;
+const meterFrames: Array<() => void> = [];
 const meter: LevelMeterDeps = {
   createContext: () => {
     const ctx = {
       createMediaStreamSource: () => ({ connect: () => undefined, disconnect: () => undefined }),
-      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: () => undefined }),
+      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: (a: Float32Array) => { a.fill(meterAmp); } }),
       close: vi.fn(async () => undefined),
     };
     contexts.push(ctx);
     return ctx as unknown as LevelContext;
   },
-  requestFrame: () => 0,
-  cancelFrame: () => undefined,
+  requestFrame: (cb) => { meterFrames.push(cb); return meterFrames.length; },
+  cancelFrame: () => { meterFrames.length = 0; },
 };
+const runMeterFrame = () => act(() => { for (const cb of meterFrames.splice(0)) cb(); });
+
+/** The accessible status regions (not those under aria-hidden) whose text changes while `run` runs. */
+function statusChanges(run: () => void): HTMLElement[] {
+  const watched = screen.getAllByRole('status').map((el) => {
+    const o = new MutationObserver(() => undefined);
+    o.observe(el, { subtree: true, childList: true, characterData: true });
+    return { el, o };
+  });
+  run();
+  return watched.filter(({ o }) => { const n = o.takeRecords().length; o.disconnect(); return n > 0; }).map(({ el }) => el);
+}
 
 function App({ agentId = CHAT, initialView = true, pending = 0 }: { agentId?: string; initialView?: boolean; pending?: number }) {
   const [view, setView] = useState(initialView);
@@ -116,6 +130,8 @@ async function talk() {
 beforeEach(() => {
   resetVoiceCallStoreForTests();
   contexts.length = 0;
+  meterAmp = 0;
+  meterFrames.length = 0;
   streams.length = 0;
   peers.length = 0;
   ended.clear();
@@ -444,7 +460,23 @@ describe('the call pill (#5158)', () => {
     expect(ring).toHaveClass('w-14', 'h-14');
     const indicator = within(ring).getByTestId('cosmic-indicator');
     expect(indicator).toHaveAttribute('data-state', 'listen');
-    expect(within(ring).getByRole('status')).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+    // Hidden from assistive tech: the pill owns the call's announcements.
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+  });
+
+  it('announces through the pill\'s own regions only: the indicator\'s is hidden, a mute or a speak/listen flip changes at most one', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(ring).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getAllByRole('status').filter((el) => ring.contains(el))).toEqual([]);
+    const onMute = statusChanges(() => { fireEvent.click(screen.getByRole('button', { name: 'Mute' })); });
+    expect(onMute.length).toBeLessThanOrEqual(1);
+    expect(onMute.filter((el) => ring.contains(el))).toEqual([]);
+    // The Dispatcher starts speaking: the indicator turns, and no accessible region says so.
+    act(() => { peers[0].ontrack?.({ streams: [new FakeStream()] }); });
+    const onFlip = statusChanges(() => { meterAmp = 0.3; runMeterFrame(); });
+    expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-state', 'speak');
+    expect(onFlip).toEqual([]);
   });
 
   it('shows the struck-through mic in the indicator at the pill size while muted', async () => {
@@ -457,7 +489,7 @@ describe('the call pill (#5158)', () => {
     expect(icon).toHaveClass('min-w-[12px]', 'min-h-[12px]');
     expect(icon.querySelector('svg')).not.toBeNull();
     expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-muted', 'true');
-    expect(within(ring).getByRole('status')).toHaveTextContent('Voice call: microphone muted');
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: microphone muted');
   });
 
   it('hang-up ends the call gracefully: tracks stopped, peer and audio context closed, main told once, pill gone', async () => {

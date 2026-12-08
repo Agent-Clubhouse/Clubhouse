@@ -66,8 +66,6 @@ function tabbables(root: HTMLElement): HTMLElement[] {
   return [...root.querySelectorAll<HTMLElement>(TABBABLE)].filter((el) => !el.closest('[inert]'));
 }
 
-/** The ring grows at most this much at full level; the audio rings more. */
-
 export function VoiceCallOverlay({
   status, agent, name, remote, transcript, approvals, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
 }: VoiceCallOverlayProps) {
@@ -171,8 +169,10 @@ export function VoiceCallOverlay({
           data-motion={reduce ? 'reduced' : 'full'}
           data-speaking={speaking ? 'true' : 'false'}
           data-ring-color={color}
+          // The screen already announces the call's status and the mute; the indicator's own region would say it twice.
+          aria-hidden="true"
         >
-          <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted} reducedMotion={reduce} getLevel={() => level.current} />
+          <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && status !== 'ended'} reducedMotion={reduce} getLevel={() => level.current} />
         </div>
 
         {approvals && <div className="w-full max-w-md" data-testid="voice-call-approvals">{approvals}</div>}

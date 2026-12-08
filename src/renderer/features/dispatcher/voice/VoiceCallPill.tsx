@@ -34,7 +34,6 @@ interface Props {
   reducedMotion?: boolean;
 }
 
-
 const icon = (d: string) => (
   <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={d} />
@@ -99,6 +98,8 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
         data-motion={reduce ? 'reduced' : 'full'}
         data-speaking={speaking ? 'true' : 'false'}
         data-ring-color={color}
+        // The pill already announces the call's status and the mute; the indicator's own region would say it twice.
+        aria-hidden="true"
       >
         <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} approvalPending={!ended && pending > 0} getLevel={() => level.current} />
       </div>
