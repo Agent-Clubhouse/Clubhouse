@@ -91,7 +91,7 @@ export function _setVoiceBackendForTesting(next?: VoiceBackend): void {
   backendOverride = next;
 }
 
-export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
+export type VoiceServiceErrorCode = 'off' | 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
 
 export class VoiceServiceError extends Error {
   constructor(readonly code: VoiceServiceErrorCode, message: string) {
@@ -198,8 +198,8 @@ function providerFlagEnabled(providerId: string): boolean {
  * never start a new provider on old consent or complete on invalidated consent.
  */
 function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
-  if (!providerFlagEnabled(frozenBackend.info.id)) {
-    throw new VoiceServiceError('cancelled', 'Voice was turned off while it started.');
+  if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
+    throw new VoiceServiceError('off', 'Voice is turned off in Experimental settings.');
   }
   if (!isVoiceDisclosureAccepted(frozenContext)) {
     throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
