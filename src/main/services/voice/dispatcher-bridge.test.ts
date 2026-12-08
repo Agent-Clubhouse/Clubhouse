@@ -428,7 +428,7 @@ describe('the Dispatcher round trip', () => {
     live.hear('status?');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    endTurn('All quiet.');
+    endTurn('## **All quiet.**');
     expect(live.answers).toEqual([
       { delegationId: 'item_1', text: CHECKING_LINE, kind: 'interim' },
       { delegationId: 'item_1', text: 'All quiet.', kind: 'final' },
@@ -1202,6 +1202,11 @@ describe('what voice will not send', () => {
 });
 
 describe('speakable', () => {
+  it('speaks formatted answers and lists without markdown markers', () => {
+    expect(speakable('# Summary\n- **Done**\n* _Ready_\n+ `tested`\n1. [Details](https://example.test)')).toBe('Summary Done Ready tested Details');
+    expect(speakable('Keep snake_case and a - b.')).toBe('Keep snake_case and a - b.');
+  });
+
   it('keeps up with adversarial text (128 KB of brackets)', () => {
     const started = performance.now();
     speakable('['.repeat(128 * 1024));
@@ -1217,7 +1222,7 @@ describe('speakable', () => {
   });
 
   it('drops markdown and code and cuts long text', () => {
-    expect(speakable('# Done\n```ts\nconst x = 1;\n```\n- **one**')).toBe('Done (code in Clubhouse) - one');
+    expect(speakable('# Done\n```ts\nconst x = 1;\n```\n- **one**')).toBe('Done (code in Clubhouse) one');
     expect(speakable('a'.repeat(2000))).toMatch(/… The rest is in Clubhouse\.$/);
   });
 

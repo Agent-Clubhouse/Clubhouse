@@ -177,23 +177,24 @@ interface Delegation {
  * so its time is linear in that. Only ever applied to the Dispatcher's own
  * answer, never to a permission or question (those are never spoken).
  */
-export function speakable(text: string): string {
+export function speakable(text: string, truncate = true): string {
   const input = text.length > SPEAKABLE_INPUT_MAX ? text.slice(0, SPEAKABLE_INPUT_MAX) : text;
   const plain = input
-    .replace(/```[^`]{0,8192}```/g, ' (code in Clubhouse) ')
+    .replace(/```[^`]{0,8192}```|~~~[^~]{0,8192}~~~/g, ' (code in Clubhouse) ')
     .replace(/`([^`\n]{0,500})`/g, '$1')
     .replace(/!\[[^\]\n]{0,200}\]\([^)\s]{0,500}\)/g, '')
     .replace(/\[([^\]\n]{1,200})\]\([^)\s]{0,500}\)/g, '$1')
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]{0,3}>[ \t]?/gm, '')
+    .replace(/^[ \t]{0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/gm, '')
     // Emphasis marks at the edges of words only: snake_case and a > b keep theirs.
-    .replace(/(^|\s)[*_~]{1,3}(?=\S)/g, '$1')
+    .replace(/(^|[\s([{])[*_~]{1,3}(?=\S)/g, '$1')
     .replace(/(\S)[*_~]{1,3}(?=\s|$|[.,!?;:)])/g, '$1')
     .replace(/\|/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const cut = text.length > SPOKEN_MAX_CHARS || plain.length > SPOKEN_MAX_CHARS;
-  return cut ? `${plain.slice(0, SPOKEN_MAX_CHARS)}… The rest is in Clubhouse.` : plain;
+  return truncate && cut ? `${plain.slice(0, SPOKEN_MAX_CHARS)}… The rest is in Clubhouse.` : plain;
 }
 
 /** Add to a bounded set of recent turn ids, dropping the oldest. */
@@ -693,7 +694,7 @@ export class VoiceDispatcherBridge {
 
   private speak(d: Delegation, line: string, kind: VoiceAnswerKind): void {
     try {
-      this.session.answer(d.id, line, kind);
+      this.session.answer(d.id, speakable(line, false), kind);
       this.spokeSinceSpeech = true;
     } catch (err) {
       // telemetry-exempt: the session ended or isn't attached; the chat still has the answer.
