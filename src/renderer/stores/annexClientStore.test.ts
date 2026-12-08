@@ -874,17 +874,66 @@ describe('annexClientStore', () => {
           .toMatchObject({ state: 'needs_permission', message: 'Woken wait' });
         expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')]).toBeUndefined();
 
-        // Now settle req-woke -> clears both byRequestId and detailedStatus; then a legacy status-only wait settled without agentId also clears.
+        // Settle req-woke -> clears both byRequestId and detailedStatus.
         cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-woke' } });
         expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
         expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-woke')]).toBeUndefined();
 
-        useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-order', 'agent-woke', { state: 'needs_permission', message: 'Last status-only wait', toolName: 'Bash', timestamp: 3200 });
-        cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-legacy-status-only' } });
+        // Duplicate settlement for A (unmatched requestId without agentId) must NOT guess-clear B's status-only wait.
+        useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-order', 'agent-status-only', { state: 'needs_permission', message: 'B waiting', toolName: 'Bash', timestamp: 3200 });
+        cb2!({ satelliteId: 'sat-order', type: 'permission:response', payload: { requestId: 'req-woke' } });
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')])
+          .toMatchObject({ state: 'needs_permission', message: 'B waiting' });
+
+        // Authoritative snapshot from the connected host reconciles ambiguous legacy status-only state.
+        useRemoteProjectStore.getState().updateRemoteAgentStatus('sat-order', 'agent-woke', { state: 'needs_permission', message: 'Ambiguous legacy A', toolName: 'Bash', timestamp: 3250 });
+        cb2!({
+          satelliteId: 'sat-order',
+          type: 'snapshot',
+          payload: makeSnap([{ id: 'agent-woke', status: 'running' }, { id: 'agent-status-only', status: 'running' }], true),
+        });
         expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-woke')]).toBeUndefined();
+        expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-order', 'agent-status-only')])
+          .toMatchObject({ state: 'needs_permission', message: 'Status only wait' });
       } finally {
         cleanup2();
         vi.useRealTimers();
+      }
+
+      // 3. Startup agent:status sleeping/error matches live semantics: clears pending permissions and stale detailedStatus.
+      for (const stoppedStatus of ['sleeping', 'error'] as const) {
+        useRemoteProjectStore.setState({ satelliteProjects: {}, remoteAgents: {}, remoteAgentDetailedStatus: {} });
+        usePendingPermissionStore.setState({ byRequestId: {} });
+        useAnnexClientStore.setState({ satellites: [] });
+        let resolveStop!: (sats: SatelliteConnection[]) => void;
+        mockAnnexClient.getSatellites.mockReturnValueOnce(new Promise<SatelliteConnection[]>((r) => { resolveStop = r; }));
+        let cbStop: ((event: any) => void) | undefined;
+        mockAnnexClient.onSatelliteEvent.mockImplementationOnce((cb: any) => { cbStop = cb; return vi.fn(); });
+        vi.useFakeTimers();
+        const cleanupStop = initAnnexClientListener();
+        try {
+          cbStop!({ satelliteId: 'sat-stop', type: 'permission:request', payload: permPayload('req-stop', 'agent-stop') });
+          cbStop!({ satelliteId: 'sat-stop', type: 'hook:event', payload: { agentId: 'agent-stop', event: {}, detailedStatus: { state: 'needs_permission', message: 'Pending', toolName: 'Bash', timestamp: 3300 } } });
+          cbStop!({ satelliteId: 'sat-stop', type: 'agent:status', payload: { agentId: 'agent-stop', status: stoppedStatus, detailedStatus: { state: 'working', message: 'Stale detail', timestamp: 3301 } } });
+
+          resolveStop([{
+            ...SATELLITE, id: 'sat-stop', fingerprint: 'sat-stop', state: 'connected',
+            snapshot: {
+              ...makeSnap([{ id: 'agent-stop', status: 'running' }]),
+              pendingPermissions: [permPayload('req-snap', 'agent-stop')],
+              agentsMeta: { 'agent-stop': { executionMode: 'chat', detailedStatus: { state: 'needs_permission', message: 'Snap wait', toolName: 'Bash', timestamp: 5 } } },
+            },
+          }]);
+          await Promise.resolve();
+          await Promise.resolve();
+
+          expect(useRemoteProjectStore.getState().remoteAgents[namespacedAgentId('sat-stop', 'agent-stop')].status).toBe(stoppedStatus);
+          expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+          expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[namespacedAgentId('sat-stop', 'agent-stop')]).toBeUndefined();
+        } finally {
+          cleanupStop();
+          vi.useRealTimers();
+        }
       }
     });
 

@@ -1517,8 +1517,8 @@ describe('ChatAgentRuntime', () => {
       session.emit({ type: 'question_resolved', data: { requestId, answers } });
     };
     session.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
-    session.emit({ type: 'permission_request', data: { requestId: 'dc7bd13e', title: 'Run ls', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } });
-    session.emit({ type: 'question', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
+    session.emit({ type: 'permission_request', turnId: 'turn-1', data: { requestId: 'dc7bd13e', title: 'Run ls', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } });
+    session.emit({ type: 'question', turnId: 'turn-1', data: { requestId: 'q1', questions: [{ id: 'a', prompt: 'Which?', multiSelect: false, allowFreeText: true }] } });
     await flush();
 
     await runtime.respondPermission('dc7bd13e', 'allow');
@@ -1547,6 +1547,7 @@ describe('ChatAgentRuntime', () => {
     session.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
     session.emit({
       type: 'permission_request',
+      turnId: 'turn-1',
       data: { requestId: 'cx1', title: 'Run rm', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'stop', kind: 'cancel_turn', label: 'Deny and stop the turn' }] },
     });
     await flush();
@@ -4012,6 +4013,136 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       expect(acpDriver.last.sent[0].content).toEqual([{ type: 'text', text: 'acp-next' }]);
     } finally {
       await rtAcp.stop();
+    }
+  });
+
+  it('never stamps active turnId onto local, mirrored, or provider-cancelled resolutions of unowned or subagent prompts while an unrelated turn is active', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+      const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+      // Out-of-turn / unowned prompts opened before any turn.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-local', title: 'Local out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-mirror', title: 'Mirrored out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-cancel', title: 'Provider cancel out', toolName: 'synthetic_tool', options: opt } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-local', questions: qFields('ql') } });
+      driver.last.emit({ type: 'question', data: { requestId: 'q-cancel', questions: qFields('qc') } });
+      await flush();
+
+      // Start an unrelated active turn t-active and also open a subagent prompt without parent turnId and an explicitly owned t-active prompt.
+      driver.last.emit({ type: 'turn_started', turnId: 't-active', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-sub', title: 'Subagent', toolName: 'synthetic_tool', subagentId: 'sub-1', options: opt } });
+      driver.last.emit({ type: 'permission_request', turnId: 't-active', data: { requestId: 'p-owned', title: 'Owned', toolName: 'synthetic_tool', options: opt } });
+      await flush();
+
+      // 1. Local answers while t-active is running.
+      await runtime.respondPermission('p-local', 'allow');
+      await runtime.respondPermission('p-sub', 'allow');
+      await runtime.respondPermission('p-owned', 'allow');
+      await runtime.answerQuestion('q-local', { ql: 'ok' });
+
+      // 2. Mirrored queue/Annex resolution while t-active is running.
+      const mirroredEntry = permissionQueue.listPendingForAgent(runtime.agentId).find((p) => p.chatRequestId === 'p-mirror');
+      expect(mirroredEntry).toBeDefined();
+      expect(permissionQueue.resolvePermission(mirroredEntry!.requestId, 'allow', { expectedAgentId: runtime.agentId })).toBe(true);
+
+      // 3. Provider-sent cancellations while t-active is running.
+      driver.last.emit({ type: 'permission_resolved', data: { requestId: 'p-cancel', decision: 'cancelled', by: 'agent' } });
+      driver.last.emit({ type: 'question_resolved', data: { requestId: 'q-cancel', answers: {}, cancelled: true } });
+      await flush();
+
+      const history = (await runtime.readTranscript()).events ?? [];
+      const permResolved = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'permission_resolved' }> => e.type === 'permission_resolved')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      const qResolved = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'question_resolved' }> => e.type === 'question_resolved')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permResolved).toEqual({
+        'p-local': undefined,
+        'p-sub': undefined,
+        'p-mirror': undefined,
+        'p-cancel': undefined,
+        'p-owned': 't-active',
+      });
+      expect(qResolved).toEqual({
+        'q-local': undefined,
+        'q-cancel': undefined,
+      });
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it('scopes toolCallTurns to live turn and source, expires ended-turn entries, and handles reused/unowned IDs and collisions without borrowing or erasing unrelated provenance', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+
+      // Unowned tool_call outside any turn establishes an unowned ID on main source.
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-unowned', kind: 'execute', title: 'Unowned', status: 'in_progress', toolName: 'commandExecution' } });
+      await flush();
+
+      // Turn t1: normal tool_call ('tc-reuse', 'tc-clean', 'tc-collide'), cross-source subagent collision ('tc-clean'),
+      // same-source reuse of 'tc-unowned', and same-source explicit other-turn collision on 'tc-collide'.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-reuse', kind: 'execute', title: 'Reuse', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-clean', kind: 'execute', title: 'Clean main', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-clean', kind: 'execute', title: 'Sub same id', status: 'in_progress', toolName: 'commandExecution', subagentId: 'sub-a' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-unowned', kind: 'execute', title: 'Reused unowned', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-collide', kind: 'execute', title: 'Collide main', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'tool_call', turnId: 't-other', data: { toolCallId: 'tc-collide', kind: 'execute', title: 'Other turn same id', status: 'in_progress', toolName: 'commandExecution' } });
+      await flush();
+
+      // Main 'tc-clean' kept t1 provenance despite subagent 'sub-a' using 'tc-clean'; subagent does NOT borrow t1.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-clean-main', title: 'Clean main', toolCallId: 'tc-clean', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-clean-sub', title: 'Clean sub', toolCallId: 'tc-clean', subagentId: 'sub-a', toolName: 'commandExecution', options: opt } });
+      // Reused unowned ID and cross-turn collided ID stay unowned (no guessing).
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-unowned-reuse', title: 'Unowned reuse', toolCallId: 'tc-unowned', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-collided', title: 'Collided', toolCallId: 'tc-collide', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // After t1 ended, 'tc-reuse' expired: an untagged prompt referencing 'tc-reuse' outside a turn or in t2 before t2 emits 'tc-reuse' must NOT borrow t1 or t2.
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-after-t1', title: 'After t1', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      driver.last.emit({ type: 'turn_started', turnId: 't2', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-in-t2-before-tool', title: 'Before t2 tool', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      // Once t2 legitimately emits a fresh tool_call('tc-reuse'), a prompt referencing it proves t2 ownership.
+      driver.last.emit({ type: 'tool_call', data: { toolCallId: 'tc-reuse', kind: 'execute', title: 'Fresh t2', status: 'in_progress', toolName: 'commandExecution' } });
+      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-in-t2-fresh', title: 'Fresh t2', toolCallId: 'tc-reuse', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      const history = (await runtime.readTranscript()).events ?? [];
+      const permTurns = Object.fromEntries(
+        history.filter((e): e is Extract<ChatEvent, { type: 'permission_request' }> => e.type === 'permission_request')
+          .map((e) => [e.data.requestId, e.turnId]),
+      );
+      expect(permTurns).toEqual({
+        'p-clean-main': 't1',
+        'p-clean-sub': undefined,
+        'p-unowned-reuse': undefined,
+        'p-collided': undefined,
+        'p-after-t1': undefined,
+        'p-in-t2-before-tool': undefined,
+        'p-in-t2-fresh': 't2',
+      });
+      // Only p-clean-main retired on t1; p-in-t2-fresh retires on t2; all unowned prompts survive both turns.
+      driver.last.emit({ type: 'turn_ended', turnId: 't2', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.listPendingPermissions().map((p) => p.requestId)).toEqual([
+        'p-clean-sub', 'p-unowned-reuse', 'p-collided', 'p-after-t1', 'p-in-t2-before-tool',
+      ]);
+    } finally {
+      await runtime.stop();
     }
   });
 });

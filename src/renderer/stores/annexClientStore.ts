@@ -136,7 +136,7 @@ const eventDomains: Record<string, number> = {
   'agent:completed': CachedDomain.Agents | CachedDomain.Details | CachedDomain.Permissions,
   'agent:woken': CachedDomain.Agents,
   'agent:spawned': CachedDomain.Agents,
-  'agent:status': CachedDomain.Agents | CachedDomain.Details,
+  'agent:status': CachedDomain.Agents | CachedDomain.Details | CachedDomain.Permissions,
   'hook:event': CachedDomain.Details,
   'structured:event': CachedDomain.Details,
   'permission:request': CachedDomain.Permissions,
@@ -294,29 +294,13 @@ function settleRemotePermission(satelliteId: string, requestId: string, agentId?
   const existing = usePendingPermissionStore.getState().byRequestId[nsReqId];
   usePendingPermissionStore.getState().removePending(nsReqId);
   const nsAgentId = existing?.agentId ?? (agentId ? namespacedAgentId(satelliteId, agentId) : undefined);
-  if (nsAgentId) {
-    const hasRemaining = Object.values(usePendingPermissionStore.getState().byRequestId).some((perm) => perm.agentId === nsAgentId);
-    if (!hasRemaining) {
-      const rawAgentId = parseNamespacedId(nsAgentId)?.agentId;
-      if (rawAgentId) {
-        cancelThrottledHookUpdates(satelliteId, rawAgentId, true);
-        useRemoteProjectStore.getState().clearRemotePermissionStatusForAgent(satelliteId, rawAgentId);
-      }
-    }
-    return;
-  }
-  // Status-only fallback: if settlement had no agentId and no pending record matched,
-  // clear only when zero queued permissions remain on this host and exactly one agent has a status-only wait (#5261).
-  const prefix = satellitePrefix(satelliteId);
-  const hasAnyPendingOnHost = Object.values(usePendingPermissionStore.getState().byRequestId).some((perm) => perm.requestId.startsWith(prefix));
-  if (!hasAnyPendingOnHost) {
-    const waitingAgents = Object.entries(useRemoteProjectStore.getState().remoteAgentDetailedStatus)
-      .filter(([id, detail]) => id.startsWith(prefix) && detail.state === 'needs_permission' && !isQuestionStatus(detail))
-      .map(([id]) => parseNamespacedId(id)?.agentId)
-      .filter((id): id is string => !!id);
-    if (waitingAgents.length === 1) {
-      cancelThrottledHookUpdates(satelliteId, waitingAgents[0], true);
-      useRemoteProjectStore.getState().clearRemotePermissionStatusForAgent(satelliteId, waitingAgents[0]);
+  if (!nsAgentId) return;
+  const hasRemaining = Object.values(usePendingPermissionStore.getState().byRequestId).some((perm) => perm.agentId === nsAgentId);
+  if (!hasRemaining) {
+    const rawAgentId = parseNamespacedId(nsAgentId)?.agentId;
+    if (rawAgentId) {
+      cancelThrottledHookUpdates(satelliteId, rawAgentId, true);
+      useRemoteProjectStore.getState().clearRemotePermissionStatusForAgent(satelliteId, rawAgentId);
     }
   }
 }
@@ -385,11 +369,12 @@ function startupJournal() {
         if (validId(agentId)) operations.push({ kind: 'run', agentId, status: type === 'agent:woken' ? 'running' : 'sleeping', clearPermissions: type !== 'agent:woken' });
       } else if (type === 'agent:status' || type === 'hook:event' || type === 'structured:event') {
         if (validId(agentId)) {
+          const stopped = type === 'agent:status' && (p.status === 'sleeping' || p.status === 'error');
           if (type === 'agent:status' && (p.status === 'running' || p.status === 'sleeping' || p.status === 'error')) {
-            operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: false });
+            operations.push({ kind: 'run', agentId, status: p.status, clearPermissions: stopped });
           }
           const status = p.detailedStatus as import('../../shared/types').AgentDetailedStatus;
-          if (status && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(status.state)
+          if (!stopped && status && ['idle', 'working', 'needs_permission', 'waiting_input', 'tool_error'].includes(status.state)
             && typeof status.message === 'string' && Number.isFinite(status.timestamp)
             && (status.toolName === undefined || typeof status.toolName === 'string')) {
             operations.push({ kind: 'status', agentId, status: { state: status.state, message: status.message, timestamp: status.timestamp, ...(status.terminalPrompt && { terminalPrompt: status.terminalPrompt }), ...(status.toolName && { toolName: status.toolName }) } });

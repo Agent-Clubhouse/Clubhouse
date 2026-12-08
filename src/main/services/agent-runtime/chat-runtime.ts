@@ -102,7 +102,7 @@ const TURN_INPUT_HISTORY = 16;
 const TURN_SCOPED: ReadonlySet<ChatEvent['type']> = new Set([
   'turn_started', 'turn_ended', 'user_message', 'agent_message_chunk', 'agent_message',
   'agent_thought_chunk', 'agent_thought', 'tool_call', 'tool_call_update',
-  'permission_resolved', 'question_resolved', 'plan', 'plan_document', 'subagent',
+  'plan', 'plan_document', 'subagent',
 ]);
 
 export interface ChatAgentRuntimeOptions {
@@ -271,8 +271,11 @@ export class ChatAgentRuntime implements AgentRuntime {
   private queueExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   private lastHeldWarningAt: number | undefined;
   private readonly inFlightTools = new Map<string, string | undefined>();
-  /** Provider-correlated toolCallId -> owning turnId so prompts referencing a turn's tool call preserve turn ownership (#5261). */
-  private readonly toolCallTurns = new Map<string, string>();
+  /**
+   * Source-scoped `(subagentId, toolCallId) -> live turnId | null` (`null` marks unowned or colliding reuse
+   * so prompts never borrow stale, unowned, or cross-turn provenance; ended-turn entries expire on turn_ended, #5261).
+   */
+  private readonly toolCallTurns = new Map<string, string | null>();
   private publishedQueueState = { queuedMessageIds: [] as string[], queueStateSeq: 0 };
   /** drainQueue is sending the next queued item: the turn it starts hasn't begun yet. */
   private draining = false;
@@ -573,7 +576,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     const closed = this.closedInFlight.get(requestId);
     this.closedInFlight.delete(requestId);
     if (!closed) return false;
-    await this.emitAnswer(closed);
+    const ownerTurn = this.permissions.get(requestId)?.turnId;
+    await this.emitAnswer(ownerTurn && !closed.turnId ? { ...closed, turnId: ownerTurn } : closed);
     await this.settleProviderClosure(closed.data, session ?? this.session);
     return true;
   }
@@ -669,10 +673,19 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.resumeAfterPermissionCleared(session);
   }
 
-  /** The runtime's own record of an answer, in the current turn, so it sits with the request it answers. */
+  /** The runtime's own record of an answer, preserving only the request's proven turn ownership (#5261). */
   private async emitAnswer(draft: Extract<ChatEventDraft, { type: 'permission_resolved' | 'question_resolved' }>): Promise<void> {
-    if (!draft.turnId && this.turnId) draft.turnId = this.turnId;
     await this.emit(draft);
+  }
+
+  private toolCallKey(toolCallId: string, subagentId?: string): string {
+    return JSON.stringify([subagentId ?? null, toolCallId]);
+  }
+
+  private correlatedToolTurn(toolCallId?: string, subagentId?: string): string | undefined {
+    if (!toolCallId || !this.turnId) return undefined;
+    const turn = this.toolCallTurns.get(this.toolCallKey(toolCallId, subagentId));
+    return turn && turn === this.turnId ? turn : undefined;
   }
 
   private async observe(draft: ChatEventDraft): Promise<void> {
@@ -709,8 +722,17 @@ export class ChatAgentRuntime implements AgentRuntime {
         break;
       }
       case 'tool_call': {
-        const toolTurn = draft.turnId ?? (draft.data.subagentId ? undefined : this.turnId);
-        if (toolTurn) this.toolCallTurns.set(draft.data.toolCallId, toolTurn);
+        const key = this.toolCallKey(draft.data.toolCallId, draft.data.subagentId);
+        const liveTurn = this.turnId;
+        const toolTurn = draft.turnId !== undefined
+          ? (draft.turnId === liveTurn ? liveTurn : undefined)
+          : (!draft.data.subagentId ? liveTurn : undefined);
+        const existing = this.toolCallTurns.get(key);
+        if (toolTurn !== undefined) {
+          this.toolCallTurns.set(key, existing === undefined || existing === toolTurn ? toolTurn : null);
+        } else {
+          this.toolCallTurns.set(key, null);
+        }
         if (draft.data.status === 'pending' || draft.data.status === 'in_progress') {
           this.inFlightTools.set(draft.data.toolCallId, draft.data.toolName);
         } else {
@@ -728,15 +750,15 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.recordLevel(draft.data.level, 'report');
         break;
       case 'question': {
-        // Preserve provable in-turn identity via explicit draft.turnId or provider-correlated toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
-        const ownerTurn = draft.turnId ?? (!draft.data.subagentId && draft.data.toolCallId ? this.toolCallTurns.get(draft.data.toolCallId) : undefined);
+        // Preserve provable in-turn identity via explicit draft.turnId or live-turn source-scoped toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
+        const ownerTurn = draft.turnId ?? this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
         if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
         this.questionTurns.set(draft.data.requestId, ownerTurn);
         await this.offerQuestion(draft.data);
         break;
       }
       case 'permission_request': {
-        const ownerTurn = draft.turnId ?? (!draft.data.subagentId && draft.data.toolCallId ? this.toolCallTurns.get(draft.data.toolCallId) : undefined);
+        const ownerTurn = draft.turnId ?? this.correlatedToolTurn(draft.data.toolCallId, draft.data.subagentId);
         if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
         this.recordPermissionRequest(draft.data, ownerTurn);
         break;
@@ -793,6 +815,12 @@ export class ChatAgentRuntime implements AgentRuntime {
               this.routedQuestions.delete(id);
               this.questionTurns.delete(id);
             }
+          }
+        }
+        const endedTurn = draft.turnId ?? this.turnId;
+        if (endedTurn !== undefined) {
+          for (const [key, turn] of this.toolCallTurns) {
+            if (turn === endedTurn) this.toolCallTurns.delete(key);
           }
         }
         this.turnTrace = undefined;
