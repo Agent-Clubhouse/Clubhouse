@@ -64,6 +64,13 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
     ['a command on the root directory', req('claude-code', 'Bash', { command: 'chmod -R 777 /' })],
     ['a command on the whole working directory', req('claude-code', 'Bash', { command: 'git add .' })],
     ['a command on the parent directory', req('codex-cli', 'commandExecution', { command: 'rm -r ..', kind: 'command' })],
+    ['a command on a double-quoted root', req('claude-code', 'Bash', { command: 'rm -r "/"' })],
+    ['a command on a single-quoted dot', req('claude-code', 'Bash', { command: "git add '.'" })],
+    ['a command on ../..', req('claude-code', 'Bash', { command: 'rm -r ../..' })],
+    ['a command on //', req('claude-code', 'Bash', { command: 'chmod -R 777 //' })],
+    ['a command on /.', req('claude-code', 'Bash', { command: 'rm -r /.' })],
+    ['a command on a quoted ../..', req('claude-code', 'Bash', { command: 'rm -r "../.."' })],
+    ['a command on a half-quoted dot', req('claude-code', 'Bash', { command: 'git add ".' })],
     ['a Codex command whose cwd is outside the project', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', cwd: '/other' })],
     ['Codex MCP tool', req('codex-cli', 'mcpToolCall', { server: 'clubhouse', tool: 'dispose_helper' })],
     ['Claude Clubhouse tool', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' })],
@@ -150,12 +157,15 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
 describe('the question', () => {
   it('names the agent, the action and the project, and asks', () => {
     expect(voiceApprovalQuestion('helper-1', req('claude-code', 'Bash', { command: 'npm test' })))
-      .toBe('Navi\'s helper Pip wants to run npm test in Clubhouse. Should I allow it?');
+      .toBe('My helper Pip wants to run npm test in Clubhouse. Should I allow it?');
+    // The voice is the Dispatcher: its own requests are said in the first person.
     expect(voiceApprovalQuestion('chat', req('claude-code', 'Edit', { file_path: '/repo/src/index.ts' })))
-      .toBe('Navi wants to edit src/index.ts. Should I allow it?');
+      .toBe('I want to edit src/index.ts. Should I allow it?');
+    expect(voiceApprovalQuestion('controller', req('claude-code', 'Bash', { command: 'npm test' })))
+      .toBe('I want to run npm test. Should I allow it?');
     // A helper's edit in its project, said by its project-relative path.
     expect(voiceApprovalQuestion('helper-1', req('claude-code', 'Write', { file_path: '/src/Clubhouse/docs/notes.md' }, { cwd: '/elsewhere' })))
-      .toBe('Navi\'s helper Pip wants to write docs/notes.md in Clubhouse. Should I allow it?');
+      .toBe('My helper Pip wants to write docs/notes.md in Clubhouse. Should I allow it?');
   });
 });
 

@@ -32,7 +32,7 @@ import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { knownAgent } from './app-event-sources';
-import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
+import { getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
@@ -81,8 +81,10 @@ const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiE
 const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&~]/;
 /** Printable ASCII only: a homoglyph, zero-width, bidi or Unicode space makes a command tap-only. */
 const PRINTABLE_ASCII = /^[\x20-\x7E]+$/;
-/** A bare argument that names the whole filesystem or the whole working directory. */
-const BROAD_ARGUMENTS: ReadonlySet<string> = new Set(['/', '.', '..', './', '../']);
+/** An argument made only of / and . (once unquoted) names the whole filesystem or a whole directory. */
+const BROAD_ARGUMENT = /^[/.]+$/;
+/** Quotes around an argument don't change what it names. */
+const QUOTES = /["']/g;
 /** What a project-relative path may contain to be read out as it is. */
 const SPEAKABLE_PATH = /^[A-Za-z0-9 ._/-]+$/;
 
@@ -95,7 +97,7 @@ function speakableCommand(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const command = value.trim();
   if (!command || command.length > SPOKEN_DETAIL_MAX || !PRINTABLE_ASCII.test(command) || UNSPEAKABLE.test(command)) return null;
-  if (command.split(' ').some((arg) => BROAD_ARGUMENTS.has(arg))) return null;
+  if (command.split(' ').some((arg) => BROAD_ARGUMENT.test(arg.replace(QUOTES, '')))) return null;
   if (redactSecretValues(command) !== command) return null;
   return command;
 }
@@ -263,14 +265,15 @@ function agentRoots(agentId: string): string[] {
 function agentLabel(agentId: string): { who: string; project?: string } {
   const chatId = getDispatcherChatAgentId();
   const controllerId = getDispatcherAgentId();
-  if (agentId === chatId || agentId === controllerId) return { who: dispatcherDisplayName('chat') };
+  // The voice is the Dispatcher, so its own requests and its helpers' are said in the first person.
+  if (agentId === chatId || agentId === controllerId) return { who: 'I' };
   const known = knownAgent(agentId);
   const name = known?.name?.trim() || 'An agent';
   const parentId = known?.parentAgentId;
   let who = name;
   if (parentId) {
-    const parent = parentId === chatId || parentId === controllerId ? dispatcherDisplayName('chat') : knownAgent(parentId)?.name?.trim();
-    if (parent) who = `${parent}'s helper ${name}`;
+    const parent = parentId === chatId || parentId === controllerId ? 'My' : knownAgent(parentId)?.name?.trim();
+    if (parent) who = parent === 'My' ? `My helper ${name}` : `${parent}'s helper ${name}`;
   }
   const projectPath = known?.targetProjectPath ?? (known?.controllerHelper ? undefined : known?.projectPath);
   const project = projectPath ? spokenDetail(path.basename(projectPath)) ?? undefined : undefined;
@@ -280,7 +283,7 @@ function agentLabel(agentId: string): { who: string; project?: string } {
 /** The one explicit question, built by the app from the request. */
 export function voiceApprovalQuestion(agentId: string, r: PendingPermissionRequest): string {
   const { who, project } = agentLabel(agentId);
-  return `${who} wants to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
+  return `${who} ${who === 'I' ? 'want' : 'wants'} to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
 }
 
 function voiceFlagOn(): boolean {

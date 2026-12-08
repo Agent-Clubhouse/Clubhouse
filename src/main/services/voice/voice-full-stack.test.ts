@@ -422,7 +422,7 @@ describe('without what it needs, a call never reaches OpenAI', () => {
 });
 
 describe('voice approvals on a live call: the person\'s own yes, after the question', () => {
-  const QUESTION = 'Juniper wants to run npm test. Should I allow it?';
+  const QUESTION = 'I want to run npm test. Should I allow it?';
 
   /** The Dispatcher asks to run a command during a delegated turn; the voice speaks the question as its answer. */
   async function askedToRunTests(): Promise<ReturnType<typeof vi.spyOn>> {
@@ -481,7 +481,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
 
   it('a question read out without its action ("wants to run a command") is never listened for', async () => {
     const respond = await askedToRunTests();
-    voiceSpeaksAndFinishes('Juniper wants to run a command. Should I allow it?');
+    voiceSpeaksAndFinishes('I want to run a command. Should I allow it?');
     personSays('yes');
     await answerAndSettle();
     expect(respond).not.toHaveBeenCalled();
@@ -522,7 +522,7 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
 
   it('an affirmative before the question finished does not count', async () => {
     const respond = await askedToRunTests();
-    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'Juniper wants to run' });
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'I want to run' });
     personSays('yes');
     openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: ' npm test. Should I allow it?' });
     vi.advanceTimersByTime(OUTPUT_QUIET_MS);
