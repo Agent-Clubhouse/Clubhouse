@@ -98,6 +98,7 @@ const builtinImportBoundary = {
 };
 
 const clubhouseTelemetryPlugin = { rules: { 'catch-must-report': catchMustReport } };
+const clubhouseStatePlugin = { rules: { 'state-write-catch': stateWriteCatch } };
 
 export default tseslint.config(
   {
@@ -313,8 +314,20 @@ export default tseslint.config(
     // Part A step 5), separately from the telemetry rule above. Staged: warn,
     // and only on the two files with the first known cases.
     files: ['src/main/services/auto-update-service.ts', 'src/main/services/plugin-storage.ts'],
-    plugins: { 'clubhouse-state': { rules: { 'state-write-catch': stateWriteCatch } } },
+    plugins: { 'clubhouse-state': clubhouseStatePlugin },
     rules: { 'clubhouse-state/state-write-catch': 'warn' },
+  },
+  {
+    // Clean Dispatcher files with verified direct filesystem-write catches
+    // (#4524 Part A step 5), enforced separately from catch-must-report.
+    files: [
+      'src/main/services/dispatcher/dispatcher-instruction-cleanup.ts',
+      'src/main/services/dispatcher/dispatcher-memory-migration.ts',
+      'src/main/services/dispatcher/dispatcher-memory.ts',
+      'src/main/services/dispatcher/dispatcher-news.ts',
+    ],
+    plugins: { 'clubhouse-state': clubhouseStatePlugin },
+    rules: { 'clubhouse-state/state-write-catch': 'error' },
   },
   {
     // Outcomes are not decided by matching error text (#4524 Part B step 3).
