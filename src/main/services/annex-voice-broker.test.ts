@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => false, isRemoteVoiceCallsAllowed: () => false, resolveVoiceKey: () => null }));
 vi.mock('./voice/dispatcher-port', () => ({ createDispatcherPort: () => { throw new Error('the real port is not used in tests'); } }));
-vi.mock('./voice/voice-backends', () => ({ selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
+vi.mock('./voice/voice-backends', () => ({ selectedVoice: () => 'plain', selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
 vi.mock('./voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => true }));
 
 import type { ChatEvent } from '../../shared/chat';
@@ -22,6 +22,8 @@ import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
 import type { VoiceDayUsage } from './voice/usage';
 import { FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
+import * as preview from './voice/voice-preview';
+import * as reservation from './voice/voice-reservation';
 import type { VoiceBrokerAuth, VoiceBrokerCaller, VoiceBrokerEndReason } from '../../shared/voice-broker';
 import type { VoiceCallLog, VoiceCallRecord, VoiceCallTurn } from '../../shared/voice-call-log';
 import {
@@ -69,6 +71,7 @@ function fakePort() {
   const port = {
     available: vi.fn(() => true),
     displayName: vi.fn(() => 'Dispatcher'),
+    personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const, messageId: 'm1' })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
@@ -90,6 +93,23 @@ interface Env {
   busy: { check: (() => boolean) | null };
   bridges: Array<{ stopped: boolean; stop: () => Promise<void> }>;
   callLog: ReturnType<typeof fakeCallLog>;
+  reservation: ReturnType<typeof fakeReservation>;
+}
+
+/** The shared voice reservation, one per test, with the real module's rules: one call holder; a sample only when free. */
+function fakeReservation() {
+  const r = {
+    call: false,
+    sample: false,
+    reserveCall: vi.fn((): (() => void) | null => {
+      if (r.call) return null;
+      r.call = true;
+      return () => { r.call = false; };
+    }),
+    callReserved: () => r.call,
+    sampleReserved: () => r.sample,
+  };
+  return r;
 }
 
 let ids = 0;
@@ -102,6 +122,7 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
   const busy: Env['busy'] = { check: null };
   const bridges: Env['bridges'] = [];
   const callLog = fakeCallLog();
+  const reservation = fakeReservation();
   const create = vi.fn(async () => {
     const s = new FakeVoiceSession(`live_${sessions.length + 1}`, `v=0\r\nanswer-${sessions.length + 1}`);
     sessions.push(s);
@@ -117,6 +138,7 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     dispatcherPort: () => port.port,
     desktopVoiceBusy: () => flags.desktop,
     registerBusy: (check) => { busy.check = check; },
+    reservation,
     ...(realBridge ? {} : {
       createBridge: () => {
         const b = { stopped: false, stop: async () => { b.stopped = true; } };
@@ -137,7 +159,7 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     // The silence timeout is off unless a test sets it, so time can pass in the other tests without pings.
     limits: { silenceMs: Number.MAX_SAFE_INTEGER, ...over.limits },
   });
-  return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog };
+  return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog, reservation };
 }
 
 /** The host call log, in memory: one record and turn list per session. */
@@ -270,7 +292,7 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {
@@ -1388,5 +1410,219 @@ describe('cleanup that never settles is bounded', () => {
     expect(starting.done).toBe(true);
     expect(codeOf(starting.value as { body: unknown })).toBe('failed');
     expect(timedOut()).toEqual(['Voice broker backend close']);
+  });
+});
+
+describe('a broker call and a voice sample never run at once (the shared voice reservation)', () => {
+  const NEVER = () => new Promise<never>(() => undefined);
+
+  it('a start is refused as busy while a sample holds the reservation, and makes nothing', async () => {
+    const env = setup();
+    env.reservation.sample = true;
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+    expect(env.create).not.toHaveBeenCalled();
+    expect(env.reservation.reserveCall).not.toHaveBeenCalled();
+    expect(env.busy.check?.()).toBe(false);
+    // Once the sample has drained, the same device starts.
+    env.reservation.sample = false;
+    await okStart(env);
+    expect(env.reservation.call).toBe(true);
+  });
+
+  it("a start is refused as busy while another holder (a desktop call ending) still has the call reservation", async () => {
+    const env = setup();
+    env.reservation.call = true;
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+    expect(env.create).not.toHaveBeenCalled();
+    expect(env.reservation.reserveCall).not.toHaveBeenCalled();
+  });
+
+  it('holds the call reservation from admission, before the backend is asked, through the live call', async () => {
+    const env = setup();
+    let answer: () => void = () => undefined;
+    env.create.mockImplementationOnce(() => new Promise<FakeVoiceSession>((resolve) => {
+      answer = () => { const s = new FakeVoiceSession('live_1', 'v=0\r\na'); env.sessions.push(s); resolve(s); };
+    }));
+    const starting = env.broker.start(PHONE, startBody());
+    await flush();
+    expect(env.create).toHaveBeenCalledTimes(1);
+    expect(env.reservation.call).toBe(true);
+    answer();
+    expect((await starting).status).toBe(200);
+    expect(env.reservation.call).toBe(true);
+  });
+
+  it.each<[string, (env: Env, sessionId: string) => Promise<unknown>]>([
+    ['hang-up', (env, sessionId) => env.broker.hangUp(PHONE, { sessionId })],
+    ['unpair or revoke', (env) => env.broker.onDeviceRevoked('phone-a')],
+    ['the Mac sleeping', (env) => env.broker.onSuspend()],
+    ['dispose', (env) => env.broker.dispose()],
+    ['calls turned off in settings', (env) => { env.flags.voice = false; return env.broker.recheck(); }],
+    ['the provider ending the session', async (env) => { env.sessions[0].end('provider_ended'); await flush(); }],
+    ['the lifetime cap', () => advance(VOICE_BROKER_LIMITS.lifetimeMs)],
+  ])('releases the reservation when the call ends by %s', async (_label, endIt) => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    expect(env.reservation.call).toBe(true);
+    await endIt(env, sessionId);
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it('keeps the reservation until the ending cleanup drains (bounded), not just until the call is marked ended', async () => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    env.bridges[0].stop = NEVER;
+    void env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.reservation.call).toBe(true);
+    await advance(VOICE_BROKER_LIMITS.cleanupMs);
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it.each<[string, (env: Env) => void]>([
+    ['create fails', (env) => { env.create.mockRejectedValueOnce(new Error('create failed')); }],
+    ['attach fails', (env) => {
+      const made = new FakeVoiceSession('live_bad', 'v=0\r\nbad');
+      made.attach = async () => { throw new Error('attach failed'); };
+      env.create.mockImplementationOnce(async () => made);
+    }],
+  ])('releases the reservation when a start fails because %s', async (_label, arrange) => {
+    const env = setup();
+    arrange(env);
+    expect((await env.broker.start(PHONE, startBody())).status).not.toBe(200);
+    expect(env.reservation.call).toBe(false);
+    // The next start takes it again.
+    await okStart(env);
+    expect(env.reservation.call).toBe(true);
+  });
+
+  it('a start cancelled while the backend creates keeps the reservation until it has closed what it made', async () => {
+    const env = setup();
+    const made = new FakeVoiceSession('live_late', 'v=0\r\nlate');
+    let answer: () => void = () => undefined;
+    env.create.mockImplementationOnce(() => new Promise<FakeVoiceSession>((resolve) => { answer = () => resolve(made); }));
+    const starting = env.broker.start(PHONE, startBody());
+    await flush();
+    await env.broker.onDeviceRevoked('phone-a');
+    // Cancelled, but the start still owns a session the backend may yet answer with.
+    expect(env.reservation.call).toBe(true);
+    answer();
+    expect(codeOf(await starting)).toBe('not_paired');
+    expect(made.isClosed).toBe(true);
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it('dispose lets go of the reservation even when a start never hears back from the backend', async () => {
+    const env = setup();
+    env.create.mockImplementationOnce(NEVER);
+    void env.broker.start(PHONE, startBody());
+    await flush();
+    expect(env.reservation.call).toBe(true);
+    const disposing = env.broker.dispose();
+    await flush();
+    // Dispose is waiting (bounded) on the start: the start still holds the reservation.
+    expect(env.reservation.call).toBe(true);
+    await advance(VOICE_BROKER_LIMITS.cleanupMs);
+    await disposing;
+    expect(env.reservation.call).toBe(false);
+  });
+
+  it('a resume keeps the one reservation across the hand-over and lets it go when the chain ends', async () => {
+    const env = setup();
+    const first = await okStart(env);
+    const second = await okStart(env, PHONE, { resumeOf: first.sessionId });
+    expect(env.sessions[0].isClosed).toBe(true);
+    expect(env.reservation.reserveCall).toHaveBeenCalledTimes(1);
+    expect(env.reservation.call).toBe(true);
+    await env.broker.hangUp(PHONE, { sessionId: second.sessionId });
+    await flush();
+    expect(env.reservation.call).toBe(false);
+  });
+
+  describe('over main\'s real reservation and voice samples', () => {
+    let saved: VoiceDayUsage;
+    const usage = () => ({
+      elapsed: () => clock.now, now: () => clock.now, setTimer, clearTimer,
+      store: { get: () => saved, save: (u: VoiceDayUsage) => { saved = { ...u }; } },
+    });
+    const SAMPLE_OFFER = { transport: 'webrtc' as const, offerSdp: 'v=0\r\nsample' };
+    const realEnv = () => setup({ reservation: undefined, usage: usage() });
+
+    beforeEach(() => {
+      saved = { day: '2026-12-07', activeSeconds: 0, standbySeconds: 0 };
+      preview._setVoiceSampleDepsForTesting({
+        backend: () => fakeVoiceBackend(async () => new FakeVoiceSession('sample_1', 'v=0\r\nsample')),
+        callActive: () => false,
+        enabled: () => true,
+        disclosureAccepted: () => true,
+        speaker: () => ({ name: 'Dispatcher', personality: { preset: 'friendly', text: '' } }),
+        now: () => clock.now,
+        usage: usage(),
+        setTimer,
+        clearTimer,
+      });
+    });
+
+    async function cleanUp(env: Env): Promise<void> {
+      await preview.stopVoiceSample();
+      await env.broker.dispose();
+      expect(reservation.isVoiceCallReserved()).toBe(false);
+      expect(reservation.isVoiceSampleReserved()).toBe(false);
+    }
+
+    it('broker first: the sample is refused while the call is on, and plays once it has ended', async () => {
+      const env = realEnv();
+      try {
+        const { sessionId } = await okStart(env);
+        expect(reservation.isVoiceCallReserved()).toBe(true);
+        await expect(preview.playVoiceSample(SAMPLE_OFFER)).rejects.toMatchObject({ code: 'call_active' });
+        expect(preview.isVoiceSamplePlaying()).toBe(false);
+        await env.broker.hangUp(PHONE, { sessionId });
+        await flush();
+        expect(reservation.isVoiceCallReserved()).toBe(false);
+        await preview.playVoiceSample(SAMPLE_OFFER);
+        expect(preview.isVoiceSamplePlaying()).toBe(true);
+      } finally {
+        await cleanUp(env);
+      }
+    });
+
+    it('sample first: the broker start is refused as busy while it plays or drains, and starts once it has', async () => {
+      const env = realEnv();
+      try {
+        await preview.playVoiceSample(SAMPLE_OFFER);
+        expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+        expect(env.create).not.toHaveBeenCalled();
+        expect(reservation.isVoiceCallReserved()).toBe(false);
+        await preview.stopVoiceSample();
+        await okStart(env);
+        expect(env.broker.liveSessionIds()).toHaveLength(1);
+      } finally {
+        await cleanUp(env);
+      }
+    });
+
+    it('counts usage once per real second: a 2 s call and a 2 s sample, one after the other, save 4 s', async () => {
+      const env = realEnv();
+      try {
+        const { sessionId } = await okStart(env);
+        // A sample tried during the call never starts, so it never meters.
+        await expect(preview.playVoiceSample(SAMPLE_OFFER)).rejects.toMatchObject({ code: 'call_active' });
+        await advance(2_000);
+        await env.broker.hangUp(PHONE, { sessionId });
+        await flush();
+        await preview.playVoiceSample(SAMPLE_OFFER);
+        // A broker start tried during the sample never starts either.
+        expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('busy');
+        await advance(2_000);
+        await preview.stopVoiceSample();
+        expect(saved.activeSeconds).toBe(4);
+      } finally {
+        await cleanUp(env);
+      }
+    });
   });
 });

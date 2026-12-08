@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Toggle } from '../../components/Toggle';
-import { SettingsPage, SettingsSection, SettingsField, settingsError, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
+import { SettingsPage, SettingsSection, SettingsField, settingsError, settingsHelp, SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
+import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
 import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
-import { VoiceKeySection } from './VoiceKeySection';
 
 const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
 const REMOTE_CALLS_HELP = 'A paired phone or computer can talk with this computer\'s Dispatcher by voice, with the access it already has here. This computer starts each call with its own OpenAI key, which never leaves it; the caller\'s audio goes to OpenAI directly. Voice never approves anything: approvals are tapped on the device, under this computer\'s rules. Off by default.';
@@ -107,7 +107,12 @@ export function ExperimentalSettingsView() {
         ))}
       </SettingsSection>
 
-      {settings[VOICE_DISPATCHER_FLAG] && <VoiceKeySection />}
+      {settings[VOICE_DISPATCHER_FLAG] && (
+        <p className={`${settingsHelp} mt-3`} data-testid="voice-settings-pointer">
+          Voice&apos;s provider, key and voice are in Dispatcher settings.{' '}
+          <Button kind="ghost" onClick={openDispatcherSettings}>Open Dispatcher settings</Button>
+        </p>
+      )}
 
       {settings[VOICE_DISPATCHER_FLAG] && (
         <SettingsSection title="Calls from paired devices">
