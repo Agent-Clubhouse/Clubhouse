@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import type { InspectorControllerHelper, InspectorScribeSummary } from '../../../shared/dispatcher-inspector';
 import { AgentRow } from './AgentRow';
@@ -15,6 +15,30 @@ import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../sh
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
 import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
+
+/** True while local Dispatcher owner, controller, and nested helper/scribe rows share one ARIA tree (#5246). */
+const DispatcherTreeContext = createContext(false);
+
+/**
+ * Single ARIA tree container for this computer's Dispatcher owner, optional debug
+ * controller, and nested helper/scribe rows (#5246). Holds outer padding and `gap-px`
+ * row spacing so there is no intermediate `pb-1` seam between a parent row and its
+ * helper guide rail. Remote Dispatcher peers remain outside in their own trees.
+ */
+export function DispatcherLocalTree({ children }: { children: ReactNode }) {
+  return (
+    <DispatcherTreeContext.Provider value={true}>
+      <div
+        role="tree"
+        aria-label="Dispatcher"
+        data-testid="dispatcher-local-tree"
+        className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px"
+      >
+        {children}
+      </div>
+    </DispatcherTreeContext.Provider>
+  );
+}
 
 /**
  * The Dispatcher's pinned row (#2538), above every project and shown with
@@ -43,15 +67,19 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
   loadError?: string | null;
   onSelect: () => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const ref = useRef<HTMLDivElement>(null);
   // AgentRow leaves the tab stop to its tree, as ProjectTree sets it.
   useLayoutEffect(() => {
     const item = ref.current?.querySelector<HTMLElement>('[role="treeitem"]');
     if (item) item.tabIndex = 0;
   });
+  const treeProps = inSharedTree
+    ? { className: 'flex-shrink-0' }
+    : { role: 'tree' as const, 'aria-label': 'Dispatcher', className: 'flex-shrink-0 px-1.5 pb-1' };
   if (!agent) {
     return (
-      <div ref={ref} role="tree" aria-label="Dispatcher" data-testid="dispatcher-row" className="flex-shrink-0 px-1.5 pb-1">
+      <div ref={ref} {...treeProps} data-testid="dispatcher-row">
         <PendingRow failed={!!loadError} active={active} onSelect={onSelect} />
       </div>
     );
@@ -63,7 +91,7 @@ export function DispatcherRow({ agent, detailed, requestsUnderWay = 0, active, p
     ? { ...detailed, state: 'working' as const, message: dispatcherWorkingText(requestsUnderWay) }
     : detailed;
   return (
-    <div ref={ref} role="tree" aria-label="Dispatcher" data-testid="dispatcher-row" className="flex-shrink-0 px-1.5 pb-1">
+    <div ref={ref} {...treeProps} data-testid="dispatcher-row">
       <AgentRow
         agent={agent}
         dot={dot}
@@ -188,6 +216,7 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   active: boolean;
   onSelect: () => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   // The failing dot reads the active run's last turn from the items, so the row holds them (#4463).
   useHoldChatItems(agentId);
   const inTurn = useChatStore((s) => !!s.agents[agentId]?.turnStartedAt);
@@ -195,7 +224,11 @@ export function DispatcherWorkRow({ agentId, running, active, onSelect }: {
   const failing = useChatStore((s) => activeRunFailing(s.agents[agentId]));
   const dot: AgentDot = !running ? 'sleeping' : inTurn ? 'working' : failing ? 'error' : 'idle';
   return (
-    <div role="tree" aria-label={`${DISPATCHER_CONTROLLER_NAME} (debug)`} data-testid="dispatcher-work-row" className="flex-shrink-0 px-1.5 pb-1">
+    <div
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': `${DISPATCHER_CONTROLLER_NAME} (debug)` })}
+      data-testid="dispatcher-work-row"
+      className={inSharedTree ? 'flex-shrink-0' : 'flex-shrink-0 px-1.5 pb-1'}
+    >
       <GroupRow
         label={DISPATCHER_CONTROLLER_NAME}
         name={DISPATCHER_CONTROLLER_NAME}
@@ -402,6 +435,7 @@ export function DispatcherDebugChildRows({
   parentId?: string;
   onSelect: (target: DispatcherDebugTarget) => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const allOrchestrators = useOrchestratorStore((s) => s.allOrchestrators);
   const providerName = useCallback(
     (id: string | null) => (id ? allOrchestrators.find((o) => o.id === id)?.displayName ?? id : ''),
@@ -423,10 +457,9 @@ export function DispatcherDebugChildRows({
 
   return (
     <div
-      role="tree"
-      aria-label="Controller helpers and scribes"
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': 'Controller helpers and scribes' })}
       data-testid="dispatcher-debug-children"
-      className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5"
+      className={inSharedTree ? 'flex-shrink-0 flex flex-col gap-px' : 'flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px'}
     >
       {onSelectOwnedHelper && dedupedOwned.map((helper, index) => (
         <div key={dispatcherHelperIdentityKey(helper.agentId)} className="relative flex flex-col gap-px">
@@ -546,6 +579,7 @@ export function DispatcherHelpersRows({ helpers, activeId, parentId, onSelect }:
   parentId?: string;
   onSelect: (agentId: string) => void;
 }) {
+  const inSharedTree = useContext(DispatcherTreeContext);
   const [now, setNow] = useState(() => Date.now());
   const { items: deduped } = dedupeDispatcherHelpers(helpers);
   const shown = deduped.length > 0;
@@ -557,7 +591,11 @@ export function DispatcherHelpersRows({ helpers, activeId, parentId, onSelect }:
   }, [shown]);
   if (!shown) return null;
   return (
-    <div role="tree" aria-label="Dispatcher helpers" data-testid="dispatcher-helpers" className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5">
+    <div
+      {...(inSharedTree ? {} : { role: 'tree', 'aria-label': 'Dispatcher helpers' })}
+      data-testid="dispatcher-helpers"
+      className={inSharedTree ? 'flex-shrink-0 flex flex-col gap-px' : 'flex-shrink-0 px-1.5 pb-1 flex flex-col gap-px'}
+    >
       {deduped.map((helper, index) => (
         <div key={dispatcherHelperIdentityKey(helper.agentId)} className="relative flex flex-col gap-px">
           <HelperGuideLine x={OWNER_LEVEL.indent + 4} first={index === 0} last={index === deduped.length - 1} />

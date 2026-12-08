@@ -10,7 +10,7 @@ vi.mock('../../panels/AccessoryPanel', async (orig) => ({
 vi.mock('./ChromeAgentDialogs', () => ({ ChromeAgentDialogs: () => null }));
 
 import { ChromeSidebar } from '../ChromeSidebar';
-import { DispatcherDebugChildRows, DispatcherHelpersRows } from './DispatcherRow';
+import { DispatcherDebugChildRows, DispatcherHelpersRows, DispatcherRow, DispatcherWorkRow } from './DispatcherRow';
 import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
@@ -40,17 +40,19 @@ async function renderSidebar(ui: React.ReactElement) {
 }
 
 /**
- * Determine the actual visible/accessible parent of `childRow` within `container`
- * purely from DOM document order and `aria-level`, completely ignoring `data-parent-id`.
- * Catches misplaced subtrees or synthetic wrapper headers even when `data-parent-id`
- * claims the right controller id (#5246).
+ * Determine the actual visible/accessible parent of `childRow` strictly within
+ * its nearest `[role="tree"]`, using DOM document order and `aria-level` while
+ * completely ignoring `data-parent-id`. Fails if parent and child sit in
+ * sibling `role="tree"` roots or if a synthetic wrapper sits between them (#5246).
  */
-function visibleTreeParentOf(container: HTMLElement, childRow: HTMLElement): HTMLElement | null {
+function visibleTreeParentOf(childRow: HTMLElement): HTMLElement | null {
   const childItem = within(childRow).getByRole('treeitem');
+  const tree = childItem.closest<HTMLElement>('[role="tree"]');
   const childLevel = Number(childItem.getAttribute('aria-level'));
-  const items = Array.from(container.querySelectorAll<HTMLElement>('[role="treeitem"]'));
+  if (!tree || !Number.isFinite(childLevel)) return null;
+  const items = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'));
   const childIndex = items.indexOf(childItem);
-  if (childIndex <= 0 || !Number.isFinite(childLevel)) return null;
+  if (childIndex <= 0) return null;
   for (let i = childIndex - 1; i >= 0; i -= 1) {
     const candidateLevel = Number(items[i].getAttribute('aria-level'));
     if (Number.isFinite(candidateLevel) && candidateLevel < childLevel) {
@@ -61,23 +63,39 @@ function visibleTreeParentOf(container: HTMLElement, childRow: HTMLElement): HTM
 }
 
 function assertNestedUnderVisibleParent(
-  container: HTMLElement,
   parentRow: HTMLElement,
   childRow: HTMLElement,
-  { requireGuideLine = true }: { requireGuideLine?: boolean } = {},
+  { expectedTree, requireGuideLine = true }: { expectedTree: HTMLElement; requireGuideLine?: boolean },
 ) {
   const parentItem = within(parentRow).getByRole('treeitem');
   const childItem = within(childRow).getByRole('treeitem');
-  // Child must follow parent in real DOM order.
+  const parentTree = parentItem.closest<HTMLElement>('[role="tree"]');
+  const childTree = childItem.closest<HTMLElement>('[role="tree"]');
+
+  // Both rows must belong to the same non-null shared ARIA tree (sibling role="tree" roots fail).
+  expect(parentTree).not.toBeNull();
+  expect(childTree).not.toBeNull();
+  expect(parentTree).toBe(expectedTree);
+  expect(childTree).toBe(parentTree);
+
+  // Child must follow parent in real DOM order and have parent as nearest lower-level treeitem inside that tree.
   expect(Boolean(parentRow.compareDocumentPosition(childRow) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  // Nearest preceding lower-level accessible treeitem must be the expected parent itself (not a synthetic wrapper).
-  expect(visibleTreeParentOf(container, childRow)).toBe(parentItem);
+  expect(visibleTreeParentOf(childRow)).toBe(parentItem);
+
   const parentLevel = Number(parentItem.getAttribute('aria-level'));
   const childLevel = Number(childItem.getAttribute('aria-level'));
   expect(childLevel).toBe(parentLevel + 1);
+
   const parentPad = Number.parseInt(parentItem.style.paddingLeft, 10);
   const childPad = Number.parseInt(childItem.style.paddingLeft, 10);
   expect(childPad).toBeGreaterThan(parentPad);
+
+  // Rail continuity: no intermediate pb-1 on parentRow inside the shared tree; outer tree carries px-1.5 pb-1 gap-px.
+  expect(parentRow.className.split(/\s+/)).not.toContain('pb-1');
+  expect(expectedTree.className.split(/\s+/)).toContain('px-1.5');
+  expect(expectedTree.className.split(/\s+/)).toContain('pb-1');
+  expect(expectedTree.className.split(/\s+/)).toContain('gap-px');
+
   if (requireGuideLine) {
     // Helper guide rail sits directly under the visible parent's 8px status dot (indent + 4px).
     const guide = childRow.parentElement?.querySelector<HTMLElement>('[data-testid="helper-guide-line"]');
@@ -204,10 +222,10 @@ afterEach(() => {
   _resetLeadStoreForTesting();
 });
 
-describe('Dispatcher controller helper deduplication, nested rail and identity (#5246)', () => {
-  it('detects wrong DOM/accessible parentage even when data-parent-id claims the controller id', () => {
-    const { container } = render(
-      <div data-testid="synthetic-wrong-tree">
+describe('Dispatcher controller helper deduplication, shared ARIA tree, rail and identity (#5246)', () => {
+  it('rejects synthetic wrappers and sibling role="tree" roots even when data-parent-id claims the controller id', () => {
+    const { rerender } = render(
+      <div role="tree" aria-label="Dispatcher">
         <div data-testid="owner"><div role="treeitem" aria-level={1} style={{ paddingLeft: 8 }}>Dispatcher</div></div>
         <div data-testid="synthetic-helpers"><div role="treeitem" aria-level={2} style={{ paddingLeft: 28 }}>Helpers</div></div>
         <div data-testid="misplaced-helper" data-parent-id="disp-d-ctrl">
@@ -220,13 +238,33 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     const syntheticItem = within(screen.getByTestId('synthetic-helpers')).getByRole('treeitem');
     const misplaced = screen.getByTestId('misplaced-helper');
 
-    // Despite data-parent-id="disp-d-ctrl", real DOM/accessible parentage exposes the synthetic parent above the controller.
     expect(misplaced.getAttribute('data-parent-id')).toBe('disp-d-ctrl');
-    expect(visibleTreeParentOf(container, misplaced)).toBe(syntheticItem);
-    expect(visibleTreeParentOf(container, misplaced)).not.toBe(controllerItem);
+    expect(visibleTreeParentOf(misplaced)).toBe(syntheticItem);
+    expect(visibleTreeParentOf(misplaced)).not.toBe(controllerItem);
+
+    // Sibling role="tree" roots split the accessibility tree even when DOM order and aria-level look nested.
+    rerender(
+      <div>
+        <div role="tree" aria-label="Dispatcher" data-testid="sibling-owner">
+          <div role="treeitem" aria-level={1} style={{ paddingLeft: 8 }}>Dispatcher</div>
+        </div>
+        <div role="tree" aria-label="Dispatcher controller (debug)" data-testid="sibling-controller">
+          <div role="treeitem" aria-level={2} style={{ paddingLeft: 28 }}>Dispatcher controller</div>
+        </div>
+        <div role="tree" aria-label="Controller helpers and scribes" data-testid="sibling-child" data-parent-id="disp-d-ctrl">
+          <div role="treeitem" aria-level={3} style={{ paddingLeft: 44 }}>Shared Helper</div>
+        </div>
+      </div>,
+    );
+    const sibCtrl = screen.getByTestId('sibling-controller');
+    const sibChild = screen.getByTestId('sibling-child');
+    expect(within(sibChild).getByRole('treeitem').closest('[role="tree"]')).not.toBe(
+      within(sibCtrl).getByRole('treeitem').closest('[role="tree"]'),
+    );
+    expect(visibleTreeParentOf(sibChild)).toBeNull();
   });
 
-  it('nests H directly under Dispatcher in normal view and directly below DispatcherWorkRow in debug view, with idle->working authority and permission selection', async () => {
+  it('nests H inside one shared local ARIA tree in normal and debug views, with gap-px rail continuity, idle->working authority and permission selection', async () => {
     enableLocalDispatcher();
     const ownedIdle = makeOwnedHelper({ agentId: 'helper-h', name: 'Shared Helper', status: { state: 'idle', since: NOW, taps: 0, pendingTaps: 0 } });
     const inspectedRunning = makeInspectorHelper({ agentId: 'helper-h', name: 'Shared Helper', status: 'running' });
@@ -234,21 +272,26 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue([ownedIdle]);
     vi.spyOn(window.clubhouse.dispatcher.inspector, 'helpers').mockResolvedValue({ helpers: [inspectedRunning], scribes: [] });
 
-    // Debug OFF (normal view): H sits directly under DispatcherRow on the rail (no synthetic Helpers parent).
+    // Debug OFF (normal view): DispatcherRow and H share one local ARIA tree with no intermediate pb-1 and no synthetic Helpers row.
     await renderSidebar(<ChromeSidebar />);
-    const dispatcherGroup = screen.getByTestId('dispatcher-group');
-    const rowOff = await screen.findByTestId('dispatcher-helper-helper-h');
+    const localTree = screen.getByTestId('dispatcher-local-tree');
+    expect(localTree.getAttribute('role')).toBe('tree');
+    const rowOff = await within(localTree).findByTestId('dispatcher-helper-helper-h');
+    const helpersContainer = within(localTree).getByTestId('dispatcher-helpers');
+    expect(helpersContainer.getAttribute('role')).toBeNull();
+    expect(helpersContainer.className.split(/\s+/)).not.toContain('pb-1');
+    expect(helpersContainer.className.split(/\s+/)).toContain('gap-px');
     expect(document.querySelectorAll('[data-agent-id="helper-h"]')).toHaveLength(1);
     expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
     expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
     expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
-    assertNestedUnderVisibleParent(dispatcherGroup, screen.getByTestId('dispatcher-row'), rowOff);
+    assertNestedUnderVisibleParent(screen.getByTestId('dispatcher-row'), rowOff, { expectedTree: localTree });
     expect(rowOff.getAttribute('data-state')).toBe('idle');
     expect(within(rowOff).getByTestId('dispatcher-helper-status')).toHaveTextContent('Idle');
     expect(rowOff.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('idle');
 
     // Debug ON: both feeds carry H (ownership idle, inspector process running).
-    // H moves directly below DispatcherWorkRow inside dispatcher-debug-children — no synthetic Helpers group before the controller.
+    // Owner, controller, and H all share `dispatcher-local-tree`, with H directly below DispatcherWorkRow.
     await act(async () => { useDispatcherDebugStore.getState().setOn(true); });
     await waitFor(() => {
       expect(useDispatcherDebugStore.getState().helpers.map((h) => h.agentId)).toEqual(['helper-h']);
@@ -259,11 +302,16 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     expect(document.querySelectorAll('[data-agent-id="helper-h"]')).toHaveLength(1);
     expect(screen.queryByTestId('dispatcher-debug-helper-helper-h')).toBeNull();
 
-    const workRow = screen.getByTestId('dispatcher-work-row');
-    const debugChildren = screen.getByTestId('dispatcher-debug-children');
+    const workRow = within(localTree).getByTestId('dispatcher-work-row');
+    const debugChildren = within(localTree).getByTestId('dispatcher-debug-children');
+    expect(workRow.getAttribute('role')).toBeNull();
+    expect(debugChildren.getAttribute('role')).toBeNull();
+    expect(debugChildren.className.split(/\s+/)).not.toContain('pb-1');
+    expect(debugChildren.className.split(/\s+/)).toContain('gap-px');
+
     const rowOn = within(debugChildren).getByTestId('dispatcher-helper-helper-h');
-    assertNestedUnderVisibleParent(dispatcherGroup, screen.getByTestId('dispatcher-row'), workRow, { requireGuideLine: false });
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, rowOn);
+    assertNestedUnderVisibleParent(screen.getByTestId('dispatcher-row'), workRow, { expectedTree: localTree, requireGuideLine: false });
+    assertNestedUnderVisibleParent(workRow, rowOn, { expectedTree: localTree });
     expect(rowOn.getAttribute('data-state')).toBe('idle');
     expect(within(rowOn).getByTestId('dispatcher-helper-status')).toHaveTextContent('Idle');
     expect(rowOn.textContent).not.toContain('Running');
@@ -284,7 +332,7 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     expect(document.querySelectorAll('[data-agent-id="helper-h"]')).toHaveLength(1);
     expect(screen.queryByTestId('dispatcher-debug-helper-helper-h')).toBeNull();
     const rowWorking = within(screen.getByTestId('dispatcher-debug-children')).getByTestId('dispatcher-helper-helper-h');
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, rowWorking);
+    assertNestedUnderVisibleParent(workRow, rowWorking, { expectedTree: localTree });
     expect(rowWorking.getAttribute('data-state')).toBe('working');
     expect(rowWorking.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('working');
     expect(within(rowWorking).getByTestId('dispatcher-helper-status')).toHaveTextContent('Working');
@@ -301,7 +349,7 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     expect(useDispatcherHelpersStore.getState().selected).toBe('helper-h');
   });
 
-  it('keeps owned helpers, distinct debug-only helpers and scribes on one continuous rail below DispatcherWorkRow', async () => {
+  it('keeps owned helpers, distinct debug-only helpers and scribes on one continuous rail in the shared tree below DispatcherWorkRow', async () => {
     enableLocalDispatcher();
     const owned = makeOwnedHelper({ agentId: 'helper-h', name: 'Shared Helper', status: { state: 'idle', since: NOW, taps: 0, pendingTaps: 0 } });
     const inspectedOwned = makeInspectorHelper({ agentId: 'helper-h', name: 'Shared Helper', status: 'running' });
@@ -317,9 +365,9 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     act(() => { useDispatcherDebugStore.getState().setOn(true); });
     await renderSidebar(<ChromeSidebar />);
 
-    const dispatcherGroup = screen.getByTestId('dispatcher-group');
-    const workRow = screen.getByTestId('dispatcher-work-row');
-    const debugChildren = await screen.findByTestId('dispatcher-debug-children');
+    const localTree = screen.getByTestId('dispatcher-local-tree');
+    const workRow = within(localTree).getByTestId('dispatcher-work-row');
+    const debugChildren = await within(localTree).findByTestId('dispatcher-debug-children');
     const ownedRow = within(debugChildren).getByTestId('dispatcher-helper-helper-h');
     const debugRow = within(debugChildren).getByTestId('dispatcher-debug-helper-helper-debug');
     const scribeRow = within(debugChildren).getByTestId('dispatcher-debug-scribe-scribe-s');
@@ -328,10 +376,10 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     expect(within(debugChildren).queryByTestId('dispatcher-debug-helper-helper-h')).toBeNull();
     expect(within(debugChildren).getAllByTestId('helper-guide-line')).toHaveLength(3);
 
-    // Every child sits below DispatcherWorkRow as a direct level-3 descendant on the same rail.
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, ownedRow);
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, debugRow);
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, scribeRow);
+    // Every child shares `dispatcher-local-tree` and sits below DispatcherWorkRow as a direct level-3 descendant.
+    assertNestedUnderVisibleParent(workRow, ownedRow, { expectedTree: localTree });
+    assertNestedUnderVisibleParent(workRow, debugRow, { expectedTree: localTree });
+    assertNestedUnderVisibleParent(workRow, scribeRow, { expectedTree: localTree });
 
     // Debug-only helper with running process between turns shows Idle (consistent with dot), not "Running".
     expect(debugRow.querySelector('[data-dot]')?.getAttribute('data-dot')).toBe('idle');
@@ -361,12 +409,12 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     act(() => { useDispatcherDebugStore.getState().setOn(false); });
     expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
     expect(screen.queryByTestId('dispatcher-work-row')).toBeNull();
-    const normalRow = screen.getByTestId('dispatcher-helper-helper-h');
-    assertNestedUnderVisibleParent(dispatcherGroup, screen.getByTestId('dispatcher-row'), normalRow);
+    const normalRow = within(localTree).getByTestId('dispatcher-helper-helper-h');
+    assertNestedUnderVisibleParent(screen.getByTestId('dispatcher-row'), normalRow, { expectedTree: localTree });
     expect(normalRow.getAttribute('data-active')).toBe('true');
   });
 
-  it('keeps same-name helpers on separate machine R and distinct local IDs independent from local H', async () => {
+  it('keeps remote Dispatcher peers in separate ARIA trees and keeps same-name helpers on machine R independent from local H', async () => {
     enableLocalDispatcher();
     const ownedLocalH = makeOwnedHelper({ agentId: 'helper-h', name: 'Shared Helper', status: { state: 'idle', since: NOW, taps: 0, pendingTaps: 0 } });
     const ownedLocalH2 = makeOwnedHelper({ agentId: 'helper-h2', name: 'Shared Helper', status: { state: 'working', since: NOW, taps: 0, pendingTaps: 0 } });
@@ -422,16 +470,20 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     act(() => { useDispatcherDebugStore.getState().setOn(true); });
     await renderSidebar(<ChromeSidebar />);
 
-    await screen.findByTestId('remote-dispatcher-row');
-    const dispatcherGroup = screen.getByTestId('dispatcher-group');
-    const workRow = screen.getByTestId('dispatcher-work-row');
+    const remotePeerRow = await screen.findByTestId('remote-dispatcher-row');
+    const localTree = screen.getByTestId('dispatcher-local-tree');
+    const remoteTree = within(remotePeerRow).getByRole('treeitem').closest('[role="tree"]');
+    expect(remoteTree).not.toBeNull();
+    expect(remoteTree).not.toBe(localTree);
 
-    // Local machine L: H and H2 sit below DispatcherWorkRow (not duplicated into inspector rows, never collapsed by name).
+    const workRow = within(localTree).getByTestId('dispatcher-work-row');
+
+    // Local machine L: H and H2 sit below DispatcherWorkRow inside the shared local tree (never collapsed by name).
     expect(document.querySelectorAll('[data-agent-id="helper-h"]')).toHaveLength(1);
-    const localH = screen.getByTestId('dispatcher-helper-helper-h');
-    const localH2 = screen.getByTestId('dispatcher-helper-helper-h2');
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, localH);
-    assertNestedUnderVisibleParent(dispatcherGroup, workRow, localH2);
+    const localH = within(localTree).getByTestId('dispatcher-helper-helper-h');
+    const localH2 = within(localTree).getByTestId('dispatcher-helper-helper-h2');
+    assertNestedUnderVisibleParent(workRow, localH, { expectedTree: localTree });
+    assertNestedUnderVisibleParent(workRow, localH2, { expectedTree: localTree });
     expect(screen.queryByTestId('dispatcher-debug-helper-helper-h')).toBeNull();
 
     // Separate machine R: remote helper with exact same display name and raw agentId stays independent.
@@ -450,18 +502,23 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
     expect(useAgentStore.getState().activeAgentId).toBe(remoteHelperId);
   });
 
-  it('deduplicates standalone DispatcherHelpersRows and DispatcherDebugChildRows props defensively', () => {
+  it('preserves standalone role="tree" roots and defensive dedup outside DispatcherLocalTree', () => {
     const owned = makeOwnedHelper({ agentId: 'helper-h', name: 'Shared Helper' });
     const inspected = makeInspectorHelper({ agentId: 'helper-h', name: 'Shared Helper', status: 'running' });
     const onSelect = vi.fn();
 
     const { rerender } = render(
       <>
+        <DispatcherRow agent={makeAgent('disp-d', DISPATCHER_PROJECT_ID, { name: 'Dispatcher' })} active={false} onSelect={() => {}} />
+        <DispatcherWorkRow agentId="disp-d-ctrl" running active={false} onSelect={() => {}} />
         <DispatcherHelpersRows helpers={[owned, owned]} activeId={null} parentId="disp-d" onSelect={onSelect} />
         <DispatcherDebugChildRows helpers={[inspected]} scribes={[]} ownedHelpers={[owned]} activeTarget={null} parentId="disp-d-ctrl" onSelect={() => {}} />
       </>,
     );
 
+    expect(screen.getByTestId('dispatcher-row').getAttribute('role')).toBe('tree');
+    expect(screen.getByTestId('dispatcher-work-row').getAttribute('role')).toBe('tree');
+    expect(screen.getByTestId('dispatcher-helpers').getAttribute('role')).toBe('tree');
     expect(screen.getAllByTestId('dispatcher-helper-helper-h')).toHaveLength(1);
     expect(screen.queryByTestId('dispatcher-helpers-row')).toBeNull();
     expect(screen.queryByTestId('dispatcher-debug-children')).toBeNull();
@@ -474,6 +531,7 @@ describe('Dispatcher controller helper deduplication, nested rail and identity (
         <DispatcherDebugChildRows helpers={[inspected, remoteInspected]} scribes={[]} ownedHelpers={[owned]} activeTarget={null} parentId="disp-d-ctrl" onSelect={() => {}} />
       </>,
     );
+    expect(screen.getByTestId('dispatcher-debug-children').getAttribute('role')).toBe('tree');
     expect(screen.getByTestId(`dispatcher-debug-helper-${remoteInspected.agentId}`)).toBeTruthy();
     expect(screen.queryByTestId('dispatcher-debug-helper-helper-h')).toBeNull();
   });
