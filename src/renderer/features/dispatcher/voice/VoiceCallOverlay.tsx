@@ -99,6 +99,36 @@ export function VoiceCallOverlay({
   const region = useRef<HTMLDivElement>(null);
   useEffect(() => { region.current?.focus({ preventScroll: true }); }, []);
 
+  // When the focused control goes away under the person (an approval answered by
+  // its click, so its card unmounts), focus comes back to the screen instead of
+  // dropping to the page behind it, so Tab still starts on the screen. Focus
+  // that moved somewhere else on purpose (a dialog over the screen) is left alone.
+  useEffect(() => {
+    const root = region.current;
+    if (!root || typeof MutationObserver !== 'function') return undefined;
+    let inside = root.contains(document.activeElement);
+    const onIn = () => { inside = true; };
+    const onOut = (e: FocusEvent) => {
+      const to = e.relatedTarget as Node | null;
+      if (to) { if (!root.contains(to)) inside = false; return; }
+      // Focus went nowhere: a click outside leaves it there, but a control removed from the screen doesn't.
+      const from = e.target as Node;
+      queueMicrotask(() => { if (from.isConnected) inside = false; });
+    };
+    root.addEventListener('focusin', onIn);
+    root.addEventListener('focusout', onOut);
+    const observer = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (inside && (!active || active === document.body || !active.isConnected)) root.focus({ preventScroll: true });
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      root.removeEventListener('focusin', onIn);
+      root.removeEventListener('focusout', onOut);
+    };
+  }, []);
+
   // Tab and Shift-Tab stay on the call screen while it is up: past the last control
   // back to the first, and before the first round to the last. A dialog over it
   // (portaled outside, such as an approval's review) keeps its own focus.

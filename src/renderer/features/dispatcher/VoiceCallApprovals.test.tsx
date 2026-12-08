@@ -173,6 +173,31 @@ describe('approvals on the voice call screen', () => {
     expectCallGoesOn();
   });
 
+  it('answering by click returns focus to the call screen when the card goes, not to the page behind', async () => {
+    await startCall();
+    const allow = option('Allow');
+    allow.focus();
+    fireEvent.click(allow, { detail: 1 });
+    await waitFor(() => expect(screen.queryByTestId('chat-permission')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('voice-call-overlay')));
+    expectCallGoesOn();
+  });
+
+  it('focus moved outside the screen on purpose stays there when the screen changes', async () => {
+    await startCall();
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      option('Allow').focus();
+      outside.focus();
+      act(() => addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): hello' }));
+      await act(async () => { await Promise.resolve(); });
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('the call stays live after Deny too, and the next request shows on its own', async () => {
     await startCall();
     fireEvent.click(option('Deny'), { detail: 1 });
