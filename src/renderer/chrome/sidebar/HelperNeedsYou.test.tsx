@@ -932,11 +932,16 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     expect(chatPageSpy).toHaveBeenCalledWith('sat-r', 'helper-r', { permissionRequestId: 'queue-trunc' });
     expect(resolveRemoteSpy).not.toHaveBeenCalled();
 
-    // Complete v1 full preview -> Approve enabled.
+    // Complete v1 full preview -> Approve enabled; same-content refresh with drifted createdAt keeps preview without refetch.
     await act(async () => finishFetch({
       request: { ...initialPerm, agentId: 'helper-r', requestId: 'queue-trunc', toolInput: { command: 'complete-v1' } },
       digest: 'sha256:v1',
     }));
+    expect(screen.getByTestId('queue-permission-approve')).toBeEnabled();
+    act(() => {
+      usePendingPermissionStore.getState().hydrateRemote('sat-r', [{ ...initialPerm, createdAt: initialPerm.createdAt + 400 }]);
+    });
+    expect(chatPageSpy).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('queue-permission-approve')).toBeEnabled();
     const staleApproveV1 = screen.getByTestId('queue-permission-approve');
 

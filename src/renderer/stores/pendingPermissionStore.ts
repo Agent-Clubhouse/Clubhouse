@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { CachedDomain, remoteProjectionMutated } from './snapshot-delta';
 import type { PendingPermissionInfo, PermissionResolveOutcome } from '../../shared/permission-types';
 import { isRemoteAgentId, parseNamespacedId, satellitePrefix } from './remoteProjectStore';
+import { permissionContentVersion, permissionLogicalId } from './permissionIdentity';
 
 /**
  * Pending approve/deny requests for durable (PTY) agents.
@@ -65,10 +66,12 @@ export function selectPendingForAgent(
 }
 
 /**
- * Synchronous per-request in-flight map keyed by requestId -> exact live pending object
- * so same-tick double taps or competing surfaces send at most one IPC call (#5261).
+ * Synchronous per-request in-flight set keyed by stable logical-identity +
+ * reviewed-content version (excluding receiver-derived timing) so snapshot
+ * refreshes that replace JS objects or drift createdAt still deduplicate
+ * same-tick / cross-surface taps while genuine content replacements remain distinct (#5261).
  */
-const inFlightResolves = new Map<string, PendingPermissionInfo>();
+const inFlightContentVersions = new Set<string>();
 
 export const usePendingPermissionStore = create<PendingPermissionState>((set, get) => ({
   byRequestId: {},
@@ -137,11 +140,13 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
     if (remote && decision === 'allow' && pending.toolInputTruncated && (!reviewedDigest || !reviewedDigest.trim())) {
       throw new Error('This remote request is only a preview. Review the complete request before approving.');
     }
-    // Synchronous per-request in-flight guard against same-tick double taps (#5261).
-    if (inFlightResolves.get(requestId) === pending) {
+    const logicalId = permissionLogicalId(pending);
+    const contentVersion = permissionContentVersion(pending);
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightContentVersions.has(contentVersion)) {
       return { status: 'rejected', reason: 'not_found' };
     }
-    inFlightResolves.set(requestId, pending);
+    inFlightContentVersions.add(contentVersion);
     let outcome: PermissionResolveOutcome;
     try {
       outcome = remote
@@ -150,13 +155,16 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
           : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
         : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
     } finally {
-      if (inFlightResolves.get(requestId) === pending) inFlightResolves.delete(requestId);
+      inFlightContentVersions.delete(contentVersion);
     }
-    // Clear the prompt whether or not the decision applied: a rejected resolve
-    // means the request is gone (expired/already answered) or was never ours,
-    // and either way leaving a dead prompt on screen helps nobody. The main
-    // process stays the sole authority on what the agent is actually told.
-    if (get().byRequestId[requestId] === pending) get().removePending(requestId);
+    // Clear the prompt when the live entry still represents the same logical
+    // request and reviewed content (even after a snapshot refresh replaced the
+    // JS object or drifted createdAt), while preserving any genuinely changed
+    // replacement that arrived while IPC was pending (#5261).
+    const current = get().byRequestId[requestId];
+    if (current && permissionLogicalId(current) === logicalId && permissionContentVersion(current) === contentVersion) {
+      get().removePending(requestId);
+    }
     return outcome;
   },
 }));

@@ -5,7 +5,8 @@ import { explainRejection, primaryInput } from './DurablePermissionPrompt';
 import { useRemoteComputerName } from './useRemoteComputerName';
 import {
   isValidPermissionRoute,
-  permissionSnapshotKey,
+  permissionContentVersion,
+  permissionLogicalId,
   revalidatePermissionAtClick,
   useRemotePermissionReview,
 } from './queuePermissionReview';
@@ -43,27 +44,34 @@ export function QueuePermissionCard({
 
   const owned = !!entry && entry.agentId === agentId && !entry.chatRequestId && isValidPermissionRoute(agentId, entry.requestId);
   const activeEntry = owned ? entry : undefined;
-  const renderedSnapshotKey = useMemo(
-    () => (activeEntry ? permissionSnapshotKey(activeEntry) : null),
+  const renderedLogicalId = useMemo(
+    () => (activeEntry ? permissionLogicalId(activeEntry) : null),
+    [activeEntry?.agentId, activeEntry?.requestId, activeEntry?.chatRequestId],
+  );
+  const renderedContentVersion = useMemo(
+    () => (activeEntry ? permissionContentVersion(activeEntry) : null),
     [activeEntry],
   );
 
   const { needsFullReview, reviewed, reviewError, expanded, setExpanded } = useRemotePermissionReview(agentId, activeEntry);
 
+  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
   useEffect(() => {
+    if (!renderedContentVersion) return;
     setError(null);
     setBusy(false);
-  }, [requestId, renderedSnapshotKey]);
+  }, [renderedLogicalId, renderedContentVersion]);
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!activeEntry || !renderedSnapshotKey || busy) return;
-    // Synchronous per-request in-flight guard against same-tick double taps (#5261).
-    if (inFlightRef.current.has(activeEntry.requestId)) return;
-    // Revalidate live identity, content, route, truncation and reviewed digest at click time (#5261).
+    if (!activeEntry || !renderedLogicalId || !renderedContentVersion || busy) return;
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightRef.current.has(renderedContentVersion)) return;
+    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
     const check = revalidatePermissionAtClick({
       agentId,
       rendered: activeEntry,
-      renderedSnapshotKey,
+      renderedLogicalId,
+      renderedContentVersion,
       decision,
       reviewed,
       requireUnlinked: true,
@@ -72,7 +80,7 @@ export function QueuePermissionCard({
       setError(check.error);
       return;
     }
-    inFlightRef.current.add(activeEntry.requestId);
+    inFlightRef.current.add(renderedContentVersion);
     setBusy(true);
     setError(null);
     try {
@@ -87,10 +95,10 @@ export function QueuePermissionCard({
     } catch (err) {
       setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
     } finally {
-      inFlightRef.current.delete(activeEntry.requestId);
+      inFlightRef.current.delete(renderedContentVersion);
       setBusy(false);
     }
-  }, [activeEntry, renderedSnapshotKey, agentId, busy, onDismiss, resolve, reviewed]);
+  }, [activeEntry, renderedLogicalId, renderedContentVersion, agentId, busy, onDismiss, resolve, reviewed]);
 
   const displayedError = error ?? reviewError;
 

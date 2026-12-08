@@ -3,7 +3,7 @@ import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/p
 import type { PendingPermissionInfo, PermissionResolveRejection } from '../../../shared/permission-types';
 import { useRemoteComputerName } from './useRemoteComputerName';
 import { isRemoteAgentId } from '../../stores/remoteProjectStore';
-import { permissionSnapshotKey, revalidatePermissionAtClick, useRemotePermissionReview } from './queuePermissionReview';
+import { permissionContentVersion, permissionLogicalId, revalidatePermissionAtClick, useRemotePermissionReview } from './queuePermissionReview';
 
 /** Human-readable explanation for a refused decision. */
 export function explainRejection(reason: PermissionResolveRejection): string {
@@ -79,8 +79,12 @@ export function DurablePermissionPrompt({ agentId }: Props) {
   }, [selectedTarget, agentId, pending]);
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequestId));
   const permission = pending[selectedIndex];
-  const renderedSnapshotKey = useMemo(
-    () => (permission ? permissionSnapshotKey(permission) : null),
+  const renderedLogicalId = useMemo(
+    () => (permission ? permissionLogicalId(permission) : null),
+    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
+  );
+  const renderedContentVersion = useMemo(
+    () => (permission ? permissionContentVersion(permission) : null),
     [permission],
   );
 
@@ -93,21 +97,23 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     return () => clearInterval(timer);
   }, [permission?.requestId]);
 
-  // A new or updated request gets a clean slate.
+  // A new or genuinely changed request gets a clean slate; clearing to empty keeps any refusal error visible.
   useEffect(() => {
+    if (!renderedContentVersion) return;
     setError(null);
     setBusy(false);
-  }, [permission?.requestId, renderedSnapshotKey]);
+  }, [renderedLogicalId, renderedContentVersion]);
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
-    if (!permission || !renderedSnapshotKey || busy) return;
-    // Synchronous per-request in-flight guard against same-tick double taps (#5261).
-    if (inFlightRef.current.has(permission.requestId)) return;
-    // Revalidate live identity, content, route, truncation and reviewed digest at click time (#5261).
+    if (!permission || !renderedLogicalId || !renderedContentVersion || busy) return;
+    // Synchronous per-request in-flight guard surviving same-content snapshot refreshes (#5261).
+    if (inFlightRef.current.has(renderedContentVersion)) return;
+    // Revalidate live logical identity, reviewed content version, route, truncation and host digest at click time (#5261).
     const check = revalidatePermissionAtClick({
       agentId,
       rendered: permission,
-      renderedSnapshotKey,
+      renderedLogicalId,
+      renderedContentVersion,
       decision,
       reviewed,
     });
@@ -115,7 +121,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
       setError(check.error);
       return;
     }
-    inFlightRef.current.add(permission.requestId);
+    inFlightRef.current.add(renderedContentVersion);
     setBusy(true);
     setError(null);
     try {
@@ -126,10 +132,10 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     } catch (err) {
       setError(isRemoteAgentId(agentId) && err instanceof Error ? err.message : 'Could not reach the agent to send that decision.');
     } finally {
-      inFlightRef.current.delete(permission.requestId);
+      inFlightRef.current.delete(renderedContentVersion);
       setBusy(false);
     }
-  }, [permission, renderedSnapshotKey, busy, resolve, agentId, reviewed]);
+  }, [permission, renderedLogicalId, renderedContentVersion, busy, resolve, agentId, reviewed]);
 
   const displayedError = error ?? reviewError;
 

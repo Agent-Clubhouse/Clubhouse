@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PendingPermissionInfo } from '../../../shared/permission-types';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { isRemoteAgentId, parseNamespacedId } from '../../stores/remoteProjectStore';
+import {
+  isValidPermissionRoute,
+  permissionContentVersion,
+  permissionLogicalId,
+} from '../../stores/permissionIdentity';
+
+export { isValidPermissionRoute, permissionContentVersion, permissionLogicalId };
 
 export interface ReviewedRemotePermission {
-  agentId: string;
-  requestId: string;
-  snapshotKey: string;
+  logicalId: string;
+  contentVersion: string;
   originalBytes: number;
   input: Record<string, unknown>;
   digest: string;
@@ -16,41 +22,14 @@ export type PermissionClickValidation =
   | { ok: true; live: PendingPermissionInfo; reviewedDigest?: string }
   | { ok: false; error: string };
 
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
-  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
-}
-
-/** Deterministic identity + content + truncation + route fingerprint for a queue permission entry (#5261). */
-export function permissionSnapshotKey(permission: PendingPermissionInfo): string {
-  return stableStringify({
-    requestId: permission.requestId,
-    chatRequestId: permission.chatRequestId ?? null,
-    agentId: permission.agentId,
-    toolName: permission.toolName,
-    message: permission.message ?? null,
-    reason: permission.reason ?? null,
-    createdAt: permission.createdAt,
-    timeoutMs: permission.timeoutMs,
-    toolInputTruncated: permission.toolInputTruncated ? { originalBytes: permission.toolInputTruncated.originalBytes } : null,
-    toolInput: permission.toolInput ?? null,
-  });
-}
-
-/** Verify the requestId namespace matches the agentId's host route (local vs exact remote satellite). */
-export function isValidPermissionRoute(agentId: string, requestId: string): boolean {
-  const remoteAgent = parseNamespacedId(agentId);
-  const remoteRequest = parseNamespacedId(requestId);
-  return remoteAgent ? remoteRequest?.satelliteId === remoteAgent.satelliteId : !remoteRequest;
-}
-
 /**
  * Shared full-preview fetch and digest verification for truncated remote queue
  * permission requests, reused by DurablePermissionPrompt and QueuePermissionCard (#5261).
+ *
+ * Keyed by stable logical identity and reviewed-content version (excluding
+ * receiver-derived timing such as `createdAt`), so same-content snapshot
+ * refreshes retain the verified preview while genuine changes invalidate it
+ * and fence slow older preview responses from overwriting newer state.
  */
 export function useRemotePermissionReview(
   agentId: string,
@@ -65,47 +44,55 @@ export function useRemotePermissionReview(
   const [review, setReview] = useState<ReviewedRemotePermission | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const fetchSeqRef = useRef(0);
 
-  const snapshotKey = useMemo(
-    () => (permission ? permissionSnapshotKey(permission) : null),
+  const logicalId = useMemo(
+    () => (permission ? permissionLogicalId(permission) : null),
+    [permission?.agentId, permission?.requestId, permission?.chatRequestId],
+  );
+  const contentVersion = useMemo(
+    () => (permission ? permissionContentVersion(permission) : null),
     [permission],
   );
   const originalBytes = permission?.toolInputTruncated?.originalBytes;
   const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
+  const permissionRequestId = permission?.requestId;
+  const permissionToolName = permission?.toolName;
 
   useEffect(() => {
+    const seq = ++fetchSeqRef.current;
     setReview(null);
     setReviewError(null);
     setExpanded(false);
-    if (!permission || !snapshotKey || !needsFullReview || originalBytes === undefined) return;
+    if (!permissionRequestId || !logicalId || !contentVersion || !needsFullReview || originalBytes === undefined) return;
     const target = parseNamespacedId(agentId);
-    const request = parseNamespacedId(permission.requestId);
+    const request = parseNamespacedId(permissionRequestId);
     if (!target || !request || request.satelliteId !== target.satelliteId) return;
     let active = true;
     void window.clubhouse.annexClient
       .chatPage(target.satelliteId, target.agentId, { permissionRequestId: request.agentId })
       .then((value) => {
+        if (!active || fetchSeqRef.current !== seq) return;
         const full = value as { request?: PendingPermissionInfo; digest?: string };
         if (
           !full.request
           || full.request.requestId !== request.agentId
           || full.request.agentId !== target.agentId
-          || (full.request.toolName !== undefined && full.request.toolName !== permission.toolName)
+          || (full.request.toolName !== undefined && full.request.toolName !== permissionToolName)
           || typeof full.digest !== 'string'
           || !full.digest.trim()
         ) {
           throw new Error('The complete request did not match this prompt.');
         }
-        // Reverify the live queue entry has not mutated while the full preview was in flight.
-        const live = usePendingPermissionStore.getState().byRequestId[permission.requestId];
-        if (!live || live.agentId !== agentId || permissionSnapshotKey(live) !== snapshotKey) {
+        // Reverify the live queue entry still has the exact logical identity and reviewed-content version.
+        const live = usePendingPermissionStore.getState().byRequestId[permissionRequestId];
+        if (!live || live.agentId !== agentId || permissionLogicalId(live) !== logicalId || permissionContentVersion(live) !== contentVersion) {
           throw new Error('This request changed while loading the complete preview.');
         }
-        if (active) {
+        if (active && fetchSeqRef.current === seq) {
           setReview({
-            agentId,
-            requestId: permission.requestId,
-            snapshotKey,
+            logicalId,
+            contentVersion,
             originalBytes,
             input: full.request.toolInput ?? {},
             digest: full.digest,
@@ -113,19 +100,20 @@ export function useRemotePermissionReview(
         }
       })
       .catch(() => {
-        if (active) setReviewError('Could not load the complete request. Reopen the agent to try again.');
+        if (active && fetchSeqRef.current === seq) {
+          setReviewError('Could not load the complete request. Reopen the agent to try again.');
+        }
       });
     return () => { active = false; };
-  }, [agentId, permission?.requestId, permission?.toolName, snapshotKey, originalBytes, needsFullReview]);
+  }, [agentId, permissionRequestId, permissionToolName, logicalId, contentVersion, originalBytes, needsFullReview]);
 
   const reviewed = (
     review
-    && permission
-    && snapshotKey
+    && logicalId
+    && contentVersion
     && originalBytes !== undefined
-    && review.agentId === agentId
-    && review.requestId === permission.requestId
-    && review.snapshotKey === snapshotKey
+    && review.logicalId === logicalId
+    && review.contentVersion === contentVersion
     && review.originalBytes === originalBytes
   ) ? review : null;
 
@@ -133,18 +121,20 @@ export function useRemotePermissionReview(
 }
 
 /**
- * Revalidate identity, rendered content, route, current truncation and reviewed
- * digest against the live store entry at click time before sending IPC (#5261).
+ * Revalidate logical identity, reviewed content version, route, current
+ * truncation and authoritative host digest against the live store entry at
+ * click time before sending IPC (#5261).
  */
 export function revalidatePermissionAtClick(params: {
   agentId: string;
   rendered: PendingPermissionInfo;
-  renderedSnapshotKey: string;
+  renderedLogicalId: string;
+  renderedContentVersion: string;
   decision: 'allow' | 'deny';
   reviewed: ReviewedRemotePermission | null;
   requireUnlinked?: boolean;
 }): PermissionClickValidation {
-  const { agentId, rendered, renderedSnapshotKey, decision, reviewed, requireUnlinked = false } = params;
+  const { agentId, rendered, renderedLogicalId, renderedContentVersion, decision, reviewed, requireUnlinked = false } = params;
   const live = usePendingPermissionStore.getState().byRequestId[rendered.requestId];
   if (!live) {
     return { ok: false, error: 'That request was already answered.' };
@@ -158,17 +148,17 @@ export function revalidatePermissionAtClick(params: {
   if (requireUnlinked && live.chatRequestId) {
     return { ok: false, error: 'This request is linked to chat. Answer it from the chat prompt instead.' };
   }
-  const liveKey = permissionSnapshotKey(live);
-  if (liveKey !== renderedSnapshotKey) {
+  const liveLogicalId = permissionLogicalId(live);
+  const liveContentVersion = permissionContentVersion(live);
+  if (liveLogicalId !== renderedLogicalId || liveContentVersion !== renderedContentVersion) {
     return { ok: false, error: 'This request changed before your decision was sent. Review the updated request before continuing.' };
   }
   const liveTruncatedRemote = isRemoteAgentId(agentId) && !!live.toolInputTruncated;
   if (decision === 'allow' && liveTruncatedRemote) {
     if (
       !reviewed
-      || reviewed.agentId !== agentId
-      || reviewed.requestId !== live.requestId
-      || reviewed.snapshotKey !== liveKey
+      || reviewed.logicalId !== liveLogicalId
+      || reviewed.contentVersion !== liveContentVersion
       || reviewed.originalBytes !== live.toolInputTruncated!.originalBytes
       || !reviewed.digest.trim()
     ) {
@@ -179,7 +169,7 @@ export function revalidatePermissionAtClick(params: {
   return {
     ok: true,
     live,
-    ...(reviewed && reviewed.agentId === agentId && reviewed.requestId === live.requestId && reviewed.snapshotKey === liveKey
+    ...(reviewed && reviewed.logicalId === liveLogicalId && reviewed.contentVersion === liveContentVersion
       ? { reviewedDigest: reviewed.digest }
       : {}),
   };
