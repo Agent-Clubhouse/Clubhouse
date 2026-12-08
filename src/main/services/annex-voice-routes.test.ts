@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { AnnexVoiceBroker } from './annex-voice-broker';
-import { VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceRouteTakesBody, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
 
 const caller = { deviceId: 'phone-1', pairingIncarnation: 'abc123' };
 
@@ -142,5 +142,64 @@ describe('answerVoiceRoute', () => {
   it('a body that is not JSON is the broker\'s bad_request', () => {
     expect(badRequestAnswer().status).toBe(400);
     expect((badRequestAnswer().body as { code: string }).code).toBe('bad_request');
+  });
+});
+
+function fakeResponse() {
+  const res = {
+    destroyed: false, writableEnded: false, headersSent: false, statusCode: 0,
+    headers: {} as Record<string, string>, written: [] as string[],
+    setHeader(name: string, value: string) { res.headers[name] = value; },
+    end(body: string) { res.written.push(body); res.writableEnded = true; },
+  };
+  return res;
+}
+
+describe('writeVoiceAnswer', () => {
+  const words = { status: 200, body: { summary: 'private words' } };
+
+  it('writes the answer and its Retry-After while the admission holds', () => {
+    const res = fakeResponse();
+    expect(writeVoiceAnswer(res, { status: 429, body: { code: 'rate_limited' }, retryAfter: 7 }, voiceAdmissionAssertion(() => true))).toBe(true);
+    expect(res.statusCode).toBe(429);
+    expect(res.headers['Retry-After']).toBe('7');
+    expect(res.written).toEqual([JSON.stringify({ code: 'rate_limited' })]);
+  });
+
+  it.each(['summary', 'transcript'] as const)('a %s answer made while admitted, retired before the handler writes, publishes nothing', async (kind) => {
+    const broker = fakeBroker();
+    const body = kind === 'summary' ? { summary: 'private words' } : { lines: [{ text: 'private words' }] };
+    broker[kind].mockResolvedValueOnce({ status: 200, body });
+    let admitted = true;
+    let checks = 0;
+    const fence = () => { checks += 1; return admitted; };
+    const url = `/api/v1/mobile/voice/session/vb_9/${kind}`;
+    const pending = answerVoiceRoute(() => broker, caller, kind, url, url.match(VOICE_ROUTES[kind].pattern)!, undefined, fence);
+    const answer = await pending;
+    // answerVoiceRoute's own check passed; the admission ends in the turn before the handler writes.
+    expect(checks).toBe(1);
+    expect(answer.status).toBe(200);
+    await Promise.resolve();
+    admitted = false;
+    const res = fakeResponse();
+    expect(writeVoiceAnswer(res, answer, voiceAdmissionAssertion(fence))).toBe(false);
+    expect(res.statusCode).toBe(401);
+    expect(res.written.join('')).not.toContain('private words');
+    expect(JSON.parse(res.written[0]).code).toBe('not_paired');
+  });
+
+  it('a publication witness that fails between the admission check and the body write withholds the body', () => {
+    const res = fakeResponse();
+    let calls = 0;
+    const assertCurrent = () => { calls += 1; if (calls > 1) throw new Error(VOICE_ADMISSION_RETIRED); };
+    expect(writeVoiceAnswer(res, words, assertCurrent)).toBe(false);
+    expect(res.statusCode).toBe(403);
+    expect(res.written).toEqual(['{"error":"authorization_revoked"}']);
+  });
+
+  it('writes nothing to a response that is already ended or destroyed', () => {
+    const ended = { ...fakeResponse(), writableEnded: true };
+    expect(writeVoiceAnswer(ended, words, () => undefined)).toBe(false);
+    expect(ended.written).toEqual([]);
   });
 });

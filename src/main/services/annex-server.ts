@@ -339,7 +339,7 @@ import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-t
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
-import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
 import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
 import { onPairingRetired } from './pairing-bindings';
@@ -620,11 +620,15 @@ function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): voi
  * read or the broker (or its provider list) is asked anything; a body is capped before it is parsed,
  * and the caller is checked again once it has arrived.
  */
-function voiceRouteHandler(kind: VoiceRouteKind) {
-  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
+  const handler = async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
     const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
     if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
     const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
+    // The answer is published only while this admission holds, and over a reverse connection only while
+    // its publication witness does too: both are checked in the writer, with nothing awaited before the write.
+    const current = combinePrivateReadAssertions(ctx.assertRecoveryCurrent, voiceAdmissionAssertion(admitted));
+    ctx.assertRecoveryCurrent = current;
     let body: unknown;
     if (voiceRouteTakesBody(kind)) {
       let raw: string;
@@ -645,8 +649,12 @@ function voiceRouteHandler(kind: VoiceRouteKind) {
     // The body and the first load can take a while: the admission is checked again before the broker is asked,
     // and once more before its answer goes out.
     if (!admitted()) { sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
-    sendVoiceAnswer(ctx.res, await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted));
+    const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
+    writeVoiceAnswer(ctx.res, answer, current);
   };
+  // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
+  // publication witness, is checked again at the control send, and is never kept for a replay.
+  return Object.assign(handler, { privateRead: true as const });
 }
 
 /**

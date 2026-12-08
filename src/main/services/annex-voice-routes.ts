@@ -42,6 +42,56 @@ function answerOf(result: { status: number; body: unknown }): VoiceHttpAnswer {
   return { status: result.status, body: result.body, ...(retryAfter !== undefined && { retryAfter }) };
 }
 
+/** Thrown by a voice route's publication check when its admission has ended. */
+export const VOICE_ADMISSION_RETIRED = 'pairing_request_retired';
+
+/** A publication check that fails once the request's voice admission has ended. */
+export function voiceAdmissionAssertion(admitted: () => boolean): () => void {
+  return () => { if (!admitted()) throw new Error(VOICE_ADMISSION_RETIRED); };
+}
+
+interface VoiceAnswerResponse {
+  readonly destroyed: boolean;
+  readonly writableEnded: boolean;
+  readonly headersSent: boolean;
+  statusCode: number;
+  setHeader(name: string, value: string): unknown;
+  end(body: string): unknown;
+}
+
+/**
+ * Writes a voice answer. The admission is checked again here, synchronously, with nothing awaited
+ * between the check and the write: an admission that ended while the answer was being made sends
+ * not_paired instead. `assertCurrent` (the request's admission and, over a reverse connection, its
+ * publication witness) is checked once more immediately before the body is written; if it fails, the
+ * body is withheld and 403 authorization_revoked goes out. Returns whether the answer was written.
+ */
+export function writeVoiceAnswer(res: VoiceAnswerResponse, answer: VoiceHttpAnswer, assertCurrent: () => void): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  let current = true;
+  try { assertCurrent(); } catch { current = false; }
+  const out = current ? answer : notPairedAnswer();
+  const serialized = JSON.stringify(out.body);
+  if (typeof serialized !== 'string') throw new Error('voice_answer_unavailable');
+  if (res.destroyed) return false;
+  res.statusCode = out.status;
+  if (!res.headersSent) {
+    res.setHeader('Content-Type', 'application/json');
+    if (out.retryAfter !== undefined) res.setHeader('Retry-After', String(out.retryAfter));
+  }
+  if (!current) { res.end(serialized); return false; }
+  try { assertCurrent(); } catch {
+    // telemetry-exempt: a retired admission or publication witness; never log the body or the raw failure.
+    if (res.destroyed) return false;
+    res.statusCode = 403;
+    res.end('{"error":"authorization_revoked"}');
+    return false;
+  }
+  if (res.destroyed) return false;
+  res.end(serialized);
+  return true;
+}
+
 /** What every voice route answers a device with no current pairing, before anything else is read or asked. */
 export function notPairedAnswer(): VoiceHttpAnswer {
   return answerOf(voiceBrokerRefusal('not_paired'));

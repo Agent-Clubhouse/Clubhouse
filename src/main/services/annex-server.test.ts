@@ -382,6 +382,17 @@ describe('annex-server', () => {
     expect(await pending.decision).toBe('deny');
   });
 
+  it('every paired-device voice route is a guarded private read, so a reverse answer is checked at the control send and never replayed', () => {
+    for (const [method, path] of [
+      ['POST', '/api/v1/mobile/voice/session'],
+      ['DELETE', '/api/v1/mobile/voice/session/vb_1'],
+      ['PUT', '/api/v1/mobile/voice/session/vb_1/offer'],
+      ['GET', '/api/v1/mobile/voice/session/vb_1/summary'],
+      ['GET', '/api/v1/mobile/voice/session/vb_1/transcript?cursor=c'],
+      ['GET', '/api/v1/mobile/voice/catalog'],
+    ] as const) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead, `${method} ${path}`).toBe(true);
+  });
+
   describe('synthetic snapshot version encoding', () => {
     it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
       const built = {
