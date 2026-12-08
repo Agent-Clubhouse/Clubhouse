@@ -158,6 +158,8 @@ On the wire each one is the paired event connection's envelope,
   - same device AND pairing incarnation; otherwise `session_gone`;
   - the old session is live, or it **dropped** (`provider_error`) within
     the last 60 s; otherwise `session_gone`;
+  - the person hasn't hung it up by voice: once its goodbye has begun it
+    reads `session_gone` ([§9a](#drain));
   - each session can be resumed at most once (`resume_refused`,
     `already_resumed`);
   - at most 5 resumes per chain (`resume_refused`, `chain_cap`);
@@ -352,12 +354,20 @@ whether to hang up anyway.
 When the goodbye begins:
 
 1. The host sends `voice.ending {sessionId}` and waits.
-2. The caller waits until its playback of the remote audio has finished,
-   then sends a heartbeat with `playbackDrained: true`. A phone takes that to be about
-   400 ms of near-silence from the remote track with no new
-   `voice.transcript` delta. If the audio is already silent when
-   `voice.ending` arrives, it sends after about 400 ms. On hold it sends at
-   once.
+2. The caller waits until it has **heard the goodbye** and its playback has
+   finished, then sends a heartbeat with `playbackDrained: true`.
+   `voice.ending` goes out as the goodbye is handed to the voice, **before
+   any of its speech exists**, so silence at that moment means nothing. As
+   desktop voice does, a phone:
+   - waits for speech on the remote track that follows sustained quiet
+     (about 200 ms) after `voice.ending`. An earlier phrase still playing,
+     a brief dip within one, or a `voice.transcript` delta alone doesn't
+     count;
+   - then waits for about 400 ms of near-silence with no new
+     `voice.transcript` delta, and sends.
+
+   If it hears no such speech it sends nothing, and the 8 s cap ends the
+   call. On hold it sends at once.
 3. The host ends the call (`voice.ended` `hangup`) when that beat arrives,
    but no sooner than **2.5 s** after `voice.ending` (an earlier one is
    remembered and the call ends at 2.5 s), and **8 s** after `voice.ending`
@@ -384,8 +394,12 @@ When the goodbye begins:
   accepted by the Annex authorizer, with a new `seq`. Anything else is
   silently ignored with no error: another or a stale `sessionId`, a
   duplicate, one before `voice.ending`, and one after the call ended (by
-  the 8 s cap, DELETE, resume or a dropped connection to the backend). As
-  with every heartbeat, the host never answers it.
+  the 8 s cap, DELETE or a dropped connection to the backend). As with
+  every heartbeat, the host never answers it.
+- **The hang-up stands.** Once the goodbye begins, a resume of the session
+  is refused with `session_gone`, one already starting included. If the
+  connection to the backend drops, the call ends as `hangup`, not
+  `provider_error`.
 - **A user End stays immediate.** `DELETE` during the goodbye ends the call
   at once.
 - One case ends without `voice.ending`: the person answers "yes" to "hang

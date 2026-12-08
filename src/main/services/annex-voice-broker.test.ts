@@ -1958,7 +1958,7 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
 
   it.each([
     ['DELETE', async (env: Env, sessionId: string) => { await env.broker.hangUp(PHONE, { sessionId }); }, 'hangup'],
-    ['the backend connection dropping', async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); }, 'provider_error'],
+    ['the backend connection dropping', async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); }, 'hangup'],
   ] as const)('ends at once on %s during the goodbye, and ignores the drain after it', async (_what, cut, reason) => {
     const { env, s, sessionId, drain } = await saidBye();
     await cut(env, sessionId);
@@ -1969,6 +1969,47 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     expect(ended(env)).toHaveLength(1);
     expect(env.events).toHaveLength(seen);
     expect(s.closeCalls).toBe(1);
+  });
+
+  const resume = (env: Env, sessionId: string) => env.broker.start(PHONE, startBody({ resumeOf: sessionId }));
+
+  it('refuses a resume once the goodbye has begun, during it and after any end of it', async () => {
+    for (const finish of [
+      async () => undefined,
+      async () => { await advance(GOODBYE_CAP_MS); },
+      async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); },
+    ]) {
+      const { env, sessionId } = await saidBye();
+      await finish(env);
+      const refused = await resume(env, sessionId);
+      expect([refused.status, codeOf(refused)]).toEqual([410, 'session_gone']);
+      expect(env.create).toHaveBeenCalledTimes(1);
+      await env.broker.dispose();
+    }
+  });
+
+  it.each([
+    ['still playing', 0],
+    ['already ended', GOODBYE_CAP_MS],
+  ])('refuses a resume that was starting when the goodbye began, with the goodbye %s', async (_what, wait) => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const old = env.sessions[0];
+    let attach!: () => void;
+    const next = new FakeVoiceSession('live_next', 'v=0\r\nnext', () => new Promise<void>((resolve) => { attach = resolve; }));
+    env.create.mockImplementationOnce(async () => next);
+    const resuming = resume(env, sessionId);
+    await flush();
+    old.hear('bye');
+    old.delegate('d-bye');
+    await advance(wait);
+    attach();
+    const refused = await resuming;
+    expect([refused.status, codeOf(refused)]).toEqual([410, 'session_gone']);
+    expect(next.closeCalls).toBe(1);
+    expect(env.events.some((e) => e.event.type === 'voice.ended' && e.event.reason === 'replaced')).toBe(false);
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
   });
 
   it('asks first while a request waits on its answer, and says goodbye only after a yes', async () => {

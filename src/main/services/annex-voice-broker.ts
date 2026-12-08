@@ -28,7 +28,9 @@
  * Hanging up by voice works as on desktop (voice/voice-end-call.ts): the
  * caller is told the goodbye has begun (voice.ending), and the call ends
  * when its heartbeat reports the goodbye played (playbackDrained), no
- * sooner than the grace floor and no later than the cap.
+ * sooner than the grace floor and no later than the cap. Once the goodbye
+ * has begun the hang-up stands: the call can't be resumed, and a backend
+ * drop ends it as hangup.
  *
  * Controls, each tested in annex-voice-broker.test.ts:
  *
@@ -682,8 +684,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
     // Past the window (or the chain's lifetime cap), it has expired. An ended call is forgotten after the window too.
     if (now() >= old.deadline || (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs)) return { code: 'session_gone', reason: 'expired' };
-    // Only a call that dropped can be picked up again: not one hung up, capped or revoked.
-    if (old.state === 'ended' && old.endReason !== 'provider_error') return { code: 'session_gone' };
+    // Only a call that dropped can be picked up again: not one hung up (or saying goodbye), capped or revoked.
+    if (old.endCall?.isEnding || (old.state === 'ended' && old.endReason !== 'provider_error')) return { code: 'session_gone' };
     return old;
   }
 
@@ -803,6 +805,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (denied) throw new Refused(denied);
       const host = hostRefusal({ checkProvider: true });
       if (host) throw new Refused(host);
+      // The person hung up by voice while this resume was starting: it doesn't bring the call back.
+      if (old?.endCall?.isEnding) throw new Refused('session_gone');
     };
     try {
       backend = deps.backend ?? selectedVoiceBackend();
@@ -872,7 +876,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           send(call, { type: 'voice.mode', sessionId: call.id, mode: event.mode === 'standby' ? 'standby' : 'active' });
         }
       }));
-      call.offs.push(live.onClosed((closed) => { void end(call, endReasonOfBackend(closed.reason)); }));
+      // A drop during the goodbye is still the person's hang-up, so it isn't resumable.
+      call.offs.push(live.onClosed((closed) => { void end(call, endCall.isEnding ? 'hangup' : endReasonOfBackend(closed.reason)); }));
       // Tell the caller when the Dispatcher asks a person (agentId only) and clear the banner
       // when that request resolves, cancels, or its turn/session stops (#5270).
       const attentionAgents = new Set<string>();
