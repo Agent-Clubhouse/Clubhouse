@@ -127,18 +127,19 @@ describe('startVoiceSession', () => {
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
   });
 
-  it("speaks as the Dispatcher by its configured name, hands everything but small talk over, and never claims what it didn't get", async () => {
+  it("speaks as itself by its configured name, in the first person, delegates everything but small talk, and never claims what it didn't get", async () => {
     port.displayName.mockReturnValue('Juniper  Bell\n');
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
     expect(instructions).toBe([
-      'You are Juniper Bell, the Clubhouse Dispatcher, which runs coding agents for the person you are talking with. You are speaking with them by voice.',
-      'If they ask who you are, say you are Juniper Bell, their Dispatcher in Clubhouse.',
-      'Answer greetings and small talk yourself. Hand everything else over: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, hand it over.',
+      'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
+      'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
       FAKE_VOICE_INFO.delegationInstruction,
-      'In this voice you have none of your tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the handed-over request did not give you.',
-      'You are the Dispatcher, so never say you are checking with the Dispatcher, a controller or anyone else. While you wait, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+      'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+      'While it runs, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+      'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
       'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
@@ -152,8 +153,8 @@ describe('startVoiceSession', () => {
     expect(instructions).not.toMatch(/Navi/);
   });
 
-  it('falls back to "Dispatcher" when the name is blank', () => {
-    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toContain('You are Dispatcher, the Clubhouse Dispatcher');
+  it('leaves the name out when it is blank', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toMatch(/^You run coding agents in Clubhouse for the person/);
   });
 
   it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {

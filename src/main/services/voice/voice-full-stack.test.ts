@@ -300,12 +300,15 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     flags.dispatcherName = 'Wren';
     await startCall();
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { instructions: string } };
-    expect(body.session.instructions).toContain('You are Wren, the Clubhouse Dispatcher');
-    expect(body.session.instructions).toContain('If they ask who you are, say you are Wren, their Dispatcher in Clubhouse.');
-    expect(body.session.instructions).toContain('Answer greetings and small talk yourself. Hand everything else over');
-    expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that the handed-over request did not give you.');
-    expect(body.session.instructions).toContain('never say you are checking with the Dispatcher, a controller or anyone else. While you wait, say only "Checking." or "Hold on."');
-    expect(body.session.instructions).toContain('delegate to the client: it answers, and you speak its answer briefly as your own.');
+    expect(body.session.instructions).toContain('You are Wren.');
+    expect(body.session.instructions).toContain('If they ask who you are, say you are Wren, and you run their coding agents in Clubhouse.');
+    expect(body.session.instructions).toContain('Answer greetings and small talk directly. Delegate everything else');
+    expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that a delegation did not give you.');
+    expect(body.session.instructions).toContain('While it runs, say only "Checking." or "Hold on."');
+    expect(body.session.instructions).toContain('Speak every answer as yourself, in the first person');
+    expect(body.session.instructions).toContain('delegate to the client, then speak what comes back briefly, as your own answer.');
+    // Never the role's name or its controller: those prime the model to speak of itself in the third person.
+    expect(JSON.stringify(body)).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
     // Backchannels are set by prompt only: GPT-Live has no field for them.
     expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking.');
     expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');

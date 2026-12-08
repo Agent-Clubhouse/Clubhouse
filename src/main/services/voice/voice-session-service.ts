@@ -25,22 +25,34 @@ import { isVoiceDisclosureAccepted } from './disclosure';
 
 const NS = 'voice:bridge';
 
+/** Words that would make the voice speak of itself in the third person. No model-facing string has them. */
+export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
+
 /**
  * What a voice model is told: Clubhouse's rules, the same for every backend,
- * with the backend's own wording for handing a request to Clubhouse. It
- * talks; the Dispatcher decides and acts. It speaks as the Dispatcher, by
- * the name the person gave it, hands everything but small talk to it, and
- * must never act as if it can approve anything.
+ * with the backend's own wording for delegating. The voice is the person's
+ * Dispatcher and always speaks in the first person. No model-facing string
+ * names the role ("Dispatcher") or its controller, since that primes the
+ * model to speak of it as someone else: only the person's own name for it is
+ * used, and a name that is the role's default, or has the role's word in
+ * it, is left out. It delegates everything but small talk and must never act
+ * as if it can approve anything.
  */
-export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = 'Dispatcher'): string {
-  const name = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64) || 'Dispatcher';
+export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): string {
+  const cleaned = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64);
+  const name = THIRD_PERSON_WORDS.test(cleaned) ? '' : cleaned;
   return [
-    `You are ${name}, the Clubhouse Dispatcher, which runs coding agents for the person you are talking with. You are speaking with them by voice.`,
-    `If they ask who you are, say you are ${name}, their Dispatcher in Clubhouse.`,
-    'Answer greetings and small talk yourself. Hand everything else over: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, hand it over.',
+    name
+      ? `You are ${name}. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.`
+      : 'You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+    name
+      ? `If they ask who you are, say you are ${name}, and you run their coding agents in Clubhouse.`
+      : 'If they ask who you are, say you run their coding agents in Clubhouse.',
+    'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
     info.delegationInstruction,
-    'In this voice you have none of your tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the handed-over request did not give you.',
-    'You are the Dispatcher, so never say you are checking with the Dispatcher, a controller or anyone else. While you wait, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+    'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+    'While it runs, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+    'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
