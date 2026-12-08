@@ -87,7 +87,7 @@ interface Env {
   auth: Map<string, VoiceBrokerAuth>;
   port: ReturnType<typeof fakePort>;
   busy: { check: (() => boolean) | null };
-  bridges: Array<{ stopped: boolean }>;
+  bridges: Array<{ stopped: boolean; stop: () => Promise<void> }>;
   callLog: ReturnType<typeof fakeCallLog>;
 }
 
