@@ -6,7 +6,17 @@ import { fileURLToPath } from 'url';
 import type { CopilotClient, CopilotSession, ElicitationContext, ElicitationResult, ExitPlanModeRequest, ExitPlanModeResult, MCPServerConfig, MessageOptions, PermissionRequest, PermissionRequestResult, SessionOptionsBase, SessionEvent } from '@microsoft/copilot-sdk';
 import { MINIMAL_CHAT_CAPABILITIES, type ChatCapabilities, type PermissionLevel } from '../../../shared/chat/capabilities';
 import { COMPACTION_STARTED, type ChatEventDraft, type ChatMcpServerStatus, type ChatQuestionAnswers, type ContentBlock, type MessageDelivery, type TokenUsage } from '../../../shared/chat/events';
-import type { ChatDriver, ChatDriverProbe, ChatDriverSession, ChatDriverStartOptions, McpHttpEndpoint, PermissionResponseExtras } from '../../../shared/chat/runtime';
+import {
+  ChatNonAdmissionError,
+  type ChatDriver,
+  type ChatDriverProbe,
+  type ChatDriverSendOptions,
+  type ChatDriverSession,
+  type ChatDriverStartOptions,
+  type ChatNonAdmissionCode,
+  type McpHttpEndpoint,
+  type PermissionResponseExtras,
+} from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { copilotChildEnv } from './child-env';
 import { elicitationContent, elicitationQuestions } from './elicitation';
@@ -237,6 +247,20 @@ function mcpStatus(status: string | undefined): ChatMcpServerStatus {
     case 'disabled': case 'stopped': case 'not_configured': return 'disabled';
     default: return 'unknown';
   }
+}
+
+function toCopilotPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
 }
 
 async function imageAttachment(block: Extract<ContentBlock, { type: 'image' }>): Promise<NonNullable<MessageOptions['attachments']>[number]> {
@@ -505,18 +529,30 @@ export class CopilotSdkChatSession implements ChatDriverSession {
     return this.models.find((m) => m.id === model)?.supportedReasoningEfforts ?? [];
   }
 
-  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
+  async send(content: ContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
+    const attemptId = options?.attemptId;
     this.logRedactor.remember(content);
     const command = await this.commandIn(content);
-    beforeInput?.();
-    if (command === 'hidden') return delivery;
     if (command) {
-      if (this.turnRunning && !command.info.allowDuringAgentExecution) {
-        this.push({ type: 'notice', data: { level: 'warn', code: 'command_busy', message: `/${command.info.name} can't run during a turn. Send it again when the turn ends.` } }, true);
+      try { beforeInput?.(); } catch (err) { throw toCopilotPreWriteError(err, 'before_input_refused', attemptId); }
+      if ('hidden' in command) {
+        this.push({ type: 'notice', data: { level: 'info', code: 'command_hidden', message: `/${command.hidden} changes access from inside the CLI. Use the level menu here, or the Terminal view.` } });
+        options?.onLocalOnly?.('command_hidden');
         return delivery;
       }
+      if (this.turnRunning && !command.info.allowDuringAgentExecution) {
+        this.push({ type: 'notice', data: { level: 'warn', code: 'command_busy', message: `/${command.info.name} can't run during a turn. Send it again when the turn ends.` } }, true);
+        options?.onLocalOnly?.('command_busy');
+        return delivery;
+      }
+      if (this.isClosed()) {
+        throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
+      }
+      try { this.requireSession(); } catch (err) { throw toCopilotPreWriteError(err, 'session_not_open', attemptId); }
+      if (command.preamble) this.heldPreamble = command.preamble;
       const ownsTurn = !this.turnRunning;
       if (ownsTurn) this.beginTurn('prompt');
+      options?.onHandoffEntered?.();
       // Not awaited: a command can take as long as a turn (/compact, a skill),
       // and the runtime records the user's message only once send returns.
       void this.runCommand(command.info, command.input, ownsTurn);
@@ -527,21 +563,32 @@ export class CopilotSdkChatSession implements ChatDriverSession {
       .filter(Boolean)
       .join('\n');
     const prompt = this.heldPreamble ? `${this.heldPreamble}\n${body}` : body;
-    if (!beforeInput) this.heldPreamble = undefined;
-    const images = await Promise.all(content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(imageAttachment));
+    let images: NonNullable<MessageOptions['attachments']>;
+    try {
+      images = await Promise.all(content.filter((b): b is Extract<ContentBlock, { type: 'image' }> => b.type === 'image').map(imageAttachment));
+    } catch (err) {
+      throw toCopilotPreWriteError(err, 'invalid_image', attemptId);
+    }
     const attachments = images.length ? { attachments: images } : {};
-    beforeInput?.();
-    if (beforeInput) this.heldPreamble = undefined;
+    try { beforeInput?.(); } catch (err) { throw toCopilotPreWriteError(err, 'before_input_refused', attemptId); }
+    if (this.isClosed()) {
+      throw new ChatNonAdmissionError('The Copilot session is closed', { stage: 'before_write', code: 'session_not_open', attemptId });
+    }
+    let session: CopilotSession;
+    try { session = this.requireSession(); } catch (err) { throw toCopilotPreWriteError(err, 'session_not_open', attemptId); }
+    this.heldPreamble = undefined;
     if (this.turnRunning) {
       // 'immediate' reaches the next model request of this run; 'enqueue' waits for it to finish.
       const actual: MessageDelivery = delivery === 'queued' ? 'queued' : 'steer';
-      await this.requireSession().send({ prompt, ...attachments, mode: actual === 'queued' ? 'enqueue' : 'immediate' });
+      options?.onHandoffEntered?.();
+      await session.send({ prompt, ...attachments, mode: actual === 'queued' ? 'enqueue' : 'immediate' });
       return actual;
     }
     // Idle: whatever was asked, the message starts a turn.
     this.beginTurn('prompt');
+    options?.onHandoffEntered?.();
     try {
-      await this.requireSession().send({ prompt, ...attachments });
+      await session.send({ prompt, ...attachments });
     } catch (err) {
       this.endTurn('error');
       throw err;
@@ -554,21 +601,18 @@ export class CopilotSdkChatSession implements ChatDriverSession {
    * through commands.invoke: sent as a message, it reaches the model as text.
    * Anything not listed stays text too, so a message like "/tmp is full" still works.
    */
-  private async commandIn(content: ContentBlock[]): Promise<{ info: SlashCommandInfo; input?: string } | 'hidden' | undefined> {
+  private async commandIn(content: ContentBlock[]): Promise<{ info: SlashCommandInfo; input?: string; preamble?: string } | { hidden: string } | undefined> {
     if (!content.length || content.some((b) => b.type !== 'text')) return undefined;
     const texts = content.map((b) => (b.type === 'text' ? b.text : ''));
     const parsed = parseSlashCommand(texts[texts.length - 1]);
     if (!parsed) return undefined;
-    if (HIDDEN_COMMANDS.has(parsed.name)) {
-      this.push({ type: 'notice', data: { level: 'info', code: 'command_hidden', message: `/${parsed.name} changes access from inside the CLI. Use the level menu here, or the Terminal view.` } });
-      return 'hidden';
-    }
+    if (HIDDEN_COMMANDS.has(parsed.name)) return { hidden: parsed.name };
     await this.commandsLoaded;
     const info = this.commands.get(parsed.name);
     if (!info) return undefined;
     // The runtime puts the system prompt ahead of a first message, as its own block.
-    if (texts.length > 1) this.heldPreamble = texts.slice(0, -1).join('\n');
-    return { info, ...(parsed.input && { input: parsed.input }) };
+    const preamble = texts.length > 1 ? texts.slice(0, -1).join('\n') : undefined;
+    return { info, ...(parsed.input && { input: parsed.input }), ...(preamble && { preamble }) };
   }
 
   private async runCommand(info: SlashCommandInfo, input: string | undefined, ownsTurn: boolean): Promise<void> {

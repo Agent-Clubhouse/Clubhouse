@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as path from 'path';
 import { COPILOT_QUESTION_BOUNDARY as boundary } from '../../../../test/copilot-question-boundary';
-import type { ChatEventDraft } from '../../../shared/chat';
+import { isChatNonAdmissionError, type ChatEventDraft } from '../../../shared/chat';
 
 const fake = vi.hoisted(() => ({ configs: [] as any[], clients: [] as unknown[], launch: vi.fn(), create: vi.fn(), resume: vi.fn(), forceStop: vi.fn(), kill: vi.fn(), status: vi.fn(), auth: vi.fn() }));
 vi.mock('./launch', () => ({
@@ -481,6 +481,95 @@ describe('Copilot replacement creation authority', () => {
     });
     const session = await new CopilotSdkChatDriver().start({ ...opts, ...(guarded && { assertAuthorized }) });
     expect(fake.create).toHaveBeenCalledOnce();
+    await session.close();
+  });
+});
+
+describe('Copilot pre-write NonAdmission contract (#5187)', () => {
+  const opts = { agentId: 'fixture', provider: 'copilot-cli', cwd: '/synthetic', binaryPath: 'installed-copilot', level: 'ask' as const };
+
+  it('wraps pre-write image, beforeInput (called once), and closed-session errors in attempt-bound ChatNonAdmissionError without calling onHandoffEntered', async () => {
+    const sdkSend = vi.fn(async () => 'msg-1');
+    fake.create.mockResolvedValueOnce({ ...sdkSession(), send: sdkSend });
+    const session = await new CopilotSdkChatDriver().start(opts);
+    const handoff = vi.fn();
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, code: string) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ stage: 'before_write', code, attemptId });
+    };
+
+    await expectNonAdmission(
+      session.send([{ type: 'image', mimeType: 'image/png', uri: 'https://example.com/a.png' }], 'prompt', undefined, { attemptId: 'cop-img', onHandoffEntered: handoff }),
+      'cop-img',
+      'invalid_image',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    const fence = vi.fn();
+    await session.send([{ type: 'text', text: 'ok' }], 'prompt', fence, { attemptId: 'cop-ok', onHandoffEntered: handoff });
+    expect(fence).toHaveBeenCalledTimes(1);
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    const failFence = vi.fn(() => { throw new Error('retired'); });
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'blocked' }], 'prompt', failFence, { attemptId: 'cop-fence', onHandoffEntered: handoff }),
+      'cop-fence',
+      'before_input_refused',
+    );
+    expect(failFence).toHaveBeenCalledTimes(1);
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await session.close();
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'after close' }], 'prompt', undefined, { attemptId: 'cop-closed', onHandoffEntered: handoff }),
+      'cop-closed',
+      'session_not_open',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(sdkSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports local-only command_hidden and command_busy via onLocalOnly without invoking onHandoffEntered', async () => {
+    const sdkSend = vi.fn(async () => 'msg-1');
+    fake.create.mockResolvedValueOnce({
+      ...sdkSession(),
+      send: sdkSend,
+      rpc: {
+        mode: { set: async () => {} },
+        model: { getCurrent: async () => ({ modelId: 'fake' }) },
+        commands: { list: async () => ({ commands: [{ name: 'compact', description: 'Compact', allowDuringAgentExecution: false }] }) },
+      },
+    });
+    const session = await new CopilotSdkChatDriver().start(opts);
+    const handoff = vi.fn();
+    const localOnly = vi.fn();
+
+    await session.send([{ type: 'text', text: '/allow-all on' }], 'prompt', undefined, { attemptId: 'cop-hidden', onHandoffEntered: handoff, onLocalOnly: localOnly });
+    expect(localOnly).toHaveBeenCalledWith('command_hidden');
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Start a turn so /compact hits command_busy.
+    await session.send([{ type: 'text', text: 'go' }], 'prompt', undefined, { attemptId: 'cop-go', onHandoffEntered: handoff });
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    await session.send([{ type: 'text', text: '/compact' }], 'steer', undefined, { attemptId: 'cop-busy', onHandoffEntered: handoff, onLocalOnly: localOnly });
+    expect(localOnly).toHaveBeenCalledWith('command_busy');
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(sdkSend).toHaveBeenCalledTimes(1);
+    await session.close();
+  });
+
+  it('keeps post-write sdk.send rejections ambiguous (not ChatNonAdmissionError)', async () => {
+    const sdkSend = vi.fn(async () => { throw new Error('socket closed mid-send'); });
+    fake.create.mockResolvedValueOnce({ ...sdkSession(), send: sdkSend });
+    const session = await new CopilotSdkChatDriver().start(opts);
+    const handoff = vi.fn();
+
+    const err = await session.send([{ type: 'text', text: 'boom' }], 'prompt', undefined, { attemptId: 'cop-post', onHandoffEntered: handoff }).catch((e) => e);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(Error);
+    expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
   });
 });

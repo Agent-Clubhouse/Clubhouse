@@ -88,7 +88,7 @@ export interface ClaudeTransport {
   readonly sessionId: string;
   /** Spawn the CLI and complete the `initialize` handshake. Sends no prompt. */
   start(): Promise<void>;
-  send(input: ClaudeUserInput): void;
+  send(input: ClaudeUserInput, onBeforeWrite?: () => void): void;
   /** Answer a `permission_request`. Permissions are never answered without this call. */
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): void;
   interrupt(): Promise<void>;

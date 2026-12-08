@@ -19,12 +19,15 @@
 
 import { PERMISSION_LEVEL_LABELS, type ChatCapabilities, type ChatDriverId, type PermissionLevel } from '../../../shared/chat/capabilities';
 import type { ChatErrorCode, ChatEventDraft, ChatQuestionAnswers, ContentBlock as ChatContentBlock, MessageDelivery, UsageLimit } from '../../../shared/chat/events';
-import type {
-  ChatDriver,
-  ChatDriverProbe,
-  ChatDriverSession,
-  ChatDriverStartOptions,
-  ChatResumeTiming,
+import {
+  ChatNonAdmissionError,
+  type ChatDriver,
+  type ChatDriverProbe,
+  type ChatDriverSendOptions,
+  type ChatDriverSession,
+  type ChatDriverStartOptions,
+  type ChatNonAdmissionCode,
+  type ChatResumeTiming,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from '../../orchestrators/adapters/async-queue';
 import { RpcError } from '../../orchestrators/adapters/rpc-error';
@@ -560,19 +563,68 @@ class AcpDriverSession implements ChatDriverSession {
 
   // ── Sending ──────────────────────────────────────────────────────────────
 
-  async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void): Promise<MessageDelivery> {
-    if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) throw new Error('The ACP session is not open');
-    this.assertModelReady();
-    if (this.legacyModelUnconfirmed) throw new Error('The current model is unconfirmed. Select an advertised model before sending.');
+  async send(content: ChatContentBlock[], delivery: MessageDelivery, beforeInput?: () => void, options?: ChatDriverSendOptions): Promise<MessageDelivery> {
+    const attemptId = options?.attemptId;
+    if (this.conn.ended || this.closing || !this.sessionId || !this.negotiated) {
+      throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+    }
+    this.assertModelReady(attemptId);
+    if (this.legacyModelUnconfirmed) {
+      throw new ChatNonAdmissionError('The current model is unconfirmed. Select an advertised model before sending.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
     const running = this.turn;
     if (running && !(this.claims.steer && delivery === 'steer')) {
       // Without the steer claim the stable schema has no way in; queue: 'client' means the runtime holds it.
-      throw new Error(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`);
+      throw new ChatNonAdmissionError(`Cannot ${delivery} into a running ACP turn; queue it until the turn ends`, {
+        stage: 'before_write',
+        code: 'turn_not_steerable',
+        attemptId,
+      });
     }
     // A steer that finds the turn already over starts a new one, and says so.
     // Anything that can fail before the prompt is written fails the send itself.
-    const prompt = toAcpPrompt(content, this.negotiated.prompt);
-    const answer = this.conn.request<PromptResponse>(ACP_AGENT_METHODS.sessionPrompt, { sessionId: this.sessionId, prompt }, { timeoutMs: null, ...(beforeInput && { beforeWrite: beforeInput }) });
+    let prompt: ReturnType<typeof toAcpPrompt>;
+    try {
+      prompt = toAcpPrompt(content, this.negotiated.prompt);
+    } catch (err) {
+      throw toAcpPreWriteError(err, 'invalid_prompt', attemptId);
+    }
+    let beforeWriteThrew = false;
+    let handoffEntered = false;
+    const markHandoff = () => {
+      if (handoffEntered) return;
+      handoffEntered = true;
+      options?.onHandoffEntered?.();
+    };
+    const beforeWrite = () => {
+      try {
+        beforeInput?.();
+      } catch (err) {
+        beforeWriteThrew = true;
+        throw err;
+      }
+      if (this.conn.ended || this.closing) {
+        throw new ChatNonAdmissionError('The ACP session is not open', { stage: 'before_write', code: 'session_not_open', attemptId });
+      }
+    };
+    let answer: Promise<PromptResponse>;
+    try {
+      answer = this.conn.request<PromptResponse>(
+        ACP_AGENT_METHODS.sessionPrompt,
+        { sessionId: this.sessionId, prompt },
+        { timeoutMs: null, beforeWrite, onHandoffEntered: markHandoff },
+      );
+    } catch (err) {
+      if (!handoffEntered) {
+        throw toAcpPreWriteError(err, beforeWriteThrew ? 'before_input_refused' : 'transport_not_writable', attemptId);
+      }
+      throw err;
+    }
+    markHandoff();
     if (running) {
       // Documented to join the running turn: no new turn starts, and the turn
       // ends only once this prompt has been answered too.
@@ -729,9 +781,21 @@ class AcpDriverSession implements ChatDriverSession {
     return { ...state, modelId: this.facts.legacyModels.currentModelId ?? undefined };
   }
 
-  private assertModelReady(): void {
-    if (this.legacyReadbackAbandoned) throw new Error('Model confirmation did not finish. Stop and reopen the chat before continuing.');
-    if (this.legacyModelChanging) throw new Error('Wait for legacy model confirmation before continuing.');
+  private assertModelReady(attemptId?: string): void {
+    if (this.legacyReadbackAbandoned) {
+      throw new ChatNonAdmissionError('Model confirmation did not finish. Stop and reopen the chat before continuing.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
+    if (this.legacyModelChanging) {
+      throw new ChatNonAdmissionError('Wait for legacy model confirmation before continuing.', {
+        stage: 'before_write',
+        code: 'model_not_ready',
+        attemptId,
+      });
+    }
   }
 
   private publishModelState(): void {
@@ -1099,6 +1163,20 @@ function isAcpRateLimitData(data: unknown): boolean {
   const obj = data as { code?: unknown; status?: unknown; statusCode?: unknown; reason?: unknown };
   return ACP_RATE_LIMIT_CODES.has(obj.code) || ACP_RATE_LIMIT_CODES.has(obj.status)
     || ACP_RATE_LIMIT_CODES.has(obj.statusCode) || ACP_RATE_LIMIT_CODES.has(obj.reason);
+}
+
+function toAcpPreWriteError(err: unknown, code: ChatNonAdmissionCode, attemptId?: string): ChatNonAdmissionError {
+  if (err instanceof ChatNonAdmissionError) {
+    return attemptId !== undefined && err.attemptId !== attemptId
+      ? new ChatNonAdmissionError(err.message, { stage: err.stage, code: err.code, attemptId, rpcCode: err.rpcCode, cause: err.cause ?? err })
+      : err;
+  }
+  return new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+    stage: 'before_write',
+    code,
+    attemptId,
+    cause: err,
+  });
 }
 
 function rpcErrorCode(err: RpcError): ChatErrorCode {
