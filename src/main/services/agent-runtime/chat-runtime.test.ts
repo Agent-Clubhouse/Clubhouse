@@ -2413,6 +2413,8 @@ describe('held message diagnostics (#3297)', () => {
   });
 
   // #5187: the session goes while the item the turn end drained is still being sent.
+  // Interim, pending #5195: only a late acceptance closes the receipt. A late
+  // failure may be the close's doing, so it stays open (blocking), never 'dropped'.
   it.each((['stop', 'abandon', 'clearContext'] as const).flatMap((how) => (['resolve', 'reject'] as const).map((late) => ({ how, late }))))(
     'accounts once for a turn-end send that outlives its session, never resending it (%o)', async ({ how, late }) => {
       const { runtime, driver } = await running();
@@ -2462,10 +2464,11 @@ describe('held message diagnostics (#3297)', () => {
         if (late === 'resolve') release();
         else refuse(new Error('synthetic transport closed'));
         await flush();
-        expect(settled.mock.calls).toEqual([[late === 'resolve' ? 'delivered' : 'dropped']]);
-        expect(logs('Queued chat message dropped')).toEqual(late === 'resolve' ? [] : [
-          expect.objectContaining({ messageId: scheduled.messageId, source: 'action', reason: 'send_failed' }),
-        ]);
+        expect(settled.mock.calls).toEqual(late === 'resolve' ? [['delivered']] : []);
+        expect(logs('Queued chat message dropped')).toEqual([]);
+        expect(logs('Queued chat message late outcome')).toEqual([{
+          agentId: 'agent-1', messageId: scheduled.messageId, source: 'action', outcome: late === 'resolve' ? 'accepted' : 'failed',
+        }]);
         expect(logs('Queued chat message outcome unknown')).toHaveLength(1);
         // Exactly one write of the item, to the session it was drained in.
         expect(sentText(old)).toEqual(['synthetic scheduled input']);
@@ -2473,6 +2476,216 @@ describe('held message diagnostics (#3297)', () => {
         expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('synthetic scheduled input');
       } finally {
         release();
+      }
+    });
+
+  // #5187: a send failure caused by the close itself must not read as a definite failure or lose the receipt.
+  it('makes a turn-end send uncertain before a stop closes its session, even when the close rejects the send', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic close-raced input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    let refuse!: (error: Error) => void;
+    const held = new Promise<never>((_, reject) => { refuse = reject; });
+    held.catch((): void => undefined);
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return held; } });
+    const close = old.close.bind(old);
+    // The transport fails the outstanding send as part of closing, before the runtime's end runs.
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => { refuse(new Error('synthetic transport closed')); await flush(); await close(); });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    expect(old.sent).toHaveLength(1);
+    await runtime.stop();
+    await flush();
+    expect(runtime.isRunning()).toBe(false);
+    expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({
+      messageId: scheduled.messageId, source: 'action', reason: 'session_close', sessionEndReason: 'stopped',
+    })]);
+    expect(logs('Queued chat message dropped')).toEqual([]);
+    expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, outcome: 'failed' })]);
+    // Open, blocking receipt pending #5195: never 'dropped', which consumers may redeliver.
+    expect(settled).not.toHaveBeenCalled();
+    expect(driver.sessions).toEqual([old]);
+    expect(old.sent).toHaveLength(1);
+    expect(runtime.hasPendingWork()).toBe(false);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('synthetic close-raced input');
+  });
+
+  // #5187: the session goes while the pre-prompt hook runs; nothing was sent, so the outcome is definite.
+  it.each(['closes', 'close fails'] as const)('accounts once for an unsent item whose session %s during the pre-prompt hook', async (closeOutcome) => {
+    let releaseHook!: () => void;
+    let hooks = 0;
+    const { runtime, driver } = await running({ beforePrompt: () => (++hooks === 1 ? new Promise<void>((resolve) => { releaseHook = resolve; }) : Promise.resolve()) });
+    const old = driver.last;
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic hook-raced input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    let finishClose!: () => void;
+    const closing = new Promise<void>((resolve) => { finishClose = resolve; });
+    const close = old.close.bind(old);
+    vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+      await closing;
+      if (closeOutcome === 'close fails') throw new Error('synthetic close failed');
+      await close();
+    });
+    try {
+      old.emit({ type: 'turn_ended', data: {} });
+      await flush();
+      expect(hooks).toBe(1);
+      const stopping = runtime.stop({ throwOnFailure: true }).then(() => undefined, (error: unknown) => error);
+      await flush();
+      // The hook returns while the close is still under way: the item keeps its place.
+      releaseHook();
+      await flush();
+      expect(old.sent).toHaveLength(0);
+      expect(settled).not.toHaveBeenCalled();
+      expect(runtime.hasPendingWork()).toBe(true);
+      expect(runtime.getPendingSnapshot().queuedMessages.map((m) => m.messageId)).toEqual([scheduled.messageId]);
+      finishClose();
+      const failure = await stopping;
+      await flush();
+      if (closeOutcome === 'closes') {
+        expect(failure).toBeUndefined();
+        expect(runtime.isRunning()).toBe(false);
+        expect(settled.mock.calls).toEqual([['dropped']]);
+        expect(logs('Queued chat message dropped')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, reason: 'session_close' })]);
+        expect(old.sent).toHaveLength(0);
+      } else {
+        // The failed close keeps the live session: the item goes out once, on it.
+        expect(failure).toEqual(new Error('synthetic close failed'));
+        expect(runtime.isRunning()).toBe(true);
+        expect(old.sent.map((s) => s.content)).toEqual([[{ type: 'text', text: 'synthetic hook-raced input' }]]);
+        expect(settled.mock.calls).toEqual([['delivered']]);
+        expect(logs('Queued chat message dropped')).toEqual([]);
+      }
+      expect(logs('Queued chat message outcome unknown')).toEqual([]);
+      expect(driver.sessions).toEqual([old]);
+      expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('synthetic hook-raced input');
+    } finally {
+      releaseHook?.();
+      finishClose();
+    }
+  });
+
+  // #5187: the pump must see the stream end while a drained send never settles.
+  it.each(['exit', 'stream failure'] as const)('ends the session on %s while a turn-end send never settles, leaving its receipt open', async (how) => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic stalled input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    const send = old.send.bind(old);
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => { await send(...args); return new Promise<never>(() => {}); } });
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    expect(old.sent).toHaveLength(1);
+    expect(runtime.hasPendingWork()).toBe(true);
+    // An event and then the end (or failure) arrive while the drain still waits on the send.
+    // AsyncQueue rejects a read only when no reader waits, so the event comes first.
+    old.emit({ type: 'agent_message', data: { messageId: 'synthetic-m1', text: 'synthetic reply' } });
+    if (how === 'exit') old.exit();
+    else old.queue.fail(new Error('synthetic stream failure'));
+    await flush();
+    // Every event before the end is still handled, in order, then the end itself.
+    expect(transcript.filter((e) => e.type === 'agent_message' || e.type === 'error' || e.type === 'session_ended').map((e) => e.type))
+      .toEqual(how === 'exit' ? ['agent_message', 'session_ended'] : ['agent_message', 'error', 'session_ended']);
+    expect(runtime.isRunning()).toBe(false);
+    expect(runtime.getState()).toBe('sleeping');
+    expect(runtime.hasPendingWork()).toBe(false);
+    // The drain the turn end started has returned: no agent work is left behind.
+    expect(hasAgentWorkInFlight('agent-1')).toBe(false);
+    expect(transcript.filter((e) => e.type === 'session_ended')).toHaveLength(1);
+    expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, reason: 'session_close' })]);
+    expect(logs('Queued chat message dropped')).toEqual([]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(old.sent).toHaveLength(1);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('synthetic stalled input');
+  });
+
+  // #5187: S1 send held, then S2 replaces it; S2 later stops, or the replacement never starts.
+  it.each((['S2 stops', 'replacement fails'] as const).flatMap((ending) => (['resolve', 'reject'] as const).map((late) => ({ ending, late }))))(
+    'never revives an old session\'s held send as pending work, nor lets it disturb the next session (%o)', async ({ ending, late }) => {
+      const { runtime, driver } = await running();
+      const s1 = driver.last;
+      const settledA = vi.fn();
+      const a = await runtime.sendMessage('synthetic first-session input', {
+        source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-a', onSettled: settledA },
+      });
+      let releaseA!: () => void;
+      let refuseA!: (error: Error) => void;
+      const heldA = new Promise<void>((resolve, reject) => { releaseA = resolve; refuseA = reject; });
+      heldA.catch((): void => undefined);
+      const sendA = s1.send.bind(s1);
+      Object.assign(s1, { send: async (...args: Parameters<typeof s1.send>) => { const delivery = await sendA(...args); await heldA; return delivery; } });
+      const lateA = () => { if (late === 'resolve') releaseA(); else refuseA(new Error('synthetic late failure')); };
+      const texts = (session: typeof s1) => session.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
+      let releaseB: (() => void) | undefined;
+      try {
+        s1.emit({ type: 'turn_ended', data: {} });
+        await flush();
+        expect(texts(s1)).toEqual(['synthetic first-session input']);
+        if (ending === 'replacement fails') {
+          vi.spyOn(driver, 'start').mockRejectedValueOnce(new Error('synthetic start failed'));
+          await expect(runtime.clearContext()).rejects.toThrow('synthetic start failed');
+          await flush();
+          expect(driver.sessions).toEqual([s1]);
+          expect(runtime.hasPendingWork()).toBe(false);
+          lateA();
+          await flush();
+          expect(runtime.hasPendingWork()).toBe(false);
+        } else {
+          await runtime.clearContext();
+          await flush();
+          const s2 = driver.last;
+          expect(s2).not.toBe(s1);
+          expect(runtime.hasPendingWork()).toBe(false);
+          s2.emit({ type: 'turn_started', data: {} });
+          await flush();
+          const settledB = vi.fn();
+          await runtime.sendMessage('synthetic second-session input', {
+            source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-b', onSettled: settledB },
+          });
+          const heldB = new Promise<void>((resolve) => { releaseB = resolve; });
+          const sendB = s2.send.bind(s2);
+          Object.assign(s2, { send: async (...args: Parameters<typeof s2.send>) => { const delivery = await sendB(...args); await heldB; return delivery; } });
+          s2.emit({ type: 'turn_ended', data: {} });
+          await flush();
+          expect(texts(s2)).toEqual(['synthetic second-session input']);
+          expect(runtime.hasPendingWork()).toBe(true);
+          // S1's late outcome lands while S2 drains: S2's drain is untouched.
+          lateA();
+          await flush();
+          expect(runtime.hasPendingWork()).toBe(true);
+          expect(settledB).not.toHaveBeenCalled();
+          releaseB();
+          await flush();
+          expect(settledB.mock.calls).toEqual([['delivered']]);
+          expect(texts(s2)).toEqual(['synthetic second-session input']);
+          s2.emit({ type: 'turn_started', data: {} });
+          s2.emit({ type: 'turn_ended', data: {} });
+          await flush();
+          expect(runtime.hasPendingWork()).toBe(false);
+          await runtime.stop();
+          await flush();
+          expect(runtime.isRunning()).toBe(false);
+          expect(runtime.hasPendingWork()).toBe(false);
+        }
+        expect(settledA.mock.calls).toEqual(late === 'resolve' ? [['delivered']] : []);
+        expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: a.messageId, reason: 'clearContext' })]);
+        expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: a.messageId, outcome: late === 'resolve' ? 'accepted' : 'failed' })]);
+        expect(logs('Queued chat message dropped')).toEqual([]);
+        // A went out once, on S1 only.
+        expect(texts(s1)).toEqual(['synthetic first-session input']);
+        expect(driver.sessions.flatMap((session) => texts(session)).filter((t) => t === 'synthetic first-session input')).toHaveLength(1);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/synthetic (first|second)-session input/);
+      } finally {
+        releaseA();
+        releaseB?.();
       }
     });
 
