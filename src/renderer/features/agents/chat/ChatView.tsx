@@ -45,6 +45,7 @@ import { SetupChangedBar } from '../../managed/SetupChangedBar';
 import { groupChatDebugMarks, groupChatState, useGroupChatContext, type GroupChatDebugMark } from '../../dispatcher/group-chat';
 import { useDispatcherDebug } from '../../dispatcher/dispatcherDebug';
 import { DispatcherChatIntro } from '../../dispatcher/DispatcherIntro';
+import { VoiceCallButton } from '../../dispatcher/voice/VoiceCallButton';
 
 /**
  * The pane's parts that read the session but not the transcript. They take the
@@ -399,6 +400,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   const contextControl = useMemo(() => <ChatContextControl agent={agent} state={session} disabled={controlsDisabled} />, [agent, session, controlsDisabled]);
   const accessControl = useMemo(() => <ChatAccessControl agent={agent} state={session} actions={actions} disabled={controlsDisabled} />, [agent, session, actions, controlsDisabled]);
   const behaviorChip = useMemo(() => (dispatcher ? <DispatcherBehaviorChip compact={composerLayout === 'narrow'} /> : undefined), [dispatcher, composerLayout]);
+  // Voice lives in the main window and talks into this computer's own Dispatcher chat; the button hides itself otherwise.
+  const callButton = useMemo(() => (dispatcher && !remote && context === 'main' ? <VoiceCallButton agentId={agent.id} /> : undefined), [dispatcher, remote, context, agent.id]);
   const runningTool = state.state === 'running' ? runningToolTitle(items) : null;
   const detailsToggle = useMemo(() => <>
     {remote && <span className="h-7 px-2 text-xs text-ctp-overlay1 flex items-center" data-testid="chat-remote-machine">On {remote.machineName}</span>}
@@ -489,6 +492,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
           context={composerContext}
           layout={composerLayout}
           behaviorChip={behaviorChip}
+          callButton={callButton}
         />
         </div>
       </>

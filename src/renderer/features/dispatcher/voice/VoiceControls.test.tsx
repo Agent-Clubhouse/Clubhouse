@@ -1,14 +1,30 @@
 /**
- * The voice controls in jsdom with a mocked getUserMedia and RTCPeerConnection
- * and a mocked preload: the microphone is asked for only on start, the
- * indicator shows whenever a microphone track is live, and every way the view
- * or the call ends stops the microphone.
+ * The window's voice call in jsdom, with a mocked getUserMedia and
+ * RTCPeerConnection and a mocked preload: VoiceCallHost owns the call (as
+ * the app shell does), the composer's VoiceCallButton starts it, and the
+ * Dispatcher view's call screen slot (VoiceControls) shows it. The
+ * microphone is asked for only on start, every way the call ends stops it, and
+ * leaving the Dispatcher view never does (#5158).
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
-import { VoiceControls, usageMinutes } from './VoiceControls';
+import type { DispatcherState } from '../../../../shared/dispatcher-types';
+import { useDispatcherStore } from '../dispatcherStore';
+import { useChatStore } from '../../../stores/chatStore';
+import type { ChatEvent } from '../../../../shared/chat';
+import { groupChatItems } from '../group-chat';
+import { VoiceControls } from './VoiceControls';
+import { VoiceCallHost } from './VoiceCallHost';
+import { VoiceCallButton } from './VoiceCallButton';
+import { VoiceCallPill } from './VoiceCallPill';
+import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
+import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
+import { useVoiceUsage, usageMinutes } from './useVoiceUsage';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
+const CHAT = 'disp_chat';
 const streams: FakeStream[] = [];
 const peers: FakePeer[] = [];
 const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });
@@ -33,6 +49,7 @@ function install() {
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } });
   vi.stubGlobal('RTCPeerConnection', class extends FakePeer { constructor() { super(); peers.push(this); } });
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => undefined);
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
   const w = window as unknown as { clubhouse: Record<string, unknown> };
   w.clubhouse = {
     ...w.clubhouse,
@@ -43,26 +60,65 @@ function install() {
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
     },
   };
+  useDispatcherStore.setState({
+    project: { id: 'dispatcher', name: 'Dispatcher', path: '/tmp/dispatcher' } as never,
+    state: { enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState,
+  });
 }
 
 const tracks = () => streams.flatMap((s) => s.tracks);
 const liveTracks = () => tracks().filter((t) => t.readyState === 'live');
-const indicator = () => screen.queryByTestId('voice-mic-indicator');
+const overlay = () => screen.queryByTestId('voice-call-overlay');
+const callButton = () => screen.queryByTestId('voice-call-button');
 
-/** The indicator shows exactly when a microphone track is live. */
-function expectIndicatorMatchesMic() {
-  expect(!!indicator()).toBe(liveTracks().length > 0);
+/**
+ * The app shell (the host), the composer's call button for a chat, and, while
+ * `view` is on, the Dispatcher view's call screen slot. Navigating away is
+ * turning `view` off: the slot unmounts, the host stays.
+ */
+/** A level meter whose context the tests can see closing. */
+const contexts: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+const meter: LevelMeterDeps = {
+  createContext: () => {
+    const ctx = {
+      createMediaStreamSource: () => ({ connect: () => undefined, disconnect: () => undefined }),
+      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: () => undefined }),
+      close: vi.fn(async () => undefined),
+    };
+    contexts.push(ctx);
+    return ctx as unknown as LevelContext;
+  },
+  requestFrame: () => 0,
+  cancelFrame: () => undefined,
+};
+
+function App({ agentId = CHAT, initialView = true, pending = 0 }: { agentId?: string; initialView?: boolean; pending?: number }) {
+  const [view, setView] = useState(initialView);
+  return (
+    <>
+      <VoiceCallHost>
+        <VoiceCallPill pending={pending} onExpand={() => setView(true)} levelDeps={meter} reducedMotion />
+      </VoiceCallHost>
+      <button type="button" onClick={() => setView((v) => !v)} data-testid="navigate">navigate</button>
+      {view && (
+        <div data-testid="dispatcher-view">
+          <VoiceControls reducedMotion levelDeps={{ createContext: () => null, requestFrame: () => 0, cancelFrame: () => undefined }} />
+          <VoiceCallButton agentId={agentId} />
+        </div>
+      )}
+    </>
+  );
 }
 
 async function talk() {
-  fireEvent.click(await screen.findByTestId('voice-start'));
-  await screen.findByTestId('voice-stop');
-  await waitFor(() => expect(screen.getByTestId('voice-stop')).toHaveTextContent('Stop talking'));
-  expect(indicator()).toBeInTheDocument();
-  expectIndicatorMatchesMic();
+  fireEvent.click(await screen.findByTestId('voice-call-button'));
+  await waitFor(() => expect(overlay()).toHaveAttribute('data-status', 'active'));
+  expect(liveTracks()).toHaveLength(1);
 }
 
 beforeEach(() => {
+  resetVoiceCallStoreForTests();
+  contexts.length = 0;
   streams.length = 0;
   peers.length = 0;
   ended.clear();
@@ -87,232 +143,397 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('VoiceControls', () => {
-  it('shows nothing with the voice flag off and never asks for the microphone', async () => {
-    flag = false;
-    const { container } = render(<VoiceControls />);
-    await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
+describe('the composer call button (#5161)', () => {
+  it('is a labelled button for this computer\'s Dispatcher chat, reached by Tab and pressed with Enter', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const button = await screen.findByRole('button', { name: 'Start voice call' });
+    expect(button).toHaveAttribute('type', 'button');
     expect(getUserMedia).not.toHaveBeenCalled();
-  });
-
-  it('asks for the microphone only after Talk, and sends main only the offer', async () => {
-    render(<VoiceControls />);
-    await screen.findByTestId('voice-start');
-    expect(getUserMedia).not.toHaveBeenCalled();
-    expect(indicator()).toBeNull();
-    await talk();
+    button.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-status', 'active'));
     expect(getUserMedia).toHaveBeenCalledTimes(1);
-    expect(startSession.mock.calls).toEqual([[{ transport: 'webrtc', offerSdp: FAKE_OFFER }]]);
-    expect(peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
   });
 
-  it('Stop talking turns the microphone and the indicator off', async () => {
-    render(<VoiceControls />);
-    await talk();
-    fireEvent.click(screen.getByTestId('voice-stop'));
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-    expect(peers[0].close).toHaveBeenCalled();
-    expect(stopSession).toHaveBeenCalledWith('live_1');
-  });
-
-  it('follows the flag as it is saved: turning it off ends the call and says so', async () => {
-    render(<VoiceControls />);
-    await talk();
-    saveFlag(false);
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-    expect(stopSession).toHaveBeenCalledWith('live_1');
-    expect(screen.getByTestId('voice-turned-off')).toHaveTextContent('Voice was turned off.');
-    expect(screen.queryByTestId('voice-start')).toBeNull();
-    saveFlag(true);
-    expect(await screen.findByTestId('voice-start')).toBeInTheDocument();
-    expect(screen.queryByTestId('voice-turned-off')).toBeNull();
-  });
-
-  it('appears when the flag is turned on after the view opened', async () => {
+  it('is hidden with the voice flag off, and never asks for the microphone', async () => {
     flag = false;
-    const { container } = render(<VoiceControls />);
+    render(<App />);
     await waitFor(() => expect(window.clubhouse.app.getExperimentalSettings).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
+    await act(async () => undefined);
+    expect(callButton()).toBeNull();
+    expect(getUserMedia).not.toHaveBeenCalled();
     saveFlag(true);
-    expect(await screen.findByTestId('voice-start')).toBeInTheDocument();
+    expect(await screen.findByTestId('voice-call-button')).toBeInTheDocument();
   });
 
-  it('says where the talk shows when the chat is in its own window', async () => {
-    render(<VoiceControls poppedOut />);
-    expect(await screen.findByTestId('voice-popout-note')).toHaveTextContent("What you say shows in the Dispatcher's own window.");
+  it('is hidden for any other chat (another computer\'s Dispatcher, a project agent)', async () => {
+    render(<App agentId="remote_dispatcher_chat" />);
+    await waitFor(() => expect(useVoiceCallStore.getState().flag).toBe(true));
+    expect(callButton()).toBeNull();
   });
 
-  it.each(['expired', 'turned_off', 'window_closed', 'connection_lost', 'provider_ended'] as const)('main ending the session (%s) turns them off', async (reason) => {
-    render(<VoiceControls />);
+  it('is hidden where no host owns calls (a popout window)', async () => {
+    render(<VoiceCallButton agentId={CHAT} />);
+    await act(async () => undefined);
+    expect(callButton()).toBeNull();
+  });
+
+  it('during a call it brings the call screen back', async () => {
+    render(<App />);
     await talk();
-    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason }); });
-    expect(liveTracks()).toHaveLength(0);
-    expectIndicatorMatchesMic();
-    expect(screen.getByTestId('voice-start')).toBeInTheDocument();
-  });
-
-  it('shows why when main refuses, with the microphone off', async () => {
-    startSession.mockResolvedValueOnce({ ok: false, code: 'no_key', message: 'OPENAI_API_KEY was not found. Set it in your shell, then choose Check again.' } as never);
-    render(<VoiceControls />);
-    fireEvent.click(await screen.findByTestId('voice-start'));
-    expect(await screen.findByTestId('voice-error')).toHaveTextContent('OPENAI_API_KEY was not found');
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-  });
-
-  it('a failed connection turns them off', async () => {
-    render(<VoiceControls />);
-    await talk();
-    act(() => peers[0].fail());
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-    expect(screen.getByTestId('voice-error')).toHaveTextContent('Voice lost its connection.');
-  });
-
-  it('closing the view turns them off and ends the session', async () => {
-    const { unmount } = render(<VoiceControls />);
-    await talk();
-    unmount();
-    expect(liveTracks()).toHaveLength(0);
-    expect(stopSession).toHaveBeenCalled();
-  });
-
-  it.each(['pagehide', 'beforeunload'])('the window going away (%s) turns them off', async (type) => {
-    render(<VoiceControls />);
-    await talk();
-    act(() => { window.dispatchEvent(new Event(type)); });
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-    expect(stopSession).toHaveBeenCalled();
-  });
-
-  it('the indicator goes off if the microphone goes away on its own', async () => {
-    render(<VoiceControls />);
-    await talk();
-    act(() => tracks()[0].lose());
-    expect(indicator()).toBeNull();
-  });
-
-  it('a call left quiet too long turns them off and says why', async () => {
-    render(<VoiceControls />);
-    await talk();
-    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'idle' }); });
-    expect(liveTracks()).toHaveLength(0);
-    expect(indicator()).toBeNull();
-    expect(screen.getByTestId('voice-error')).toHaveTextContent('Voice ended after a few quiet minutes.');
-  });
-
-  it('asks main to prepare before the microphone, every call, and asks for none when main refuses', async () => {
-    render(<VoiceControls />);
-    await talk();
-    expect(prepare).toHaveBeenCalledTimes(1);
-    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
-    fireEvent.click(screen.getByTestId('voice-stop'));
-    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
-    fireEvent.click(screen.getByTestId('voice-start'));
-    expect(await screen.findByTestId('voice-error')).toHaveTextContent('Voice is turned off in Experimental settings.');
-    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(overlay()).toBeNull();
+    const button = screen.getByRole('button', { name: 'Show voice call' });
+    fireEvent.click(button);
+    expect(overlay()).toHaveAttribute('data-status', 'active');
     expect(startSession).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('VoiceControls usage', () => {
-  it("shows today's minutes and estimated cost quietly, and reads it again when a call ends", async () => {
-    render(<VoiceControls />);
-    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: 12 min, about $0.50');
+describe('the window\'s voice call', () => {
+  it('shows successive chat replies during a call, after switching views, and on its ended screen', async () => {
+    useChatStore.getState().reset(CHAT);
+    useChatStore.setState((s) => ({ loaded: { ...s.loaded, [CHAT]: true } }));
+    render(<App />);
     await talk();
-    usageToday = { minutes: 15, dollars: 0.65 };
-    fireEvent.click(screen.getByTestId('voice-stop'));
-    await waitFor(() => expect(screen.getByTestId('voice-usage')).toHaveTextContent('Today: 15 min, about $0.65'));
+    let seq = 0;
+    const emit = (type: ChatEvent['type'], data: unknown) => act(() => {
+      useChatStore.getState().applyEvent({ v: 2, agentId: CHAT, sessionId: 'call-chat', seq: ++seq, ts: Date.now() + 1, type, data } as ChatEvent);
+    });
+    emit('user_message', { messageId: 'spoken', source: 'voice', delivery: 'prompt', content: [{ type: 'text', text: 'Check the build' }] });
+    emit('agent_message', { messageId: 'first', text: 'Checking the build.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('Checking the build.');
+    emit('user_message', { messageId: 'news', source: 'mcp', delivery: 'prompt', content: [{ type: 'text', text: '[FROM:Clubhouse] News for the user. Tell them in your own words.' }] });
+    emit('agent_message_chunk', { messageId: 'second', text: 'The build ' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build');
+    emit('agent_message', { messageId: 'second', text: 'The build passed.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    expect(screen.getByTestId('voice-call-transcript')).not.toHaveTextContent('News for the user');
+    fireEvent.click(screen.getByTestId('navigate'));
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
+    expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
+    useChatStore.getState().reset(CHAT);
   });
 
-  it('a few seconds of use read "<1 min", not "0 min"', async () => {
-    usageToday = { minutes: 0.2, dollars: 0.01 };
-    render(<VoiceControls />);
-    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: <1 min, about $0.01');
+  it('asks for the microphone only after the call button, and sends main only the offer', async () => {
+    render(<App />);
+    await screen.findByTestId('voice-call-button');
+    expect(getUserMedia).not.toHaveBeenCalled();
+    await talk();
+    expect(startSession.mock.calls).toEqual([[{ transport: 'webrtc', offerSdp: FAKE_OFFER }]]);
+    expect(peers[0].setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: FAKE_ANSWER });
   });
 
-  it.each([[0, '0 min'], [0.2, '<1 min'], [0.49, '<1 min'], [0.5, '1 min'], [12.4, '12 min']])('usageMinutes(%s) is %s', (minutes, text) => {
-    expect(usageMinutes(minutes)).toBe(text);
+  it('leaving the Dispatcher view never ends the call, and coming back shows it again (#5158)', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.queryByTestId('dispatcher-view')).toBeNull();
+    expect(liveTracks()).toHaveLength(1);
+    expect(peers[0].close).not.toHaveBeenCalled();
+    expect(stopSession).not.toHaveBeenCalled();
+    expect(useVoiceCallStore.getState().call.phase).toBe('live');
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(overlay()).toHaveAttribute('data-status', 'active');
+    expect(startSession).toHaveBeenCalledTimes(1);
   });
 
-  it('hides the line when the usage can\'t be read or is malformed', async () => {
-    usageToday = { minutes: -1, dollars: 'free' };
-    render(<VoiceControls />);
-    await waitFor(() => expect(getUsage).toHaveBeenCalled());
+  it('Hang up turns the microphone off, closes the connection and tells main once', async () => {
+    render(<App />);
+    await talk();
+    // The timer runs from when the call connected, and stops where it ended.
+    expect(useVoiceCallStore.getState().connectedAt).toEqual(expect.any(Number));
+    expect(useVoiceCallStore.getState().endedAt).toBeNull();
+    fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    expect(useVoiceCallStore.getState().endedAt).toEqual(expect.any(Number));
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(overlay()).toBeNull();
+    // The window going away afterwards tells main nothing more.
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows the flag as it is saved: turning it off ends the call and says so', async () => {
+    render(<App />);
+    await talk();
+    saveFlag(false);
+    expect(liveTracks()).toHaveLength(0);
+    expect(stopSession).toHaveBeenCalledWith('live_1');
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Voice ended because it or the Dispatcher was turned off.');
+    expect(callButton()).toBeNull();
+  });
+
+  it.each(['expired', 'turned_off', 'window_closed', 'connection_lost', 'provider_ended', 'idle'] as const)('main ending the session (%s) turns the microphone off', async (reason) => {
+    render(<App />);
+    await talk();
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason }); });
+    expect(liveTracks()).toHaveLength(0);
+    expect(stopSession).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Start voice call' })).toBeInTheDocument();
+  });
+
+  it('a call left quiet too long says why', async () => {
+    render(<App />);
+    await talk();
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'idle' }); });
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Voice ended after a few quiet minutes.');
+  });
+
+  it('shows why when main refuses, with the microphone off', async () => {
+    startSession.mockResolvedValueOnce({ ok: false, code: 'no_key', message: 'OPENAI_API_KEY was not found. Set it in your shell, then choose Check again.' } as never);
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
+    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('OPENAI_API_KEY was not found');
+    expect(liveTracks()).toHaveLength(0);
+  });
+
+  it('a failed connection turns the microphone off and says so', async () => {
+    render(<App />);
+    await talk();
+    act(() => peers[0].fail());
+    expect(liveTracks()).toHaveLength(0);
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent('Voice lost its connection.');
+  });
+
+  it('the app shell going away ends the call and tells main once', async () => {
+    const { unmount } = render(<App />);
+    await talk();
+    unmount();
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pagehide', 'beforeunload'])('the window going away (%s) ends the call', async (type) => {
+    render(<App />);
+    await talk();
+    act(() => { window.dispatchEvent(new Event(type)); });
+    expect(liveTracks()).toHaveLength(0);
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks main to prepare before the microphone, every call, and asks for none when main refuses', async () => {
+    render(<App />);
+    await talk();
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(getUserMedia.mock.invocationCallOrder[0]);
+    fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    prepare.mockResolvedValueOnce({ ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' });
+    fireEvent.click(screen.getByTestId('voice-call-button'));
+    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent('Voice is turned off in Experimental settings.');
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(startSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows no cost or minutes on the Dispatcher view (#5160)', async () => {
+    render(<App />);
+    await talk();
     expect(screen.queryByTestId('voice-usage')).toBeNull();
-  });
-
-  it('nothing stops on it: a large day still starts a call', async () => {
-    usageToday = { minutes: 600, dollars: 30 };
-    render(<VoiceControls />);
-    expect(await screen.findByTestId('voice-usage')).toHaveTextContent('Today: 600 min, about $30.00');
-    await talk();
+    expect(document.body.textContent).not.toMatch(/Today:/);
   });
 });
 
-describe('VoiceControls disclosure', () => {
+describe('the disclosure', () => {
   const disclosure = () => screen.queryByTestId('voice-disclosure');
 
-  it('shows the disclosure before the first call, with no microphone until Start voice', async () => {
+  it('shows before the first call, with no microphone until Start voice', async () => {
     disclosureAccepted = false;
-    render(<VoiceControls />);
-    fireEvent.click(await screen.findByTestId('voice-start'));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
     const dialog = await screen.findByTestId('voice-disclosure');
     expect(dialog).toHaveTextContent('Before you talk to the Dispatcher');
-    expect(dialog).toHaveTextContent('Your voice goes to OpenAI');
-    expect(dialog).toHaveTextContent('OPENAI_API_KEY from your environment');
-    expect(dialog).toHaveTextContent('A call costs about $0.05 a minute while it is active, dropping to $0.02 a minute after a minute of quiet.');
-    expect(dialog).toHaveTextContent('A call ends after 5 quiet minutes.');
-    expect(dialog.textContent).not.toMatch(/limit|per day|for the day|\$1\.00|\$3\.00/);
     expect(dialog).toHaveTextContent('Voice never answers approvals or permission requests.');
     expect(getUserMedia).not.toHaveBeenCalled();
-
     fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
-    await waitFor(() => expect(acceptDisclosure).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(screen.getByTestId('voice-stop')).toHaveTextContent('Stop talking'));
-    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(overlay()).toHaveAttribute('data-status', 'active'));
+    expect(acceptDisclosure).toHaveBeenCalledTimes(1);
     expect(disclosure()).toBeNull();
   });
 
   it('Cancel asks for nothing: no microphone, no session, nothing recorded', async () => {
     disclosureAccepted = false;
-    render(<VoiceControls />);
-    fireEvent.click(await screen.findByTestId('voice-start'));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
     fireEvent.click(await screen.findByTestId('voice-disclosure-cancel'));
     await waitFor(() => expect(disclosure()).toBeNull());
     expect(getUserMedia).not.toHaveBeenCalled();
     expect(startSession).not.toHaveBeenCalled();
     expect(acceptDisclosure).not.toHaveBeenCalled();
-    expect(screen.getByTestId('voice-start')).toBeInTheDocument();
-  });
-
-  it('once accepted it is not shown again', async () => {
-    render(<VoiceControls />);
-    await talk();
-    expect(isDisclosureAccepted).toHaveBeenCalled();
-    expect(disclosure()).toBeNull();
-    expect(acceptDisclosure).not.toHaveBeenCalled();
   });
 
   it('a failed read of the answer shows the disclosure instead of starting', async () => {
     isDisclosureAccepted.mockRejectedValueOnce(new Error('no preload'));
-    render(<VoiceControls />);
-    fireEvent.click(await screen.findByTestId('voice-start'));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
     expect(await screen.findByTestId('voice-disclosure')).toBeInTheDocument();
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 
-  it('a failed save of the answer says so and asks for no microphone', async () => {
+  it('a failed save of the answer asks for no microphone', async () => {
     disclosureAccepted = false;
     acceptDisclosure.mockRejectedValueOnce(new Error('disk'));
-    render(<VoiceControls />);
-    fireEvent.click(await screen.findByTestId('voice-start'));
+    render(<App />);
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
     fireEvent.click(await screen.findByTestId('voice-disclosure-accept'));
-    expect(await screen.findByTestId('voice-error')).toHaveTextContent("Voice couldn't save your answer. Try again.");
+    await waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toBe("Voice couldn't save your answer. Try again."));
     expect(getUserMedia).not.toHaveBeenCalled();
+  });
+});
+
+describe('useVoiceUsage (for the voice settings card, #5160)', () => {
+  function Usage({ phase }: { phase: 'idle' | 'live' }) {
+    const usage = useVoiceUsage(phase);
+    return usage ? <span data-testid="usage">{usageMinutes(usage.minutes)} ${usage.dollars.toFixed(2)}</span> : null;
+  }
+
+  it("reads today's minutes and cost from main, and again when the phase changes", async () => {
+    const { rerender } = render(<Usage phase="idle" />);
+    expect(await screen.findByTestId('usage')).toHaveTextContent('12 min $0.50');
+    usageToday = { minutes: 15, dollars: 0.65 };
+    rerender(<Usage phase="live" />);
+    await waitFor(() => expect(screen.getByTestId('usage')).toHaveTextContent('15 min $0.65'));
+  });
+
+  it('is null when the usage is malformed', async () => {
+    usageToday = { minutes: -1, dollars: 'free' };
+    render(<Usage phase="idle" />);
+    await waitFor(() => expect(getUsage).toHaveBeenCalled());
+    expect(screen.queryByTestId('usage')).toBeNull();
+  });
+
+  it.each([[0, '0 min'], [0.2, '<1 min'], [0.49, '<1 min'], [0.5, '1 min'], [12.4, '12 min']])('usageMinutes(%s) is %s', (minutes, text) => {
+    expect(usageMinutes(minutes)).toBe(text);
+  });
+});
+
+describe('the call pill (#5158)', () => {
+  const pill = () => screen.queryByTestId('voice-call-pill');
+
+  async function away() {
+    render(<App pending={1} />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+  }
+
+  it('shows bottom-right once the call screen is gone, with avatar, ring, status, time, mute, hang-up and expand', async () => {
+    render(<App />);
+    await talk();
+    expect(pill()).toBeNull();
+    fireEvent.click(screen.getByTestId('navigate'));
+    const p = screen.getByRole('region', { name: 'Voice call with Dispatcher' });
+    expect(p).toHaveClass('fixed', 'bottom-4', 'right-4');
+    expect(screen.getByTestId('voice-call-pill-ring')).toHaveAttribute('data-motion', 'reduced');
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('On call');
+    expect(screen.getByRole('timer')).toHaveTextContent('00:00');
+    expect(screen.getByRole('button', { name: 'Mute' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Hang up' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open call screen' })).toBeInTheDocument();
+  });
+
+  it('shows on the Dispatcher view too after Show chat, with focus on it', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(pill()).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open call screen' })).toHaveFocus());
+  });
+
+  it('expand brings back the full call screen and the pill goes', async () => {
+    await away();
+    fireEvent.click(screen.getByRole('button', { name: 'Open call screen' }));
+    expect(screen.getByTestId('dispatcher-view')).toBeInTheDocument();
+    expect(overlay()).toHaveAttribute('data-status', 'active');
+    expect(pill()).toBeNull();
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('mute in the pill mirrors the call: the track goes silent, and unmutes again', async () => {
+    await away();
+    const mute = screen.getByRole('button', { name: 'Mute' });
+    fireEvent.click(mute);
+    expect(mute).toHaveAttribute('aria-pressed', 'true');
+    expect(useVoiceCallStore.getState().call.muted).toBe(true);
+    expect(tracks()[0].enabled).toBe(false);
+    expect(tracks()[0].readyState).toBe('live');
+    expect(screen.getByTestId('voice-call-pill-muted')).toHaveTextContent('Muted');
+    fireEvent.click(mute);
+    expect(mute).toHaveAttribute('aria-pressed', 'false');
+    expect(tracks()[0].enabled).toBe(true);
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('hang-up ends the call gracefully: tracks stopped, peer and audio context closed, main told once, pill gone', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    // The pill's ring meters the Dispatcher's voice while the call is on.
+    act(() => { peers[0].ontrack?.({ streams: [new FakeStream()] }); });
+    expect(contexts.length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Hang up' }));
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    for (const ctx of contexts) expect(ctx.close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(pill()).toBeNull();
+  });
+
+  it('a call ended some other way says so in the pill until closed', async () => {
+    await away();
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'connection_lost' }); });
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.getByTestId('voice-call-pill-ended-message')).toHaveTextContent('Voice lost its connection.');
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(pill()).toBeNull();
+  });
+
+  it('muted with the screen hidden, a call that ended offers no Mute, and nothing unmutes it', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    // Away from the Dispatcher view, so the end shows in the pill.
+    fireEvent.click(screen.getByTestId('navigate'));
+    const [track] = tracks();
+    expect(track.enabled).toBe(false);
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'connection_lost' }); });
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.queryByRole('button', { name: 'Mute' })).toBeNull();
+    expect(screen.queryByTestId('voice-call-pill-muted')).toBeNull();
+    // Even asked directly, an ended call can't be unmuted: its track stays stopped and silent.
+    act(() => { voiceCall.setMuted(false); });
+    expect(useVoiceCallStore.getState().call).toMatchObject({ phase: 'idle', muted: false, micLive: false });
+    expect(track.readyState).toBe('ended');
+    expect(track.enabled).toBe(false);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(startSession).toHaveBeenCalledTimes(1);
+    // Back on the Dispatcher view, the ended call screen offers no mute either.
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.queryByTestId('voice-call-mute')).toBeNull();
+    expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
+  });
+
+  it('shows pending approvals as a count and offers nothing that answers one', async () => {
+    await away();
+    const p = screen.getByTestId('voice-call-pill');
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 approval');
+    const names = Array.from(p.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Mute', 'Hang up', 'Open call screen']);
+    expect(p.textContent).not.toMatch(/Allow|Deny|Approve|Review/);
+  });
+
+  it('is not shown with no call', async () => {
+    render(<App initialView={false} />);
+    await waitFor(() => expect(useVoiceCallStore.getState().flag).toBe(true));
+    expect(pill()).toBeNull();
   });
 });

@@ -313,3 +313,16 @@ describe('structured composer accessibility and paste', () => {
     expect(box().querySelector('li')).toHaveTextContent('saved');
   });
 });
+
+describe('Composer call button slot (#5161)', () => {
+  it.each([false, true])('shows the given call button just before Send (running: %s), and none without one', (running) => {
+    const { unmount } = render(<Harness running={running} callButton={<button type="button" aria-label="Start voice call" data-testid="call" />} />);
+    const call = screen.getByTestId('call');
+    const send = screen.getByTestId(running ? 'chat-send-primary' : 'chat-send');
+    expect(call.parentElement).toBe(send.parentElement);
+    expect(call.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    unmount();
+    render(<Harness running={running} />);
+    expect(screen.queryByTestId('call')).toBeNull();
+  });
+});

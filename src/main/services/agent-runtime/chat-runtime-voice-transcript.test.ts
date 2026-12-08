@@ -20,7 +20,8 @@ import { ChatAgentRuntime } from './chat-runtime';
 import { FakeChatDriver } from './fake-chat-driver';
 import { removeAllChatEventListeners } from './chat-event-bus';
 import {
-  VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PENDING_MAX_CHARS,
+  VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PENDING_MAX_CHARS, VOICE_TRANSCRIPT_PART_MAX_CHARS,
+  voiceTranscriptBlocks,
 } from './voice-call-transcript';
 
 async function flush(times = 10): Promise<void> {
@@ -31,7 +32,7 @@ const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'p
 const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
 const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?\n${VOICE_TRANSCRIPT_END}`;
-const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK };
+const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK, contextOnly: true };
 
 let runtime: ChatAgentRuntime | undefined;
 afterEach(async () => {
@@ -63,6 +64,34 @@ const sentTexts = (driver: FakeChatDriver) => driver.last.sent.map((s) => s.cont
 const userMessages = () => transcript.filter((e): e is Extract<ChatEvent, { type: 'user_message' }> => e.type === 'user_message');
 
 describe('the voice call transcript reaches the model once, in front of a person\'s message', () => {
+  it('structurally marked transcript parts reach the model but never become user bubbles', async () => {
+    const { driver, runtime: rt } = await open();
+    const text = 'a'.repeat(VOICE_TRANSCRIPT_PART_MAX_CHARS + 10);
+    rt.addVoiceTranscript('person', text);
+    const context = voiceTranscriptBlocks([{ speaker: 'person', text }]);
+    expect(context.length).toBeGreaterThan(1);
+    await rt.sendMessage('What happened?', { source: 'user', delivery: 'prompt' });
+    expect(driver.last.sent[0].content).toEqual([...context, { type: 'text', text: 'What happened?' }]);
+    expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'What happened?' }]]);
+    expect(context.every((block) => block.contextOnly === true)).toBe(true);
+  });
+
+  it('ignores a caller\'s contextOnly flag and shows its text as normal bubbles, including while queued', async () => {
+    const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
+    const context: ContentBlock[] = [{ type: 'text', text: 'Caller text', contextOnly: true }];
+    const visible: ContentBlock[] = [{ type: 'text', text: 'Caller text' }];
+    await rt.sendMessage(context, { source: 'user', delivery: 'prompt' });
+    driver.last.emit(TURN_STARTED);
+    await flush();
+    await rt.sendMessage([...context, { type: 'text', text: 'Follow up' }], { source: 'voice', delivery: 'queued' });
+    expect(rt.getPendingSnapshot().queuedMessages.map((m) => m.text)).toEqual(['Caller text\nFollow up']);
+    expect(userMessages().map((e) => e.data.content)).toEqual([visible, [...visible, { type: 'text', text: 'Follow up' }]]);
+    driver.last.emit(TURN_ENDED);
+    await flush();
+    expect(driver.last.sent.map((s) => s.content)).toEqual([visible, [...visible, { type: 'text', text: 'Follow up' }]]);
+    expect(userMessages().map((e) => e.data.content)).toEqual([visible, [...visible, { type: 'text', text: 'Follow up' }]]);
+  });
+
   it('a typed message after a call the voice answered itself carries the transcript once', async () => {
     const { driver, runtime: rt } = await open();
     heardAndSaid(rt);
