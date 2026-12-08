@@ -1,12 +1,13 @@
 /**
- * The indicator's geometry, as pure functions of the clock and layout: the
- * cosmic dust (seeded, with a curl flow and depth parallax), the identity
- * waveform ring, and the state ripples. The component only draws what these
- * return.
+ * The indicator's geometry (#5173), as pure functions of the clock and the
+ * layout, per the shared contract §3 and §5: seeded dust on Keplerian orbits
+ * advected by a divergence-free curl flow, in bg/mid/fg depth layers; the
+ * bar waveform with peak-hold ticks; the state ripples; and the radial fade
+ * that brings every alpha to 0 by r = 0.88.
  */
-import { STATE_MOTION, type IndicatorLayout, type IndicatorState } from './indicator-state';
+import { cloudScale, type IndicatorClock, type IndicatorLayout, type IndicatorState } from './indicator-state';
 
-/** A small seeded random source (mulberry32): the same seed gives the same dust and waveform every call. */
+/** mulberry32: seeded once; nothing per frame uses Math.random(). */
 export function seededRandom(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -18,144 +19,171 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
+export const DEFAULT_SEED = 1208;
+
+export type DustLayer = 'bg' | 'mid' | 'fg';
+export const LAYER_DEPTH: Readonly<Record<DustLayer, number>> = Object.freeze({ bg: 0.25, mid: 0.6, fg: 1 });
+
 export interface DustMote {
-  /** Starting angle around the centre, radians. */
-  angle: number;
-  /** Distance as a fraction of the space between the ring and the outer edge, 0..1. */
-  band: number;
-  /** 0 far .. 1 near: near motes are larger, brighter and move more (parallax). */
-  depth: number;
-  /** Radius in CSS pixels at depth 1. */
+  theta0: number;
+  /** Orbit radius, in NDC. */
+  r: number;
+  /** keplerK = (0.14 / r^1.5) × (0.85 + 0.30 × jitter). */
+  kepler: number;
+  layer: DustLayer;
+  /** Sprite radius at depth 1, as a fraction of the half-width. */
   size: number;
-  /** Uses the accent colour instead of the primary. */
-  accent: boolean;
+  /** Which sprite it is stamped with. */
+  tint: 'deep' | 'primary' | 'flare';
 }
 
-/** Fine dust: many small motes. Fewer on small indicators, so it stays fine rather than crowded. */
-export function dustCount(size: number): number {
-  return Math.max(60, Math.min(420, Math.round(size * 1.4)));
-}
+/** Particle counts: the contract's tier targets (targets, not measured GPU acceptance), and never more. */
+export const TIER_PARTICLES: Readonly<Record<IndicatorLayout['tier'], number>> = Object.freeze({ S: 320, M: 900, L: 1600 });
 
-export function seedDust(seed: number, count: number): DustMote[] {
-  const rand = seededRandom(seed ^ 0x9e3779b9);
+export function dustFor(layout: IndicatorLayout, seed: number): DustMote[] {
+  const rand = seededRandom(seed);
+  const n = TIER_PARTICLES[layout.tier];
+  const inner = layout.sanctuaryR / layout.half + 0.04;
+  const outer = 0.8;
   const motes: DustMote[] = [];
-  for (let i = 0; i < count; i++) {
-    const depth = rand();
+  for (let i = 0; i < n; i++) {
+    const pick = rand();
+    const layer: DustLayer = pick < 0.5 ? 'bg' : pick < 0.85 ? 'mid' : 'fg';
+    // Denser near the sanctuary, thinning into the void.
+    const r = inner + Math.pow(rand(), 1.5) * (outer - inner);
+    const jitter = rand();
+    const t = rand();
     motes.push({
-      angle: rand() * Math.PI * 2,
-      // More dust close to the ring, thinning out into the void.
-      band: Math.pow(rand(), 1.6),
-      depth,
-      size: 0.35 + rand() * 0.9,
-      accent: rand() < 0.35 - depth * 0.2,
+      theta0: rand() * Math.PI * 2,
+      r,
+      kepler: (0.14 / Math.pow(r, 1.5)) * (0.85 + 0.3 * jitter),
+      layer,
+      size: (layer === 'fg' ? 0.018 : layer === 'mid' ? 0.012 : 0.009) * (0.7 + rand() * 0.6),
+      tint: layer === 'bg' ? 'deep' : t < 0.12 ? 'flare' : 'primary',
     });
   }
   return motes;
 }
 
 /**
- * A divergence-free flow (the curl of a smooth stream function), so dust
- * swirls without bunching up or thinning out. x and y are in units of the
- * outer radius; t is the integrated phase.
+ * A divergence-free flow: the curl (∂ψ/∂y, −∂ψ/∂x) of a smooth stream
+ * function ψ(x, y, phase), taken by central finite differences as the
+ * contract specifies.
  */
-export function curl(x: number, y: number, t: number): { vx: number; vy: number } {
-  // ψ = sin(1.7x + 0.6t)·cos(1.3y − 0.4t) + 0.5·sin(2.9y + 1.1x + 0.3t)
-  const a = 1.7 * x + 0.6 * t; const b = 1.3 * y - 0.4 * t; const c = 2.9 * y + 1.1 * x + 0.3 * t;
-  const dPsiDx = 1.7 * Math.cos(a) * Math.cos(b) + 0.5 * 1.1 * Math.cos(c);
-  const dPsiDy = -1.3 * Math.sin(a) * Math.sin(b) + 0.5 * 2.9 * Math.cos(c);
-  return { vx: dPsiDy, vy: -dPsiDx };
+export function streamFn(x: number, y: number, t: number): number {
+  return Math.sin(1.7 * x + 0.6 * t) * Math.cos(1.3 * y - 0.4 * t) + 0.5 * Math.sin(2.9 * y + 1.1 * x + 0.3 * t);
+}
+
+export function curl(x: number, y: number, t: number, h = 1e-3): { vx: number; vy: number } {
+  const dy = (streamFn(x, y + h, t) - streamFn(x, y - h, t)) / (2 * h);
+  const dx = (streamFn(x + h, y, t) - streamFn(x - h, y, t)) / (2 * h);
+  return { vx: dy, vy: -dx };
+}
+
+/**
+ * Alpha falloff so nothing glows past r = 0.88: 1 inside, easing to exactly
+ * 0 at `edge` (the containment radius less the sprite's own radius).
+ */
+export function radialFade(d: number, edge: number, band: number): number {
+  if (d >= edge) return 0;
+  if (d <= edge - band) return 1;
+  const x = (edge - d) / band;
+  return x * x * (3 - 2 * x);
 }
 
 export interface MoteFrame { x: number; y: number; r: number; alpha: number }
 
-/**
- * Where a mote is this frame. It orbits slowly (near motes faster, for
- * parallax) and is pushed along the curl flow by an amount that grows with
- * the state's dust speed. `drift` is the integrated phase scaled by the
- * state's dust speed; under Reduce Motion it stops, and the dust holds still.
- */
-export function moteAt(m: DustMote, layout: IndicatorLayout, drift: number, rotation: number): MoteFrame {
-  const inner = layout.ringR * 1.12;
-  const span = Math.max(0, layout.outerR - inner);
-  const parallax = 0.35 + m.depth * 0.65;
-  const theta = m.angle + rotation * parallax + drift * 0.05 * parallax;
-  const baseR = inner + m.band * span;
-  const bx = Math.cos(theta) * baseR; const by = Math.sin(theta) * baseR;
-  const flow = curl(bx / layout.outerR, by / layout.outerR, drift * 0.35 + m.angle);
-  const push = span * 0.08 * parallax;
-  let x = bx + flow.vx * push; let y = by + flow.vy * push;
-  const r = m.size * (0.5 + m.depth * 0.8) * Math.max(0.6, layout.size / 320);
-  // Kept inside the outer edge, whatever the flow does.
-  const d = Math.hypot(x, y);
-  const max = Math.max(0, layout.outerR - r);
-  if (d > max && d > 0) { x = (x / d) * max; y = (y / d) * max; }
-  return { x: layout.cx + x, y: layout.cy + y, r, alpha: 0.18 + m.depth * 0.55 };
+/** Where a mote is this frame, in CSS pixels. Its alpha is 0 if any part of it would reach past r = 0.88. */
+export function moteAt(m: DustMote, L: IndicatorLayout, clock: IndicatorClock, corona = 1): MoteFrame {
+  const depth = LAYER_DEPTH[m.layer];
+  const theta = m.theta0 + m.kepler * clock.orbitPhase + clock.yawPhase * (0.3 + 0.7 * depth);
+  const rr = m.r * cloudScale(clock);
+  const bx = Math.cos(theta) * rr; const by = Math.sin(theta) * rr;
+  const flow = curl(bx, by, clock.fluidPhase);
+  const push = 0.035 * depth * clock.motionAmp;
+  const x = bx + flow.vx * push; const y = by + flow.vy * push;
+  const spriteR = m.size * L.half * (0.6 + 0.4 * depth);
+  const d = Math.hypot(x, y) * L.half;
+  const fade = radialFade(d, L.outerR - spriteR, L.half * 0.14);
+  const outer = m.r > 0.55 ? corona : 1;
+  return { x: L.cx + x * L.half, y: L.cy + y * L.half, r: spriteR, alpha: (0.22 + 0.6 * depth) * fade * outer };
 }
 
-/** The identity waveform: three harmonics chosen by the seed. The same agent always has the same shape. */
-export interface IdentityShape { harmonics: Array<{ k: number; amp: number; offset: number }> }
-
-export function identityShape(seed: number): IdentityShape {
-  const rand = seededRandom(seed);
-  const ks = new Set<number>();
-  while (ks.size < 3) ks.add(2 + Math.floor(rand() * 7));
-  const harmonics = [...ks].map((k, i) => ({ k, amp: [1, 0.6, 0.35][i], offset: rand() * Math.PI * 2 }));
-  return { harmonics };
+/** The identity profile: a symmetric, seeded multiplier per bar, so the same agent has the same waveform shape. */
+export function barProfile(bars: number, seed: number): number[] {
+  const rand = seededRandom(seed ^ 0x5bd1e995);
+  const halfN = Math.ceil(bars / 2);
+  const side = Array.from({ length: halfN }, (_, i) => {
+    const centre = 1 - (i / Math.max(1, halfN - 1)) * 0.45;
+    return centre * (0.8 + rand() * 0.2);
+  });
+  // Mirror around the centre bar.
+  return Array.from({ length: bars }, (_, i) => side[Math.abs(i - Math.floor(bars / 2))]);
 }
 
-/** The shape's value at angle θ, normalised to -1..1. Moves with the phase, never with time directly. */
-export function shapeAt(shape: IdentityShape, theta: number, phase: number): number {
-  let v = 0; let total = 0;
-  for (const [i, h] of shape.harmonics.entries()) {
-    // Each harmonic travels at its own speed, so the ring ripples instead of turning rigidly.
-    v += h.amp * Math.sin(h.k * theta + h.offset + phase * (1 + i * 0.5));
-    total += h.amp;
-  }
-  return total > 0 ? v / total : 0;
+/** The waveform this frame: each bar's half-height (0..1) and its peak-hold tick. */
+export interface Bars { heights: number[]; peaks: number[] }
+
+export const TAU_BAR = 0.055;
+export const TAU_PEAK = 0.48;
+
+export function emptyBars(n: number): Bars {
+  return { heights: Array(n).fill(0), peaks: Array(n).fill(0) };
 }
 
-/** The waveform ring's radius at θ, for a state and an eased level 0..1. Never beyond the layout's reach. */
-export function waveRadius(layout: IndicatorLayout, shape: IdentityShape, state: IndicatorState, level: number, theta: number, phase: number): number {
-  const m = STATE_MOTION[state];
-  const amount = m.waveFloor + m.waveReach * Math.min(1, Math.max(0, level));
-  // Speaking swells outward only; listening and the quiet states move both ways around the ring.
-  const v = shapeAt(shape, theta, phase);
-  const swing = state === 'speak' ? (v + 1) / 2 : v;
-  return layout.ringR * (1 + amount * swing);
+/** What each bar aims for: the amplitude through the profile, moving per state (listen nimble, think a travelling wave, speak swelling). */
+export function barTargets(state: IndicatorState, amp: number, profile: number[], clock: IndicatorClock): number[] {
+  const n = profile.length;
+  return profile.map((p, i) => {
+    const x = i - (n - 1) / 2;
+    let wave: number;
+    if (state === 'think') wave = 0.6 + 0.4 * Math.sin(clock.thinkPhase * 2 - x * 0.8);
+    else if (state === 'listen') wave = 0.7 + 0.3 * Math.sin(clock.fluidPhase * 3.1 + i * 1.7);
+    else if (state === 'speak') wave = 0.75 + 0.25 * Math.sin(clock.fluidPhase * 2.3 + Math.abs(x) * 0.9);
+    else wave = 0.85 + 0.15 * Math.sin(clock.thinkPhase + x * 0.5);
+    return Math.min(1, amp * p * wave);
+  });
 }
 
-/** How ripples look in each state, so they differ by shape as well as direction. */
-export const RIPPLE_STYLE: Readonly<Record<IndicatorState, { count: number; dash: number[] } | null>> = Object.freeze({
+/** Ease bars toward their targets (τ 0.055 s) and decay peak ticks (τ 0.48 s), by real time. A flat target (muted) wins at once. */
+export function stepBars(prev: Bars, targets: number[], realDt: number, flat: boolean): Bars {
+  if (flat) return emptyBars(targets.length);
+  const k = realDt > 0 ? 1 - Math.exp(-realDt / TAU_BAR) : 0;
+  const decay = realDt > 0 ? Math.exp(-realDt / TAU_PEAK) : 1;
+  const heights = targets.map((t, i) => (prev.heights[i] ?? 0) + (t - (prev.heights[i] ?? 0)) * k);
+  const peaks = heights.map((h, i) => Math.max(h, (prev.peaks[i] ?? 0) * decay));
+  return { heights, peaks };
+}
+
+/** How ripples look per state, so states differ by shape and direction, not colour. */
+export const RIPPLE_STYLE: Readonly<Record<IndicatorState, { count: number; dash: number[]; dir: -1 | 1 } | null>> = Object.freeze({
   idle: null,
   think: null,
-  // Listening: dashed rings drawing in toward the picture.
-  listen: { count: 3, dash: [2, 5] },
+  // Listening: dashed reception rings drawing in.
+  listen: { count: 3, dash: [2, 5], dir: -1 },
   // Speaking: solid rings spreading out.
-  speak: { count: 3, dash: [] },
+  speak: { count: 3, dash: [], dir: 1 },
 });
 
 export interface Ripple { r: number; alpha: number }
 
-/**
- * The state's ripples this frame. Their position comes from the integrated
- * phase, so they keep moving smoothly through a state change, and stop (but
- * still show, in place) under Reduce Motion.
- */
-export function ripplesAt(layout: IndicatorLayout, state: IndicatorState, phase: number, level: number, muted = false): Ripple[] {
+/** A ripple's stroke width, as a fraction of the half-width. */
+export const RIPPLE_LINE_NDC = 0.008;
+
+/** The state's ripples, positioned by the integrated orbit phase. None while listening muted. All fade to 0 before r = 0.88. */
+export function ripplesAt(L: IndicatorLayout, state: IndicatorState, clock: IndicatorClock, muted: boolean): Ripple[] {
   const style = RIPPLE_STYLE[state];
-  const dir = STATE_MOTION[state].ripple;
-  // Muted: nothing is listening to the mic, so nothing draws in.
-  if (!style || dir === 0 || (state === 'listen' && muted)) return [];
-  const near = layout.ringR * 1.08;
-  const far = layout.outerR * 0.96;
-  const travel = phase / (Math.PI * 2) * 0.6;
+  if (!style || (state === 'listen' && muted)) return [];
+  const near = L.sanctuaryR * 1.05;
+  const far = L.outerR * 0.97;
+  const travel = clock.orbitPhase * 0.12;
   const out: Ripple[] = [];
   for (let i = 0; i < style.count; i++) {
     const f = (((travel + i / style.count) % 1) + 1) % 1;
-    // Outward: from the ring to the edge, fading as it goes. Inward: from the edge to the ring, brightening as it arrives.
-    const r = dir > 0 ? near + f * (far - near) : far - f * (far - near);
-    const fade = dir > 0 ? 1 - f : f;
-    out.push({ r, alpha: (0.12 + 0.4 * Math.min(1, Math.max(0, level))) * fade });
+    const r = style.dir > 0 ? near + f * (far - near) : far - f * (far - near);
+    // The stroke's own half-width (RIPPLE_LINE_NDC) is kept inside too.
+    const fade = radialFade(r, L.outerR - RIPPLE_LINE_NDC * L.half, L.half * 0.2);
+    out.push({ r, alpha: (0.1 + 0.35 * clock.envSlow) * fade * (style.dir > 0 ? 1 - f * 0.6 : 0.4 + f * 0.6) });
   }
   return out;
 }

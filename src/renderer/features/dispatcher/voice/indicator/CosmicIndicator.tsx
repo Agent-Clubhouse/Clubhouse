@@ -1,23 +1,33 @@
 /**
- * The call indicator (#5173, "cosmic v1"): the profile picture in an orbital
- * void, with fine dust swirling on a curl flow at several depths, a subtle
- * glow, and the agent's identity waveform around it.
+ * The call indicator (#5173, cosmic v1), per docs/contracts/voice-indicator-cosmic-v1.md:
+ * the profile picture (or initials) and the bar waveform in a dark
+ * sanctuary, inside a layered dust cloud on Keplerian orbits with curl
+ * advection, in an orbital void.
  *
- * Canvas 2D: a few hundred small circles and one 160-point path a frame is
- * well inside its budget, it needs no shader compile or context-loss
- * handling, and it degrades to nothing (not an error) where there is no
- * canvas. All motion rules live in the pure modules beside it.
+ * Canvas 2D, not WebGL: the contract's Canvas2D path (three pre-rendered
+ * soft sprites per palette, stamped additively) meets the look without a
+ * shader pipeline, context-loss handling or a GPU-only failure mode, and it
+ * degrades to an empty box where there is no canvas. Motion rules live in
+ * the pure modules beside it.
  *
- * States, told apart without colour: idle/think breathe quietly (think also
- * turns slowly); listen draws dashed ripples in toward the picture; speak
- * sends solid ripples out and swells the waveform. Muted: no ripples and a
- * flat, dashed ring. Reduce Motion: the dust and ripples hold still and the
- * shapes alone show the state; it redraws a few times a second.
+ * States, apart from colour: idle breathes; think runs a travelling wave
+ * through the bars; listen draws dashed rings in and the cloud tightens;
+ * speak sends solid rings out and the cloud swells. Muted listening is a
+ * flat line with a slash and a dimmed corona; speaking ignores the mic
+ * mute. The ARIA label names the state. Reduce Motion: ≤12 fps at 0.22×
+ * speed. Hidden: no frames, and the clock pauses.
  */
 import { useEffect, useMemo, useRef } from 'react';
-import { createClock, layoutFor, stepClock, type IndicatorClock, type IndicatorLayout, type IndicatorProps, type IndicatorState } from './indicator-state';
-import { identitySeed, isLocalPicture, paletteFromColor, paletteFromPixels, rgbCss, type IndicatorPalette } from './indicator-palette';
-import { dustCount, identityShape, moteAt, ripplesAt, RIPPLE_STYLE, seedDust, waveRadius, type DustMote, type IdentityShape } from './indicator-field';
+import {
+  coronaAlpha, createClock, layoutFor, stepClock, suspendClock, waveAmplitude,
+  type IndicatorClock, type IndicatorLayout, type IndicatorProps, type IndicatorState,
+} from './indicator-state';
+import { identitySeed, isLocalPicture, paletteCacheKey, paletteFromColor, paletteFromPixels, pictureCacheKey, rgbCss, SAMPLE_SIZE } from './indicator-palette';
+import {
+  DEFAULT_SEED, RIPPLE_LINE_NDC, RIPPLE_STYLE, barProfile, barTargets, dustFor, emptyBars, moteAt, ripplesAt, stepBars,
+  type Bars, type DustMote,
+} from './indicator-field';
+import { backingSize, createPaletteStore, makeSprites, type PaletteEntry } from './indicator-resources';
 
 const LABELS: Record<IndicatorState, string> = {
   idle: 'Voice call: waiting',
@@ -26,54 +36,63 @@ const LABELS: Record<IndicatorState, string> = {
   speak: 'Voice call: speaking',
 };
 
-export function indicatorLabel(state: IndicatorState, muted: boolean): string {
-  return state === 'listen' && muted ? 'Voice call: muted' : LABELS[state];
+export function indicatorLabel(state: IndicatorState, muted: boolean, approvalPending = false): string {
+  const base = state === 'listen' && muted ? 'Voice call: muted' : LABELS[state];
+  return approvalPending ? `${base}. Something needs you in Clubhouse.` : base;
 }
 
-/** Under Reduce Motion, how often the picture is redrawn (the clock still steps every frame). */
-const REDUCED_REDRAW_MS = 250;
-const WAVE_POINTS = 160;
-/** The picture is sampled at this size for its palette. */
-const SAMPLE = 32;
-
 export interface CosmicIndicatorProps extends IndicatorProps {
-  /** What makes the waveform this agent's own, e.g. its id. Defaults to the colour. */
+  /** What makes the waveform this agent's own, e.g. its id. */
   identity?: string;
+  /** uint32 PRNG seed for the dust (contract default 1208). */
+  seed?: number;
   className?: string;
 }
 
-interface Scene {
-  layout: IndicatorLayout;
-  dpr: number;
-  dust: DustMote[];
-}
+interface Scene { layout: IndicatorLayout; scale: number; dust: DustMote[]; profile: number[] }
+
+const createCanvas = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
 export function CosmicIndicator(props: CosmicIndicatorProps) {
-  const { state, muted, picture, fallbackColor, identity, className } = props;
+  const { state, muted, approvalPending, picture, fallbackColor, highContrast = false, identity, seed = DEFAULT_SEED, className } = props;
   const box = useRef<HTMLDivElement | null>(null);
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const latest = useRef(props);
   latest.current = props;
-  const palette = useRef<IndicatorPalette>(paletteFromColor(fallbackColor));
+  const store = useRef(createPaletteStore());
+  const entry = useRef<PaletteEntry | null>(null);
   const image = useRef<HTMLImageElement | null>(null);
-  const seed = useMemo(() => identitySeed(identity ?? fallbackColor), [identity, fallbackColor]);
-  const shape = useMemo<IdentityShape>(() => identityShape(seed), [seed]);
+  const identitySeedValue = useMemo(() => identitySeed(identity ?? fallbackColor), [identity, fallbackColor]);
+  const pictureKey = useMemo(() => (isLocalPicture(picture) ? pictureCacheKey(picture) : null), [picture]);
 
-  // The palette and the picture: local only. Anything else keeps the agent colour.
+  // Everything cached is released when the indicator goes away.
+  useEffect(() => { const s = store.current; return () => { s.clear(); entry.current = null; }; }, []);
+
+  // The palette: from the cache by all four key parts, else computed locally once.
   useEffect(() => {
-    palette.current = paletteFromColor(fallbackColor);
+    const s = store.current;
+    const remember = (key: string, palette: PaletteEntry['palette']) => {
+      const made: PaletteEntry = { palette, sprites: safeSprites(palette) };
+      s.set(key, made);
+      return made;
+    };
+    const colorKey = paletteCacheKey(null, fallbackColor, highContrast);
+    const colorEntry = s.get(colorKey) ?? remember(colorKey, paletteFromColor(fallbackColor, highContrast));
     image.current = null;
-    if (!isLocalPicture(picture)) return;
+    if (!pictureKey || !isLocalPicture(picture)) { entry.current = colorEntry; return; }
+    const key = paletteCacheKey(pictureKey, fallbackColor, highContrast);
+    const cached = s.get(key);
+    entry.current = cached ?? colorEntry;
     let live = true;
     const img = new Image();
     img.onload = () => {
       if (!live) return;
       image.current = img;
-      palette.current = pixelsOf(img, fallbackColor);
+      if (!cached) entry.current = remember(key, sample(img, fallbackColor, highContrast));
     };
     img.src = picture;
     return () => { live = false; img.onload = null; };
-  }, [picture, fallbackColor]);
+  }, [picture, pictureKey, fallbackColor, highContrast]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -81,130 +100,221 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
     const ctx = el?.getContext('2d') ?? null;
     if (!el || !host || !ctx) return;
     let scene: Scene | null = null;
-    let clock: IndicatorClock = createClock(latest.current.state);
-    let lastDraw = -Infinity;
+    let clock: IndicatorClock = createClock(latest.current.state, latest.current.reducedMotion);
+    let bars: Bars = emptyBars(9);
     let frame = 0;
+    let running = false;
 
     const resize = () => {
       const rect = host.getBoundingClientRect();
       const layout = layoutFor(rect.width, rect.height);
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      el.width = Math.max(1, Math.floor(rect.width * dpr));
-      el.height = Math.max(1, Math.floor(rect.height * dpr));
-      scene = layout ? { layout, dpr, dust: seedDust(seed, dustCount(layout.size)) } : null;
-      lastDraw = -Infinity;
+      const backing = backingSize(rect.width, rect.height, window.devicePixelRatio || 1);
+      el.width = backing.width; el.height = backing.height;
+      scene = layout ? { layout, scale: backing.scale, dust: dustFor(layout, seed), profile: barProfile(layout.bars, identitySeedValue) } : null;
+      if (scene && bars.heights.length !== scene.layout.bars) bars = emptyBars(scene.layout.bars);
     };
-    resize();
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
-    observer?.observe(host);
-
     const tick = (now: number) => {
       const p = latest.current;
-      // The clock steps every frame, under Reduce Motion too, so its elapsed time is real time.
-      clock = stepClock(clock, now, p);
-      if (!p.reducedMotion || now - lastDraw >= REDUCED_REDRAW_MS) {
-        lastDraw = now;
-        if (scene) draw(ctx, scene, clock, p, palette.current, image.current, shape);
-        else ctx.clearRect(0, 0, el.width, el.height);
+      const next = stepClock(clock, now, p);
+      // A frame Reduce Motion skips: nothing moves and nothing is drawn.
+      if (next !== clock) {
+        const realDt = next.realClock - clock.realClock;
+        clock = next;
+        if (scene) {
+          const flat = p.state === 'listen' && p.muted;
+          bars = stepBars(bars, barTargets(p.state, waveAmplitude(clock, p), scene.profile, clock), realDt, flat);
+          draw(ctx, scene, clock, bars, p, entry.current, image.current);
+        } else {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.clearRect(0, 0, el.width, el.height);
+        }
       }
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => { cancelAnimationFrame(frame); observer?.disconnect(); };
-  }, [seed, shape]);
+    const start = () => { if (!running) { running = true; frame = requestAnimationFrame(tick); } };
+    // Hidden: no frames at all, and the clock re-anchors on return with no catch-up.
+    const stop = () => { if (running) { running = false; cancelAnimationFrame(frame); clock = suspendClock(clock); } };
+    const onVisibility = () => { if (document.hidden) stop(); else start(); };
+
+    resize();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+    observer?.observe(host);
+    document.addEventListener('visibilitychange', onVisibility);
+    if (!document.hidden) start();
+    return () => { stop(); observer?.disconnect(); document.removeEventListener('visibilitychange', onVisibility); };
+  }, [seed, identitySeedValue]);
 
   return (
     <div
       ref={box}
       role="img"
-      aria-label={indicatorLabel(state, muted)}
+      aria-label={indicatorLabel(state, muted, approvalPending)}
       data-testid="cosmic-indicator"
       data-state={state}
       data-muted={muted ? 'true' : 'false'}
-      className={`relative w-full h-full min-w-0 min-h-0 overflow-hidden ${className ?? ''}`}
+      className={`relative w-full max-w-full aspect-square min-w-0 min-h-0 overflow-hidden ${className ?? ''}`}
     >
       <canvas ref={canvas} className="absolute inset-0 w-full h-full" aria-hidden="true" />
     </div>
   );
 }
 
-function pixelsOf(img: HTMLImageElement, fallbackColor: string): IndicatorPalette {
+function safeSprites(palette: PaletteEntry['palette']): PaletteEntry['sprites'] {
   try {
-    const c = document.createElement('canvas');
-    c.width = SAMPLE; c.height = SAMPLE;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return paletteFromColor(fallbackColor);
-    ctx.drawImage(img, 0, 0, SAMPLE, SAMPLE);
-    return paletteFromPixels(ctx.getImageData(0, 0, SAMPLE, SAMPLE).data, fallbackColor);
+    return makeSprites(palette, createCanvas);
   } catch {
-    // telemetry-exempt: a picture that can't be read keeps the agent colour's palette.
-    return paletteFromColor(fallbackColor);
+    // telemetry-exempt: without sprites the dust is drawn as plain dots.
+    return null;
+  }
+}
+
+function sample(img: HTMLImageElement, fallbackColor: string, highContrast: boolean) {
+  try {
+    const c = createCanvas(SAMPLE_SIZE, SAMPLE_SIZE);
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return paletteFromColor(fallbackColor, highContrast);
+    ctx.drawImage(img, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+    const data = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
+    // The sample canvas is let go at once: only the palette is kept.
+    c.width = 0; c.height = 0;
+    return paletteFromPixels(data, fallbackColor, highContrast);
+  } catch {
+    // telemetry-exempt: an unreadable picture keeps the agent colour's palette.
+    return paletteFromColor(fallbackColor, highContrast);
   }
 }
 
 function draw(
-  ctx: CanvasRenderingContext2D, scene: Scene, clock: IndicatorClock, p: IndicatorProps,
-  pal: IndicatorPalette, img: HTMLImageElement | null, shape: IdentityShape,
+  ctx: CanvasRenderingContext2D, scene: Scene, clock: IndicatorClock, bars: Bars, p: IndicatorProps,
+  entry: PaletteEntry | null, img: HTMLImageElement | null,
 ) {
-  const { layout: L, dpr } = scene;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, ctx.canvas.width / dpr, ctx.canvas.height / dpr);
+  const { layout: L, scale } = scene;
+  const pal = entry?.palette ?? paletteFromColor(p.fallbackColor, p.highContrast);
+  const sprites = entry?.sprites ?? null;
+  const mutedListen = p.state === 'listen' && p.muted;
+  ctx.setTransform(scale, 0, 0, scale, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
 
-  // The void: a dark disc, and two faint orbits.
-  ctx.fillStyle = rgbCss(pal.void);
+  // The void: black, fading to clear before r = 0.88 so there is no edge.
+  const v = ctx.createRadialGradient(L.cx, L.cy, 0, L.cx, L.cy, L.outerR);
+  v.addColorStop(0, 'rgba(0, 0, 0, 0.94)');
+  v.addColorStop(0.8, 'rgba(0, 0, 0, 0.7)');
+  v.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = v;
   ctx.beginPath(); ctx.arc(L.cx, L.cy, L.outerR, 0, Math.PI * 2); ctx.fill();
-  ctx.lineWidth = 1;
-  for (const f of [0.78, 0.94]) {
-    ctx.strokeStyle = rgbCss(pal.accent, 0.06);
-    ctx.beginPath(); ctx.arc(L.cx, L.cy, L.outerR * f, 0, Math.PI * 2); ctx.stroke();
-  }
 
-  // Dust, far motes first so near ones sit on top.
+  // Dust, stamped additively from the palette's soft sprites.
+  const corona = coronaAlpha(clock);
+  ctx.globalCompositeOperation = 'lighter';
   for (const m of scene.dust) {
-    const at = moteAt(m, L, clock.phase, clock.rotation);
-    ctx.fillStyle = rgbCss(m.accent ? pal.accent : pal.primary, at.alpha);
-    ctx.beginPath(); ctx.arc(at.x, at.y, at.r, 0, Math.PI * 2); ctx.fill();
+    const at = moteAt(m, L, clock, corona);
+    if (at.alpha <= 0) continue;
+    ctx.globalAlpha = Math.min(1, at.alpha);
+    const s = sprites?.[m.tint];
+    if (s && s.width > 0) {
+      ctx.drawImage(s as CanvasImageSource, at.x - at.r, at.y - at.r, at.r * 2, at.r * 2);
+    } else {
+      ctx.fillStyle = rgbCss(m.tint === 'deep' ? pal.deep : m.tint === 'flare' ? pal.flare : pal.primary);
+      ctx.beginPath(); ctx.arc(at.x, at.y, at.r * 0.5, 0, Math.PI * 2); ctx.fill();
+    }
   }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
 
   // Ripples: dashed and drawing in while listening, solid and spreading while speaking.
-  const style = RIPPLE_STYLE[p.state];
-  ctx.setLineDash(style?.dash ?? []);
-  ctx.lineWidth = Math.max(1, L.size * 0.004);
-  for (const r of ripplesAt(L, p.state, clock.phase, clock.level, p.muted)) {
-    ctx.strokeStyle = rgbCss(pal.accent, r.alpha);
+  ctx.setLineDash(RIPPLE_STYLE[p.state]?.dash ?? []);
+  ctx.lineWidth = Math.max(1, RIPPLE_LINE_NDC * L.half);
+  for (const r of ripplesAt(L, p.state, clock, p.muted)) {
+    ctx.strokeStyle = rgbCss(pal.secondary, r.alpha);
     ctx.beginPath(); ctx.arc(L.cx, L.cy, r.r, 0, Math.PI * 2); ctx.stroke();
   }
-
-  // The identity waveform. Muted while listening: dashed and flat.
-  const mutedListen = p.state === 'listen' && p.muted;
-  ctx.setLineDash(mutedListen ? [3, 4] : []);
-  ctx.lineWidth = Math.max(1.25, L.size * 0.009);
-  ctx.strokeStyle = rgbCss(pal.primary, mutedListen ? 0.45 : 0.9);
-  ctx.beginPath();
-  for (let i = 0; i <= WAVE_POINTS; i++) {
-    const theta = (i / WAVE_POINTS) * Math.PI * 2 + clock.rotation;
-    const r = mutedListen ? L.ringR : waveRadius(L, shape, p.state, clock.level, theta, clock.phase);
-    const x = L.cx + Math.cos(theta) * r; const y = L.cy + Math.sin(theta) * r;
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  }
-  ctx.closePath(); ctx.stroke();
   ctx.setLineDash([]);
 
-  // A subtle glow just around the picture, a little brighter with the level.
-  const glow = ctx.createRadialGradient(L.cx, L.cy, L.pictureR * 0.95, L.cx, L.cy, L.pictureR * 1.3);
-  glow.addColorStop(0, rgbCss(pal.glow, 0.18 + clock.level * 0.12));
-  glow.addColorStop(1, rgbCss(pal.glow, 0));
-  ctx.fillStyle = glow;
-  ctx.beginPath(); ctx.arc(L.cx, L.cy, L.pictureR * 1.3, 0, Math.PI * 2); ctx.fill();
+  // The approval beacon: a calm amber ring, well inside the containment radius.
+  if (clock.approvalWeight > 0.01) {
+    ctx.lineWidth = Math.max(1, 0.012 * L.half);
+    ctx.strokeStyle = rgbCss(pal.attention, clock.approvalWeight * (0.25 + 0.2 * Math.sin(clock.pulsePhase)));
+    ctx.beginPath(); ctx.arc(L.cx, L.cy, L.half * 0.7, 0, Math.PI * 2); ctx.stroke();
+  }
 
-  // The picture, or a disc in the agent colour.
+  // The sanctuary: a dark aperture for the picture and waveform.
+  const sanc = ctx.createRadialGradient(L.cx, L.cy, L.sanctuaryR * 0.7, L.cx, L.cy, L.sanctuaryR);
+  sanc.addColorStop(0, 'rgba(0, 0, 0, 0.9)');
+  sanc.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = sanc;
+  ctx.beginPath(); ctx.arc(L.cx, L.cy, L.sanctuaryR, 0, Math.PI * 2); ctx.fill();
+
+  // A subtle glow just around the picture.
+  const glow = ctx.createRadialGradient(L.cx, L.pictureCy, L.pictureR * 0.95, L.cx, L.pictureCy, L.pictureR * 1.28);
+  glow.addColorStop(0, rgbCss(pal.primary, (0.16 + 0.12 * clock.envSlow) * corona));
+  glow.addColorStop(1, rgbCss(pal.primary, 0));
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(L.cx, L.pictureCy, L.pictureR * 1.28, 0, Math.PI * 2); ctx.fill();
+
+  // The subtle harmonic trace around the picture, at 220 px and up.
+  if (L.harmonicTrace && !mutedListen) {
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = rgbCss(pal.primary, 0.35);
+    ctx.beginPath();
+    for (let i = 0; i <= 96; i++) {
+      const t = (i / 96) * Math.PI * 2;
+      const r = L.pictureR * (1.1 + 0.025 * Math.sin(5 * t + clock.fluidPhase) * (0.4 + clock.envFast));
+      const x = L.cx + Math.cos(t) * r; const y = L.pictureCy + Math.sin(t) * r;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // The picture, or initials on the agent colour.
   ctx.save();
-  ctx.beginPath(); ctx.arc(L.cx, L.cy, L.pictureR, 0, Math.PI * 2); ctx.clip();
+  ctx.beginPath(); ctx.arc(L.cx, L.pictureCy, L.pictureR, 0, Math.PI * 2); ctx.clip();
   if (img) {
-    ctx.drawImage(img, L.cx - L.pictureR, L.cy - L.pictureR, L.pictureR * 2, L.pictureR * 2);
+    ctx.drawImage(img, L.cx - L.pictureR, L.pictureCy - L.pictureR, L.pictureR * 2, L.pictureR * 2);
   } else {
-    ctx.fillStyle = rgbCss(pal.primary);
-    ctx.fillRect(L.cx - L.pictureR, L.cy - L.pictureR, L.pictureR * 2, L.pictureR * 2);
+    ctx.fillStyle = rgbCss(pal.deep);
+    ctx.fillRect(L.cx - L.pictureR, L.pictureCy - L.pictureR, L.pictureR * 2, L.pictureR * 2);
+    const letters = (p.initials ?? '').trim().slice(0, 2);
+    if (letters) {
+      ctx.fillStyle = rgbCss(pal.flare);
+      ctx.font = `600 ${Math.round(L.pictureR * 0.8)}px system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(letters, L.cx, L.pictureCy);
+    }
   }
   ctx.restore();
+
+  // The waveform: centred capsules with peak-hold ticks. Flat with a slash while listening muted.
+  const n = bars.heights.length;
+  const gap = L.waveWidth / n;
+  const barW = Math.max(2, gap * 0.5);
+  const minH = barW / 2;
+  ctx.fillStyle = rgbCss(pal.primary, mutedListen ? 0.5 : 0.95);
+  for (let i = 0; i < n; i++) {
+    const x = L.cx - L.waveWidth / 2 + gap * (i + 0.5);
+    const h = Math.max(minH, bars.heights[i] * L.waveHalfMax);
+    capsule(ctx, x - barW / 2, L.waveCy - h, barW, h * 2);
+    if (!mutedListen && bars.peaks[i] > bars.heights[i] + 0.02) {
+      const py = L.waveCy - bars.peaks[i] * L.waveHalfMax - 2;
+      ctx.fillRect(x - barW / 2, py - 1, barW, 1.5);
+    }
+  }
+  if (mutedListen) {
+    // The explicit muted cue: a slash through the flat line.
+    ctx.strokeStyle = rgbCss(pal.flare, 0.9);
+    ctx.lineWidth = Math.max(1.5, 0.014 * L.half);
+    const s = L.waveHalfMax * 0.9;
+    ctx.beginPath(); ctx.moveTo(L.cx - s, L.waveCy + s); ctx.lineTo(L.cx + s, L.waveCy - s); ctx.stroke();
+  }
+}
+
+function capsule(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+  const r = Math.min(w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  ctx.fill();
 }

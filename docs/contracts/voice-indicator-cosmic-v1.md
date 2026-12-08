@@ -42,7 +42,7 @@ Every state MUST be readable via **geometry + motion + waveform + explicit text/
 | `listen` | Gentle inward focus (`rScale ~0.94`), radial reception filaments, focused inner rim | Attentive inward curl (`orbit 0.72 + 0.35·envSlow`) | Nimble 9-bar (7-bar compact) + decaying peaks from `inputLevel`/`level` | Responsive |
 | `think` | Quiet focused orbital ring with twin soft luminous dust streams | Coherent vortex (`orbit 1.15`, `fluid 0.75`) | Smooth travelling harmonic sine phase wave | Quiet / focused |
 | `speak` | Organic radial expansion (`rScale ~1.03 + 0.06·envSlow + 0.04·envFast`), luminous inner rim & billowing dust plumes | Buoyant curl turbulence (`orbit 0.95 + 0.65·envSlow`, `fluid 0.85 + 0.90·envFast`) | Expressive symmetric bars + glowing crests + subtle ribbon from `outputLevel`/`level` | Expressive |
-| `muted` | Dims outer corona `~45%`, cools saturation; suppresses `listen` amp to `0` | Calms `listen` turbulence | Flat baseline in `listen` + explicit muted slash/icon cue | Subdued |
+| `muted` | Dims `listen` outer corona `~45%` & suppresses `listen` amp to `0`; **`speak` is unaffected by local mic mute** | Calms `listen` turbulence; `speak` motion unaffected | Flat muted baseline in `listen` (overrides alive breathing carrier) + explicit muted slash/icon cue | Subdued (`listen`) |
 | `approvalPending` | Slow breathing concentric warm-amber beacon arc strictly inside safe bounds | Calm `0.65 Hz` pulse (`pulsePhase`) | Preserves active waveform + explicit attention label | Attentive |
 
 ---
@@ -56,7 +56,7 @@ All time values are **seconds (`float64`)**; amplitudes are **`[0.0, 1.0]`**.
    - When `reducedMotion === true`, throttle draws to **`<= 12 fps`** (`minInterval = 1/12 s ≈ 83.33 ms`). **Return BEFORE updating `lastTimestamp`** so skipped frames never lose real elapsed time.
    - Clamp `realDt = clamp(elapsedSec, 0.0, 0.14)` (`0.14 s` preserves `100%` real wall time at `12 fps` while bounding stalls).
    - On hidden tab / offscreen / app background / pause: stop ticking (`0%` active draw) and set `wasSuspended = true`; on resume, re-anchor `lastTimestamp = now` with **`0.00 s` catch-up jump**.
-   - Advance `realClock += realDt` (`1.00×` wall time ALWAYS) and `visualDt = realDt * (reducedMotion ? 0.22 : 1.0)`, `visualTime += visualDt`.
+   - Advance `realClock += realDt` (`1.00×` elapsed time during active regular cadence in both normal and `<= 12 fps` reduced motion; pauses while suspended and clamps stalls to `0.14 s`) and `visualDt = realDt * (reducedMotion ? 0.22 : 1.0)`, `visualTime += visualDt`.
 3. **Frame-Rate-Invariant Smoothing (driven strictly by `realDt`, `alpha = 1 - exp(-realDt / tau)`):**
    - `envFast`: `tauAttack = 0.042 s`, `tauRelease = 0.165 s`
    - `envSlow`: `tauAttack = 0.175 s`, `tauRelease = 0.620 s`
@@ -90,7 +90,7 @@ pulsePhase = (pulsePhase + visualDt * 0.65 * TAU) % TAU;
 
 ## 4. Palette Extraction, Fallback & Caching (`indicator-palette.ts`)
 
-1. **Memoization:** Keyed strictly by `picture.cacheKey` (or `fallbackColor` when absent) + `highContrast`. Never re-sample pixels per frame.
+1. **Bounded Memoization:** Cache key MUST include **all four** dimensions: `(picture?.cacheKey ?? 'none') + '|' + fallbackColor + '|' + (highContrast ? 'hc' : 'std') + '|cosmic-v1-1208'`. Including `fallbackColor` even when `picture` is present prevents returning a stale `Agent.color` if an achromatic/unreadable picture stays mounted while `fallbackColor` changes. Back with a **bounded LRU cache** (owners choose cap, e.g. 16–32 entries; never an unbounded `Map`), and release/dispose cached offscreen dust sprites or GPU textures/framebuffers on palette eviction or component unmount. Never re-sample pixels per frame.
 2. **Extraction (local cached picture only):** Downsample to `48×48` RGBA in memory; skip `alpha < 128`; center-weighted 24-bin (`15°`) circular hue histogram (`maskW = r <= 0.75 ? 1.0 : 0.35`; `midW = (L < 0.08 || L > 0.92) ? 0.18 : 1.0`; `weight = maskW * midW * (0.12 + 0.88 * chroma^1.35)`).
 3. **Achromatic Fallback:** If `meanChroma < 0.08` or picture absent/unreadable, use `fallbackColor` (`Agent.color`) and tag `source = 'agent_color_fallback'`.
 4. **Derived Cosmic Palette Tokens (on `#000000` void):**
@@ -105,7 +105,7 @@ pulsePhase = (pulsePhase + visualDt * 0.65 * TAU) % TAU;
 ## 5. Visual Invariants vs. Configurable Quality Targets
 
 ### Must-Match Visual Invariants (Desktop & Mobile)
-- **Zero-Clipping Radial Containment:** All emissive glow gradients and billowing outer dust MUST fade smoothly to `alpha === 0` by normalized radius **`r = 0.88`** (`>= 12%` pure void margin on all 4 sides at peak `speak` `level = 1.0`). No square glow edge, no hard canvas crop, no labels overlapping artwork.
+- **Zero-Clipping Radial Containment:** All emissive glow gradients and billowing outer dust MUST fade smoothly to `alpha === 0` by normalized radius **`r = 0.88`** in NDC `[-1, 1]` (`12%` of half-width radius = `6%` of full canvas width/height margin on each of the 4 sides at peak `speak` `level = 1.0`). No square glow edge, no hard canvas crop, no labels overlapping artwork.
 - **Responsive Fit:** Fits `320px / 390px / 430px` mobile and desktop viewports cleanly (`max-width: 100%; aspect-ratio: 1/1; min-width: 0; scrollWidth <= innerWidth`).
 - **Dark Center Sanctuary:** Clear dark aperture framing Dispatcher picture/initials + luminous waveform with generous separation (zero peak-cap collision).
 - **Phase, Timebase & High-Contrast Rules:** Sections 2–4 invariants are non-negotiable across implementations.
