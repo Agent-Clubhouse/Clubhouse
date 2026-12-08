@@ -158,7 +158,12 @@ export class VoiceCall {
     this.end({ tellMain: true, error });
   }
 
-  /** Mute or unmute this call's microphone. Nothing to do when no call is on. */
+  /**
+   * Mute or unmute while a call is on. Only the microphone tracks' `enabled`
+   * changes: they stay live, the session goes on, and unmuting sends audio
+   * again. Nothing else is told. Muted while connecting, the track starts
+   * silent. Nothing to do when no call is on.
+   */
   setMuted(muted: boolean): void {
     if (this.state.phase === 'idle' || this.state.muted === muted) return;
     for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;

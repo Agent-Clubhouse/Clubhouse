@@ -28,10 +28,11 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
-import { selectNeedsAttention, selectRemoteNeedsAttention, mergeNeedsAttention } from './sidebar/treeModel';
-import { useHelperDisposeRequestStore, describeHelperDispose } from '../stores/helperDisposeRequestStore';
-import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../stores/helperStartRequestStore';
-import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
+import { selectRemoteNeedsAttention, mergeNeedsAttention } from './sidebar/treeModel';
+import { useLocalNeedsAttention } from './sidebar/useNeedsAttention';
+import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
+import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
+import { grantRequestsByAgent, useGrantRequestStore } from '../stores/grantRequestStore';
 import { useAgentDetailsStore } from '../features/agents/details/detailsStore';
 import { ShowMenu, LOCAL_HOST } from './sidebar/ShowMenu';
 import { buildNetworkProjects, linkGroupOf } from './sidebar/networkTree';
@@ -52,8 +53,7 @@ import { AppNotices } from '../features/app/AppNotices';
 import { TruncatedLabel } from '../components/TruncatedLabel';
 import { DISPATCHER_PROJECT_ID } from '../../shared/dispatcher-types';
 import { DispatcherDebugChildRows, DispatcherRow, DispatcherWorkRow, RemoteDispatcherRow } from './sidebar/DispatcherRow';
-import { useFollowedLead, useFollowerApprovals } from '../features/dispatcher/leadStore';
-import { dispatcherNeedsYouLine } from '../features/dispatcher/RemoteApprovals';
+import { useFollowedLead } from '../features/dispatcher/leadStore';
 import {
   useDispatcherDebug,
   useDispatcherDebugHelpers,
@@ -594,51 +594,14 @@ export function ChromeSidebar() {
   // A row's Recent activity counts its linked copies and its running agents on any machine (#3542).
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
-  // Helpers an orchestrator asked to dispose under "ask-everything" (#2229).
-  const pendingDisposes = useHelperDisposeRequestStore((s) => s.requests);
-  const disposeRequests = useMemo(() => {
-    const out: Record<string, { message: string; at: number }> = {};
-    for (const [helperId, pending] of Object.entries(pendingDisposes)) {
-      out[helperId] = { message: describeHelperDispose(pending), at: pending.at };
-    }
-    return out;
-  }, [pendingDisposes]);
-  // Orchestrators waiting for approval to start a helper (#2234).
-  const pendingStarts = useHelperStartRequestStore((s) => s.requests);
-  const startRequests = useMemo(() => {
-    const out: Record<string, { message: string; at: number }> = {};
-    for (const [orchestratorId, list] of Object.entries(startRequestsByOrchestrator(pendingStarts))) {
-      out[orchestratorId] = { message: describeHelperStarts(list), at: Date.parse(list[0].createdAt) || 0 };
-    }
-    return out;
-  }, [pendingStarts]);
-  // Agents asking for a Clubhouse permission (#2970).
-  const pendingGrants = useGrantRequestStore((s) => s.requests);
-  // The Dispatcher asks under the id that holds its grants; it shows on its own row (#3036).
-  const dispatcherState = useDispatcherStore((s) => s.state);
-  // Other computers' requests this computer may answer show on its Dispatcher row (#3654).
-  const followerApprovals = useFollowerApprovals();
-  const grantRequests = useMemo(() => {
-    const out: Record<string, { message: string; at: number }> = {};
-    const byAgent = grantRequestsByAgent(pendingGrants, (id) => visibleRequestAgentId(id, dispatcherState));
-    for (const [shownId, list] of Object.entries(byAgent)) {
-      out[shownId] = { message: describeGrantRequests(list), at: Date.parse(list[0].createdAt) || 0 };
-    }
-    const chatId = dispatcherState?.chatAgentId;
-    const line = chatId ? dispatcherNeedsYouLine(byAgent[chatId] ?? [], followerApprovals) : null;
-    if (chatId && line) out[chatId] = line;
-    return out;
-  }, [pendingGrants, dispatcherState, followerApprovals]);
+  // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
+  // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
+  const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
   // Needs you covers every host, so a blocked agent anywhere is one click away.
-  // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
-  const needsProjectIds = useMemo(
-    () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
-    [localProjectIds, dispatcherAgentId],
-  );
   const needs = useMemo(() => mergeNeedsAttention(
-    selectNeedsAttention(agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests),
+    localNeeds,
     selectRemoteNeedsAttention(satellites, satelliteProjects, remoteAgents, remoteDetailed),
-  ), [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
+  ), [localNeeds, satellites, satelliteProjects, remoteAgents, remoteDetailed]);
   const needsByHost = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const item of needs) counts[item.hostId ?? LOCAL_HOST] = (counts[item.hostId ?? LOCAL_HOST] ?? 0) + 1;

@@ -15,6 +15,8 @@ interface Props {
    * them. `showChat` hides the call screen (the call goes on, in the pill).
    */
   approvals?: (showChat: () => void) => ReactNode;
+  /** Told when the call screen comes up or goes, so the view can make what is behind it inert. Keep it stable. */
+  onScreenChange?: (up: boolean) => void;
   /** Tests only: the call screen's level meter and Reduce Motion. */
   levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
@@ -27,19 +29,29 @@ interface Props {
  * Expand brings this screen back. A call starts from the chat composer's call
  * button (VoiceCallButton, #5161).
  */
-export function VoiceControls({ approvals, levelDeps, reducedMotion }: Props) {
+export function VoiceControls({ approvals, onScreenChange, levelDeps, reducedMotion }: Props) {
   useEffect(() => voiceCall.attachView(), []);
   const screen = useVoiceCallStore((s) => s.screen);
   const phase = useVoiceCallStore((s) => s.call.phase);
   const mode = useVoiceCallStore((s) => s.call.mode);
   const remote = useVoiceCallStore((s) => s.call.remote);
+  const micLive = useVoiceCallStore((s) => s.call.micLive);
+  const muted = useVoiceCallStore((s) => s.call.muted);
   const error = useVoiceCallStore((s) => s.call.error);
   const since = useVoiceCallStore((s) => s.since);
-  if (screen !== 'shown' && screen !== 'ended') return null;
+  // While the call screen is up, everything behind it is inert: Tab stays on the screen.
+  const screenUp = screen === 'shown' || screen === 'ended';
+  useEffect(() => { onScreenChange?.(screenUp); }, [screenUp, onScreenChange]);
+  // Going away with the screen up (another view opened): what was behind it comes back.
+  useEffect(() => () => onScreenChange?.(false), [onScreenChange]);
+  if (!screenUp) return null;
   return (
     <CallScreen
       status={screen === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
       remote={remote}
+      micLive={micLive}
+      muted={muted}
+      onToggleMute={() => voiceCall.setMuted(!muted)}
       since={since}
       endedMessage={screen === 'ended' ? error : null}
       approvals={screen === 'shown' ? approvals?.(voiceCall.hide) : undefined}

@@ -151,6 +151,50 @@ describe('the call state and controls', () => {
     expect(document.activeElement).toBe(region);
   });
 
+  it('Mute is a round toggle with aria-pressed and a Mute or Unmute label, shown only while the call is live', () => {
+    const onToggleMute = vi.fn();
+    const { rerender } = show({ onToggleMute, micLive: true }, fakeMeter().deps);
+    const mute = screen.getByTestId('voice-call-mute');
+    expect(mute).toHaveAccessibleName('Mute');
+    expect(mute).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(mute);
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    rerender(<VoiceCallOverlay status="active" agent={AGENT} name="Dispatcher" remote={REMOTE} transcript={[]} reducedMotion={false} levelDeps={fakeMeter().deps} micLive muted onToggleMute={onToggleMute} onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('voice-call-mute')).toHaveAccessibleName('Unmute');
+    expect(screen.getByTestId('voice-call-mute')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-call-mic-indicator')).toHaveTextContent('Microphone on, muted');
+    expect(screen.getByTestId('voice-call-hang-up')).toHaveAccessibleName('Hang up');
+    rerender(<VoiceCallOverlay status="connecting" agent={AGENT} name="Dispatcher" remote={null} transcript={[]} levelDeps={fakeMeter().deps} onHangUp={vi.fn()} onHide={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.queryByTestId('voice-call-mute')).toBeNull();
+  });
+
+  it('Tab and Shift-Tab wrap around the call screen, skipping anything inert, with the approvals before the call controls', () => {
+    show({
+      approvals: (
+        <div>
+          <button type="button">Allow</button>
+          <div inert><button type="button">Hidden</button></div>
+        </div>
+      ),
+    }, fakeMeter().deps);
+    const region = screen.getByTestId('voice-call-overlay');
+    const order = [...region.querySelectorAll<HTMLElement>('button')].filter((b) => !b.closest('[inert]')).map((b) => b.textContent);
+    expect(order).toEqual(['Show chat', 'Allow', 'Mute', 'Hang up']);
+    const hangUp = screen.getByTestId('voice-call-hang-up');
+    const showChat = screen.getByTestId('voice-call-hide');
+    // From the screen itself (focused on open), Shift-Tab goes to the last control and Tab to the first.
+    expect(document.activeElement).toBe(region);
+    fireEvent.keyDown(region, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(hangUp);
+    fireEvent.keyDown(hangUp, { key: 'Tab' });
+    expect(document.activeElement).toBe(showChat);
+    fireEvent.keyDown(showChat, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(hangUp);
+    region.focus();
+    fireEvent.keyDown(region, { key: 'Tab' });
+    expect(document.activeElement).toBe(showChat);
+  });
+
   it('shows both sides of the transcript in a polite live log', () => {
     show({
       transcript: [
