@@ -55,22 +55,20 @@ function show(props: Partial<VoiceCallOverlayProps> = {}, levelDeps?: LevelMeter
 }
 
 const ring = () => screen.getByTestId('voice-call-ring');
-const stroke = () => screen.getByTestId('voice-call-ring-stroke');
+const indicator = () => within(ring()).getByTestId('cosmic-indicator');
 
-describe('the ring', () => {
-  it("is drawn in the Dispatcher's own colour (its color id through getAgentColorHex), around its avatar", () => {
+describe('the ring (the cosmic indicator, #5173)', () => {
+  it("mounts the indicator in the Dispatcher's own colour (its color id through getAgentColorHex)", () => {
     const { deps } = fakeMeter();
     show({}, deps);
-    const hex = getAgentColorHex('emerald');
-    expect(ring()).toHaveAttribute('data-ring-color', hex);
-    // jsdom normalises the border colour to rgb.
-    const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
-    expect(stroke().style.border).toContain(`rgb(${r}, ${g}, ${b})`);
-    // The same initials the avatar shows everywhere.
-    expect(ring()).toHaveTextContent('D');
+    expect(ring()).toHaveAttribute('data-ring-color', getAgentColorHex('emerald'));
+    expect(indicator()).toHaveAttribute('data-state', 'listen');
+    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: listening');
+    // Desktop size: it may grow to 22rem and shrinks with the window.
+    expect(ring()).toHaveClass('w-full', 'max-w-[22rem]');
   });
 
-  it('pulses with the remote voice, read only through an analyser connected to nothing else', () => {
+  it('follows the remote voice, read only through an analyser connected to nothing else', () => {
     const { meter, deps, frame, analyser } = fakeMeter();
     show({}, deps);
     expect(meter.streams).toEqual([REMOTE]);
@@ -78,24 +76,35 @@ describe('the ring', () => {
     meter.amp = 0.2;
     frame();
     expect(ring()).toHaveAttribute('data-speaking', 'true');
-    expect(stroke().style.transform).toMatch(/^scale\(1\.\d+\)$/);
-    expect(screen.getAllByTestId('voice-call-wave')).toHaveLength(2);
-    expect(screen.getAllByTestId('voice-call-wave')[0].style.transform).toMatch(/^scale\(1\.\d+\)$/);
+    expect(indicator()).toHaveAttribute('data-state', 'speak');
   });
 
-  it('Reduce Motion: nothing moves, and speaking shows as a static change of weight', () => {
+  it('Reduce Motion: the indicator runs at its reduced cadence, and speaking still shows', () => {
     const { meter, deps, frame } = fakeMeter();
     show({ reducedMotion: true }, deps);
     expect(ring()).toHaveAttribute('data-motion', 'reduced');
-    expect(screen.queryAllByTestId('voice-call-wave')).toHaveLength(0);
-    expect(stroke().style.borderWidth).toBe('2px');
+    expect(indicator()).toHaveAttribute('data-reduced-motion', 'true');
     meter.amp = 0.3;
     frame();
     frame();
     expect(ring()).toHaveAttribute('data-speaking', 'true');
-    expect(stroke().style.transform).toBe('');
-    expect(stroke().className).not.toContain('transition');
-    expect(stroke().style.borderWidth).toBe('4px');
+    expect(indicator()).toHaveAttribute('data-state', 'speak');
+  });
+
+  it('muted: shows the struck-through mic, and the Dispatcher speaking is still shown', () => {
+    const { meter, deps, frame } = fakeMeter();
+    show({ muted: true, micLive: true }, deps);
+    expect(within(ring()).getByTestId('cosmic-indicator-muted')).toBeInTheDocument();
+    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: microphone muted');
+    meter.amp = 0.3;
+    frame();
+    expect(indicator()).toHaveAttribute('data-state', 'speak');
+    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: speaking, microphone muted');
+  });
+
+  it('is idle while connecting', () => {
+    show({ status: 'connecting' });
+    expect(indicator()).toHaveAttribute('data-state', 'idle');
   });
 
   it('stops metering and closes its audio context when the call screen goes', () => {

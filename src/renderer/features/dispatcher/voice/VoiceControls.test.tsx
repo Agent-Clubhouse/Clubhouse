@@ -6,7 +6,7 @@
  * microphone is asked for only on start, every way the call ends stops it, and
  * leaving the Dispatcher view never does (#5158).
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
@@ -468,6 +468,28 @@ describe('the call pill (#5158)', () => {
     expect(mute).toHaveAttribute('aria-pressed', 'false');
     expect(tracks()[0].enabled).toBe(true);
     expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('mounts the compact cosmic indicator (#5173) at 56px, naming the approval waiting', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(ring).toHaveClass('w-14', 'h-14');
+    const indicator = within(ring).getByTestId('cosmic-indicator');
+    expect(indicator).toHaveAttribute('data-state', 'listen');
+    expect(within(ring).getByRole('status')).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+  });
+
+  it('shows the struck-through mic in the indicator at the pill size while muted', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(within(ring).queryByTestId('cosmic-indicator-muted')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    const icon = within(ring).getByTestId('cosmic-indicator-muted');
+    // 10% of 56px is under 12px, so the 12px floor is what sizes it here.
+    expect(icon).toHaveClass('min-w-[12px]', 'min-h-[12px]');
+    expect(icon.querySelector('svg')).not.toBeNull();
+    expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-muted', 'true');
+    expect(within(ring).getByRole('status')).toHaveTextContent('Voice call: microphone muted');
   });
 
   it('hang-up ends the call gracefully: tracks stopped, peer and audio context closed, main told once, pill gone', async () => {

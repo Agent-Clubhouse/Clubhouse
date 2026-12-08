@@ -5,9 +5,9 @@
  * slot for anything waiting on the person (the Dispatcher view fills it with
  * its own approval cards).
  *
- * The ring follows how loud the Dispatcher's voice is (useAudioLevel), with
- * two faint audio rings outside it. With Reduce Motion nothing moves: the
- * ring changes weight while the Dispatcher speaks instead.
+ * The avatar sits in the cosmic call indicator (#5173), which follows how
+ * loud the Dispatcher's voice is (useAudioLevel) and slows to its Reduce
+ * Motion cadence when asked.
  *
  * Nothing in this file answers anything: the approvals slot is rendered as
  * given, and the voice session has no way into it.
@@ -15,13 +15,12 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { getAgentColorHex } from '../../../../shared/name-generator';
-import { agentInitials, initialsTextColor } from '../../../../shared/agent-avatar';
-import { AgentAvatar } from '../../agents/AgentAvatar';
 import { Button } from '../../../components/Button';
 import { MicIcon, MicOffIcon, PhoneHangUpIcon } from '../../agents/chat/icons';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import type { TranscriptLine } from './voice-transcript';
 import { VoiceCallTimer } from './VoiceCallTimer';
+import { CallIndicator } from './indicator/CallIndicator';
 
 export type VoiceCallStatus = 'connecting' | 'active' | 'standby' | 'ended';
 
@@ -68,8 +67,6 @@ function tabbables(root: HTMLElement): HTMLElement[] {
 }
 
 /** The ring grows at most this much at full level; the audio rings more. */
-const RING_GROW = 0.12;
-const WAVE_GROW = [0.3, 0.55];
 
 export function VoiceCallOverlay({
   status, agent, name, remote, transcript, approvals, micLive = false, muted = false, onToggleMute, endedMessage, onHangUp, onHide, onClose, levelDeps, reducedMotion,
@@ -77,25 +74,11 @@ export function VoiceCallOverlay({
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
   const color = getAgentColorHex(agent?.color);
-  const ring = useRef<HTMLDivElement>(null);
-  const waves = useRef<Array<HTMLDivElement | null>>([]);
-  const reduceRef = useRef(reduce);
-  reduceRef.current = reduce;
   const live = status === 'active' || status === 'standby';
 
-  // Drawn straight to the DOM each frame: React re-renders only when speaking starts or stops.
-  const draw = (level: number) => {
-    const still = reduceRef.current;
-    if (ring.current) ring.current.style.transform = still ? '' : `scale(${1 + level * RING_GROW})`;
-    waves.current.forEach((wave, i) => {
-      if (!wave) return;
-      wave.style.transform = still ? '' : `scale(${1 + level * WAVE_GROW[i]})`;
-      wave.style.opacity = still ? '0' : String(Math.min(0.35, level * 0.6) / (i + 1));
-    });
-  };
-  const speaking = useAudioLevel(live ? remote : null, draw, levelDeps) && live;
-  // Turning Reduce Motion on puts the ring back at rest at once.
-  useEffect(() => { draw(0); }, [reduce]);
+  // The voice's level goes to the indicator each frame through a ref: React re-renders only when speaking starts or stops.
+  const level = useRef(0);
+  const speaking = useAudioLevel(live ? remote : null, (l) => { level.current = l; }, levelDeps) && live;
 
   const region = useRef<HTMLDivElement>(null);
   useEffect(() => { region.current?.focus({ preventScroll: true }); }, []);
@@ -153,10 +136,6 @@ export function VoiceCallOverlay({
     if (el) el.scrollTop = el.scrollHeight;
   }, [lastLine]);
 
-  // Reduce Motion: a static change of weight and strength while speaking, no movement.
-  const ringWidth = reduce && speaking ? 4 : 2;
-  const ringOpacity = status === 'standby' || status === 'connecting' || status === 'ended' ? 0.4 : reduce && !speaking ? 0.6 : 1;
-
   return (
     <div
       ref={region}
@@ -185,34 +164,15 @@ export function VoiceCallOverlay({
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center gap-5 px-7 pt-10 pb-4">
+        {/* The cosmic indicator (#5173), desktop size: up to 22rem, shrinking with the window. */}
         <div
-          className="relative w-32 h-32 flex-shrink-0 flex items-center justify-center"
+          className="w-full max-w-[22rem] flex-shrink-0"
           data-testid="voice-call-ring"
           data-motion={reduce ? 'reduced' : 'full'}
           data-speaking={speaking ? 'true' : 'false'}
           data-ring-color={color}
-          aria-hidden="true"
         >
-          {!reduce && WAVE_GROW.map((_, i) => (
-            <div
-              key={i}
-              ref={(el) => { waves.current[i] = el; }}
-              className="absolute inset-0 rounded-full transition-transform duration-75 ease-linear"
-              style={{ border: `1px solid ${color}`, opacity: 0 }}
-              data-testid="voice-call-wave"
-            />
-          ))}
-          <div
-            ref={ring}
-            className={`absolute inset-0 rounded-full ${reduce ? '' : 'transition-transform duration-75 ease-linear'}`}
-            style={{ border: `${ringWidth}px solid ${color}`, opacity: ringOpacity }}
-            data-testid="voice-call-ring-stroke"
-          />
-          {agent ? <AgentAvatar agent={agent} size="xl" /> : (
-            <div className="w-24 h-24 rounded-full flex items-center justify-center text-3xl font-bold" style={{ backgroundColor: color, color: initialsTextColor(color) }}>
-              {agentInitials(name)}
-            </div>
-          )}
+          <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted} reducedMotion={reduce} getLevel={() => level.current} />
         </div>
 
         {approvals && <div className="w-full max-w-md" data-testid="voice-call-approvals">{approvals}</div>}
