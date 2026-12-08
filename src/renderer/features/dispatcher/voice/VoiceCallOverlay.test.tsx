@@ -105,6 +105,18 @@ describe('the ring', () => {
     expect(meter.closed).toHaveBeenCalled();
   });
 
+  it('closes its audio context when the analyser cannot be made, and the screen still shows', () => {
+    const { meter, deps } = fakeMeter();
+    const broken: LevelMeterDeps = {
+      ...deps,
+      createContext: () => ({ ...deps.createContext()!, createAnalyser: () => { throw new Error('no analyser'); } }),
+    };
+    show({}, broken);
+    expect(meter.closed).toHaveBeenCalledTimes(1);
+    expect(meter.frames).toHaveLength(0);
+    expect(ring()).toHaveAttribute('data-speaking', 'false');
+  });
+
   it('meters nothing while connecting or after the call ended', () => {
     const { meter, deps } = fakeMeter();
     const { rerender } = show({ status: 'connecting' }, deps);
