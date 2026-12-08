@@ -104,7 +104,9 @@ carries no ids and is never given for another device's session.
 
 Events are text only. They go to the starting device and pairing
 incarnation, on its paired event stream, as flat objects
-`{type, sessionId, …}`:
+`{type, sessionId, …}`. A receiver ignores an event type it doesn't know.
+On the wire each one is the paired event connection's envelope,
+`{type, payload: <the event>}`.
 
 - `voice.transcript {speaker: 'person' | 'voice', delta}`. A delta is at
   most 4,000 UTF-16 units. Consecutive deltas from the same speaker
@@ -118,9 +120,13 @@ incarnation, on its paired event stream, as flat objects
     receiver drops the whole attention banner (not just that `agentId`; only
     the last-resolved agent may receive one).
   - Older hosts only send `approval` and never send `cleared`.
+- `voice.ending {}` (beyond `sessionId`, nothing). The person hung up by
+  voice and the goodbye has begun. The call is **still live**; `voice.ended`
+  follows ([§9a](#drain)). Older hosts never send it.
 - `voice.ended {reason}`, where `reason` is exactly one of `hangup`,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
-  - `hangup`: DELETE, or the caller went silent ([§7](#heartbeat)).
+  - `hangup`: DELETE, the person hanging up by voice ([§9a](#drain)), or
+    the caller went silent ([§7](#heartbeat)).
   - `lifetime_cap`: the host's hard cap, the backend's own session time,
     or a call left in standby for 5 minutes.
   - `revoked`: the device was unpaired, re-paired or no longer accepted
@@ -152,6 +158,8 @@ incarnation, on its paired event stream, as flat objects
   - same device AND pairing incarnation; otherwise `session_gone`;
   - the old session is live, or it **dropped** (`provider_error`) within
     the last 60 s; otherwise `session_gone`;
+  - the person hasn't hung it up by voice: once its goodbye has begun it
+    reads `session_gone` ([§9a](#drain));
   - each session can be resumed at most once (`resume_refused`,
     `already_resumed`);
   - at most 5 resumes per chain (`resume_refused`, `chain_cap`);
@@ -197,8 +205,12 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   { type: 'voice.heartbeat', sessionId: string, seq: number }
   ```
 
-  - It has exactly these three keys. There is no media, SDP, IP or device
-    data, and any extra key makes the frame malformed.
+  - It has exactly these three keys, plus `playbackDrained: true` when it
+    applies (below). There is no media, SDP, IP or device data, and any
+    other key makes the frame malformed.
+  - `playbackDrained: true` answers `voice.ending`: the goodbye has played
+    ([§9a](#drain)). Only `true` is accepted; a frame with any other value
+    there is malformed. Leave the key out otherwise.
   - It goes **caller → host**, as a message on the existing paired Annex
     event connection that already carries the host's `voice.*` events to
     the caller. The server unwraps its own envelope and hands the frame
@@ -329,6 +341,71 @@ Then the broker sends `voice.summary_ready {sessionId, messageId?}`.
 - **A summary failure** keeps the transcript readable. The status reads
   `pending` while memory upkeep keeps asking, and `unavailable` after its
   bounded tries.
+
+<a id="drain"></a>
+## 9a. Hanging up by voice, and letting the goodbye play
+
+The person says they want to end the call. The voice delegates it, and the
+host handles it as desktop voice does (`voice/voice-end-call.ts`): the
+delegation never reaches the Dispatcher chat. If a request is still waiting
+on its answer, or something waits on the person, the voice first asks
+whether to hang up anyway.
+
+When the goodbye begins:
+
+1. The host sends `voice.ending {sessionId}` and waits.
+2. The caller waits until it has **heard the goodbye** and its playback has
+   finished, then sends a heartbeat with `playbackDrained: true`.
+   `voice.ending` goes out as the goodbye is handed to the voice, **before
+   any of its speech exists**, so silence at that moment means nothing. As
+   desktop voice does, a phone:
+   - waits for speech on the remote track that follows sustained quiet
+     (about 200 ms) after `voice.ending`. An earlier phrase still playing,
+     a brief dip within one, or a `voice.transcript` delta alone doesn't
+     count;
+   - then waits for about 400 ms of near-silence with no new
+     `voice.transcript` delta, and sends.
+
+   If it hears no such speech it sends nothing, and the 8 s cap ends the
+   call. On hold it also sends nothing, and the cap ends the call.
+3. The host ends the call (`voice.ended` `hangup`) when that beat arrives,
+   but no sooner than **2.5 s** after `voice.ending` (an earlier one is
+   remembered and the call ends at 2.5 s), and **8 s** after `voice.ending`
+   in any case. A caller that never sends it, such as an older one, is
+   ended by that cap.
+
+- **The beat** is the ordinary heartbeat frame ([§7](#heartbeat)) with one
+  more key, in the connection's usual envelope:
+
+  ```ts
+  { type: 'voice.heartbeat',
+    payload: { type: 'voice.heartbeat', sessionId, seq, playbackDrained: true } }
+  ```
+
+  - Send it **at once**, as an extra beat. Waiting for the next 15 s tick
+    would usually miss the 8 s cap.
+  - It takes the next `seq`. A beat whose `seq` isn't greater than the last
+    one counted is ignored, drain and all.
+  - Send it at most once per session, only after `voice.ending`. Later
+    beats leave the key out. A host without this never sends
+    `voice.ending`, so it never gets the key.
+- **Host handling.** It counts only for a live session that is saying
+  goodbye, from that session's device AND pairing incarnation, still
+  accepted by the Annex authorizer, with a new `seq`. Anything else is
+  silently ignored with no error: another or a stale `sessionId`, a
+  duplicate, one before `voice.ending`, and one after the call ended (by
+  the 8 s cap, DELETE or a dropped connection to the backend). As with
+  every heartbeat, the host never answers it.
+- **The hang-up stands.** Once the goodbye begins, a resume of the session
+  is refused with `session_gone`, one already starting included. If the
+  connection to the backend drops, the call ends as `hangup`, not
+  `provider_error`.
+- **A user End stays immediate.** `DELETE` during the goodbye ends the call
+  at once.
+- One case ends without `voice.ending`: the person answers "yes" to "hang
+  up anyway?" and the voice sends no further delegation. Their own words
+  confirm it, there is no goodbye to wait for, and the caller just gets
+  `voice.ended`.
 
 <a id="catalog"></a>
 ## 10. Catalog and selection
