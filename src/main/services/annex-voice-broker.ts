@@ -27,8 +27,8 @@
  *
  * Hanging up by voice works as on desktop (voice/voice-end-call.ts): the
  * caller is told the goodbye has begun (voice.ending), and the call ends
- * when it reports the goodbye played (voice.playback_drained), no sooner
- * than the grace floor and no later than the cap.
+ * when its heartbeat reports the goodbye played (playbackDrained), no
+ * sooner than the grace floor and no later than the cap.
  *
  * Controls, each tested in annex-voice-broker.test.ts:
  *
@@ -57,7 +57,7 @@ import { appLog } from './log-service';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
-  isVoiceBrokerHeartbeat, isVoiceBrokerPlaybackDrained, voiceBrokerRefusal,
+  isVoiceBrokerHeartbeat, voiceBrokerRefusal,
   type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
@@ -214,15 +214,10 @@ export interface AnnexVoiceBroker {
    * on its paired event connection. Not a route of its own, and never
    * answered: a malformed frame, an unknown or ended session, another
    * device's or pairing's session, or a seq not above the last one is
-   * silently ignored.
+   * silently ignored. With playbackDrained, it also ends a call that is
+   * saying goodbye.
    */
   heartbeat(caller: VoiceBrokerCaller, frame: unknown): void;
-  /**
-   * A `voice.playback_drained` frame (VoiceBrokerPlaybackDrained) arrived
-   * from this caller on the same connection. Never answered. It only ends a
-   * call that is already saying goodbye; anything else is silently ignored.
-   */
-  playbackDrained(caller: VoiceBrokerCaller, frame: unknown): void;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
   onDeviceRevoked(deviceId: string): Promise<void>;
   /** This host is going to sleep: every call ends. */
@@ -847,7 +842,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         clearTimer,
       });
       call.endCall = endCall;
-      // Every ending stops it, so a late or stray playback_drained does nothing.
+      // Every ending stops it, so a late or stray playbackDrained does nothing.
       call.offs.push(() => endCall.stop());
       call.bridge = createBridge(live, port, liveBackend, (id, request) => endCall.delegated(id, request));
       call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
@@ -1079,14 +1074,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (frame.seq <= call.lastSeq) return;
     call.lastSeq = frame.seq;
     call.lastPing = now();
-  }
-
-  function playbackDrained(caller: VoiceBrokerCaller, frame: unknown): void {
-    if (disposed || !isCaller(caller) || !isVoiceBrokerPlaybackDrained(frame)) return;
-    // Unknown, ended, or another device's or pairing's session: ignored alike. VoiceEndCall ignores the rest.
-    const call = liveCallFor(caller, frame.sessionId);
-    if (!call || authorize(caller)) return;
-    call.endCall?.playbackDrained();
+    // VoiceEndCall takes it only while saying goodbye, once. A starting call has none yet.
+    if (frame.playbackDrained) call.endCall?.playbackDrained();
   }
 
   async function onDeviceRevoked(deviceId: string): Promise<void> {
@@ -1147,7 +1136,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, playbackDrained, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }

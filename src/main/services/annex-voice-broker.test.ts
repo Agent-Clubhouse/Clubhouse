@@ -1784,7 +1784,8 @@ describe('a broker call and a voice sample never run at once (the shared voice r
 });
 
 describe('hanging up by voice: the goodbye plays before the call ends (#5254)', () => {
-  const drainedFrame = (sessionId: string) => ({ type: 'voice.playback_drained', sessionId });
+  let seq = 0;
+  const drainedFrame = (sessionId: string) => ({ type: 'voice.heartbeat', sessionId, seq: ++seq, playbackDrained: true });
   const endings = (env: Env) => env.events.filter((e) => e.event.type === 'voice.ending');
 
   /** A live call on the real bridge whose person has just said goodbye. */
@@ -1794,7 +1795,7 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     s.hear('okay, bye');
     s.delegate('d-bye');
     await flush();
-    return { env, s, sessionId, drain: (caller = PHONE, id = sessionId) => env.broker.playbackDrained(caller, drainedFrame(id)) };
+    return { env, s, sessionId, drain: (caller = PHONE, id = sessionId) => env.broker.heartbeat(caller, drainedFrame(id)) };
   }
 
   it('says goodbye, sends voice.ending to that device only, and ends once the caller reports it played', async () => {
@@ -1844,8 +1845,13 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     drain(PHONE, `vb_${'f'.repeat(32)}`);
     drain(OTHER_PHONE);
     drain(REPAIRED);
-    for (const frame of [null, sessionId, { type: 'voice.playback_drained' }, { type: 'voice.heartbeat', sessionId }, { ...drainedFrame(sessionId), extra: 1 }]) {
-      env.broker.playbackDrained(PHONE, frame);
+    const good = drainedFrame(sessionId);
+    for (const frame of [
+      null, sessionId, { type: 'voice.heartbeat', sessionId, playbackDrained: true },
+      ...[false, 'true', 1, null, undefined].map((playbackDrained) => ({ ...good, playbackDrained })),
+      { ...good, extra: 1 }, { type: 'voice.playback_drained', sessionId },
+    ]) {
+      env.broker.heartbeat(PHONE, frame);
     }
     env.auth.set('phone-a/pair-1', 'not_allowed');
     drain();
@@ -1857,10 +1863,24 @@ describe('hanging up by voice: the goodbye plays before the call ends (#5254)', 
     expect(env.broker.liveSessionIds()).toEqual([]);
   });
 
+  it('ignores a drain that is not the newest beat', async () => {
+    const { env, sessionId } = await saidBye();
+    const beat = (n: number, extra: Record<string, unknown> = {}) => env.broker.heartbeat(PHONE, { type: 'voice.heartbeat', sessionId, seq: n, ...extra });
+    await advance(GOODBYE_GRACE_MS);
+    beat(5);
+    beat(5, { playbackDrained: true });
+    beat(4, { playbackDrained: true });
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    beat(6, { playbackDrained: true });
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
   it('ignores a drain before any goodbye', async () => {
     const env = setup({}, true);
     const { sessionId } = await okStart(env);
-    env.broker.playbackDrained(PHONE, drainedFrame(sessionId));
+    env.broker.heartbeat(PHONE, drainedFrame(sessionId));
     await advance(GOODBYE_CAP_MS);
     expect(env.broker.liveSessionIds()).toEqual([sessionId]);
     expect(endings(env)).toEqual([]);

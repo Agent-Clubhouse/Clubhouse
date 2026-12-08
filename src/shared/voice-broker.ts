@@ -223,7 +223,7 @@ export type VoiceBrokerEvent =
   /**
    * The person hung up by voice and the goodbye has begun. The call is still
    * live: the host ends it once the caller reports the goodbye played
-   * (VoiceBrokerPlaybackDrained), or at its own cap. voice.ended follows.
+   * (a heartbeat with playbackDrained), or at its own cap. voice.ended follows.
    */
   | { type: 'voice.ending'; sessionId: string }
   /**
@@ -342,7 +342,8 @@ export const VOICE_BROKER_HEARTBEAT_SEQ_MAX = 2_147_483_647;
  * The caller's heartbeat frame, caller → host, over the existing paired
  * event connection, at least every VOICE_BROKER_HEARTBEAT_MS while a call
  * is on. Fire-and-forget: the host never answers it. Exactly these three
- * keys and nothing else (no media, SDP, IP or device data).
+ * keys, plus playbackDrained when it applies, and nothing else (no media,
+ * SDP, IP or device data).
  *
  * `seq` is an integer from 1, going up by one per frame, per session: a
  * resume has a new sessionId, so its seq starts again at 1. The host counts
@@ -353,25 +354,12 @@ export interface VoiceBrokerHeartbeat {
   type: 'voice.heartbeat';
   sessionId: string;
   seq: number;
-}
-
-/**
- * The caller's answer to voice.ending, caller → host on the same connection
- * as the heartbeat: its playback of the goodbye finished. Fire-and-forget,
- * at most once per session. Exactly these two keys.
- */
-export interface VoiceBrokerPlaybackDrained {
-  type: 'voice.playback_drained';
-  sessionId: string;
-}
-
-/** Whether a value is a well-formed playback-drained frame (shape only; the host also checks the binding). */
-export function isVoiceBrokerPlaybackDrained(value: unknown): value is VoiceBrokerPlaybackDrained {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
-  const keys = Object.keys(v);
-  if (keys.length !== 2 || !keys.includes('type') || !keys.includes('sessionId')) return false;
-  return v.type === 'voice.playback_drained' && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId);
+  /**
+   * The answer to voice.ending: the caller's playback of the goodbye
+   * finished. Sent at once, as an extra beat with the next seq, at most once
+   * per session. Left out otherwise: only `true` is well-formed.
+   */
+  playbackDrained?: true;
 }
 
 /** Whether a value is a well-formed heartbeat frame (shape only; the host also checks the binding). */
@@ -379,7 +367,9 @@ export function isVoiceBrokerHeartbeat(value: unknown): value is VoiceBrokerHear
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   const keys = Object.keys(v);
-  if (keys.length !== 3 || !keys.includes('type') || !keys.includes('sessionId') || !keys.includes('seq')) return false;
+  const drained = keys.includes('playbackDrained');
+  if (keys.length !== (drained ? 4 : 3) || !keys.includes('type') || !keys.includes('sessionId') || !keys.includes('seq')) return false;
+  if (drained && v.playbackDrained !== true) return false;
   return v.type === 'voice.heartbeat'
     && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId)
     && typeof v.seq === 'number' && Number.isInteger(v.seq) && v.seq >= 1 && v.seq <= VOICE_BROKER_HEARTBEAT_SEQ_MAX;

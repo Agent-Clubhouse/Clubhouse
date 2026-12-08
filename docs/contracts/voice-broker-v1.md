@@ -61,9 +61,6 @@ record, never from the body or the path.
   existing paired event connection, and the server passes each one to
   `heartbeat(caller, frame)`. There is no endpoint of its own. See
   [§7](#heartbeat).
-- **Playback drained.** The caller sends a `voice.playback_drained` frame
-  over the same connection as the heartbeat, and the server passes it to
-  `playbackDrained(caller, frame)`. See [§9a](#drain).
 - **Server hooks.** The server also calls `onDeviceRevoked(deviceId)` on
   unpair, revoke or re-pair, and `onSuspend()` when the host goes to
   sleep. It calls `recheck()` after experimental settings are saved and
@@ -206,8 +203,12 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   { type: 'voice.heartbeat', sessionId: string, seq: number }
   ```
 
-  - It has exactly these three keys. There is no media, SDP, IP or device
-    data, and any extra key makes the frame malformed.
+  - It has exactly these three keys, plus `playbackDrained: true` when it
+    applies (below). There is no media, SDP, IP or device data, and any
+    other key makes the frame malformed.
+  - `playbackDrained: true` answers `voice.ending`: the goodbye has played
+    ([§9a](#drain)). Only `true` is accepted; a frame with any other value
+    there is malformed. Leave the key out otherwise.
   - It goes **caller → host**, as a message on the existing paired Annex
     event connection that already carries the host's `voice.*` events to
     the caller. The server unwraps its own envelope and hands the frame
@@ -352,34 +353,39 @@ When the goodbye begins:
 
 1. The host sends `voice.ending {sessionId}` and waits.
 2. The caller waits until its playback of the remote audio has finished,
-   then sends `voice.playback_drained`. A phone takes that to be about
+   then sends a heartbeat with `playbackDrained: true`. A phone takes that to be about
    400 ms of near-silence from the remote track with no new
    `voice.transcript` delta. If the audio is already silent when
    `voice.ending` arrives, it sends after about 400 ms. On hold it sends at
    once.
-3. The host ends the call (`voice.ended` `hangup`) when the frame arrives,
-   but no sooner than **2.5 s** after `voice.ending` (an earlier frame is
+3. The host ends the call (`voice.ended` `hangup`) when that beat arrives,
+   but no sooner than **2.5 s** after `voice.ending` (an earlier one is
    remembered and the call ends at 2.5 s), and **8 s** after `voice.ending`
    in any case. A caller that never sends it, such as an older one, is
    ended by that cap.
 
-- **Frame** (`VoiceBrokerPlaybackDrained`, guard
-  `isVoiceBrokerPlaybackDrained`):
+- **The beat** is the ordinary heartbeat frame ([§7](#heartbeat)) with one
+  more key, in the connection's usual envelope:
 
   ```ts
-  { type: 'voice.playback_drained', sessionId: string }
+  { type: 'voice.heartbeat',
+    payload: { type: 'voice.heartbeat', sessionId, seq, playbackDrained: true } }
   ```
 
-  It has exactly these two keys and is sent as the heartbeat is, caller →
-  host, in the connection's envelope:
-  `{type: 'voice.playback_drained', payload: <the frame>}`. The host never
-  answers it. Send it at most once per session.
-- **Host handling.** A frame counts only for a live session that is saying
+  - Send it **at once**, as an extra beat. Waiting for the next 15 s tick
+    would usually miss the 8 s cap.
+  - It takes the next `seq`. A beat whose `seq` isn't greater than the last
+    one counted is ignored, drain and all.
+  - Send it at most once per session, only after `voice.ending`. Later
+    beats leave the key out. A host without this never sends
+    `voice.ending`, so it never gets the key.
+- **Host handling.** It counts only for a live session that is saying
   goodbye, from that session's device AND pairing incarnation, still
-  accepted by the Annex authorizer. Anything else is silently ignored with
-  no error: another or a stale `sessionId`, a duplicate, one before
-  `voice.ending`, and one after the call ended (by the 8 s cap, DELETE,
-  resume or a dropped connection to the backend).
+  accepted by the Annex authorizer, with a new `seq`. Anything else is
+  silently ignored with no error: another or a stale `sessionId`, a
+  duplicate, one before `voice.ending`, and one after the call ended (by
+  the 8 s cap, DELETE, resume or a dropped connection to the backend). As
+  with every heartbeat, the host never answers it.
 - **A user End stays immediate.** `DELETE` during the goodbye ends the call
   at once.
 - One case ends without `voice.ending`: the person answers "yes" to "hang
