@@ -1,7 +1,7 @@
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { DispatcherVoiceSection, voiceUnavailable } from './DispatcherVoiceSection';
 import { GPT_LIVE_DESCRIPTOR, type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState } from '../../../shared/voice';
-import type { VoiceSampleDeps } from './voice-sample';
+import { browserSampleDeps, startVoiceSample, type VoiceSampleDeps } from './voice-sample';
 import { useUIStore } from '../../stores/uiStore';
 
 const SOURCE = { source: 'env' as const, name: 'OPENAI_API_KEY' };
@@ -11,7 +11,7 @@ function gptLive(over: Partial<VoiceProviderStatus> = {}): VoiceProviderStatus {
   const info = GPT_LIVE_DESCRIPTOR;
   return {
     id: info.id, label: info.label, provider: info.provider, activePerMin: info.activePerMin, keySource: SOURCE,
-    key: 'found', voices: info.voices, defaultVoice: info.defaultVoice, voice: info.defaultVoice, ...over,
+    supportsPreview: true, key: 'found', voices: info.voices, defaultVoice: info.defaultVoice, voice: info.defaultVoice, ...over,
   };
 }
 
@@ -304,4 +304,48 @@ describe('DispatcherVoiceSection', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Voice is in a call. Test a voice after it ends.');
     expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
   });
+});
+
+it('bounds the picker inside the field control column and keeps tags adjacent', async () => {
+  render(<DispatcherVoiceSection name="Navi" />);
+  const picker = await screen.findByTestId('voice-picker');
+  expect(picker).toHaveClass('w-72', 'min-w-0');
+  expect(picker.parentElement).toHaveClass('flex-shrink-0');
+  const rows = screen.getAllByRole('option');
+  expect(rows[0]).not.toHaveClass('justify-between');
+  expect(rows.find(r => r.getAttribute('aria-selected') === 'true')).toHaveClass('ring-1');
+  const english = rows.map(r => !r.querySelector('.text-ctp-overlay1') || !!r.textContent?.includes('English'));
+  expect(english.slice(english.indexOf(false))).not.toContain(true);
+});
+
+it('explains unsupported previews before clicking and never opens a session', async () => {
+  getSettings.mockResolvedValue(ready({}, { supportsPreview: false }));
+  const sample = fakeSampleDeps();
+  render(<DispatcherVoiceSection name="Navi" sampleDeps={sample.deps} />);
+  const button = await screen.findByRole('button', { name: 'Test this voice' });
+  expect(button).toBeDisabled();
+  expect(screen.getByText(/GPT-Live can't play a sample yet/)).toBeInTheDocument();
+  fireEvent.click(button);
+  expect(sample.calls.createPeer).toBe(0);
+  expect(sample.calls.playSample).toBe(0);
+});
+
+it('reports refused audio playback and stops the sample', async () => {
+  const peer = {
+    addTransceiver: vi.fn(), close: vi.fn(), ontrack: null as null | ((event: RTCTrackEvent) => void),
+    createOffer: async () => ({ type: 'offer', sdp: 'offer' }),
+    setLocalDescription: async () => undefined, localDescription: { sdp: 'offer' },
+    setRemoteDescription: async () => undefined,
+  };
+  const audio = document.createElement('audio');
+  vi.spyOn(audio, 'play').mockRejectedValue(new Error('autoplay denied'));
+  const stopSample = vi.fn(async () => undefined);
+  const playing = await startVoiceSample({
+    ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection,
+    playSample: async () => ({ ok: true, sampleId: 'test', answerSdp: 'answer', maxMs: 5000 }), stopSample,
+  });
+  peer.ontrack?.({ streams: [{}] } as unknown as RTCTrackEvent);
+  await expect(playing.done).rejects.toThrow("couldn't play audio");
+  expect(peer.close).toHaveBeenCalled();
+  expect(stopSample).toHaveBeenCalledWith('test');
 });
