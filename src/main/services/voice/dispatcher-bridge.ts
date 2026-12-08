@@ -6,7 +6,7 @@
  * any backend and any Dispatcher CLI pair up. When the voice model delegates
  * (a `delegation` event), the bridge:
  *
- * 1. says "Checking with the Dispatcher." at once (an interim answer);
+ * 1. says "Checking." at once (an interim answer);
  * 2. sends what the person said since the last delegation, from the input
  *    transcript, to the Dispatcher's chat agent as an ordinary chat message
  *    with source 'voice' (dispatcher-port). Sends go one at a time, in the
@@ -33,7 +33,10 @@
  * no call that answers anything.
  *
  * Both sides of the talk land in the Dispatcher chat: the person's delegated
- * words as their voice message, the rest as display-only notes.
+ * words as their voice message, the rest as display-only notes. The port
+ * also keeps those notes, bounded and in memory, as a labelled transcript the
+ * Dispatcher's agent gets once in front of the next message a person sends
+ * it (a delegation's words included), so it knows what was said on the call.
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
@@ -42,14 +45,18 @@ import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './di
 
 const NS = 'voice:bridge';
 
-export const CHECKING_LINE = 'Checking with the Dispatcher.';
+/*
+ * The voice IS the Dispatcher: no spoken line says it is checking with
+ * "the Dispatcher" or a "controller" (pinned in dispatcher-bridge.test.ts).
+ */
+export const CHECKING_LINE = 'Checking.';
 export const NEEDS_YOU_LINE = 'This needs you in Clubhouse.';
 export const ELSEWHERE_LINE = 'Something else needs you in Clubhouse.';
-export const NO_ANSWER_LINE = "The Dispatcher is still working on it. You'll see the result in Clubhouse.";
-export const UNAVAILABLE_LINE = "The Dispatcher isn't running right now.";
+export const NO_ANSWER_LINE = "I'm still working on it. You'll see the result in Clubhouse.";
+export const UNAVAILABLE_LINE = "I can't do that right now. Check Clubhouse.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
 export const SLASH_LINE = 'Slash commands need the keyboard.';
-export const REVERTING_LINE = 'The Dispatcher is restoring files right now. Ask again when that is done.';
+export const REVERTING_LINE = "I'm restoring files right now. Ask again when that is done.";
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
 
@@ -61,11 +68,11 @@ export const DELEGATION_TIMEOUT_MS = 120_000;
  * instead.
  */
 export const PROGRESS_LINES = {
-  reading: 'Still checking. The Dispatcher is reading files.',
-  searching: 'Still checking. The Dispatcher is searching.',
-  changing: 'Still working. The Dispatcher is making changes.',
-  running: 'Still working. The Dispatcher is running a command.',
-  fetching: 'Still checking. The Dispatcher is looking something up.',
+  reading: "Still checking. I'm reading files.",
+  searching: "Still checking. I'm searching.",
+  changing: "Still working. I'm making changes.",
+  running: "Still working. I'm running a command.",
+  fetching: "Still checking. I'm looking something up.",
   helper: 'Still working. A helper is on it.',
   working: 'Still working on it.',
 } as const;
@@ -267,6 +274,8 @@ export class VoiceDispatcherBridge {
     this.openTurns.clear();
     this.askedTurns.clear();
     this.coordinatorAsking = false;
+    // In the order spoken: the person's words came before the model's reply when heardComplete.
+    if (this.heardComplete) await this.flushHeard();
     await this.flushSaid();
     await this.flushHeard();
   }
@@ -277,9 +286,10 @@ export class VoiceDispatcherBridge {
       case 'transcript':
         if (event.speaker === 'person') {
           // The person starts again after the voice model spoke: earlier words
-          // that went to nobody are noted, and what the model said is noted.
-          if (this.said) void this.flushSaid();
+          // that went to nobody are noted, then what the model said, in the
+          // order they were spoken (the words came first when heardComplete).
           if (this.heardComplete) void this.flushHeard();
+          if (this.said) void this.flushSaid();
           this.heard += event.delta;
         } else {
           if (this.heard) this.heardComplete = true;

@@ -19,7 +19,8 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => 'dispatcher',
   isDispatcherEnabled: () => true,
 }));
-vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
+const revert = vi.hoisted(() => ({ running: false }));
+vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => revert.running }));
 vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
 
 import { spawn } from 'child_process';
@@ -34,7 +35,8 @@ import type { ChatDriver } from '../../../shared/chat';
 import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
-import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, REVERTING_LINE, SLASH_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
+import { VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
@@ -99,7 +101,7 @@ async function open(driver: ChatDriver): Promise<void> {
   });
 }
 
-beforeEach(() => { registry.runtimes.clear(); });
+beforeEach(() => { registry.runtimes.clear(); revert.running = false; });
 afterEach(async () => {
   await bridge?.stop();
   await runtime?.stop?.();
@@ -203,6 +205,76 @@ describe('over the real runtime and Claude driver', () => {
     expect(transport.sent).toHaveLength(1);
     transport.answer('All tests pass.');
     await until(() => expect(live.linesFor('item_1').at(-1)).toBe('All tests pass.'));
+  });
+
+  describe('what was said on the call reaches the Dispatcher', () => {
+    const TALK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi there\nVoice: Hello. What can I do for you?`;
+
+    it('a call GPT-Live answered itself, then a typed message: the model gets the transcript once, in order, before the words', async () => {
+      live.hear('hi there');
+      live.say('Hello. What can I do for you?');
+      // The person speaks again: the earlier exchange is noted, in order.
+      live.hear('thanks, that is all');
+      await bridge.stop();
+      await runtime.sendMessage('what did we talk about?', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      expect(transport.sent[0].text).toBe(`${TALK}\nPerson: thanks, that is all\n${VOICE_TRANSCRIPT_END}\nwhat did we talk about?`);
+      transport.answer('You said hi.');
+      await until(() => expect(runtime.getState()).toBe('idle'));
+      await runtime.sendMessage('and then?', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(2));
+      expect(transport.sent[1].text).toBe('and then?');
+    });
+
+    it('as the Claude driver joins the blocks, the end line sits between the transcript and the person\'s words', async () => {
+      live.hear('hi there');
+      live.say('Hello. What can I do for you?');
+      await bridge.stop();
+      await runtime.sendMessage('deploy the docs', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      // The driver joins text blocks with '\n': the label, the lines, the end line, then the message.
+      expect(transport.sent[0].text.split('\n')).toEqual([
+        VOICE_TRANSCRIPT_LABEL,
+        'Person: hi there',
+        'Voice: Hello. What can I do for you?',
+        VOICE_TRANSCRIPT_END,
+        'deploy the docs',
+      ]);
+      expect(VOICE_TRANSCRIPT_END).toBe("End of voice call transcript. The person's message follows:");
+    });
+
+    it('a delegation carries the earlier talk as context, and its own words stay the message', async () => {
+      live.hear('hi there');
+      live.say('Hello. What can I do for you?');
+      live.ask('item_1', 'what is running');
+      await until(() => expect(transport.sent).toHaveLength(1));
+      expect(transport.sent[0].text).toBe(`${TALK}\n${VOICE_TRANSCRIPT_END}\nwhat is running`);
+      const shown = runtime.getPendingSnapshot();
+      expect(shown.queuedMessages).toEqual([]);
+      transport.answer('Two helpers are running.');
+      await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
+      live.ask('item_2', 'and now');
+      await until(() => expect(transport.sent).toHaveLength(2));
+      // Never sent twice; the voice's reading of the answer is the only new talk.
+      expect(transport.sent[1].text).not.toContain('Person: hi there');
+    });
+
+    it('a spoken slash command and a delegation refused during a revert keep the transcript for the next message', async () => {
+      live.hear('hi there');
+      live.say('Hello. What can I do for you?');
+      live.ask('item_1', '/clear');
+      await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, SLASH_LINE]));
+      revert.running = true;
+      live.ask('item_2', 'keep going');
+      await until(() => expect(live.linesFor('item_2')).toEqual([CHECKING_LINE, REVERTING_LINE]));
+      revert.running = false;
+      expect(transport.sent).toEqual([]);
+      await runtime.sendMessage('typed', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      expect(transport.sent[0].text.startsWith(`${TALK}\n`)).toBe(true);
+      expect(transport.sent[0].text.endsWith('\ntyped')).toBe(true);
+      expect(transport.sent[0].text.match(new RegExp(VOICE_TRANSCRIPT_LABEL.replace(/[()]/g, '\\$&'), 'g'))).toHaveLength(1);
+    });
   });
 
   it('an agent reporting in is news GPT-Live says before the next checking line; a typed turn is not', async () => {

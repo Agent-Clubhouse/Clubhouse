@@ -4,11 +4,14 @@
  * - send what the person said to the Dispatcher's chat agent, as an ordinary
  *   chat message with source 'voice' (the same runtime.sendMessage the
  *   composer uses, never 'user');
- * - write what the voice model said into that chat as a display-only notice;
+ * - write what the voice model said, and the person's words that went to
+ *   nobody, into that chat as display-only notices, and keep them as context
+ *   for the next message a person sends the chat (it sends nothing itself);
  * - say whether anything is waiting on a person (a permission or question in
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
  * - say whether a Dispatcher chat turn carries a given message;
+ * - say the Dispatcher's name, so the voice speaks as it;
  * - pass on the Dispatcher agents' chat events.
  *
  * It can't answer anything. Permissions, questions, grants and every other
@@ -20,7 +23,7 @@ import type { ChatEvent, ContentBlock, MessageDelivery } from '../../../shared/c
 import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
-import { getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
 import { personWaitingCount } from '../person-waiting';
 
 export type DispatcherRole = 'chat' | 'controller';
@@ -39,6 +42,8 @@ export type VoiceSendOutcome =
 export interface VoiceDispatcherPort {
   /** The Dispatcher is turned on and its chat agent is running. Voice won't start otherwise. */
   available(): boolean;
+  /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
+  displayName(): string;
   /**
    * Send the person's words to the Dispatcher's chat agent. Queued behind the
    * current turn, never steered into it, while a turn runs or anything waits
@@ -47,8 +52,11 @@ export interface VoiceDispatcherPort {
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
   /**
    * Show voice talk in the Dispatcher chat: 'said' for what the voice model
-   * said, 'heard' for words of the person's that went to nobody. Display
-   * only: the agent never receives it.
+   * said, 'heard' for words of the person's that went to nobody. The notice
+   * is display only. The same words are kept, bounded and in memory, and go
+   * to the agent once as labelled context in front of the next message a
+   * person sends it (typed, spoken, from Annex); they start no turn and
+   * answer nothing.
    */
   addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
   /**
@@ -107,6 +115,9 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     available() {
       return isDispatcherEnabled() && !!chatRuntime(getDispatcherChatAgentId());
     },
+    displayName() {
+      return dispatcherDisplayName('chat');
+    },
     async sendVoiceMessage(text) {
       // Checked on every message: the Dispatcher can be turned off mid-call.
       const chatId = getDispatcherChatAgentId();
@@ -126,6 +137,8 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     async addVoiceNote(kind, text) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       const said = kind === 'said';
+      // Kept for the next message a person sends the chat, as labelled context: a notice never reaches the agent.
+      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text.slice(0, NOTE_MAX_CHARS));
       await runtime?.addNotice?.({
         level: 'info',
         code: said ? VOICE_NOTE_CODES.said : VOICE_NOTE_CODES.heard,
