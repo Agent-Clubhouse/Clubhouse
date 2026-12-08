@@ -76,7 +76,6 @@
     "src/main/telemetry/fanout.test.ts": 1,
     "src/main/telemetry/local-recorder.test.ts": 2,
     "src/main/telemetry/sdk.test.ts": 1,
-    "src/renderer/chrome/pages/ProjectChanges.test.tsx": 2,
     "src/renderer/chrome/projectStateSync.test.ts": 1,
     "src/renderer/features/agents/AgentSettingsView.drafts.test.tsx": 1,
     "src/renderer/features/agents/AgentSettingsView.reads.test.tsx": 1,
