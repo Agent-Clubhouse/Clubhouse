@@ -60,7 +60,6 @@
     "src/main/services/group-project-remote-create.sim.test.ts": 1,
     "src/main/services/handoff-artifact-pipeline.test.ts": 1,
     "src/main/services/helper-wire-source.test.ts": 1,
-    "src/main/services/linked-project-state-service.test.ts": 7,
     "src/main/services/managed-agents/auto-migrate.test.ts": 1,
     "src/main/services/managed-template-source.test.ts": 1,
     "src/main/services/operation-receipts.test.ts": 1,
