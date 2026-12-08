@@ -663,6 +663,112 @@ describe('queued delivery receipts', () => {
       steps: [{ delivery: 'expired' }, { delivery: 'replaced' }],
     });
   });
+
+  it('maps uncertain settlement to uncertain outcome/step, records attemptId, and ignores later settlements (#5187)', async () => {
+    const h = setup({ stepImpl: async (step) => ({ kind: step.kind, outcome: 'done', detail: 'Queued', delivery: 'queued' }) });
+    h.engine.start();
+    const a = h.engine.create({
+      trigger: { kind: 'event', event: 'app.started', source: { kind: 'app' } },
+      steps: [{ kind: 'message', agentId: 'lead', text: 'Check' }],
+    }, user);
+    const runId = h.engine.runNow(a.id);
+    await flush();
+    vi.mocked(h.hooks.observe).mockClear();
+
+    h.stepCalls[0].ctx.deliveryChanged!('uncertain', { attemptId: 'att-42', runtimeGeneration: 3 });
+    expect(h.history(a.id).find((run) => run.id === runId)).toMatchObject({
+      outcome: 'uncertain',
+      reason: 'Delivery could not be confirmed',
+      steps: [{ delivery: 'uncertain', attemptId: 'att-42', detail: 'Delivery could not be confirmed' }],
+    });
+    expect(vi.mocked(h.hooks.observe).mock.calls.map(([o]) => o)).toEqual([
+      expect.objectContaining({ type: 'run', outcome: 'uncertain', reasonCode: 'delivery_uncertain' }),
+    ]);
+
+    // Late accept or late reject after terminal uncertain produces zero mutations and zero second telemetry.
+    h.stepCalls[0].ctx.deliveryChanged!('delivered', { attemptId: 'att-42', runtimeGeneration: 3 });
+    h.stepCalls[0].ctx.deliveryChanged!('dropped', { attemptId: 'att-42', runtimeGeneration: 3 });
+    expect(h.history(a.id).find((run) => run.id === runId)).toMatchObject({
+      outcome: 'uncertain',
+      reason: 'Delivery could not be confirmed',
+      steps: [{ delivery: 'uncertain', attemptId: 'att-42', detail: 'Delivery could not be confirmed' }],
+    });
+    expect(h.hooks.observe).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies uncertain deliveryChanged fired before step creation and ignores late callbacks (#5187)', async () => {
+    const h = setup({
+      stepImpl: async (step, ctx) => {
+        ctx.deliveryChanged!('uncertain', { attemptId: 'att-early', runtimeGeneration: 1 });
+        // Late delivered before step returns must not overwrite terminal uncertain.
+        ctx.deliveryChanged!('delivered', { attemptId: 'att-early', runtimeGeneration: 1 });
+        return { kind: step.kind, outcome: 'done', detail: 'Queued', delivery: 'queued' };
+      },
+    });
+    h.engine.start();
+    const a = h.engine.create({
+      trigger: { kind: 'event', event: 'app.started', source: { kind: 'app' } },
+      steps: [{ kind: 'message', agentId: 'lead', text: 'Early' }],
+    }, user);
+    const runId = h.engine.runNow(a.id);
+    await flush();
+
+    expect(h.history(a.id).find((run) => run.id === runId)).toMatchObject({
+      outcome: 'uncertain',
+      reason: 'Delivery could not be confirmed',
+      steps: [{ delivery: 'uncertain', attemptId: 'att-early' }],
+    });
+
+    // Late callback after step creation is also ignored.
+    h.stepCalls[0].ctx.deliveryChanged!('delivered', { attemptId: 'att-early', runtimeGeneration: 1 });
+    expect(h.history(a.id).find((run) => run.id === runId)).toMatchObject({
+      outcome: 'uncertain',
+      steps: [{ delivery: 'uncertain', attemptId: 'att-early' }],
+    });
+  });
+
+  it('retains stronger independent step failures while marking the affected step uncertain, and preserves uncertain over expired/replaced (#5187)', async () => {
+    let call = 0;
+    const h = setup({
+      stepImpl: async (step) => {
+        call++;
+        if (call === 2) return { kind: step.kind, outcome: 'failed', detail: 'Second step failed' };
+        return { kind: step.kind, outcome: 'done', detail: 'Queued', delivery: 'queued' };
+      },
+    });
+    h.engine.start();
+    const failing = h.engine.create({
+      trigger: { kind: 'event', event: 'app.started', source: { kind: 'app' } },
+      steps: [{ kind: 'message', agentId: 'lead', text: 'First' }, { kind: 'message', agentId: 'pm', text: 'Second' }],
+    }, user);
+    const failedRunId = h.engine.runNow(failing.id);
+    await flush();
+    h.stepCalls[0].ctx.deliveryChanged!('uncertain');
+    expect(h.history(failing.id).find((run) => run.id === failedRunId)).toMatchObject({
+      outcome: 'failed',
+      reason: 'Second step failed',
+      steps: [{ delivery: 'uncertain' }, { outcome: 'failed', detail: 'Second step failed' }],
+    });
+
+    // Across two queued steps, uncertain takes precedence over expired/replaced regardless of order.
+    const twoQueued = h.engine.create({
+      trigger: { kind: 'event', event: 'app.started', source: { kind: 'app' } },
+      steps: [{ kind: 'message', agentId: 'lead', text: 'A' }, { kind: 'message', agentId: 'pm', text: 'B' }],
+    }, user);
+    const queuedRunId = h.engine.runNow(twoQueued.id);
+    await flush();
+    const firstIdx = h.stepCalls.length - 2;
+    const secondIdx = h.stepCalls.length - 1;
+    h.stepCalls[firstIdx].ctx.deliveryChanged!('expired');
+    h.stepCalls[secondIdx].ctx.deliveryChanged!('uncertain');
+    expect(h.history(twoQueued.id).find((run) => run.id === queuedRunId)).toMatchObject({
+      outcome: 'uncertain',
+      steps: [{ delivery: 'expired' }, { delivery: 'uncertain' }],
+    });
+    // A subsequent replaced/dropped on another step cannot downgrade uncertain.
+    h.stepCalls[firstIdx].ctx.deliveryChanged!('dropped');
+    expect(h.history(twoQueued.id).find((run) => run.id === queuedRunId)?.outcome).toBe('uncertain');
+  });
 });
 
 describe('seconds debounce', () => {

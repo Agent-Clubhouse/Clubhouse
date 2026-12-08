@@ -65,6 +65,9 @@ function RunRow({ run }: { run: ActionRun }) {
                 {s.delivery === 'queued' && (
                   <div>The action fired. The message was queued, not confirmed delivered.</div>
                 )}
+                {s.delivery === 'uncertain' && (
+                  <div>Delivery could not be confirmed. Do not assume it was or wasn’t received.</div>
+                )}
                 {!host && s.agentId && project && (
                   <>
                     {' '}

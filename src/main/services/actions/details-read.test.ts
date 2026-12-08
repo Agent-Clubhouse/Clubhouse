@@ -57,3 +57,9 @@ it('withholds invalid Date-domain run times while retaining the recorded outcome
   const result = projectActionDetails(engine, 'selected', 'p', false, names);
   expect(result.rows[0].action?.lastRun).toEqual({ outcome: 'done' });
 });
+
+it('preserves uncertain last-run outcomes in read-only action details (#5187)', () => {
+  const engine = { list: () => [action('mine', 'selected')], lastRunForDisplay: () => ({ outcome: 'uncertain' as const, startedAt: at }) };
+  const result = projectActionDetails(engine, 'selected', 'p', false, names);
+  expect(result.rows[0].action?.lastRun).toEqual({ outcome: 'uncertain', startedAt: at });
+});
