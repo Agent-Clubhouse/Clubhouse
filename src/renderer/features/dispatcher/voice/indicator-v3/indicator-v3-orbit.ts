@@ -619,8 +619,8 @@ export function motePoseV3(
   const u = u0 + du;
   const v = v0 + dv;
 
-  // 1) Tilt around X-axis by interpolated inclination (with subtle voice-flex tilt in `speak`).
-  let inc = b.inc + wS * (m.crossing ? 0 : 0.035 * clock.envSlow * amp * Math.sin(clock.pulsePhase * 0.5 + m.orbitalPlane));
+  // 1) Tilt around X-axis by interpolated inclination (with subtle voice-flex tilt in `speak`, continuous across pulsePhase 2pi wrap).
+  let inc = b.inc + wS * (m.crossing ? 0 : 0.035 * clock.envSlow * amp * Math.sin(clock.pulsePhase + m.orbitalPlane));
   if (!m.crossing) {
     // Mathematically guarantee non-crossing motes never dip inside the avatar disc during blends or voice flex.
     const clearDiscNdc = L.pictureNdc * 1.06 + MAX_PLANE_PUSH_NDC * 1.25;

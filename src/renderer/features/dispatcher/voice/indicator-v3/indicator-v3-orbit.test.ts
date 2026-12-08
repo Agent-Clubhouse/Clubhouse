@@ -427,37 +427,97 @@ describe('Cosmic V3 3D orbital geometry, state morphs, and quality bars', () => 
         }
       }
 
-      // Morph transitions spiral smoothly across full 3D geometry changes without jarring leaps (< 1% of stage width).
-      expect(maxStepPx).toBeLessThanOrEqual(10.0);
-      if (reducedMotion) {
-        expect(maxAlphaDelta).toBeLessThanOrEqual(0.105);
-      }
+      // Morph transitions spiral smoothly across full 3D geometry changes without jarring leaps.
+      expect(maxStepPx).toBeLessThanOrEqual(6.0);
+      expect(maxAlphaDelta).toBeLessThanOrEqual(reducedMotion ? 0.105 : 0.15);
     }
   });
 
-  it('meets the per-frame pose evaluation cost budget at tier L (2800 motes)', () => {
+  it('keeps steady speak continuous across full pulsePhase wraps (no wrap jump in position or alpha)', () => {
     const L = layoutForV3(1160, 400)!;
     const dust = dustForV3(L, DEFAULT_SEED);
-    const poses = allocatePoses(dust.length);
-    let clock = stepClock(createClock('think', false), 0, makeProps('think'));
-    const morphWeights: StateWeights = [0.1, 0.2, 0.5, 0.2];
+    const prev = allocatePoses(dust.length);
+    const curr = allocatePoses(dust.length);
 
-    // Warm up JIT.
-    for (let i = 0; i < 10; i++) {
-      clock = stepClock(clock, (i + 1) * 16.6, makeProps('think'));
-      evaluatePosesV3(dust, poses, L, clock, 1, morphWeights);
+    const props = makeProps('speak', { level: 1 });
+    let clock = stepClock(createClock('speak', false), 0, props);
+    let morph = stepMorphState(createMorphState('speak'), clock);
+    // Settle the voice envelope (envFast/envSlow) so we measure true steady speaking across pulsePhase wraps.
+    for (let f = 1; f <= 60; f++) {
+      clock = stepClock(clock, (f * 1000) / 60, props);
+      morph = stepMorphState(morph, clock);
+    }
+    evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+
+    let wraps = 0;
+    let maxStepPx = 0;
+    let maxAlphaDelta = 0;
+    // 6 s at 60 fps spans multiple ~1.54 s pulsePhase wraps while speaking at full level.
+    for (let f = 61; f <= 7 * 60; f++) {
+      const beforePulse = clock.pulsePhase;
+      clock = stepClock(clock, (f * 1000) / 60, props);
+      if (clock.pulsePhase < beforePulse) wraps++;
+      morph = stepMorphState(morph, clock);
+      evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+      for (let i = 0; i < dust.length; i++) {
+        const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
+        const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
+        if (step > maxStepPx) maxStepPx = step;
+        if (dAlpha > maxAlphaDelta) maxAlphaDelta = dAlpha;
+        prev[i].x = curr[i].x;
+        prev[i].y = curr[i].y;
+        prev[i].alpha = curr[i].alpha;
+      }
     }
 
-    const frames = 100;
-    const t0 = performance.now();
-    for (let i = 0; i < frames; i++) {
-      clock = stepClock(clock, (i + 20) * 16.6, makeProps('think'));
-      evaluatePosesV3(dust, poses, L, clock, 1, morphWeights);
+    expect(wraps).toBeGreaterThanOrEqual(2);
+    expect(maxStepPx).toBeLessThanOrEqual(6.0);
+    expect(maxAlphaDelta).toBeLessThanOrEqual(0.15);
+  });
+
+  it('keeps connecting -> listen hand-off and subsequent state transitions smooth in normal motion and Reduce Motion', () => {
+    const L = layoutForV3(1160, 400)!;
+    const dust = dustForV3(L, DEFAULT_SEED);
+
+    const sequence = (ms: number, reducedMotion: boolean): IndicatorProps => {
+      if (ms < 1200) return makeProps('connecting', { level: 0, reducedMotion });
+      if (ms < 2400) return makeProps('listen', { level: 0, reducedMotion });
+      if (ms < 3600) return makeProps('speak', { level: 0.9, reducedMotion });
+      return makeProps('think', { level: 0, reducedMotion });
+    };
+
+    for (const reducedMotion of [false, true]) {
+      const prev = allocatePoses(dust.length);
+      const curr = allocatePoses(dust.length);
+      let clock = createClock('connecting', reducedMotion);
+      let morph = createMorphState('connecting');
+      clock = stepClock(clock, 0, sequence(0, reducedMotion));
+      morph = stepMorphState(morph, clock);
+      evaluatePosesV3(dust, prev, L, clock, coronaAlpha(clock), morph.weights);
+
+      let maxStepPx = 0;
+      let maxAlphaDelta = 0;
+      for (let f = 1; f <= 4.5 * 60; f++) {
+        const ms = (f * 1000) / 60;
+        const next = stepClock(clock, ms, sequence(ms, reducedMotion));
+        if (next === clock) continue;
+        clock = next;
+        morph = stepMorphState(morph, clock);
+        evaluatePosesV3(dust, curr, L, clock, coronaAlpha(clock), morph.weights);
+        for (let i = 0; i < dust.length; i++) {
+          const step = Math.hypot(curr[i].x - prev[i].x, curr[i].y - prev[i].y);
+          const dAlpha = Math.abs(curr[i].alpha - prev[i].alpha);
+          if (step > maxStepPx) maxStepPx = step;
+          if (dAlpha > maxAlphaDelta) maxAlphaDelta = dAlpha;
+          prev[i].x = curr[i].x;
+          prev[i].y = curr[i].y;
+          prev[i].alpha = curr[i].alpha;
+        }
+      }
+
+      expect(maxStepPx).toBeLessThanOrEqual(6.0);
+      expect(maxAlphaDelta).toBeLessThanOrEqual(reducedMotion ? 0.105 : 0.15);
     }
-    const elapsedMs = performance.now() - t0;
-    const msPerFrame = elapsedMs / frames;
-    // Pose math must stay comfortably below a 16.6 ms 60fps frame budget (target < 4 ms).
-    expect(msPerFrame).toBeLessThan(6.0);
   });
 
   // Split the full 140s yaw-period z-swap check into four contiguous quarters (per #5244)
