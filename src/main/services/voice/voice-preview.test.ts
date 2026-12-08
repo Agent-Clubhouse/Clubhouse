@@ -234,8 +234,9 @@ describe('Test this voice', () => {
     await playVoiceSample(OFFER);
     clock.now += 4_000;
     // Main's own cap ends it: nothing awaited before the save.
-    void stopVoiceSample();
+    const stopped = stopVoiceSample();
     expect(savedUsage).toMatchObject({ activeSeconds: 4, standbySeconds: 0 });
+    await stopped;
     clock.now += VOICE_SAMPLE_MIN_GAP_MS;
     await playVoiceSample(OFFER);
     clock.now += 2_500;

@@ -144,12 +144,12 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
   if (!(deps.disclosureAccepted ?? isVoiceDisclosureAccepted)()) {
     throw new VoiceSampleError('disclosure', 'Read and accept how voice works before testing a voice.');
   }
+  if (isVoiceCallReserved()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
   if (playing) throw new VoiceSampleError('busy', 'A voice test is already playing.');
   const now = deps.now ?? Date.now;
   if (lastEndedAt !== null && now() - lastEndedAt < VOICE_SAMPLE_MIN_GAP_MS) {
     throw new VoiceSampleError('busy', 'Wait a moment before testing another voice.');
   }
-  if (isVoiceCallReserved()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
   const release = reserveVoiceSample();
   if (!release) throw new VoiceSampleError('busy', 'A voice test is already playing.');
   let finishSetup!: () => void;
@@ -163,31 +163,31 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
   };
   try {
     try {
-    await refuseDuringCall();
-    const backend = (deps.backend ?? selectedVoiceBackend)();
-    const speaker = await (deps.speaker ?? readSpeaker)();
-    // Checked again after the awaits: a call may have started meanwhile, and it ends any test anyway.
-    await refuseDuringCall();
-    if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
-    const voice = selectedVoice(backend.info);
-    const session = await backend.create(media, { instructions: sampleInstructions(speaker), idleTimeoutS: 5, voice });
-    mine.session = session;
-    mine.startedAt = now();
-    // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
-    mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.usage);
-    mine.meter.start();
-    appLog(NS, 'info', 'Voice test started', { meta: { provider: backend.info.id, voice } });
-    if (mine.ended) {
-      // Stopped (a call started, or the page left) while it was being created: it was still billed.
-      throw new VoiceSampleError('busy', 'The voice test was stopped.');
-    }
-    // The time runs from the session's creation, when billing starts.
-    mine.timer = setTimer(() => { void stopVoiceSample(mine.id); }, VOICE_SAMPLE_MAX_MS);
-    session.onClosed(() => { if (playing === mine) void stopVoiceSample(mine.id); });
-    // Attached only so main can end it at the provider; its events are never read.
-    await session.attach();
-    if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
-    return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
+      await refuseDuringCall();
+      const backend = (deps.backend ?? selectedVoiceBackend)();
+      const speaker = await (deps.speaker ?? readSpeaker)();
+      // A call may have reserved voice while the speaker was being read.
+      await refuseDuringCall();
+      if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
+      const voice = selectedVoice(backend.info);
+      const session = await backend.create(media, { instructions: sampleInstructions(speaker), idleTimeoutS: 5, voice });
+      mine.session = session;
+      mine.startedAt = now();
+      // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
+      mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.usage);
+      mine.meter.start();
+      appLog(NS, 'info', 'Voice test started', { meta: { provider: backend.info.id, voice } });
+      if (mine.ended) {
+        // Stopped while create was pending: cleanup still owns this billed session.
+        throw new VoiceSampleError('busy', 'The voice test was stopped.');
+      }
+      // The time runs from the session's creation, when billing starts.
+      mine.timer = setTimer(() => { void stopVoiceSample(mine.id); }, VOICE_SAMPLE_MAX_MS);
+      session.onClosed(() => { if (playing === mine) void stopVoiceSample(mine.id); });
+      // Attached only so main can end it at the provider; its events are never read.
+      await session.attach();
+      if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
+      return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
     } finally {
       // A stopper may now close the session, including one returned by a cancelled create.
       finishSetup();
@@ -207,12 +207,6 @@ export async function stopVoiceSample(sampleId?: string): Promise<void> {
   // Saved before anything is awaited, so a read of today's usage after this sees the test.
   current.meter?.stop();
   (deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>)))(current.timer);
-  try {
-    current.onEnded?.();
-  } catch (err) {
-    // telemetry-exempt: logged by kind; the sample still ends.
-    appLog(NS, 'warn', 'Voice sample end listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-  }
   current.draining = (async () => {
     try {
       await current.setupDone;
@@ -231,5 +225,11 @@ export async function stopVoiceSample(sampleId?: string): Promise<void> {
       current.release();
     }
   })();
+  try {
+    current.onEnded?.();
+  } catch (err) {
+    // telemetry-exempt: logged by kind; the sample still ends.
+    appLog(NS, 'warn', 'Voice sample end listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+  }
   return current.draining;
 }

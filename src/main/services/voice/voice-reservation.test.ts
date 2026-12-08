@@ -102,7 +102,7 @@ describe('shared call/sample reservation', () => {
     gate.resolve();
     await Promise.all([playing, stopping, starting]);
     expect(callsBeforeDrain).toBe(0);
-    expect(attempt).toBeInstanceOf(Error);
+    expect(attempt).toMatchObject({ code: 'call_active' });
     expect(sample.isClosed).toBe(true);
     expect(sample.closeCalls).toBe(1);
     at += 2_000;

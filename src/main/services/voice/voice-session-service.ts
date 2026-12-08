@@ -106,7 +106,7 @@ function ended(current: Active, reason: VoiceEndReason): void {
   current.ended = true;
   current.meter.stop();
   if (active === current) active = null;
-  if (!current.stopping) current.release();
+  if (!current.stopping && !starting) current.release();
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
