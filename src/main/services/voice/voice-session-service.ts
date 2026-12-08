@@ -23,6 +23,7 @@ import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 
 const NS = 'voice:bridge';
 
@@ -45,6 +46,7 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = 'Disp
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
+    CALL_GREETING_INSTRUCTION,
   ].join(' ');
 }
 

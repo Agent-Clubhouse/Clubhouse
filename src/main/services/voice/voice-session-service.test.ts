@@ -35,6 +35,7 @@ vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.c
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
@@ -157,6 +158,7 @@ describe('startVoiceSession', () => {
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
+      CALL_GREETING_INSTRUCTION,
     ].join(' '));
     expect(instructions).not.toMatch(/Navi/);
   });
@@ -366,6 +368,23 @@ describe('disclosure and limits', () => {
     expect(isVoiceSessionActive()).toBe(true);
     expect(ends).toEqual([]);
     off();
+  });
+
+  it('asks for the greeting once per call: in the instructions it is created with, and not again on resume from standby', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+    expect(instructions.endsWith(CALL_GREETING_INSTRUCTION)).toBe(true);
+    setMode('standby');
+    advance(5_000);
+    setMode('active');
+    expect(live.create).toHaveBeenCalledTimes(1);
+    await stopVoiceSession();
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledTimes(2);
+    expect((live.create.mock.calls[1][1] as { instructions: string }).instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
   });
 
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {
