@@ -21,6 +21,7 @@ import { Button } from '../../../components/Button';
 import { MicIcon, MicOffIcon, PhoneHangUpIcon } from '../../agents/chat/icons';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import type { TranscriptLine } from './voice-transcript';
+import { VoiceCallTimer } from './VoiceCallTimer';
 
 export type VoiceCallStatus = 'connecting' | 'active' | 'standby' | 'ended';
 
@@ -170,6 +171,7 @@ export function VoiceCallOverlay({
       <div className="flex flex-shrink-0 items-center gap-2 px-7 py-2 border-b border-surface-0">
         <span className="text-sm text-ctp-text font-medium truncate">{name}</span>
         <span className="text-xs text-ctp-subtext0" role="status" data-testid="voice-call-status">{STATUS_TEXT[status]}</span>
+        <VoiceCallTimer />
         {/* The bar's indicator is under this screen, so the screen shows its own while a microphone track is live. */}
         {micLive && (
           <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-call-mic-indicator">
