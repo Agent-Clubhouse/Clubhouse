@@ -180,14 +180,14 @@ describe('inside the voice boundary', () => {
       waitingOnPerson: vi.fn(() => null),
       turnCarries: vi.fn(() => false),
       turnIsNews: vi.fn(() => false),
-      onDispatcherEvent: vi.fn(() => () => undefined),
+      onDispatcherEvent: vi.fn(() => (): void => undefined),
     };
   }
 
   it('through the real bridge, a hang-up never reaches the Dispatcher: nothing sent, noted, queued or checked', async () => {
     const port = spyPort();
-    const ender = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => port.waitingOnPerson() !== null, end, ...timers });
-    const bridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
+    const ender: VoiceEndCall = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => port.waitingOnPerson() !== null, end, ...timers });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
     session.speechStarted();
     session.hear('Okay, bye.');
     session.delegate('d1');
@@ -203,8 +203,8 @@ describe('inside the voice boundary', () => {
 
   it('through the real bridge, a request waiting on its answer defers the hang-up, and other words still go to the Dispatcher', async () => {
     const port = spyPort();
-    const ender = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => false, end, ...timers });
-    const bridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
+    const ender: VoiceEndCall = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => false, end, ...timers });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
     session.speechStarted();
     session.hear('Is the build green?');
     session.delegate('d1');

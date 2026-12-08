@@ -118,6 +118,26 @@ describe('followCall', () => {
 });
 
 describe('the journal of a live call', () => {
+  it('saves the final words and end reason before handing the call to a sink, once', async () => {
+    const saved: VoiceCallLog[] = [];
+    const offJournal = setVoiceCallJournal({ save: (log) => saved.push(log), done: vi.fn() });
+    try {
+      const follow = followCall('c-final-journal');
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'First words.' });
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: ' Last words.' });
+      expect(saved).toHaveLength(1);
+      follow.onEnded('remote_closed');
+      follow.onEnded('stopped');
+      expect(saved).toHaveLength(2);
+      expect(saved[1]).toMatchObject({ endReason: 'remote_closed', turns: [{ text: 'First words. Last words.' }] });
+      expect(got).toHaveLength(0);
+      await tick();
+      expect(got).toEqual([saved[1]]);
+    } finally {
+      offJournal();
+    }
+  });
+
   it('saves the call so far at most every few seconds, and says done for a call with nothing said', () => {
     let now = new Date('2026-12-07T14:00:00Z');
     _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => now });

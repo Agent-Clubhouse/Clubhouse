@@ -21,6 +21,8 @@ import {
   retryPendingCallSummaries,
   startVoiceCallLog,
   storeCallLog,
+  recoverInterruptedCall,
+  saveCallJournal,
   type CallSummarizer,
 } from './dispatcher-voice-call-log';
 import { CallTranscriptRecorder, _setVoiceCallLogDepsForTesting, followCall } from '../voice/voice-call-log';
@@ -66,7 +68,7 @@ function pagesUnder(dir: string): string[] {
     for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
       const full = path.join(d, entry.name);
       if (entry.isDirectory()) walk(full);
-      else out.push(path.relative(dir, full).split(path.sep).join('/'));
+      else if (!entry.name.endsWith('.tmp')) out.push(path.relative(dir, full).split(path.sep).join('/'));
     }
   };
   if (fs.existsSync(dir)) walk(dir);
@@ -361,6 +363,8 @@ describe('from the end of a call to memory', () => {
       follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'I can’t use keys you say aloud.' });
       follow.onEnded('stopped');
       await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_wired', state: 'written' })));
+      await vi.waitFor(() => expect(fs.existsSync(path.join(base, 'voice-call-journal.json'))).toBe(false));
       const [page] = callPages();
       const text = readPage(page);
       expect(text).toContain('Call: voice_session_wired');
@@ -537,6 +541,16 @@ describe('the call card in the Dispatcher chat', () => {
 describe('every way a call ends, including a crash', () => {
   const journal = () => path.join(base, 'voice-call-journal.json');
 
+  it('leaves a newer live call journal in place when recovery of an older call finishes', async () => {
+    const crashed = call({ callId: 'recovery-old-call' });
+    const live = call({ callId: 'recovery-new-call', endReason: 'in_progress' });
+    fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: crashed }));
+    postCard.mockImplementationOnce(async () => { await saveCallJournal(live); });
+    expect(await recoverInterruptedCall()).not.toBeNull();
+    expect(JSON.parse(fs.readFileSync(journal(), 'utf8')).call.callId).toBe(live.callId);
+    await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: crashed.callId, state: 'written' })));
+  });
+
   it('journals the live call, redacted, and removes the journal once the call is stored', async () => {
     let now = new Date('2026-12-07T14:00:00Z');
     _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => now });
@@ -553,6 +567,7 @@ describe('every way a call ends, including a crash', () => {
       follow.onEnded('remote_closed');
       await vi.waitFor(() => expect(callPages()).toHaveLength(1));
       await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
+      await vi.waitFor(() => expect(postCard).toHaveBeenCalledWith(expect.objectContaining({ callId: 'voice_session_live', state: 'written' })));
       expect(parseCallLogPage(readPage(callPages()[0]))!.header.endReason).toBe('remote_closed');
     } finally {
       stop();

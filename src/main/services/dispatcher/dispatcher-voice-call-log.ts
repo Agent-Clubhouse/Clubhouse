@@ -174,7 +174,7 @@ async function summarizeInto(page: string, log: CallLog, root: string | undefine
 export async function storeCallLog(
   log: VoiceCallLog, options: { skipIfStored?: boolean } = {},
 ): Promise<{ page: string; summary: Promise<void> } | null> {
-  if (!deps.enabled()) return null;
+  if (!deps.enabled() || journalDone.has(log.callId)) return null;
   if (!log.turns.some((t) => t.text.trim())) return null;
   const root = deps.memoryRoot();
   const redacted = redactCallLog(log);
@@ -241,8 +241,8 @@ export const MAX_JOURNAL_CHARS = 200_000;
 /** Said in place of the turns a full journal let go. */
 const JOURNAL_CUT_TEXT = '[the start of the call was too long to keep through the interruption]';
 
-export function callJournalPath(): string {
-  return path.join(path.dirname(memoryPaths(deps.memoryRoot()).root), JOURNAL_FILE);
+export function callJournalPath(root: string | undefined = deps.memoryRoot()): string {
+  return path.join(path.dirname(memoryPaths(root).root), JOURNAL_FILE);
 }
 
 /** The newest turns that fit in MAX_JOURNAL_CHARS. */
@@ -290,6 +290,14 @@ export function clearCallJournal(callId: string): Promise<void> {
   });
 }
 
+/** Drain queued saves and stop this call from restoring memory after Forget everything. */
+export function forgetCallJournal(file: string = callJournalPath()): Promise<void> {
+  return queueJournal(async () => {
+    const call = readJournal(await readIfExists(file));
+    if (call) journalDone.add(call.callId);
+  });
+}
+
 const isText = (v: unknown): v is string => typeof v === 'string';
 
 /** The journal's call; null for none, undefined for a file that isn't a journal. */
@@ -325,7 +333,11 @@ export async function recoverInterruptedCall(): Promise<string | null> {
     page = stored?.page ?? null;
   }
   // Recovered, already stored, unreadable, or voice is off: either way the journal has done its work.
-  await queueJournal(async () => { await fsp.rm(callJournalPath(), { force: true }); });
+  if (call) await clearCallJournal(call.callId);
+  else await queueJournal(async () => {
+    // A live call may have replaced the unreadable journal while recovery ran.
+    if (readJournal(await readIfExists(callJournalPath())) === undefined) await fsp.rm(callJournalPath(), { force: true });
+  });
   if (page) appLog(NS, 'info', 'Recovered an interrupted voice call');
   return page;
 }

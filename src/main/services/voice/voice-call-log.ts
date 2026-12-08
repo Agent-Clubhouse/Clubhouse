@@ -242,6 +242,7 @@ export function followCall(callId: string): { onEvent: (event: VoiceEvent) => vo
       }
       // Every end (hang-up, the other end, an error, the window leaving, a quit) comes through here.
       // The sink stores it and then drops the journal; a crash before then leaves the journal for the next start.
+      journalSafely((j) => j.save(log));
       setImmediate(() => {
         for (const sink of sinks) {
           try { sink(log); } catch (err) {
