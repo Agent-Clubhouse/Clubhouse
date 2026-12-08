@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../shared/types';
 import type { NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
@@ -23,7 +23,7 @@ beforeEach(() => {
   resetVoiceCallStoreForTests();
   useVoiceCallStore.setState({ call: { ...IDLE_CALL, phase: 'live' }, screen: 'hidden' });
 });
-afterEach(() => resetVoiceCallStoreForTests());
+afterEach(() => { act(() => resetVoiceCallStoreForTests()); });
 
 describe('the call pill waiting count', () => {
   it('matches the call cards, excluding errors and counting questions with neutral wording', () => {
