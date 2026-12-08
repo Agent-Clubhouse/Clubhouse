@@ -71,6 +71,10 @@ export const AZURE_DELEGATION_TOOL = 'ask_clubhouse';
 
 const CALLS_PATH = '/voice-live/realtime/calls';
 const CREATE_TIMEOUT_MS = 15_000;
+/** How long the credential function may take. */
+const CREDENTIAL_TIMEOUT_MS = 15_000;
+/** How long after attach the data channel has to open before the call ends. */
+const OPEN_TIMEOUT_MS = 15_000;
 /** A larger frame ends the control socket (ws maxPayload) and is dropped from the data channel. */
 const EVENT_MAX_BYTES = 1024 * 1024;
 const ID_MAX = 128;
@@ -307,6 +311,8 @@ function codeOf(error: unknown): string | undefined {
 function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
   let e: unknown;
   try {
+    // A string's UTF-8 size is at least its length, so a long one is dropped before it is copied.
+    if (typeof raw === 'string' && raw.length > EVENT_MAX_BYTES) return { type: 'ignored' };
     const buf = Array.isArray(raw) ? Buffer.concat(raw) : typeof raw === 'string' ? Buffer.from(raw, 'utf8') : Buffer.from(raw as ArrayBuffer);
     if (buf.byteLength > EVENT_MAX_BYTES) return { type: 'ignored' };
     e = JSON.parse(buf.toString('utf8'));
@@ -405,11 +411,16 @@ export interface AzureVoiceLiveSocket {
  * frames on it.
  */
 export interface AzureVoiceLiveDataChannel {
+  /** The channel opened. Fires at once if it already is. */
+  onOpen(listener: () => void): () => void;
   /** Each text frame the renderer receives on the data channel, unchanged. */
   onFrame(listener: (frame: string) => void): () => void;
   /** Send one text frame on the data channel. Throws when it can't. */
   send(frame: string): void;
-  /** The channel closed, or the renderer holding it went away. */
+  /**
+   * The channel closed, failed to open, or the renderer holding it went
+   * away. Fires at once if that already happened.
+   */
   onClosed(listener: () => void): () => void;
   /** Stop relaying. Called once, when the call ends or its start is refused. */
   close(): void;
@@ -449,6 +460,10 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private socket: AzureVoiceLiveSocket | null = null;
   private channel: AzureVoiceLiveDataChannel | null;
   private readonly unsubscribe: Array<() => void> = [];
+  private opened = false;
+  private openTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Wrong-channel kinds already logged, so a stream of them logs once. */
+  private readonly misrouted = new Set<string>();
   private sdp = '';
   private expiresAt: number | undefined;
   /** Events before attach, delivered just after it; null once delivered. */
@@ -463,11 +478,15 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   constructor(readonly id: string, channel: AzureVoiceLiveDataChannel, private readonly deps: AzureVoiceLiveDeps) {
     this.channel = channel;
     try {
-      this.unsubscribe.push(channel.onFrame((frame) => {
+      this.follow(channel.onFrame((frame) => {
         if (this.state !== 'closed') this.receive(parse(frame), 'data');
       }));
+      this.follow(channel.onOpen(() => {
+        this.opened = true;
+        if (this.openTimer) clearTimeout(this.openTimer);
+      }));
       // Without the data channel there are no transcripts and no answers: the call ends.
-      this.unsubscribe.push(channel.onClosed(() => this.end('connection_lost')));
+      this.follow(channel.onClosed(() => this.end('connection_lost')));
     } catch {
       // telemetry-exempt: logged with fixed text; a channel that can't be followed ends the call before it starts.
       this.log('warn', 'Azure Voice Live data channel could not be followed');
@@ -477,6 +496,12 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 
   get answerSdp(): string { return this.sdp; }
   get isClosed(): boolean { return this.state === 'closed'; }
+
+  /** Keep an unsubscribe, or run it now if the call already ended while subscribing. */
+  private follow(off: () => void): void {
+    if (this.state !== 'closed') { this.unsubscribe.push(off); return; }
+    try { off(); } catch { /* telemetry-exempt: the call is over; a failed unsubscribe changes nothing. */ }
+  }
 
   private log(level: 'info' | 'warn', message: string, meta?: Record<string, string | number>): void {
     try {
@@ -556,6 +581,15 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   attach(): Promise<void> {
     if (this.state !== 'created') return Promise.reject(new AzureVoiceLiveError('attach_failed', 'This voice call is not waiting to attach.'));
     this.state = 'attached';
+    // A channel that never opens would leave the call deaf and mute: it ends instead.
+    if (!this.opened) {
+      this.openTimer = setTimeout(() => {
+        if (!this.opened) {
+          this.log('warn', 'Azure Voice Live data channel did not open');
+          this.end('connection_lost');
+        }
+      }, OPEN_TIMEOUT_MS);
+    }
     // Held events go out once the caller has subscribed, which it does right after attach.
     const defer = this.deps.defer ?? ((run: () => void): void => { setImmediate(run); });
     defer(() => this.flush());
@@ -603,7 +637,11 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (event.type === 'ignored') return;
     if (ROUTES.get(event.type) !== from) {
       // Not where the WebRTC guide routes it: dropped, so nothing arrives twice or from an unchecked source.
-      this.log('warn', 'Azure Voice Live event on an unexpected channel', { channel: from, kind: event.type });
+      const kind = `${from}:${event.type}`;
+      if (!this.misrouted.has(kind)) {
+        this.misrouted.add(kind);
+        this.log('warn', 'Azure Voice Live event on an unexpected channel', { channel: from, kind: event.type });
+      }
       return;
     }
     switch (event.type) {
@@ -670,6 +708,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private end(reason: VoiceBackendEnd): void {
     if (this.state === 'closed') return;
     this.state = 'closed';
+    if (this.openTimer) clearTimeout(this.openTimer);
     const socket = this.socket;
     const channel = this.channel;
     this.socket = null;
@@ -720,11 +759,16 @@ export function createAzureVoiceLiveBackend(deps: AzureVoiceLiveDeps): VoiceBack
       }
       if (!channel) throw new AzureVoiceLiveError('not_supported', "Azure Voice Live can't take calls in this build yet.");
       let credential: AzureVoiceCredential | null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        credential = await deps.credential();
+        // A sign-in that hangs (an `az` prompt, say) must not hold the start, or the channel, forever.
+        const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CREDENTIAL_TIMEOUT_MS); });
+        credential = await Promise.race([deps.credential(), late]);
       } catch {
         // telemetry-exempt: reported as no_key with fixed text; the thrown text could quote a token.
         credential = null;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
       const headers = credential instanceof AzureVoiceCredential ? authHeaders(credential) : null;
       if (!headers) {

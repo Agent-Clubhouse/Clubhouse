@@ -68,10 +68,24 @@ class FakeChannel implements AzureVoiceLiveDataChannel {
   readonly sent: Array<Record<string, unknown>> = [];
   closed = 0;
   sendError: Error | null = null;
+  /** Already closed when the adapter subscribes: onClosed fires at once. */
+  gone = false;
   private readonly frames = new Set<(frame: string) => void>();
+  private readonly opens = new Set<() => void>();
   private readonly closes = new Set<() => void>();
+  constructor(public isOpen = true) {}
+  onOpen(listener: () => void): () => void {
+    this.opens.add(listener);
+    if (this.isOpen) listener();
+    return () => { this.opens.delete(listener); };
+  }
   onFrame(listener: (frame: string) => void): () => void { this.frames.add(listener); return () => { this.frames.delete(listener); }; }
-  onClosed(listener: () => void): () => void { this.closes.add(listener); return () => { this.closes.delete(listener); }; }
+  onClosed(listener: () => void): () => void {
+    this.closes.add(listener);
+    if (this.gone) listener();
+    return () => { this.closes.delete(listener); };
+  }
+  open(): void { this.isOpen = true; for (const l of this.opens) l(); }
   send(frame: string): void {
     if (this.sendError) throw this.sendError;
     this.sent.push(JSON.parse(frame) as Record<string, unknown>);
@@ -79,7 +93,7 @@ class FakeChannel implements AzureVoiceLiveDataChannel {
   close(): void { this.closed++; }
   receive(frame: unknown): void { for (const l of this.frames) l(typeof frame === 'string' ? frame : JSON.stringify(frame)); }
   drop(): void { for (const l of this.closes) l(); }
-  get listening(): number { return this.frames.size + this.closes.size; }
+  get listening(): number { return this.frames.size + this.opens.size + this.closes.size; }
 }
 
 const clock = { now: 1_800_000_000_000 };
@@ -302,6 +316,27 @@ describe('create fails closed', () => {
     expect(h.channels[0].closed).toBe(1);
   });
 
+  it('opens nothing when the channel is already gone, and keeps no subscription', async () => {
+    const gone = new FakeChannel();
+    gone.gone = true;
+    const h = harness({ dataChannel: () => gone });
+    expect((await refusal(h.backend.create(OFFER, SETTINGS))).code).toBe('create_failed');
+    expect(h.sockets).toHaveLength(0);
+    expect(gone.closed).toBe(1);
+    expect(gone.listening).toBe(0);
+  });
+
+  it('gives up on a sign-in that never answers, and releases the channel', async () => {
+    vi.useFakeTimers();
+    const h = harness({ credential: () => new Promise<AzureVoiceCredential | null>(() => undefined) });
+    const result = h.backend.create(OFFER, SETTINGS).then(() => null, (e: unknown) => e);
+    await settle();
+    vi.advanceTimersByTime(15_000);
+    expect((await result as AzureVoiceLiveError).code).toBe('no_key');
+    expect(h.sockets).toHaveLength(0);
+    expect(h.channels[0].closed).toBe(1);
+  });
+
   it('opens nothing when the channel can\'t be followed', async () => {
     const broken = new FakeChannel();
     broken.onFrame = () => { throw new Error(PROVIDER_TEXT); };
@@ -511,6 +546,12 @@ describe('events, each from its own channel', () => {
     expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', expect.objectContaining({ channel: 'data' }));
   });
 
+  it('logs a stream of misrouted events once', async () => {
+    const { socket, log } = await attachedCall();
+    for (let i = 0; i < 5; i++) socket.receive({ type: 'response.audio_transcript.delta', item_id: `item_${i}`, delta: 'x' });
+    expect(log.mock.calls.filter(([, message]) => message === 'Azure Voice Live event on an unexpected channel')).toHaveLength(1);
+  });
+
   it('does not let the data channel set when the session expires', async () => {
     const { session, socket, channel } = await attachedCall();
     channel.receive({ type: 'session.created', session: { expires_at: clock.now / 1000 - 1 } });
@@ -644,6 +685,31 @@ describe('ends', () => {
     expect(session.isClosed).toBe(true);
     socket.fire('close', 1000);
     expect(closed).toHaveLength(1);
+  });
+
+  it('ends when the data channel never opens, rather than go on deaf', async () => {
+    vi.useFakeTimers();
+    const channel = new FakeChannel(false);
+    const call = await attachedCall(harness({ dataChannel: () => channel }));
+    const closed = closedOf(call.session);
+    vi.advanceTimersByTime(14_999);
+    expect(closed).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(closed).toEqual([{ reason: 'connection_lost' }]);
+    expect(call.log.mock.calls.map(([, message]) => message)).toContain('Azure Voice Live data channel did not open');
+    expect(channel.closed).toBe(1);
+  });
+
+  it('carries on when the data channel opens after attach', async () => {
+    vi.useFakeTimers();
+    const channel = new FakeChannel(false);
+    const call = await attachedCall(harness({ dataChannel: () => channel }));
+    const closed = closedOf(call.session);
+    vi.advanceTimersByTime(5_000);
+    channel.open();
+    vi.advanceTimersByTime(60_000);
+    expect(closed).toEqual([]);
+    expect(call.session.isClosed).toBe(false);
   });
 
   it('ends when the data channel goes away, rather than go on deaf', async () => {

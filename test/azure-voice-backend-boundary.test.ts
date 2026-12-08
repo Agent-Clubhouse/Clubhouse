@@ -30,11 +30,11 @@ const IMPORTS = ['../../../shared/voice', './backend', 'crypto', 'util', 'ws'];
 const FORBIDDEN_IDENTIFIERS = ['process', 'require', 'globalThis', 'global', 'fetch', 'env', 'execFile', 'execFileSync', 'exec', 'spawn', 'spawnSync', 'eval', 'Function'];
 const GATE_NAMES = /^(approveByVoice|openVoiceApprovalCall|listVoiceApprovals|onVoiceApprovalsChanged|VoiceApprovalCall)$/;
 const forbiddenCall = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$`);
-/** Lower-case grant only: "Grant" is the name of a MAI voice. */
 /** Descriptor fields the adapter must leave to its owner. */
 const OWNER_FIELDS = ['activePerMin', 'standbyPerMin', 'standbyAfterS', 'pricingSource', 'keySource'];
 /** Commands it doesn't claim: as a method name, or as a frame it sends. */
 const UNCLAIMED = ['announce', 'cancelSpeech', 'response.cancel', 'output_audio_buffer.clear'];
+/** Lower-case grant only: "Grant" is a voice's name. */
 const APPROVAL_WORDS = /[Aa]pprov|grant|[Pp]ermission|[Cc]onsent|[Aa]llow/;
 
 const scanRule: Rule.RuleModule = {
@@ -76,8 +76,11 @@ const scan = new ESLint({
 });
 const real = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.mjs') });
 
+let scanned: Promise<ESLint.LintResult[]> | undefined;
+
 async function found(prefix: string): Promise<string[]> {
-  const [result] = await scan.lintFiles([path.join(root, FILE)]);
+  scanned ??= scan.lintFiles([path.join(root, FILE)]);
+  const [result] = await scanned;
   expect(result.fatalErrorCount).toBe(0);
   return result.messages
     .filter((m) => m.ruleId === 'azure-voice/scan' && m.message.startsWith(prefix))

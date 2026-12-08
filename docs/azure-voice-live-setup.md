@@ -2,7 +2,7 @@
 
 `src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
 
-This module is **not registered or wired**, and it **fails closed**. `create()` refuses with `not_supported` until the owner of the voice backends supplies the renderer's data channel. The section "What it needs from its owner" below describes that channel. The refusal comes before any credential is fetched or any connection is opened. Without the data channel, a call would get no transcripts and could send no answers, so the adapter never starts one.
+This module is **not registered or wired**, and it **fails closed**. `create()` refuses with `not_supported` until the owner of the voice backends supplies the renderer's data channel. The section "What it needs from its owner" below describes that channel. The `not_supported` refusal comes before any credential is fetched or any connection is opened. Without the data channel, a call would get no transcripts and could send no answers, so the adapter never starts one.
 
 ## Microsoft's catalog vs. what this adapter supports
 
@@ -52,7 +52,8 @@ Each of these is owned outside this adapter, so none is changed here.
 1. **The data channel port.** `dataChannel(media) => AzureVoiceLiveDataChannel | null`, one per call. It has four methods:
    - `onFrame(listener)`: relays each text frame the renderer receives on `voice-live-events`, unchanged.
    - `send(frame)`: sends a text frame on the channel, and throws when it can't.
-   - `onClosed(listener)`: fires when the channel or the renderer goes away.
+   - `onOpen(listener)`: fires when the channel opens, or at once if it already has.
+   - `onClosed(listener)`: fires when the channel closes, fails to open or the renderer goes away, or at once if that already happened.
    - `close()`: stops the relay.
 
    To build it, the owner needs these pieces:
@@ -61,7 +62,8 @@ Each of these is owned outside this adapter, so none is changed here.
    - **The media contract** (`src/shared/voice.ts`, `VoiceMediaOffer`): it needs a way to say that the offer carries a data channel. Otherwise the factory can't tell, and today it refuses.
    - **Approval boundary:** the person's transcript, which feeds the consent arbiter's voice approvals, would come through the renderer instead of the backend's own socket. The owner should review that change against the approval boundary.
    - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The bridge may need to wait for the person's transcript to finish before it reads the request.
-   - **Fail closed:** if the channel closes, the adapter ends the call as `connection_lost`, so a call never carries on without its transcripts.
+   - **Fail closed:** the adapter ends the call as `connection_lost` if the channel closes, or if it hasn't opened 15 s after attach. A call never carries on without its transcripts.
+   - **Credential time limit:** the credential function gets 15 s. After that, the start is refused as `no_key` and the channel is released.
 2. **Price, standby and key source.** Every value in the current `VoiceBackendInfo` contract has to be a fixed number or name. Voice Live has none of these to give, so the adapter's type `AzureVoiceLiveOwnerFields` leaves them to the owner, and its source never names them (the boundary test checks this).
    - **Contract.** `src/shared/voice.ts:79-85` declares `activePerMin`, `standbyPerMin`, `pricingSource` and `standbyAfterS` as plain numbers and strings, and `:331` `VoiceProviderStatus.activePerMin` likewise. None of them can mean "unknown" or "per token". A union such as `pricing: { kind: 'per_minute', activePerMin, standbyPerMin } | { kind: 'per_token_unpublished', source }`, with an optional standby, would let them.
    - **UI.**
@@ -72,7 +74,9 @@ Each of these is owned outside this adapter, so none is changed here.
    - **Idle end.** `src/main/services/voice/voice-session-service.ts:187` passes `standbyAfterS` as the idle timeout. Voice Live never reports standby, so Clubhouse's "end after 5 minutes in standby" rule never fires. A Clubhouse-side idle end would be needed.
    - **Key source.** `VoiceKeySource` (`src/shared/voice.ts:20-24`) can only name an environment variable, so it can't describe an `az login` sign-in.
    - **Until the contract changes,** the owner must not wire this backend. Passing 0 or any other made-up figure would show a fabricated price.
-3. **Settings and the credential function.** The owner supplies the endpoint, the model and a function that returns an `AzureVoiceCredential` (`entraToken` or `apiKey`). The owner also registers the `voice:azure` log namespace.
+3. **Settings, the credential function and error mapping.** The owner supplies the endpoint, the model and a function that returns an `AzureVoiceCredential` (`entraToken` or `apiKey`). The owner also registers the `voice:azure` log namespace.
+   - `src/main/ipc/voice-handlers.ts` passes on only `LiveSessionError` and `VoiceServiceError` codes. An `AzureVoiceLiveError` would reach the renderer as `failed`.
+   - `not_supported`, `not_attached` and `bad_delegation` are not in `VOICE_START_ERROR_CODES`, so the owner needs to map them.
 
 ## Setup steps for the person, once wired
 
@@ -100,6 +104,9 @@ Each of these is owned outside this adapter, so none is changed here.
 5. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
 6. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
 7. No hang-up call is documented. `close()` closes the control socket, and the renderer closes its peer connection.
+8. An `rtc.call.error` after the start is passed on only as an `error` event. Whether Azure then closes the socket is not documented.
+9. A final answer's request is closed once `function_call_output` is sent, even if the `response.create` after it fails. Sending the output again would duplicate it.
+10. A whole transcript without an `item_id` is dropped. The reference gives every transcription event an `item_id`.
 
 ## Sources
 
