@@ -676,12 +676,6 @@ export interface HelperInProject {
   projectId?: string;
   projectPath: string;
   config: DurableAgentConfig;
-  /**
-   * Helper ownership: its state for the agent in charge of it (working, waiting
-   * on a permission or its owner, stuck, idle, asleep), how long, and its
-   * shoulder taps. Absent for a disposed helper and from older hosts.
-   */
-  ownership?: import('./helper-ownership').HelperOwnershipStatus;
 }
 
 /** Result of resolving an orchestrator's helpers before it is deleted (#2224). */

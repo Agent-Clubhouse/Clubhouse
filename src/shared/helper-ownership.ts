@@ -28,6 +28,12 @@ export interface HelperOwnershipStatus {
   pendingTaps: number;
 }
 
+/**
+ * A helper as the helpers route lists it, with its ownership state (absent for
+ * a disposed helper and from older hosts).
+ */
+export type HelperInProjectWithOwnership = import('./types').HelperInProject & { ownership?: HelperOwnershipStatus };
+
 /** One Dispatcher controller helper, as the sidebar's Helpers row shows it. */
 export interface DispatcherHelperSummary {
   agentId: string;

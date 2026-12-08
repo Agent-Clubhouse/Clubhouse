@@ -14,7 +14,6 @@ import type {
   HelperCascadeResult,
   HelperDeleteChoice,
   HelperDisposeChecks,
-  HelperInProject,
   Project,
   RemoveDisposedManyResult,
 } from '../../shared/types';
@@ -42,7 +41,7 @@ import * as orchestrationPolicy from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
-import type { HelperOwnershipStatus } from '../../shared/helper-ownership';
+import type { HelperInProjectWithOwnership, HelperOwnershipStatus } from '../../shared/helper-ownership';
 import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
 import { agentRegistry } from './agent-registry';
 
@@ -235,7 +234,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
     const projects = await deps.listProjects().catch((): Project[] => []);
     if (!authorized()) return revoked();
     const ids = new Map(projects.map((p) => [normalizeProjectKey(p.path), p.id] as const));
-    const body: HelperInProject[] = entries.map((e) => ({
+    const body: HelperInProjectWithOwnership[] = entries.map((e) => ({
       projectId: ids.get(normalizeProjectKey(e.projectPath)),
       projectPath: e.projectPath,
       config: redactDurableConfigForRemote(e.config),
