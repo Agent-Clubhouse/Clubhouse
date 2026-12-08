@@ -4,8 +4,10 @@
  * mode, plugins and terminal replay metadata, with the small heartbeat, refresh
  * and safeSend checks. Split from annex-server.test.ts (#4519), whose mocks it shares.
  *
- * The project and agent rows are partial, as they were there. `as never` on those
- * mock returns says so to the type check and changes nothing at run time.
+ * The shared fixture's listDurable answers synchronously, unlike the app's: its
+ * cached lookups call .find and .some on the answer. durableRows type-checks the
+ * rows and adapts only the return type. Mock returns still marked `as any` are as
+ * they were there.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
@@ -27,6 +29,7 @@ import { authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
 import * as agentConfigModule from './agent-config';
+import type { DurableAgentConfig } from '../../shared/types';
 import * as ptyManagerModule from './pty-manager';
 import * as agentSystem from './agent-system';
 import * as _eventReplay from './annex-event-replay';
@@ -39,6 +42,9 @@ const { suiteCredentials, request, startAndPair, waitForListeners } = createAnne
   annexTls,
 });
 suiteTls.credentials = suiteCredentials;
+
+/** Checked rows for the shared fixture's synchronous listDurable. */
+const durableRows = (rows: DurableAgentConfig[]) => rows as unknown as ReturnType<typeof agentConfigModule.listDurable>;
 
 describe('annex-server', () => {
   // The app always has userData. The electron mock's folder is never created: in
@@ -80,7 +86,7 @@ describe('annex-server', () => {
       // durable_1 fixture used by later tests that expect no recovery history.
       const id = 'durable_provider_recovery_fixture';
       const [config] = await agentConfigModule.listDurable('/tmp/test');
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ ...config, id }] as never);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([{ ...config, id }]));
       const attempt = beginProviderAttempt(id, 'claude-code'); noteProviderRecovery(id, attempt, 'login_required');
       const agent = (await snapshotAgents()).agents.proj_1[0];
       expect(agent.id).toBe(id);
@@ -368,18 +374,18 @@ describe('annex-server', () => {
 
   describe('durable agent mapping', () => {
     it('includes status and defaults for missing fields in projects/:id/agents', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
         {
           id: 'durable_1',
           name: 'agent-1',
           color: 'indigo',
           createdAt: '2025-01-01',
           // Deliberately missing: model, branch, freeAgentMode
-        } as any,
-      ] as never);
+        },
+      ]));
 
       const { port, token } = await startAndPair();
 
@@ -436,17 +442,17 @@ describe('annex-server', () => {
     });
 
     it('shows running status when PTY is active', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
         {
           id: 'durable_1',
           name: 'agent-1',
           color: 'indigo',
           createdAt: '2025-01-01',
-        } as any,
-      ] as never);
+        },
+      ]));
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
 
       const { port, token } = await startAndPair();
@@ -463,12 +469,12 @@ describe('annex-server', () => {
 
   describe('icon endpoints', () => {
     it('GET /api/v1/icons/agent/:id returns icon data', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'a1', color: 'indigo', icon: 'durable_1.png', createdAt: '2025-01-01' } as any,
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'durable_1', name: 'a1', color: 'indigo', icon: 'durable_1.png', createdAt: '2025-01-01' },
+      ]));
       // A tiny 1x1 PNG file
       const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
       const iconFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'annex-icon-route-')), 'durable_1.png');
@@ -482,12 +488,12 @@ describe('annex-server', () => {
     });
 
     it('GET /api/v1/icons/agent/:id returns 404 for missing icon', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'a1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'durable_1', name: 'a1', color: 'indigo', createdAt: '2025-01-01' },
+      ]));
 
       const { port, token } = await startAndPair();
 
@@ -497,9 +503,9 @@ describe('annex-server', () => {
     });
 
     it('GET /api/v1/icons/project/:id returns 404 for missing icon', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
+      ]);
 
       const { port, token } = await startAndPair();
 
@@ -514,12 +520,12 @@ describe('annex-server', () => {
 
   describe('execution mode', () => {
     it('includes executionMode=pty for PTY agents', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' },
+      ]));
       vi.mocked(ptyManagerModule.isRunning).mockReturnValue(true);
 
       const { port, token } = await startAndPair();
@@ -531,12 +537,12 @@ describe('annex-server', () => {
     });
 
     it('includes executionMode=headless for headless agents', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' },
+      ]));
       vi.mocked(agentSystem.isHeadlessAgent).mockReturnValue(true);
 
       const { port, token } = await startAndPair();
@@ -548,12 +554,12 @@ describe('annex-server', () => {
     });
 
     it('includes executionMode=null for sleeping agents', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj_1', name: 'test', path: '/tmp/test' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' } as any,
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'durable_1', name: 'agent-1', color: 'indigo', createdAt: '2025-01-01' },
+      ]));
 
       const { port, token } = await startAndPair();
 
@@ -570,12 +576,12 @@ describe('annex-server', () => {
 
   describe('snapshot agent projectId', () => {
     it('includes projectId in durable agent snapshot objects', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([
+      vi.mocked(projectStore.list).mockResolvedValue([
         { id: 'proj-1', name: 'My Project', path: '/my/project' },
-      ] as never);
-      vi.mocked(agentConfigModule.listDurable).mockReturnValue([
-        { id: 'agent-1', name: 'mega-camel', color: 'blue', branch: 'main', model: null, orchestrator: null, freeAgentMode: false, icon: null },
-      ] as never);
+      ]);
+      vi.mocked(agentConfigModule.listDurable).mockReturnValue(durableRows([
+        { id: 'agent-1', name: 'mega-camel', color: 'blue', branch: 'main', model: null, orchestrator: null, freeAgentMode: false, icon: null, createdAt: '2025-01-01' },
+      ]));
 
       const { port, token } = await startAndPair();
 
@@ -722,7 +728,7 @@ describe('annex-server', () => {
     });
 
     it('reports its platform and pty backend in the snapshot', async () => {
-      vi.mocked(projectStore.list).mockReturnValue([] as never);
+      vi.mocked(projectStore.list).mockResolvedValue([]);
       vi.mocked(pluginManifestRegistry.listAllManifests).mockReturnValue([]);
       const { groupProjectRegistry } = await import('./group-project-registry');
       vi.mocked(groupProjectRegistry.list).mockResolvedValue([]);
