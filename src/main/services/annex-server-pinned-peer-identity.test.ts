@@ -334,10 +334,15 @@ describe('annex-server', () => {
         });
         vi.mocked(agentConfigModule.listDurable).mockResolvedValue([{ id: 'selected', worktreePath: folder }] as any);
         vi.spyOn(gitService, 'listWorktrees').mockResolvedValue([{ path: folder }] as any);
+        let beforeEffects = 0;
         let effects = 0;
-        vi.spyOn(gitService, 'push').mockImplementationOnce(async (_cwd, beforeEffect) => {
+        vi.spyOn(gitService, 'push').mockImplementationOnce(async (_cwd, beforeEffect?: () => Promise<void>) => {
+          if (typeof beforeEffect !== 'function') {
+            throw new Error('Expected gitService.push to receive beforeEffect');
+          }
+          beforeEffects++;
           replaceOnDiscovery = true;
-          await beforeEffect!();
+          await beforeEffect();
           effects++;
           return { ok: true };
         });
@@ -347,6 +352,7 @@ describe('annex-server', () => {
         expect(await call('POST', `/api/v1/projects/${project.id}/git/push`, phone, body)).toMatchObject(receipt
           ? { status: 403, body: { error: 'authorization_revoked' } }
           : { status: 500, body: { error: 'git_authorization_changed' } });
+        expect(beforeEffects).toBe(1);
         expect(replacements).toBe(1);
         expect(effects).toBe(0);
       } finally { await fsp.rm(folder, { recursive: true, force: true }); }
