@@ -539,7 +539,7 @@ export class ScribeRuntime {
         const orphanedId = rec.helperAgentId;
         unmarkScribePassHelper(orphanedId);
         const verdict: ScribeHelperVerification = await this.deps.isScribeHelperInStore(orphanedId).catch(() => {
-          // telemetry-exempt: unreadable store returns 'unknown' so the reference is preserved for retry
+          // Unreadable store returns 'unknown' so the reference is preserved for retry
           return 'unknown' as const;
         });
         if (verdict === 'unknown') {
@@ -550,7 +550,7 @@ export class ScribeRuntime {
         }
         if (verdict === 'scribe') {
           await this.deps.disposeScribeHelper(orphanedId).catch((err) => {
-            // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+            // Logged; startup orphan reaping must not block runtime boot
             appLog(NS, 'warn', 'Could not reap orphaned Scribe pass helper on startup', {
               meta: { scribeId: rec.id, helperAgentId: orphanedId, error: err instanceof Error ? err.message : String(err) },
             });
@@ -561,7 +561,7 @@ export class ScribeRuntime {
           });
         }
         await this.deps.store.registerScribe({ id: rec.id, helperAgentId: '' }).catch((err) => {
-          // telemetry-exempt: logged; best-effort cleanup of stale helper reference
+          // Logged; best-effort cleanup of stale helper reference
           appLog(NS, 'warn', 'Could not clear reaped Scribe helper reference', {
             meta: { scribeId: rec.id, error: err instanceof Error ? err.message : String(err) },
           });
@@ -572,7 +572,7 @@ export class ScribeRuntime {
     // Reap any orphaned Tier 2 judge/shadow helpers persisted before an earlier shutdown/crash.
     if (this.deps.reapOrphanedJudgeHelpers) {
       await this.deps.reapOrphanedJudgeHelpers().catch((err) => {
-        // telemetry-exempt: logged; startup orphan reaping must not block runtime boot
+        // Logged; startup orphan reaping must not block runtime boot
         appLog(NS, 'warn', 'Could not reap orphaned Scribe judge helpers on startup', {
           meta: { error: err instanceof Error ? err.message : String(err) },
         });
@@ -631,10 +631,10 @@ export class ScribeRuntime {
       unmarkScribePassHelper(helperId);
       void this.deps.disposeScribeHelper(helperId).then(
         () => this.deps.store.registerScribe({ id: scribeId, helperAgentId: '' }).catch(() => {
-          // telemetry-exempt: best-effort cleanup on shutdown
+          // Best-effort cleanup on shutdown
         }),
         (err) => {
-          // telemetry-exempt: logged; persisted helperAgentId stays on disk for startup reaping
+          // Logged; persisted helperAgentId stays on disk for startup reaping
           appLog(NS, 'warn', 'Could not dispose in-flight Scribe helper during shutdown', {
             meta: { scribeId, helperId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -832,7 +832,7 @@ export class ScribeRuntime {
     // Optional single wrap-up pass when unread events exist.
     if (options.runWrapUp && existing.status === 'active') {
       await this.runPass(id, { wrapUp: true }).catch((err) => {
-        // telemetry-exempt: logged; wrap-up failure must never prevent disposal/cleanup
+        // Logged; wrap-up failure must never prevent disposal/cleanup
         appLog(NS, 'warn', 'Scribe wrap-up pass failed during stop', {
           meta: { scribeId: id, error: err instanceof Error ? err.message : String(err) },
         });
@@ -855,7 +855,7 @@ export class ScribeRuntime {
       this.disposedByStop.add(inFlightHelper);
       unmarkScribePassHelper(inFlightHelper);
       await this.deps.disposeScribeHelper(inFlightHelper).catch((err) => {
-        // telemetry-exempt: logged; best-effort cleanup
+        // Logged; best-effort cleanup
         appLog(NS, 'warn', 'Could not dispose in-flight Scribe helper during stop', {
           meta: { scribeId: id, helperId: inFlightHelper, error: err instanceof Error ? err.message : String(err) },
         });
@@ -868,7 +868,7 @@ export class ScribeRuntime {
       this.disposedByStop.add(persistedId);
       unmarkScribePassHelper(persistedId);
       const verdict: ScribeHelperVerification = await this.deps.isScribeHelperInStore(persistedId).catch(() => {
-        // telemetry-exempt: unreadable store defers cleanup so a real scribe helper is not leaked
+        // Unreadable store defers cleanup so a real scribe helper is not leaked
         return 'unknown' as const;
       });
       if (verdict === 'unknown') {
@@ -878,7 +878,7 @@ export class ScribeRuntime {
         });
       } else if (verdict === 'scribe') {
         await this.deps.disposeScribeHelper(persistedId).catch((err) => {
-          // telemetry-exempt: logged; best-effort cleanup
+          // Logged; best-effort cleanup
           appLog(NS, 'warn', 'Could not dispose persisted Scribe helper during stop', {
             meta: { scribeId: id, helperId: persistedId, error: err instanceof Error ? err.message : String(err) },
           });
@@ -1031,7 +1031,7 @@ export class ScribeRuntime {
             this.disposedByStop.add(spawnedId);
             unmarkScribePassHelper(spawnedId);
             void this.deps.disposeScribeHelper(spawnedId).catch((err) => {
-              // telemetry-exempt: logged; best-effort cleanup when stop raced with spawn
+              // Logged; best-effort cleanup when stop raced with spawn
               appLog(NS, 'warn', 'Could not dispose Scribe helper spawned after stop', {
                 meta: { scribeId: id, helperId: spawnedId, error: err instanceof Error ? err.message : String(err) },
               });
@@ -1041,7 +1041,7 @@ export class ScribeRuntime {
           this.activePassHelpers.set(spawnedId, passSpend);
           this.activePassHelperByScribe.set(id, spawnedId);
           persistHelperPromise = this.deps.store.registerScribe({ id, helperAgentId: spawnedId }).catch(() => {
-            // telemetry-exempt: best-effort helper binding update
+            // Best-effort helper binding update
           });
         },
       });
@@ -1107,7 +1107,7 @@ export class ScribeRuntime {
         unmarkScribePassHelper(helperAgentId);
         if (!this.disposedByStop.delete(helperAgentId)) {
           await this.deps.disposeScribeHelper(helperAgentId).catch((err) => {
-            // telemetry-exempt: logged; cleanup after fresh-context pass
+            // Logged; cleanup after fresh-context pass
             appLog(NS, 'warn', 'Could not dispose Scribe pass helper', {
               meta: { scribeId: id, error: err instanceof Error ? err.message : String(err) },
             });
@@ -1188,7 +1188,7 @@ export class ScribeRuntime {
         return;
       }
       void this.stopScribe(scribeId, { reason: 'expired', runWrapUp: false }).catch((err) => {
-        // telemetry-exempt: logged; timer callback must not reject unhandled
+        // Logged; timer callback must not reject unhandled
         appLog(NS, 'warn', 'Scribe automatic expiry cleanup failed', {
           meta: { scribeId, error: err instanceof Error ? err.message : String(err) },
         });
@@ -1244,7 +1244,7 @@ function refreshProjectPathCache(): void {
       cachedProjectPaths.clear();
       for (const p of projects) cachedProjectPaths.set(p.id, p.path);
     }).catch(() => {
-      // telemetry-exempt: optional cache refresh
+      // Optional cache refresh
     });
   } catch {
     // telemetry-exempt: optional cache refresh
@@ -1480,7 +1480,7 @@ export function getScribeRuntime(): ScribeRuntime {
 export function startScribeRuntime(): () => void {
   const rt = getScribeRuntime();
   void rt.start().catch((err) => {
-    // telemetry-exempt: startup restore error is logged and does not crash app boot
+    // Startup restore error is logged and does not crash app boot
     appLog(NS, 'warn', 'Scribe runtime did not start cleanly', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
