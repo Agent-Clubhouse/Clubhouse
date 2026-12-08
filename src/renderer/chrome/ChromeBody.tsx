@@ -27,6 +27,7 @@ import { DispatcherView } from '../features/dispatcher/DispatcherView';
 import { useDispatcherAgentId } from '../features/dispatcher/dispatcherStore';
 import { useDispatcherSync } from '../features/dispatcher/useDispatcherSync';
 import { WelcomeTour } from '../features/welcome-tour/WelcomeTour';
+import { VoiceCallHost } from '../features/dispatcher/voice/VoiceCallHost';
 import { useWelcomeTourStore } from '../features/welcome-tour/welcomeTourStore';
 
 const SURFACE_FOR_MODE: Record<SidebarMode, ChromeSurface> = {
@@ -211,6 +212,8 @@ export function ChromeBody() {
     <div className="flex-1 min-h-0 flex flex-row" data-testid="chrome-body">
       {/* Here, not in the sidebar, so they open with the sidebar hidden (From a template… on the New agent page). */}
       <ChromeAgentDialogs />
+      {/* The window's voice call (#5158): above the routed views, so opening another one never ends it. */}
+      <VoiceCallHost />
       {!sidebarCollapsed && (
         <div style={{ width: sidebarWidth }} className="flex-shrink-0 min-h-0">
           <ChromeSidebar />

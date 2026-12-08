@@ -16,6 +16,8 @@ import { createChatViewState, useChatStore, type ChatItem, type PendingPermissio
 import { useAgentStore } from '../../stores/agentStore';
 import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
+import { VoiceCallHost } from './voice/VoiceCallHost';
+import { voiceCall } from './voice/voiceCallStore';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
 
@@ -74,18 +76,22 @@ const disclosure = { isAccepted: async () => true, accept: async () => undefined
 
 function renderCall() {
   return render(
-    <VoiceControls
-      deps={() => main.deps}
-      disclosure={disclosure}
-      reducedMotion
-      approvals={(showChat) => <VoiceCallApprovals agentId={CHAT} onShowChat={showChat} />}
-    />,
+    <>
+      <VoiceCallHost deps={() => main.deps} disclosure={disclosure} />
+      <VoiceControls
+        reducedMotion
+        approvals={(showChat) => <VoiceCallApprovals agentId={CHAT} onShowChat={showChat} />}
+      />
+    </>,
   );
 }
 
+/** The composer's call button, as the person presses it. */
+const press = () => act(() => { voiceCall.begin(); });
+
 async function startCall() {
   renderCall();
-  fireEvent.click(await screen.findByTestId('voice-start'));
+  await press();
   await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
 }
 
@@ -195,9 +201,8 @@ describe('approvals on the voice call screen', () => {
     const note = screen.getByTestId('voice-call-question');
     fireEvent.click(within(note).getByRole('button', { name: 'Show chat' }));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
-    expect(screen.getByTestId('voice-show-call')).toBeInTheDocument();
     expect(main.stopSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('voice-show-call'));
+    act(() => { voiceCall.show(); });
     expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
   });
 
@@ -215,7 +220,7 @@ describe('approvals on the voice call screen', () => {
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
     expect(main.stopSession).toHaveBeenCalledWith('live_1');
 
-    fireEvent.click(screen.getByTestId('voice-start'));
+    await press();
     await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
     act(() => main.end({ sessionId: 'live_1', reason: 'connection_lost' }));
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'ended');

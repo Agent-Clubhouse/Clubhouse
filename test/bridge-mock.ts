@@ -1060,6 +1060,7 @@ export function createBridgeMock() {
       getUsage: async () => ({ minutes: 0, dollars: 0 }),
       micStatus: async () => ({ clubhouse: 'none' as const, system: 'unknown' as const, platform: 'other' as const }),
       onSessionEnded: () => () => {},
+      onModeChanged: () => () => {},
       onFlagChanged: () => () => {},
     },
     goobers: {

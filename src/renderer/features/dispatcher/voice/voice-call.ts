@@ -22,6 +22,8 @@ export interface VoiceCallState {
   phase: VoicePhase;
   /** A microphone track is live. */
   micLive: boolean;
+  /** The person muted the call: the microphone stays open, but sends silence. */
+  muted: boolean;
   /** Why the last call couldn't start or ended badly, in words for the person. */
   error: string | null;
   /** While live: talking, or waiting quietly in the backend's standby. Active otherwise. */
@@ -59,7 +61,7 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 };
 
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, error: null, mode: 'active', remote: null };
+  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -82,7 +84,7 @@ export class VoiceCall {
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
     const generation = ++this.generation;
-    this.set({ phase: 'starting', error: null });
+    this.set({ phase: 'starting', error: null, muted: false });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
@@ -103,6 +105,8 @@ export class VoiceCall {
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
+      // Muted while connecting: the track starts silent.
+      for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
       for (const track of stream.getTracks()) track.addEventListener('ended', this.refreshMic);
       this.refreshMic();
 
@@ -149,9 +153,16 @@ export class VoiceCall {
     }
   }
 
-  /** The person's Stop. */
-  stop(): void {
-    this.end({ tellMain: true, error: null });
+  /** The person's Stop, or the app ending the call with a reason to show. */
+  stop(error: string | null = null): void {
+    this.end({ tellMain: true, error });
+  }
+
+  /** Mute or unmute this call's microphone. Nothing to do when no call is on. */
+  setMuted(muted: boolean): void {
+    if (this.state.phase === 'idle' || this.state.muted === muted) return;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
+    this.set({ muted });
   }
 
   /** The view is going away: end the call. The object can start again later. */
@@ -180,7 +191,7 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
     this.sessionId = null;
-    this.set({ phase: 'idle', micLive: false, error, mode: 'active', remote: null });
+    this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
   }
 
   /** Never throws, even if the bridge to main is already gone. */
