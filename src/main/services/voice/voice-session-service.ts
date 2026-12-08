@@ -20,6 +20,7 @@ import type { VoiceBackend, VoiceBackendSession } from './backend';
 import { selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
+import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
 
@@ -41,6 +42,7 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = 'Disp
     info.delegationInstruction,
     "In this voice you have none of the Dispatcher's tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the Dispatcher did not give you.",
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+    'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
@@ -67,6 +69,8 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
+  /** Voice approvals for this call: listens to the person's microphone transcript only. */
+  consent: ConsentArbiter;
   meter: VoiceUsageMeter;
   /** Set once, by whichever end comes first. */
   ended: boolean;
@@ -98,6 +102,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.consent.stop();
   current.meter.stop();
   if (active === current) active = null;
   for (const listener of endedListeners) {
@@ -146,11 +151,13 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       throw err;
     }
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
+    const consent = new ConsentArbiter(session);
     const bridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      consent,
     });
-    const current: Active = { session, bridge, meter, ended: false };
+    const current: Active = { session, bridge, consent, meter, ended: false };
     active = current;
     session.onEvent((event) => {
       if (event.type === 'mode') meter.setMode(event.mode);

@@ -42,6 +42,7 @@ import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
 import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
+import type { ConsentArbiter } from './consent-arbiter';
 
 const NS = 'voice:bridge';
 
@@ -133,6 +134,12 @@ export interface VoiceBridgeOptions {
   supportsAnnounce?: boolean;
   /** The backend's supportsCancelSpeech: a line the person talks over is stopped. */
   supportsCancelSpeech?: boolean;
+  /**
+   * Voice approvals (consent-arbiter.ts): its question is said at the end of
+   * the next line, in place of NEEDS_YOU_LINE, or at once when it can be. The
+   * bridge only speaks its lines; it never decides or answers anything.
+   */
+  consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine'>;
   log?: typeof appLog;
 }
 
@@ -240,6 +247,7 @@ export class VoiceDispatcherBridge {
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
+  private readonly consent: VoiceBridgeOptions['consent'];
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
@@ -249,6 +257,8 @@ export class VoiceDispatcherBridge {
     this.supportsAnnounce = options.supportsAnnounce === true;
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
+    this.consent = options.consent;
+    if (this.consent) this.offs.push(this.consent.onLine(() => this.sayConsentLine()));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
     this.offs.push(port.onDispatcherEvent((event, role) => this.onDispatcherEvent(event, role)));
@@ -368,7 +378,7 @@ export class VoiceDispatcherBridge {
         if (d.turnId !== null && (turnId === undefined || d.turnId === turnId)) { this.finish(d, NEEDS_YOU_LINE); told = true; }
       }
       // No delegation was waiting on it: the person hears now, or at the next chance.
-      if (!told && !this.announce(NEEDS_YOU_LINE)) this.newsNeedsYou = true;
+      if (!told && !this.announceNeedsYou()) this.newsNeedsYou = true;
       return;
     }
     if (role !== 'chat') return;
@@ -577,6 +587,12 @@ export class VoiceDispatcherBridge {
     }
   }
 
+  /** NEEDS_YOU_LINE (or the voice-approval question in its place) said now, only on a backend that can: the question isn't used up unsaid. */
+  private announceNeedsYou(): boolean {
+    if (!this.supportsAnnounce || !this.session.announce || this.personSpeaking) return false;
+    return this.announce(this.consent ? this.consent.needsYouLine(NEEDS_YOU_LINE) : NEEDS_YOU_LINE);
+  }
+
   /** The line with any waiting news said first. The news is then gone. */
   private withNews(line: string): string {
     const items = this.news.splice(0);
@@ -584,7 +600,30 @@ export class VoiceDispatcherBridge {
     this.newsNeedsYou = false;
     // Said only if it still waits, and not when the line already says it.
     if (needsYou && line !== NEEDS_YOU_LINE && this.port.waitingOnPerson() === 'dispatcher') items.push(NEEDS_YOU_LINE);
-    return items.length ? `${NEWS_INTRO} ${items.join(' ')} ${line}` : line;
+    const out = items.length ? `${NEWS_INTRO} ${items.join(' ')} ${line}` : line;
+    return this.consent ? this.withConsent(out) : out;
+  }
+
+  /** A voice-approval question (or reply) goes last, so the person answers right after it; it replaces NEEDS_YOU_LINE. */
+  private withConsent(out: string): string {
+    if (!this.consent) return out;
+    if (out.endsWith(NEEDS_YOU_LINE)) return `${out.slice(0, -NEEDS_YOU_LINE.length)}${this.consent.needsYouLine(NEEDS_YOU_LINE)}`;
+    const line = this.consent.takeLine();
+    return line ? `${out} ${line}` : out;
+  }
+
+  /** The arbiter has something to say now: announced, or said on the oldest open delegation, or else at the next line. */
+  private sayConsentLine(): void {
+    if (this.stopped || !this.consent || this.personSpeaking) return;
+    if (this.supportsAnnounce && this.session.announce) {
+      const line = this.consent.takeLine();
+      if (line) this.announce(line);
+      return;
+    }
+    const d = this.queue[0];
+    if (!d) return;
+    const line = this.consent.takeLine();
+    if (line) this.speak(d, line, 'interim');
   }
 
   /** Delegations whose message this chat turn carries now belong to it. */

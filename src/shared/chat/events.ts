@@ -556,7 +556,7 @@ export interface ChatEventDataMap {
     requestId: string;
     optionId?: string;
     decision: 'allow' | 'deny' | 'cancelled';
-    by: 'user' | 'mode' | 'annex' | 'timeout' | 'agent';
+    by: 'user' | 'mode' | 'annex' | 'timeout' | 'agent' | 'voice';
   };
   question: {
     requestId: string;

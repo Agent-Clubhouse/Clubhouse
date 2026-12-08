@@ -26,3 +26,12 @@ export const VOICE_FORBIDDEN_CALLS = [
   'setDispatcherBehavior',
   'setDispatcherEnabled',
 ];
+
+/**
+ * The one reviewed exception (voice approvals on a live call): the consent
+ * arbiter may import the voice approval gate, and nothing else on the list.
+ * Every other voice file keeps VOICE_FORBIDDEN_IMPORT_REGEX as it is.
+ */
+export const VOICE_CONSENT_ARBITER = 'src/main/services/voice/consent-arbiter.ts';
+export const VOICE_CONSENT_GATE_SPECIFIER = '../voice-approval-gate';
+export const VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX = `^(?!\\.\\./voice-approval-gate$).*${VOICE_FORBIDDEN_IMPORT_REGEX}`;

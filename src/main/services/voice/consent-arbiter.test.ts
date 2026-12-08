@@ -1,0 +1,238 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// The real gate pulls in the whole runtime; the arbiter is tested against a stand-in here
+// and against the real gate in voice-full-stack.test.ts.
+vi.mock('../voice-approval-gate', () => ({
+  approveByVoice: vi.fn(), listVoiceApprovals: vi.fn(() => []), onVoiceApprovalsChanged: vi.fn(() => () => {}), openVoiceApprovalCall: vi.fn(),
+}));
+
+import type { VoiceApprovalItem } from '../voice-approval-gate';
+import {
+  ALLOWED_LINE, ConsentArbiter, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, REMIND_LINE, TAP_LINE,
+  classifyConsent, type ConsentGate,
+} from './consent-arbiter';
+import { FakeVoiceSession } from './__tests__/fake-voice-backend';
+
+const item = (requestId = 'perm-1', fingerprint = 'fp-1'): VoiceApprovalItem => ({
+  agentId: 'agent-1', requestId, toolName: 'Bash', question: `Navi's helper wants to run "npm test" in Clubhouse. Should I allow it?`, fingerprint, createdAt: 1,
+});
+
+let items: VoiceApprovalItem[];
+let changed: Array<() => void>;
+let approve: ReturnType<typeof vi.fn>;
+let closed: number;
+let session: FakeVoiceSession;
+let arbiter: ConsentArbiter;
+
+function gate(): ConsentGate {
+  return {
+    list: () => items,
+    onChanged: (l) => { changed.push(l); return () => { changed = changed.filter((x) => x !== l); }; },
+    open: (sessionId) => ({ sessionId, close: () => { closed++; } }),
+    approve: approve as unknown as ConsentGate['approve'],
+  };
+}
+
+const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+/** The voice speaks the question, then is quiet long enough that it has finished. */
+function askAndFinish(): string | null {
+  const q = arbiter.takeLine();
+  session.say('Should I allow it?');
+  vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+  return q;
+}
+/** The person says something, then is quiet until the utterance ends. */
+function personSays(words: string): void {
+  session.hear(words);
+  vi.advanceTimersByTime(INPUT_SETTLE_MS);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  items = [item()];
+  changed = [];
+  closed = 0;
+  approve = vi.fn(async () => 'approved');
+  session = new FakeVoiceSession('call_1');
+  arbiter = new ConsentArbiter(session, { now: () => Date.now(), gate: gate(), log: vi.fn() });
+});
+
+afterEach(() => {
+  arbiter.stop();
+  vi.useRealTimers();
+});
+
+describe('classifyConsent', () => {
+  it.each([
+    'yes', 'Yeah.', 'yep', 'sure', 'ok', 'Okay!', 'go ahead', 'do it', 'approve', 'allow it', 'sounds good', 'yeah that sounds good',
+    "that's fine", 'That’s fine.', 'please do', 'yes please', 'sure, go ahead', 'okay, do it, thanks', 'absolutely',
+  ])('%s approves', (text) => { expect(classifyConsent(text)).toBe('yes'); });
+
+  it.each([
+    'no', 'not yet', "don't", 'do not do it', 'wait', 'hold on', 'stop', 'cancel', 'never mind', 'hmm', 'maybe', 'what', 'yes, wait',
+    'yeah but not that one', "yes don't", 'okay, hold on', 'uh yes', "I don't think so", 'yes if it is safe', 'actually yes', 'nope',
+  ])('%s is a no or a hedge', (text) => { expect(classifyConsent(text)).toBe('no'); });
+
+  it.each(['yes?', 'is it safe?', 'push to main', 'tell me about the weather', 'yes and also delete the repo', '', 'blue'])('%s does not approve', (text) => {
+    expect(classifyConsent(text)).not.toBe('yes');
+  });
+
+  it('a long ramble does not approve', () => {
+    expect(classifyConsent('yes '.repeat(20))).toBe('other');
+  });
+});
+
+describe('ConsentArbiter', () => {
+  it('a mic affirmative right after the question approves exactly that request, once', async () => {
+    expect(askAndFinish()).toBe(item().question);
+    personSays('yeah, sounds good');
+    await flush();
+    expect(approve).toHaveBeenCalledTimes(1);
+    const [, binding, evidence] = approve.mock.calls[0];
+    expect(binding).toEqual({ agentId: 'agent-1', requestId: 'perm-1', fingerprint: 'fp-1' });
+    expect(evidence).toMatchObject({ utterance: 'yeah, sounds good' });
+    expect(evidence.questionSpokenEndAt).toBeGreaterThanOrEqual(evidence.askedAt);
+    // Said again: nothing more is allowed, and the question isn't asked again.
+    personSays('yes');
+    await flush();
+    expect(approve).toHaveBeenCalledTimes(1);
+    expect(arbiter.takeLine()).toBe(ALLOWED_LINE);
+    expect(arbiter.takeLine()).toBeNull();
+  });
+
+  it("the voice model's own yes never approves", async () => {
+    askAndFinish();
+    session.say('Yes, I will approve it. Yes.');
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS);
+    session.emit({ type: 'transcript', speaker: 'voice', delta: 'yes' });
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS * 3);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a delegation never approves', async () => {
+    askAndFinish();
+    session.delegate('item_yes');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('an affirmative before the question ends does not count', async () => {
+    arbiter.takeLine();
+    session.say('Navi wants to run');
+    session.hear('yes');
+    session.say('npm test. Should I allow it?');
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('an affirmative before the voice spoke the question at all does not count', async () => {
+    arbiter.takeLine();
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('speech overlapping the voice (echo) voids the utterance it begins', async () => {
+    askAndFinish();
+    session.say('One more thing.');
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS - 1);
+    // "no, don't" overlapped the voice; dropping it must not leave "do it".
+    session.hear("no, don't ");
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+    session.hear('do it');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('an affirmative after the window does not count', async () => {
+    askAndFinish();
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('an affirmative that runs past the window does not count', async () => {
+    askAndFinish();
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS - 100);
+    session.hear('okay');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it.each(['no', 'hold on', 'hmm, maybe', "don't", 'wait'])('%s leaves it waiting, and it is not asked again', async (words) => {
+    askAndFinish();
+    personSays(words);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+    expect(arbiter.takeLine()).toBe(LEAVE_LINE);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+    expect(arbiter.takeLine()).toBeNull();
+    expect(arbiter.needsYouLine('x')).toBe(TAP_LINE);
+  });
+
+  it('a question or off-topic talk does not approve', async () => {
+    askAndFinish();
+    personSays('what does it do?');
+    personSays('push it to main');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a request that changed is not approved: the binding is dropped', async () => {
+    askAndFinish();
+    items = [item('perm-1', 'fp-CHANGED')];
+    for (const l of changed) l();
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a request answered elsewhere, or a different one becoming current, is not approved', async () => {
+    askAndFinish();
+    items = [item('perm-2', 'fp-2')];
+    for (const l of changed) l();
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+    // The new current one is asked on its own.
+    expect(arbiter.takeLine()).toBe(item('perm-2', 'fp-2').question);
+  });
+
+  it('asks oldest first, one at a time, and says a tap is needed when nothing is voice-approvable', () => {
+    items = [];
+    expect(arbiter.takeLine()).toBeNull();
+    expect(arbiter.needsYouLine('This needs you in Clubhouse.')).toBe(TAP_LINE);
+    items = [item('perm-1'), item('perm-2', 'fp-2')];
+    expect(arbiter.needsYouLine('x')).toBe(item('perm-1').question);
+    expect(arbiter.needsYouLine('x')).toBe(REMIND_LINE);
+  });
+
+  it('the call ending stops it: nothing is approved after, and the gate call is closed', async () => {
+    askAndFinish();
+    session.end('requested');
+    expect(closed).toBe(1);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+    expect(arbiter.takeLine()).toBeNull();
+  });
+
+  it('tells the bridge when a new approval arrives, after the event', async () => {
+    const heard = vi.fn();
+    arbiter.onLine(heard);
+    items = [item('perm-9', 'fp-9')];
+    for (const l of changed) l();
+    expect(heard).not.toHaveBeenCalled();
+    await flush();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+});
