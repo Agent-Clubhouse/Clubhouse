@@ -120,7 +120,7 @@ async function resolveSetup(service: ManagedAgentsService, saved: ManagedAgentSe
 
 /**
  * The wildcard context for a managed agent's text, the same for delivery and
- * Preview. Only @@AgentName, @@StandbyBranch and @@Path are filled
+ * Preview. Only @@AgentName, @@StandbyBranch, @@Path and @@ScratchPath are filled
  * (MANAGED_WILDCARDS): @@SourceControlProvider, @@BuildCommand, @@TestCommand
  * and @@LintCommand stay as written (#2902), like @@If blocks (D10) and
  * @@Mission and @@Persona (D60).

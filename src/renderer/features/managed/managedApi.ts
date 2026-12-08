@@ -132,6 +132,7 @@ export const WILDCARDS: Array<{ token: string; describe: string }> = [
   { token: '@@AgentName', describe: 'agent name' },
   { token: '@@Path', describe: 'its folder' },
   { token: '@@StandbyBranch', describe: 'its branch' },
+  { token: '@@ScratchPath', describe: 'its temporary worktree folder' },
 ];
 
 export function partKindLabel(kind: ManagedPartKind, plural = false): string {

@@ -13,7 +13,7 @@ import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { app } from 'electron';
-import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
+import { DurableAgentConfig, DurableConfigUpdates, OrchestratorId, SessionInfo, WorktreeStatus, DeleteResult, GitStatusFile, GitLogEntry, HelperCascadeResult, HelperDeleteChoice, HelperDisposeBlock, HelperDisposeChecks, ScratchWorktreeAtRisk, HelperHandoff, HelperHandoffHow, HELPER_HANDOFF_HOWS } from '../../shared/types';
 import type { DurableAgentCreation, DurableCreationEvent, DurableCreationStage, DurableWorktreeOptions, StartDurableCreationParams } from '../../shared/types';
 import { isDisposedAgent, isEffortValue, parentLinkError } from '../../shared/agent-helpers';
 import { appLog } from './log-service';
@@ -35,6 +35,7 @@ import { setAgentIdleSleep } from './chat-idle-settings';
 import { assertAgentGitName, validateAgentGitName } from '../../shared/agent-name';
 import { helperAccessRequest, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
+import { agentScratchDir } from './agent-scratch';
 import {
   MAX_SESSION_CONFIG_BYTES,
   SESSION_CONFIG_EXCLUDE_SPECS,
@@ -5755,7 +5756,9 @@ export async function getDisposeChecks(
   // A creation running here has made nothing anyone worked in; disposing cancels it.
   if (isDurableCreationActive(agentId)) return { dirty: 0, unpushed: 0, unmerged: 0 };
   try {
-    return await runDisposeChecks(projectPath, agent, agentsById, options.alsoDisposed ?? []);
+    const alsoDisposed = options.alsoDisposed ?? [];
+    const checks = await runDisposeChecks(projectPath, agent, agentsById, alsoDisposed);
+    return await addScratchChecks(checks, projectPath, agent, alsoDisposed);
   } catch (err) {
     // telemetry-exempt: the failure blocks disposal and reaches the user in the result
     return { dirty: 0, unpushed: 0, unmerged: null, error: `couldn't check, ${errorText(err)}` };
@@ -5895,6 +5898,151 @@ async function runDisposeChecks(
   return { dirty, unpushed, unmerged };
 }
 
+// --- Temporary worktrees in the agent's scratch folder (#5269) ---
+
+interface ScratchWorktree {
+  path: string;
+  /** The commit git records for it; used when its folder is gone. */
+  head: string;
+  branch?: string;
+  locked: boolean;
+}
+
+/** realpath, also for a folder that is gone: its nearest existing parent is resolved. */
+async function realPathAllowingMissing(target: string): Promise<string> {
+  try {
+    return await fsp.realpath(target);
+  } catch (err) {
+    const parent = path.dirname(target);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || parent === target) throw err;
+    return path.join(await realPathAllowingMissing(parent), path.basename(target));
+  }
+}
+
+/** The repository an agent's worktrees belong to; null for a helper that has none. */
+function agentGitRoot(projectPath: string, agent: DurableAgentConfig): string | null {
+  if (agent.controllerHelper && !agent.targetProjectPath && !agent.branch) return null;
+  return agent.controllerHelper && agent.targetProjectPath ? agent.targetProjectPath : projectPath;
+}
+
+/**
+ * The repository's linked worktrees whose real path is inside the agent's
+ * scratch folder. Nothing outside it is ever returned. Throws when git can't
+ * answer.
+ */
+async function listScratchWorktrees(gitRoot: string, agentId: string): Promise<ScratchWorktree[]> {
+  const dir = agentScratchDir(agentId);
+  if (!dir || !(await pathExists(dir))) return [];
+  // A link in place of the folder points somewhere else: nothing there is ours.
+  if ((await fsp.lstat(dir)).isSymbolicLink() || !(await probeGitWorkTree(gitRoot))) return [];
+  const scratchRoot = await fsp.realpath(dir);
+  const found: ScratchWorktree[] = [];
+  const listed = await execGitFileAsync(['worktree', 'list', '--porcelain'], gitRoot);
+  for (const block of listed.split(/\r?\n\r?\n/)) {
+    const lines = block.split(/\r?\n/);
+    const field = (name: string) => lines.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1);
+    const listedPath = field('worktree');
+    if (!listedPath) continue;
+    const real = await realPathAllowingMissing(path.resolve(listedPath));
+    const inside = path.relative(scratchRoot, real);
+    if (!inside || inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) continue;
+    found.push({
+      path: real,
+      head: field('HEAD') ?? '',
+      branch: field('branch')?.replace(/^refs\/heads\//, ''),
+      locked: lines.some((line) => line === 'locked' || line.startsWith('locked ')),
+    });
+  }
+  return found;
+}
+
+/**
+ * What removing a scratch worktree would lose: uncommitted files, and commits
+ * on its HEAD that are neither pushed nor merged into main/master. `doomed`
+ * names the branches being deleted along with it.
+ */
+async function scratchWorkAtRisk(worktree: ScratchWorktree, gitRoot: string, doomed: string[]): Promise<ScratchWorktreeAtRisk> {
+  const exists = await pathExists(worktree.path);
+  if (exists && !(await pathExists(path.join(worktree.path, '.git')))) {
+    throw new Error(`${worktree.path} is not a git worktree`);
+  }
+  const cwd = exists ? worktree.path : gitRoot;
+  const dirty = exists ? (await uncommittedPorcelain(cwd)).length : 0;
+  const ref = exists ? 'HEAD' : worktree.head;
+  const { range } = await lostCommitsRange([ref], [...(worktree.branch ? [worktree.branch] : []), ...doomed], cwd);
+  const base = await findLocalBase(cwd);
+  const unpushed = await gitCount(['rev-list', '--count', ...range, ...(base ? [base] : [])], cwd);
+  return { path: worktree.path, dirty, unpushed };
+}
+
+async function addScratchChecks(
+  checks: HelperDisposeChecks,
+  projectPath: string,
+  agent: DurableAgentConfig,
+  alsoDisposed: string[],
+): Promise<HelperDisposeChecks> {
+  const gitRoot = agentGitRoot(projectPath, agent);
+  if (!gitRoot) return checks;
+  const worktrees = await listScratchWorktrees(gitRoot, agent.id);
+  if (worktrees.length === 0) return checks;
+  const doomed = [...await branchesDisposedWith(agent), ...alsoDisposed];
+  const scratch: ScratchWorktreeAtRisk[] = [];
+  for (const worktree of worktrees) {
+    const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
+    if (found.dirty > 0 || found.unpushed > 0) scratch.push(found);
+  }
+  if (scratch.length === 0) return checks;
+  return {
+    ...checks,
+    dirty: scratch.reduce((sum, entry) => sum + entry.dirty, checks.dirty),
+    unpushed: scratch.reduce((sum, entry) => sum + entry.unpushed, checks.unpushed),
+    scratch,
+  };
+}
+
+/**
+ * Remove the agent's scratch worktrees that lose nothing, checked again just
+ * before each removal. One with work, locked, or that can't be checked or
+ * removed stays and is logged. Never `--force`, never `worktree prune` (it
+ * would reach worktrees elsewhere), never a branch.
+ */
+async function removeScratchWorktrees(projectPath: string, agent: DurableAgentConfig): Promise<void> {
+  const gitRoot = agentGitRoot(projectPath, agent);
+  const dir = agentScratchDir(agent.id);
+  if (!gitRoot || !dir) return;
+  const kept = (worktreePath: string, reason: string) => appLog('core:agent-config', 'warn', 'Kept a temporary worktree', {
+    meta: { agentId: agent.id, worktreePath, reason },
+  });
+  let worktrees: ScratchWorktree[];
+  let doomed: string[];
+  try {
+    worktrees = await listScratchWorktrees(gitRoot, agent.id);
+    if (worktrees.length === 0) return;
+    doomed = await branchesDisposedWith(agent);
+  } catch (err) {
+    // telemetry-exempt: logged; nothing is removed
+    kept(dir, errorText(err));
+    return;
+  }
+  for (const worktree of worktrees) {
+    if (worktree.locked) { kept(worktree.path, 'locked'); continue; }
+    try {
+      const found = await scratchWorkAtRisk(worktree, gitRoot, doomed);
+      if (found.dirty > 0 || found.unpushed > 0) { kept(worktree.path, 'has uncommitted or unpushed work'); continue; }
+      await assertDeleteReview(projectPath, agent.id);
+      assertRemoteManagementAuthority();
+      noteDeleteReviewEffect();
+      // git's own cleanliness check must see untracked files whatever the user's config says.
+      await execGitFileAsync(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', worktree.path], gitRoot);
+    } catch (err) {
+      // telemetry-exempt: logged; the worktree stays on disk
+      kept(worktree.path, errorText(err));
+    }
+  }
+  // Only an empty folder goes.
+  await fsp.rmdir(dir).catch(() => { /* telemetry-exempt: it still holds something */ });
+}
+
 /** Disposal loses nothing only when the worktree is clean, all work is saved and every check ran. */
 function hasWorkAtRisk(checks: HelperDisposeChecks): boolean {
   return checks.dirty > 0 || checks.unpushed > 0 || !!checks.error;
@@ -5932,6 +6080,9 @@ async function disposeAgent(projectPath: string, agentId: string, options: { exp
   admission?.();
   const selected = selectedPatchRemoval(projectPath, agent);
   const progress = selected && new PatchRemovalProgress(selected);
+  // First, so a branch checked out only in one of them can still be cleaned up.
+  // A reviewed patch removal covers exactly its one worktree.
+  if (!admission) await removeScratchWorktrees(projectPath, agent);
   if (agent.worktreePath) await removeAgentWorktree(projectPath, agent, progress);
   const membership = { projectPath, agentIds: [agentId] };
   const stillCurrent = progress?.stillCurrent(membership);
@@ -5988,7 +6139,8 @@ export async function disposeHelper(
   if (checks.error || (!options.force && hasWorkAtRisk(checks))) {
     return {
       ok: false,
-      message: checks.error ? `${agent.name} wasn't deleted (${checks.error})` : `${agent.name} has work that deleting would lose`,
+      message: checks.error ? `${agent.name} wasn't deleted (${checks.error})`
+        : `${agent.name} has work that deleting would lose${checks.scratch ? `, including in ${checks.scratch.map((entry) => entry.path).join(', ')}` : ''}`,
       checks,
     };
   }

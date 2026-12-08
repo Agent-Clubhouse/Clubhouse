@@ -7,6 +7,7 @@
 import * as path from 'path';
 import type { DurableAgentConfig, ProjectAgentDefaults, SourceControlProvider } from '../../shared/types';
 import type { WildcardContext } from '../../shared/wildcard-replacer';
+import { agentScratchDir } from './agent-scratch';
 import { readProjectAgentDefaults } from './agent-settings-service';
 import { effectiveAppSourceControlProvider } from './source-control-settings';
 
@@ -19,7 +20,10 @@ export function buildWildcardContext(
   const agentPath = agent.worktreePath
     ? path.relative(projectPath, agent.worktreePath).replace(/\\/g, '/') + '/'
     : `.clubhouse/agents/${agent.name}/`;
+  // Forward slashes work for git on every OS and need no escaping in JSON.
+  const scratchPath = agentScratchDir(agent.id)?.replace(/\\/g, '/');
   return {
+    scratchPath,
     agentName: agent.name,
     standbyBranch: agent.branch || `${agent.name}/standby`,
     agentPath,

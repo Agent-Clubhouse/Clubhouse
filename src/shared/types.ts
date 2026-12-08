@@ -575,6 +575,18 @@ export interface HelperDisposeChecks {
   unmerged: number | null;
   /** Set when a check couldn't run, or the helper is still being created. Blocks disposal. */
   error?: string;
+  /**
+   * Temporary worktrees in the agent's scratch folder that hold work (#5269).
+   * Their counts are included in `dirty` and `unpushed`. Disposing never
+   * removes them, forced or not.
+   */
+  scratch?: ScratchWorktreeAtRisk[];
+}
+
+export interface ScratchWorktreeAtRisk {
+  path: string;
+  dirty: number;
+  unpushed: number;
 }
 
 export interface HelperDisposeBlock {
