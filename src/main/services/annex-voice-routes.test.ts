@@ -198,8 +198,10 @@ describe('writeVoiceAnswer', () => {
     await Promise.resolve();
     admitted = false;
     const res = fakeResponse();
-    expect(writeVoiceAnswer(res, answer, voiceAdmissionAssertion(fence))).toBe(false);
+    const refused: Array<[number, string]> = [];
+    expect(writeVoiceAnswer(res, answer, voiceAdmissionAssertion(fence), (status, code) => refused.push([status, code]))).toBe(false);
     expect(res.statusCode).toBe(401);
+    expect(refused).toEqual([[401, 'not_paired']]);
     expect(res.written.join('')).not.toContain('private words');
     expect(JSON.parse(res.written[0]).code).toBe('not_paired');
   });
@@ -208,9 +210,17 @@ describe('writeVoiceAnswer', () => {
     const res = fakeResponse();
     let calls = 0;
     const assertCurrent = () => { calls += 1; if (calls > 1) throw new Error(VOICE_ADMISSION_RETIRED); };
-    expect(writeVoiceAnswer(res, words, assertCurrent)).toBe(false);
+    const refused: Array<[number, string]> = [];
+    expect(writeVoiceAnswer(res, words, assertCurrent, (status, code) => refused.push([status, code]))).toBe(false);
     expect(res.statusCode).toBe(403);
+    expect(refused).toEqual([[403, 'authorization_revoked']]);
     expect(res.written).toEqual(['{"error":"authorization_revoked"}']);
+  });
+
+  it('reports no refusal when the answer is written', () => {
+    const refused: unknown[] = [];
+    expect(writeVoiceAnswer(fakeResponse(), words, () => undefined, (...args) => refused.push(args))).toBe(true);
+    expect(refused).toEqual([]);
   });
 
   it('writes nothing to a response that is already ended or destroyed', () => {

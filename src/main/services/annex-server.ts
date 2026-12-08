@@ -665,8 +665,10 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
     const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
     if (answer.status !== 200) refusedWith(answer);
     // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
-    // ended) is hung up here: the caller never got its id.
-    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind);
+    // ended) is hung up here: the caller never got its id. A 200 answer replaced by a refusal at the
+    // write (the admission or publication witness ended) is logged as that refusal, once.
+    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
+      answer.status === 200 ? startRefused : undefined);
     if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
   };
   // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
