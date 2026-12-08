@@ -2,7 +2,10 @@
  * What voice may ask about: an allowlist by CLI and kind. Everything else is
  * tap-only. The full answer path runs in voice/voice-full-stack.test.ts.
  */
-import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined, listChatRuntimes: () => [] }));
@@ -39,7 +42,6 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
     ['Claude Write', req('claude-code', 'Write', { file_path: '/repo/notes.md', content: 'x' }), 'edit'],
     ['Codex command', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', cwd: '/repo', environmentId: null }), 'command'],
     ['Claude Edit by a relative path', req('claude-code', 'Edit', { file_path: 'src/app.ts' }), 'edit'],
-    ['Codex file change with no grant root', req('codex-cli', 'fileChange'), 'edit'],
   ])('%s is voice-approvable', (_name, r, kind) => {
     expect(kindOf(r)).toBe(kind);
     expect(voiceIneligibility(true, r)).toBeNull();
@@ -53,6 +55,16 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
     ['Codex command proposing network amendments', req('codex-cli', 'commandExecution', { command: 'curl x', proposedNetworkPolicyAmendments: [{ host: 'example.com', action: 'allow' }] })],
     ['Codex stdin to a terminal', req('codex-cli', 'commandExecution', { command: 'y', kind: 'writeStdin' })],
     ['Codex file change with a grant root', req('codex-cli', 'fileChange', { grantRoot: '/' })],
+    ['Codex file change with no grant root (it names no files)', req('codex-cli', 'fileChange')],
+    ['a command with a Cyrillic homoglyph', req('claude-code', 'Bash', { command: 'npm t\u0435st' })],
+    ['a command with a zero-width space', req('claude-code', 'Bash', { command: 'npm\u200Btest' })],
+    ['a command with a bidi override', req('claude-code', 'Bash', { command: 'npm test \u202Egnp.x' })],
+    ['a command with a no-break space', req('claude-code', 'Bash', { command: 'npm\u00A0test' })],
+    ['a command with a tilde', req('claude-code', 'Bash', { command: 'ls ~' })],
+    ['a command on the root directory', req('claude-code', 'Bash', { command: 'chmod -R 777 /' })],
+    ['a command on the whole working directory', req('claude-code', 'Bash', { command: 'git add .' })],
+    ['a command on the parent directory', req('codex-cli', 'commandExecution', { command: 'rm -r ..', kind: 'command' })],
+    ['a Codex command whose cwd is outside the project', req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', cwd: '/other' })],
     ['Codex MCP tool', req('codex-cli', 'mcpToolCall', { server: 'clubhouse', tool: 'dispose_helper' })],
     ['Claude Clubhouse tool', req('claude-code', 'mcp__clubhouse__dispose_helper', { helper: 'h' })],
     ['Claude Clubhouse tool under another server name', req('claude-code', 'mcp__ch__request_grant', {})],
@@ -94,6 +106,42 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
     expect(k).toEqual({ kind: 'edit', spoken: 'src/a.ts' });
   });
 
+  it("a Codex command in the agent's project is eligible even when the runtime runs elsewhere", () => {
+    const r = req('codex-cli', 'commandExecution', { command: 'npm test', kind: 'command', cwd: '/proj/pkg' }, { cwd: '/elsewhere' });
+    expect(kindOf(r)).toBe('tap');
+    expect(voiceApprovalKind(r, ['/proj'])).toEqual({ kind: 'command', spoken: 'npm test' });
+  });
+
+  // Creating symlinks needs extra rights on Windows.
+  describe.skipIf(process.platform === 'win32')('on disk: symlinks', () => {
+    let dir: string;
+    beforeEach(() => {
+      dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'voice-gate-')));
+      fs.mkdirSync(path.join(dir, 'proj', 'src'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'outside'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'proj', 'src', 'a.ts'), '');
+      fs.writeFileSync(path.join(dir, 'outside', 'secret.ts'), '');
+      fs.symlinkSync(path.join(dir, 'outside', 'secret.ts'), path.join(dir, 'proj', 'src', 'link.ts'));
+      fs.symlinkSync(path.join(dir, 'outside'), path.join(dir, 'proj', 'out'), 'dir');
+    });
+    afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+    const edit = (file: string) => voiceApprovalKind(req('claude-code', 'Edit', { file_path: path.join(dir, file) }, { cwd: path.join(dir, 'proj') }));
+
+    it('a real file inside the project is eligible, and so is a new one', () => {
+      expect(edit('proj/src/a.ts')).toEqual({ kind: 'edit', spoken: 'src/a.ts' });
+      expect(edit('proj/src/new.ts')).toEqual({ kind: 'edit', spoken: 'src/new.ts' });
+    });
+
+    it('a symlinked file is tap-only', () => {
+      expect('tapOnly' in edit('proj/src/link.ts')).toBe(true);
+    });
+
+    it('a path through a symlinked directory that leaves the project is tap-only', () => {
+      expect('tapOnly' in edit('proj/out/secret.ts')).toBe(true);
+      expect('tapOnly' in edit('proj/out/new.ts')).toBe(true);
+    });
+  });
+
   it('a runtime that is not a chat runtime (PTY hook prompts) is tap-only', () => {
     expect(voiceIneligibility(false, req('claude-code', 'Bash', { command: 'npm test' }))).toBe('not a chat runtime');
   });
@@ -108,7 +156,6 @@ describe('the question', () => {
     // A helper's edit in its project, said by its project-relative path.
     expect(voiceApprovalQuestion('helper-1', req('claude-code', 'Write', { file_path: '/src/Clubhouse/docs/notes.md' }, { cwd: '/elsewhere' })))
       .toBe('Navi\'s helper Pip wants to write docs/notes.md in Clubhouse. Should I allow it?');
-    expect(voiceApprovalQuestion('chat', req('codex-cli', 'fileChange'))).toBe('Navi wants to apply file changes. Should I allow it?');
   });
 });
 

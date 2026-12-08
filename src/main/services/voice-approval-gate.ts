@@ -25,6 +25,7 @@
  * that comes after is refused by the runtime's answer-once guard.
  */
 import { createHash } from 'crypto';
+import * as fs from 'fs';
 import * as path from 'path';
 import type { PermissionOption } from '../../shared/chat';
 import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
@@ -76,8 +77,12 @@ export type VoiceApprovalOutcome = 'approved' | 'stale' | 'off';
  */
 export type VoiceApprovalKind = 'command' | 'edit';
 const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-/** Characters a spoken line can't carry faithfully. A command with any of them is tap-only. */
-const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&]/;
+/** Characters a spoken line can't carry faithfully (or that widen what a command reaches). A command with any of them is tap-only. */
+const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&~]/;
+/** Printable ASCII only: a homoglyph, zero-width, bidi or Unicode space makes a command tap-only. */
+const PRINTABLE_ASCII = /^[\x20-\x7E]+$/;
+/** A bare argument that names the whole filesystem or the whole working directory. */
+const BROAD_ARGUMENTS: ReadonlySet<string> = new Set(['/', '.', '..', './', '../']);
 /** What a project-relative path may contain to be read out as it is. */
 const SPEAKABLE_PATH = /^[A-Za-z0-9 ._/-]+$/;
 
@@ -89,7 +94,8 @@ function inputOf(r: PendingPermissionRequest): Record<string, unknown> {
 function speakableCommand(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const command = value.trim();
-  if (!command || command.length > SPOKEN_DETAIL_MAX || UNSPEAKABLE.test(command)) return null;
+  if (!command || command.length > SPOKEN_DETAIL_MAX || !PRINTABLE_ASCII.test(command) || UNSPEAKABLE.test(command)) return null;
+  if (command.split(' ').some((arg) => BROAD_ARGUMENTS.has(arg))) return null;
   if (redactSecretValues(command) !== command) return null;
   return command;
 }
@@ -102,15 +108,55 @@ function speakableCommand(value: unknown): string | null {
  */
 function speakableEditPath(file: string, cwd: string | undefined, roots: readonly string[]): string | null {
   const absolute = path.resolve(cwd ?? '/', file);
+  const real = realTarget(absolute);
+  if (!real) return null;
   for (const root of roots) {
     const rel = path.relative(path.resolve(root), absolute);
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    // On disk too: a symlinked directory on the way can't lead out of the root.
+    const realRel = path.relative(realOr(path.resolve(root)), real);
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return null;
     const parts = rel.split(path.sep);
-    if (parts.some((part) => part.startsWith('.'))) return null;
+    if ([...parts, ...realRel.split(path.sep)].some((part) => part.startsWith('.'))) return null;
     const spoken = parts.join('/');
     return spoken.length <= SPOKEN_DETAIL_MAX && SPEAKABLE_PATH.test(spoken) ? spoken : null;
   }
   return null;
+}
+
+/** A path's real location, resolved through what exists of it. Null when the path itself is a symlink. */
+function realTarget(absolute: string): string | null {
+  const tail: string[] = [];
+  let probe = absolute;
+  try {
+    for (;;) {
+      if (fs.existsSync(probe)) break;
+      const parent = path.dirname(probe);
+      if (parent === probe) break;
+      tail.unshift(path.basename(probe));
+      probe = parent;
+    }
+    if (probe === absolute && fs.lstatSync(absolute).isSymbolicLink()) return null;
+    return path.join(fs.realpathSync(probe), ...tail);
+  } catch {
+    // telemetry-exempt: a path that can't be read is tap-only (the caller gets null).
+    return null;
+  }
+}
+
+function realOr(p: string): string {
+  try { return fs.realpathSync(p); } catch { /* telemetry-exempt: a root not on disk is compared as written. */ return p; }
+}
+
+/** Whether a directory is inside one of the roots, on disk as well as by name. */
+function insideRoots(dir: string, roots: readonly string[]): boolean {
+  const real = realTarget(dir);
+  if (!real) return false;
+  return roots.some((root) => {
+    const rel = path.relative(path.resolve(root), dir);
+    const realRel = path.relative(realOr(path.resolve(root)), real);
+    return !rel.startsWith('..') && !path.isAbsolute(rel) && !realRel.startsWith('..') && !path.isAbsolute(realRel);
+  });
 }
 
 export type VoiceApprovalShape = { kind: VoiceApprovalKind; spoken: string | null } | { tapOnly: string };
@@ -145,11 +191,15 @@ export function voiceApprovalKind(r: PendingPermissionRequest, roots: readonly s
         if (Array.isArray(input.proposedNetworkPolicyAmendments) && input.proposedNetworkPolicyAmendments.length > 0) return { tapOnly: 'network access' };
         if (input.environmentId !== undefined && input.environmentId !== null) return { tapOnly: 'runs in another environment' };
         if (input.kind !== undefined && input.kind !== 'command') return { tapOnly: 'not a plain command' };
+        const commandCwd = str(input.cwd);
+        if (commandCwd && !insideRoots(path.resolve(r.cwd ?? '/', commandCwd), [...(r.cwd ? [r.cwd] : []), ...roots])) {
+          return { tapOnly: 'runs outside the project' };
+        }
         const command = speakableCommand(input.command);
         return command ? { kind: 'command', spoken: command } : { tapOnly: 'command too long or not speakable' };
       }
-      // A grantRoot widens where the change may write.
-      if (tool === 'fileChange') return r.rawInput === undefined ? { kind: 'edit', spoken: null } : { tapOnly: 'widens file access' };
+      // Its request names no files, so there is nothing to say what would change: tap-only.
+      if (tool === 'fileChange') return { tapOnly: 'file change without a file list' };
       return { tapOnly: 'not a plain command run or file edit' };
     default:
       return { tapOnly: 'CLI not on the voice list' };
@@ -201,8 +251,7 @@ function actionOf(r: PendingPermissionRequest, roots: readonly string[]): string
   const shape = voiceApprovalKind(r, roots);
   if ('tapOnly' in shape) return 'do something';
   if (shape.kind === 'command') return `run ${shape.spoken ?? 'a command'}`;
-  if (!shape.spoken) return 'apply file changes';
-  return `${r.toolName === 'Write' ? 'write' : 'edit'} ${shape.spoken}`;
+  return `${r.toolName === 'Write' ? 'write' : 'edit'} ${shape.spoken ?? 'a file'}`;
 }
 
 /** The asking agent's own directories: its worktree and its project. */
