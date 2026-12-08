@@ -71,7 +71,6 @@
     "src/main/services/scribe/scribe-judge-launch.test.ts": 1,
     "src/main/services/scribe/scribe-runtime.test.ts": 4,
     "src/main/services/settings-read-service.test.ts": 1,
-    "src/main/shutdown-guard.test.ts": 7,
     "src/main/telemetry/export-graduation.test.ts": 3,
     "src/main/telemetry/fanout.test.ts": 1,
     "src/main/telemetry/local-recorder.test.ts": 2,
