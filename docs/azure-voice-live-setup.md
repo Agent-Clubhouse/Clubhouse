@@ -26,7 +26,7 @@ Everything runs on the person's own Foundry resource. Clubhouse creates nothing 
   - A final answer is sent as a `conversation.item.create` (`function_call_output`), followed by `response.create`.
   - An interim answer and `announce()` speak exact text with `response.create` and `pre_generated_assistant_message`.
   - `cancelSpeech()` sends `response.cancel`.
-- **Events.** These become neutral events: speech start, transcripts (deltas, or a whole transcript when no deltas came), delegation, and errors with a short code only. Everything else is dropped, including audio, provider error text, usage and rate limits.
+- **Events.** These become neutral events: speech start, transcripts (deltas, or a whole transcript when no deltas came for its item), delegation, and errors with a short code only. Everything else is dropped, including audio, provider error text, usage and rate limits.
 - **Ends.**
   - `close()` ends the call as `requested`.
   - A dropped control socket ends it as `connection_lost`, or as `expired` once the session's `expires_at` has passed.
@@ -65,7 +65,8 @@ Nothing here has been run against Azure: everything was tested on mocks only. Th
 6. **No price per minute.** Voice Live bills per token by model tier. No per-minute price is published, and the pricing page shows no figures without its scripts. So the descriptor's `activePerMin` and `standbyPerMin` are 0. The UI must not show 0 as a price, and the usage meter has no rate for this backend.
 7. **No standby, usage seconds or close reason.** None of these is documented, so the backend sends no `mode` or `usage` events and reports no seconds. `standbyAfterS` (60) is only the descriptor field; nothing is sent to Azure for it. Clubhouse's standby-to-end rule never fires for this backend, so the owner should decide on a Clubhouse-side idle end.
 8. **The key variable name.** `keySource.name` is `AZURE_VOICE_LIVE_API_KEY`, a proposed name. The descriptor's `keySource` can only name an environment variable, so it can't express an `az login` sign-in. Showing sign-in status needs a contract change, which the owner makes.
-9. **No hang-up call.** No hang-up endpoint is documented. `close()` closes the control socket, and the renderer closes its peer connection.
+9. **Final answers are rephrased.** A final answer goes back as the tool's output, and the model speaks it in its own words, as GPT-Live does with commentary. A line that must be read word for word relies on the instructions saying so. Interim answers and `announce()` are spoken exactly as given.
+10. **No hang-up call.** No hang-up endpoint is documented. `close()` closes the control socket, and the renderer closes its peer connection.
 
 ## Sources
 

@@ -9,9 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { format, inspect } from 'util';
 
 const net = vi.hoisted(() => ({ ws: vi.fn() }));
-vi.mock('ws', () => ({
-  WebSocket: net.ws.mockImplementation(() => { throw new Error('No network in this test.'); }),
-}));
+vi.mock('ws', async (importOriginal) => ({ ...(await importOriginal<typeof import('ws')>()), WebSocket: net.ws }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({}) }));
 
@@ -261,6 +259,25 @@ describe('create', () => {
     expect(h.sockets[0].closes).toEqual([1000]);
   });
 
+  it('fails the start on a plain error before the answer, without its text', async () => {
+    const h = harness();
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    h.sockets[0].fire('open');
+    h.sockets[0].receive({ type: 'error', error: { code: 'invalid_value', message: PROVIDER_TEXT } });
+    const err = await refusal(creating);
+    expect(err.code).toBe('create_failed');
+    expect(err.message).not.toContain(MARK);
+  });
+
+  it('still settles when the wiring\'s logger throws', async () => {
+    const h = harness({ log: () => { throw new Error('logger down'); } });
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    h.sockets[0].fire('close', 1006);
+    expect((await refusal(creating)).code).toBe('create_failed');
+  });
+
   it('refuses an answer with no usable SDP', async () => {
     const h = harness();
     const creating = h.backend.create(OFFER, SETTINGS);
@@ -366,6 +383,18 @@ describe('events in neutral terms', () => {
     expect(events).toEqual([{ type: 'speech_started' }, { type: 'delegation', id: 'call_early' }, { type: 'transcript', speaker: 'voice', delta: 'later' }]);
     // The held delegation is open for an answer.
     expect(() => call.session.answer('call_early', 'Done.', 'final')).not.toThrow();
+  });
+
+  it('holds every delegation from before attach, even past the cap on held events', async () => {
+    const call = await startCall();
+    for (let i = 0; i < 70; i++) call.socket.receive({ type: 'input_audio_buffer.speech_started' });
+    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_late', arguments: '{}' });
+    await call.session.attach();
+    const events: VoiceEvent[] = [];
+    call.session.onEvent((event) => events.push(event));
+    call.runDeferred();
+    expect(events).toHaveLength(65);
+    expect(events[events.length - 1]).toEqual({ type: 'delegation', id: 'call_late' });
   });
 
   it('keeps delivering when a listener throws, and logs only its kind', async () => {

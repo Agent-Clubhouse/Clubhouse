@@ -73,7 +73,7 @@ export const AZURE_DELEGATION_TOOL = 'ask_clubhouse';
 
 const CALLS_PATH = '/voice-live/realtime/calls';
 const CREATE_TIMEOUT_MS = 15_000;
-/** Larger frames are dropped unread. Audio travels over RTP, not this socket. */
+/** A larger frame ends the socket (ws maxPayload). Audio travels over RTP, not this socket. */
 const EVENT_MAX_BYTES = 1024 * 1024;
 const ID_MAX = 128;
 const TEXT_MAX = 16 * 1024;
@@ -114,7 +114,7 @@ export class AzureVoiceCredential {
   private static wrap(kind: AzureVoiceCredentialKind, value: string): AzureVoiceCredential {
     const trimmed = typeof value === 'string' ? value.trim() : '';
     // A header value: no line breaks or other control characters.
-    if (!trimmed || trimmed.length > 16 * 1024 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    if (!trimmed || trimmed.length > 16 * 1024 || hasControlCharacter(trimmed)) {
       throw new TypeError('That Azure credential is not usable.');
     }
     const credential = new AzureVoiceCredential(kind);
@@ -125,6 +125,14 @@ export class AzureVoiceCredential {
   toString(): string { return REDACTED; }
   toJSON(): string { return REDACTED; }
   [inspect.custom](): string { return REDACTED; }
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
 }
 
 function authHeaders(credential: AzureVoiceCredential): Record<string, string> | null {
@@ -392,7 +400,7 @@ export interface AzureVoiceLiveDeps {
 }
 
 function defaultConnect(url: string, headers: Record<string, string>): AzureVoiceLiveSocket {
-  return new WebSocket(url, { headers, handshakeTimeout: CREATE_TIMEOUT_MS, maxPayload: EVENT_MAX_BYTES + 1024 }) as unknown as AzureVoiceLiveSocket;
+  return new WebSocket(url, { headers, handshakeTimeout: CREATE_TIMEOUT_MS, maxPayload: EVENT_MAX_BYTES }) as unknown as AzureVoiceLiveSocket;
 }
 
 type State = 'connecting' | 'created' | 'attached' | 'closed';
@@ -417,7 +425,11 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   get isClosed(): boolean { return this.state === 'closed'; }
 
   private log(level: 'info' | 'warn', message: string, meta?: Record<string, string | number>): void {
-    this.deps.log?.(level, message, meta);
+    try {
+      this.deps.log?.(level, message, meta);
+    } catch {
+      // telemetry-exempt: the wiring's logger failed; the call's state must not depend on it.
+    }
   }
 
   private now(): number { return (this.deps.now ?? Date.now)(); }
@@ -471,7 +483,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
             return;
           }
           if (event.type === 'bad_answer') { fail('bad_answer', 'unusable answer'); return; }
-          if (event.type === 'call_error') { fail('create_failed', 'refused', event.code); return; }
+          if (event.type === 'call_error' || event.type === 'error') { fail('create_failed', 'refused', event.code); return; }
         }
         this.receive(event);
       });
@@ -575,7 +587,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private deliver(event: VoiceEvent): void {
     if (this.state === 'closed') return;
     if (this.state === 'attached' && this.pending === null) { this.emit(event); return; }
-    if (this.pending && this.pending.length < PENDING_MAX) this.pending.push(event);
+    // A delegation is always held: its request is open and must reach the bridge.
+    if (this.pending && (this.pending.length < PENDING_MAX || event.type === 'delegation')) this.pending.push(event);
   }
 
   private flush(): void {
