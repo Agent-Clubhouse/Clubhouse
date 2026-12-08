@@ -689,7 +689,9 @@ describe('annex-server', () => {
           return { events: [{ v: 2, type: 'session_state', agentId: 'direct-quick', sessionId: 's', seq: 1, ts: 1, data: { state: 'idle' } }] };
         }) };
       registerChatRuntime(runtime as never);
-      if (mode !== 'unbound') noteQuickAgentRuntime(run, agentRegistry.get('direct-quick'), () => getAgentRuntime('direct-quick') === runtime);
+      // This stand-in implements only part of AgentRuntime (it is registered `as never`), so `===`
+      // against it doesn't type-check. Object.is compares the same object references.
+      if (mode !== 'unbound') noteQuickAgentRuntime(run, agentRegistry.get('direct-quick'), () => Object.is(getAgentRuntime('direct-quick'), runtime));
       if (mode === 'reused-registration') agentRegistry.register('direct-quick', { projectPath: project, cwd: project, orchestrator: 'claude-code', runtime: 'chat' });
       if (mode === 'unreadable-project') await fsp.writeFile(inventory, '[]broken');
       try {
