@@ -370,6 +370,35 @@ describe('a question that waited for a sleeping owner', () => {
     });
   }
 
+  it('skips an owner above that is stopping for the next one, and never orphans the question', async () => {
+    addAgent({ id: 'top', name: 'Top' });
+    const top = run('top', true);
+    addAgent({ id: 'lead', name: 'Lead', parentAgentId: 'top' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    lead.refuse = true; // Still running, but sendMessage throws AgentStoppingError.
+    const woken = await queueThenWake({ orchestrate: false });
+    await flushHelperUpdates('top');
+    expect(woken.sent).toEqual([]);
+    expect(lead.sent).toEqual([]);
+    expect(listPending()).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'top' })]);
+    const id = /requestId "(hq_[a-z0-9]+)"/.exec(top.sent.at(-1) ?? '')?.[1];
+    expect((await callTool('top', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+    expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'main' } }]);
+    expect(helper.escalated).toEqual([]);
+  });
+
+  it('gives it to the person when every owner above is stopping', async () => {
+    const lead = withLead();
+    lead.refuse = true;
+    const woken = await queueThenWake({ orchestrate: false });
+    expect(woken.sent).toEqual([]);
+    expect(listPending()).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([]);
+    expect(helper.escalated).toEqual([expect.objectContaining({ requestId: 'q1' })]);
+  });
+
   it('still delivers taps and reports to an owner that wakes unable to answer questions', async () => {
     runtimes.delete('orch');
     const { deliverToOwner } = await import('../../helper-ownership/owner-delivery');

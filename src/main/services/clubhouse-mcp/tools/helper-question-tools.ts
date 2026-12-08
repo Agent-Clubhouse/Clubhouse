@@ -182,18 +182,25 @@ async function passQuestionsUp(ownerId: string, why: string): Promise<void> {
         deleteRoutedQuestion(entry.id);
         continue;
       }
-      const next = await resolveHelperOwner(entry.helperId, new Set([ownerId]));
-      if (!next) {
+      // As routeHelperQuestion: an owner that is stopping is skipped for the next one up.
+      const skip = new Set([ownerId]);
+      let taken = false;
+      for (let attempt = 0; attempt < 4 && !taken; attempt++) {
+        const next = await resolveHelperOwner(entry.helperId, skip);
+        if (!next) break;
+        const moved = { ...entry, ownerId: next.ownerId };
+        putRoutedQuestion(moved);
+        const outcome = await sendQuestion(moved, next);
+        appLog('core:mcp', 'info', 'Helper question passed to the next owner up', {
+          meta: { helperId: entry.helperId, from: ownerId, to: next.ownerId, questionId: entry.id, outcome },
+        });
+        if (outcome === 'stopping') skip.add(next.ownerId);
+        else taken = true;
+      }
+      if (!taken) {
         deleteRoutedQuestion(entry.id);
         await helperRuntime.escalateQuestion?.(entry.requestId, `The agent in charge of ${entry.helperName} ${why}, and nobody else can take it, so this question is yours.`);
-        continue;
       }
-      const moved = { ...entry, ownerId: next.ownerId };
-      putRoutedQuestion(moved);
-      const outcome = await sendQuestion(moved, next);
-      appLog('core:mcp', 'info', 'Helper question passed to the next owner up', {
-        meta: { helperId: entry.helperId, from: ownerId, to: next.ownerId, questionId: entry.id, outcome },
-      });
     } catch (err) {
       // telemetry-exempt: logged; the question stays open in the helper's chat
       appLog('core:mcp', 'warn', 'Could not pass a helper question up', {

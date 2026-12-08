@@ -257,12 +257,15 @@ export async function drainOwner(ownerId: string): Promise<void> {
     if (queuedQuestions.length && questionLifecycle && !canAnswerNow(ownerId)) {
       // It slept able to answer and woke unable (a grant revoked, tools off):
       // its questions go to the next owner up rather than to it.
-      removePending(queuedQuestions.map((i) => i.id));
-      items = items.filter((i) => i.kind !== 'question');
       appLog('core:orchestration', 'info', 'A woken helper owner can\'t answer; passing its queued questions up', {
         meta: { ownerId, count: queuedQuestions.length },
       });
       await questionLifecycle.passUp(ownerId, 'can\'t answer helper questions now');
+      // Only what moved on (taken above, queued there, or given to the person)
+      // leaves this owner's queue; anything still its own stays for a retry.
+      const movedOn = (i: InboxItem) => !i.questionId || getRoutedQuestion(i.questionId)?.ownerId !== ownerId;
+      removePending(queuedQuestions.filter(movedOn).map((i) => i.id));
+      items = items.filter((i) => i.kind !== 'question');
     }
     const open = items.filter(stillOpen);
     const closed = items.filter((i) => !open.includes(i)).map((i) => i.id);
