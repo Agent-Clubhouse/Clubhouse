@@ -1177,6 +1177,7 @@ export function createBridgeMock() {
       followAgain: async () => { throw new Error('not following'); },
       queueForLead: async () => ({ id: 'queued' }),
       dismissLeadNotice: async () => { throw new Error('nothing to dismiss'); },
+      helperSummaries: async () => [],
       inspector: {
         instructions: async () => ({ sessions: { work: { saved: null, running: null, startedAt: null }, chat: { saved: null, running: null, startedAt: null } }, files: [] }),
         skills: async () => ({ skills: [] }),

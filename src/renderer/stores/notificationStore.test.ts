@@ -75,6 +75,33 @@ describe('notificationStore', () => {
     });
   });
 
+  describe('checkAndNotify for helpers (helper ownership)', () => {
+    beforeEach(() => {
+      useNotificationStore.setState({ settings: ALL_ON_SETTINGS });
+      useAgentStore.setState({
+        agents: {
+          h: { id: 'h', projectId: 'p', name: 'Fixer', kind: 'durable', status: 'running', color: 'blue', parentAgentId: 'lead' },
+          lead: { id: 'lead', projectId: 'p', name: 'Lead', kind: 'durable', status: 'running', color: 'blue' },
+        } as never,
+      });
+    });
+
+    it.each(['permission_request', 'stop', 'tool_error'])('sends no notification for a helper\'s %s', (kind) => {
+      useNotificationStore.getState().checkAndNotify('Fixer', kind, 'Bash', 'h', 'p');
+      expect(mockSendNotification).not.toHaveBeenCalled();
+    });
+
+    it('still notifies for a project agent, unchanged', () => {
+      useNotificationStore.getState().checkAndNotify('Lead', 'permission_request', 'Bash', 'lead', 'p');
+      expect(mockSendNotification).toHaveBeenCalledTimes(1);
+    });
+
+    it('still notifies when a helper deliberately asks for attention (notify_user)', () => {
+      useNotificationStore.getState().checkAndNotify('Fixer', 'attention', undefined, 'h', 'p', { message: 'Look' });
+      expect(mockSendNotification).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('checkAndNotify', () => {
     it('does nothing when settings not loaded', () => {
       useNotificationStore.getState().checkAndNotify('Agent 1', 'stop');
