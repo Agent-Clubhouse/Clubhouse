@@ -7,8 +7,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { unsafeNames } = vi.hoisted(() => ({
+const { unsafeNames, safeNames, dispatcher } = vi.hoisted(() => ({
+  dispatcher: { name: 'Navi' },
+  safeNames: ['Pip2', 'I2', 'my2', '123', 'Navi2', "O'Brien", 'Piper'],
   unsafeNames: [
+    '\u0406', '\uFF29', '\u043ce', 'N\u0430vi', 'Na\u200bvi', 'I\u2019', 'I\u2010',
+    '', '   ', "'", "'''", " ' ' ",
+    "'Navi'", "Navi'", "'nAvI", "Na'vi", "Navi'My", "Navi's", 'Navi Bot', 'Bot NAVI',
     'Hi. My helper Pip', 'My-helper Pip', 'Navi. My helper Pip', 'Ok. I', 'I.', 'I-', 'Myself Pip',
     'Navi', 'nAvI', 'Pip. Should I allow it', 'Pip.Juno', 'Pip-Wren',
     'Pip I', 'Pip me', 'Pip MY', 'Pip mine', 'Pip myself', 'Pip we', 'Pip us', 'Pip our',
@@ -37,10 +42,11 @@ vi.mock('./app-event-sources', () => ({
       [`unsafe-helper-${index}`, { name, parentAgentId: 'plain' }],
       [`unsafe-parent-helper-${index}`, { name: 'Wren', parentAgentId: `unsafe-${index}` }],
     ])),
+    ...Object.fromEntries(safeNames.map((name, index) => [`safe-${index}`, { name }])),
   } as Record<string, { name: string; parentAgentId?: string; projectPath?: string }>)[id],
 }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
-  getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => 'Navi',
+  getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => dispatcher.name,
 }));
 vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true }) }));
 
@@ -185,6 +191,8 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
 });
 
 describe('the question', () => {
+  beforeEach(() => { dispatcher.name = 'Navi'; });
+
   it('names the agent, the action and the project, and asks', () => {
     expect(voiceApprovalQuestion('helper-1', req('claude-code', 'Bash', { command: 'npm test' })))
       .toBe('My helper Pip wants to run npm test in Clubhouse. Should I allow it?');
@@ -223,6 +231,17 @@ describe('the question', () => {
     expect(ask(`unsafe-${index}`)).toBe('An agent wants to run npm test. Should I allow it?');
     expect(ask(`unsafe-helper-${index}`)).toBe('A helper of Juno wants to run npm test. Should I allow it?');
     expect(ask(`unsafe-parent-helper-${index}`)).toBe('Wren wants to run npm test. Should I allow it?');
+  });
+
+  it.each(["'nAvI'", "Na'vi", 'Na-vi', 'Na Vi', 'Navi Prime', 'Prime Navi'])('compares the configured Dispatcher name %s by identity and tokens', (name) => {
+    dispatcher.name = name;
+    expect(voiceApprovalQuestion(`unsafe-${unsafeNames.indexOf('Navi')}`, req('claude-code', 'Bash', { command: 'npm test' })))
+      .toBe('An agent wants to run npm test. Should I allow it?');
+  });
+
+  it.each(safeNames.map((name, index) => [name, index] as const))('keeps the plain name %s', (name, index) => {
+    expect(voiceApprovalQuestion(`safe-${index}`, req('claude-code', 'Bash', { command: 'npm test' })))
+      .toBe(`${name} wants to run npm test. Should I allow it?`);
   });
 });
 

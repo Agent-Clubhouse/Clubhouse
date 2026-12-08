@@ -276,8 +276,11 @@ function spokenName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const name = raw.replace(/\s+/g, ' ').trim();
   if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name)) return null;
-  const lowerName = name.toLowerCase();
-  if (lowerName === dispatcherDisplayName().toLowerCase() || lowerName.split(/[^A-Za-z0-9]+/).some((word) => SELF_LIKE_WORDS.has(word))) return null;
+  const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (words.length === 0 || words.some((word) => SELF_LIKE_WORDS.has(word))) return null;
+  const dispatcherWords = dispatcherDisplayName().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // Compare identity without punctuation, and keep possessives or added words from borrowing the voice's name.
+  if (words.join('') === dispatcherWords.join('') || words.some((word) => dispatcherWords.includes(word))) return null;
   if (redactSecretValues(name) !== name) return null;
   return name;
 }
