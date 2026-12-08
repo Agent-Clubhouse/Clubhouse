@@ -633,6 +633,50 @@ describe('ACP driver: config and unknowns', () => {
     expect(drafts.of('error')).toMatchObject([{ data: { code: 'unknown', message: expect.stringContaining(message) } }]);
     await session.close();
   });
+
+  it('stamps in-turn permission, question, cancellation and turn_ended with the same turnId while leaving out-of-turn prompts untagged (#5261)', async () => {
+    const { agent, session, drafts } = await open({}, {}, { ...SPEC, claims: { questions: true } });
+
+    // Out-of-turn prompt before any turn starts: must omit turnId and survive a later turn's interrupt.
+    const outPerm = agent.requestPermission('session-1', { toolCallId: 'out-tc', title: 'Out of turn' });
+    await drafts.untilType('permission_request', 1);
+    const outReq = drafts.of('permission_request')[0];
+    expect(outReq.turnId).toBeUndefined();
+
+    // Start turn-1 and emit an in-turn permission and question.
+    await session.send([{ type: 'text', text: 'go' }], 'prompt');
+    const prompt = await agent.nextPrompt();
+    const inPerm = agent.requestPermission(prompt.sessionId, { toolCallId: 'in-tc', title: 'In turn' });
+    const inQuestion = agent.elicit({ mode: 'form', sessionId: prompt.sessionId, message: 'Pick?', requestedSchema: { properties: {} } });
+    await drafts.untilType('permission_request', 2);
+    await drafts.untilType('question', 1);
+
+    const started = drafts.of('turn_started')[0];
+    const inReq = drafts.of('permission_request')[1];
+    const inQ = drafts.of('question')[0];
+    expect(started.turnId).toBe('turn-1');
+    expect(inReq.turnId).toBe('turn-1');
+    expect(inQ.turnId).toBe('turn-1');
+
+    // Interrupting turn-1 cancels only turn-1's prompts with turnId: 'turn-1' and leaves out-of-turn prompt open.
+    const cancelled = agent.cancelled();
+    await session.interrupt();
+    await cancelled;
+    expect((await inPerm.response).result).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect((await inQuestion.response).result).toEqual({ action: 'cancel' });
+    expect(drafts.of('permission_resolved')).toHaveLength(1);
+    expect(drafts.of('permission_resolved')[0].turnId).toBe('turn-1');
+    expect(drafts.of('question_resolved')[0].turnId).toBe('turn-1');
+
+    prompt.end('cancelled');
+    await drafts.untilType('turn_ended', 1);
+    expect(drafts.of('turn_ended')[0].turnId).toBe('turn-1');
+
+    // Out-of-turn prompt is still open and answerable after turn-1 ended.
+    await session.respondPermission(outReq.data.requestId, 'allow');
+    expect((await outPerm.response).result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow' } });
+    await session.close();
+  });
 });
 
 describe('ACP replacement creation authority', () => {

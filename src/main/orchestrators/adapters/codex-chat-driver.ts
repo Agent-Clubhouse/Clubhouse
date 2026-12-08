@@ -314,8 +314,15 @@ class CodexChatSession implements ChatDriverSession {
           this.emit({ type: 'protocol_unknown', data: { driver: 'codex_app_server', kind: 'request', name: request.method } });
           return;
         }
+        const reqTurnId = fromSubagent ? undefined : turnIdOf(request.params);
         for (const event of events) {
-          this.emit(fromSubagent ? tagSubagent(event, threadId) ?? event : event);
+          if (fromSubagent) {
+            this.emit(tagSubagent(event, threadId) ?? event);
+          } else if (reqTurnId && (event.type === 'permission_request' || event.type === 'question')) {
+            this.emit({ ...event, turnId: reqTurnId });
+          } else {
+            this.emit(event);
+          }
         }
       },
       onUnrecognizedMessage: (message) => this.mapper.mapUnrecognized(message).forEach((e) => this.emit(e)),
@@ -664,7 +671,17 @@ class CodexChatSession implements ChatDriverSession {
     const events = this.mapper.mapNotification(notification);
     // Account-level notifications have no thread and always apply.
     if (!this.threadId || threadId === undefined || threadId === this.threadId) {
-      events.forEach((e) => this.emit(e));
+      const mainTurnId = (notification.method === 'turn/started' || notification.method === 'turn/completed')
+        && typeof notification.params.turn.id === 'string' && notification.params.turn.id.length > 0
+        ? notification.params.turn.id
+        : undefined;
+      for (const e of events) {
+        if (mainTurnId && (e.type === 'turn_started' || e.type === 'turn_ended')) {
+          this.emit({ ...e, turnId: mainTurnId });
+        } else {
+          this.emit(e);
+        }
+      }
       return;
     }
     // Subagent threads stream on the same connection. Their messages and tool
@@ -702,6 +719,11 @@ class CodexChatSession implements ChatDriverSession {
 function threadOf(params: unknown): string | undefined {
   const threadId = (params as { threadId?: unknown } | undefined)?.threadId;
   return typeof threadId === 'string' ? threadId : undefined;
+}
+
+function turnIdOf(params: unknown): string | undefined {
+  const turnId = (params as { turnId?: unknown } | undefined)?.turnId;
+  return typeof turnId === 'string' && turnId.length > 0 ? turnId : undefined;
 }
 
 /** The event attributed to a subagent, or null when it has no place in the parent chat. */

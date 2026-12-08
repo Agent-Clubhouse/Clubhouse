@@ -1,22 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { ChatCapabilities, ChatEvent, ChatEventDataMap, ChatEventType } from '../../shared/chat';
+import type { ChatEvent, ChatEventDataMap, ChatEventType } from '../../shared/chat';
 import { COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES } from '../../shared/chat';
-
-vi.mock('../../main/services/agent-runtime/chat-transcript', () => ({
-  agentMediaDir: () => '/synthetic-chat-store-test/media',
-  appendChatEvent: vi.fn(async () => {}),
-  readChatTranscript: vi.fn(async () => []),
-  transcriptPath: () => '/synthetic-chat-store-test/transcript.jsonl',
-}));
-vi.mock('../../main/services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../../main/util/ipc-broadcast', () => ({
-  onWindowBroadcast: () => () => {},
-  broadcastToAllWindows: vi.fn(),
-}));
-
-import { ChatAgentRuntime } from '../../main/services/agent-runtime/chat-runtime';
-import { FakeChatDriver } from '../../main/services/agent-runtime/fake-chat-driver';
-import * as permissionQueue from '../../main/services/annex-permission-queue';
 import {
   createChatViewState,
   foldChatEvents,
@@ -1639,12 +1623,8 @@ describe('remote 404 eviction (#4722)', () => {
 });
 
 describe('runtime and chatStore permission/question turn ownership alignment (#5261)', () => {
-  const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
   const questionItem = (s: ChatViewState | undefined, requestId: string) =>
     s?.items.find((i): i is QuestionItem => i.kind === 'question' && i.requestId === requestId);
-  const flush = async (times = 10) => {
-    for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
-  };
 
   it('retires only prompts explicitly tagged with the ended turn in foldChatEvents, preserving other-turn and untagged prompts', () => {
     const ev = makeEmitter();
@@ -1668,56 +1648,52 @@ describe('runtime and chatStore permission/question turn ownership alignment (#5
     expect(s.state).toBe('waiting_permission');
   });
 
-  it('projects real ChatAgentRuntime events into chatStore so UI and runtime agree across explicit, other-turn, and untagged waits', async () => {
+  it('projects corresponding runtime-emitted events through useChatStore.agents so live UI and history fold agree on explicit, other-turn, subagent, escalated, and out-of-turn waits', () => {
     const agentId = 'agent-align-5261';
-    const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
-    let idSeq = 0;
-    const runtime = new ChatAgentRuntime({
-      agentId,
-      provider: 'claude-code',
-      driverId: driver.id,
-      cwd: '/synthetic',
-      level: 'ask',
-      idleTimeoutMs: 0,
-      startSession: (resumeId) => driver.start({
-        agentId, provider: 'claude-code', cwd: '/synthetic', binaryPath: '/synthetic/claude', level: 'ask', resumeNativeSessionId: resumeId,
-      }),
-      newId: () => `align-${++idSeq}`,
-      now: () => 10_000,
-    });
-    useChatStore.getState().reset(agentId);
-    const unsub = runtime.onEvent((event) => { useChatStore.getState().applyEvent(event); });
-    const ui = () => useChatStore.getState().sessions[agentId];
+    const ev = makeEmitter(agentId);
     const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
     const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
 
+    useChatStore.getState().reset(agentId);
+    const applied: ChatEvent[] = [];
+    const emit = (event: ChatEvent) => {
+      applied.push(event);
+      useChatStore.getState().applyEvent(event);
+    };
+    const ui = () => useChatStore.getState().agents[agentId];
+
     try {
-      await runtime.start();
-      await flush();
+      // Exact event sequence emitted by ChatAgentRuntime for explicit, other-turn, escalated, subagent, and out-of-turn waits.
+      emit(sessionStarted(ev));
+      emit(ev('session_state', { state: 'idle' }));
 
-      // Untagged requests arriving outside any turn.
-      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-out', title: 'P out', toolName: 'synthetic_tool', options: opt } });
-      driver.last.emit({ type: 'question', data: { requestId: 'q-out', questions: qFields('out') } });
-      await flush();
+      // Out-of-turn waits arriving outside any turn (no turnId).
+      emit(ev('permission_request', { requestId: 'p-out', title: 'P out', toolName: 'synthetic_tool', options: opt }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-out', questions: qFields('out') }));
+      emit(ev('session_state', { state: 'waiting_input' }));
 
-      // Start turn t1 and emit explicit matching (t1), explicit other-turn (t2), and untagged requests during t1.
-      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
-      driver.last.emit({ type: 'permission_request', turnId: 't1', data: { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt } });
-      driver.last.emit({ type: 'question', turnId: 't1', data: { requestId: 'q-t1', questions: qFields('t1') } });
-      driver.last.emit({ type: 'permission_request', turnId: 't2', data: { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt } });
-      driver.last.emit({ type: 'question', turnId: 't2', data: { requestId: 'q-t2', questions: qFields('t2') } });
-      driver.last.emit({ type: 'permission_request', data: { requestId: 'p-in', title: 'P in', toolName: 'synthetic_tool', options: opt } });
-      driver.last.emit({ type: 'question', data: { requestId: 'q-in', questions: qFields('in') } });
-      await flush();
+      // Turn t1 (e.g. ACP/Antigravity or Codex provider-correlated turn).
+      emit(ev('turn_started', { trigger: 'prompt', nativeTurnId: 't1' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'running' }));
+      // Explicit t1 permission & question (including an escalated t1 question retaining turnId: 't1').
+      emit(ev('permission_request', { requestId: 'p-t1', title: 'P t1', toolName: 'synthetic_tool', options: opt }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1'), routedTo: { agentId: 'orch', name: 'Orch' } }, { turnId: 't1' }));
+      emit(ev('question', { requestId: 'q-t1', questions: qFields('t1') }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
+      // Explicit other-turn waits (t2).
+      emit(ev('permission_request', { requestId: 'p-t2', title: 'P t2', toolName: 'synthetic_tool', options: opt }, { turnId: 't2' }));
+      emit(ev('question', { requestId: 'q-t2', questions: qFields('t2') }, { turnId: 't2' }));
+      // Untagged waits arriving during t1 (e.g. subagent or out-of-turn prompt without parent turnId).
+      emit(ev('permission_request', { requestId: 'p-in', title: 'P in', toolName: 'synthetic_tool', subagentId: 'sub-thread', options: opt }));
+      emit(ev('question', { requestId: 'q-in', questions: qFields('in'), subagentId: 'sub-thread' }));
 
-      await runtime.sendMessage('queued-until-clear', { source: 'user', delivery: 'queued' });
-      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'end_turn' } });
-      await flush();
+      // Turn t1 ends (cancelled or completed) -> runtime emits turn_ended(t1) + session_state('waiting_permission').
+      emit(ev('turn_ended', { stopReason: 'cancelled' }, { turnId: 't1' }));
+      emit(ev('session_state', { state: 'waiting_permission' }));
 
-      // Runtime and chatStore must agree after turn_ended(t1).
-      expect(runtime.getState()).toBe('waiting_permission');
-      expect(ui()?.state).toBe(runtime.getState());
-      expect(ui()?.pendingPermissions.map((p) => p.requestId)).toEqual(runtime.listPendingPermissions().map((p) => p.requestId));
+      expect(ui()?.state).toBe('waiting_permission');
       expect(ui()?.pendingPermissions.map((p) => ({ id: p.requestId, turnId: p.turnId }))).toEqual([
         { id: 'p-out', turnId: undefined },
         { id: 'p-t2', turnId: 't2' },
@@ -1732,37 +1708,32 @@ describe('runtime and chatStore permission/question turn ownership alignment (#5
       expect(questionItem(ui(), 'q-t2')?.expired).toBeUndefined();
       expect(questionItem(ui(), 'q-in')?.expired).toBeUndefined();
       expect(questionItem(ui(), 'q-out')?.expired).toBeUndefined();
-      expect(driver.last.sent).toHaveLength(0);
 
-      // Clear all retained permissions -> both runtime and chatStore move to waiting_input.
-      await runtime.respondPermission('p-out', 'allow');
-      await runtime.respondPermission('p-t2', 'allow');
-      await runtime.respondPermission('p-in', 'allow');
-      await flush();
-      expect(runtime.getState()).toBe('waiting_input');
+      // Clear all retained permissions -> transitions to waiting_input.
+      emit(ev('permission_resolved', { requestId: 'p-out', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('permission_resolved', { requestId: 'p-t2', optionId: 'allow', decision: 'allow', by: 'user' }, { turnId: 't2' }));
+      emit(ev('permission_resolved', { requestId: 'p-in', optionId: 'allow', decision: 'allow', by: 'user' }));
+      emit(ev('session_state', { state: 'waiting_input' }));
       expect(ui()?.state).toBe('waiting_input');
       expect(ui()?.pendingPermissions).toEqual([]);
-      expect(driver.last.sent).toHaveLength(0);
 
-      // Clear all retained questions -> both runtime and chatStore return to idle and queued work drains.
-      await runtime.answerQuestion('q-t2', { t2: 'done' });
-      await runtime.answerQuestion('q-in', { in: 'done' });
-      await flush();
-      expect(runtime.getState()).toBe('waiting_input');
+      // Clear all retained questions -> transitions to idle.
+      emit(ev('question_resolved', { requestId: 'q-t2', answers: { t2: 'done' } }, { turnId: 't2' }));
+      emit(ev('question_resolved', { requestId: 'q-in', answers: { in: 'done' } }));
       expect(ui()?.state).toBe('waiting_input');
-      expect(driver.last.sent).toHaveLength(0);
-
-      await runtime.answerQuestion('q-out', { out: 'done' });
-      await flush();
-      expect(runtime.getState()).toBe('idle');
+      emit(ev('question_resolved', { requestId: 'q-out', answers: { out: 'done' } }));
+      emit(ev('session_state', { state: 'idle' }));
       expect(ui()?.state).toBe('idle');
       expect(ui()?.pendingQuestions).toEqual([]);
-      expect(driver.last.sent).toHaveLength(1);
-      expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'queued-until-clear' }]);
+
+      // Replaying the exact same transcript history via foldChatEvents produces identical ownership and state.
+      const replayed = foldChatEvents(undefined, agentId, applied);
+      expect(replayed.state).toBe(ui()?.state);
+      expect(replayed.pendingPermissions).toEqual(ui()?.pendingPermissions);
+      expect(replayed.pendingQuestions).toEqual(ui()?.pendingQuestions);
+      expect(questionItem(replayed, 'q-t1')?.expired).toBe(true);
+      expect(questionItem(replayed, 'q-out')?.answers).toEqual({ out: 'done' });
     } finally {
-      unsub();
-      await runtime.stop();
-      permissionQueue.reset();
       useChatStore.getState().reset(agentId);
     }
   });

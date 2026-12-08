@@ -271,6 +271,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private queueExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   private lastHeldWarningAt: number | undefined;
   private readonly inFlightTools = new Map<string, string | undefined>();
+  /** Provider-correlated toolCallId -> owning turnId so prompts referencing a turn's tool call preserve turn ownership (#5261). */
+  private readonly toolCallTurns = new Map<string, string>();
   private publishedQueueState = { queuedMessageIds: [] as string[], queueStateSeq: 0 };
   /** drainQueue is sending the next queued item: the turn it starts hasn't begun yet. */
   private draining = false;
@@ -706,13 +708,16 @@ export class ChatAgentRuntime implements AgentRuntime {
         for (const token of started) this.bindReserved(token, this.turnId);
         break;
       }
-      case 'tool_call':
+      case 'tool_call': {
+        const toolTurn = draft.turnId ?? (draft.data.subagentId ? undefined : this.turnId);
+        if (toolTurn) this.toolCallTurns.set(draft.data.toolCallId, toolTurn);
         if (draft.data.status === 'pending' || draft.data.status === 'in_progress') {
           this.inFlightTools.set(draft.data.toolCallId, draft.data.toolName);
         } else {
           this.inFlightTools.delete(draft.data.toolCallId);
         }
         break;
+      }
       case 'tool_call_update':
         if (draft.data.status === 'completed' || draft.data.status === 'failed' || draft.data.status === 'cancelled') {
           this.inFlightTools.delete(draft.data.toolCallId);
@@ -722,13 +727,31 @@ export class ChatAgentRuntime implements AgentRuntime {
         // The ceiling for this agent's helpers follows its live level (#2228).
         this.recordLevel(draft.data.level, 'report');
         break;
-      case 'question':
-        // Preserve whether the driver explicitly identified the owning turn before any generic stamping (#5261).
-        this.questionTurns.set(draft.data.requestId, draft.turnId);
+      case 'question': {
+        // Preserve provable in-turn identity via explicit draft.turnId or provider-correlated toolCallId; leave unrelated/out-of-turn waits untagged (#5261).
+        const ownerTurn = draft.turnId ?? (!draft.data.subagentId && draft.data.toolCallId ? this.toolCallTurns.get(draft.data.toolCallId) : undefined);
+        if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
+        this.questionTurns.set(draft.data.requestId, ownerTurn);
         await this.offerQuestion(draft.data);
         break;
-      case 'permission_request':
-        this.recordPermissionRequest(draft.data, draft.turnId);
+      }
+      case 'permission_request': {
+        const ownerTurn = draft.turnId ?? (!draft.data.subagentId && draft.data.toolCallId ? this.toolCallTurns.get(draft.data.toolCallId) : undefined);
+        if (ownerTurn && !draft.turnId) draft.turnId = ownerTurn;
+        this.recordPermissionRequest(draft.data, ownerTurn);
+        break;
+      }
+      case 'permission_resolved':
+        if (!draft.turnId) {
+          const ownerTurn = this.permissions.get(draft.data.requestId)?.turnId;
+          if (ownerTurn) draft.turnId = ownerTurn;
+        }
+        break;
+      case 'question_resolved':
+        if (!draft.turnId) {
+          const ownerTurn = this.questionTurns.get(draft.data.requestId);
+          if (ownerTurn) draft.turnId = ownerTurn;
+        }
         break;
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
@@ -873,6 +896,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.turnId = undefined;
     this.turnStartedAt = null;
     this.inFlightTools.clear();
+    this.toolCallTurns.clear();
     this.clearIdleTimer();
     this.settleAllPermissions();
     // Drivers that never echo leave their keys behind; nothing can echo after the end.
@@ -1672,6 +1696,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.displayRunId = undefined;
     this.discardQueue('session_close', 'fallback');
     this.inFlightTools.clear();
+    this.toolCallTurns.clear();
     this.clearIdleTimer();
     this.settleAllPermissions();
     this.answeredHere.clear();
@@ -1802,6 +1827,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.turnId = undefined;
       this.turnStartedAt = null;
       this.inFlightTools.clear();
+      this.toolCallTurns.clear();
       if (old) await old.close();
       check?.();
       if (assertAuthorized && this.session !== undefined) throw new Error('The original chat session changed.');
@@ -1906,11 +1932,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       return;
     }
     this.closedInFlight.delete(requestId);
+    const ownerTurn = pending?.turnId;
     const option = pending?.options.find((o) => o.optionId === optionId);
     const decision = decisionFor(option);
     this.settlePermission(requestId, decision === 'allow' ? 'allow' : 'deny');
     await this.emitAnswer({
       type: 'permission_resolved',
+      ...(ownerTurn && { turnId: ownerTurn }),
       data: { requestId, optionId, decision, by: answeredBy },
     });
     await this.resumeAfterPermissionCleared(session);
@@ -1932,9 +1960,14 @@ export class ChatAgentRuntime implements AgentRuntime {
       throw err;
     }
     if (!this.isSameLiveSession(session)) return;
+    const ownerTurn = this.questionTurns.get(requestId);
     this.routedQuestions.delete(requestId);
     this.questionTurns.delete(requestId);
-    await this.emitAnswer({ type: 'question_resolved', data: { requestId, answers } });
+    await this.emitAnswer({
+      type: 'question_resolved',
+      ...(ownerTurn && { turnId: ownerTurn }),
+      data: { requestId, answers },
+    });
     if (!this.isSameLiveSession(session)) return;
     if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
       if (this.hasUnsettledPermissions()) {
@@ -2235,12 +2268,14 @@ export class ChatAgentRuntime implements AgentRuntime {
         await originSession.respondPermission(chatRequestId, option.optionId);
         if (!this.isSameLiveSession(originSession)) return;
         this.closedInFlight.delete(chatRequestId);
+        const ownerTurn = pending.turnId;
         if (this.permissions.get(chatRequestId) === pending) {
           this.permissions.delete(chatRequestId);
           this.permissionRequests.delete(chatRequestId);
         }
         await this.emitAnswer({
           type: 'permission_resolved',
+          ...(ownerTurn && { turnId: ownerTurn }),
           data: { requestId: chatRequestId, optionId: option.optionId, decision: d, by: 'annex' },
         });
         await this.resumeAfterPermissionCleared(originSession);

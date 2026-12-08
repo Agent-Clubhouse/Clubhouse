@@ -236,11 +236,13 @@ function probeErrorCode(err: unknown): ChatDriverProbe['errorCode'] {
 interface PendingPermission {
   options: PermissionOption[];
   resolve(response: RequestPermissionResponse): void;
+  turnId?: string;
 }
 
 interface PendingQuestion {
   request: CreateElicitationRequest;
   resolve(response: CreateElicitationResponse): void;
+  turnId?: string;
 }
 
 /**
@@ -248,6 +250,7 @@ interface PendingQuestion {
  * has been answered. Without the steer claim it only ever holds one prompt.
  */
 interface OpenTurn {
+  id: string;
   startedAt: number;
   /** Prompts written into this turn and not answered yet. */
   outstanding: number;
@@ -286,6 +289,7 @@ class AcpDriverSession implements ChatDriverSession {
   private readonly claims: AcpStaticClaims;
   private level: PermissionLevel | undefined;
   private turn: OpenTurn | undefined;
+  private turnCounter = 0;
   /** Updates for a session id not known yet (they can precede the session/new answer). */
   private early: SessionNotification[] = [];
   /** Drafts from this session's updates during setup, sent after the opening session_info. */
@@ -584,10 +588,10 @@ class AcpDriverSession implements ChatDriverSession {
       );
       return 'steer';
     }
-    const turn: OpenTurn = { startedAt: Date.now(), outstanding: 1 };
+    const turn: OpenTurn = { id: `turn-${++this.turnCounter}`, startedAt: Date.now(), outstanding: 1 };
     this.turn = turn;
     this.mapper.breakRun();
-    this.push({ type: 'turn_started', data: { trigger: 'prompt' } });
+    this.push({ type: 'turn_started', turnId: turn.id, data: { trigger: 'prompt' } });
     answer.then(
       (response) => this.endTurn(turn, response),
       (err: unknown) => this.failTurn(turn, err),
@@ -605,7 +609,7 @@ class AcpDriverSession implements ChatDriverSession {
     if (!stopReason) {
       this.push({ type: 'protocol_unknown', data: { driver: this.driverId, kind: 'field', name: `stopReason:${String(response?.stopReason)}` } });
     }
-    this.push({ type: 'turn_ended', data: { stopReason: stopReason ?? 'error', durationMs: Date.now() - turn.startedAt } });
+    this.push({ type: 'turn_ended', turnId: turn.id, data: { stopReason: stopReason ?? 'error', durationMs: Date.now() - turn.startedAt } });
     void this.refreshPlanLimits();
   }
 
@@ -633,7 +637,7 @@ class AcpDriverSession implements ChatDriverSession {
     this.turn = undefined;
     this.mapper.breakRun();
     this.push({ type: 'error', data: { code: rpcErrorCode(err), message: err.message, fatal: false } });
-    this.push({ type: 'turn_ended', data: { stopReason: 'error', durationMs: Date.now() - turn.startedAt } });
+    this.push({ type: 'turn_ended', turnId: turn.id, data: { stopReason: 'error', durationMs: Date.now() - turn.startedAt } });
   }
 
   /**
@@ -643,16 +647,19 @@ class AcpDriverSession implements ChatDriverSession {
    */
   async interrupt(): Promise<void> {
     if (!this.turn || !this.sessionId || this.conn.ended) return;
+    const turnId = this.turn.id;
     for (const [requestId, pending] of this.permissions) {
+      if (pending.turnId !== turnId) continue;
       this.permissions.delete(requestId);
       pending.resolve({ outcome: { outcome: 'cancelled' } });
       // The driver's own cancellation, not an answer the user gave (the runtime writes those).
-      this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } });
+      this.push({ type: 'permission_resolved', turnId, data: { requestId, decision: 'cancelled', by: 'agent' } });
     }
     for (const [requestId, pending] of this.questions) {
+      if (pending.turnId !== turnId) continue;
       this.questions.delete(requestId);
       pending.resolve({ action: 'cancel' });
-      this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } });
+      this.push({ type: 'question_resolved', turnId, data: { requestId, answers: {}, cancelled: true } });
     }
     this.conn.notify(ACP_AGENT_METHODS.sessionCancel, { sessionId: this.sessionId });
   }
@@ -892,15 +899,17 @@ class AcpDriverSession implements ChatDriverSession {
       return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     }
     const requestId = `acp-permission-${++this.requestCounter}`;
+    const turnId = this.turn?.id;
     const toolCall = req.toolCall ?? { toolCallId: '' };
     return new Promise((resolve) => {
-      this.permissions.set(requestId, { options: req.options, resolve });
+      this.permissions.set(requestId, { options: req.options, resolve, ...(turnId && { turnId }) });
       this.onWithdrawn(signal, () => {
         if (!this.permissions.delete(requestId)) return;
-        this.push({ type: 'permission_resolved', data: { requestId, decision: 'cancelled', by: 'agent' } });
+        this.push({ type: 'permission_resolved', ...(turnId && { turnId }), data: { requestId, decision: 'cancelled', by: 'agent' } });
       });
       this.push({
         type: 'permission_request',
+        ...(turnId && { turnId }),
         data: {
           requestId,
           title: typeof toolCall.title === 'string' && toolCall.title ? toolCall.title : 'Permission requested',
@@ -921,14 +930,16 @@ class AcpDriverSession implements ChatDriverSession {
       return Promise.resolve({ action: 'decline' });
     }
     const requestId = `acp-question-${++this.requestCounter}`;
+    const turnId = this.turn?.id;
     return new Promise((resolve) => {
-      this.questions.set(requestId, { request: req, resolve });
+      this.questions.set(requestId, { request: req, resolve, ...(turnId && { turnId }) });
       this.onWithdrawn(signal, () => {
         if (!this.questions.delete(requestId)) return;
-        this.push({ type: 'question_resolved', data: { requestId, answers: {}, cancelled: true } });
+        this.push({ type: 'question_resolved', ...(turnId && { turnId }), data: { requestId, answers: {}, cancelled: true } });
       });
       this.push({
         type: 'question',
+        ...(turnId && { turnId }),
         data: { requestId, questions, ...(typeof req.toolCallId === 'string' && { toolCallId: req.toolCallId }) },
       });
     });

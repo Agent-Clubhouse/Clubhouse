@@ -3919,4 +3919,99 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       await runtime.stop();
     }
   });
+
+  it('preserves provable in-turn identity through request, answer, escalation, history and completion/cancellation for ACP/Antigravity and Codex adapter shapes', async () => {
+    const opt = [{ optionId: 'allow', kind: 'allow_once' as const, label: 'Allow' }];
+    const qFields = (id: string) => [{ id, prompt: `Ask ${id}?`, multiSelect: false, allowFreeText: true }];
+
+    // 1. Codex-shaped stream: provider turnId + toolCallId correlation + escalated question + subagent & out-of-turn prompts surviving turn completion.
+    const codexDriver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime: rtCodex } = makeRuntime(codexDriver, {
+      routeQuestion: async (q) => (q.requestId === 'q-routed' ? { agentId: 'orch', name: 'Orch' } : null),
+    });
+    await rtCodex.start();
+    try {
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-codex-out', title: 'Out-of-turn', toolName: 'commandExecution', options: opt } });
+      await flush();
+
+      codexDriver.last.emit({ type: 'turn_started', turnId: 'codex-turn-1', data: { trigger: 'prompt', nativeTurnId: 'codex-turn-1' } });
+      codexDriver.last.emit({ type: 'tool_call', data: { toolCallId: 'cmd-1', kind: 'execute', title: 'Run test', status: 'in_progress', toolName: 'commandExecution' } });
+      // Tool-correlated permission without explicit draft.turnId proves codex-turn-1 ownership; explicit question is escalated and keeps codex-turn-1.
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-cmd-1', title: 'Approve cmd-1', toolCallId: 'cmd-1', toolName: 'commandExecution', options: opt } });
+      codexDriver.last.emit({ type: 'question', turnId: 'codex-turn-1', data: { requestId: 'q-routed', toolCallId: 'cmd-1', questions: qFields('r') } });
+      // Subagent tool call + permission must NOT inherit parent turn ownership.
+      codexDriver.last.emit({ type: 'tool_call', data: { toolCallId: 'sub-cmd-1', kind: 'execute', title: 'Subagent cmd', status: 'in_progress', toolName: 'commandExecution', subagentId: 'sub-thread-1' } });
+      codexDriver.last.emit({ type: 'permission_request', data: { requestId: 'p-sub', title: 'Approve sub', toolCallId: 'sub-cmd-1', toolName: 'commandExecution', subagentId: 'sub-thread-1', options: opt } });
+      await flush();
+
+      expect(await rtCodex.escalateQuestion('q-routed', 'Escalated to user')).toBe(true);
+      await flush();
+
+      // Verify transcript history carries provable turnId on request & escalation, while subagent and out-of-turn stay untagged.
+      const historyBeforeEnd = (await rtCodex.readTranscript()).events ?? [];
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-cmd-1')?.turnId).toBe('codex-turn-1');
+      const routedHistory = historyBeforeEnd.filter((e) => e.type === 'question' && e.data.requestId === 'q-routed');
+      expect(routedHistory).toHaveLength(2);
+      expect(routedHistory.map((e) => e.turnId)).toEqual(['codex-turn-1', 'codex-turn-1']);
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-sub')?.turnId).toBeUndefined();
+      expect(historyBeforeEnd.find((e) => e.type === 'permission_request' && e.data.requestId === 'p-codex-out')?.turnId).toBeUndefined();
+
+      // Answer p-cmd-1 in turn -> answer event preserves codex-turn-1.
+      await rtCodex.respondPermission('p-cmd-1', 'allow');
+      await flush();
+      const historyAfterAnswer = (await rtCodex.readTranscript()).events ?? [];
+      expect(historyAfterAnswer.find((e) => e.type === 'permission_resolved' && e.data.requestId === 'p-cmd-1')?.turnId).toBe('codex-turn-1');
+
+      await rtCodex.sendMessage('codex-next', { source: 'user', delivery: 'queued' });
+      codexDriver.last.emit({ type: 'turn_ended', turnId: 'codex-turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      // Escalated codex-turn-1 question retired on turn_ended; out-of-turn and subagent waits survive and remain answerable.
+      expect(rtCodex.hasPendingQuestion('q-routed')).toBe(false);
+      expect(rtCodex.listPendingPermissions().map((p) => p.requestId)).toEqual(['p-codex-out', 'p-sub']);
+      expect(rtCodex.getState()).toBe('waiting_permission');
+      expect(codexDriver.last.sent).toHaveLength(0);
+
+      await rtCodex.respondPermission('p-codex-out', 'allow');
+      await rtCodex.respondPermission('p-sub', 'allow');
+      await flush();
+      expect(rtCodex.getState()).toBe('idle');
+      expect(codexDriver.last.sent).toHaveLength(1);
+      expect(codexDriver.last.sent[0].content).toEqual([{ type: 'text', text: 'codex-next' }]);
+    } finally {
+      await rtCodex.stop();
+    }
+
+    // 2. ACP/Antigravity-shaped stream: turn cancellation retires in-turn prompts while preserving out-of-turn prompts.
+    const acpDriver = new FakeChatDriver('antigravity_acp', 'antigravity', STEERLESS);
+    const { runtime: rtAcp } = makeRuntime(acpDriver);
+    await rtAcp.start();
+    try {
+      acpDriver.last.emit({ type: 'question', data: { requestId: 'q-acp-out', questions: qFields('acp-out') } });
+      await flush();
+
+      acpDriver.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
+      acpDriver.last.emit({ type: 'permission_request', turnId: 'turn-1', data: { requestId: 'p-acp-1', title: 'ACP tool', toolName: 'synthetic_tool', options: opt } });
+      acpDriver.last.emit({ type: 'question', turnId: 'turn-1', data: { requestId: 'q-acp-1', questions: qFields('acp-1') } });
+      await flush();
+
+      await rtAcp.sendMessage('acp-next', { source: 'user', delivery: 'queued' });
+      acpDriver.last.emit({ type: 'turn_ended', turnId: 'turn-1', data: { stopReason: 'cancelled' } });
+      await flush();
+
+      expect(rtAcp.listPendingPermissions()).toEqual([]);
+      expect(rtAcp.hasPendingQuestion('q-acp-1')).toBe(false);
+      expect(rtAcp.hasPendingQuestion('q-acp-out')).toBe(true);
+      expect(rtAcp.getState()).toBe('waiting_input');
+      expect(acpDriver.last.sent).toHaveLength(0);
+
+      await rtAcp.answerQuestion('q-acp-out', { 'acp-out': 'yes' });
+      await flush();
+      expect(rtAcp.getState()).toBe('idle');
+      expect(acpDriver.last.sent).toHaveLength(1);
+      expect(acpDriver.last.sent[0].content).toEqual([{ type: 'text', text: 'acp-next' }]);
+    } finally {
+      await rtAcp.stop();
+    }
+  });
 });
