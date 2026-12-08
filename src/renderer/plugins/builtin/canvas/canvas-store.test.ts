@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
 import { createCanvasStore } from './canvas-store';
 import type { ScopedStorage } from '../../../../shared/plugin-types';
 
@@ -1391,19 +1391,37 @@ describe('canvas store: remote then local', () => {
     // Back to local; the active-id read (the last before the swap) hangs.
     let finishActiveRead!: () => void;
     slow['canvas-active-id'] = new Promise<void>((r) => { finishActiveRead = r; });
+    let testFinished = false;
+    onTestFinished(() => {
+      testFinished = true;
+      finishActiveRead();
+    });
+    let signalActiveReadEntered!: () => void;
+    const activeReadEntered = new Promise<void>((r) => { signalActiveReadEntered = r; });
+    const read = storage.read;
+    storage.read = vi.fn((key: string) => {
+      const result = read(key);
+      if (key === 'canvas-active-id') signalActiveReadEntered();
+      return result;
+    });
     const loading = store.getState().loadCanvas(storage);
-    await new Promise((r) => setTimeout(r, 10));
+    await Promise.race([activeReadEntered, loading]);
+    if (testFinished) return;
+    expect(storage.read).toHaveBeenCalledWith('canvas-active-id');
     // An autosave mid-load: the store still holds the satellite's canvas.
     expect(store.getState().activeCanvasId).toBe('REMOTE-CANVAS');
     expect(store.getState().dataOrigin).toBe('remote');
     await store.getState().saveCanvas(storage);
+    if (testFinished) return;
     expect(saved()).not.toMatch(/REMOTE-/);
 
     finishActiveRead();
     await loading;
+    if (testFinished) return;
     expect(store.getState().activeCanvasId).not.toBe('REMOTE-CANVAS');
     expect(store.getState().dataOrigin).toBe('local');
     await store.getState().saveCanvas(storage);
+    if (testFinished) return;
     expect(saved()).not.toMatch(/REMOTE-/);
     expect(saved()).not.toContain('dataOrigin');
 
@@ -1434,25 +1452,34 @@ describe('canvas store: remote then local', () => {
     // A re-bind that hangs, like a slow MCP call.
     let finishBind!: () => void;
     const bindOpen = new Promise<void>((r) => { finishBind = r; });
+    let signalBindEntered!: () => void;
+    const bindEntered = new Promise<void>((r) => { signalBindEntered = r; });
+    const bind = vi.fn(() => { signalBindEntered(); return bindOpen; });
+    let testFinished = false;
     const previous = (globalThis as any).window?.clubhouse;
     (globalThis as any).window = {
       ...(globalThis as any).window,
-      clubhouse: { ...(previous || {}), mcpBinding: { bind: vi.fn(() => bindOpen), setInstructions: vi.fn(), setDisabledTools: vi.fn() } },
+      clubhouse: { ...(previous || {}), mcpBinding: { bind, setInstructions: vi.fn(), setDisabledTools: vi.fn() } },
     };
-    try {
-      const loading = store.getState().loadWires(storage);
-      await new Promise((r) => setTimeout(r, 10));
-      // The autosave lands mid-rebind: the store still holds the satellite's wires.
-      expect(store.getState().wireDefinitions.some((w) => w.agentId === 'REMOTE-AGENT')).toBe(true);
-      await store.getState().saveWires(storage);
-      expect(saved()).not.toMatch(/REMOTE-/);
-
+    onTestFinished(() => {
+      testFinished = true;
       finishBind();
-      await loading;
-      expect(store.getState().wireDefinitions.map((w) => w.agentId)).toEqual(['local-agent']);
-    } finally {
       (globalThis as any).window.clubhouse = previous;
-    }
+    });
+    const loading = store.getState().loadWires(storage);
+    await Promise.race([bindEntered, loading]);
+    if (testFinished) return;
+    expect(bind).toHaveBeenCalledWith('local-agent', expect.objectContaining({ targetId: 'local-target', targetKind: 'agent' }), expect.anything());
+    // The autosave lands mid-rebind: the store still holds the satellite's wires.
+    expect(store.getState().wireDefinitions.some((w) => w.agentId === 'REMOTE-AGENT')).toBe(true);
+    await store.getState().saveWires(storage);
+    if (testFinished) return;
+    expect(saved()).not.toMatch(/REMOTE-/);
+
+    finishBind();
+    await loading;
+    if (testFinished) return;
+    expect(store.getState().wireDefinitions.map((w) => w.agentId)).toEqual(['local-agent']);
   });
 
   it('stops a late local save before further writes once the store went remote', async () => {
