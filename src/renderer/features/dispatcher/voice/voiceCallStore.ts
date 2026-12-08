@@ -60,6 +60,13 @@ interface Owner {
 let owner: Owner | null = null;
 /** The person ended this call: no "ended" screen afterwards. */
 let hungUp = false;
+/** Optional external guard (e.g. an active remote voice call) enforcing one live call at a time. */
+let otherCallActive: () => boolean = () => false;
+
+/** Register a check for another call owner (such as remote voice) so only one call runs at once. */
+export function setOtherVoiceCallActiveCheck(check: () => boolean): void {
+  otherCallActive = check;
+}
 
 /**
  * The host's call: one per window. Returns the detach, which ends a call in
@@ -111,7 +118,7 @@ export const voiceCall = {
   /** Start a call: the disclosure first if it hasn't been accepted, then the microphone. */
   begin(): void {
     const o = owner;
-    if (!o || useVoiceCallStore.getState().call.phase !== 'idle') return;
+    if (!o || useVoiceCallStore.getState().call.phase !== 'idle' || otherCallActive()) return;
     useVoiceCallStore.setState({ disclosureError: null });
     Promise.resolve()
       .then(() => o.disclosure.isAccepted())
