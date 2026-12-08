@@ -116,6 +116,29 @@ describe('answerVoiceRoute', () => {
     expect(refused).toEqual({ status: 401, body: { code: 'not_paired', message: 'pair' } });
   });
 
+  it.each(['summary', 'transcript'] as const)('a %s read still pending when the admission ends publishes nothing', async (kind) => {
+    const broker = fakeBroker();
+    let release!: () => void;
+    const words = kind === 'summary' ? { summary: 'private words' } : { lines: [{ text: 'private words' }] };
+    broker[kind].mockReturnValueOnce(new Promise((resolve) => { release = () => resolve({ status: 200, body: words }); }));
+    let admitted = true;
+    const url = `/api/v1/mobile/voice/session/vb_9/${kind}`;
+    const pending = answerVoiceRoute(() => broker, caller, kind, url, url.match(VOICE_ROUTES[kind].pattern)!, undefined, () => admitted);
+    // Unpaired, paired again or Annex turned off while the record was being read.
+    admitted = false;
+    release();
+    const answer = await pending;
+    expect(answer).toEqual(notPairedAnswer());
+    expect(JSON.stringify(answer)).not.toContain('private words');
+  });
+
+  it('an admission that holds publishes the answer', async () => {
+    const broker = fakeBroker();
+    const url = '/api/v1/mobile/voice/session/vb_9/transcript';
+    const answer = await answerVoiceRoute(() => broker, caller, 'transcript', url, url.match(VOICE_ROUTES.transcript.pattern)!, undefined, () => true);
+    expect(answer.status).toBe(200);
+  });
+
   it('a body that is not JSON is the broker\'s bad_request', () => {
     expect(badRequestAnswer().status).toBe(400);
     expect((badRequestAnswer().body as { code: string }).code).toBe('bad_request');

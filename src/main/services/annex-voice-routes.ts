@@ -65,8 +65,23 @@ export async function answerVoiceRoute(
   url: string,
   match: RegExpMatchArray,
   body?: unknown,
+  stillAdmitted: () => boolean = () => true,
 ): Promise<VoiceHttpAnswer> {
   if (!caller) return notPairedAnswer();
+  const answer = await brokerAnswer(broker, caller, kind, url, match, body);
+  // The broker's answer can wait on disk (a transcript, a summary). If the caller's admission ended
+  // meanwhile (unpaired, paired again, Annex turned off), nothing it read goes out.
+  return stillAdmitted() ? answer : notPairedAnswer();
+}
+
+async function brokerAnswer(
+  broker: () => AnnexVoiceBroker,
+  caller: VoiceBrokerCaller,
+  kind: VoiceRouteKind,
+  url: string,
+  match: RegExpMatchArray,
+  body?: unknown,
+): Promise<VoiceHttpAnswer> {
   // The path id is passed on as it is: the broker answers an id that isn't one of its own as session_gone.
   const sessionId = match[1];
   switch (kind) {

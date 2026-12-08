@@ -50,7 +50,8 @@ export function voiceDeviceRevoked(deviceId: string): Promise<void> {
 
 async function guarded(what: string, run: () => Promise<void>): Promise<void> {
   try { await run(); } catch (error) {
-    appLog('core:annex', 'warn', `Voice broker ${what} failed`, { meta: { error: error instanceof Error ? error.message : String(error) } });
+    // Kinds only, as the broker logs: an error's text could carry call content.
+    appLog('core:annex', 'warn', `Voice broker ${what} failed`, { meta: { errorType: error instanceof Error ? error.name : typeof error } });
   }
 }
 

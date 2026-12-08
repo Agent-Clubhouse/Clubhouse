@@ -340,7 +340,8 @@ import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingW
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
-import { isVoiceBrokerHeartbeat, type VoiceBrokerAuth, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
+import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
+import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
 import { onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
@@ -541,70 +542,71 @@ function admittedPairingCurrent(ws: WebSocket): boolean {
 }
 
 // --- Voice broker (docs/contracts/voice-broker-v1.md) ---------------------------------------------
-// A caller is its device (identity fingerprint) and the pairing in effect for it, both from this
-// server's own authentication and pairing record: never the body or path. The principal it was last
-// authorized as is kept by that binding, so the broker's every check asks the authorizer again.
+// Callers and their admission are VoiceAdmissions' (annex-voice-admission): this server supplies the
+// facts it alone knows, and delivers events and heartbeats only for a socket admitted as that binding.
 
 /** The host's voice module, once a caller has used a voice route (nothing of voice loads before). */
 let voiceHost: typeof import('./annex-voice-host') | null = null;
-const voicePrincipals = new Map<string, AnnexPrincipal>();
-const voiceBindingKey = (caller: VoiceBrokerCaller) => `${caller.deviceId}\n${caller.pairingIncarnation}`;
+const voiceAdmissions = new VoiceAdmissions({
+  pairingIncarnationNow,
+  stillAllowed: (principal) => !isRefusal(reauthorize(principal, authorizerDeps)),
+  // Annex off (or not yet on): no paired device is authorized, as no request would be (directCaller).
+  serverOn: () => !!tlsServer,
+  serverGeneration: () => serverGeneration,
+});
 
-/** The voice caller for an authorized principal: null when its device has no pairing in effect. */
-function voiceCallerOf(principal: AnnexPrincipal): VoiceBrokerCaller | null {
-  const pairingIncarnation = pairingIncarnationNow(principal.fingerprint);
-  if (!pairingIncarnation) return null;
-  const caller = { deviceId: principal.fingerprint, pairingIncarnation };
-  voicePrincipals.set(voiceBindingKey(caller), principal);
-  return caller;
-}
-
-/** The broker's authorize: that pairing is still the one in effect, and its principal is still allowed now. */
-function authorizeVoiceCaller(caller: VoiceBrokerCaller): VoiceBrokerAuth {
-  if (pairingIncarnationNow(caller.deviceId) !== caller.pairingIncarnation) return 'not_paired';
-  const principal = voicePrincipals.get(voiceBindingKey(caller));
-  if (!principal || isRefusal(reauthorize(principal, authorizerDeps))) return 'not_paired';
-  return 'ok';
+/** Whether an event socket was admitted as exactly this binding: device, pairing, direction and certificate. */
+function socketIsVoiceBinding(ws: WebSocket, caller: VoiceBrokerCaller, bound: VoiceBinding): boolean {
+  return wsAuthTypes.get(ws) === 'mtls'
+    && wsPeerFingerprints.get(ws) === caller.deviceId
+    && wsPeerIncarnations.get(ws) === bound.incarnation
+    && wsPeerPins.get(ws) === bound.principal.pin
+    && (reverseSockets.has(ws) ? 'reverse' : 'direct') === bound.principal.via;
 }
 
 /**
- * The broker's emit: only to that device's event sockets admitted under that same pairing, still
- * paired now, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
- * summary_ready) reaches no one.
+ * The broker's emit: only to the event sockets admitted as that caller's binding, while it is still
+ * authorized, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
+ * summary_ready) or Annex turned off reaches no one.
  */
 function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void {
-  if (!wss || pairingIncarnationNow(caller.deviceId) !== caller.pairingIncarnation) return;
+  const bound = voiceAdmissions.bindingOf(caller);
+  if (!wss || !bound || voiceAdmissions.authorize(caller) !== 'ok') return;
   const frame = JSON.stringify({ type: event.type, payload: event });
   for (const client of wss.clients) {
-    if (wsPeerFingerprints.get(client) !== caller.deviceId || wsPeerIncarnations.get(client) !== caller.pairingIncarnation) continue;
-    if (!socketStillPaired(client)) continue;
+    if (!socketIsVoiceBinding(client, caller, bound) || !socketStillPaired(client)) continue;
     safeSend(client, frame);
   }
 }
 
 async function loadVoiceBroker() {
   voiceHost ??= await import('./annex-voice-host');
-  return voiceHost.annexVoiceBroker({ authorize: authorizeVoiceCaller, emit: emitVoiceEvent });
+  return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
 }
 
-/** A voice.heartbeat frame on an event socket: the caller is the socket's own pairing. Never answered. */
+/** A voice.heartbeat frame on an event socket: the caller is the socket's own binding. Never answered. */
 function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
   const broker = voiceHost?.existingAnnexVoiceBroker();
   if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
   const fingerprint = wsPeerFingerprints.get(ws);
   const admittedUnder = wsPeerIncarnations.get(ws);
-  if (!fingerprint || !admittedUnder || admittedUnder !== pairingIncarnationNow(fingerprint)) return;
+  if (!fingerprint || !admittedUnder) return;
   const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
   if (!auth.ok) return;
-  const caller = { deviceId: fingerprint, pairingIncarnation: admittedUnder };
-  voicePrincipals.set(voiceBindingKey(caller), auth.principal);
-  broker.heartbeat(caller, frame);
+  const caller = voiceAdmissions.callerFor(auth.principal, admittedUnder);
+  if (caller) broker.heartbeat(caller, frame);
 }
 
 /** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
 function voiceDeviceEnded(fingerprint: string): void {
-  for (const key of [...voicePrincipals.keys()]) if (key.startsWith(`${fingerprint}\n`)) voicePrincipals.delete(key);
+  voiceAdmissions.endDevice(fingerprint);
   if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
+}
+
+/** Annex is going off: every device with a voice binding has its calls ended now, and every binding goes. */
+function endAllVoiceCalls(): void {
+  const devices = voiceAdmissions.endAll();
+  if (voiceHost) for (const device of devices) void voiceHost.voiceDeviceRevoked(device);
 }
 
 function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): void {
@@ -620,13 +622,17 @@ function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): voi
  */
 function voiceRouteHandler(kind: VoiceRouteKind) {
   return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
-    const caller = voiceCallerOf(ctx.principal);
+    const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
     if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
+    const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
     let body: unknown;
     if (voiceRouteTakesBody(kind)) {
       let raw: string;
       try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
-        if (isBodyTooLarge(err)) { refuseOversizedBody(ctx.req, ctx.res); return; }
+        if (isBodyTooLarge(err)) {
+          if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });
+          return;
+        }
         sendVoiceAnswer(ctx.res, badRequestAnswer()); return;
       }
       const recheck = ctx.reauthorize();
@@ -636,7 +642,10 @@ function voiceRouteHandler(kind: VoiceRouteKind) {
       ctx.req.resume();
     }
     const broker = await loadVoiceBroker();
-    sendVoiceAnswer(ctx.res, await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body));
+    // The body and the first load can take a while: the admission is checked again before the broker is asked,
+    // and once more before its answer goes out.
+    if (!admitted()) { sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
+    sendVoiceAnswer(ctx.res, await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted));
   };
 }
 
@@ -12923,6 +12932,8 @@ export function stop(): void {
   resetControllerChatReads();
   clearAgentLookupCache();
   serverGeneration++;
+  // Annex off: no paired device keeps a call here, starting or live, and none is authorized until it is on again.
+  endAllVoiceCalls();
   fileWatchHost?.dispose(); fileWatchHost = undefined;
   privateStreamScopes.clear();
   for (const cancel of pendingListens) cancel();
