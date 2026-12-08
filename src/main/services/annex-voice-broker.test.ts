@@ -536,6 +536,8 @@ describe('revocation ends the call with voice.ended revoked and closes the contr
     const env = setup();
     await env.broker.dispose();
     expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('voice_off');
+    expect(env.create).not.toHaveBeenCalled();
+    expect(env.bridges).toEqual([]);
     expect(env.busy.check).toBeNull();
   });
 });
@@ -1170,5 +1172,73 @@ describe('transcript paging', () => {
     expect(await env.broker.transcript(PHONE, { sessionId, cursor })).toEqual({
       status: 410, body: { code: 'cursor_expired', message: VOICE_BROKER_REFUSAL_TEXT.cursor_expired },
     });
+  });
+});
+
+describe('a start that something ends while it waits never goes live', () => {
+  function gate() {
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    return { opened, open };
+  }
+
+  const TRIGGERS: Array<[string, string, (env: Env) => Promise<void>]> = [
+    ['unpair', 'not_paired', (env) => env.broker.onDeviceRevoked('phone-a')],
+    ['revoke', 'not_allowed', async (env) => { env.auth.set('phone-a/pair-1', 'not_allowed'); await env.broker.recheck(); }],
+    ['the settings recheck ("Allow calls" off)', 'voice_off', async (env) => { env.flags.voice = false; await env.broker.recheck(); }],
+    ['suspend', 'failed', (env) => env.broker.onSuspend()],
+    ['dispose', 'failed', (env) => env.broker.dispose()],
+    // No recheck ran at all: the start's own check after the wait sees the change.
+    ['a grant withdrawn with no recheck', 'not_allowed', async (env) => { env.auth.set('phone-a/pair-1', 'not_allowed'); }],
+  ];
+
+  /** Nothing of the new call is left running or tracked. */
+  function expectNothingLeft(env: Env, session: FakeVoiceSession, bridgesBefore: number) {
+    expect(session.isClosed).toBe(true);
+    expect(env.bridges).toHaveLength(bridgesBefore);
+    expect(env.broker.liveSessionIds()).toEqual([]);
+    expect(env.busy.check?.() ?? false).toBe(false);
+    // Its events don't reach the phone either.
+    session.hear('anyone there?');
+    expect(env.events.filter((e) => e.event.type === 'voice.transcript')).toEqual([]);
+  }
+
+  it.each(TRIGGERS)('%s while the old session is being ended for a resume', async (label, code, trigger) => {
+    const env = setup();
+    const old = await okStart(env);
+    // The old call's cleanup waits here: the window between replacing it and going live.
+    const g = gate();
+    env.bridges[0].stop = async () => { await g.opened; env.bridges[0].stopped = true; };
+    const resuming = env.broker.start(PHONE, startBody({ resumeOf: old.sessionId }));
+    await flush();
+    expect(env.sessions).toHaveLength(2);
+    let fired = false;
+    const firing = trigger(env).then(() => { fired = true; });
+    await flush();
+    // Custody: while the new start hasn't closed what it made, it is still tracked as busy, and dispose hasn't let go.
+    expect(env.busy.check?.()).toBe(true);
+    if (label === 'dispose') expect(fired).toBe(false);
+    g.open();
+    const result = await resuming;
+    await firing;
+    expect(codeOf(result)).toBe(code);
+    expectNothingLeft(env, env.sessions[1], 1);
+    expect(env.sessions[0].isClosed).toBe(true);
+  });
+
+  it.each(TRIGGERS)('%s while the backend session is being made', async (_label, code, trigger) => {
+    const env = setup();
+    const g = gate();
+    const made = new FakeVoiceSession('live_slow', 'v=0\r\nanswer-slow');
+    env.create.mockImplementationOnce(async () => { await g.opened; env.sessions.push(made); return made; });
+    const starting = env.broker.start(PHONE, startBody());
+    await flush();
+    const firing = trigger(env);
+    await flush();
+    expect(env.busy.check?.()).toBe(true);
+    g.open();
+    expect(codeOf(await starting)).toBe(code);
+    await firing;
+    expectNothingLeft(env, made, 0);
   });
 });

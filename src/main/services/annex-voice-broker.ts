@@ -397,6 +397,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const resumes = new RateLimit(limits.resumesPerMinute, limits.resumesPerHour);
   let recheckTimer: unknown = null;
   let disposed = false;
+  /** Starts still running: dispose waits for each to close what it made before it lets go of anything. */
+  const startsInFlight = new Set<Promise<unknown>>();
 
   const active = (): Call[] => [...calls.values()].filter((c) => c.state !== 'ended');
   registerBusy(() => active().length > 0);
@@ -626,15 +628,35 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
     const backend = deps.backend ?? selectedVoiceBackend();
     let session: VoiceBackendSession | null = null;
+    /**
+     * After EVERY await, before anything more is made: an unpair, revoke,
+     * suspend, settings change or dispose that came while it waited either
+     * marked this call cancelled or shows here as the caller's auth or the
+     * host's checks failing now. Then nothing more is made, and the catch
+     * below (the one failed-start path) closes what was.
+     */
+    const stillWanted = (): void => {
+      if (disposed) throw new Refused(call.cancelled ?? 'failed');
+      if (call.cancelled) throw new Refused(call.cancelled);
+      const denied = authorize(call.caller);
+      if (denied) throw new Refused(denied);
+      const host = hostRefusal();
+      if (host) throw new Refused(host);
+    };
     try {
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
       });
-      if (call.cancelled) throw new Refused(call.cancelled);
+      stillWanted();
       await session.attach();
-      if (call.cancelled) throw new Refused(call.cancelled);
+      stillWanted();
+      if (session.isClosed) throw new Refused('failed');
+      // The replaced call ends first, so the Dispatcher chat has one voice at a time.
+      if (old) await end(old, 'replaced');
+      // The last await before this call goes live: from here to `live` nothing waits.
+      stillWanted();
       if (session.isClosed) throw new Refused('failed');
     } catch (err) {
       // telemetry-exempt: logged by code only (the backend logged its own scrubbed detail); the phone gets the fixed refusal.
@@ -652,9 +674,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       return voiceBrokerRefusal(code);
     }
 
-    // The replaced call ends first, so the Dispatcher chat has one voice at a time.
-    if (old) await end(old, 'replaced');
-
+    // Synchronous from here until the call is live and tracked: no unpair, revoke, suspend or dispose can come in between.
     const port = portFor();
     call.session = session;
     call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
@@ -885,12 +905,25 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (recheckTimer !== null) clearTimer(recheckTimer);
     recheckTimer = null;
     await endAll(() => true, 'revoked', 'failed');
+    // A start in flight is now cancelled; it stays tracked (and busy) until it has closed what it made.
+    while (startsInFlight.size > 0) await Promise.allSettled([...startsInFlight]);
+    // Anything that went live regardless is ended too, before the broker forgets it.
+    await endAll(() => true, 'revoked', 'failed');
     registerBusy(null);
     calls.clear();
   }
 
+  /** Every start is tracked until it settles. */
+  function trackedStart(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+    const running = start(caller, body);
+    startsInFlight.add(running);
+    // telemetry-exempt: only the bookkeeping is chained here; the caller gets the start's own outcome.
+    void running.finally(() => { startsInFlight.delete(running); }).catch((): void => undefined);
+    return running;
+  }
+
   return {
-    start, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
