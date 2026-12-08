@@ -27,7 +27,6 @@ import * as fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import * as nodeCrypto from 'crypto';
-import { createHash } from 'crypto';
 import * as tlsLib from 'tls';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
