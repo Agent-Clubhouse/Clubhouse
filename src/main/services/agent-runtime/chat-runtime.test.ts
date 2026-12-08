@@ -341,6 +341,9 @@ describe('generic coalesced submission ownership (#5187)', () => {
         [{ type: 'text', text: 'synthetic later input' }],
       ]);
       expect.soft(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      // Admission resumed, but no receipt proves that the remaining generic
+      // reservation was consumed. Keep it and the new accepted input pending.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(2);
       expect(transcript.filter((event) => event.type === 'turn_started').map((event) => event.turnId)).toEqual(['synthetic-shared']);
       expect(transcript.filter((event) => event.type === 'turn_ended').map((event) => event.turnId)).toEqual(['synthetic-shared']);
       for (const id of [initial.messageId, later.messageId]) {
@@ -378,6 +381,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
         [{ type: 'text', text: 'synthetic causal work' }], [{ type: 'text', text: 'synthetic later input' }],
       ]);
       expect.soft(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(2);
       // The failing write oracle above must not hide duplicate transcript IDs or boundaries.
       const messages = transcript.filter((event) => event.type === 'user_message');
       expect(messages).toHaveLength(4);
@@ -397,13 +401,20 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
       expect(driver.last.sent).toHaveLength(1);
-      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
+      const queuedIds = runtime.getQueueState().queuedMessageIds;
+      expect(queuedIds).toHaveLength(1);
+      const queuedId = queuedIds[0];
+      expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === queuedId)).toHaveLength(1);
       driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
       await flush();
       expect(driver.last.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: 'synthetic tracked remote' }], [{ type: 'text', text: notice }],
       ]);
+      expect(transcript.filter((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queuedId))
+        .map((event) => event.data.transition.status)).toEqual(['queued', 'dispatching', 'delivered']);
+      // A dispatch acknowledgement is not a provider turn or execution receipt.
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
       driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice-turn', data: { trigger: 'prompt' } });
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-notice-turn', data: { stopReason: 'end_turn' } });
       await flush();
@@ -415,6 +426,72 @@ describe('generic coalesced submission ownership (#5187)', () => {
         ['turn_started', 'synthetic-remote-turn'], ['turn_ended', 'synthetic-remote-turn'],
         ['turn_started', 'synthetic-notice-turn'], ['turn_ended', 'synthetic-notice-turn'],
       ]);
+    } finally { await cleanup(); }
+  });
+
+  it('preserves active causal inputs when a steer joins their running generic turn', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const first = await withFederationInput(remote, () => runtime.sendMessage('synthetic first causal input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-causal-active', data: { trigger: 'prompt' } });
+      await flush();
+      const second = await withFederationInput({ ...remote, id: 'synthetic-steer' }, () => runtime.sendMessage('synthetic causal steer', { source: 'mcp', delivery: 'steer' }));
+      expect(second.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote', 'synthetic-steer']);
+      expect(runtime.getTurnInputs('synthetic-causal-active').map((input) => input.messageId)).toEqual([first.messageId, second.messageId]);
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic first causal input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic causal steer' }], delivery: 'steer' },
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-causal-active', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('does not release accepted causal input on an unrelated generic system turn', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const accepted = await withFederationInput(remote, () => runtime.sendMessage('synthetic causal input awaiting start', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-provider-work', data: { trigger: 'system' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-provider-work')).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-provider-work', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
+      expect(driver.last.sent).toHaveLength(1);
+      expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-input-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-input-turn').map((input) => input.messageId)).toEqual([accepted.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-input-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent.map((item) => item.content)).toEqual([
+        [{ type: 'text', text: 'synthetic causal input awaiting start' }], [{ type: 'text', text: notice }],
+      ]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
+    const { driver, runtime, activation, cleanup } = await setup();
+    try {
+      const accepted = await runtime.sendMessage('synthetic accepted input', { source: 'user' });
+      const failure = new Error('synthetic activation refused');
+      activation.mockRejectedValueOnce(failure);
+      await expect(withFederationInput(remote, () => runtime.sendMessage('synthetic refused input', { source: 'mcp' }))).rejects.toBe(failure);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic accepted input' }], delivery: 'prompt' }]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([accepted.messageId]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-separate-accepted', data: { trigger: 'prompt' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-separate-accepted').map((input) => input.messageId)).toEqual([accepted.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-separate-accepted', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
     } finally { await cleanup(); }
   });
 

@@ -284,6 +284,12 @@ export class ChatAgentRuntime implements AgentRuntime {
   private draining = false;
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
+  /**
+   * Receiptless causal prompts awaiting an observed start. A generic start
+   * releases this admission hold, but cannot prove every accepted prompt
+   * joined it: pendingTurns keeps those unresolved reservations separately.
+   */
+  private readonly causalStarts = new Set<symbol>();
   /** The messages each reserved turn carries, until its turn starts. */
   private readonly reservedInputs = new Map<symbol, TurnInput[]>();
   /** The messages the current turn and the last few carried, by turn id. */
@@ -709,7 +715,12 @@ export class ChatAgentRuntime implements AgentRuntime {
               started.push(token);
             }
           }
-        } else {
+        } else if (draft.data.trigger !== 'system') {
+          // One generic input turn may carry several prompts. Do not keep holding
+          // later idle input merely because their exact ownership is unknown.
+          // Retain unresolved reservations for genuinely separate turns. A
+          // provider's own system turn carries none of the accepted input.
+          this.causalStarts.clear();
           const pending = this.pendingTurns.values().next().value;
           if (pending) { this.pendingTurns.delete(pending); started.push(pending); }
         }
@@ -923,6 +934,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.discardQueue('session_close', reason);
     // Nothing can start after the end: no reservation or open turn outlives it.
     this.pendingTurns.clear();
+    this.causalStarts.clear();
     this.reservedInputs.clear();
     this.turnId = undefined;
     this.turnStartedAt = null;
@@ -1164,10 +1176,11 @@ export class ChatAgentRuntime implements AgentRuntime {
     return submissions;
   }
 
-  private reserveTurn(session: ChatDriverSession, owner: symbol, token = Symbol()): symbol {
+  private reserveTurn(session: ChatDriverSession, owner: symbol, token = Symbol(), hasCausalInput = false): symbol {
     // Generic drivers retain their existing registration behavior. Native
     // ownership cannot be granted after an await crossed real replacement.
     if (!session.sendWithReceipt || (!this.ended && owner === this.submissionOwner)) this.pendingTurns.add(token);
+    if (!session.sendWithReceipt && hasCausalInput && !this.turnId && !this.ended && owner === this.submissionOwner) this.causalStarts.add(token);
     return token;
   }
 
@@ -1188,7 +1201,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Drop what a reservation would have carried when it starts no turn. */
   private forgetReserved(token: symbol | undefined): void {
-    if (token) this.reservedInputs.delete(token);
+    if (token) { this.reservedInputs.delete(token); this.causalStarts.delete(token); }
   }
 
   /**
@@ -1263,7 +1276,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     const blocks: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     // Until the first provider turn starts, a second prompt cannot be
     // associated safely. Hold it in our queue if the accepted prompt is causal.
-    const causalPending = this.pendingTurns.size > 0 && federationTurnInputs(this.agentId).length > 0;
+    const causalPending = (session.sendWithReceipt ? this.pendingTurns.size : this.causalStarts.size) > 0
+      && federationTurnInputs(this.agentId).length > 0;
     // While the queue drains, the state still reads idle; a prompt now would race the drained one.
     const running = this.draining
       || this.state === 'running' || this.state === 'waiting_permission' || this.state === 'waiting_input';
@@ -1353,13 +1367,16 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTraceAssigned = true;
     }
     let delivered: MessageDelivery;
-    const pending = wanted === 'prompt' || wanted === 'queued' ? this.reserveTurn(session, owner) : undefined;
+    const pending = wanted === 'prompt' || wanted === 'queued' ? this.reserveTurn(session, owner, Symbol(), federationInputs.length > 0) : undefined;
     if (pending) this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
     let rollbackAssignment: () => Promise<void>;
     try {
       rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
     } catch (error) {
       this.voiceTranscript.restore(voiceContext);
+      if (pending) this.pendingTurns.delete(pending);
+      this.forgetReserved(pending);
+      if (this.pendingTrace === traceContext) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       throw error;
     }
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
@@ -1657,7 +1674,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.logQueueChange('dispatched', next);
         this.pendingTrace = this.pendingTraceAssigned ? undefined : next.trace;
         this.pendingTraceAssigned = true;
-        this.reserveTurn(session, owner, pending);
+        this.reserveTurn(session, owner, pending, (next.federationInputs?.length ?? 0) > 0);
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
@@ -1863,6 +1880,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTraceAssigned = false;
       this.submissionOwner = Symbol();
       this.pendingTurns.clear();
+      this.causalStarts.clear();
       this.reservedInputs.clear();
       this.turnTrace = undefined;
       this.turnId = undefined;
