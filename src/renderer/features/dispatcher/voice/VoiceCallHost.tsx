@@ -3,6 +3,8 @@ import { browserVoiceDeps, useVoiceFlag } from './useVoiceCall';
 import type { VoiceCallDeps } from './voice-call';
 import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from './VoiceDisclosure';
 import { attachVoiceCall, useVoiceCallStore, voiceCall } from './voiceCallStore';
+import { useAgentStore } from '../../../stores/agentStore';
+import { useDispatcherAgentId } from '../dispatcherStore';
 
 interface Props {
   /** Tests only: the call's browser and preload pieces, and where the disclosure answer is kept. */
@@ -18,10 +20,14 @@ interface Props {
  * Dispatcher's voice and the disclosure live here, so opening another view
  * never ends a call. Unmounting it, or the window going away, does.
  *
- * Voice follows its flag as it is saved: turning it off ends a call and says so.
+ * Voice follows its flag and the Dispatcher chat's lifecycle: turning voice
+ * off or stopping the chat ends a call and says why, even on another view.
  */
 export function VoiceCallHost({ deps, disclosure, children }: Props) {
   const on = useVoiceFlag();
+  const chatId = useDispatcherAgentId();
+  const dispatcherRunning = useAgentStore((s) => !!chatId && s.agents[chatId]?.status === 'running');
+  const phase = useVoiceCallStore((s) => s.call.phase);
   const audio = useRef<HTMLAudioElement | null>(null);
   const depsRef = useRef(deps);
   const disclosureRef = useRef(disclosure);
@@ -48,6 +54,10 @@ export function VoiceCallHost({ deps, disclosure, children }: Props) {
       voiceCall.setFlag(null);
     };
   }, []);
+
+  useEffect(() => {
+    if (!dispatcherRunning && phase !== 'idle') voiceCall.dispatcherStopped();
+  }, [dispatcherRunning, phase]);
 
   const asking = useVoiceCallStore((s) => s.asking);
   return (

@@ -507,10 +507,10 @@ describe('the call pill (#5158)', () => {
     expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
   });
 
-  it('shows pending approvals as a count and offers nothing that answers one', async () => {
+  it('shows waiting requests as a neutral count and offers nothing that answers one', async () => {
     await away();
     const p = screen.getByTestId('voice-call-pill');
-    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 approval');
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
     const names = Array.from(p.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
     expect(names).toEqual(['Mute', 'Hang up', 'Open call screen']);
     expect(p.textContent).not.toMatch(/Allow|Deny|Approve|Review/);
