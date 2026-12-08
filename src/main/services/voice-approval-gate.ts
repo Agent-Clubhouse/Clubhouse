@@ -81,7 +81,7 @@ const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiE
 const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&~]/;
 /** Printable ASCII only: a homoglyph, zero-width, bidi or Unicode space makes a command tap-only. */
 const PRINTABLE_ASCII = /^[\x20-\x7E]+$/;
-/** An argument made only of / and . (once unquoted) names the whole filesystem or a whole directory. */
+/** An argument made only of / and . (once unquoted) names the whole filesystem or a whole directory; a `..` segment climbs out. */
 const BROAD_ARGUMENT = /^[/.]+$/;
 /** Quotes around an argument don't change what it names. */
 const QUOTES = /["']/g;
@@ -97,7 +97,10 @@ function speakableCommand(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const command = value.trim();
   if (!command || command.length > SPOKEN_DETAIL_MAX || !PRINTABLE_ASCII.test(command) || UNSPEAKABLE.test(command)) return null;
-  if (command.split(' ').some((arg) => BROAD_ARGUMENT.test(arg.replace(QUOTES, '')))) return null;
+  if (command.split(' ').some((word) => {
+    const arg = word.replace(QUOTES, '');
+    return BROAD_ARGUMENT.test(arg) || arg.split('/').includes('..');
+  })) return null;
   if (redactSecretValues(command) !== command) return null;
   return command;
 }
@@ -262,28 +265,54 @@ function agentRoots(agentId: string): string[] {
   return [known?.worktreePath, known?.targetProjectPath, known?.projectPath].filter((p): p is string => typeof p === 'string' && p.length > 0);
 }
 
-function agentLabel(agentId: string): { who: string; project?: string } {
+/** Letters, digits, spaces and . ' - only: anything else in a name is not said. */
+const SPOKEN_NAME = /^[A-Za-z0-9 .'-]+$/;
+const SPOKEN_NAME_MAX = 32;
+/** Names that would read as the voice speaking of itself. */
+const SELF_LIKE_NAME = /^(i|me|my|mine|myself)$|^(i|my|me)[ ']/i;
+
+/** An agent's name as it can be said; null when it can't be said as it is or reads like the voice itself. */
+function spokenName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const name = raw.replace(/\s+/g, ' ').trim();
+  if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name) || SELF_LIKE_NAME.test(name)) return null;
+  if (redactSecretValues(name) !== name) return null;
+  return name;
+}
+
+interface AgentLabel {
+  /** Set only when the asking id is the Dispatcher itself. */
+  self: boolean;
+  who: string;
+  project?: string;
+}
+
+function agentLabel(agentId: string): AgentLabel {
   const chatId = getDispatcherChatAgentId();
   const controllerId = getDispatcherAgentId();
-  // The voice is the Dispatcher, so its own requests and its helpers' are said in the first person.
-  if (agentId === chatId || agentId === controllerId) return { who: 'I' };
+  const isDispatcher = (id: string | undefined): boolean => !!id && (id === chatId || id === controllerId);
+  // The voice is the Dispatcher: its own requests, and its helpers', are said in the first person.
+  // That wording comes only from these id checks, never from a name.
+  if (isDispatcher(agentId)) return { self: true, who: 'I' };
   const known = knownAgent(agentId);
-  const name = known?.name?.trim() || 'An agent';
+  const name = spokenName(known?.name);
   const parentId = known?.parentAgentId;
-  let who = name;
-  if (parentId) {
-    const parent = parentId === chatId || parentId === controllerId ? 'My' : knownAgent(parentId)?.name?.trim();
-    if (parent) who = parent === 'My' ? `My helper ${name}` : `${parent}'s helper ${name}`;
+  let who = name ?? 'An agent';
+  if (parentId && isDispatcher(parentId)) {
+    who = name ? `My helper ${name}` : 'One of my helpers';
+  } else if (parentId) {
+    const parent = spokenName(knownAgent(parentId)?.name);
+    if (parent) who = name ? `${parent}'s helper ${name}` : `A helper of ${parent}`;
   }
   const projectPath = known?.targetProjectPath ?? (known?.controllerHelper ? undefined : known?.projectPath);
   const project = projectPath ? spokenDetail(path.basename(projectPath)) ?? undefined : undefined;
-  return { who, ...(project && { project }) };
+  return { self: false, who, ...(project && { project }) };
 }
 
 /** The one explicit question, built by the app from the request. */
 export function voiceApprovalQuestion(agentId: string, r: PendingPermissionRequest): string {
-  const { who, project } = agentLabel(agentId);
-  return `${who} ${who === 'I' ? 'want' : 'wants'} to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
+  const { self, who, project } = agentLabel(agentId);
+  return `${self ? 'I want' : `${who} wants`} to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
 }
 
 function voiceFlagOn(): boolean {

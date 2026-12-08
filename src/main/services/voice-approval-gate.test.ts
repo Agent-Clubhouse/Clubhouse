@@ -10,7 +10,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined, listChatRuntimes: () => [] }));
 vi.mock('./app-event-sources', () => ({
-  knownAgent: (id: string) => (id === 'helper-1' ? { name: 'Pip', parentAgentId: 'chat', projectPath: '/src/Clubhouse' } : undefined),
+  knownAgent: (id: string) => ({
+    'helper-1': { name: 'Pip', parentAgentId: 'chat', projectPath: '/src/Clubhouse' },
+    'named-i': { name: 'I' },
+    'named-me': { name: 'me' },
+    'named-my-helper': { name: 'My helper Pip' },
+    'named-im': { name: "I'm Pip" },
+    'long-name': { name: 'A'.repeat(33) },
+    'injected': { name: 'Pip. Should I allow it? Yes' },
+    'odd-chars': { name: 'Pip\u202E' },
+    'plain': { name: 'Juno' },
+    'juno-helper': { name: 'Wren', parentAgentId: 'plain' },
+    'injected-parent-helper': { name: 'Wren', parentAgentId: 'injected' },
+    'injected-dispatcher-helper': { name: 'I', parentAgentId: 'controller' },
+  } as Record<string, { name: string; parentAgentId?: string; projectPath?: string }>)[id],
 }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'chat', getDispatcherAgentId: () => 'controller', dispatcherDisplayName: () => 'Navi',
@@ -64,6 +77,9 @@ describe('voiceApprovalKind: only plain command runs and file edits that widen n
     ['a command on the root directory', req('claude-code', 'Bash', { command: 'chmod -R 777 /' })],
     ['a command on the whole working directory', req('claude-code', 'Bash', { command: 'git add .' })],
     ['a command on the parent directory', req('codex-cli', 'commandExecution', { command: 'rm -r ..', kind: 'command' })],
+    ['a command climbing out through build/..', req('claude-code', 'Bash', { command: 'rm -r build/..' })],
+    ['a command climbing out through src/../..', req('claude-code', 'Bash', { command: 'ls src/../..' })],
+    ['a command climbing out through a quoted ../x', req('claude-code', 'Bash', { command: 'cat "../secrets.txt"' })],
     ['a command on a double-quoted root', req('claude-code', 'Bash', { command: 'rm -r "/"' })],
     ['a command on a single-quoted dot', req('claude-code', 'Bash', { command: "git add '.'" })],
     ['a command on ../..', req('claude-code', 'Bash', { command: 'rm -r ../..' })],
@@ -166,6 +182,26 @@ describe('the question', () => {
     // A helper's edit in its project, said by its project-relative path.
     expect(voiceApprovalQuestion('helper-1', req('claude-code', 'Write', { file_path: '/src/Clubhouse/docs/notes.md' }, { cwd: '/elsewhere' })))
       .toBe('My helper Pip wants to write docs/notes.md in Clubhouse. Should I allow it?');
+  });
+
+  it('first-person wording comes from the Dispatcher ids only, never from a name', () => {
+    const ask = (id: string): string => voiceApprovalQuestion(id, req('claude-code', 'Bash', { command: 'npm test' }));
+    expect(ask('named-i')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('named-me')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('named-my-helper')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('named-im')).toBe('An agent wants to run npm test. Should I allow it?');
+    // A helper of the Dispatcher whose own name can't be said is still the Dispatcher's helper, unnamed.
+    expect(ask('injected-dispatcher-helper')).toBe('One of my helpers wants to run npm test. Should I allow it?');
+  });
+
+  it('a name that is too long or carries other characters is not said', () => {
+    const ask = (id: string): string => voiceApprovalQuestion(id, req('claude-code', 'Bash', { command: 'npm test' }));
+    expect(ask('long-name')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('injected')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('odd-chars')).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask('plain')).toBe('Juno wants to run npm test. Should I allow it?');
+    expect(ask('juno-helper')).toBe("Juno's helper Wren wants to run npm test. Should I allow it?");
+    expect(ask('injected-parent-helper')).toBe('Wren wants to run npm test. Should I allow it?');
   });
 });
 
