@@ -1713,10 +1713,12 @@ export function registerHelperTools(): void {
         'it returns "needs_approval" with a requestId instead, and you get a message when the user ' +
         'approves or declines. With project, the helper is created in another Clubhouse project ' +
         '(see list_projects); that needs cross-project helpers turned on for you. ' +
+        'If you are the Dispatcher, start helpers only for Scribes, quick computer chores and tasks with no clear home: project work and coding go to that project\'s agent. ' +
         'Templates replace personas: every helper is built from a template ' +
         '(the one you name, else your helper template, which is the default helper template unless the person set one for you), with parts added or removed for it only, and persona is ignored. ' +
         'Naming a template or changing parts needs the person to let orchestrators choose helper templates; otherwise every helper gets your helper template. ' +
-        'You own every helper you start: once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
+        'You are in charge of every helper you start: act on Clubhouse\'s reminders about it, handle its questions and stalls yourself, and never answer its permission prompts. Give it a bounded task and a suitable access level, so it rarely needs one. ' +
+        'Once its work is verified (nothing uncommitted or unpushed, and merged or pushed), record it with hand_off and dispose of it with dispose_helper so idle helpers do not pile up, unless it still holds unique work in progress, unlanded completed source, or a user-preserved named identity or custom setup.',
       inputSchema: {
         type: 'object',
         properties: {
