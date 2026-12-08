@@ -187,7 +187,7 @@ export function VoiceCallOverlay({
           <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
         )}
 
-        <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] flex flex-col" aria-label="Call transcript">
+        <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] overflow-hidden flex flex-col" aria-label="Call transcript">
           {transcript.length === 0 && live && (
             <p className="text-xs text-ctp-overlay1 text-center">What you and {name} say shows here.</p>
           )}
@@ -197,7 +197,7 @@ export function VoiceCallOverlay({
             role="log"
             aria-live="polite"
             aria-relevant="additions"
-            className="flex flex-col gap-2 overflow-y-auto text-sm"
+            className="flex-1 min-h-0 flex flex-col gap-2 overflow-y-auto text-sm"
             data-testid="voice-call-transcript"
           >
             {transcript.map((line) => (
