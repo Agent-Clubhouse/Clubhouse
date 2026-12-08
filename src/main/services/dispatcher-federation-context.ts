@@ -28,6 +28,7 @@ export function withFederationInput<T>(request: FederatedRequest, deliver: () =>
 export function createFederationTurnContext(now = () => Date.now()) {
   let open = false;
   let terminal = false;
+  let system = false;
   let activity = now();
   let started = 0;
   const pending = new Map<symbol, { request: FederatedRequest; at: number }>();
@@ -48,10 +49,10 @@ export function createFederationTurnContext(now = () => Date.now()) {
   return {
     promptDelivery() { prune(); if (!open) pending.clear(); },
     touch(at: number) { activity = Math.max(activity, at); },
-    isOpen() { prune(); return open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
-    inputs() { prune(); return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
+    isOpen() { prune(); return system || open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
+    inputs() { prune(); if (system) return []; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
     start(prompt = true, via: 'chat' | 'hook' = 'chat') {
-      prune(); open = true; terminal = via === 'hook'; activity = now(); started++;
+      prune(); system = false; open = true; terminal = via === 'hook'; activity = now(); started++;
       // A post-Stop tool hook is a continuation, not evidence of independent work.
       if (prompt || pending.size) {
         active.clear();
@@ -59,8 +60,12 @@ export function createFederationTurnContext(now = () => Date.now()) {
         pending.clear();
       }
     },
+    // Provider-owned work consumes no input. Keep earlier/pending ancestry,
+    // but do not expose either as authority while that system turn is running.
+    startSystem() { system = true; },
+    endSystem() { system = false; },
     end() { open = false; },
-    clear() { open = false; active.clear(); pending.clear(); },
+    clear() { system = false; open = false; active.clear(); pending.clear(); },
     prepare(request: FederatedRequest, delivery: MessageDelivery = 'prompt', append = false) {
       prune();
       if (!open && delivery === 'prompt' && !append) pending.clear();
@@ -68,11 +73,11 @@ export function createFederationTurnContext(now = () => Date.now()) {
       const key = Symbol();
       pending.set(key, { request: structuredClone(request), at: now() });
       capPending();
-      if (open && delivery === 'steer') { active.set(key, structuredClone(request)); pending.delete(key); }
+      if (!system && open && delivery === 'steer') { active.set(key, structuredClone(request)); pending.delete(key); }
       return {
         accepted(delivered: MessageDelivery | 'woke' | undefined) {
           if (delivered === 'queued' && started === atStart) { active.delete(key); pending.set(key, { request: structuredClone(request), at: now() }); }
-          else if (delivered === 'steer' && open && pending.has(key)) { active.set(key, pending.get(key)!.request); pending.delete(key); }
+          else if (delivered === 'steer' && !system && open && pending.has(key)) { active.set(key, pending.get(key)!.request); pending.delete(key); }
           prune();
           capPending();
         },
@@ -97,17 +102,34 @@ export function federationTurnOpen(agentId: string): boolean {
 export function federationTurnInputs(agentId: string): FederatedRequest[] { return agents.get(agentId)?.inputs() ?? []; }
 export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
+  let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;
   const stopChat = onChatEvent((event) => {
     if (event.agentId !== agentId) return;
-    if (event.type === 'turn_started') { context.start(); startedInput(agentId, context); }
-    if (event.type === 'turn_ended') context.end();
-    if ((event.type === 'notice' && event.data.code === 'context_cleared') || event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')) context.clear();
+    if (event.type === 'turn_started') {
+      chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
+      if (chatTurn.system) context.startSystem();
+      else context.start();
+      startedInput(agentId, context);
+    }
+    if (event.type === 'turn_ended' && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {
+      // A late end from a distinct provider turn must not close its successor.
+      if (chatTurn.system) context.endSystem();
+      else context.end();
+      chatTurn = undefined;
+    }
+    if ((event.type === 'notice' && event.data.code === 'context_cleared') || event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')) {
+      chatTurn = undefined;
+      context.clear();
+    }
   });
   const stopApp = onAppEvent((event) => {
     if (!('agentId' in event) || event.agentId !== agentId) return;
+    // Hooks lack a chat turn id. While explicit provider-owned work is open,
+    // they cannot prove that a pending remote input has started instead.
+    if (chatTurn?.system && (event.type === 'turn.started' || event.type === 'turn.ended')) return;
     if (event.type === 'turn.started' && event.via !== 'chat') { context.start(!!event.prompt, 'hook'); startedInput(agentId, context); }
     if (event.type === 'turn.ended' && event.via !== 'chat') context.end();
-    if (event.type === 'agent.asleep') context.clear();
+    if (event.type === 'agent.asleep') { chatTurn = undefined; context.clear(); }
     if (event.type === 'agent.deleted') stopTracking();
   });
   const stopTracking = () => { stopChat(); stopApp(); context.clear(); if (agents.get(agentId) === context) agents.delete(agentId); };
