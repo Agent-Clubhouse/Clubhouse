@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import { CALL_STATUS_TEXT, VoiceCallTimer, callStatus, formatCallDuration } from './VoiceCallTimer';
-import { IDLE_CALL, resetVoiceCallStoreForTests, useVoiceCallStore } from './voiceCallStore';
+import { IDLE_CALL, resetVoiceCallStoreForTests, useVoiceCallStore, type VoiceCallShellState } from './voiceCallStore';
 
 const T0 = Date.UTC(2026, 11, 8, 2, 0, 0);
 
@@ -53,7 +53,7 @@ describe('VoiceCallTimer', () => {
 });
 
 describe('call status words', () => {
-  const at = (patch: Parameters<typeof useVoiceCallStore.setState>[0]) => { useVoiceCallStore.setState(patch); return CALL_STATUS_TEXT[callStatus(useVoiceCallStore.getState())]; };
+  const at = (patch: Partial<VoiceCallShellState>) => { useVoiceCallStore.setState(patch); return CALL_STATUS_TEXT[callStatus(useVoiceCallStore.getState())]; };
 
   it('reads like a phone: connecting, on call, on hold for standby, call ended', () => {
     expect(at({ call: { ...IDLE_CALL, phase: 'starting' }, screen: 'shown' })).toBe('Connecting…');
