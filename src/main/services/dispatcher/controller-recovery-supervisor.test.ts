@@ -922,3 +922,227 @@ describe('self-identity boundary, rate-limit, backoff, idempotency, and bounded 
     expect(controllerRecoverySummary(valid)).toContain('Recovery pending');
   });
 });
+
+describe('stale visible status reconciliation on confirmed forward progress (#5187)', () => {
+  it('clears refused -> healthy once blockers clear and confirmed forward progress arrives (deterministic clock, blocker control)', async () => {
+    let clock = 1_700_000_000_000;
+    const fake = makeFakeRuntime({
+      running: true,
+      state: 'idle',
+      snapshot: { queuedMessages: [makeMsg('msg_refuse_1')] },
+    });
+    const executeRecovery = vi.fn(async () => undefined);
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => fake.runtime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      executeRecovery,
+      now: () => clock,
+    };
+
+    // Refused because queued message is held (non-mutating).
+    const refused = await requestOwnControllerRecovery({ trigger: 'self_request' }, deps);
+    expect(refused).toMatchObject({ outcome: 'refused', reason: 'unsafe_queued_messages' });
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Progress while blocker is STILL present MUST preserve the failed status.
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('agent_message', { messageId: 'a1', text: 'still queued' }), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Clearing the blocker alone without subsequent confirmed progress does NOT clear status.
+    clock += 1_000;
+    fake.setSnapshot({ queuedMessages: [] });
+    syncControllerWaitingObservation(deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Non-confirmed turn_started alone does NOT clear refused status.
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('turn_started', { trigger: 'immediate' }), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Confirmed forward progress with blockers cleared reconciles visible status back to idle (zero recovery calls).
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }), deps);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+    expect(executeRecovery).not.toHaveBeenCalled();
+
+    // Pending approval refusal also stays pending until approval clears AND confirmed forward progress arrives.
+    let pendingPerms: Array<{ requestId: string }> = [{ requestId: 'perm_1' }];
+    const permDeps: ControllerRecoveryDeps = { ...deps, listPendingPermissions: () => pendingPerms };
+    clock += 1_000;
+    const pendingRes = await requestOwnControllerRecovery({ trigger: 'self_request' }, permDeps);
+    expect(pendingRes).toMatchObject({ outcome: 'pending', reason: 'unsafe_pending_approvals' });
+    expect(getControllerRecoveryStatus().phase).toBe('pending');
+
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('agent_message_chunk', { text: 'waiting' }), permDeps);
+    expect(getControllerRecoveryStatus().phase).toBe('pending');
+
+    pendingPerms = [];
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('tool_call_update', { toolCallId: 'tc_1', status: 'completed' }), permDeps);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+    expect(executeRecovery).not.toHaveBeenCalled();
+  });
+
+  it('reconciles failed -> healthy after backoff expiry (both progress after expiry and progress during backoff), while preserving real backoff and internal rate limits', async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    vi.setSystemTime(clock);
+    const fake = makeFakeRuntime({ running: true, state: 'idle' });
+    const executeRecovery = vi.fn(async () => undefined);
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => fake.runtime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      executeRecovery,
+      now: () => clock,
+    };
+
+    // Case 1: Progress DURING backoff stays failed until expiry, then single one-shot display timer clears at expiry.
+    executeRecovery.mockRejectedValueOnce(new Error('driver unavailable'));
+    const failed1 = await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    expect(failed1).toMatchObject({
+      outcome: 'failed',
+      reason: 'recovery_failed',
+      nextRetryAt: clock + RECOVERY_BACKOFF_BASE_MS,
+    });
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Confirmed forward progress arrives 5s into the 15s backoff window.
+    clock += 5_000;
+    vi.advanceTimersByTime(5_000);
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }), deps);
+    // Still within backoff window: visible status MUST remain failed and real backoff stays enforced.
+    expect(getControllerRecoveryStatus()).toMatchObject({
+      phase: 'failed',
+      reason: 'recovery_failed',
+      nextRetryAt: 1_700_000_000_000 + RECOVERY_BACKOFF_BASE_MS,
+    });
+
+    // 1ms before backoff expiry: still failed.
+    clock += RECOVERY_BACKOFF_BASE_MS - 5_001;
+    vi.advanceTimersByTime(RECOVERY_BACKOFF_BASE_MS - 5_001);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Exact backoff expiry: one-shot display timer clears stale visible status with ZERO recovery/restart calls.
+    clock += 1;
+    vi.advanceTimersByTime(1);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+    expect(executeRecovery).toHaveBeenCalledTimes(1);
+
+    // Real backoff escalation (consecutiveFailures) and internal rate-limit count were PRESERVED:
+    // A second failure backs off for 2x base (30s), NOT 1x base (15s).
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    executeRecovery.mockRejectedValueOnce(new Error('driver unavailable again'));
+    const failed2 = await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    expect(failed2).toMatchObject({
+      outcome: 'failed',
+      reason: 'recovery_failed',
+      nextRetryAt: clock + RECOVERY_BACKOFF_BASE_MS * 2,
+    });
+
+    // Calling recovery during the real 30s backoff is still refused with backoff_active.
+    clock += 5_000;
+    vi.advanceTimersByTime(5_000);
+    const duringBackoff = await requestOwnControllerRecovery({ trigger: 'self_request' }, deps);
+    expect(duringBackoff).toMatchObject({ outcome: 'refused', reason: 'backoff_active' });
+    expect(executeRecovery).toHaveBeenCalledTimes(2);
+
+    // Case 2: No progress during backoff -> status remains failed even AFTER backoff expires until confirmed progress arrives.
+    clock += RECOVERY_BACKOFF_BASE_MS * 2;
+    vi.advanceTimersByTime(RECOVERY_BACKOFF_BASE_MS * 2);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    observeControllerProgressEvent(chatEvent('agent_message', { messageId: 'ok_1', text: 'healthy again' }), deps);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+
+    // Internal rolling rate limit was preserved across status clears: 2 failed attempts already counted,
+    // so 1 more fills RECOVERY_RATE_LIMIT_MAX (3) and the 4th hits rate_limited.
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    executeRecovery.mockRejectedValueOnce(new Error('third failure'));
+    await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    clock += RECOVERY_BACKOFF_BASE_MS * 4 + 1_000;
+    vi.advanceTimersByTime(RECOVERY_BACKOFF_BASE_MS * 4 + 1_000);
+    const rateLimited = await requestOwnControllerRecovery({ trigger: 'self_request' }, deps);
+    expect(rateLimited).toMatchObject({ outcome: 'refused', reason: 'rate_limited' });
+    expect(getControllerRecoveryStatus().phase).toBe('pending');
+    expect(executeRecovery).toHaveBeenCalledTimes(3);
+
+    // Confirmed progress during rate-limit window stays pending until rate-limit window expires, then clears.
+    const rateLimitExpiry = rateLimited.nextRetryAt!;
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('pending');
+
+    const remaining = rateLimitExpiry - clock;
+    clock += remaining;
+    vi.advanceTimersByTime(remaining);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+    expect(executeRecovery).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves active recovery and refuses to clear on backoff expiry if a new blocker arrives before expiry', async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    vi.setSystemTime(clock);
+    const fake = makeFakeRuntime({ running: true, state: 'idle' });
+    let finishRecovery!: () => void;
+    const inFlightGate = new Promise<void>((resolve) => { finishRecovery = resolve; });
+    const executeRecovery = vi.fn(async () => { await inFlightGate; });
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => fake.runtime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      executeRecovery,
+      now: () => clock,
+    };
+
+    // Active recovery control: confirmed progress while recovering MUST NOT clear recovering phase.
+    const recoveringPromise = requestOwnControllerRecovery({ trigger: 'self_request' }, deps);
+    expect(getControllerRecoveryStatus().phase).toBe('recovering');
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('recovering');
+    finishRecovery();
+    expect((await recoveringPromise).outcome).toBe('recovered');
+    expect(getControllerRecoveryStatus().phase).toBe('idle');
+
+    // New blocker arrives between progress-during-backoff and backoff expiry: display timer MUST keep failed status.
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    executeRecovery.mockRejectedValueOnce(new Error('transient failure'));
+    await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    clock += 5_000;
+    vi.advanceTimersByTime(5_000);
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Before backoff expires, a queued message blocker appears.
+    fake.setSnapshot({ queuedMessages: [makeMsg('msg_new_blocker')] });
+    clock += RECOVERY_BACKOFF_BASE_MS - 5_000;
+    vi.advanceTimersByTime(RECOVERY_BACKOFF_BASE_MS - 5_000);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+  });
+});

@@ -19,6 +19,28 @@
  *   mutation boundary after awaits; live in-place release always calls `freeze.release(false)`.
  * - No-progress observation is strictly status-only: delegated work (`turn === 'past'`) and
  *   human waits are healthy and never trigger stalled status, quarantine, cancellation, or restart.
+ * - Stale visible status reconciliation: when a prior refused or failed attempt leaves visible
+ *   status `pending` or `failed`, confirmed forward progress with all blockers cleared and the
+ *   retry window expired clears visible status back to `idle` while preserving active recovery,
+ *   outstanding blockers, real backoff (`backoffUntil`/`consecutiveFailures`), and internal
+ *   rolling rate limits (`attemptTimestamps`). Progress during backoff arms at most one bounded
+ *   one-shot display timer for retry expiry (no periodic polling and no operational restart).
+ *
+ * Residual risks & invariants documented for security review:
+ * - Partial failure: on the in-place `holdInPlace` path, `clearContext` runs before `setAside`
+ *   so any mutation-boundary refusal inside `clearContext(guard)` leaves disk unquarantined; if
+ *   `clearContext` succeeds and subsequent `setAside`/`addNotice` fails (or `openSession` fails
+ *   mid-swap), `releaseFreeze()` still runs `freeze.release(false)`, backoff is recorded, and
+ *   `recovery_failed` is surfaced without replaying or auto-retrying. On the stale-provider path,
+ *   `startControllerAgain` runs outside `holdDeliveries` and logs rather than throwing on wake
+ *   failure so the controller stays asleep until normal demand without replaying messages.
+ * - Freeze / `openSession`: `freezeQueueForStop()` increments `ChatAgentRuntime.queueFreezeCount`
+ *   across the whole `replaceContext()` -> `openSession()` swap; releasing with `discard = false`
+ *   preserves and resumes live queued work if the runtime is running, and safely no-ops if the
+ *   runtime stopped or failed `openSession()`.
+ * - Lock order (strictly acyclic): `inFlightAttempt` (sync) -> `runtime.freezeQueueForStop()`
+ *   (sync) -> `dispatcher-clear-chat.once(workId)` -> `holdDispatcherDeliveries(workId)` (acquired
+ *   once; released before `startControllerAgain`/`wakeWork`) -> `ChatAgentRuntime.runAgentWork`.
  */
 
 import { randomUUID } from 'crypto';
@@ -179,6 +201,9 @@ let workWaitingSince: number | null = null;
 let lastProgressAt = 0;
 let stalledSince: number | null = null;
 let noProgressTimer: ReturnType<typeof setTimeout> | null = null;
+// Visible status reconciliation state: tracks confirmed forward progress after a refused/failed status.
+let confirmedProgressSinceStatus = false;
+let retryDisplayTimer: ReturnType<typeof setTimeout> | null = null;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -229,7 +254,20 @@ function cloneStatus(status: ControllerRecoveryStatus): ControllerRecoveryStatus
   };
 }
 
-function setStatus(next: ControllerRecoveryStatus): ControllerRecoveryStatus {
+function clearRetryDisplayTimer(): void {
+  if (retryDisplayTimer) clearTimeout(retryDisplayTimer);
+  retryDisplayTimer = null;
+}
+
+function setStatus(
+  next: ControllerRecoveryStatus,
+  options: { resetProgress?: boolean } = {},
+): ControllerRecoveryStatus {
+  const { resetProgress = true } = options;
+  if (resetProgress) {
+    confirmedProgressSinceStatus = false;
+    clearRetryDisplayTimer();
+  }
   const normalized: ControllerRecoveryStatus = {
     version: 1,
     phase: next.phase,
@@ -925,12 +963,129 @@ function inspectLocalDeliveryStall(
 }
 
 function clearObservedStallStatus(now: number): void {
-  if (
-    currentStatus.phase !== 'recovering'
-    && (currentStatus.stalled || (currentStatus.phase === 'pending' && currentStatus.trigger === 'no_progress'))
-  ) {
+  if (currentStatus.phase === 'recovering') return;
+  if (currentStatus.phase === 'pending' && currentStatus.trigger === 'no_progress') {
     setStatus({ version: 1, phase: 'idle', updatedAt: now });
+    return;
   }
+  if (currentStatus.stalled) {
+    setStatus(
+      { ...currentStatus, stalled: undefined, stalledSince: undefined, updatedAt: now },
+      { resetProgress: false },
+    );
+  }
+}
+
+function hasOutstandingRecoveryBlockers(
+  controllerId: string,
+  deps: ControllerRecoveryDeps,
+): boolean {
+  const getRuntime = deps.getRuntime ?? getAgentRuntime;
+  const isRunning = deps.isRunning ?? agentSystem.isAgentRunning;
+  const getWaitingRequests = deps.waitingRequests ?? deps.clearDeps?.takeWaiting ?? waitingRequests;
+  const checkExistingSync = (): boolean => (
+    deps.hasExistingPreservedQueueSync
+      ? deps.hasExistingPreservedQueueSync(controllerId)
+      : (!deps.hasExistingPreservedQueue && defaultHasExistingPreservedQueueSync(controllerId))
+  );
+
+  const obs = inspectLocalDeliveryStall(controllerId, deps);
+  const b = obs.blockedBy;
+  if (
+    b.pendingApprovals > 0
+    || b.pendingQuestions > 0
+    || b.inFlightTools > 0
+    || b.unknownOutcomes > 0
+    || b.queuedMessages > 0
+    || b.waitingRequests > 0
+    || getWaitingRequests().ids.length > 0
+    || checkExistingSync()
+  ) {
+    return true;
+  }
+
+  const runtime = getRuntime(controllerId);
+  const running = isRunning(controllerId) || !!runtime?.isRunning();
+  if (currentStatus.reason === 'unsafe_no_durable_fence') {
+    if (
+      running
+      && (
+        !runtime
+        || runtime.kind !== 'chat'
+        || runtime.getTurnState?.() === 'unknown'
+        || typeof runtime.freezeQueueForStop !== 'function'
+        || typeof runtime.getPendingSnapshot !== 'function'
+      )
+    ) {
+      return true;
+    }
+  }
+  if (currentStatus.reason === 'unsafe_active_turn' && runtime?.kind === 'chat') {
+    const snap = runtime.getPendingSnapshot?.();
+    const diag = runtime.getPendingWorkDiagnostic?.();
+    const state = runtime.getState();
+    if (
+      snap?.hasActiveTurn
+      || diag?.hasTurnId === true
+      || diag?.draining === true
+      || state === 'running'
+      || state === 'starting'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function armRetryDisplayTimer(controllerId: string, delayMs: number, deps: ControllerRecoveryDeps): void {
+  clearRetryDisplayTimer();
+  retryDisplayTimer = setTimeout(() => {
+    retryDisplayTimer = null;
+    reconcileVisibleStatus(controllerId, deps);
+  }, Math.max(0, delayMs));
+  retryDisplayTimer.unref?.();
+}
+
+/**
+ * Reconciles stale visible `pending` / `failed` status back to `idle` once:
+ * 1. Confirmed forward progress has been observed since the status was set,
+ * 2. No active recovery is in flight,
+ * 3. All blockers are cleared, and
+ * 4. Any retry / backoff / rate-limit window has expired.
+ *
+ * Preserves active recovery, outstanding blockers, real backoff state
+ * (`backoffUntil`, `consecutiveFailures`), and internal rolling rate limits
+ * (`attemptTimestamps`). If progress arrived during a retry window, schedules
+ * a single one-shot display timer for expiry (never periodic, never restarts).
+ */
+function reconcileVisibleStatus(controllerId: string, deps: ControllerRecoveryDeps): void {
+  if (currentStatus.phase === 'idle' || currentStatus.phase === 'recovering' || inFlightAttempt) {
+    clearRetryDisplayTimer();
+    return;
+  }
+  if (!confirmedProgressSinceStatus) return;
+
+  const enabled = (deps.isEnabled ?? isDispatcherEnabled)();
+  const trustedId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
+  if (!enabled || !trustedId || trustedId !== controllerId) return;
+
+  if (hasOutstandingRecoveryBlockers(controllerId, deps)) {
+    confirmedProgressSinceStatus = false;
+    clearRetryDisplayTimer();
+    return;
+  }
+
+  const now = (deps.now ?? Date.now)();
+  const retryDeadline = Math.max(currentStatus.nextRetryAt ?? 0, backoffUntil);
+  if (retryDeadline > now) {
+    armRetryDisplayTimer(controllerId, retryDeadline - now, deps);
+    return;
+  }
+
+  clearRetryDisplayTimer();
+  confirmedProgressSinceStatus = false;
+  stalledSince = null;
+  setStatus({ version: 1, phase: 'idle', updatedAt: now });
 }
 
 function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
@@ -949,24 +1104,29 @@ function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
 
 /**
  * Fold a controller chat event into observation-only progress tracking.
- * Real forward progress resets the stall clock and clears any stale observed status.
+ * Real forward progress resets the stall clock, and confirmed forward progress
+ * reconciles stale refused/failed visible status once blockers and retry windows clear.
  */
 export function observeControllerProgressEvent(event: ChatEvent, deps: ControllerRecoveryDeps = {}): void {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
   if (!controllerId || event.agentId !== controllerId) return;
   const now = (deps.now ?? Date.now)();
 
-  const isForwardProgress = event.type === 'agent_message'
+  const isConfirmedForwardProgress = event.type === 'agent_message'
     || event.type === 'agent_message_chunk'
     || event.type === 'tool_call'
     || event.type === 'tool_call_update'
-    || (event.type === 'turn_started' && event.data.trigger !== 'system')
     || (event.type === 'turn_ended' && event.data.stopReason === 'end_turn');
+  const isTurnStartProgress = event.type === 'turn_started' && event.data.trigger !== 'system';
 
-  if (isForwardProgress) {
+  if (isConfirmedForwardProgress || isTurnStartProgress) {
     lastProgressAt = now;
     stalledSince = null;
     clearObservedStallStatus(now);
+    if (isConfirmedForwardProgress && (currentStatus.phase === 'pending' || currentStatus.phase === 'failed')) {
+      confirmedProgressSinceStatus = true;
+      reconcileVisibleStatus(controllerId, deps);
+    }
     const obs = inspectLocalDeliveryStall(controllerId, deps);
     if (!obs.stuckLocalDelivery) {
       workWaitingSince = null;
@@ -1003,6 +1163,7 @@ export function syncControllerWaitingObservation(deps: ControllerRecoveryDeps = 
   if (!obs.stuckLocalDelivery) {
     clearStallState();
     clearObservedStallStatus(now);
+    reconcileVisibleStatus(controllerId, deps);
     return;
   }
   if (workWaitingSince === null) {
@@ -1075,6 +1236,8 @@ export function _whenControllerRecoverySettledForTesting(): Promise<void> {
 /** For tests: reset supervisor, backoff, rate limit, idempotency cache, and observer state. */
 export function _resetControllerRecoveryForTesting(): void {
   clearStallState();
+  clearRetryDisplayTimer();
+  confirmedProgressSinceStatus = false;
   lastProgressAt = 0;
   inFlightAttempt = null;
   attemptTimestamps = [];
