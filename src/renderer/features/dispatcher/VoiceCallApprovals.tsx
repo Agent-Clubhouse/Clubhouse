@@ -24,7 +24,7 @@
  * a path that answers anything; VoiceCallApprovals.test.tsx proves the
  * behaviour (voice events answer nothing, only a click does).
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
 import { useAnswering } from '../../stores/chatStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -32,7 +32,7 @@ import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestS
 import { Button } from '../../components/Button';
 import { AgentAvatar } from '../agents/AgentAvatar';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
-import { useChatActions, useChatState } from '../agents/chat/useChatSession';
+import { useChatActions, useChatState, type ChatActions } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
 import { isWaitingReason, type NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
 import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
@@ -113,12 +113,46 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
   }
 }
 
+/**
+ * ChatView's check around an answer: it goes only to the session the card was
+ * drawn for, while that request is still pending, and once (a second click
+ * while the first is in flight does nothing). useChatActions' live stillWaiting
+ * check stays the final guard.
+ */
+function useGuardedAnswer(agentId: string, sessionId: string | null | undefined, pending: readonly string[]) {
+  const actions = useChatActions(agentId);
+  const locks = useRef(new Map<string, symbol>());
+  const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
+  const drawn = useRef({ agentId, sessionId, pending: new Set(pending) });
+  drawn.current = { agentId, sessionId, pending: new Set(pending) };
+  // A new agent or session starts clean.
+  useEffect(() => { locks.current.clear(); setLocked(new Set()); }, [agentId, sessionId]);
+  const answer = async (id: string, send: () => Promise<boolean>) => {
+    const now = drawn.current;
+    if (now.agentId !== agentId || now.sessionId !== sessionId
+      || actions.isSessionCurrent?.(sessionId ?? null) === false
+      || !now.pending.has(id) || locks.current.has(id)) return false;
+    const token = Symbol();
+    locks.current.set(id, token);
+    setLocked(new Set(locks.current.keys()));
+    let ok = false;
+    try { ok = await send(); return ok; } finally {
+      if (!ok && locks.current.get(id) === token) { locks.current.delete(id); setLocked(new Set(locks.current.keys())); }
+    }
+  };
+  return {
+    locked,
+    respondPermission: ((id, ...response) => answer(id, () => actions.respondPermission(id, ...response))) as ChatActions['respondPermission'],
+    answerQuestion: ((id, answers) => answer(id, () => actions.answerQuestion(id, answers))) as ChatActions['answerQuestion'],
+  };
+}
+
 /** A chat agent's oldest permission request, answered as its chat answers it. */
 function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
   const state = useChatState(agent.id);
-  const actions = useChatActions(agent.id);
   const permission = state?.pendingPermissions[0];
-  const busy = useAnswering(agent.id, permission?.requestId ?? '');
+  const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingPermissions.map((p) => p.requestId) ?? []);
+  const busy = useAnswering(agent.id, permission?.requestId ?? '') || guarded.locked.has(permission?.requestId ?? '');
   if (!permission || !state) return fallback;
   return (
     <PermissionCard
@@ -133,7 +167,7 @@ function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode
       diffs={diffsForRequest(state.items, permission)}
       command={commandForRequest(state.items, permission)}
       busy={busy}
-      onRespond={actions.respondPermission}
+      onRespond={guarded.respondPermission}
     />
   );
 }
@@ -141,12 +175,26 @@ function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode
 /** A chat agent's oldest question, answered as its chat answers it. */
 function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
   const state = useChatState(agent.id);
-  const actions = useChatActions(agent.id);
   const question = state?.pendingQuestions[0];
-  const busy = useAnswering(agent.id, question?.requestId ?? '');
-  const [draft, setDraft] = useState<QuestionDraft>(createQuestionDraft);
+  const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? []);
+  const busy = useAnswering(agent.id, question?.requestId ?? '') || guarded.locked.has(question?.requestId ?? '');
+  // One draft per request, as ChatView keeps them: the next question in the queue never opens with this one's choices.
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   if (!question) return fallback;
-  return <QuestionCard key={question.requestId} autoFocus={false} request={question} busy={busy} onAnswer={actions.answerQuestion} draft={draft} onDraftChange={setDraft} />;
+  const id = question.requestId;
+  return (
+    <QuestionCard
+      key={id}
+      autoFocus={false}
+      request={question}
+      busy={busy}
+      onAnswer={guarded.answerQuestion}
+      draft={drafts[id]}
+      onDraftChange={(update) => setDrafts((previous) => ({
+        ...previous, [id]: typeof update === 'function' ? update(previous[id] ?? createQuestionDraft()) : update,
+      }))}
+    />
+  );
 }
 
 /** Clubhouse permission requests: the Dispatcher's own card, or Review for any other agent's. */

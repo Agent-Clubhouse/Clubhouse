@@ -4,12 +4,13 @@
  * state, the transcript and its controls. The level meter runs on a fake
  * WebAudio context and a hand-cranked frame clock.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { VoiceCallOverlay, type VoiceCallOverlayProps } from './VoiceCallOverlay';
 import { levelOf, type LevelMeterDeps } from './useAudioLevel';
+import { resetVoiceCallStoreForTests, useVoiceCallStore } from './voiceCallStore';
 
 const AGENT = { id: 'disp_chat', projectId: 'dispatcher', name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
 
@@ -105,6 +106,18 @@ describe('the ring', () => {
     expect(meter.closed).toHaveBeenCalled();
   });
 
+  it('closes its audio context when the analyser cannot be made, and the screen still shows', () => {
+    const { meter, deps } = fakeMeter();
+    const broken: LevelMeterDeps = {
+      ...deps,
+      createContext: () => ({ ...deps.createContext()!, createAnalyser: () => { throw new Error('no analyser'); } }),
+    };
+    show({}, broken);
+    expect(meter.closed).toHaveBeenCalledTimes(1);
+    expect(meter.frames).toHaveLength(0);
+    expect(ring()).toHaveAttribute('data-speaking', 'false');
+  });
+
   it('meters nothing while connecting or after the call ended', () => {
     const { meter, deps } = fakeMeter();
     const { rerender } = show({ status: 'connecting' }, deps);
@@ -117,6 +130,33 @@ describe('the ring', () => {
     expect(levelOf(new Float32Array(8))).toBe(0);
     expect(levelOf(new Float32Array(8).fill(0.1))).toBeCloseTo(0.4);
     expect(levelOf(new Float32Array(8).fill(0.9))).toBe(1);
+  });
+});
+
+describe('the call duration', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.UTC(2026, 11, 8, 2, 0, 0));
+    resetVoiceCallStoreForTests();
+  });
+
+  afterEach(() => {
+    resetVoiceCallStoreForTests();
+    vi.useRealTimers();
+  });
+
+  it('shows the connected call duration beside its state in the full screen and ticks each second', () => {
+    useVoiceCallStore.setState({ connectedAt: Date.now() - 4_000 });
+    const { unmount } = show({}, fakeMeter().deps);
+    const timer = within(screen.getByTestId('voice-call-overlay')).getByRole('timer');
+    expect(timer.parentElement).toBe(screen.getByTestId('voice-call-status').parentElement);
+    expect(timer).toHaveTextContent('00:04');
+    act(() => { vi.advanceTimersByTime(1_000); });
+    expect(timer).toHaveTextContent('00:05');
+    act(() => { vi.advanceTimersByTime(60_000); });
+    expect(timer).toHaveTextContent('01:05');
+    expect(timer).toHaveAccessibleName('Call time 1 minute 5 seconds');
+    unmount();
   });
 });
 

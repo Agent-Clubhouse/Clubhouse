@@ -12,10 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import type { Agent } from '../../../shared/types';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
-import { createChatViewState, useChatStore, type ChatItem, type PendingPermission } from '../../stores/chatStore';
+import { createChatViewState, useChatStore, type ChatItem, type PendingPermission, type PendingQuestion } from '../../stores/chatStore';
+import type { ChatQuestion, ChatQuestionAnswers } from '../../../shared/chat/events';
 import { useAgentStore } from '../../stores/agentStore';
 import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
+import { VoiceCallHost } from './voice/VoiceCallHost';
+import { voiceCall } from './voice/voiceCallStore';
+import { VoiceCallPill } from './voice/VoiceCallPill';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 import { fakeMain, type FakeMain } from './voice/__tests__/voice-fakes';
 import { useGrantRequestStore } from '../../stores/grantRequestStore';
@@ -63,6 +67,28 @@ const respondPermission = vi.fn(async (agentId: string, requestId: string, _opti
   setPending(s.pendingPermissions.filter((p) => p.requestId !== requestId), agentId);
 });
 
+const BRANCH: ChatQuestion = { id: 'branch', prompt: 'Which branch?', header: 'Branch', options: [{ id: 'main', label: 'main' }, { id: 'dev', label: 'dev' }], allowFreeText: false };
+const TARGET: ChatQuestion = { id: 'target', prompt: 'Deploy where?', options: [{ id: 'staging', label: 'staging' }, { id: 'prod', label: 'prod' }], allowFreeText: false };
+
+function question(requestId: string, questions: ChatQuestion[]): PendingQuestion {
+  return { requestId, questions, ts: Date.now() };
+}
+
+/** The Dispatcher chat's pending questions, with the state the runtime reports alongside them. */
+function setQuestions(list: PendingQuestion[], agentId = CHAT) {
+  useChatStore.setState((s) => ({
+    agents: { ...s.agents, [agentId]: { ...s.agents[agentId], pendingQuestions: list, state: list.length ? 'waiting_input' : 'running' } },
+    live: { ...s.live, [agentId]: true },
+  }));
+}
+
+/** The chat store's own answer to a question, spied: a successful answer resolves it, as the runtime would. */
+const answerQuestion = vi.fn(async (agentId: string, requestId: string, _answers: ChatQuestionAnswers) => {
+  setQuestions(useChatStore.getState().agents[agentId].pendingQuestions.filter((q) => q.requestId !== requestId), agentId);
+});
+
+const questionCard = () => within(screen.getByTestId('voice-call-approvals')).getByTestId('chat-question');
+
 let main: FakeMain;
 
 function install() {
@@ -82,6 +108,7 @@ function install() {
     live: {},
     loaded: { [CHAT]: true },
     respondPermission: respondPermission as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    answerQuestion: answerQuestion as unknown as ReturnType<typeof useChatStore.getState>['answerQuestion'],
   });
   // The Dispatcher's own request is already waiting when the call starts.
   setPending([permission('req_1')]);
@@ -91,18 +118,22 @@ const disclosure = { isAccepted: async () => true, accept: async () => undefined
 
 function renderCall() {
   return render(
-    <VoiceControls
-      deps={() => main.deps}
-      disclosure={disclosure}
-      reducedMotion
-      approvals={() => <VoiceCallApprovals />}
-    />,
+    <>
+      <VoiceCallHost deps={() => main.deps} disclosure={disclosure} />
+      <VoiceControls
+        reducedMotion
+        approvals={() => <VoiceCallApprovals />}
+      />
+    </>,
   );
 }
 
+/** The composer's call button, as the person presses it. */
+const press = () => act(() => { voiceCall.begin(); });
+
 async function startCall() {
   renderCall();
-  fireEvent.click(await screen.findByTestId('voice-start'));
+  await press();
   await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
 }
 
@@ -120,6 +151,7 @@ function expectCallGoesOn() {
 beforeEach(() => {
   seq = 0;
   respondPermission.mockClear();
+  answerQuestion.mockClear();
   main = fakeMain();
   install();
 });
@@ -173,6 +205,31 @@ describe('approvals on the voice call screen', () => {
     expectCallGoesOn();
   });
 
+  it('answering by click returns focus to the call screen when the card goes, not to the page behind', async () => {
+    await startCall();
+    const allow = option('Allow');
+    allow.focus();
+    fireEvent.click(allow, { detail: 1 });
+    await waitFor(() => expect(screen.queryByTestId('chat-permission')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('voice-call-overlay')));
+    expectCallGoesOn();
+  });
+
+  it('focus moved outside the screen on purpose stays there when the screen changes', async () => {
+    await startCall();
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      option('Allow').focus();
+      outside.focus();
+      act(() => addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): hello' }));
+      await act(async () => { await Promise.resolve(); });
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('the call stays live after Deny too, and the next request shows on its own', async () => {
     await startCall();
     fireEvent.click(option('Deny'), { detail: 1 });
@@ -193,6 +250,26 @@ describe('approvals on the voice call screen', () => {
     expect(respondPermission).toHaveBeenCalledWith(CHAT, 'req_1', 'allow', undefined);
   });
 
+  it("guards an answer as the chat view does: once while it is in flight, and again only after it failed", async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    respondPermission.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = (ok) => (ok ? resolve() : reject(new Error('runtime refused')));
+    }));
+    await startCall();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(1));
+    // A second, separate click while the first is in flight: the card is busy and nothing more is sent.
+    fireEvent.click(option('Allow'), { detail: 1 });
+    fireEvent.click(option('Deny'), { detail: 1 });
+    expect(respondPermission).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(false); });
+    // It failed and the request still waits: a new click answers it.
+    await waitFor(() => expect(option('Allow')).toBeEnabled());
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(2));
+    expectCallGoesOn();
+  });
+
   it('shows standby from main, and the card still waits for a click', async () => {
     await startCall();
     act(() => main.mode({ sessionId: 'live_1', mode: 'standby' }));
@@ -208,17 +285,55 @@ describe('approvals on the voice call screen', () => {
     await startCall();
     act(() => {
       setPending([]);
-      useChatStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], state: 'waiting_input', pendingQuestions: [{ requestId: 'q1', questions: [{ id: 'branch', prompt: 'Which branch?', header: 'Branch', options: [{ id: 'main', label: 'main' }, { id: 'dev', label: 'dev' }], allowFreeText: true }], ts: Date.now() }] } } }));
+      setQuestions([question('q1', [BRANCH])]);
     });
     expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-reason', 'question');
-    expect(within(screen.getByTestId('voice-call-approvals')).getByTestId('chat-question')).toBeInTheDocument();
+    expect(questionCard()).toHaveTextContent('Which branch?');
     expect(screen.getByTestId('voice-call-approvals').contains(document.activeElement)).toBe(false);
     fireEvent.click(screen.getByTestId('voice-call-hide'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
-    expect(screen.getByTestId('voice-show-call')).toBeInTheDocument();
     expect(main.stopSession).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId('voice-show-call'));
+    act(() => { voiceCall.show(); });
     expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+  });
+
+  it("a question is answered only by clicking its option, through that agent's answerQuestion; voice sends nothing", async () => {
+    await startCall();
+    act(() => {
+      setPending([]);
+      setQuestions([question('q1', [BRANCH])]);
+    });
+    act(() => {
+      addItem({ kind: 'user_message', messageId: 'm1', content: [], text: 'Yes, main.', source: 'voice', delivery: 'queued' });
+      addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): yes main' });
+      main.mode({ sessionId: 'live_1', mode: 'standby' });
+      main.mode({ sessionId: 'live_1', mode: 'active' });
+    });
+    expect(answerQuestion).not.toHaveBeenCalled();
+    expect(within(questionCard()).getByRole('button', { name: /main/ })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /main/ }), { detail: 1 });
+    await waitFor(() => expect(answerQuestion).toHaveBeenCalledTimes(1));
+    expect(answerQuestion).toHaveBeenCalledWith(CHAT, 'q1', { branch: 'main' });
+    expectCallGoesOn();
+  });
+
+  it("a queued question opens with its own empty draft, never the previous one's choices", async () => {
+    await startCall();
+    act(() => {
+      setPending([]);
+      setQuestions([question('qA', [BRANCH, TARGET]), question('qB', [BRANCH, TARGET])]);
+    });
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /main/ }), { detail: 1 });
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /staging/ }), { detail: 1 });
+    fireEvent.keyDown(questionCard(), { key: 'Enter' });
+    await waitFor(() => expect(answerQuestion).toHaveBeenCalledWith(CHAT, 'qA', { branch: 'main', target: 'staging' }));
+    // B is next: nothing picked, and Enter sends nothing until the person picks B's own answers.
+    await waitFor(() => expect(useChatStore.getState().agents[CHAT].pendingQuestions.map((q) => q.requestId)).toEqual(['qB']));
+    await waitFor(() => expect(within(questionCard()).getByRole('button', { name: /main/ })).toBeEnabled());
+    expect(within(questionCard()).queryAllByRole('button', { pressed: true })).toHaveLength(0);
+    fireEvent.keyDown(questionCard(), { key: 'Enter' });
+    await act(async () => { await Promise.resolve(); });
+    expect(answerQuestion).toHaveBeenCalledTimes(1);
   });
 
   it('Reduce Motion: the ring on the call screen is static', async () => {
@@ -249,6 +364,26 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
   });
 
+  it('muted with the call screen hidden: the call pill offers Unmute, which sends audio again without the screen', async () => {
+    render(<VoiceCallPill pending={0} onExpand={() => undefined} reducedMotion />);
+    await startCall();
+    const [track] = main.tracks();
+    expect(screen.queryByTestId('voice-call-pill')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('voice-call-mute'));
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    const unmute = screen.getByTestId('voice-call-pill-mute');
+    expect(unmute).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('voice-call-pill-muted')).toHaveTextContent('Muted');
+    fireEvent.click(unmute);
+    expect(track.enabled).toBe(true);
+    expect(unmute).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('voice-call-pill-muted')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-overlay')).not.toBeInTheDocument();
+    expect(track.readyState).toBe('live');
+    expect(main.stopSession).not.toHaveBeenCalled();
+    expect(respondPermission).not.toHaveBeenCalled();
+  });
+
   it('Hang up ends the call and leaves the approval pending', async () => {
     await startCall();
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
@@ -258,7 +393,7 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
   });
 
-  it('focus order: the approval card comes before the call controls, and the bar behind the screen is inert', async () => {
+  it('focus order: the approval card comes before the call controls', async () => {
     await startCall();
     const overlay = screen.getByTestId('voice-call-overlay');
     const tabbable = [...overlay.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => !el.closest('[inert]'));
@@ -266,11 +401,6 @@ describe('approvals on the voice call screen', () => {
     expect(at(card())).toBeGreaterThan(-1);
     expect(at(card())).toBeLessThan(at(screen.getByTestId('voice-call-mute')));
     expect(at(screen.getByTestId('voice-call-mute'))).toBeLessThan(at(screen.getByTestId('voice-call-hang-up')));
-    expect(screen.getByTestId('voice-bar')).toHaveAttribute('inert');
-    expect(screen.getByTestId('voice-bar').contains(screen.getByTestId('voice-stop'))).toBe(true);
-    // Shown chat: the bar is reachable again.
-    fireEvent.click(screen.getByTestId('voice-call-hide'));
-    expect(screen.getByTestId('voice-bar')).not.toHaveAttribute('inert');
   });
 
   it('a Clubhouse approval reviewed from the call screen opens its dialog above it, which takes and keeps focus', async () => {
@@ -387,7 +517,7 @@ describe('approvals on the voice call screen', () => {
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
     expect(main.stopSession).toHaveBeenCalledWith('live_1');
 
-    fireEvent.click(screen.getByTestId('voice-start'));
+    await press();
     await waitFor(() => expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'active'));
     act(() => main.end({ sessionId: 'live_1', reason: 'connection_lost' }));
     expect(screen.getByTestId('voice-call-overlay')).toHaveAttribute('data-status', 'ended');

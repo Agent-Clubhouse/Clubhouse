@@ -9,9 +9,10 @@
  *   (app-event-bus);
  * - 'voice' is compared only to display it (message-routing shows the words
  *   as the person's; the call screen lists them in its transcript), to match
- *   it (the bridge finds its own message), to refuse it (a helper's question;
- *   news on a voice call), or to put the voice call transcript as context in
- *   front of a person's message. None grants anything.
+ *   it (the bridge finds its own message) or to
+ *   refuse it (a helper's question; news on a voice call), or to put the
+ *   voice call transcript as context in front of a person's message. None
+ *   grants anything.
  *
  * A new comparison fails this test until it is reviewed and added. If it
  * trusts 'user', decide whether 'voice' must stay out (it almost always must).

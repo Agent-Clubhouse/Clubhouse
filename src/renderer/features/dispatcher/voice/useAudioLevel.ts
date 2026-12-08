@@ -66,19 +66,21 @@ export function useAudioLevel(stream: MediaStream | null, onLevel: (level: numbe
     const d = depsRef.current;
     let ctx: LevelContext | null = null;
     let source: ReturnType<LevelContext['createMediaStreamSource']> | null = null;
+    let analyser: ReturnType<LevelContext['createAnalyser']>;
     try {
       ctx = d.createContext();
       if (!ctx) return undefined;
       source = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      // Into the analyser only, never to a destination: nothing is played or kept from here.
+      source.connect(analyser);
     } catch {
       // telemetry-exempt: without a meter the ring stays still; the call itself is unaffected.
+      try { source?.disconnect(); } catch { /* telemetry-exempt: never connected. */ }
       void Promise.resolve(ctx?.close()).catch((): void => undefined);
       return undefined;
     }
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    // Into the analyser only, never to a destination: nothing is played or kept from here.
-    source.connect(analyser);
     const samples = new Float32Array(analyser.fftSize);
     let smoothed = 0;
     let on = false;

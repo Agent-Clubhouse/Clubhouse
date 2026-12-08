@@ -22,7 +22,7 @@ export interface VoiceCallState {
   phase: VoicePhase;
   /** A microphone track is live. */
   micLive: boolean;
-  /** The person muted the call: the microphone track stays live but sends silence (track.enabled false). */
+  /** The person muted the call: the microphone stays open, but sends silence. */
   muted: boolean;
   /** Why the last call couldn't start or ended badly, in words for the person. */
   error: string | null;
@@ -84,7 +84,7 @@ export class VoiceCall {
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
     const generation = ++this.generation;
-    this.set({ phase: 'starting', error: null });
+    this.set({ phase: 'starting', error: null, muted: false });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
@@ -105,6 +105,8 @@ export class VoiceCall {
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
+      // Muted while connecting: the track starts silent.
+      for (const track of stream.getAudioTracks()) track.enabled = !this.state.muted;
       for (const track of stream.getTracks()) track.addEventListener('ended', this.refreshMic);
       this.refreshMic();
 
@@ -151,20 +153,21 @@ export class VoiceCall {
     }
   }
 
-  /** The person's Stop. */
-  stop(): void {
-    this.end({ tellMain: true, error: null });
+  /** The person's Stop, or the app ending the call with a reason to show. */
+  stop(error: string | null = null): void {
+    this.end({ tellMain: true, error });
   }
 
   /**
    * Mute or unmute while a call is on. Only the microphone tracks' `enabled`
    * changes: they stay live, the session goes on, and unmuting sends audio
-   * again. Nothing else is told.
+   * again. Nothing else is told. Muted while connecting, the track starts
+   * silent. Nothing to do when no call is on.
    */
   setMuted(muted: boolean): void {
-    if (this.state.phase === 'idle' || !this.stream) return;
-    for (const track of this.stream.getAudioTracks()) track.enabled = !muted;
-    if (muted !== this.state.muted) this.set({ muted });
+    if (this.state.phase === 'idle' || this.state.muted === muted) return;
+    for (const track of this.stream?.getAudioTracks() ?? []) track.enabled = !muted;
+    this.set({ muted });
   }
 
   /** The view is going away: end the call. The object can start again later. */
