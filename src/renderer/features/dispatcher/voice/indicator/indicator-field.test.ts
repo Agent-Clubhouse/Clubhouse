@@ -111,6 +111,24 @@ describe('the swarm field', () => {
   });
 });
 
+describe('scratch objects in the per-mote path (review LOW-2)', () => {
+  it('fills a reused object with the same values a fresh call returns', () => {
+    const L = layoutFor(320, 320)!;
+    const c = settle({ state: 'speak', level: 1 }, 1).at(-1)!;
+    const out = { x: 0, y: 0, r: 0, alpha: 0 };
+    for (const m of dustFor(L, DEFAULT_SEED).slice(0, 50)) {
+      expect(moteAt(m, L, c, 0.8, out)).toBe(out);
+      expect(out).toEqual(moteAt(m, L, c, 0.8));
+    }
+    const s = { dx: 0, dy: 0, turn: 0 };
+    expect(swarmAt(0.5, 0.3, c, s)).toBe(s);
+    expect(s).toEqual(swarmAt(0.5, 0.3, c));
+    const f = { vx: 0, vy: 0 };
+    expect(curl(0.5, 0.3, 2, 1e-3, f)).toBe(f);
+    expect(f).toEqual(curl(0.5, 0.3, 2));
+  });
+});
+
 describe('containment at peak speak, level 1 (§5, B3)', () => {
   it.each([[320, 320], [390, 390], [430, 430], [120, 120], [900, 240]])('no dust or ripple has alpha at or beyond r = 0.88 in a %i × %i box', (w, h) => {
     const L = layoutFor(w, h)!;
