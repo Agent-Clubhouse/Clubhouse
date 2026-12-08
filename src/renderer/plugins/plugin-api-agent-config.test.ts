@@ -5,6 +5,78 @@ import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { usePluginStore } from './plugin-store';
 import { createAgentConfigAPI, resolveAgentConfigTarget } from './plugin-api-agent-config';
 
+/**
+ * Bookkeeping storage whose calls stay pending until the test releases them. A read
+ * takes its value when it is asked for, so one that overlaps another update is stale;
+ * a write lands only when released.
+ */
+function holdStorageCalls(
+  storageMap: Map<string, unknown>,
+  slot: (req: { key: string; projectPath?: string }) => string,
+) {
+  const held: Array<{ op: 'read' | 'write'; release: () => void }> = [];
+  let arrived = (): void => {};
+  let passThrough = false;
+  const hold = <T,>(op: 'read' | 'write', finish: () => T): Promise<T> =>
+    new Promise<T>((resolve) => {
+      const release = () => resolve(finish());
+      if (passThrough) {
+        release();
+        return;
+      }
+      held.push({ op, release });
+      arrived();
+    });
+
+  window.clubhouse.plugin.storageRead = vi.fn((req) => {
+    const value = storageMap.get(slot(req)) ?? null;
+    return hold('read', () => value);
+  });
+  window.clubhouse.plugin.storageWrite = vi.fn((req) =>
+    hold('write', () => { storageMap.set(slot(req), req.value); }));
+
+  return {
+    async next() {
+      if (held.length === 0) await new Promise<void>((resolve) => { arrived = resolve; });
+      return held.shift()!;
+    },
+    waiting: () => held.map((call) => call.op),
+    passThrough: () => { passThrough = true; },
+  };
+}
+
+/**
+ * Starts the injections together, then releases their storage calls one at a time,
+ * requiring each read-then-write to be the only one in flight.
+ */
+async function releaseOverlappingInjections(
+  storage: ReturnType<typeof holdStorageCalls>,
+  start: () => Array<Promise<void>>,
+): Promise<void> {
+  let finishSkillWrites = (): void => {};
+  const skillsWritten = new Promise<void>((resolve) => { finishSkillWrites = resolve; });
+  window.clubhouse.agentSettings.writeSourceSkillContent = vi.fn(() => skillsWritten);
+
+  const injections = start();
+  const done = Promise.all(injections);
+  expect(window.clubhouse.agentSettings.writeSourceSkillContent).toHaveBeenCalledTimes(injections.length);
+  finishSkillWrites();
+  // The injections began awaiting first, so by now each has asked for its bookkeeping update.
+  await skillsWritten;
+
+  for (let i = 0; i < injections.length; i++) {
+    for (const op of ['read', 'write'] as const) {
+      const call = await storage.next();
+      // Let any already-runnable promise work reach storage while this call is held.
+      for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+      expect([call.op, ...storage.waiting()]).toEqual([op]);
+      call.release();
+    }
+  }
+  await done;
+  storage.passThrough();
+}
+
 describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   const storageMap = new Map<string, unknown>();
 
@@ -279,14 +351,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   });
 
   it('serializes concurrent remote bookkeeping read-modify-writes per plugin (#4667 follow-up item 4)', async () => {
-    window.clubhouse.plugin.storageRead = vi.fn(async ({ key }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      return storageMap.get(key) ?? null;
-    });
-    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      storageMap.set(key, value);
-    });
+    const storage = holdStorageCalls(storageMap, ({ key }) => key);
 
     const api = createAgentConfigAPI({
       pluginId: 'demo-plugin',
@@ -298,7 +363,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
       settings: {} as never,
     }, manifest);
 
-    await Promise.all([
+    await releaseOverlappingInjections(storage, () => [
       api.injectSkill('one', '# 1'),
       api.injectSkill('two', '# 2'),
       api.injectSkill('other', '# 3', { projectId: 'remote||aa:bb||proj-2' }),
@@ -309,14 +374,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   });
 
   it('serializes concurrent local injectSkill read-modify-writes per plugin and key', async () => {
-    window.clubhouse.plugin.storageRead = vi.fn(async ({ key, projectPath }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      return storageMap.get(`${projectPath ?? 'global'}:${key}`) ?? null;
-    });
-    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value, projectPath }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      storageMap.set(`${projectPath ?? 'global'}:${key}`, value);
-    });
+    const storage = holdStorageCalls(storageMap, ({ key, projectPath }) => `${projectPath ?? 'global'}:${key}`);
 
     const api = createAgentConfigAPI({
       pluginId: 'demo-plugin',
@@ -328,7 +386,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
       settings: {} as never,
     }, manifest);
 
-    await Promise.all([
+    await releaseOverlappingInjections(storage, () => [
       api.injectSkill('one', '# 1'),
       api.injectSkill('two', '# 2'),
     ]);

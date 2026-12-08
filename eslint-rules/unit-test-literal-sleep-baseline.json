@@ -101,7 +101,6 @@
     "src/renderer/plugins/builtin/terminal/remote-terminal-target.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-main.test.tsx": 1,
     "src/renderer/plugins/builtin/terminal/terminal-restart.test.tsx": 2,
-    "src/renderer/plugins/plugin-api-agent-config.test.ts": 4,
     "src/renderer/stores/chatStore.test.ts": 1,
     "src/renderer/stores/quickAgentStore.sync.test.ts": 1,
     "test/annex-v2/annex-client-against-server.test.ts": 3,
