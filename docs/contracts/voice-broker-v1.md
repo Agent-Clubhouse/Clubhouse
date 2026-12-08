@@ -1,0 +1,341 @@
+# Voice broker contract v1 (experimental)
+
+Voice calls from a paired device to a Clubhouse computer's Dispatcher. One
+broker serves both kinds of caller: a Clubhouse Go phone, and another
+computer calling this one's Dispatcher (for example, calling Tael on the Mac
+mini from the MacBook). The computer being called is the **host**, and it
+brokers the call.
+
+Code: `src/main/services/annex-voice-broker.ts` (host service),
+`src/shared/voice-broker.ts` (wire types and limits) and
+`src/shared/voice-call-log.ts` (the call-log interface). Tests:
+`src/main/services/annex-voice-broker.test.ts`,
+`annex-voice-broker-key-leak.test.ts` and `test/voice-approval-boundary.test.ts`.
+
+<a id="model"></a>
+## 1. Model
+
+- The caller makes its own WebRTC offer and sends **only the offer SDP** over
+  the paired Annex connection. The host creates the GPT-Live session with
+  **its own** `OPENAI_API_KEY` and returns the answer SDP. Media flows
+  between the caller and OpenAI directly, never through the host.
+- The key never leaves the host. No ephemeral credential or provider token
+  goes to the caller. No key, token or SDP appears in a log, an error, an
+  event or the call log.
+- The host holds the control (sideband) connection. Delegation reaches the
+  host's own Dispatcher, with its name, personality, memory and tools,
+  through the same bridge as desktop voice.
+- The caller's authority is exactly its existing grants on the host.
+  **Voice never approves anything.** When the Dispatcher asks a person
+  something, the caller is told (`voice.attention`), and a person taps the
+  normal card through the existing remote-approval path, under the host's
+  rules.
+- Host settings: the experimental voice flag, and **"Allow calls from
+  paired devices"** (`voiceRemoteCalls`, off by default, shown under voice
+  in Experimental settings). If either is off, starts are refused with
+  `voice_off` and a call in progress ends with `revoked`.
+
+<a id="routes"></a>
+## 2. Routes
+
+All routes sit under `/api/v1/mobile/voice`. They use the same paired mTLS
+auth as the phone's other routes, and the host accepts a paired desktop
+controller on them too. The server maps the authenticated connection to a
+`VoiceBrokerCaller {deviceId, pairingIncarnation}` from its own pairing
+record, never from the body or the path.
+
+| Method and path | Broker call | 200 body |
+|---|---|---|
+| `POST /session` | `start(caller, {offerSdp, clientSessionId, disclosureVersion, resumeOf?})` | `{sessionId, answerSdp, expiresAt}` |
+| `DELETE /session/{id}` | `hangUp(caller, {sessionId})` | `{ended: true}` |
+| `PUT /session/{id}/offer` | `renegotiate(caller, {sessionId, offerSdp})` | always refused with `renegotiate_unsupported` ([§6](#renegotiate)) |
+| `GET /session/{id}/summary` | `summary(caller, {sessionId})` | `VoiceBrokerSummaryAnswer` ([§8](#retrieval)) |
+| `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
+| `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
+
+- **Heartbeat.** The caller pings over the existing paired event
+  connection, and the server calls `heartbeat(caller)` for each ping. There
+  is no endpoint of its own. See [§7](#heartbeat).
+- **Server hooks.** The server also calls `onDeviceRevoked(deviceId)` on
+  unpair, revoke or re-pair, and `onSuspend()` when the host goes to
+  sleep. It calls `recheck()` after experimental settings are saved and
+  after the key is checked again (`recheck` also runs every 15 s), and
+  `dispose()` on quit.
+- **Bounds.** Offer SDP: `v=0` first, at most 65,536 UTF-16 code units, and
+  no control characters other than tab, CR and LF. `clientSessionId`:
+  `[A-Za-z0-9_-]{16,64}`. Session ids: `vb_` followed by 32 hex digits.
+  `disclosureVersion`: an integer that must equal the host's current
+  version. The cursor is at most 512 characters.
+
+<a id="refusals"></a>
+## 3. Refusals
+
+A refusal is a non-2xx status with
+`{code, message, retryAfter?, reason?}`. `message` is fixed text and may
+be ignored. `retryAfter` is in seconds and comes only with `rate_limited`.
+`reason` is `expired | already_resumed | chain_cap`, for logs only. It
+carries no ids and is never given for another device's session.
+
+| code | status | when |
+|---|---|---|
+| `not_paired` | 401 | checked **first**, before any lookup |
+| `not_allowed` | 403 | paired, but the device has no voice grant |
+| `bad_request` | 400 | body shape or bounds |
+| `voice_off` | 409 | the host's voice flag or "Allow calls from paired devices" is off |
+| `key_missing` | 409 | the host has no key |
+| `dispatcher_off` | 409 | the host's Dispatcher is off |
+| `disclosure_required` | 412 | `disclosureVersion` is not the current one |
+| `replayed` | 409 | this `clientSessionId` already started (or tried to start) a session |
+| `rate_limited` | 429 | see [§5](#limits); comes with `retryAfter` |
+| `busy` | 409 | another call is on this host (desktop or paired) |
+| `session_gone` | 410 | an unknown, ended, archived, or **another device's or pairing's** id. All of these read alike. |
+| `resume_refused` | 409 | already resumed, or the chain cap was hit |
+| `renegotiate_unsupported` | 501 | see [§6](#renegotiate) |
+| `cursor_expired` | 410 | the transcript cursor expired, was forged, or isn't this caller's |
+| `failed` | 502 | the backend failed. Its text is never passed on. |
+
+<a id="events"></a>
+## 4. Events
+
+Events are text only. They go to the starting device and pairing
+incarnation, on its paired event stream, as flat objects
+`{type, sessionId, …}`:
+
+- `voice.transcript {speaker: 'person' | 'voice', delta}`. A delta is at
+  most 4,000 UTF-16 units. Consecutive deltas from the same speaker
+  continue one line.
+- `voice.mode {mode: 'active' | 'standby'}`.
+- `voice.attention {kind: 'approval', agentId}`. It carries the agent's id
+  only, never the question or its options.
+- `voice.ended {reason}`, where `reason` is exactly one of `hangup`,
+  `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
+  - `hangup`: DELETE, or the caller went silent ([§7](#heartbeat)).
+  - `lifetime_cap`: the host's hard cap, the backend's own session time,
+    or a call left in standby for 5 minutes.
+  - `revoked`: the device was unpaired, re-paired or lost its grant; the
+    flag or the host setting was turned off; the key is missing; the
+    Dispatcher is off; or the host went to sleep or quit.
+  - `provider_error`: the backend ended the call or its media dropped.
+  - `replaced`: a resume took over.
+- `voice.summary_ready {messageId?}`. The host's cleanup has finished.
+  `messageId` is the Dispatcher chat message holding the call's summary
+  card ([§9](#card)).
+
+<a id="limits"></a>
+## 5. Limits, resume and retry
+
+- **One call per host** (desktop or paired), so one per device. A desktop
+  start is refused as busy while a paired call is on, and the reverse.
+- **Starts** are limited per device to 3 a minute and 20 an hour.
+  **Resumes** have their own limit of 6 a minute and 30 an hour, and are
+  not charged to the start limit.
+- **Lifetime cap**: 30 minutes from the chain's first start. A resume
+  inherits the cap and never extends it. `expiresAt` reports it.
+- **Replay**: a `clientSessionId` never starts a second session. Up to
+  10,000 ids are remembered per device, for the host's run.
+- **Resume** (`resumeOf`, after a network switch) atomically replaces the
+  old session. It is never refused as busy, and the old session ends with
+  `replaced`. The Dispatcher chat, and so its context, carries over. The
+  voice model's own short context starts fresh. Guards, each tested:
+  - same device AND pairing incarnation; otherwise `session_gone`;
+  - the old session is live, or it **dropped** (`provider_error`) within
+    the last 60 s; otherwise `session_gone`;
+  - each session can be resumed at most once (`resume_refused`,
+    `already_resumed`);
+  - at most 5 resumes per chain (`resume_refused`, `chain_cap`);
+  - its own rate limit;
+  - replay checks still apply.
+  
+  An unknown id and another caller's id take one code path with the same
+  answer and the same work (tested by settle turn and dependency calls).
+- **Incarnation** means the PAIRING incarnation. It changes on re-pair or
+  revoke, not on a reconnect, so a network switch keeps the session.
+
+**Safe retry limits** for callers:
+
+| Route | Retry |
+|---|---|
+| POST start | Never with the same `clientSessionId` (it reads `replayed`). On `rate_limited`, wait `retryAfter`. On `failed`, at most 2 more tries with new ids, 5 s apart. |
+| POST resume | At most 3 tries within the 60 s window, each with a new `clientSessionId`. |
+| DELETE | At most 3 tries, 1, 2 and 4 s apart. `session_gone` means it already ended. |
+| PUT …/offer | Do not retry: use resume. |
+| GET summary | After `voice.summary_ready`, or on reconnect: at most 5 tries while `pending`, 2, 4, 8, 16 and 32 s apart, then stop. Never resubmit anything. |
+| GET transcript | At most 3 tries per page. On `cursor_expired`, start again without a cursor. |
+| GET catalog | On demand, at most once every 15 s. |
+
+<a id="renegotiate"></a>
+## 6. ICE restart
+
+GPT-Live documents no way to renegotiate media on an existing session (read
+2026-12-07). The SDP exchange happens only at create (`POST
+/v1/live/sessions`, guides/voice-webrtc?api=live). The sideband
+`session.update` leaves audio immutable (reference/resources/live/sideband-websocket).
+Fork makes a *new* session from a *stored* one, and voice never stores
+(`store: false`). So `PUT …/offer` always answers `renegotiate_unsupported`,
+and a network switch resumes with `resumeOf`. The reverse control link's
+methods (GET, POST, PATCH and DELETE) don't include PUT either.
+
+<a id="heartbeat"></a>
+## 7. Heartbeat and media observation
+
+- **Heartbeat**: the caller sends a ping over the existing paired Annex
+  event connection at least every **15 s** while a call is on. Any ping
+  from the call's device AND pairing incarnation counts. Pings from
+  another device or pairing are ignored.
+- **Media observation**: any event from the backend on the host's control
+  connection counts as media activity: a transcript delta, a mode change,
+  a usage report, speech start or a delegation. GPT-Live in standby sends
+  none.
+- The host ends the call with `hangup` when there has been **no ping for
+  60 s AND no media activity for 60 s**. It checks every 15 s, so the end
+  comes within 75 s.
+- A caller in the background keeps its call: its media keeps flowing,
+  though the OS may suspend it. A suspension or network interruption
+  shorter than 60 s keeps the session. Longer ones end it, and a resume
+  within the 60 s window picks it up.
+- If the caller is terminated, the call ends after the timeout. The
+  lifetime cap bounds billing in every case, so billing is never orphaned.
+
+<a id="retrieval"></a>
+## 8. After-call retrieval
+
+The host is the only owner of summaries and transcripts. There is one
+writer (the call log), and no audio is ever stored.
+
+- `GET /session/{id}/summary` returns
+  `{sessionId, status: 'pending' | 'written' | 'unavailable', summary?, endedAt?, endReason?}`.
+  The summary is at most 8,000 UTF-16 units, redacted.
+  - `pending`: the call is live, or the cleanup is still running.
+  - `unavailable`: summary generation failed after its bounded retries.
+    **The transcript stays readable.**
+- `GET /session/{id}/transcript?cursor=` returns
+  `{sessionId, turns: [{at, speaker: 'person' | 'voice', text}], nextCursor?}`.
+- **Scoping.** Paired auth comes first. Then the record's owner must be the
+  caller's device AND pairing incarnation. This is revalidated on **every**
+  read, archived records included. An unknown, another caller's, or an
+  archived id (once its log is archived under controller-managed memory)
+  returns `session_gone`.
+- **Paging.**
+  - Turns are whole turns only, at most **200 turns** per page.
+  - The page is at most **64 KB**, measured as the UTF-8 bytes of the JSON
+    response body. Room is kept for the envelope and a cursor.
+  - A turn's text is at most **4,000 UTF-16 code units**. A longer stored
+    turn is cut to 3,999 units, never splitting a surrogate pair, and ends
+    with `…`.
+  - While a call is on, a turn that reaches the cap is stored and a new
+    turn begins, so live words aren't lost to the cap. Redaction can still
+    lengthen a turn past it, and that turn is cut with `…`.
+  - A malformed stored turn is skipped, and the offset still advances.
+- **Cursor.** The cursor is opaque. It is an offset and an expiry, signed
+  with an HMAC that binds it to the session, device and pairing
+  incarnation. It expires after **10 minutes** and does not survive a host
+  restart. A well-formed cursor that is forged, foreign or expired returns
+  `cursor_expired`. One that isn't shaped like a cursor returns
+  `bad_request`.
+- **Redaction** is the host's voice redaction (`redactLiveText`: keys,
+  secret shapes, bearer headers, SDP). It is applied before storage and
+  again on read.
+
+<a id="card"></a>
+## 9. Ending, cleanup and the summary card
+
+Every ending runs exactly **one** cleanup: hang-up, silence, lifetime cap,
+standby end, provider end, revocation, sleep, quit and replacement. The
+broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`, built
+by mbp-voice-calllog (#5154, #5159). The log does the following, in order:
+
+1. Appends **one** host-owned Dispatcher chat message,
+   `kind: 'voice_call_summary'`, with `{sessionId, startedAt, endedAt,
+   durationMs, status: 'pending', transcriptRef: {sessionId}}`. It shows
+   "Summary pending".
+2. Writes the transcript to memory (`calls/<page>`), as a **committed**
+   memory page write.
+3. Has the minimum controller helper make the summary, with bounded
+   retries.
+4. Updates **the same message in place, by its id**, with `summary`,
+   `status` and `memoryPage`. It never sends a second message.
+
+Then the broker sends `voice.summary_ready {sessionId, messageId}`.
+
+- The card reaches a phone or a remote desktop through normal chat sync,
+  with no new channel. "View transcript" uses the routes in
+  [§8](#retrieval), with the same revalidation, caps and binding.
+- **Idempotency.** Every call-log method is idempotent by sessionId and
+  safe to retry. There is one card per session: a retried cleanup finds and
+  updates it. The transcript, summary and card are each persisted exactly
+  once.
+- **Resume chains.** Each session gets its own cleanup. `begin` carries the
+  chain's first session id, so the log may write one memory page for a
+  chain.
+- **Incremental transcript.** Turns are saved as they are said, under the
+  host's userData with app-only file permissions. They are deleted **only
+  after the memory page write has committed** (step 2), or under the log's
+  explicit retention rule. They are never deleted just because a recovery
+  was attempted.
+- **A crash or restart of the host.** Recovery on the next launch, from the
+  incremental transcript, is **best-effort and not guaranteed**. It runs
+  the same cleanup.
+- **A cleanup that fails** sends no `summary_ready`. The caller's bounded
+  GET reads `pending`, and the transcript stays readable.
+
+<a id="catalog"></a>
+## 10. Catalog and selection
+
+`GET /api/v1/mobile/voice/catalog` returns:
+
+- `providers: [{id, name, available, reason?, voices: [{id, label?, detail?}], defaultVoice}]`.
+  These are reviewed IDs only. GPT-Live 1.1 has the 38 voice IDs in
+  OpenAI's live create reference, and the default is `marin`. The data is
+  owned by mbp-voice-settings (the desktop catalog), so the broker doesn't
+  duplicate it.
+- The per-Dispatcher block from `availability(caller)`:
+  `{dispatcherId, voice: {enabled, provider, providerAvailable,
+  allowPairedCalls, disclosureVersion, reasons}}`.
+  - `reasons` ⊆ `voice_off`, `calls_from_devices_off`, `key_missing`,
+    `dispatcher_off` and `not_allowed`.
+  - It is computed on the host and read fresh each time, never kept as a
+    flag on the caller.
+  - It is **advisory**: `POST /session` enforces everything again.
+  - An unpaired caller is refused with `not_paired` and learns nothing
+    about the host.
+  - `disclosure_required` is the caller's to show: it compares its
+    accepted version with `disclosureVersion`.
+
+**Selection.** `POST /session` takes an optional `voiceId` for **this call
+only**. The host's saved default for the next call doesn't change. An
+unknown `voiceId` is refused with `voice_unknown`; the host doesn't fall
+back silently, so the caller always knows which voice it got. *Pending: the
+host side waits on the mbp-voice-settings catalog. Until then, the broker
+refuses any body that has `voiceId` with `bad_request`.*
+
+**Test intro** (`POST /voice/preview {voiceId}`). It is **desktop-only for
+now**. A preview is a short paid session, capped at 5 s and run one at a
+time. In the SDP-only model the caller would have to make a media offer
+for it, which is a full session start, so it isn't offered to paired
+callers yet.
+
+**Backchannel** is set broker-side, by the host's instructions to the voice
+model (the "Backchannel policy" line, owned by mbp-voice-settings).
+GPT-Live has no turn-detection field: the create body carries `model`,
+`instructions`, `audio.output.voice`, `delegation`, `idle_timeout_s` and
+`store`. Callers only coalesce and filter transcripts.
+
+<a id="security"></a>
+## 11. Security controls (each tested)
+
+- Auth and grant are checked on every call, and pairing is checked first.
+  Device and pairing incarnation binding applies to hang-up, renegotiate,
+  resume, events and every read.
+- One call per host. Start and resume rate limits, the lifetime cap,
+  replay refusal and the resume guards above all apply.
+- Revocation closes the control connection and ends the call. The triggers
+  are unpair, revoke or re-pair; the flag or the host setting off; the key
+  missing; the Dispatcher off; sleep; quit; and dispose.
+- The current disclosure version is required.
+- No key, SDP, provider text or device id is logged, returned or emitted.
+  Logs carry codes only. The call log gets redacted text only
+  (`annex-voice-broker-key-leak.test.ts` runs the real GPT-Live session
+  code).
+- The broker is held to the voice approval-boundary ESLint block and its
+  import, name and export inventory (`test/voice-approval-boundary.test.ts`).
+  No broker path can answer a permission, question, grant or held message.
