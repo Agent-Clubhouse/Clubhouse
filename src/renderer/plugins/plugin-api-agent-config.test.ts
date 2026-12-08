@@ -1,9 +1,48 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginContext, PluginManifest } from '../../shared/plugin-types';
 import { useProjectStore } from '../stores/projectStore';
 import { useRemoteProjectStore } from '../stores/remoteProjectStore';
 import { usePluginStore } from './plugin-store';
 import { createAgentConfigAPI, resolveAgentConfigTarget } from './plugin-api-agent-config';
+
+/**
+ * Runs the injections together with the first bookkeeping write held, then lets it
+ * land. A read takes its value when it is asked for, so an update that overlaps the
+ * held one is stale and one of the two is lost.
+ */
+async function injectWithFirstWriteHeld(
+  storageMap: Map<string, unknown>,
+  slot: (req: { key: string; projectPath?: string }) => string,
+  start: () => Array<Promise<void>>,
+): Promise<void> {
+  let release = (): void => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let reached = (): void => {};
+  const firstWrite = new Promise<void>((resolve) => { reached = resolve; });
+  let writes = 0;
+  window.clubhouse.plugin.storageRead = vi.fn(async (req) => storageMap.get(slot(req)) ?? null);
+  window.clubhouse.plugin.storageWrite = vi.fn(async (req) => {
+    if (++writes === 1) {
+      reached();
+      await gate;
+    }
+    storageMap.set(slot(req), req.value);
+  });
+
+  const injections = start();
+  const all = Promise.all(injections);
+  try {
+    await Promise.race([firstWrite, all]);
+    expect(writes).toBeGreaterThan(0);
+    // One event-loop turn with the write still held, for anything not waiting on it.
+    await nextTurn();
+  } finally {
+    release();
+    await Promise.allSettled(injections);
+  }
+  await all;
+}
 
 describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   const storageMap = new Map<string, unknown>();
@@ -279,15 +318,6 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   });
 
   it('serializes concurrent remote bookkeeping read-modify-writes per plugin (#4667 follow-up item 4)', async () => {
-    window.clubhouse.plugin.storageRead = vi.fn(async ({ key }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      return storageMap.get(key) ?? null;
-    });
-    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      storageMap.set(key, value);
-    });
-
     const api = createAgentConfigAPI({
       pluginId: 'demo-plugin',
       pluginPath: '/plugins/demo',
@@ -298,7 +328,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
       settings: {} as never,
     }, manifest);
 
-    await Promise.all([
+    await injectWithFirstWriteHeld(storageMap, ({ key }) => key, () => [
       api.injectSkill('one', '# 1'),
       api.injectSkill('two', '# 2'),
       api.injectSkill('other', '# 3', { projectId: 'remote||aa:bb||proj-2' }),
@@ -309,15 +339,6 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
   });
 
   it('serializes concurrent local injectSkill read-modify-writes per plugin and key', async () => {
-    window.clubhouse.plugin.storageRead = vi.fn(async ({ key, projectPath }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      return storageMap.get(`${projectPath ?? 'global'}:${key}`) ?? null;
-    });
-    window.clubhouse.plugin.storageWrite = vi.fn(async ({ key, value, projectPath }) => {
-      await new Promise((r) => setTimeout(r, 10));
-      storageMap.set(`${projectPath ?? 'global'}:${key}`, value);
-    });
-
     const api = createAgentConfigAPI({
       pluginId: 'demo-plugin',
       pluginPath: '/plugins/demo',
@@ -328,7 +349,7 @@ describe('plugin-api-agent-config remote proxy (#4667 PR 3)', () => {
       settings: {} as never,
     }, manifest);
 
-    await Promise.all([
+    await injectWithFirstWriteHeld(storageMap, ({ key, projectPath }) => `${projectPath ?? 'global'}:${key}`, () => [
       api.injectSkill('one', '# 1'),
       api.injectSkill('two', '# 2'),
     ]);

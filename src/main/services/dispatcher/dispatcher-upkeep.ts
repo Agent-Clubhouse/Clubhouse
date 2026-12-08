@@ -40,6 +40,7 @@ import {
 } from './dispatcher-memory';
 import { isoWeekOf, linkTargets, rollUpTimeline, type RollupResult } from './dispatcher-memory-timeline';
 import type { DispatcherMemoryHealth } from '../../telemetry/dispatcher-telemetry';
+import { CALLS_DIR, pendingCallSummaries, retiredCallLogs } from './dispatcher-memory-calls';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.md$/;
@@ -84,6 +85,10 @@ export interface UpkeepReport {
   neglectedPages: string[];
   /** Whether anything on disk changed. */
   changed: boolean;
+  /** Voice call pages the controller retired, moved to the archive, by their old path (parts included). */
+  retiredCalls?: string[];
+  /** Voice call pages still waiting for a summary, for the summary retry. */
+  pendingCallSummaries?: string[];
 }
 
 const toPosix = (p: string): string => p.split(path.sep).join('/');
@@ -222,7 +227,7 @@ function relocate(root: string, page: string, file: string, files: Resolver): { 
     if (!insideMemory(root, candidate)) continue;
     const rel = toPosix(path.relative(root, candidate));
     const folder = rel.split('/')[0];
-    if (folder !== 'topics' && folder !== 'agents') continue;
+    if (folder !== 'topics' && folder !== 'agents' && folder !== CALLS_DIR) continue;
     const slugged = path.join(root, folder, `${memorySlug(path.basename(candidate).replace(/\.md$/i, ''))}.md`);
     if (files.exists(slugged)) return { file: slugged };
     const archived = path.join(root, MEMORY_ARCHIVE_DIR, folder, path.basename(slugged));
@@ -346,6 +351,28 @@ export async function runMemoryUpkeep(now: Date, options: UpkeepOptions = {}): P
   // 1. Timeline.
   report.rolledUp = await rollUpTimeline(now, { keepDays: options.keepDays, keepWeeks: options.keepWeeks }, root);
   if (report.rolledUp.days.length || report.rolledUp.weeks.length) report.changed = true;
+
+  // 1b. Voice call logs: the controller decides how long each is kept. A page it set to
+  //     `Retain: retire` moves to the archive with its parts, before links are fixed so
+  //     the timeline's links follow it. There is no timer here.
+  report.retiredCalls = [];
+  for (const { page, parts } of await retiredCallLogs(root)) {
+    for (const from of [...parts, page]) {
+      const to = await archiveTarget(root, CALLS_DIR, path.basename(from));
+      await withMemoryPageLock(from, root, async (file) => {
+        const current = await readIfExists(file);
+        if (current === null) return;
+        const stat = await fsp.stat(file);
+        const target = toPosix(path.relative(root, to));
+        await memoryWrite(target, current, 'archive', root, { preserveFreshness: true, timestamps: stat });
+        await moveMemoryHistory(from, target, root);
+        await fsp.rm(file);
+        report.retiredCalls!.push(from);
+        report.changed = true;
+      });
+    }
+  }
+  report.pendingCallSummaries = await pendingCallSummaries(root);
 
   // 2. Links between pages.
   const files = await snapshot(root);

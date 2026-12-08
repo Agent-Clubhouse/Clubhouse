@@ -22,6 +22,7 @@ import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
+import { followCall } from './voice-call-log';
 
 const NS = 'voice:bridge';
 
@@ -87,6 +88,8 @@ interface Active {
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   meter: VoiceUsageMeter;
+  /** Keeps the call's transcript as Dispatcher memory when it ends (voice-call-log.ts). */
+  callLog: ReturnType<typeof followCall>;
   /** Set once, by whichever end comes first. */
   ended: boolean;
 }
@@ -118,6 +121,8 @@ function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
   current.meter.stop();
+  // Stored in the background: the end never waits for the log or its summary.
+  current.callLog.onEnded(reason);
   if (active === current) active = null;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
@@ -169,8 +174,9 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
     });
-    const current: Active = { session, bridge, meter, ended: false };
+    const current: Active = { session, bridge, meter, callLog: followCall(session.id), ended: false };
     active = current;
+    session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
       if (event.type === 'mode') meter.setMode(event.mode);
     });

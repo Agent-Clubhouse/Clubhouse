@@ -2,7 +2,7 @@
  * The session service over a backend that is not GPT-Live (the test voice
  * backend): it knows a backend only through the VoiceBackend interface.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
@@ -32,6 +32,7 @@ import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
+import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
@@ -416,5 +417,51 @@ describe('a session that ends before start answers', () => {
     expect(ends).toEqual([{ sessionId: 'live_1', reason: 'connection_lost' }]);
     expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
     off();
+  });
+});
+
+describe('the call log at the end of a session', () => {
+  let logs: VoiceCallLog[];
+  let off: () => void;
+
+  beforeEach(() => {
+    logs = [];
+    off = onVoiceCallLog((log) => logs.push(log));
+  });
+  afterEach(() => off());
+
+  it('hands on what both sides said once the call ends, however it ends', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.speechStarted();
+    session.hear('Is the build green?');
+    session.say('Yes, it passed.');
+    await stopVoiceSession();
+    expect(isVoiceSessionActive()).toBe(false);
+    // Handed on a later tick: the end path does no work for it.
+    expect(logs).toHaveLength(0);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
+    expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
+    expect(logs[0].turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:Is the build green?', 'voice:Yes, it passed.']);
+
+    const second = fakeSession();
+    live.create.mockResolvedValue(second);
+    await startVoiceSession(OFFER);
+    second.hear('Still there?');
+    backendEnds('expired');
+    await vi.waitFor(() => expect(logs).toHaveLength(2));
+    expect(logs[1].endReason).toBe('expired');
+  });
+
+  it('hands on nothing when the voice flag is off', async () => {
+    flags.voice = false;
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.hear('Anything?');
+    await stopVoiceSession();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(logs).toEqual([]);
   });
 });
