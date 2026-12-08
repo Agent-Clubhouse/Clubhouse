@@ -52,6 +52,7 @@ export function voiceSettingsState(): VoiceSettingsState {
       key: keyStatus.keySource.name === info.keySource.name ? keyStatus.key : 'missing',
       voices: info.voices,
       defaultVoice: info.defaultVoice,
+      supportsPreview: info.supportsAnnounce,
       voice: selectedVoice(info),
     })),
   };

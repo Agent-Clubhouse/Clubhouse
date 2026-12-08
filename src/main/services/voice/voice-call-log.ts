@@ -11,11 +11,16 @@
  * (dispatcher/dispatcher-voice-call-log.ts), so voice itself imports nothing
  * beyond its reviewed boundary. Nothing is handed on while the voice flag is
  * off, and the call's end never waits for a listener.
+ *
+ * While the call is live, its latest turns can be watched, redacted, for the
+ * call screen (watchLiveTranscript). The words never reach the Dispatcher
+ * chat as messages, so this is the screen's only source for them.
  */
 import { appLog } from '../log-service';
 import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { redactLiveText } from './live-redaction';
 import type { VoiceEvent } from './backend';
+import { VOICE_TRANSCRIPT_MAX_TURNS, VOICE_TRANSCRIPT_MAX_TURN_CHARS, type VoiceTranscriptTurn } from '../../../shared/voice';
 
 const NS = 'voice:bridge';
 
@@ -154,6 +159,25 @@ export function onVoiceCallLog(sink: (log: VoiceCallLog) => void): () => void {
   return () => { sinks.delete(sink); };
 }
 
+/** How soon, at most this often, words heard on a live call reach whoever is showing them. */
+export const LIVE_TRANSCRIPT_EVERY_MS = 250;
+/** Turns redacted beyond the ones sent, so a secret split across the first of them is still caught. */
+const LIVE_REDACTION_MARGIN = 4;
+
+export type LiveTranscriptWatcher = (turns: VoiceTranscriptTurn[]) => void;
+
+/** Recorders of calls that are live now, by call id. */
+const live = new Map<string, CallTranscriptRecorder>();
+
+/**
+ * Watch a live call's latest turns, redacted: soon after each change, and once
+ * more as it ends. Does nothing for a call that isn't live. Returns a function
+ * that stops watching.
+ */
+export function watchLiveTranscript(callId: string, watcher: LiveTranscriptWatcher): () => void {
+  return live.get(callId)?.watch(watcher) ?? (() => undefined);
+}
+
 /**
  * Follows one call's transcript. Feed it the session's events; end() returns
  * the call as text, or null when it was already ended.
@@ -171,6 +195,8 @@ export class CallTranscriptRecorder {
 
   /** When the journal last got the transcript, in ms. */
   private journaledAt = 0;
+  private readonly watchers = new Set<LiveTranscriptWatcher>();
+  private watchTimer: ReturnType<typeof setTimeout> | null = null;
   private unspokenUpdates = 0;
 
   setUnspokenUpdates(count: number): void {
@@ -192,6 +218,48 @@ export class CallTranscriptRecorder {
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
     this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta);
     this.journalIfDue();
+    this.tellSoon();
+  }
+
+  watch(watcher: LiveTranscriptWatcher): () => void {
+    if (this.done) return () => undefined;
+    this.watchers.add(watcher);
+    // Words heard before the watch began reach it too.
+    if (this.turns.length) this.tellSoon();
+    return () => { this.watchers.delete(watcher); };
+  }
+
+  private tellSoon(): void {
+    if (this.watchTimer || !this.watchers.size) return;
+    this.watchTimer = setTimeout(() => {
+      this.watchTimer = null;
+      this.tell();
+    }, LIVE_TRANSCRIPT_EVERY_MS);
+  }
+
+  private tell(): void {
+    if (!this.watchers.size || !this.turns.length) return;
+    try {
+      const turns = this.latestTurns();
+      for (const watcher of this.watchers) watcher(turns);
+    } catch (err) {
+      // telemetry-exempt: display only; the call and its log go on. Only the error's kind is logged.
+      appLog(NS, 'warn', 'Voice live transcript failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
+  }
+
+  private latestTurns(): VoiceTranscriptTurn[] {
+    const from = Math.max(0, this.turns.length - VOICE_TRANSCRIPT_MAX_TURNS - LIVE_REDACTION_MARGIN);
+    const heard = this.turns.slice(from);
+    const redacted = redactCallLog(this.snapshot('in_progress', deps.now(), heard)).turns;
+    // Redaction can fold turns a secret spans into the first: each keeps the number of the turn it starts at.
+    let next = 0;
+    return redacted.map((turn) => {
+      const found = heard.findIndex((h, i) => i >= next && h.at === turn.at && h.speaker === turn.speaker);
+      const index = found < 0 ? next : found;
+      next = index + 1;
+      return { seq: from + index, speaker: turn.speaker, at: Date.parse(turn.at), text: turn.text.slice(-VOICE_TRANSCRIPT_MAX_TURN_CHARS) };
+    }).slice(-VOICE_TRANSCRIPT_MAX_TURNS);
   }
 
   /** The call so far, for the journal, at most every JOURNAL_EVERY_MS. */
@@ -203,8 +271,8 @@ export class CallTranscriptRecorder {
     journalSafely((j) => j.save(snapshot));
   }
 
-  private snapshot(reason: string, now: Date): VoiceCallLog {
-    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: this.turns.map((t) => ({ ...t })),
+  private snapshot(reason: string, now: Date, turns: VoiceCallTurn[] = this.turns): VoiceCallLog {
+    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: turns.map((t) => ({ ...t })),
       ...(this.unspokenUpdates ? { unspokenUpdates: this.unspokenUpdates } : {}) };
   }
 
@@ -229,6 +297,11 @@ export class CallTranscriptRecorder {
   end(reason: string): VoiceCallLog | null {
     if (this.done) return null;
     this.done = true;
+    // The last words, before whoever watches hears that the call ended.
+    if (this.watchTimer) clearTimeout(this.watchTimer);
+    this.watchTimer = null;
+    this.tell();
+    this.watchers.clear();
     return this.snapshot(reason, deps.now());
   }
 }
@@ -244,6 +317,7 @@ export class CallTranscriptRecorder {
 export function followCall(callId: string): { startedAt: string; onEvent: (event: VoiceEvent) => void; onEnded: (reason: string) => void; setUnspokenUpdates: (count: number) => void } {
   const now = deps.now();
   const recorder = deps.enabled() ? new CallTranscriptRecorder(callId, now) : null;
+  if (recorder) live.set(callId, recorder);
   return {
     startedAt: now.toISOString(),
     onEvent: (event) => { recorder?.onEvent(event); },
@@ -251,6 +325,7 @@ export function followCall(callId: string): { startedAt: string; onEvent: (event
     onEnded: (reason) => {
       const log = recorder?.end(reason);
       if (!log) return;
+      live.delete(callId);
       // Checked again at the end: the flag may have gone off during the call. Nothing to keep: its journal goes.
       if (!deps.enabled() || (!log.turns.some((t) => t.text.trim()) && !log.unspokenUpdates)) {
         journalSafely((j) => j.done(callId));
