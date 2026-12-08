@@ -55,9 +55,9 @@ describe('Cosmic V2 3D orbit and projection math', () => {
       const counts = familyCounts(tier);
       const crossing = a.filter((m) => m.crossing);
       expect(crossing).toHaveLength(counts.crossingA + counts.crossingB);
-      // Crossing share is ~9% across all tiers, including the 56px pill.
-      expect(crossing.length / a.length).toBeGreaterThanOrEqual(0.08);
-      expect(crossing.length / a.length).toBeLessThanOrEqual(0.105);
+      // Crossing share is ~7.6% across all tiers, including the 56px pill.
+      expect(crossing.length / a.length).toBeGreaterThanOrEqual(0.07);
+      expect(crossing.length / a.length).toBeLessThanOrEqual(0.09);
 
       // Every mote satisfies the z = 0 safe-swap radius floor.
       for (const m of a) {
@@ -355,5 +355,54 @@ describe('Cosmic V2 3D orbit and projection math', () => {
       return p.alpha > 0.2 && d >= L.pictureR * 1.02 && d <= L.pictureR * 1.32;
     });
     expect(nearRim.length).toBeGreaterThan(20);
+  });
+
+  it('has zero opacity or radius pop across every z = 0 bucket swap and holds FACE_COUNT_CAP over a full 140s yaw period', () => {
+    const L = layoutForV2(1160, 400)!;
+    const dust = dustForV2(L, DEFAULT_SEED);
+    const prev = allocatePoses(dust.length);
+    const curr = allocatePoses(dust.length);
+
+    const props = makeProps('listen', { level: 0 });
+    let clock = stepClock(createClock('listen', false), 0, props);
+    evaluatePoses(dust, prev, L, clock, coronaAlpha(clock));
+
+    let swapCount = 0;
+    let maxSwapAlphaStep = 0;
+    let maxSwapRadiusRelStep = 0;
+    let maxFrontCount = 0;
+    let maxCoverage = 0;
+
+    // 140s at 20 Hz (> 1 full listening yaw period) checking every swap & every frame's face count.
+    const totalFrames = 140 * 20;
+    for (let f = 1; f <= totalFrames; f++) {
+      clock = stepClock(clock, (f * 1000) / 20, props);
+      evaluatePoses(dust, curr, L, clock, coronaAlpha(clock));
+
+      const m = faceMetrics(curr, L);
+      if (m.frontCount > maxFrontCount) maxFrontCount = m.frontCount;
+      if (m.alphaWeightedCoverage > maxCoverage) maxCoverage = m.alphaWeightedCoverage;
+
+      for (let i = 0; i < dust.length; i++) {
+        const a = prev[i];
+        const b = curr[i];
+        if ((a.z < 0 && b.z >= 0) || (a.z >= 0 && b.z < 0)) {
+          swapCount++;
+          const dAlpha = Math.abs(b.alpha - a.alpha);
+          const relR = a.r > 0 ? Math.abs(b.r - a.r) / a.r : 0;
+          if (dAlpha > maxSwapAlphaStep) maxSwapAlphaStep = dAlpha;
+          if (relR > maxSwapRadiusRelStep) maxSwapRadiusRelStep = relR;
+        }
+        a.z = b.z;
+        a.alpha = b.alpha;
+        a.r = b.r;
+      }
+    }
+
+    expect(swapCount).toBeGreaterThan(5000);
+    expect(maxSwapAlphaStep).toBeLessThanOrEqual(0.03);
+    expect(maxSwapRadiusRelStep).toBeLessThanOrEqual(0.03);
+    expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP.L);
+    expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
   });
 });

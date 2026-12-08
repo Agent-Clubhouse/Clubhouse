@@ -35,14 +35,14 @@ export const TIER_PARTICLES_V2: Readonly<Record<IndicatorV2Tier, number>> = Obje
   L: 2800,
 });
 
-/** Share of total motes per orbital family (crossingA + crossingB = 9.0%). */
+/** Share of total motes per orbital family (crossingA + crossingB = 7.6%, ~213 motes at L). */
 export const FAMILY_SHARE: Readonly<Record<OrbitFamily, number>> = Object.freeze({
-  halo: 0.35,
+  halo: 0.364,
   beltA: 0.24,
   beltB: 0.19,
   outer: 0.13,
-  crossingA: 0.055,
-  crossingB: 0.035,
+  crossingA: 0.044,
+  crossingB: 0.032,
 });
 
 /** Maximum face-over mote draw radius in CSS px (keeps dust delicate over the avatar). */
@@ -312,8 +312,8 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
       // strictly excluding the middle third (< 0.333 * R).
       crossing = true;
       const isA = family === 'crossingA';
-      const lo = minA * 1.06;
-      const hi = Math.min(maxX * 0.68, Math.max(lo + 0.18, wide ? minA * 2.9 : maxCircle));
+      const lo = minA * 1.14;
+      const hi = Math.min(maxX * 0.68, Math.max(lo + 0.18, wide ? minA * 2.95 : maxCircle));
       a = lo + Math.pow(u1, 1.05) * Math.max(0.06, hi - lo);
 
       // Solve inclination so front-pass closest approach lands in [0.53, 0.85] * pictureNdc
@@ -496,17 +496,18 @@ export function motePose(
   const occluded = z < 0 && insideDisc;
   const overFace = z >= 0 && insideDisc;
 
-  if (z >= 0) {
-    // Keep face-safe size & opacity caps strictly across the entire avatar disc (dist <= pictureR),
-    // then ease smoothly back to full outside brightness/size across [pictureR, 1.24 * pictureR].
+  if (z > 0) {
+    // Keep face-safe size & opacity caps continuous in BOTH radial distance and z so bucket swaps
+    // near [pictureR, 1.24 * pictureR] never pop. Motes actually over the face have z >= 0.17 >> 0.08,
+    // so they receive full face-cap attenuation.
     const outsideBlend = smoothstep(L.pictureR, L.pictureR * 1.24, dist);
     if (outsideBlend < 1) {
-      // Fade further toward the inner edge of the face so the middle third stays pristine.
+      const strength = (1 - outsideBlend) * smoothstep(0, 0.08, z);
       const radialFaceFade = smoothstep(L.pictureR * 0.34, L.pictureR * 0.94, dist);
       const faceAlpha = Math.min(MAX_FACE_ALPHA, alpha * (0.42 + 0.52 * radialFaceFade));
-      alpha = faceAlpha + (alpha - faceAlpha) * outsideBlend;
+      alpha += (faceAlpha - alpha) * strength;
       const cappedR = Math.min(drawR, MAX_FACE_RADIUS_PX, L.pictureR * 0.072);
-      drawR = cappedR + (drawR - cappedR) * outsideBlend;
+      drawR += (cappedR - drawR) * strength;
     }
   }
 
