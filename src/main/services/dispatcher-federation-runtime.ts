@@ -1,5 +1,5 @@
 /** Production adapter: remote work enters the hidden controller under local grants. */
-import { federationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
+import { captureKnownFederationTurnInputs, requireKnownFederationTurnInputs, startFederationTurnTracking, withFederationInput } from './dispatcher-federation-context';
 import { parseAgentAddress, formatAgentAddress } from '../../shared/agent-address';
 import { tel } from '../telemetry/facade';
 import { recordFederatedRequest, recordFederationLimit } from '../telemetry/dispatcher-telemetry';
@@ -40,7 +40,7 @@ export function startFederatedRequests(): () => void {
   trackController();
   const stopControllerWatch = onDispatcherChanged(trackController);
   const instance = createFederatedRequests({
-    store: createFederationRequestStore(), now: () => Date.now(), inputs: federationTurnInputs, requestInputs: (caller, id) => caller === getDispatcherAgentId() ? getRequest(id)?.federationInputs ?? [] : [],
+    store: createFederationRequestStore(), now: () => Date.now(), inputs: requireKnownFederationTurnInputs, requestInputs: (caller, id) => caller === getDispatcherAgentId() ? getRequest(id)?.federationInputs ?? [] : [],
     self: () => ({ machineId: getIdentity()?.fingerprint.toLowerCase() ?? '', machineName: 'this computer', agentId: getDispatcherAgentId() ?? '', agentName: dispatcherDisplayName() }),
     epoch: (machine) => ({ sender: ownPairing()?.id ?? 'legacy', receiver: listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.pairingId ?? 'legacy' }),
     authorized: (machine, agent, epoch) => {
@@ -122,6 +122,20 @@ export function startFederatedRequests(): () => void {
       await recordFederationHandoff(record, remoteDispatcherLabelFor(record.to.machine) ?? `Dispatcher on ${record.to.machine}`);
     }
   });
+  type CauseProof = { caller: string; current: ReturnType<typeof captureKnownFederationTurnInputs>; conflicted: boolean };
+  // Main-only snapshots follow the exact cause/args objects through the live
+  // forwarding path. Nothing is added to a wire payload or retained receipt.
+  const causeProofs = new WeakMap<object, CauseProof>();
+  const rememberCause = (key: object, proof: CauseProof) => {
+    const previous = causeProofs.get(key);
+    if (previous && previous !== proof) {
+      try {
+        if (previous.conflicted || previous.caller !== proof.caller) throw new Error('conflicting caller');
+        previous.current();
+      } catch { previous.conflicted = true; proof.conflicted = true; }
+    }
+    causeProofs.set(key, proof);
+  };
   const stopRouter = setFederationRequestRouter({
     offer: async (callerId, targetId, args) => {
       if (callerId !== getDispatcherAgentId()) return result('Only this controller may hand off a remote request.', true);
@@ -151,10 +165,23 @@ export function startFederatedRequests(): () => void {
     readPauseForDisplay: (machine, options) => active ? instance.readPauseForDisplay(machine, options) : { state: 'unavailable', inputs: [{ field: 'Active request-service metadata', source: 'host-cache', observedAt: Date.now() }] },
     allowed: (machine, args, tool) => instance.allowed(machine, args, tool),
     pauseReason: (machine) => instance.pauseReason(machine),
-    before: async (caller, machine, target, cause, args, tool) => instance.outgoingNews(machine, target, cause ?? { rootId: '', depth: 0 }, args, tool, caller),
+    before: async (caller, machine, target, cause, args, tool) => {
+      const proofs = new Set([cause && causeProofs.get(cause), causeProofs.get(args)].filter((proof): proof is CauseProof => !!proof));
+      for (const proof of proofs) {
+        if (proof.conflicted || proof.caller !== caller) throw new Error('Causal input selection is ambiguous; no new propagation was admitted.');
+        proof.current();
+      }
+      requireKnownFederationTurnInputs(caller);
+      return instance.outgoingNews(machine, target, cause ?? { rootId: '', depth: 0 }, args, tool, caller);
+    },
     cause: (caller, args) => {
+      const current = captureKnownFederationTurnInputs(caller);
       const parent = instance.cause(caller, typeof args?.request_id === 'string' ? args.request_id : undefined, args?.caused_by);
-      return parent ? { rootId: parent.cause.rootId, depth: nextFederationDepth(parent.cause.depth), parentId: parent.id } : undefined;
+      const cause = parent ? { rootId: parent.cause.rootId, depth: nextFederationDepth(parent.cause.depth), parentId: parent.id } : undefined;
+      const proof = { caller, current, conflicted: false };
+      if (cause) rememberCause(cause, proof);
+      if (args) rememberCause(args, proof); // Includes known-empty selections.
+      return cause;
     },
   });
   const reconcile = (): void => { void instance.reconcile().catch((err) => {

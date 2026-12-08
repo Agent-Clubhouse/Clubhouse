@@ -1,5 +1,5 @@
 import { activateLocalCausalInput, localOutputInputs } from '../../dispatcher-federation-local-work';
-import { federationTurnInputs, prepareFederationInputs } from '../../dispatcher-federation-context';
+import { captureKnownFederationTurnInputs, prepareFederationInputs } from '../../dispatcher-federation-context';
 import { LogRedactor } from '../../../../shared/log-redaction';
 import { federationMessageDirection } from '../../dispatcher-federation-policy';
 import { dispatcherProviderControl } from '../../dispatcher-provider-control';
@@ -501,8 +501,12 @@ export function registerAgentTools(): void {
         }
         const inputs = localOutputInputs(agentId, targetId);
         if (inputs.length) {
-          await activateLocalCausalInput(agentId, [...federationTurnInputs(agentId), ...inputs]);
-          prepareFederationInputs(agentId, inputs, 'steer');
+          const current = captureKnownFederationTurnInputs(agentId);
+          const rollback = await activateLocalCausalInput(agentId, [...current(), ...inputs]);
+          try {
+            current();
+            prepareFederationInputs(agentId, inputs, 'steer');
+          } catch (error) { await rollback(); throw error; }
         }
         return { content: [{ type: 'text', text }] };
       } catch (err) {

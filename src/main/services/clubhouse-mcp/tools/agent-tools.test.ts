@@ -1,6 +1,11 @@
+import { ChatAgentRuntime } from '../../agent-runtime/chat-runtime';
+import { FakeChatDriver } from '../../agent-runtime/fake-chat-driver';
+import * as causalWork from '../../dispatcher-federation-local-work';
+import * as causalContext from '../../dispatcher-federation-context';
+import type { FederatedRequest } from '../../../../shared/dispatcher-federation-requests';
 import * as path from 'path';
 import * as os from 'os';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 
 // What the gate decides is covered in mcp-call-gate.test.ts and test/mcp-off.
 vi.mock('../mcp-call-gate', async (original) => ({ ...await original<typeof import('../mcp-call-gate')>(), mcpCallAccess: () => 'open' }));
@@ -903,6 +908,99 @@ describe('AgentTools', () => {
   describe('read_output', () => {
     let readToolName: string;
     beforeEach(() => { readToolName = agentToolName(sourceBinding, 'read_output'); });
+
+    function syntheticOutputRuntime() {
+      const driver = new FakeChatDriver();
+      return new ChatAgentRuntime({ agentId: 'agent-2', provider: 'claude-code', driverId: driver.id, cwd: '/synthetic', level: 'ask', idleTimeoutMs: 0,
+        startSession: () => driver.start({ agentId: 'agent-2', provider: 'claude-code', cwd: '/synthetic', binaryPath: '/synthetic/fake', level: 'ask' }),
+      });
+    }
+    function syntheticOutputCause(): FederatedRequest {
+      return { id: 'synthetic-output-parent', direction: 'incoming', callerId: 'synthetic-caller', targetId: 'agent-1', machineId: 'synthetic-machine',
+        origin: { machineId: 'synthetic-machine', machineName: 'Synthetic', agentId: 'synthetic-caller', agentName: 'Synthetic caller' },
+        originRequestId: 'synthetic-origin', localRequestId: 'synthetic-local', text: 'Synthetic input', cause: { rootId: 'synthetic-root', depth: 2 },
+        epoch: { sender: 'synthetic-sender', receiver: 'synthetic-receiver' }, createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+        delivery: 'delivered', outcome: 'under_way', revision: 0, receivedRevision: 0, duplicates: 0 };
+    }
+
+    it('refuses causally dependent output before merging unknown ancestry and preserves known-empty reads', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const runtime = syntheticOutputRuntime();
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(runtime);
+      const transcript = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', text: 'synthetic protected output' });
+      const output = vi.spyOn(causalWork, 'localOutputInputs').mockReturnValue([syntheticOutputCause()]);
+      const activate = vi.spyOn(causalWork, 'activateLocalCausalInput').mockResolvedValue(async () => {});
+      const prepare = vi.spyOn(causalContext, 'prepareFederationInputs');
+      let stop = causalContext.startFederationTurnTracking('agent-1');
+      try {
+        causalContext.markFederationInputOwnershipUnknown('agent-1');
+        causalContext.prepareFederationInput('agent-1', syntheticOutputCause())?.accepted('prompt');
+        const refused = await callTool('agent-1', readToolName, {});
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0].text).toContain('Causal input ancestry is unknown');
+        expect(refused.content[0].text).not.toContain('synthetic protected output');
+        expect(activate).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
+        output.mockReturnValue([]);
+        const unrelated = await callTool('agent-1', readToolName, {});
+        expect(unrelated.isError).toBeFalsy();
+        expect(unrelated.content[0].text).toBe('synthetic protected output');
+        stop(); stop = causalContext.startFederationTurnTracking('agent-1');
+        const ordinary = await callTool('agent-1', readToolName, {});
+        expect(ordinary.isError).toBeFalsy();
+        expect(ordinary.content[0].text).toBe('synthetic protected output');
+        expect(activate).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
+      } finally { stop(); lookup.mockRestore(); transcript.mockRestore(); output.mockRestore(); activate.mockRestore(); prepare.mockRestore(); }
+    });
+
+    it('does not return causally dependent output or restore old authority after replacement during activation', async () => {
+      mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
+      const runtime = syntheticOutputRuntime();
+      const lookup = vi.spyOn(runtimes, 'getAgentRuntime').mockReturnValue(runtime);
+      const transcript = vi.spyOn(runtime, 'readTranscript').mockResolvedValue({ kind: 'chat', text: 'synthetic protected output' });
+      const output = vi.spyOn(causalWork, 'localOutputInputs').mockReturnValue([syntheticOutputCause()]);
+      const rollback = vi.fn(async () => {});
+      let release!: () => void;
+      let entered!: () => void;
+      let cancel!: () => void;
+      let live = true;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const entry = new Promise<void>((resolve) => { entered = resolve; });
+      const cancelled = new Promise<{ kind: 'cancelled' }>((resolve) => { cancel = () => resolve({ kind: 'cancelled' }); });
+      const activate = vi.spyOn(causalWork, 'activateLocalCausalInput').mockImplementation(async () => {
+        if (!live) throw new Error('Synthetic read fixture finished');
+        entered(); await held;
+        if (!live) throw new Error('Synthetic read fixture finished');
+        return rollback;
+      });
+      const prepare = vi.spyOn(causalContext, 'prepareFederationInputs');
+      let stop = causalContext.startFederationTurnTracking('agent-1');
+      let settling: Promise<unknown> | undefined;
+      let closing: Promise<void> | undefined;
+      const cleanup = () => closing ??= (async () => {
+        live = false; cancel(); release();
+        try { await settling; }
+        finally { stop(); lookup.mockRestore(); transcript.mockRestore(); output.mockRestore(); activate.mockRestore(); prepare.mockRestore(); }
+      })();
+      onTestFinished(cleanup);
+      try {
+        const reading = callTool('agent-1', readToolName, {});
+        const finished = reading.then(() => ({ kind: 'settled' as const }), (error: unknown) => ({ kind: 'error' as const, error }));
+        settling = finished;
+        const outcome = await Promise.race([entry.then(() => ({ kind: 'entered' as const })), finished, cancelled]);
+        if (outcome.kind === 'error') throw outcome.error;
+        if (outcome.kind !== 'entered') throw new Error('Synthetic output read did not enter its activation barrier');
+        stop(); stop = causalContext.startFederationTurnTracking('agent-1');
+        release();
+        const refused = await reading;
+        expect(refused.isError).toBe(true);
+        expect(refused.content[0].text).toContain('The causal input session changed');
+        expect(refused.content[0].text).not.toContain('synthetic protected output');
+        expect(rollback).toHaveBeenCalledTimes(1);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(causalContext.federationAncestryKnown('agent-1')).toBe(true);
+        expect(causalContext.requireKnownFederationTurnInputs('agent-1')).toEqual([]);
+      } finally { await cleanup(); }
+    });
 
     it('renders full pending question text, options, and resolved outcome for chat agents (#4751)', async () => {
       mockAgentRegistryGet.mockReturnValue({ runtime: 'chat', orchestrator: 'claude-code' });
