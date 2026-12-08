@@ -1779,5 +1779,63 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         await env.broker.dispose();
       }
     });
+
+    it('keeps a live paired GPT-Live call running on recheck if the host switches to Azure mid-call, while refusing new or in-flight starts (#5273)', async () => {
+      let currentInfo = FAKE_VOICE_INFO;
+      const azureInfo = {
+        ...FAKE_VOICE_INFO,
+        id: 'azure-voice-live',
+        label: 'Azure Voice Live',
+        requiresDataChannel: true,
+      };
+      const made: FakeVoiceSession[] = [];
+      const dynamicBackend = {
+        get info() { return currentInfo; },
+        create: vi.fn(async () => {
+          const s = new FakeVoiceSession(`dyn_${made.length + 1}`);
+          made.push(s);
+          return s;
+        }),
+      };
+      const env = setup({ backend: dynamicBackend, voiceEnabled: () => true });
+      try {
+        // 1. Live GPT-Live paired call starts normally.
+        const live = await okStart(env);
+        expect(env.broker.liveSessionIds()).toEqual([live.sessionId]);
+
+        // 2. Host switches settings to Azure mid-call -> recheck() must NOT revoke the live GPT-Live call!
+        currentInfo = azureInfo;
+        await env.broker.recheck();
+        expect(env.broker.liveSessionIds()).toEqual([live.sessionId]);
+        expect(env.events.filter((e) => e.event.type === 'voice.ended')).toHaveLength(0);
+
+        // 3. After hang-up, a new start with Azure selected is refused cleanly before backend.create.
+        await env.broker.hangUp(PHONE, { sessionId: live.sessionId });
+        dynamicBackend.create.mockClear();
+        const refused = await env.broker.start(PHONE, startBody());
+        expect(refused.status).toBe(502);
+        expect(codeOf(refused)).toBe('failed');
+        expect(dynamicBackend.create).not.toHaveBeenCalled();
+
+        // 4. An in-flight start that switches to Azure while awaiting create() is still refused in stillWanted().
+        currentInfo = FAKE_VOICE_INFO;
+        let finishInFlight!: (s: FakeVoiceSession) => void;
+        dynamicBackend.create.mockImplementationOnce(() => new Promise<FakeVoiceSession>((resolve) => {
+          finishInFlight = resolve;
+        }));
+        const pendingStart = env.broker.start(PHONE, startBody());
+        await vi.waitFor(() => expect(finishInFlight).toBeDefined());
+        currentInfo = azureInfo;
+        const pendingSession = new FakeVoiceSession('dyn_inflight');
+        finishInFlight(pendingSession);
+        const inflightResult = await pendingStart;
+        expect(inflightResult.status).toBe(502);
+        expect(codeOf(inflightResult)).toBe('failed');
+        expect(pendingSession.closeCalls).toBe(1);
+        expect(env.broker.liveSessionIds()).toEqual([]);
+      } finally {
+        await env.broker.dispose();
+      }
+    });
   });
 });

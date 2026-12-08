@@ -527,6 +527,27 @@ describe('per-call data-port relay (Azure Voice Live)', () => {
     await vi.waitFor(() => expect(dataPort.close).toHaveBeenCalledWith(PORT_ID));
     expectAllOff(main, call);
   });
+
+  it.each([
+    ['peer failed', (peer: FakePeer) => peer.fail()],
+    ['data channel closed', (peer: FakePeer) => peer.dataChannels[0].fireClose()],
+    ['data channel errored', (peer: FakePeer) => peer.dataChannels[0].fireError()],
+  ])('closes dataPort BEFORE stopSession when the window detects connection loss (%s) (#5274)', async (_label, triggerLoss) => {
+    const { main, dataPort } = azureHarness();
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    const peer = main.peers[0];
+    peer.dataChannels[0].fireOpen();
+
+    const order: string[] = [];
+    dataPort.close.mockImplementationOnce(async () => { order.push('dataPort.close'); return true; });
+    main.stopSession.mockImplementationOnce(async () => { order.push('stopSession'); });
+
+    triggerLoss(peer);
+    await vi.waitFor(() => expect(order).toEqual(['dataPort.close', 'stopSession']));
+    expect(call.getState().error).toBe('Voice lost its connection.');
+    expectAllOff(main, call);
+  });
 });
 
 describe('voiceCallStore disclosure error and unconfigured Azure state', () => {
