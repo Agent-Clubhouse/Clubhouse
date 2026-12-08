@@ -5,7 +5,9 @@ vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => false, resolveVoic
 
 import {
   CallTranscriptRecorder,
+  JOURNAL_EVERY_MS,
   _setVoiceCallLogDepsForTesting,
+  setVoiceCallJournal,
   followCall,
   onVoiceCallLog,
   redactCallLog,
@@ -112,5 +114,47 @@ describe('followCall', () => {
     await tick();
     expect(got).toHaveLength(1);
     offBad();
+  });
+});
+
+describe('the journal of a live call', () => {
+  it('saves the call so far at most every few seconds, and says done for a call with nothing said', () => {
+    let now = new Date('2026-12-07T14:00:00Z');
+    _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => now });
+    const saved: VoiceCallLog[] = [];
+    const done: string[] = [];
+    const offJournal = setVoiceCallJournal({ save: (log) => saved.push(log), done: (id) => done.push(id) });
+    try {
+      const follow = followCall('c-live');
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'one' });
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: ' two' });
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({ callId: 'c-live', endReason: 'in_progress' });
+      now = new Date(now.getTime() + JOURNAL_EVERY_MS);
+      follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'three' });
+      expect(saved).toHaveLength(2);
+      expect(saved[1].turns.map((t) => t.text)).toEqual(['one two', 'three']);
+      // Snapshots are copies: later words don't change a saved one.
+      expect(saved[0].turns.map((t) => t.text)).toEqual(['one']);
+
+      const quiet = followCall('c-quiet');
+      quiet.onEnded('stopped');
+      expect(done).toEqual(['c-quiet']);
+    } finally {
+      offJournal();
+    }
+  });
+
+  it('a failing journal never stops the call', async () => {
+    const offJournal = setVoiceCallJournal({ save: () => { throw new Error('disk'); }, done: () => {} });
+    try {
+      const follow = followCall('c-fail');
+      follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'hello' });
+      follow.onEnded('stopped');
+      await tick();
+      expect(got).toHaveLength(1);
+    } finally {
+      offJournal();
+    }
   });
 });

@@ -29,7 +29,11 @@ export interface VoiceCallTurn {
   text: string;
 }
 
-/** A finished call: text only, redacted. */
+/**
+ * A finished call: text only, NOT redacted. onVoiceCallLog sinks (and the
+ * journal) get it as recorded; any sink must run redactCallLog itself before
+ * storing it or showing it to anyone.
+ */
 export interface VoiceCallLog {
   callId: string;
   startedAt: string;
@@ -108,7 +112,40 @@ export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
 
 const sinks = new Set<(log: VoiceCallLog) => void>();
 
-/** Told once per call that ended with something said, while voice is on. */
+/**
+ * Where a live call's transcript so far is kept, so a crash or a quit that
+ * skips the end can still be cleaned up at the next start. The Dispatcher
+ * side redacts and bounds it before writing.
+ */
+export interface VoiceCallJournal {
+  save(log: VoiceCallLog): void;
+  /** The call ended and was handed on (or had nothing said): its journal can go. */
+  done(callId: string): void;
+}
+
+/** How often, at most, a live call's transcript is journaled. */
+export const JOURNAL_EVERY_MS = 3_000;
+
+let journal: VoiceCallJournal | null = null;
+
+/** Set the journal (one at a time). Returns a function that removes it. */
+export function setVoiceCallJournal(next: VoiceCallJournal): () => void {
+  journal = next;
+  return () => { if (journal === next) journal = null; };
+}
+
+function journalSafely(run: (j: VoiceCallJournal) => void): void {
+  if (!journal) return;
+  try { run(journal); } catch (err) {
+    // telemetry-exempt: the journal only helps after a crash; the call goes on without it.
+    appLog(NS, 'warn', 'Voice call journal failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+  }
+}
+
+/**
+ * Told once per call that ended with something said, while voice is on. The
+ * log is unredacted: the sink must call redactCallLog before keeping or showing it.
+ */
 export function onVoiceCallLog(sink: (log: VoiceCallLog) => void): () => void {
   sinks.add(sink);
   return () => { sinks.delete(sink); };
@@ -129,6 +166,9 @@ export class CallTranscriptRecorder {
   /** A new utterance began: the person's next words open a new turn. */
   private breakNext = false;
 
+  /** When the journal last got the transcript, in ms. */
+  private journaledAt = 0;
+
   constructor(private readonly callId: string, now: Date = deps.now()) {
     this.startedAt = now.toISOString();
   }
@@ -141,6 +181,20 @@ export class CallTranscriptRecorder {
     }
     if (event.type !== 'transcript' || typeof event.delta !== 'string' || !event.delta) return;
     this.add(event.speaker === 'voice' ? 'voice' : 'person', event.delta);
+    this.journalIfDue();
+  }
+
+  /** The call so far, for the journal, at most every JOURNAL_EVERY_MS. */
+  private journalIfDue(): void {
+    const now = deps.now();
+    if (now.getTime() - this.journaledAt < JOURNAL_EVERY_MS) return;
+    this.journaledAt = now.getTime();
+    const snapshot = this.snapshot('in_progress', now);
+    journalSafely((j) => j.save(snapshot));
+  }
+
+  private snapshot(reason: string, now: Date): VoiceCallLog {
+    return { callId: this.callId, startedAt: this.startedAt, endedAt: now.toISOString(), endReason: reason, turns: this.turns.map((t) => ({ ...t })) };
   }
 
   private add(speaker: VoiceCallTurn['speaker'], delta: string): void {
@@ -164,13 +218,7 @@ export class CallTranscriptRecorder {
   end(reason: string): VoiceCallLog | null {
     if (this.done) return null;
     this.done = true;
-    return {
-      callId: this.callId,
-      startedAt: this.startedAt,
-      endedAt: deps.now().toISOString(),
-      endReason: reason,
-      turns: this.turns.map((t) => ({ ...t })),
-    };
+    return this.snapshot(reason, deps.now());
   }
 }
 
@@ -186,8 +234,14 @@ export function followCall(callId: string): { onEvent: (event: VoiceEvent) => vo
     onEvent: (event) => { recorder?.onEvent(event); },
     onEnded: (reason) => {
       const log = recorder?.end(reason);
-      // Checked again at the end: the flag may have gone off during the call.
-      if (!log || !deps.enabled() || !log.turns.some((t) => t.text.trim())) return;
+      if (!log) return;
+      // Checked again at the end: the flag may have gone off during the call. Nothing to keep: its journal goes.
+      if (!deps.enabled() || !log.turns.some((t) => t.text.trim())) {
+        journalSafely((j) => j.done(callId));
+        return;
+      }
+      // Every end (hang-up, the other end, an error, the window leaving, a quit) comes through here.
+      // The sink stores it and then drops the journal; a crash before then leaves the journal for the next start.
       setImmediate(() => {
         for (const sink of sinks) {
           try { sink(log); } catch (err) {
