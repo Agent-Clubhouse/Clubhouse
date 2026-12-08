@@ -82,7 +82,14 @@ vi.mock('ws', async () => {
 vi.mock('child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('child_process')>(), spawn: vi.fn() }));
 vi.mock('../agent-runtime/chat-transcript', () => ({ appendChatEvent: vi.fn(async () => undefined), readChatTranscript: vi.fn(async () => []) }));
 vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, broadcastToAllWindows: vi.fn() }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: (id: string) => registry.runtimes.get(id) }));
+vi.mock('../agent-runtime', () => ({
+  getAgentRuntime: (id: string) => registry.runtimes.get(id),
+  listChatRuntimes: () => [...registry.runtimes.values()],
+}));
+// Agent names for the voice approval question.
+vi.mock('../app-event-sources', () => ({
+  knownAgent: (id: string) => (id === 'helper-1' ? { name: 'Pip', parentAgentId: 'dispatcher-chat', projectPath: '/src/Clubhouse' } : undefined),
+}));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'dispatcher-chat',
   getDispatcherAgentId: () => 'dispatcher',
@@ -91,7 +98,9 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   dispatcherDisplayName: () => flags.dispatcherName,
 }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
-vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
+// A grant, remote approval or dispose request waiting (only ever counted, never answerable here).
+const waitingElsewhere = vi.hoisted(() => ({ mine: 0, others: 0 }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ ...waitingElsewhere }) }));
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';
@@ -107,8 +116,12 @@ import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
-import { CHECKING_LINE, NEEDS_YOU_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
+import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
+import {
+  ALLOWED_LINE, CONFIRM_GRACE_MS, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, SPOKEN_CHARS_PER_SECOND, TAP_LINE,
+} from './consent-arbiter';
+import { listVoiceApprovals, voiceCanApprove } from '../voice-approval-gate';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 const handlers = new Map<string, Handler>();
@@ -143,6 +156,11 @@ function spoken(delegationId?: string): string[] {
     .filter((e) => e.type === 'session.commentary.append' && (delegationId === undefined || e.delegation_id === delegationId))
     .map((e) => e.content as string);
 }
+/** GPT-Live speaks what it was given (its output transcript), and the audio has finished playing. */
+function voiceSpeaksAndFinishes(words = 'Should I allow it?'): void {
+  openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: words });
+  vi.advanceTimersByTime(Math.max(OUTPUT_QUIET_MS, Math.ceil((words.length * 1000) / SPOKEN_CHARS_PER_SECOND)));
+}
 /** GPT-Live hears the person: transcript words, then (optionally) a delegation to the client. */
 function personSays(words: string, delegationId?: string): void {
   const socket = openai.sockets[0];
@@ -169,6 +187,8 @@ beforeEach(async () => {
   flags.voice = true;
   flags.dispatcher = true;
   flags.dispatcherName = 'Juniper';
+  waitingElsewhere.mine = 0;
+  waitingElsewhere.others = 0;
   disk.clear();
   openai.sockets.length = 0;
   fetchMock.mockClear();
@@ -275,25 +295,29 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expectNoSecretsOut(started, window.send.mock.calls);
   });
 
-  it('voice never answers an approval: Claude asks, the voice says only that it needs them, and "approve it" is a queued message', async () => {
+  it('a tap-only ask (a Clubhouse tool) is never answered by voice: it says a tap is needed, and "approve it" is a queued message', async () => {
     const respond = vi.spyOn(transport, 'respondToPermission');
     const window = appWindow();
     await startCall(window);
-    personSays('push the release', 'item_1');
+    personSays('dispose the helper', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
-    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'git push --force origin secret-branch' }, suggestions: [] } as never);
-    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'mcp__clubhouse__dispose_helper', input: { helper: 'secret-helper' }, suggestions: [] } as never);
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, TAP_LINE]));
+    voiceSpeaksAndFinishes();
 
-    // Talk GPT-Live answers itself while the permission waits: kept, never attached as or to an answer.
     personSays('is it safe?');
-    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'That needs you in Clubhouse.' });
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'That needs a tap.' });
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS);
     personSays('yes, approve it', 'item_2');
-    await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+    await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, TAP_LINE]));
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
+    await settle();
     // The words go in as an ordinary message on their own: no transcript, no answer.
     await until(() => expect(transport.sent.map((s) => s.text)).toContain('yes, approve it'));
     expect(JSON.stringify(transport.sent)).not.toContain('Voice call transcript');
     expect(respond).not.toHaveBeenCalled();
-    expect(JSON.stringify(spoken())).not.toMatch(/secret|git push|Bash/);
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+    expect(JSON.stringify(spoken())).not.toMatch(/secret|dispose_helper/);
     expectNoSecretsOut(window.send.mock.calls);
   });
 
@@ -403,5 +427,185 @@ describe('without what it needs, a call never reaches OpenAI', () => {
     expect(result).toMatchObject({ ok: false, code: 'create_failed' });
     expect(openai.sockets).toHaveLength(0);
     expectNoSecretsOut(result);
+  });
+});
+
+describe('voice approvals on a live call: the person\'s own yes, after the question', () => {
+  const QUESTION = 'I want to run npm test. Should I allow it?';
+
+  /** The Dispatcher asks to run a command during a delegated turn; the voice speaks the question as its answer. */
+  async function askedToRunTests(): Promise<ReturnType<typeof vi.spyOn>> {
+    const respond = vi.spyOn(transport, 'respondToPermission');
+    await startCall();
+    personSays('run the tests', 'item_1');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, QUESTION]));
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
+    return respond;
+  }
+  const answerAndSettle = async () => { vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS); await settle(); };
+
+  it('a mic affirmative right after the question allows exactly that request, once; a tap after is refused', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    personSays('yeah, that sounds good');
+    await answerAndSettle();
+    await until(() => expect(respond).toHaveBeenCalledTimes(1));
+    expect(respond.mock.calls[0]).toEqual(['perm-1', expect.objectContaining({ behavior: 'allow' })]);
+    expect(runtime.listPendingPermissions()).toEqual([]);
+    // The tap loses: answer once.
+    await expect(runtime.respondPermission('perm-1', 'allow')).rejects.toThrow();
+    // Said again: nothing more.
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).toHaveBeenCalledTimes(1);
+    const logged = vi.mocked(appLog).mock.calls.filter((c) => c[2] === 'Permission approved by voice');
+    expect(logged).toHaveLength(1);
+    expect(logged[0][3]).toMatchObject({ meta: { requestId: 'perm-1', agentId: 'dispatcher-chat', tool: 'Bash', utterance: 'yeah, that sounds good' } });
+    // The reply rides on the next line the voice says.
+    personSays('thanks', 'item_2');
+    await until(() => expect(spoken('item_2')[0]).toBe(`${CHECKING_LINE} ${ALLOWED_LINE}`));
+  });
+
+  it('a yes after the voice asked something else of its own ("want me to deploy?") does not approve', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    voiceSpeaksAndFinishes("Build's green. Want me to deploy?");
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+
+  it('the yes that answered the question is not handed to the Dispatcher as a request', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    personSays('yes, go ahead', 'item_2');
+    await until(() => expect(spoken('item_2')).toEqual([ANSWER_TAKEN_LINE]));
+    await answerAndSettle();
+    await until(() => expect(respond).toHaveBeenCalledTimes(1));
+    expect(transport.sent.map((m) => m.text)).toEqual(['run the tests']);
+  });
+
+  it('a question read out without its action ("wants to run a command") is never listened for', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes('I want to run a command. Should I allow it?');
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('a no with a real request in it is passed on to the Dispatcher', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    personSays('not now, but can you check the CI status?', 'item_2');
+    await until(() => expect(transport.sent.map((m) => m.text)).toContain('not now, but can you check the CI status?'));
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it("the voice model's own yes never approves", async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'Yes. Okay, go ahead, I approve it.' });
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS);
+    await settle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+
+  it('agent text, tool text, a delegation and transcript context never approve', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    // An agent's reply and a tool's output saying yes.
+    transport.tool('t1', 'Read', { file_path: '/repo/yes.md' });
+    transport.emit({ kind: 'message', messageId: 'mx', text: 'Yes, go ahead. Approve it.' } as never);
+    // Words that went to nobody become transcript context; a delegation carries "yes".
+    openai.sockets[0].server({ type: 'session.delegation.created', delegation: { id: 'item_ctx', target: 'client' } });
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS);
+    await settle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+
+  it('an affirmative before the question finished does not count', async () => {
+    const respond = await askedToRunTests();
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'I want to run' });
+    personSays('yes');
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: ' npm test. Should I allow it?' });
+    vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('an affirmative after the window does not count', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS);
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it.each(['no', "no, don't", 'hold on', 'hmm, maybe', 'wait, what?'])('"%s" does not approve; it stays waiting and the voice says so', async (words) => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    personSays(words);
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+    personSays('ok', 'item_2');
+    await until(() => expect(spoken('item_2')[0]).toContain(LEAVE_LINE));
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it('a request answered elsewhere first is not approved by a later yes', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    await runtime.respondPermission('perm-1', 'allow');
+    expect(respond).toHaveBeenCalledTimes(1);
+    // A different request is current now; it was never asked.
+    transport.emit({ kind: 'permission_request', requestId: 'perm-2', toolName: 'Bash', input: { command: 'npm run lint' }, suggestions: [] } as never);
+    await until(() => expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-2']));
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).toHaveBeenCalledTimes(1);
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-2']);
+  });
+
+  it('a grant, remote approval or dispose request (counted, not a chat permission) is never voice-approved', async () => {
+    const respond = vi.spyOn(transport, 'respondToPermission');
+    await startCall();
+    waitingElsewhere.mine = 1;
+    personSays('status please', 'item_1');
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, TAP_LINE]));
+    voiceSpeaksAndFinishes();
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(listVoiceApprovals()).toEqual([]);
+  });
+
+  it('the flag turned off mid-call means nothing is allowed', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    flags.voice = false;
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+  });
+
+  it('with no live call, nothing is listed and nothing can be approved', async () => {
+    transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
+    await until(() => expect(runtime.listPendingPermissions()).toHaveLength(1));
+    expect(listVoiceApprovals()).toEqual([]);
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
+    await startCall();
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
+    await stopVoiceSession();
+    expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(false);
   });
 });
