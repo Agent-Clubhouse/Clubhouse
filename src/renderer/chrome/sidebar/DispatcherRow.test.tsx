@@ -136,7 +136,7 @@ describe('the Helpers row (helper ownership)', () => {
       activeId="b"
       onSelect={onSelect}
     />);
-    expect(screen.getByTestId('dispatcher-helpers-row')).toHaveAttribute('aria-label', 'Helpers, 3, 2 waiting');
+    expect(within(screen.getByTestId('dispatcher-helpers-row')).getByRole('treeitem')).toHaveAttribute('aria-label', 'Helpers, 3, 2 waiting');
     const a = screen.getByTestId('dispatcher-helper-a');
     expect(within(a).getByTestId('dispatcher-helper-status')).toHaveTextContent('Waiting on a permission for 12 min, 1 tap waiting');
     expect(within(a).getByTestId('dispatcher-helper-task')).toHaveTextContent('Fix the flaky test');
