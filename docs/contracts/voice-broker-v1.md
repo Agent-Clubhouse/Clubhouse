@@ -271,42 +271,53 @@ writer (the call log), and no audio is ever stored.
 
 Every ending runs exactly **one** cleanup: hang-up, silence, lifetime cap,
 standby end, provider end, revocation, sleep, quit and replacement. The
-broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`, built
-by mbp-voice-calllog (#5154, #5159). The log does the following, in order:
+broker calls `VoiceCallLog.finish(sessionId, {endedAt, endReason})`.
 
-1. Appends **one** host-owned Dispatcher chat message,
-   `kind: 'voice_call_summary'`, with `{sessionId, startedAt, endedAt,
-   durationMs, status: 'pending', transcriptRef: {sessionId}}`. It shows
-   "Summary pending".
-2. Writes the transcript to memory (`calls/<page>`), as a **committed**
-   memory page write.
-3. Has the minimum controller helper make the summary, with bounded
-   retries.
-4. Updates **the same message in place, by its id**, with `summary`,
-   `status` and `memoryPage`. It never sends a second message.
+On the host, `VoiceCallLog` is `createBrokerCallLog()`
+(`src/main/services/dispatcher/voice-broker-call-log.ts`). It is a thin
+adapter over the Dispatcher's own call log, which stays the **one
+writer**. In order:
 
-Then the broker sends `voice.summary_ready {sessionId, messageId}`.
+1. Hands the finished call, once, to `storeCallLog`. That function redacts
+   it once, writes the memory page (`calls/<page>`) and its timeline line
+   as a **committed** write, and asks the minimum controller helper for the
+   summary.
+2. Waits for that first summary attempt to settle: written, left pending,
+   or unavailable. It never fails.
+3. Reads the page header for the call's status and summary.
 
-- The card reaches a phone or a remote desktop through normal chat sync,
-  with no new channel. "View transcript" uses the routes in
+Then the broker sends `voice.summary_ready {sessionId, messageId?}`.
+
+- **The card.** The Dispatcher's call log posts the chat card for every
+  stored call itself (#5169). It is a display-only notice, code
+  `voice_call_summary`, posted as "Summary pending" and replaced in place
+  by `callId` (the broker's `sessionId`) when the summary arrives. It
+  reaches a phone or a remote desktop through normal chat sync. The adapter
+  posts no card of its own, so there is never a second one.
+- **`messageId`.** For now `cardMessageId` is null and `messageId` is
+  absent. Chat notices have no message id, and the card's key is
+  `sessionId`. A card event that updates by id is a separate, planned
+  change, made together with Go.
+- **"View transcript"** on a paired device uses the routes in
   [§8](#retrieval), with the same revalidation, caps and binding.
 - **Idempotency.** Every call-log method is idempotent by sessionId and
-  safe to retry. There is one card per session: a retried cleanup finds and
-  updates it. The transcript, summary and card are each persisted exactly
-  once.
-- **Resume chains.** Each session gets its own cleanup. `begin` carries the
-  chain's first session id, so the log may write one memory page for a
-  chain.
-- **Incremental transcript.** Turns are saved as they are said, under the
-  host's userData with app-only file permissions. They are deleted **only
-  after the memory page write has committed** (step 2), or under the log's
-  explicit retention rule. They are never deleted just because a recovery
-  was attempted.
-- **A crash or restart of the host.** Recovery on the next launch, from the
-  incremental transcript, is **best-effort and not guaranteed**. It runs
-  the same cleanup.
-- **A cleanup that fails** sends no `summary_ready`. The caller's bounded
-  GET reads `pending`, and the transcript stays readable.
+  safe to retry. Calling `finish` again, even concurrently, returns the
+  same cleanup: one `storeCallLog` and one page.
+- **Resume chains.** Each session gets its own cleanup and its own page.
+- **The live transcript** is held in the host's memory, bound to the
+  caller's device and pairing incarnation. The person's words are kept
+  exactly as said. The in-memory copy is dropped **only after the memory
+  page write has committed**. A call whose page wasn't written (voice
+  turned off, nothing said, or a write failure) keeps it, so its
+  transcript stays readable, with status `unavailable`.
+- **The index** remembers the last 500 calls. After that, the oldest
+  finished call reads as unknown (`session_gone`), and its memory page
+  stays. A page retired into the archive also reads as unknown.
+- **A crash or quit of the host during a call** loses that call's turns.
+  There is no recovery for paired calls yet; desktop calls have a journal.
+- **A summary failure** keeps the transcript readable. The status reads
+  `pending` while memory upkeep keeps asking, and `unavailable` after its
+  bounded tries.
 
 <a id="catalog"></a>
 ## 10. Catalog and selection

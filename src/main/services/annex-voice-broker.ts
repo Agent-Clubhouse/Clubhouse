@@ -89,6 +89,12 @@ export interface VoiceBrokerLimits {
   replayMemory: number;
   /** No ping from the caller and no media activity this long ends the call (hangup). */
   silenceMs: number;
+  /**
+   * The longest one cleanup step waits (the bridge's last notes, the
+   * backend's close, dispose waiting on a start in flight). Past it the
+   * step is logged as timed out and the ending goes on regardless.
+   */
+  cleanupMs: number;
 }
 
 export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
@@ -102,6 +108,7 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   recheckMs: 15_000,
   replayMemory: 10_000,
   silenceMs: VOICE_BROKER_SILENCE_MS,
+  cleanupMs: 5_000,
 });
 
 export interface AnnexVoiceBrokerDeps {
@@ -203,6 +210,8 @@ interface Call {
   endedAt: number;
   endReason: VoiceBrokerEndReason | null;
   session: VoiceBackendSession | null;
+  /** While starting: the backend session made so far, so dispose can close it if the start never finishes. */
+  pendingSession: VoiceBackendSession | null;
   bridge: { stop(): Promise<void> } | null;
   meter: VoiceUsageMeter | null;
   lifetimeTimer: unknown;
@@ -368,7 +377,15 @@ function cut(text: string, max: number): string {
 
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
   const limits: VoiceBrokerLimits = { ...VOICE_BROKER_LIMITS, ...deps.limits };
-  const log = deps.log ?? appLog;
+  const logTo = deps.log ?? appLog;
+  /** Diagnostics never throw into the broker: a failing logger can't stop an ending or leave a call tracked. */
+  const log: typeof appLog = (...args) => {
+    try {
+      logTo(...args);
+    } catch {
+      // telemetry-exempt: the logger itself failed; there is nowhere left to report it.
+    }
+  };
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
@@ -397,6 +414,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const resumes = new RateLimit(limits.resumesPerMinute, limits.resumesPerHour);
   let recheckTimer: unknown = null;
   let disposed = false;
+  /** Starts still running: dispose waits for each to close what it made before it lets go of anything. */
+  const startsInFlight = new Set<Promise<unknown>>();
 
   const active = (): Call[] => [...calls.values()].filter((c) => c.state !== 'ended');
   registerBusy(() => active().length > 0);
@@ -459,20 +478,43 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
           log(NS, 'warn', 'Voice call cleanup failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
         },
       );
-    try {
-      await call.bridge?.stop();
-    } catch (err) {
-      // telemetry-exempt: the bridge's notes are best effort; the call still ends. Kind only.
-      log(NS, 'warn', 'Voice broker bridge stop failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-    }
-    try {
-      await call.session?.close();
-    } catch (err) {
-      // telemetry-exempt: the backend logged its own scrubbed detail; kind only here.
-      log(NS, 'warn', 'Voice broker backend close failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-    }
+    // The bridge stops first (it unsubscribes at once; only its last chat notes are awaited) and the
+    // backend closes at the same time, each bounded on its own: stalled notes never keep the backend
+    // open, and neither can hold up a resume waiting on this ending, nor dispose.
+    const bridge = call.bridge;
+    const session = call.session;
     call.session = null;
     call.bridge = null;
+    await Promise.all([
+      bridge ? bounded(() => bridge.stop(), 'Voice broker bridge stop') : null,
+      session ? bounded(() => session.close(), 'Voice broker backend close') : null,
+    ]);
+  }
+
+  /**
+   * Wait for one cleanup step, at most limits.cleanupMs. A failure or a
+   * timeout is logged (by kind, never text) and the cleanup goes on.
+   */
+  async function bounded(step: () => Promise<unknown> | unknown, what: string): Promise<void> {
+    let timer: unknown = null;
+    const deadline = new Promise<'timeout'>((resolve) => { timer = setTimer(() => resolve('timeout'), limits.cleanupMs); });
+    const work = Promise.resolve()
+      .then(step)
+      .then(
+        () => 'done' as const,
+        (err: unknown) => {
+          // telemetry-exempt: best effort; the call still ends. Kind only.
+          log(NS, 'warn', 'Voice broker cleanup step failed', { meta: { step: what, kind: err instanceof Error ? err.name : typeof err } });
+          return 'failed' as const;
+        },
+      );
+    try {
+      if ((await Promise.race([work, deadline])) === 'timeout') {
+        log(NS, 'warn', 'Voice broker cleanup step timed out', { meta: { step: what, afterMs: limits.cleanupMs } });
+      }
+    } finally {
+      clearTimer(timer);
+    }
   }
 
   async function endAll(which: (call: Call) => boolean, reason: VoiceBrokerEndReason, cancelCode: VoiceBrokerRefusalCode): Promise<void> {
@@ -609,6 +651,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       endedAt: 0,
       endReason: null,
       session: null,
+      pendingSession: null,
       bridge: null,
       meter: null,
       lifetimeTimer: null,
@@ -626,36 +669,57 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
     const backend = deps.backend ?? selectedVoiceBackend();
     let session: VoiceBackendSession | null = null;
+    /**
+     * After EVERY await, before anything more is made: an unpair, revoke,
+     * suspend, settings change or dispose that came while it waited either
+     * marked this call cancelled or shows here as the caller's auth or the
+     * host's checks failing now. Then nothing more is made, and the catch
+     * below (the one failed-start path) closes what was.
+     */
+    const stillWanted = (): void => {
+      if (disposed) throw new Refused(call.cancelled ?? 'failed');
+      if (call.cancelled) throw new Refused(call.cancelled);
+      const denied = authorize(call.caller);
+      if (denied) throw new Refused(denied);
+      const host = hostRefusal();
+      if (host) throw new Refused(host);
+    };
     try {
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
       });
-      if (call.cancelled) throw new Refused(call.cancelled);
+      call.pendingSession = session;
+      stillWanted();
       await session.attach();
-      if (call.cancelled) throw new Refused(call.cancelled);
+      stillWanted();
+      if (session.isClosed) throw new Refused('failed');
+      // The replaced call ends first, so the Dispatcher chat has one voice at a time.
+      if (old) await end(old, 'replaced');
+      // The last await before this call goes live: from here to `live` nothing waits.
+      stillWanted();
       if (session.isClosed) throw new Refused('failed');
     } catch (err) {
-      // telemetry-exempt: logged by code only (the backend logged its own scrubbed detail); the phone gets the fixed refusal.
-      const code = refusalForBackendError(err);
-      log(NS, 'warn', 'Phone voice start failed', { meta: { code } });
+      // The bookkeeping first, before any diagnostics: the call is no longer tracked or busy, whatever happens next.
       call.state = 'ended';
       call.endedAt = now();
       call.endReason = 'provider_error';
       calls.delete(call.id);
+      call.pendingSession = null;
       if (old && old.resumedBy === call.id) old.resumedBy = null;
-      if (session) {
-        // telemetry-exempt: closing a session that never went live; the start is already refused.
-        await session.close().catch((): void => undefined);
-      }
+      // telemetry-exempt: logged by code only (the backend logged its own scrubbed detail); the phone gets the fixed refusal.
+      const code = refusalForBackendError(err);
+      log(NS, 'warn', 'Phone voice start failed', { meta: { code } });
+      // Closing a session that never went live (bounded); the start is already refused.
+      const made = session;
+      if (made) await bounded(() => made.close(), 'Voice broker backend close');
       return voiceBrokerRefusal(code);
     }
 
-    // The replaced call ends first, so the Dispatcher chat has one voice at a time.
-    if (old) await end(old, 'replaced');
-
+    // Synchronous from here until the call is live and tracked: no unpair, revoke, suspend or dispose can come in between.
     const port = portFor();
+    call.pendingSession = null;
     call.session = session;
     call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
     call.meter.start();
@@ -884,13 +948,45 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     disposed = true;
     if (recheckTimer !== null) clearTimer(recheckTimer);
     recheckTimer = null;
-    await endAll(() => true, 'revoked', 'failed');
-    registerBusy(null);
-    calls.clear();
+    try {
+      await endAll(() => true, 'revoked', 'failed');
+      // A start in flight is now cancelled; it stays tracked (and busy) while it closes what it made, for at most cleanupMs.
+      if (startsInFlight.size > 0) await bounded(() => Promise.allSettled([...startsInFlight]), 'Voice broker dispose wait');
+      // A start still stuck past that (its backend never answered, or never attached) is taken over here: it is
+      // ended and its backend session closed. If its backend answers later, the start sees the broker disposed
+      // and closes that session too.
+      const stuck: VoiceBackendSession[] = [];
+      let taken = 0;
+      for (const call of calls.values()) {
+        if (call.state !== 'starting') continue;
+        taken++;
+        call.state = 'ended';
+        call.endedAt = now();
+        call.endReason = 'revoked';
+        if (call.pendingSession) stuck.push(call.pendingSession);
+        call.pendingSession = null;
+      }
+      if (taken > 0) log(NS, 'warn', 'Voice broker dispose took over starts that never finished', { meta: { count: taken } });
+      await Promise.all(stuck.map((s) => bounded(() => s.close(), 'Voice broker backend close')));
+      // Anything that went live regardless is ended too, before the broker forgets it.
+      await endAll(() => true, 'revoked', 'failed');
+    } finally {
+      registerBusy(null);
+      calls.clear();
+    }
+  }
+
+  /** Every start is tracked until it settles. */
+  function trackedStart(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>> {
+    const running = start(caller, body);
+    startsInFlight.add(running);
+    // telemetry-exempt: only the bookkeeping is chained here; the caller gets the start's own outcome.
+    void running.finally(() => { startsInFlight.delete(running); }).catch((): void => undefined);
+    return running;
   }
 
   return {
-    start, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
