@@ -1,4 +1,5 @@
 import { assertHandoffControlAuthority } from './handoff-control-authority';
+import type { HandoffOfferStage } from '../../shared/handoff-stage-diagnostics';
 import { tagHandoffTransferError, type HandoffTransferDiagnostic } from '../../shared/handoff-transfer-diagnostics';
 import { getAgentGrantChanges, getAgentGrantRevision } from './agent-grants-store';
 import { localDirectionTools, localWakeOn, WAKE_TOOL } from '../../shared/connection-grants';
@@ -655,20 +656,25 @@ class HandoffProducerOwner implements HandoffProducerAdmission {
 /** Original host/source ownership starts before implicit preparation, not after its awaits. */
 export async function offerCallerHandoff(agentId: string, input: {
   reference: string; task: Handoff['task']; mode: Handoff['mode']; manifest?: Handoff['manifest'];
-}): Promise<Handoff> {
+}, onStage?: (s: HandoffOfferStage) => void): Promise<Handoff> {
   const active = handoffHost();
   const producer = new HandoffProducerOwner(active, agentId);
   active.producers.add(producer);
   try {
     await active.ready;
     producer.check();
+    onStage?.('source');
     const source = await producer.captureSource(await callerHandoffSource(agentId));
+    onStage?.('target');
     const target = await resolveHandoffTarget(input.reference);
     await producer.captureTarget(target);
     const senderName = await handoffSenderName(agentId);
+    onStage?.('verify');
     await producer.verify();
+    onStage?.('prepare');
     const selected = await selectPreparedHandoff(agentId, input.mode, input.manifest, source, () => producer.check());
     producer.select(selected);
+    onStage?.('persist');
     return await active.coordinator.offer({ to: target, senderName, task: input.task, mode: input.mode, manifest: selected.summary }, producer.actor, producer);
   } finally { producer.release(); }
 }
