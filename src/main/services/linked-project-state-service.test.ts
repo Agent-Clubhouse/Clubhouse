@@ -135,9 +135,8 @@ function createMesh(desktops: Desktop[], opts: { onPost?: PostHandler; onSyncErr
           const run = (async (): Promise<PostResponse> => (
             postOverride ? await postOverride(d.self, machine, path, body, deliver) : await deliver()
           ))();
-          let settled!: Promise<void>;
           const finish = () => { inFlightPosts.delete(settled); touch(); };
-          settled = run.then(finish, finish);
+          const settled: Promise<void> = run.then(finish, finish);
           inFlightPosts.add(settled);
           return run;
         },
