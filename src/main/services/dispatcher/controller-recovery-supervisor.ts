@@ -21,12 +21,17 @@
  *   human waits are healthy and never trigger stalled status, quarantine, cancellation, or restart.
  * - Stale visible status reconciliation: when a prior refused or failed attempt leaves visible
  *   status `pending` or `failed`, ONLY a successful `turn_ended` (`stopReason === 'end_turn'`)
- *   with no active turn, all blockers cleared, and the retry window expired clears visible status
- *   back to `idle`. Chunks, messages, and tool updates count as activity (resetting the stall
- *   clock) but NEVER as healthy completion. Any non-success turn end or error invalidates prior
- *   confirmation and cancels any pending display timer. Preserves active recovery, outstanding
- *   blockers, real backoff (`backoffUntil`/`consecutiveFailures`), and internal rolling rate
- *   limits (`attemptTimestamps`).
+ *   followed by clean idle state (no active turn, all blockers cleared, and retry window expired)
+ *   clears visible status back to `idle`. Because `ChatAgentRuntime` publishes `turn_ended` while
+ *   still `running`/`hasTurnId` and then clears turn state and publishes `session_state: idle`
+ *   before `drainQueue()` (`chat-runtime.ts:657-669`), a successful `turn_ended` observed while
+ *   still in turn cleanup is recorded provisionally for the exact controller, runtime, and
+ *   session, and reconciled on the matching `session_state: idle` before queued work can appear
+ *   healthy. Chunks, messages, and tool updates count as activity (resetting the stall clock)
+ *   but NEVER as healthy completion. Any new turn (including `system`), non-success turn end,
+ *   error, session start/end/replacement, or new attempt invalidates confirmation and cancels
+ *   any pending display timer. Preserves active recovery, outstanding blockers, real backoff
+ *   (`backoffUntil`/`consecutiveFailures`), and internal rolling rate limits (`attemptTimestamps`).
  * - Post-stop wake failure vs legitimate deferred start: if a running controller stops on a stale
  *   provider and `startControllerAgain` fails to wake it (returning `next_start`), recovery
  *   surfaces `outcome: 'failed', reason: 'wake_failed', deferredStart: true`, records backoff,
@@ -35,32 +40,39 @@
  *
  * Residual risks & invariants bounded to source evidence:
  * - Partial `clearContext` / `openSession` failure before quarantine: in `holdInPlace` mode
- *   (`dispatcher-clear-chat.ts`), `clearContext` runs before `setAside(sessionId)`. A guard
- *   refusal before `old.close()` leaves both runtime and disk untouched. However, inside
- *   `ChatAgentRuntime.replaceContext()` (`chat-runtime.ts`), `old.close()` runs before
+ *   (`dispatcher-clear-chat.ts:315-318`), `clearContext` runs before `setAside(sessionId)`. A guard
+ *   refusal before `old.close()` leaves both runtime and disk untouched. Inside
+ *   `ChatAgentRuntime.replaceContext()` (`chat-runtime.ts:1625-1663`), `old.close()` runs before
  *   `openSession(undefined, check)`: if `openSession()` throws after `old.close()`, `setAside`
  *   has not executed so the old native session is NOT yet quarantined on disk, `this.session`
  *   is undefined (`this.swapping` resets in `finally`), `releaseFreeze()` runs `release(false)`
- *   (safe no-op when `!this.session`), backoff is recorded, and `recovery_failed` is surfaced
- *   without replay or auto-retry. Conversely, if `clearContext` succeeds and subsequent
- *   `setAside`/`addNotice` throws, the runtime is on a fresh session while quarantine/notice
- *   failed; `release(false)` preserves live queued work and `recovery_failed` is surfaced.
- * - Freeze / `openSession`: `freezeQueueForStop()` increments `ChatAgentRuntime.queueFreezeCount`
- *   across `replaceContext()` -> `openSession()`; releasing with `discard = false` preserves and
- *   resumes live queued work when `!this.ended && this.session && !this.stopRequested`, and
- *   no-ops if the runtime stopped or failed `openSession()`.
- * - Lock order & `inbox -> settings-queue` edge: `inFlightAttempt` (sync) ->
+ *   (no-op at `!this.session`), backoff is recorded, and `recovery_failed` is surfaced without
+ *   replay or auto-retry. If `clearContext` succeeds and subsequent `setAside`/`addNotice` throws,
+ *   the runtime is on a fresh session while quarantine/notice failed; `release(false)` runs and
+ *   `recovery_failed` is surfaced.
+ * - Freeze / `openSession` (source-qualified): `freezeQueueForStop()` (`chat-runtime.ts:938-958`)
+ *   holds `queueFreezeCount >= 1` across `replaceContext()` -> `openSession()`. While frozen,
+ *   `deliverMessage()` (`chat-runtime.ts:1063`) rejects direct sends (it does not buffer them),
+ *   and `dropQueued()`/`armQueueExpiry()`/`drainQueue()` stay paused (`chat-runtime.ts:1214,1258,1406`).
+ *   `openSession()` does not inspect `queueFreezeCount`; `replaceContext()` discards any queue
+ *   (already verified empty by `assertBeforeMutate`). Between `holdDispatcherDeliveries` releasing
+ *   and `releaseFreeze()` running on the next microtask, a direct non-inbox `sendMessage` can hit
+ *   the freeze rejection briefly. On refusal/abort or live in-place completion, `release(false)`
+ *   restores expiry and drains any pre-existing held queue when `!this.ended && this.session &&
+ *   !this.stopRequested`, and safely no-ops if stopped or if `openSession()` failed.
+ * - Lock order & `inbox -> settings-queue` edge (source-qualified): `inFlightAttempt` (sync) ->
  *   `runtime.freezeQueueForStop()` (sync) -> `dispatcher-clear-chat.once(workId)` ->
  *   `holdDispatcherDeliveries(workId)` (inbox queue, acquired once; released before
  *   `startControllerAgain`/`wakeWork`) -> inside the hold, in-place recovery awaits
- *   `prepareDispatcherSessionStart(getDispatcherPath(), workId)` which enters
+ *   `prepareDispatcherSessionStart(getDispatcherPath(), workId)`, which enters
  *   `dispatcher-service.enqueue` (settings-queue; `isDispatcherChatPath` is false for the
- *   controller so line 271 does not call `wakeDispatcherController`) and `ChatAgentRuntime.runAgentWork`.
- *   In current `dispatcher-service.ts`, all `wakeDispatcherController` calls occur outside
- *   `enqueue(...)` (before `enqueue` on line 271, after `await enqueue` on line 1210, and in
- *   `.then` on line 1224); `reconcile` inside `enqueue` calls `stopAgent` -> `killAgent` when
- *   disabling, not `holdDispatcherDeliveries`. Maintenance invariant: callers inside
- *   `dispatcher-service.enqueue` must never await `dispatcher-delivery` / `wakeDispatcherController`.
+ *   controller so `dispatcher-service.ts:271` does not wake), and `ChatAgentRuntime.runAgentWork`.
+ *   Direct inspection of `dispatcher-service.ts` shows all `wakeDispatcherController` calls sit
+ *   outside `enqueue(...)` (lines 271, 1210, 1224); however, transitive callees of `enqueue(...)`
+ *   (`applyBehavior`, `writeInstructions`, `reconcile` -> `stopAgent`/`killAgent`, `agent-config`
+ *   persistence) are not exhaustively proven deadlock-free against indirect or future callbacks.
+ *   Maintenance invariant: nothing reached from `dispatcher-service.enqueue` may await
+ *   `dispatcher-delivery` / `wakeDispatcherController`.
  */
 
 import { randomUUID } from 'crypto';
@@ -218,13 +230,22 @@ let consecutiveFailures = 0;
 let backoffUntil = 0;
 const idempotencyCache = new Map<string, IdempotencyEntry>();
 
+interface HealthyTurnConfirmation {
+  controllerId: string;
+  sessionId: string;
+  nativeSessionId: string | undefined;
+  runtime: AgentRuntime | undefined;
+  /** True when `turn_ended(end_turn)` arrived while turn cleanup had not yet published matching `session_state: idle`. */
+  awaitingIdle: boolean;
+}
+
 // Observation-only no-progress state (never triggers recovery, quarantine, cancellation, or restart).
 let workWaitingSince: number | null = null;
 let lastProgressAt = 0;
 let stalledSince: number | null = null;
 let noProgressTimer: ReturnType<typeof setTimeout> | null = null;
-// Visible status reconciliation state: tracks confirmed forward progress after a refused/failed status.
-let confirmedProgressSinceStatus = false;
+// Session-bound confirmation of a successful `end_turn` for clearing stale refused/failed visible status.
+let healthyConfirmation: HealthyTurnConfirmation | null = null;
 let retryDisplayTimer: ReturnType<typeof setTimeout> | null = null;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -281,14 +302,18 @@ function clearRetryDisplayTimer(): void {
   retryDisplayTimer = null;
 }
 
+function invalidateHealthyConfirmation(): void {
+  healthyConfirmation = null;
+  clearRetryDisplayTimer();
+}
+
 function setStatus(
   next: ControllerRecoveryStatus,
   options: { resetProgress?: boolean } = {},
 ): ControllerRecoveryStatus {
   const { resetProgress = true } = options;
   if (resetProgress) {
-    confirmedProgressSinceStatus = false;
-    clearRetryDisplayTimer();
+    invalidateHealthyConfirmation();
   }
   const normalized: ControllerRecoveryStatus = {
     version: 1,
@@ -689,6 +714,7 @@ async function runRecoveryAttempt(
   deps: ControllerRecoveryDeps,
   nowFn: () => number,
 ): Promise<ControllerRecoveryResult> {
+  invalidateHealthyConfirmation();
   const isEnabled = deps.isEnabled ?? isDispatcherEnabled;
   const controllerAgentId = deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null);
   const getRuntime = deps.getRuntime ?? getAgentRuntime;
@@ -1039,6 +1065,37 @@ function clearObservedStallStatus(now: number): void {
   }
 }
 
+function isRuntimeTurnActive(runtime: AgentRuntime | undefined): boolean {
+  if (runtime?.kind !== 'chat') return false;
+  const snap = runtime.getPendingSnapshot?.();
+  const diag = runtime.getPendingWorkDiagnostic?.();
+  const state = runtime.getState();
+  return !!(
+    snap?.hasActiveTurn
+    || diag?.hasTurnId === true
+    || diag?.draining === true
+    || state === 'running'
+    || state === 'starting'
+  );
+}
+
+function confirmationMatchesCurrentRuntime(
+  confirmation: HealthyTurnConfirmation,
+  controllerId: string,
+  runtime: AgentRuntime | undefined,
+  eventSessionId?: string,
+): boolean {
+  if (confirmation.controllerId !== controllerId) return false;
+  if (eventSessionId !== undefined && eventSessionId !== confirmation.sessionId) return false;
+  if (runtime !== confirmation.runtime) return false;
+  if (runtime) {
+    const liveSessionId = runtime.getSessionId?.();
+    if (liveSessionId !== undefined && liveSessionId !== confirmation.sessionId) return false;
+    if (runtime.getNativeSessionId?.() !== confirmation.nativeSessionId) return false;
+  }
+  return true;
+}
+
 function hasOutstandingRecoveryBlockers(
   controllerId: string,
   deps: ControllerRecoveryDeps,
@@ -1083,20 +1140,9 @@ function hasOutstandingRecoveryBlockers(
       return true;
     }
   }
-  // Never clear pending/failed recovery status while any turn is active, starting, or draining.
+  // Never clear pending/failed recovery status while any turn is active, starting, draining, or has non-held pending work.
   if (runtime?.kind === 'chat') {
-    const snap = runtime.getPendingSnapshot?.();
-    const diag = runtime.getPendingWorkDiagnostic?.();
-    const state = runtime.getState();
-    const hasPendingNonHeld = runtime.hasPendingWork?.({ heldQueue: false }) === true;
-    if (
-      snap?.hasActiveTurn
-      || diag?.hasTurnId === true
-      || diag?.draining === true
-      || hasPendingNonHeld
-      || state === 'running'
-      || state === 'starting'
-    ) {
+    if (isRuntimeTurnActive(runtime) || runtime.hasPendingWork?.({ heldQueue: false }) === true) {
       return true;
     }
   }
@@ -1114,14 +1160,15 @@ function armRetryDisplayTimer(controllerId: string, delayMs: number, deps: Contr
 
 /**
  * Reconciles stale visible `pending` / `failed` status back to `idle` once:
- * 1. Confirmed forward progress has been observed since the status was set,
+ * 1. A successful `end_turn` has been confirmed for the exact controller/runtime/session
+ *    and settled to clean idle (`awaitingIdle === false`),
  * 2. No active recovery is in flight,
- * 3. All blockers are cleared, and
+ * 3. All blockers (including queued work and active turns) are cleared, and
  * 4. Any retry / backoff / rate-limit window has expired.
  *
  * Preserves active recovery, outstanding blockers, real backoff state
  * (`backoffUntil`, `consecutiveFailures`), and internal rolling rate limits
- * (`attemptTimestamps`). If progress arrived during a retry window, schedules
+ * (`attemptTimestamps`). If clean idle arrived during a retry window, schedules
  * a single one-shot display timer for expiry (never periodic, never restarts).
  */
 function reconcileVisibleStatus(controllerId: string, deps: ControllerRecoveryDeps): void {
@@ -1129,15 +1176,23 @@ function reconcileVisibleStatus(controllerId: string, deps: ControllerRecoveryDe
     clearRetryDisplayTimer();
     return;
   }
-  if (!confirmedProgressSinceStatus) return;
+  if (!healthyConfirmation || healthyConfirmation.awaitingIdle) return;
 
   const enabled = (deps.isEnabled ?? isDispatcherEnabled)();
   const trustedId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
-  if (!enabled || !trustedId || trustedId !== controllerId) return;
+  if (!enabled || !trustedId || trustedId !== controllerId) {
+    invalidateHealthyConfirmation();
+    return;
+  }
+
+  const runtime = (deps.getRuntime ?? getAgentRuntime)(controllerId);
+  if (!confirmationMatchesCurrentRuntime(healthyConfirmation, controllerId, runtime)) {
+    invalidateHealthyConfirmation();
+    return;
+  }
 
   if (hasOutstandingRecoveryBlockers(controllerId, deps)) {
-    confirmedProgressSinceStatus = false;
-    clearRetryDisplayTimer();
+    invalidateHealthyConfirmation();
     return;
   }
 
@@ -1148,8 +1203,7 @@ function reconcileVisibleStatus(controllerId: string, deps: ControllerRecoveryDe
     return;
   }
 
-  clearRetryDisplayTimer();
-  confirmedProgressSinceStatus = false;
+  invalidateHealthyConfirmation();
   stalledSince = null;
   setStatus({ version: 1, phase: 'idle', updatedAt: now });
 }
@@ -1170,9 +1224,14 @@ function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
 
 /**
  * Fold a controller chat event into observation-only progress tracking.
- * Activity resets the stall clock, ONLY a successful `end_turn` confirms healthy
- * completion to clear stale refused/failed status, and any non-success turn end
- * or error invalidates prior confirmation and cancels any pending display timer.
+ *
+ * Real `ChatAgentRuntime` publishes `turn_ended(end_turn)` while still `running`/`hasTurnId`,
+ * then clears turn state and publishes `session_state: idle` before `drainQueue()`.
+ * Accordingly, a successful `turn_ended` observed while active is recorded provisionally for
+ * the exact controller/runtime/session and reconciled on the matching `session_state: idle`.
+ * Activity events reset the stall clock only; any new turn (including `system`), non-success
+ * turn end, error, or session start/end/replacement invalidates confirmation and cancels any
+ * pending display timer.
  */
 export function observeControllerProgressEvent(event: ChatEvent, deps: ControllerRecoveryDeps = {}): void {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
@@ -1185,23 +1244,54 @@ export function observeControllerProgressEvent(event: ChatEvent, deps: Controlle
     || event.type === 'tool_call'
     || event.type === 'tool_call_update'
     || (event.type === 'turn_started' && event.data.trigger !== 'system');
-  const isNonSuccess = (event.type === 'turn_ended' && event.data.stopReason !== 'end_turn')
+  const isInvalidating = event.type === 'turn_started'
+    || (event.type === 'turn_ended' && event.data.stopReason !== 'end_turn')
     || event.type === 'error'
+    || event.type === 'session_started'
     || event.type === 'session_ended'
-    || (event.type === 'session_state' && event.data.state === 'error');
+    || (event.type === 'session_state' && (event.data.state === 'error' || event.data.state === 'starting'));
 
-  if (isNonSuccess) {
-    confirmedProgressSinceStatus = false;
-    clearRetryDisplayTimer();
+  if (isInvalidating) {
+    invalidateHealthyConfirmation();
+  }
+
+  if (event.type === 'session_state' && event.data.state === 'idle') {
+    const runtime = (deps.getRuntime ?? getAgentRuntime)(controllerId);
+    if (healthyConfirmation && runtime !== healthyConfirmation.runtime) {
+      invalidateHealthyConfirmation();
+    } else if (
+      healthyConfirmation
+      && healthyConfirmation.awaitingIdle
+      && confirmationMatchesCurrentRuntime(healthyConfirmation, controllerId, runtime, event.sessionId)
+    ) {
+      healthyConfirmation = { ...healthyConfirmation, awaitingIdle: false };
+      reconcileVisibleStatus(controllerId, deps);
+    }
+    syncControllerWaitingObservation(deps);
+    return;
   }
 
   if (isSuccessfulTurnEnd || isActivity) {
     lastProgressAt = now;
     stalledSince = null;
     clearObservedStallStatus(now);
-    if (isSuccessfulTurnEnd && (currentStatus.phase === 'pending' || currentStatus.phase === 'failed')) {
-      confirmedProgressSinceStatus = true;
-      reconcileVisibleStatus(controllerId, deps);
+    if (isSuccessfulTurnEnd && !inFlightAttempt && (currentStatus.phase === 'pending' || currentStatus.phase === 'failed')) {
+      const runtime = (deps.getRuntime ?? getAgentRuntime)(controllerId);
+      const liveSessionId = runtime?.getSessionId?.();
+      if (liveSessionId === undefined || event.sessionId === liveSessionId) {
+        const stillCleaningUp = isRuntimeTurnActive(runtime);
+        healthyConfirmation = {
+          controllerId,
+          sessionId: event.sessionId,
+          nativeSessionId: runtime?.getNativeSessionId?.(),
+          runtime,
+          awaitingIdle: stillCleaningUp,
+        };
+        clearRetryDisplayTimer();
+        if (!stillCleaningUp) {
+          reconcileVisibleStatus(controllerId, deps);
+        }
+      }
     }
     const obs = inspectLocalDeliveryStall(controllerId, deps);
     if (!obs.stuckLocalDelivery) {
@@ -1312,8 +1402,7 @@ export function _whenControllerRecoverySettledForTesting(): Promise<void> {
 /** For tests: reset supervisor, backoff, rate limit, idempotency cache, and observer state. */
 export function _resetControllerRecoveryForTesting(): void {
   clearStallState();
-  clearRetryDisplayTimer();
-  confirmedProgressSinceStatus = false;
+  invalidateHealthyConfirmation();
   lastProgressAt = 0;
   inFlightAttempt = null;
   attemptTimestamps = [];

@@ -104,6 +104,7 @@ interface FakeRuntimeControl {
   setState: (next: ChatSessionState) => void;
   setSessionId: (next: string) => void;
   setNativeSessionId: (next: string | undefined) => void;
+  setHasTurnId: (next: boolean) => void;
   setSnapshot: (next: Partial<RuntimePendingSnapshot>) => void;
   setAuthoritativeQueueIds: (ids: string[] | undefined) => void;
   setPendingTurnsCount: (n: number) => void;
@@ -114,6 +115,7 @@ function makeFakeRuntime(opts: FakeRuntimeOptions = {}): FakeRuntimeControl {
   let state: ChatSessionState = opts.state ?? 'idle';
   let sessionId = opts.sessionId ?? 'sess_1';
   let nativeSessionId: string | undefined = opts.nativeSessionId ?? 'native_1';
+  let hasTurnId = opts.hasTurnId ?? false;
   let swapping = false;
   let pendingTurnsCount = opts.pendingTurnsCount ?? 0;
   let authoritativeQueueIds = opts.authoritativeQueueIds;
@@ -146,7 +148,7 @@ function makeFakeRuntime(opts: FakeRuntimeOptions = {}): FakeRuntimeControl {
 
   const diag = (): ChatPendingWorkDiagnostic => ({
     state,
-    hasTurnId: opts.hasTurnId ?? false,
+    hasTurnId,
     draining: opts.draining ?? false,
     queuedCount: snap.queuedMessages.length,
     pendingTurnsCount,
@@ -200,6 +202,7 @@ function makeFakeRuntime(opts: FakeRuntimeOptions = {}): FakeRuntimeControl {
     setState: (next) => { state = next; },
     setSessionId: (next) => { sessionId = next; },
     setNativeSessionId: (next) => { nativeSessionId = next; },
+    setHasTurnId: (next) => { hasTurnId = next; },
     setSnapshot: (next) => { snap = { ...snap, ...next }; },
     setAuthoritativeQueueIds: (ids) => { authoritativeQueueIds = ids; },
     setPendingTurnsCount: (n) => { pendingTurnsCount = n; },
@@ -216,8 +219,8 @@ function makeMsg(id: string, overrides: Partial<PreservedQueuedMessage> = {}): P
   };
 }
 
-function chatEvent(type: ChatEvent['type'], data: unknown, agentId = CTRL_ID): ChatEvent {
-  return { agentId, sessionId: 'sess_1', seq: 1, ts: 1_700_000_000_000, type, data } as ChatEvent;
+function chatEvent(type: ChatEvent['type'], data: unknown, agentId = CTRL_ID, sessionId = 'sess_1'): ChatEvent {
+  return { agentId, sessionId, seq: 1, ts: 1_700_000_000_000, type, data } as ChatEvent;
 }
 
 beforeEach(() => {
@@ -1338,5 +1341,212 @@ describe('failed wake vs legitimate deferred start outcomes (#5187)', () => {
       reason: 'recovery_failed',
       nextRetryAt: clock + RECOVERY_BACKOFF_BASE_MS,
     });
+  });
+});
+
+describe('real-order ChatAgentRuntime turn_ended -> session_state idle reconciliation (#5187 R4)', () => {
+  it('records successful end_turn provisionally while running/hasTurnId, stays warning, and clears on matching idle with no work', async () => {
+    let clock = 1_700_000_000_000;
+    const fake = makeFakeRuntime({
+      running: true,
+      state: 'idle',
+      sessionId: 'sess_live',
+      nativeSessionId: 'native_live',
+      snapshot: { queuedMessages: [makeMsg('msg_1')] },
+    });
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => fake.runtime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      now: () => clock,
+    };
+
+    // Refused while queued message is held.
+    expect((await requestOwnControllerRecovery({ trigger: 'self_request' }, deps)).reason).toBe('unsafe_queued_messages');
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Queued message drains into a running turn.
+    fake.setSnapshot({ queuedMessages: [], hasActiveTurn: true });
+    fake.setState('running');
+    fake.setHasTurnId(true);
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('turn_started', { trigger: 'immediate' }, CTRL_ID, 'sess_live'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Real runtime emits turn_ended(end_turn) BEFORE afterEvent clears turnId/state: MUST stay warning.
+    clock += 1_000;
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }, CTRL_ID, 'sess_live'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Stale session_state: idle from another session MUST NOT clear.
+    clock += 500;
+    observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_other'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Real runtime afterEvent clears turnId/hasActiveTurn and publishes matching session_state: idle with no work -> clears!
+    fake.setHasTurnId(false);
+    fake.setSnapshot({ hasActiveTurn: false, queuedMessages: [] });
+    fake.setState('idle');
+    clock += 500;
+    observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_live'), deps);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+  });
+
+  it('does not clear on matching idle when queued work remains or when an intervening turn_started (including system), error, or session replacement invalidated confirmation', async () => {
+    let clock = 1_700_000_000_000;
+    const fake = makeFakeRuntime({ running: true, state: 'idle', sessionId: 'sess_1', nativeSessionId: 'n1' });
+    let activeRuntime: AgentRuntime = fake.runtime;
+    const executeRecovery = vi.fn(async () => { throw new Error('exec fail'); });
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => activeRuntime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      executeRecovery,
+      now: () => clock,
+    };
+
+    const emitRunningEnd = () => {
+      fake.setState('running');
+      fake.setHasTurnId(true);
+      fake.setSnapshot({ hasActiveTurn: true });
+      clock += 100;
+      observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }, CTRL_ID, 'sess_1'), deps);
+      expect(getControllerRecoveryStatus().phase).toBe('failed');
+    };
+    const emitCleanIdle = () => {
+      fake.setHasTurnId(false);
+      fake.setSnapshot({ hasActiveTurn: false });
+      fake.setState('idle');
+      clock += 100;
+      observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_1'), deps);
+    };
+
+    await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    clock += RECOVERY_BACKOFF_BASE_MS + 1_000;
+
+    // 1. Queued work still present at session_state: idle (before drainQueue): MUST NOT clear, and invalidates confirmation.
+    fake.setSnapshot({ queuedMessages: [makeMsg('msg_queued_before_drain')] });
+    emitRunningEnd();
+    emitCleanIdle();
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+    // Removing queued work and getting another idle without a new successful end_turn still MUST NOT clear.
+    fake.setSnapshot({ queuedMessages: [] });
+    emitCleanIdle();
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // 2. Intervening system turn_started between end_turn and idle invalidates provisional confirmation.
+    emitRunningEnd();
+    clock += 50;
+    observeControllerProgressEvent(chatEvent('turn_started', { trigger: 'system' }, CTRL_ID, 'sess_1'), deps);
+    emitCleanIdle();
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // 3. Intervening error between end_turn and idle invalidates provisional confirmation.
+    emitRunningEnd();
+    clock += 50;
+    observeControllerProgressEvent(chatEvent('error', { code: 'protocol_error', message: 'err', fatal: false }, CTRL_ID, 'sess_1'), deps);
+    emitCleanIdle();
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // 4. Runtime replacement between end_turn and idle invalidates provisional confirmation.
+    emitRunningEnd();
+    const replacement = makeFakeRuntime({ running: true, state: 'idle', sessionId: 'sess_1', nativeSessionId: 'n1' });
+    activeRuntime = replacement.runtime;
+    clock += 50;
+    observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_1'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+  });
+
+  it('reconciles real-order running end_turn -> matching idle during backoff at exact expiry, and cancels display timer on intervening system turn_started', async () => {
+    vi.useFakeTimers();
+    let clock = 1_700_000_000_000;
+    vi.setSystemTime(clock);
+    const fake = makeFakeRuntime({ running: true, state: 'idle', sessionId: 'sess_b', nativeSessionId: 'nb' });
+    const executeRecovery = vi.fn(async () => { throw new Error('driver fail'); });
+    const deps: ControllerRecoveryDeps = {
+      controllerAgentId: () => CTRL_ID,
+      isEnabled: () => true,
+      getRuntime: () => fake.runtime,
+      isRunning: () => true,
+      listPendingPermissions: () => [],
+      listRequests: () => [],
+      waitingRequests: () => ({ ids: [], started: 0 }),
+      hasExistingPreservedQueueSync: () => false,
+      executeRecovery,
+      now: () => clock,
+    };
+
+    // Failure 1 -> 15s backoff.
+    await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // At +4s: real-order running end_turn -> still failed; matching clean idle at +5s -> still failed (arms 10s timer).
+    fake.setState('running');
+    fake.setHasTurnId(true);
+    fake.setSnapshot({ hasActiveTurn: true });
+    clock += 4_000;
+    vi.advanceTimersByTime(4_000);
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }, CTRL_ID, 'sess_b'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    fake.setHasTurnId(false);
+    fake.setSnapshot({ hasActiveTurn: false });
+    fake.setState('idle');
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_b'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // 1ms before expiry: still failed.
+    clock += RECOVERY_BACKOFF_BASE_MS - 5_001;
+    vi.advanceTimersByTime(RECOVERY_BACKOFF_BASE_MS - 5_001);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Exact expiry: clears to idle without invoking recovery.
+    clock += 1;
+    vi.advanceTimersByTime(1);
+    expect(getControllerRecoveryStatus()).toEqual({ version: 1, phase: 'idle', updatedAt: clock });
+    expect(executeRecovery).toHaveBeenCalledTimes(1);
+
+    // Failure 2 -> 30s backoff; real-order end_turn -> idle arms timer, then intervening system turn_started cancels it!
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    const failed2 = await requestOwnControllerRecovery({ trigger: 'repeated_failures' }, deps);
+    const backoffMs = failed2.nextRetryAt! - clock;
+    expect(backoffMs).toBe(RECOVERY_BACKOFF_BASE_MS * 2);
+
+    fake.setState('running');
+    fake.setHasTurnId(true);
+    fake.setSnapshot({ hasActiveTurn: true });
+    clock += 2_000;
+    vi.advanceTimersByTime(2_000);
+    observeControllerProgressEvent(chatEvent('turn_ended', { stopReason: 'end_turn' }, CTRL_ID, 'sess_b'), deps);
+
+    fake.setHasTurnId(false);
+    fake.setSnapshot({ hasActiveTurn: false });
+    fake.setState('idle');
+    clock += 1_000;
+    vi.advanceTimersByTime(1_000);
+    observeControllerProgressEvent(chatEvent('session_state', { state: 'idle' }, CTRL_ID, 'sess_b'), deps);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
+
+    // Intervening system turn starts before backoff expires -> invalidates confirmation and cancels display timer.
+    clock += 2_000;
+    vi.advanceTimersByTime(2_000);
+    observeControllerProgressEvent(chatEvent('turn_started', { trigger: 'system' }, CTRL_ID, 'sess_b'), deps);
+
+    clock += backoffMs;
+    vi.advanceTimersByTime(backoffMs);
+    expect(getControllerRecoveryStatus().phase).toBe('failed');
   });
 });
