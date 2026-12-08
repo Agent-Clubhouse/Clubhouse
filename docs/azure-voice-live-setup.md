@@ -11,12 +11,12 @@ This module is **not registered or wired**, and it **fails closed**. `create()` 
 | Transport | WebSocket `/voice-live/realtime`; WebRTC `/voice-live/realtime/calls` (preview) | WebRTC only. A control WebSocket from main, plus the renderer's data channel through the owner's port. |
 | Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | `en-US-AvaNeural` (default), `en-US-AvaMultilingualNeural`, `en-US-Ava:DragonHDLatestNeural` and `en-US-Harper:MAI-Voice-2-Flash`. These are the only names a Voice Live page gives for a session. Any other name falls back to the default. |
 | Transcription | `azure-speech`, `mai-transcribe(-2)`, `gpt-4o-*-transcribe`, `whisper-1` | `mai-transcribe-2`, which the reference lists for every model. |
-| Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Its call is read from the control socket (`response.function_call_arguments.done`). |
+| Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Delivered only when both channels agree. The control socket's `response.function_call_arguments.done` (`call_id`, `item_id`, `response_id`) must match the data channel's `response.done` for that response, with status `completed` and a `function_call` in `output` with that `call_id` named `ask_clubhouse`. Anything else is withheld or refused. See "How a delegation is matched". |
 | Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the data channel. |
 | Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the data channel. |
 | Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** `supportsAnnounce: false`, and sessions have no `announce()`. |
 | Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** `supportsCancelSpeech: false`, sessions have no `cancelSpeech()`, and neither frame is ever sent. |
-| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only. The same events on the control socket are dropped and logged. |
+| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only, each tracked by `item_id` and `content_index`. The same events on the control socket are dropped and logged once per kind. |
 | Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
 | Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |
 | Standby, usage seconds, close reason | Not documented | None. |
@@ -32,38 +32,110 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
     - `rtc.call.error`
     - `session.created` and `session.updated` (only `expires_at` is used)
     - `error` (only `error.code` is used)
-    - `response.function_call_arguments.done` (only `call_id` and `name` are used; `arguments` is never read)
+    - `response.function_call_arguments.done`. It is in the control table only. `call_id`, `item_id` and `response_id` are required; `name` is checked when present; `arguments` is never read.
   - The `rtc.call.*` frames appear only in the guide's sample code. Neither the API reference nor the SDK types include them.
 - **Data channel `voice-live-events`, in the renderer.** The guide says: "To send and receive non-audio client and server events and response metadata, use the WebRTC peer connection's data channel." It "carries voice activity, response lifecycle, and transcription events".
   - Main reads these frames, relayed by the owner's port:
     - `input_audio_buffer.speech_started`
     - `conversation.item.input_audio_transcription.delta` and `.completed`
     - `response.audio_transcript.delta` and `.done`
+    - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` when present) are used.
   - Main sends only these frames:
     - `conversation.item.create`: `{ item: { type: "function_call_output", call_id, output } }`
     - `response.create`: either `{}`, or `{ response: { pre_generated_assistant_message: { type: "message", role: "assistant", content: [{ type: "text", text }] } } }`
 
-The client frame shapes match the Voice Live API reference 2026-07-15 (updated 2026-11-30). The reference spells out `function_call_output` with `call_id` and `output`, and `pre_generated_assistant_message` as one text part with role `assistant`. The function call's `name` is in the SDK's `ServerEventResponseFunctionCallArgumentsDone` type but not in the reference, so a call that has no name is taken as a call to the only tool.
+The client frame shapes match the Voice Live API reference 2026-07-15 (updated 2026-11-30). The reference spells out `function_call_output` with `call_id` and `output`, and `pre_generated_assistant_message` as one text part with role `assistant`.
+
+The reference lists these server frame fields:
+- `response.function_call_arguments.done`: `response_id`, `item_id`, `output_index`, `call_id` and `arguments`. It doesn't list `name`, which is only in the SDK's `ServerEventResponseFunctionCallArgumentsDone` type.
+- `response.done`: `response` with `id`, `status` (`in_progress`, `completed`, `cancelled`, `incomplete` or `failed`) and `output`.
+- `input_audio_buffer.speech_started`: `item_id`, described as "The ID of the user message item created when speech stops."
+- The four transcription and transcript events: `item_id` and `content_index`.
+
+The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arguments` and `status`, but no `id`. So the item id is checked only when it is present, and the call's identity comes from `call_id`, `name` and `response_id`. The `response.done` status list and the function-call item's fields come from a part of the reference read through a summary, not verbatim. Open check 4 covers them.
+
+### How a delegation is matched
+
+- **Both halves.** A call goes to Clubhouse only when both of these have arrived:
+  - its arguments frame on the control socket;
+  - `response.done` for the same `response_id` on the data channel, with status `completed` and a `function_call` listing the same `call_id`, named `ask_clubhouse`. If that item has an `id`, it must equal the arguments' `item_id`.
+
+  The two may arrive in either order. A call whose arguments come alone is not delivered, because they can belong to a response that is later cancelled or cut short.
+- **Withheld quietly; the call goes on.** A call whose response ended `cancelled`, `incomplete`, `failed` or with any other status is withheld for good, even if its arguments arrive later.
+- **Refused; the call ends** (`other`):
+  - a completed response that doesn't list the call;
+  - a call listed under a different response or item;
+  - any tool name other than `ask_clubhouse`, in either half;
+  - a call whose two halves don't meet within 10 s.
+- **Waits for the words.** A matched call waits for every person transcript that is still pending when it matches, so the request carries the person's words. A transcript counts as pending from its `speech_started` (by `item_id`) or its first delta until its `.completed` text. A call waits behind earlier matched calls. Speech that starts after the match doesn't hold it. If the words don't finish within 10 s, the call ends (`other`).
+- **Never twice.** Every `call_id` is remembered for the whole call, in whatever stage: matching, waiting, open, answered, withheld or refused. A repeat of either half, or the same call under another response, is dropped.
+- **No approval from words.** Nothing in a transcript, the arguments or any frame's text opens, answers or approves anything.
+
+### Transcripts
+
+- **Identity.** Each transcript is identified by speaker, `item_id` and `content_index`. An absent index is read as 0.
+- **No repeats.** A delta after the final text, or a second final text, is dropped. A final text is passed on only when no words came as deltas. Empty deltas don't count as words.
+- **Bad frames end the call** (`other`, logged by kind):
+  - a frame that isn't JSON, or is over 1 MiB;
+  - a known event without the ids it needs: a transcript without `item_id`, arguments without `call_id`, `item_id` or `response_id`, or a `response.done` without `response.id`;
+  - an unusable id or content index.
+
+  Dropping such a frame could lose a transcript's end or a call's identity.
+
+### Limits (each ends the call, logged as fixed text, before any id is forgotten)
+
+| What | Limit |
+|---|---|
+| Call ids remembered per call | 256 |
+| Calls matching, waiting or open at once | 8 |
+| Transcripts remembered per call | 4096 |
+| Events held between create and attach | 64 |
+| Finished response ids kept to drop repeats | 64, oldest dropped first. Safe to drop: a call's own record, which is never dropped, is what stops its repeat. |
+| Frame size | 1 MiB (ws `maxPayload` on the control socket; checked again on the data channel). |
+
+### Failures
+
+- **A send that isn't taken.**
+  - If the port throws on an interim answer, or on the first frame of a final one, the call ends as `connection_lost` and `answer()` throws `send_failed`. Nothing of that answer went out.
+  - If `function_call_output` went out but `response.create` was not taken, the outcome is uncertain. The call emits `{ type: 'error', code: 'answer_uncertain' }`, ends as `other`, and `answer()` throws `answer_uncertain`. The request is closed when its output is sent, so nothing is ever resent.
+- **Fixed text only.** Errors and log lines carry fixed text and short codes. They never include an exception's name, text or cause, a port or socket error, or a listener's error.
+- **A failed start.**
+  - If a socket listener can't be registered, the start fails as `create_failed`, and the socket and channel are released.
+  - If the call ends during the start (the channel closes, a frame is unusable, or anything else ends it), the start fails at once with "The voice connection closed before the call started." That includes an end while the credential is still being fetched.
+  - The control socket's open, message and close callbacks that arrive after that write and deliver nothing.
+- **Late subscribers.** An `onClosed` listener added after the end hears that end at once, once.
+- **What `close()` guarantees.** Ending a call:
+  - closes main's control socket;
+  - calls the port's `close()` once;
+  - stops every timer;
+  - drops every later frame from either channel.
+
+  It does **not** guarantee that the renderer closed its peer connection or microphone, or that Azure stopped the session. Those belong to the owner's port and renderer (checklist below) and to Azure.
 
 ## What it needs from its owner (proposed contract)
 
 Each of these is owned outside this adapter, so none is changed here.
 
-1. **The data channel port.** `dataChannel(media) => AzureVoiceLiveDataChannel | null`, one per call. It has four methods:
+1. **The data channel port.** `dataChannel(media) => AzureVoiceLiveDataChannel | null`, one per call. It has five methods:
    - `onFrame(listener)`: relays each text frame the renderer receives on `voice-live-events`, unchanged.
-   - `send(frame)`: sends a text frame on the channel, and throws when it can't.
+   - `send(frame)`: sends a text frame on the channel. It throws, having sent nothing, when it can't take the frame now.
    - `onOpen(listener)`: fires when the channel opens, or at once if it already has.
    - `onClosed(listener)`: fires when the channel closes, fails to open or the renderer goes away, or at once if that already happened.
-   - `close()`: stops the relay.
+   - `close()`: stops the relay between main and the renderer.
 
    To build it, the owner needs these pieces:
    - **Renderer** (`src/renderer/features/dispatcher/voice/voice-call.ts`): today it makes no data channel. It would call `createDataChannel('voice-live-events')` before `createOffer()`, so that the offer negotiates the channel. It would also relay frames both ways.
    - **IPC and preload:** a per-call channel pair. Main must also check that each frame comes from the window that started the call.
    - **The media contract** (`src/shared/voice.ts`, `VoiceMediaOffer`): it needs a way to say that the offer carries a data channel. Otherwise the factory can't tell, and today it refuses.
    - **Approval boundary:** the person's transcript, which feeds the consent arbiter's voice approvals, would come through the renderer instead of the backend's own socket. The owner should review that change against the approval boundary.
-   - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The bridge may need to wait for the person's transcript to finish before it reads the request.
+   - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The adapter holds a matched call until the person's pending words are in (see "How a delegation is matched"). The port must deliver frames in the order the renderer received them, or close.
    - **Fail closed:** the adapter ends the call as `connection_lost` if the channel closes, or if it hasn't opened 15 s after attach. A call never carries on without its transcripts.
    - **Credential time limit:** the credential function gets 15 s. After that, the start is refused as `no_key` and the channel is released.
+   - **Flow control the port must provide:**
+     - Refuse or close on a frame over 1 MiB in the renderer, before IPC.
+     - Bound the frames in flight between renderer and main, and close the channel rather than drop one silently. The adapter treats a missing transcript end or call as fatal only when it can see it.
+     - Make `send()` throw rather than queue without limit when the channel's `bufferedAmount` is high.
+     - Never deliver a frame after `onClosed` fired or `close()` was called.
 2. **Price, standby and key source.** Every value in the current `VoiceBackendInfo` contract has to be a fixed number or name. Voice Live has none of these to give, so the adapter's type `AzureVoiceLiveOwnerFields` leaves them to the owner, and its source never names them (the boundary test checks this).
    - **Contract.** `src/shared/voice.ts:79-85` declares `activePerMin`, `standbyPerMin`, `pricingSource` and `standbyAfterS` as plain numbers and strings, and `:331` `VoiceProviderStatus.activePerMin` likewise. None of them can mean "unknown" or "per token". A union such as `pricing: { kind: 'per_minute', activePerMin, standbyPerMin } | { kind: 'per_token_unpublished', source }`, with an optional standby, would let them.
    - **UI.**
@@ -95,18 +167,51 @@ Each of these is owned outside this adapter, so none is changed here.
 - **Nothing leaks.** No credential, provider error text, SDP or audio reaches an event, a log line or an error.
 - **No other access.** The module reads no environment, runs no `az`, makes no fetch, and imports no approval, consent or Dispatcher module.
 
+## Owner checklist before this backend is registered
+
+Every item below belongs to the owner of the voice backends, the renderer and IPC. None can be done in this adapter's four files, and the adapter stays unregistered and failing closed until each is in place and reviewed.
+
+1. **One call per port, bound to its sender.**
+   - Bind each port to the window and webContents that made the offer, a per-call id, and a session generation that changes whenever a call starts.
+   - Bind it to the media of the offer it was made for. A port must never be reused for another call or window.
+   - Ignore any frame or callback carrying a stale generation, or coming from another sender or a reloaded window. Never pass it on.
+2. **Ingress limits and backpressure.** These are the flow-control points under item 1 of "What it needs from its owner": a frame cap before IPC, bounded in-flight frames that close rather than drop, `send()` that throws on backpressure, in-order delivery, and nothing after close.
+3. **Real teardown.** When the call ends (`close()` on the port, a closed window, a reload or a crash), the renderer must:
+   - stop every microphone track;
+   - close the peer connection and the data channel;
+   - release the port.
+
+   Verify this on the devices, not only in mocks. The adapter's `close()` stops relaying and closes the control socket; it can't stop the microphone.
+4. **A provider-aware notice.** The current v2 disclosure (`VOICE_DISCLOSURE_VERSION = 2`, `src/shared/voice.ts:222`; `src/renderer/features/dispatcher/voice/VoiceDisclosure.tsx`) names OpenAI, its host key and its per-minute rates. Azure needs its own notice, naming Microsoft Azure, the person's subscription, per-token billing with no estimate, and Entra or key sign-in.
+   - **The acceptance names what was accepted.** It records the provider and that notice's identity: a provider id plus a notice version, or a hash of the notice's content. Bumping one shared version is not enough. When a client can switch providers, a shared version would carry acceptance from one provider to the other.
+   - **A start is refused** unless the selected provider's current notice was accepted.
+   - **The notice is built from the selected provider,** never from a fixed one.
+   - **Every client enforces it per provider:** desktop, Annex and phone.
+   - **A change during consent.** If the provider or its context (endpoint, model, sign-in kind, notice content) changes while a start is waiting for consent, that consent doesn't apply. The start is refused or asks again for the notice now in force. Only a notice actually shown and accepted for the current provider and context counts.
+   - **No key material** in the binding, the acceptance record or any log.
+   - **Evidence cases:**
+     - Switching from provider A to B shows B's notice, and B can't start until it is accepted.
+     - Switching back to A doesn't ask again while A's notice is unchanged.
+     - Changing one provider's notice content asks again for that provider only.
+     - Changing the provider or context while a start awaits consent doesn't start with the old consent.
+     - Each of these holds on every client that can switch.
+5. **Price, standby, key source and error mapping:** see items 2 and 3 of "What it needs from its owner".
+6. **The approval boundary.** The owner should review the transcript's new route through the renderer against `test/voice-approval-boundary.test.ts`. Nothing in this adapter approves anything.
+7. **Keep it disabled until then.** Azure stays unregistered and `create()` refuses `not_supported` without a port. The existing GPT-Live and phone work stays independent of it.
+
 ## Open checks (need a live resource; nothing here has been run against Azure)
 
 1. Whether the data channel accepts `conversation.item.create` and `response.create`. The guide says the data channel is for client events, but names none of them.
 2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
-3. The order in which a delegation (control socket) and the person's final transcript (data channel) arrive.
-4. Whether the function call's `name` is present. The SDK type has it and the reference doesn't.
-5. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
-6. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
-7. No hang-up call is documented. `close()` closes the control socket, and the renderer closes its peer connection.
-8. An `rtc.call.error` after the start is passed on only as an `error` event. Whether Azure then closes the socket is not documented.
-9. A final answer's request is closed once `function_call_output` is sent, even if the `response.create` after it fails. Sending the output again would duplicate it.
-10. A whole transcript without an `item_id` is dropped. The reference gives every transcription event an `item_id`.
+3. **Matching a delegation.** Whether `response.done` on the data channel lists each `function_call` with `call_id` and `name`, with or without `id`, and how long after the control socket's arguments it arrives. If it doesn't list them, every delegation is refused or times out, which fails closed.
+4. **The summarised reference fields.** The `response.done` status values and the response function-call item's fields were read through a summary of the reference's tail, not verbatim. Confirm them against the page or a live frame.
+5. Whether every `speech_started` item gets a `.completed` transcription. An item that never completes holds later delegations until the 10 s limit ends the call.
+   - `conversation.item.input_audio_transcription.failed` is in the reference but not in the data channel's table, so it isn't read, and a failed transcription has the same effect.
+6. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
+7. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
+8. No hang-up call is documented. `close()` closes the control socket, and the renderer must close its peer connection (checklist item 3).
+9. An `rtc.call.error` after the start is passed on only as an `error` event. Whether Azure then closes the socket is not documented.
+10. If the deltas and the final text of one transcript differ, only the deltas are passed on.
 
 ## Sources
 

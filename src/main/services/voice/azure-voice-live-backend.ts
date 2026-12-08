@@ -18,16 +18,27 @@
  *   `rtc.call.sdp.create` (`sdp_offer`, `session`) and reads
  *   `rtc.call.sdp.created` (`sdp_answer`), `rtc.call.error`,
  *   `session.created`/`session.updated`, `error` and
- *   `response.function_call_arguments.done`. The `rtc.call.*` frames appear
- *   only in the guide's sample code, not in the API reference or the SDK.
+ *   `response.function_call_arguments.done` (in the control table only). The
+ *   `rtc.call.*` frames appear only in the guide's sample code, not in the
+ *   API reference or the SDK.
  * - The data channel `voice-live-events`, in the renderer's peer connection:
  *   "To send and receive non-audio client and server events and response
  *   metadata, use the WebRTC peer connection's data channel." It "carries
  *   voice activity, response lifecycle, and transcription events". Speech
- *   start and transcripts are read only from it, and answers are sent only on
- *   it. The renderer holds it, so main reaches it through a port its owner
- *   supplies. Without that port there is no transcript and no way to answer,
- *   so create() refuses rather than start a call that would lose them.
+ *   start, transcripts and `response.done` (in the data table only) are read
+ *   only from it, and answers are sent only on it. The renderer holds it, so
+ *   main reaches it through a port its owner supplies. Without that port
+ *   there is no transcript and no way to answer, so create() refuses rather
+ *   than start a call that would lose them.
+ *
+ * A delegation needs both channels to agree: the arguments frame's call_id,
+ * item_id and response_id, and that response's `response.done`, completed,
+ * listing the call by call_id under the name ask_clubhouse. Arguments alone
+ * can belong to a response later cancelled or cut short. Each transcript is
+ * tracked by item and content part, so nothing repeats or follows its final
+ * text, and a delegation waits for the person's words still coming. A frame
+ * that can't be read, or a known one missing those ids, ends the call. Every
+ * table is bounded and ends the call when full rather than forget an id.
  *
  * Auth: Entra as `Authorization: Bearer <token>` (scope
  * `https://ai.azure.com/.default`), or the resource key as `api-key`, both as
@@ -80,10 +91,20 @@ const EVENT_MAX_BYTES = 1024 * 1024;
 const ID_MAX = 128;
 const TEXT_MAX = 16 * 1024;
 const ANSWER_TEXT_MAX_CHARS = 2_000;
-/** Events held between create and attach. Delegations are always held. */
+/** Events held between create and attach. Past it the call ends: nothing held is dropped. */
 const PENDING_MAX = 64;
-/** Ids remembered to drop repeats. */
-const SEEN_MAX = 256;
+/** Function call ids one call remembers, so none is delivered twice. Past it the call ends. */
+const CALLS_MAX = 256;
+/** Calls matching, waiting for words, or delivered and unanswered, at once. Past it the call ends. */
+const OUTSTANDING_MAX = 8;
+/** Transcripts one call remembers, so none repeats or grows after its final text. Past it the call ends. */
+const ITEMS_MAX = 4096;
+/** Finished responses remembered to drop a repeat; older ones can go (a call's own record stops its repeat). */
+const RESPONSES_KEPT = 64;
+/** How long a call's two halves (arguments, and the response that lists it) have to meet. */
+const CORRELATE_MS = 10_000;
+/** How long a matched call waits for the person's words still coming. */
+const WORDS_WAIT_MS = 10_000;
 const REDACTED = '[redacted]';
 
 // ---------------------------------------------------------------------------
@@ -272,35 +293,53 @@ export function azureVoiceLiveCallCreate(offerSdp: string, settings: VoiceSessio
 // ---------------------------------------------------------------------------
 // Protocol
 
+type Speaker = 'person' | 'voice';
+/** `response.status` as the reference lists it once a response is done; anything else is 'other'. */
+type ResponseStatus = 'completed' | 'cancelled' | 'incomplete' | 'failed' | 'other';
+const RESPONSE_STATUSES: ReadonlySet<string> = new Set(['completed', 'cancelled', 'incomplete', 'failed']);
+
+/** A function call as `response.done` lists it in `output`. */
+interface ResponseCall { callId: string; name: string; itemId?: string }
+
 type Parsed =
   | { type: 'answer'; sdp: string }
   | { type: 'bad_answer' }
   | { type: 'call_error'; code?: string }
   | { type: 'expires'; at: number }
-  | { type: 'speech_started' }
-  | { type: 'transcript'; speaker: 'person' | 'voice'; itemId?: string; text: string; whole: boolean }
-  | { type: 'call'; callId: string; name?: string }
+  | { type: 'speech_started'; itemId?: string }
+  /** `key` is speaker, item and content part: one transcript's identity. */
+  | { type: 'transcript'; speaker: Speaker; key: string; text: string; whole: boolean }
+  | { type: 'call_args'; callId: string; itemId: string; responseId: string; name?: string }
+  | { type: 'response_done'; responseId: string; status: ResponseStatus; calls: ResponseCall[] }
   | { type: 'error'; code?: string }
+  /** A frame that can't be read, or a known event missing what identifies it. `kind` is fixed text. */
+  | { type: 'malformed'; kind: 'frame' | 'speech' | 'transcript' | 'call' | 'response' }
   | { type: 'ignored' };
 
 type Channel = 'control' | 'data';
 
-/** Which channel each event may come from, as the WebRTC guide's tables route them. Anything else is dropped. */
+/**
+ * Which channel each event may come from, as the WebRTC guide's tables route
+ * them: `response.function_call_arguments.done` is in the control table only,
+ * and `response.done`, speech and transcripts in the data channel's only.
+ * Anything elsewhere is dropped.
+ */
 const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Channel>([
   ['answer', 'control'],
   ['bad_answer', 'control'],
   ['call_error', 'control'],
   ['expires', 'control'],
-  ['call', 'control'],
+  ['call_args', 'control'],
   ['error', 'control'],
   ['speech_started', 'data'],
   ['transcript', 'data'],
+  ['response_done', 'data'],
 ]);
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
 const isId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(v);
-const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= TEXT_MAX ? v : undefined);
+const isName = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= ID_MAX;
 
 /** A short error code, or nothing. The error's message is never kept: it can quote what was sent. */
 function codeOf(error: unknown): string | undefined {
@@ -308,21 +347,51 @@ function codeOf(error: unknown): string | undefined {
   return typeof code === 'string' && /^[a-z0-9_]{1,96}$/.test(code) ? code : undefined;
 }
 
+/** A content part's index: absent is the first. Null when it is there but not an index. */
+function partOf(v: unknown): number | null {
+  if (v === undefined) return 0;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 1024 ? v : null;
+}
+
+function parseTranscript(type: string, e: Json): Parsed {
+  const whole = type.endsWith('.completed') || type.endsWith('.done');
+  const value = whole ? e.transcript : e.delta;
+  const part = partOf(e.content_index);
+  if (!isId(e.item_id) || part === null || typeof value !== 'string' || value.length > TEXT_MAX) return { type: 'malformed', kind: 'transcript' };
+  const speaker: Speaker = type.startsWith('conversation.') ? 'person' : 'voice';
+  return { type: 'transcript', speaker, key: `${speaker}:${e.item_id}:${part}`, text: value, whole };
+}
+
+function parseResponseDone(e: Json): Parsed {
+  const response = e.response;
+  if (!isObj(response) || !isId(response.id) || typeof response.status !== 'string') return { type: 'malformed', kind: 'response' };
+  const status = RESPONSE_STATUSES.has(response.status) ? response.status as ResponseStatus : 'other';
+  const output = response.output === undefined ? [] : response.output;
+  if (!Array.isArray(output)) return { type: 'malformed', kind: 'response' };
+  const calls: ResponseCall[] = [];
+  for (const item of output) {
+    if (!isObj(item) || item.type !== 'function_call') continue;
+    // The reference's response item lists call_id and name; an item id, when given, must match too.
+    if (!isId(item.call_id) || !isName(item.name) || (item.id !== undefined && !isId(item.id))) return { type: 'malformed', kind: 'response' };
+    calls.push({ callId: item.call_id, name: item.name, ...(item.id !== undefined && { itemId: item.id as string }) });
+  }
+  return { type: 'response_done', responseId: response.id, status, calls };
+}
+
 function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
   let e: unknown;
   try {
-    // A string's UTF-8 size is at least its length, so a long one is dropped before it is copied.
-    if (typeof raw === 'string' && raw.length > EVENT_MAX_BYTES) return { type: 'ignored' };
+    // A string's UTF-8 size is at least its length, so a long one is refused before it is copied.
+    if (typeof raw === 'string' && raw.length > EVENT_MAX_BYTES) return { type: 'malformed', kind: 'frame' };
     const buf = Array.isArray(raw) ? Buffer.concat(raw) : typeof raw === 'string' ? Buffer.from(raw, 'utf8') : Buffer.from(raw as ArrayBuffer);
-    if (buf.byteLength > EVENT_MAX_BYTES) return { type: 'ignored' };
+    if (buf.byteLength > EVENT_MAX_BYTES) return { type: 'malformed', kind: 'frame' };
     e = JSON.parse(buf.toString('utf8'));
   } catch {
-    // telemetry-exempt: an unreadable frame is dropped unlogged; its text could quote anything.
-    return { type: 'ignored' };
+    // telemetry-exempt: reported as malformed with fixed text; the frame's text could quote anything.
+    return { type: 'malformed', kind: 'frame' };
   }
-  if (!isObj(e)) return { type: 'ignored' };
+  if (!isObj(e) || typeof e.type !== 'string') return { type: 'malformed', kind: 'frame' };
   const type = e.type;
-  if (typeof type !== 'string') return { type: 'ignored' };
   switch (type) {
     case 'rtc.call.sdp.created': {
       const sdp = e.sdp_answer;
@@ -336,41 +405,29 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
       return typeof at === 'number' && Number.isFinite(at) && at > 0 ? { type: 'expires', at } : { type: 'ignored' };
     }
     case 'input_audio_buffer.speech_started':
-      return { type: 'speech_started' };
+      // item_id: "The ID of the user message item created when speech stops."
+      if (e.item_id === undefined) return { type: 'speech_started' };
+      return isId(e.item_id) ? { type: 'speech_started', itemId: e.item_id } : { type: 'malformed', kind: 'speech' };
     case 'conversation.item.input_audio_transcription.delta':
-    case 'response.audio_transcript.delta':
     case 'conversation.item.input_audio_transcription.completed':
-    case 'response.audio_transcript.done': {
-      const whole = type.endsWith('.completed') || type.endsWith('.done');
-      const value = text(whole ? e.transcript : e.delta);
-      if (value === undefined || value === '') return { type: 'ignored' };
-      const speaker = type.startsWith('conversation.') ? 'person' : 'voice';
-      return { type: 'transcript', speaker, itemId: isId(e.item_id) ? e.item_id : undefined, text: value, whole };
-    }
+    case 'response.audio_transcript.delta':
+    case 'response.audio_transcript.done':
+      return parseTranscript(type, e);
     case 'response.function_call_arguments.done': {
-      // The arguments are the model's own text and are never read. `name` is in the SDK's type but
-      // not the reference's, so a call without one is taken as the only tool's.
-      if (!isId(e.call_id)) return { type: 'ignored' };
-      const name = typeof e.name === 'string' && e.name.length <= ID_MAX ? e.name : undefined;
-      return { type: 'call', callId: e.call_id, ...(name !== undefined && { name }) };
+      // The arguments are the model's own text and are never read. The reference lists response_id,
+      // item_id and call_id; `name` is only in the SDK's type, so it is checked when present and the
+      // call's name is taken from its response instead.
+      if (!isId(e.call_id) || !isId(e.item_id) || !isId(e.response_id) || (e.name !== undefined && !isName(e.name))) return { type: 'malformed', kind: 'call' };
+      return { type: 'call_args', callId: e.call_id, itemId: e.item_id, responseId: e.response_id, ...(e.name !== undefined && { name: e.name as string }) };
     }
+    case 'response.done':
+      return parseResponseDone(e);
     case 'error':
       return { type: 'error', code: codeOf(e.error) };
     default:
-      // Audio, response lifecycle, rate limits, warnings and anything new: not acted on.
+      // Audio, other response lifecycle, rate limits, warnings and anything new: not acted on.
       return { type: 'ignored' };
   }
-}
-
-/** A bounded set of ids, oldest dropped first. */
-class Seen {
-  private readonly ids = new Set<string>();
-  has(id: string): boolean { return this.ids.has(id); }
-  add(id: string): void {
-    this.ids.add(id);
-    if (this.ids.size > SEEN_MAX) this.ids.delete(this.ids.values().next().value as string);
-  }
-  clear(): void { this.ids.clear(); }
 }
 
 /** Cut to at most `max` UTF-16 units without splitting a surrogate pair. */
@@ -384,7 +441,8 @@ function cutText(value: string, max: number): string {
 // Session
 
 export type AzureVoiceLiveErrorCode =
-  | 'off' | 'not_supported' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached' | 'bad_delegation';
+  | 'off' | 'not_supported' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached'
+  | 'bad_delegation' | 'send_failed' | 'answer_uncertain';
 
 /** Fixed text only, and never a cause: an upstream error could quote a header. */
 export class AzureVoiceLiveError extends Error {
@@ -393,6 +451,9 @@ export class AzureVoiceLiveError extends Error {
     this.name = 'AzureVoiceLiveError';
   }
 }
+
+const NOT_STARTED = "Azure didn't start voice. Check the endpoint, model and sign-in in Settings.";
+const ENDED_EARLY = 'The voice connection closed before the call started.';
 
 /** The part of a `ws` socket the session uses, so tests can stand in. */
 export interface AzureVoiceLiveSocket {
@@ -408,21 +469,26 @@ export interface AzureVoiceLiveSocket {
  * Proposed: the renderer's `voice-live-events` data channel for one call,
  * reached from main. Its owner builds it (renderer, IPC and the media
  * contract are theirs); this adapter only reads frames from it and sends
- * frames on it.
+ * frames on it. What the owner's port must guarantee (frame size, order,
+ * bounded queues, one call per port) is in docs/azure-voice-live-setup.md.
  */
 export interface AzureVoiceLiveDataChannel {
   /** The channel opened. Fires at once if it already is. */
   onOpen(listener: () => void): () => void;
-  /** Each text frame the renderer receives on the data channel, unchanged. */
+  /** Each text frame the renderer receives on the data channel, unchanged and in order. */
   onFrame(listener: (frame: string) => void): () => void;
-  /** Send one text frame on the data channel. Throws when it can't. */
+  /** Send one text frame on the data channel. Throws, having sent nothing, when it can't take it now. */
   send(frame: string): void;
   /**
    * The channel closed, failed to open, or the renderer holding it went
    * away. Fires at once if that already happened.
    */
   onClosed(listener: () => void): () => void;
-  /** Stop relaying. Called once, when the call ends or its start is refused. */
+  /**
+   * Stop relaying, called once when the call ends or its start is refused.
+   * It stops frames between main and the renderer only: closing the peer
+   * connection and the microphone is the owner's.
+   */
   close(): void;
 }
 
@@ -455,6 +521,29 @@ function defaultConnect(url: string, headers: Record<string, string>): AzureVoic
 
 type State = 'connecting' | 'created' | 'attached' | 'closed';
 
+/**
+ * One function call's progress toward a delegation. Kept for the whole call
+ * (up to CALLS_MAX), so a repeat of any call id is never delivered again.
+ *
+ * - correlating: waiting for both halves: the control channel's arguments
+ *   frame and the data channel's `response.done` that lists the call.
+ * - gated: matched, waiting for the person's words before it to finish.
+ * - open: delivered; waiting for a final answer.
+ * - done: answered, withheld or refused. Never delivered again.
+ */
+interface CallRecord {
+  readonly id: string;
+  stage: 'correlating' | 'gated' | 'open' | 'done';
+  args?: { itemId: string; responseId: string; name?: string };
+  listed?: { responseId: string; status: ResponseStatus; name: string; itemId?: string };
+  /** Person transcripts that must finish first. */
+  waitFor?: Set<string>;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/** A transcript's progress: heard (speech started, or empty deltas), streaming (words went out), final (whole text in). */
+type ItemState = 'heard' | 'streaming' | 'final';
+
 class AzureVoiceLiveSession implements VoiceBackendSession {
   private state: State = 'connecting';
   private socket: AzureVoiceLiveSocket | null = null;
@@ -462,18 +551,30 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private readonly unsubscribe: Array<() => void> = [];
   private opened = false;
   private openTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Settles a start still in progress when the call ends. */
+  private abortStart: (() => void) | null = null;
   /** Wrong-channel kinds already logged, so a stream of them logs once. */
   private readonly misrouted = new Set<string>();
   private sdp = '';
   private expiresAt: number | undefined;
   /** Events before attach, delivered just after it; null once delivered. */
   private pending: VoiceEvent[] | null = [];
-  private readonly open = new Set<string>();
-  private readonly calls = new Seen();
-  private readonly streamed = new Seen();
+  private readonly calls = new Map<string, CallRecord>();
+  /** Calls not yet done (correlating, gated or open). */
+  private outstanding = 0;
+  /** Matched calls waiting for words, in the order they matched. */
+  private readonly gated: string[] = [];
+  /** Responses already done, newest last: a repeat is dropped. */
+  private readonly responses = new Map<string, ResponseStatus>();
+  private readonly items = new Map<string, ItemState>();
+  /** Person transcripts heard or streaming, not yet final. */
+  private readonly unfinished = new Set<string>();
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
   private readonly closedListeners = new Set<(closed: VoiceBackendClosed) => void>();
   private closedWith: VoiceBackendClosed | null = null;
+  private markEnded: () => void = () => undefined;
+  /** Settles when the call ends, however it ends. */
+  readonly ended = new Promise<void>((resolve) => { this.markEnded = resolve; });
 
   constructor(readonly id: string, channel: AzureVoiceLiveDataChannel, private readonly deps: AzureVoiceLiveDeps) {
     this.channel = channel;
@@ -513,68 +614,86 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 
   private now(): number { return (this.deps.now ?? Date.now)(); }
 
-  /** Open the control socket and exchange SDP. Resolves once the answer is in. */
+  /** End a call refused before its start: no credential, so nothing was opened. */
+  abandon(): void { this.end('other'); }
+
+  /**
+   * Open the control socket and exchange SDP. Resolves once the answer is in;
+   * rejects at once if the call ends first, however it ends.
+   */
   connect(url: string, headers: Record<string, string>, createEvent: Record<string, unknown>): Promise<void> {
     const started = this.now();
     return new Promise<void>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const fail = (code: 'create_failed' | 'bad_answer', why: string, providerCode?: string): void => {
+      const fail = (code: 'create_failed' | 'bad_answer', why: string, message: string, providerCode?: string): void => {
         if (settled) return;
         settled = true;
+        this.abortStart = null;
         if (timer) clearTimeout(timer);
         this.log('warn', `Azure Voice Live call not started: ${why}`, { durationMs: this.now() - started, ...(providerCode !== undefined ? { code: providerCode } : {}) });
         this.end('connection_lost');
-        reject(new AzureVoiceLiveError(code, code === 'bad_answer'
-          ? 'Azure answered without a usable voice call.'
-          : "Azure didn't start voice. Check the endpoint, model and sign-in in Settings."));
+        reject(new AzureVoiceLiveError(code, message));
       };
       // The data channel already went away (or couldn't be followed): nothing is opened.
-      if (this.state === 'closed') { fail('create_failed', 'data channel unavailable'); return; }
+      if (this.state === 'closed') { fail('create_failed', 'ended before connecting', ENDED_EARLY); return; }
+      this.abortStart = () => fail('create_failed', 'ended while connecting', ENDED_EARLY);
       let socket: AzureVoiceLiveSocket;
       try {
         socket = (this.deps.connect ?? defaultConnect)(url, headers);
       } catch {
         // telemetry-exempt: logged by fail() with fixed text; the thrown text could quote a header.
-        fail('create_failed', 'could not connect');
+        fail('create_failed', 'could not connect', NOT_STARTED);
+        return;
+      }
+      if (settled) {
+        // The call ended while the socket was being made: it is closed, never written to.
+        try { socket.close(1000); } catch { /* telemetry-exempt: the start already failed; nothing was sent. */ }
         return;
       }
       this.socket = socket;
-      timer = setTimeout(() => fail('create_failed', 'timed out'), CREATE_TIMEOUT_MS);
-      socket.on('open', () => {
-        if (settled) return;
-        try {
-          socket.send(JSON.stringify(createEvent));
-        } catch {
-          // telemetry-exempt: logged by fail() with fixed text.
-          fail('create_failed', 'offer not sent');
-        }
-      });
-      socket.on('message', (data) => {
-        if (this.state === 'closed') return;
-        const event = parse(data);
-        if (!settled) {
-          if (event.type === 'answer') {
-            settled = true;
-            if (timer) clearTimeout(timer);
-            this.sdp = event.sdp;
-            this.state = 'created';
-            this.log('info', 'Azure Voice Live call created', { durationMs: this.now() - started });
-            resolve();
-            return;
+      timer = setTimeout(() => fail('create_failed', 'timed out', NOT_STARTED), CREATE_TIMEOUT_MS);
+      try {
+        // The error listener goes first: ws reports a socket closed mid-handshake as an error.
+        socket.on('error', () => { if (!settled) fail('create_failed', 'connection failed', NOT_STARTED); });
+        socket.on('close', () => {
+          if (!settled) { fail('create_failed', 'closed before answering', NOT_STARTED); return; }
+          const expired = this.expiresAt !== undefined && this.now() >= this.expiresAt * 1000;
+          this.end(expired ? 'expired' : 'connection_lost');
+        });
+        socket.on('open', () => {
+          // Fenced: an open after the start failed, or the call ended, writes nothing.
+          if (settled || this.state === 'closed') return;
+          try {
+            socket.send(JSON.stringify(createEvent));
+          } catch {
+            // telemetry-exempt: logged by fail() with fixed text.
+            fail('create_failed', 'offer not sent', NOT_STARTED);
           }
-          if (event.type === 'bad_answer') { fail('bad_answer', 'unusable answer'); return; }
-          if (event.type === 'call_error' || event.type === 'error') { fail('create_failed', 'refused', event.code); return; }
-        }
-        this.receive(event, 'control');
-      });
-      // A socket error is followed by close; before the answer it fails the start.
-      socket.on('error', () => { if (!settled) fail('create_failed', 'connection failed'); });
-      socket.on('close', () => {
-        if (!settled) { fail('create_failed', 'closed before answering'); return; }
-        const expired = this.expiresAt !== undefined && this.now() >= this.expiresAt * 1000;
-        this.end(expired ? 'expired' : 'connection_lost');
-      });
+        });
+        socket.on('message', (data) => {
+          if (this.state === 'closed') return;
+          const event = parse(data);
+          if (!settled) {
+            if (event.type === 'answer') {
+              settled = true;
+              this.abortStart = null;
+              if (timer) clearTimeout(timer);
+              this.sdp = event.sdp;
+              this.state = 'created';
+              this.log('info', 'Azure Voice Live call created', { durationMs: this.now() - started });
+              resolve();
+              return;
+            }
+            if (event.type === 'bad_answer') { fail('bad_answer', 'unusable answer', 'Azure answered without a usable voice call.'); return; }
+            if (event.type === 'call_error' || event.type === 'error') { fail('create_failed', 'refused', NOT_STARTED, event.code); return; }
+          }
+          this.receive(event, 'control');
+        });
+      } catch {
+        // telemetry-exempt: logged by fail() with fixed text; fail() closes the socket.
+        fail('create_failed', 'could not listen', NOT_STARTED);
+      }
     });
   }
 
@@ -597,29 +716,43 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   }
 
   onEvent(listener: (event: VoiceEvent) => void): () => void {
+    if (this.state === 'closed') return () => undefined;
     this.eventListeners.add(listener);
     return () => { this.eventListeners.delete(listener); };
   }
 
+  /** A listener added after the end hears that end at once, once. */
   onClosed(listener: (closed: VoiceBackendClosed) => void): () => void {
+    const closed = this.closedWith;
+    if (closed) {
+      try { listener(closed); } catch { /* telemetry-exempt: a closed listener's failure can't change the outcome. */ }
+      return () => undefined;
+    }
     this.closedListeners.add(listener);
     return () => { this.closedListeners.delete(listener); };
   }
 
   answer(delegationId: string, content: string, kind: VoiceAnswerKind): void {
     if (this.state !== 'attached') throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
-    if (!this.open.has(delegationId)) throw new AzureVoiceLiveError('bad_delegation', 'That request is not open.');
+    const record = this.calls.get(delegationId);
+    if (!record || record.stage !== 'open') throw new AzureVoiceLiveError('bad_delegation', 'That request is not open.');
     const said = cutText(content, ANSWER_TEXT_MAX_CHARS);
     if (kind === 'interim') {
-      this.send({
+      this.sendOrEnd({
         type: 'response.create',
         response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: said }] } },
       });
       return;
     }
-    this.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: delegationId, output: said } });
-    this.open.delete(delegationId);
-    this.send({ type: 'response.create' });
+    this.sendOrEnd({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: delegationId, output: said } });
+    // The output is with Azure now: the request is done, whatever happens next, and is never sent again.
+    this.settle(record);
+    if (!this.put({ type: 'response.create' })) {
+      this.log('warn', 'Azure Voice Live answer only partly sent; ending the call');
+      this.deliver({ type: 'error', code: 'answer_uncertain' });
+      this.end('other');
+      throw new AzureVoiceLiveError('answer_uncertain', 'Only part of that answer reached Azure, so the call ended instead of repeating it.');
+    }
   }
 
   close(): Promise<VoiceBackendClosed> {
@@ -627,14 +760,40 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     return Promise.resolve(this.closedWith ?? { reason: 'requested' });
   }
 
-  /** Client events go on the data channel, the one the WebRTC guide names for them. */
-  private send(event: Record<string, unknown>): void {
+  /**
+   * One client event on the data channel, the one the WebRTC guide names for
+   * them. False when it wasn't taken: the port threw (and sent nothing) or
+   * the call isn't attached.
+   */
+  private put(event: Record<string, unknown>): boolean {
+    const channel = this.channel;
+    if (this.state !== 'attached' || !channel) return false;
+    try {
+      channel.send(JSON.stringify(event));
+      return true;
+    } catch {
+      // telemetry-exempt: the caller logs fixed text and reports a fixed code; the port's error text is never kept.
+      return false;
+    }
+  }
+
+  /** Send, or end the call and throw a fixed code: nothing of this event went out. */
+  private sendOrEnd(event: Record<string, unknown>): void {
     if (this.state !== 'attached' || !this.channel) throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
-    this.channel.send(JSON.stringify(event));
+    if (this.put(event)) return;
+    this.log('warn', 'Azure Voice Live data channel did not take a frame; ending the call');
+    this.end('connection_lost');
+    throw new AzureVoiceLiveError('send_failed', 'The voice connection could not take that, so the call ended.');
   }
 
   private receive(event: Parsed, from: Channel): void {
-    if (event.type === 'ignored') return;
+    if (this.state === 'closed' || event.type === 'ignored') return;
+    if (event.type === 'malformed') {
+      // Dropping it could lose a transcript's end or a call's identity: the call ends instead.
+      this.log('warn', 'Azure Voice Live frame not usable; ending the call', { channel: from, kind: event.kind });
+      this.end('other');
+      return;
+    }
     if (ROUTES.get(event.type) !== from) {
       // Not where the WebRTC guide routes it: dropped, so nothing arrives twice or from an unchecked source.
       const kind = `${from}:${event.type}`;
@@ -649,26 +808,16 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.expiresAt = event.at;
         return;
       case 'speech_started':
-        this.deliver({ type: 'speech_started' });
+        this.speechStarted(event.itemId);
         return;
-      case 'transcript': {
-        const key = event.itemId && `${event.speaker}:${event.itemId}`;
-        if (!event.whole) {
-          if (key) this.streamed.add(key);
-          this.deliver({ type: 'transcript', speaker: event.speaker, delta: event.text });
-        } else if (key && !this.streamed.has(key)) {
-          // A whole transcript only when its words never came as deltas.
-          this.streamed.add(key);
-          this.deliver({ type: 'transcript', speaker: event.speaker, delta: event.text });
-        }
+      case 'transcript':
+        this.transcript(event.speaker, event.key, event.text, event.whole);
         return;
-      }
-      case 'call':
-        if (event.name !== undefined && event.name !== AZURE_DELEGATION_TOOL) return;
-        if (this.calls.has(event.callId)) return;
-        this.calls.add(event.callId);
-        this.open.add(event.callId);
-        this.deliver({ type: 'delegation', id: event.callId });
+      case 'call_args':
+        this.callArgs(event.callId, { itemId: event.itemId, responseId: event.responseId, ...(event.name !== undefined && { name: event.name }) });
+        return;
+      case 'response_done':
+        this.responseDone(event.responseId, event.status, event.calls);
         return;
       case 'error':
       case 'call_error':
@@ -676,15 +825,210 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.deliver(event.code ? { type: 'error', code: event.code } : { type: 'error' });
         return;
       default:
+        // A second answer after the start: nothing to do.
         return;
     }
+  }
+
+  // --- Transcripts -----------------------------------------------------------
+
+  /** Record a transcript's state. False, with the call ended, when there's no room left to remember it. */
+  private track(key: string, next: ItemState): boolean {
+    if (!this.items.has(key) && this.items.size >= ITEMS_MAX) { this.overflow('transcripts'); return false; }
+    this.items.set(key, next);
+    if (key.startsWith('person:')) {
+      if (next === 'final') this.unfinished.delete(key); else this.unfinished.add(key);
+    }
+    return true;
+  }
+
+  private speechStarted(itemId: string | undefined): void {
+    if (itemId !== undefined) {
+      // Input audio has one content part; its transcript arrives as content_index 0.
+      const key = `person:${itemId}:0`;
+      if (this.items.has(key)) return; // A repeat, or speech for words already in.
+      if (!this.track(key, 'heard')) return;
+    }
+    this.deliver({ type: 'speech_started' });
+  }
+
+  private transcript(speaker: Speaker, key: string, words: string, whole: boolean): void {
+    const was = this.items.get(key);
+    // After a transcript's final text: a repeat, or a late delta. Dropped.
+    if (was === 'final') return;
+    if (!whole) {
+      // Streaming once words have gone out; an empty delta only says words are coming.
+      if (!this.track(key, words || was === 'streaming' ? 'streaming' : 'heard')) return;
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+      return;
+    }
+    if (!this.track(key, 'final')) return;
+    // Whole text only when its words never came as deltas.
+    if (was !== 'streaming' && words) this.deliver({ type: 'transcript', speaker, delta: words });
+    if (speaker === 'person') this.wordsIn(key);
+  }
+
+  // --- Delegations -----------------------------------------------------------
+  //
+  // A delegation is delivered only when both halves agree: the control
+  // channel's `response.function_call_arguments.done` (call_id, item_id,
+  // response_id) and the data channel's `response.done` for that response,
+  // completed, listing a function_call with that call_id named ask_clubhouse.
+  // Arguments alone are not enough: they can come from a response that is
+  // later cancelled or left incomplete.
+
+  /** A new call's record, or null (call ended) when the call has no room for it. */
+  private admit(callId: string, stage: CallRecord['stage']): CallRecord | null {
+    // Never forget a call id to make room: the call ends first, so no id is delivered twice.
+    if (this.calls.size >= CALLS_MAX) { this.overflow('requests'); return null; }
+    if (stage !== 'done' && this.outstanding >= OUTSTANDING_MAX) { this.overflow('open requests'); return null; }
+    const record: CallRecord = { id: callId, stage };
+    this.calls.set(callId, record);
+    if (stage !== 'done') {
+      this.outstanding++;
+      record.timer = setTimeout(() => {
+        if (record.stage !== 'correlating') return;
+        this.settle(record);
+        this.log('warn', 'Azure Voice Live request never matched its response; ending the call');
+        this.end('other');
+      }, CORRELATE_MS);
+    }
+    return record;
+  }
+
+  /** Done, for good: answered, withheld or refused. */
+  private settle(record: CallRecord): void {
+    if (record.timer) clearTimeout(record.timer);
+    record.timer = undefined;
+    record.waitFor = undefined;
+    if (record.stage !== 'done') this.outstanding--;
+    record.stage = 'done';
+  }
+
+  private refuse(record: CallRecord | null, why: 'unknown name' | 'not listed' | 'mismatch'): void {
+    if (record) this.settle(record);
+    this.log('warn', 'Azure Voice Live request refused; ending the call', { why });
+    this.end('other');
+  }
+
+  private callArgs(callId: string, args: NonNullable<CallRecord['args']>): void {
+    const known = this.calls.get(callId);
+    // A repeat of a call's arguments is dropped, whatever stage the call is at.
+    if (known?.args || (known && known.stage !== 'correlating')) return;
+    if (args.name !== undefined && args.name !== AZURE_DELEGATION_TOOL) { this.refuse(known ?? null, 'unknown name'); return; }
+    const record = known ?? this.admit(callId, 'correlating');
+    if (!record) return;
+    record.args = args;
+    this.correlate(record);
+  }
+
+  private responseDone(responseId: string, status: ResponseStatus, calls: ResponseCall[]): void {
+    if (this.responses.has(responseId)) return; // A repeat.
+    this.responses.set(responseId, status);
+    // Older responses can go: a call's own record (never dropped) is what stops a repeat.
+    if (this.responses.size > RESPONSES_KEPT) this.responses.delete(this.responses.keys().next().value as string);
+    for (const call of calls) {
+      if (call.name !== AZURE_DELEGATION_TOOL) { this.refuse(null, 'unknown name'); return; }
+      const known = this.calls.get(call.callId);
+      if (known && (known.listed || known.stage !== 'correlating')) continue;
+      // A call in a response that didn't complete is withheld for good, even if its arguments come later.
+      const record = known ?? this.admit(call.callId, status === 'completed' ? 'correlating' : 'done');
+      if (!record) return;
+      if (record.stage === 'done') continue;
+      record.listed = { responseId, status, name: call.name, ...(call.itemId !== undefined && { itemId: call.itemId }) };
+      this.correlate(record);
+      if (this.state === 'closed') return;
+    }
+    // Arguments that named this response, which didn't list their call.
+    for (const record of [...this.calls.values()]) {
+      if (record.stage === 'correlating' && record.args?.responseId === responseId && !record.listed) {
+        this.correlate(record);
+        if (this.state === 'closed') return;
+      }
+    }
+  }
+
+  private correlate(record: CallRecord): void {
+    const { args, listed } = record;
+    if (!args) return;
+    if (!listed) {
+      const status = this.responses.get(args.responseId);
+      if (status === undefined) return; // Its response isn't done yet.
+      if (status === 'completed') { this.refuse(record, 'not listed'); return; }
+      this.withhold(record, status);
+      return;
+    }
+    if (listed.responseId !== args.responseId || (listed.itemId !== undefined && listed.itemId !== args.itemId)) {
+      this.refuse(record, 'mismatch');
+      return;
+    }
+    if (listed.name !== AZURE_DELEGATION_TOOL || (args.name !== undefined && args.name !== AZURE_DELEGATION_TOOL)) {
+      this.refuse(record, 'unknown name');
+      return;
+    }
+    if (listed.status !== 'completed') { this.withhold(record, listed.status); return; }
+    this.matched(record);
+  }
+
+  /** Its response was cancelled, cut short or failed: nobody asked Clubhouse anything. */
+  private withhold(record: CallRecord, status: ResponseStatus): void {
+    this.settle(record);
+    this.log('info', 'Azure Voice Live request withheld: its response did not complete', { status });
+  }
+
+  /** Matched. It waits for the person's words still coming, so the request carries them. */
+  private matched(record: CallRecord): void {
+    if (record.timer) clearTimeout(record.timer);
+    record.timer = undefined;
+    if (this.unfinished.size === 0 && this.gated.length === 0) { this.openCall(record); return; }
+    record.stage = 'gated';
+    record.waitFor = new Set(this.unfinished);
+    record.timer = setTimeout(() => {
+      if (record.stage !== 'gated') return;
+      this.settle(record);
+      this.log('warn', "Azure Voice Live request waited too long for the person's words; ending the call");
+      this.end('other');
+    }, WORDS_WAIT_MS);
+    this.gated.push(record.id);
+    this.release();
+  }
+
+  private wordsIn(key: string): void {
+    for (const callId of this.gated) this.calls.get(callId)?.waitFor?.delete(key);
+    this.release();
+  }
+
+  /** Open matched calls whose words are in, in the order they matched. */
+  private release(): void {
+    while (this.gated.length > 0 && this.state !== 'closed') {
+      const record = this.calls.get(this.gated[0]);
+      if (record && record.stage === 'gated' && record.waitFor && record.waitFor.size > 0) return;
+      this.gated.shift();
+      if (record && record.stage === 'gated') this.openCall(record);
+    }
+  }
+
+  private openCall(record: CallRecord): void {
+    if (record.timer) clearTimeout(record.timer);
+    record.timer = undefined;
+    record.waitFor = undefined;
+    record.stage = 'open';
+    this.deliver({ type: 'delegation', id: record.id });
+  }
+
+  // --- Delivery and end ------------------------------------------------------
+
+  private overflow(what: 'transcripts' | 'requests' | 'open requests' | 'held events'): void {
+    this.log('warn', 'Azure Voice Live limit reached; ending the call', { what });
+    this.end('other');
   }
 
   private deliver(event: VoiceEvent): void {
     if (this.state === 'closed') return;
     if (this.state === 'attached' && this.pending === null) { this.emit(event); return; }
-    // A delegation is always held: its request is open and must reach the bridge.
-    if (this.pending && (this.pending.length < PENDING_MAX || event.type === 'delegation')) this.pending.push(event);
+    // Nothing held is dropped: past the limit the call ends.
+    if (!this.pending || this.pending.length >= PENDING_MAX) { this.overflow('held events'); return; }
+    this.pending.push(event);
   }
 
   private flush(): void {
@@ -697,10 +1041,11 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   }
 
   private emit(event: VoiceEvent): void {
-    for (const listener of this.eventListeners) {
-      try { listener(event); } catch (err) {
-        // telemetry-exempt: a listener's failure is logged by kind and must not stop the others.
-        this.log('warn', 'Azure Voice Live event listener failed', { kind: err instanceof Error ? err.name : typeof err });
+    for (const listener of [...this.eventListeners]) {
+      if (this.state === 'closed') return;
+      try { listener(event); } catch {
+        // telemetry-exempt: logged with fixed text only; a listener's failure must not stop the others.
+        this.log('warn', 'Azure Voice Live event listener failed');
       }
     }
   }
@@ -714,18 +1059,31 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.socket = null;
     this.channel = null;
     this.pending = null;
-    this.open.clear();
+    for (const record of this.calls.values()) if (record.timer) clearTimeout(record.timer);
     this.calls.clear();
-    this.streamed.clear();
+    this.gated.length = 0;
+    this.outstanding = 0;
+    this.responses.clear();
+    this.items.clear();
+    this.unfinished.clear();
+    this.eventListeners.clear();
     for (const off of this.unsubscribe.splice(0)) {
       try { off(); } catch { /* telemetry-exempt: the call is over; a failed unsubscribe changes nothing. */ }
     }
     try { socket?.close(1000); } catch { /* telemetry-exempt: the socket is already closing; the end is recorded below. */ }
     try { channel?.close(); } catch { /* telemetry-exempt: the relay is the owner's; the end is recorded below. */ }
-    this.closedWith = { reason };
+    const closed: VoiceBackendClosed = { reason };
+    this.closedWith = closed;
     this.log('info', 'Azure Voice Live call ended', { reason });
-    for (const listener of this.closedListeners) {
-      try { listener(this.closedWith); } catch { /* telemetry-exempt: a closed listener's failure can't change the outcome. */ }
+    // A start still in progress fails now, not at its timeout.
+    const abort = this.abortStart;
+    this.abortStart = null;
+    abort?.();
+    this.markEnded();
+    const listeners = [...this.closedListeners];
+    this.closedListeners.clear();
+    for (const listener of listeners) {
+      try { listener(closed); } catch { /* telemetry-exempt: a closed listener's failure can't change the outcome. */ }
     }
   }
 }
@@ -758,24 +1116,29 @@ export function createAzureVoiceLiveBackend(deps: AzureVoiceLiveDeps): VoiceBack
         channel = null;
       }
       if (!channel) throw new AzureVoiceLiveError('not_supported', "Azure Voice Live can't take calls in this build yet.");
+      // Followed from here on, so a channel that goes away during sign-in ends the start at once.
+      const session = new AzureVoiceLiveSession(`azvl_${randomUUID().replace(/-/g, '')}`, channel, deps);
+      // Gone already (or couldn't be followed): no credential is asked for.
+      if (session.isClosed) throw new AzureVoiceLiveError('create_failed', ENDED_EARLY);
       let credential: AzureVoiceCredential | null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // A sign-in that hangs (an `az` prompt, say) must not hold the start, or the channel, forever.
         const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CREDENTIAL_TIMEOUT_MS); });
-        credential = await Promise.race([deps.credential(), late]);
+        const gone = session.ended.then((): null => null);
+        credential = await Promise.race([deps.credential(), late, gone]);
       } catch {
         // telemetry-exempt: reported as no_key with fixed text; the thrown text could quote a token.
         credential = null;
       } finally {
         if (timer) clearTimeout(timer);
       }
+      if (session.isClosed) throw new AzureVoiceLiveError('create_failed', ENDED_EARLY);
       const headers = credential instanceof AzureVoiceCredential ? authHeaders(credential) : null;
       if (!headers) {
-        try { channel.close(); } catch { /* telemetry-exempt: the relay is the owner's; the start is refused below. */ }
+        session.abandon();
         throw new AzureVoiceLiveError('no_key', 'No Azure sign-in or key was found for voice.');
       }
-      const session = new AzureVoiceLiveSession(`azvl_${randomUUID().replace(/-/g, '')}`, channel, deps);
       await session.connect(url, headers, azureVoiceLiveCallCreate(media.offerSdp, settings));
       return session;
     },

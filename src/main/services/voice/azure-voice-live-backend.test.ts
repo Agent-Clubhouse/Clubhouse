@@ -5,9 +5,12 @@
  *
  * Covers the create handshake and its refusals (it fails closed without the
  * data channel), which channel each event and command uses (with negative
- * controls for the wrong one), the capabilities it does and doesn't claim,
- * voices, prices it never states, ends, the credential's redaction, what the
- * module exports, and every word the voice model is sent.
+ * controls for the wrong one), how a delegation is matched to a completed
+ * response, transcript identity and order, the limits that end a call rather
+ * than forget an id, send failures and partial answers, ends during the start
+ * and late callbacks, the capabilities it does and doesn't claim, voices,
+ * prices it never states, the credential's redaction, fixed error text, what
+ * the module exports, and every word the voice model is sent.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { format, inspect } from 'util';
@@ -52,9 +55,12 @@ type Listener = (...args: unknown[]) => void;
 class FakeSocket implements AzureVoiceLiveSocket {
   readonly sent: Array<Record<string, unknown>> = [];
   readonly closes: number[] = [];
+  /** An event whose listener can't be registered. */
+  refuse: string | null = null;
   private readonly handlers = new Map<string, Listener[]>();
   constructor(readonly url: string, readonly headers: Record<string, string>) {}
   on(event: string, listener: (...args: never[]) => void): this {
+    if (event === this.refuse) throw new Error(PROVIDER_TEXT);
     this.handlers.set(event, [...(this.handlers.get(event) ?? []), listener as Listener]);
     return this;
   }
@@ -68,6 +74,8 @@ class FakeChannel implements AzureVoiceLiveDataChannel {
   readonly sent: Array<Record<string, unknown>> = [];
   closed = 0;
   sendError: Error | null = null;
+  /** Sends taken before every later one throws. */
+  takes = Infinity;
   /** Already closed when the adapter subscribes: onClosed fires at once. */
   gone = false;
   private readonly frames = new Set<(frame: string) => void>();
@@ -88,6 +96,7 @@ class FakeChannel implements AzureVoiceLiveDataChannel {
   open(): void { this.isOpen = true; for (const l of this.opens) l(); }
   send(frame: string): void {
     if (this.sendError) throw this.sendError;
+    if (this.sent.length >= this.takes) throw new Error(PROVIDER_TEXT);
     this.sent.push(JSON.parse(frame) as Record<string, unknown>);
   }
   close(): void { this.closed++; }
@@ -316,23 +325,42 @@ describe('create fails closed', () => {
     expect(h.channels[0].closed).toBe(1);
   });
 
-  it('opens nothing when the channel is already gone, and keeps no subscription', async () => {
+  it('opens nothing and asks for no credential when the channel is already gone, and keeps no subscription', async () => {
     const gone = new FakeChannel();
     gone.gone = true;
     const h = harness({ dataChannel: () => gone });
     expect((await refusal(h.backend.create(OFFER, SETTINGS))).code).toBe('create_failed');
+    expect(h.credential).not.toHaveBeenCalled();
     expect(h.sockets).toHaveLength(0);
     expect(gone.closed).toBe(1);
     expect(gone.listening).toBe(0);
   });
 
-  it('gives up on a sign-in that never answers, and releases the channel', async () => {
+  it('gives up on a sign-in that never answers at 15 seconds, not before, and releases the channel', async () => {
     vi.useFakeTimers();
     const h = harness({ credential: () => new Promise<AzureVoiceCredential | null>(() => undefined) });
-    const result = h.backend.create(OFFER, SETTINGS).then(() => null, (e: unknown) => e);
+    let outcome: unknown = 'pending';
+    h.backend.create(OFFER, SETTINGS).then(() => { outcome = null; }, (e: unknown) => { outcome = e; });
     await settle();
-    vi.advanceTimersByTime(15_000);
-    expect((await result as AzureVoiceLiveError).code).toBe('no_key');
+    vi.advanceTimersByTime(14_999);
+    await settle();
+    expect(outcome).toBe('pending');
+    expect(h.channels[0].closed).toBe(0);
+    vi.advanceTimersByTime(1);
+    await settle();
+    expect((outcome as AzureVoiceLiveError).code).toBe('no_key');
+    expect(h.sockets).toHaveLength(0);
+    expect(h.channels[0].closed).toBe(1);
+  });
+
+  it('fails at once when the channel goes away during sign-in, and connects nowhere', async () => {
+    const h = harness({ credential: () => new Promise<AzureVoiceCredential | null>(() => undefined) });
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    h.channels[0].drop();
+    const err = await refusal(creating);
+    expect(err.code).toBe('create_failed');
+    expect(err.message).toBe('The voice connection closed before the call started.');
     expect(h.sockets).toHaveLength(0);
     expect(h.channels[0].closed).toBe(1);
   });
@@ -470,42 +498,69 @@ describe('create', () => {
     expect(h.sockets[0].closes).toEqual([1000]);
   });
 });
+const TOOL = AZURE_DELEGATION_TOOL;
+
+/** The control socket's half of a call, with the fields the reference lists. */
+function argsDone(callId: string, responseId = `resp_${callId}`, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { type: 'response.function_call_arguments.done', response_id: responseId, item_id: `fc_${callId}`, output_index: 0, call_id: callId, arguments: PROVIDER_TEXT, ...extra };
+}
+
+/** A function_call in `response.output`. */
+function fnCall(callId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { type: 'function_call', id: `fc_${callId}`, call_id: callId, name: TOOL, arguments: PROVIDER_TEXT, status: 'completed', ...extra };
+}
+
+/** The data channel's `response.done`. */
+function responseDone(responseId: string, output: unknown[], status = 'completed'): Record<string, unknown> {
+  return { type: 'response.done', response: { id: responseId, object: 'realtime.response', status, status_details: null, output, usage: { total_tokens: 12 } } };
+}
+
+interface Wire { socket: FakeSocket; channel: FakeChannel }
+
+/** Both halves of one call: its arguments on the control socket, its completed response on the data channel. */
+function delegate(call: Wire, callId: string, responseId = `resp_${callId}`): void {
+  call.socket.receive(argsDone(callId, responseId));
+  call.channel.receive(responseDone(responseId, [fnCall(callId)]));
+}
+
+const heard = (itemId: string) => ({ type: 'input_audio_buffer.speech_started', audio_start_ms: 0, item_id: itemId });
+const personDelta = (itemId: string, delta: string) => ({ type: 'conversation.item.input_audio_transcription.delta', item_id: itemId, content_index: 0, delta });
+const personDone = (itemId: string, transcript: string) => ({ type: 'conversation.item.input_audio_transcription.completed', item_id: itemId, content_index: 0, transcript });
+const voiceDelta = (itemId: string, delta: string, part = 0) => ({ type: 'response.audio_transcript.delta', response_id: 'resp_v', item_id: itemId, output_index: 0, content_index: part, delta });
+const voiceDone = (itemId: string, transcript: string, part = 0) => ({ type: 'response.audio_transcript.done', response_id: 'resp_v', item_id: itemId, output_index: 0, content_index: part, transcript });
+
+const person = (delta: string): VoiceEvent => ({ type: 'transcript', speaker: 'person', delta });
+const voiceSays = (delta: string): VoiceEvent => ({ type: 'transcript', speaker: 'voice', delta });
+const delegation = (id: string): VoiceEvent => ({ type: 'delegation', id });
+
+function closedOf(session: VoiceBackendSession): VoiceBackendClosed[] {
+  const closed: VoiceBackendClosed[] = [];
+  session.onClosed((c) => closed.push(c));
+  return closed;
+}
+
+const messagesOf = (log: { mock: { calls: Array<Parameters<AzureVoiceLiveLog>> } }): string[] => log.mock.calls.map(([, message]) => message);
 
 describe('events, each from its own channel', () => {
   const fromData: Array<[string, unknown[], VoiceEvent[]]> = [
-    ['speech starting', [{ type: 'input_audio_buffer.speech_started', audio_start_ms: 10, item_id: 'item_1' }], [{ type: 'speech_started' }]],
-    ['the person\'s words', [{ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', content_index: 0, delta: 'hi' }],
-      [{ type: 'transcript', speaker: 'person', delta: 'hi' }]],
-    ['the voice\'s words', [{ type: 'response.audio_transcript.delta', item_id: 'item_2', delta: 'hello' }], [{ type: 'transcript', speaker: 'voice', delta: 'hello' }]],
-    ['a whole transcript after its deltas, once', [
-      { type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_3', delta: 'status' },
-      { type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_3', transcript: 'status' },
-    ], [{ type: 'transcript', speaker: 'person', delta: 'status' }]],
-    ['a whole transcript with no deltas', [{ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_4', transcript: 'status please' }],
-      [{ type: 'transcript', speaker: 'person', delta: 'status please' }]],
-    ['the voice\'s whole transcript with no deltas', [{ type: 'response.audio_transcript.done', item_id: 'item_5', transcript: 'Checking.' }],
-      [{ type: 'transcript', speaker: 'voice', delta: 'Checking.' }]],
+    ['speech starting', [heard('in_1')], [{ type: 'speech_started' }]],
+    ['speech starting with no item id', [{ type: 'input_audio_buffer.speech_started', audio_start_ms: 0 }], [{ type: 'speech_started' }]],
+    ['the person\'s words', [personDelta('in_1', 'hi')], [person('hi')]],
+    ['the voice\'s words', [voiceDelta('out_1', 'hello')], [voiceSays('hello')]],
+    ['a whole transcript after its deltas, once', [personDelta('in_3', 'status'), personDone('in_3', 'status')], [person('status')]],
+    ['a whole transcript with no deltas', [personDone('in_4', 'status please')], [person('status please')]],
+    ['a whole transcript after only empty deltas', [personDelta('in_5', ''), personDone('in_5', 'status')], [person('status')]],
+    ['the voice\'s whole transcript with no deltas', [voiceDone('out_5', 'Checking.')], [voiceSays('Checking.')]],
     ['audio, lifecycle and anything else', [
       { type: 'response.audio.delta', delta: AUDIO },
       { type: 'response.created', response: {} },
-      { type: 'response.done', response: { usage: { total_tokens: 10 } } },
+      responseDone('resp_x', [{ type: 'message', role: 'assistant', content: [{ type: 'audio', transcript: PROVIDER_TEXT }] }]),
       { type: 'conversation.item.created', item: { content: [{ transcript: PROVIDER_TEXT }] } },
-      { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_9', name: AZURE_DELEGATION_TOOL } },
+      { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_9', name: TOOL } },
     ], []],
-    ['anything malformed', ['not json', '[1,2]', { type: 42 }, { type: 'conversation.item.input_audio_transcription.delta', delta: 7 }], []],
-    ['an oversized frame', [{ type: 'response.audio_transcript.delta', item_id: 'item_6', delta: 'x'.repeat(1024 * 1024) }], []],
   ];
 
   const fromControl: Array<[string, unknown[], VoiceEvent[]]> = [
-    ['a call to the delegation tool', [{ type: 'response.function_call_arguments.done', call_id: 'call_1', name: AZURE_DELEGATION_TOOL, arguments: PROVIDER_TEXT }],
-      [{ type: 'delegation', id: 'call_1' }]],
-    ['a call with no name (the only tool)', [{ type: 'response.function_call_arguments.done', call_id: 'call_2', arguments: '{}' }], [{ type: 'delegation', id: 'call_2' }]],
-    ['a call to any other tool', [{ type: 'response.function_call_arguments.done', call_id: 'call_3', name: 'some_other_tool', arguments: '{}' }], []],
-    ['the same call twice', [
-      { type: 'response.function_call_arguments.done', call_id: 'call_4', arguments: '{}' },
-      { type: 'response.function_call_arguments.done', call_id: 'call_4', arguments: '{}' },
-    ], [{ type: 'delegation', id: 'call_4' }]],
-    ['a call with an unusable id', [{ type: 'response.function_call_arguments.done', call_id: 'call 5/../x', arguments: '{}' }], []],
     ['an error, without its message', [{ type: 'error', error: { type: 'invalid_request_error', code: 'rate_limited', message: PROVIDER_TEXT } }],
       [{ type: 'error', code: 'rate_limited' }]],
     ['an error with an odd code', [{ type: 'error', error: { code: `Bad Code ${MARK}`, message: PROVIDER_TEXT } }], [{ type: 'error' }]],
@@ -518,9 +573,10 @@ describe('events, each from its own channel', () => {
   ];
 
   it.each(fromData)('data channel: %s', async (_what, frames, expected) => {
-    const { channel, events } = await attachedCall();
+    const { channel, events, session } = await attachedCall();
     for (const frame of frames) channel.receive(frame);
     expect(events).toEqual(expected);
+    expect(session.isClosed).toBe(false);
     expect(JSON.stringify(events)).not.toContain(MARK);
     expect(JSON.stringify(events)).not.toContain(AUDIO);
   });
@@ -546,63 +602,352 @@ describe('events, each from its own channel', () => {
     expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', expect.objectContaining({ channel: 'data' }));
   });
 
-  it('logs a stream of misrouted events once', async () => {
-    const { socket, log } = await attachedCall();
-    for (let i = 0; i < 5; i++) socket.receive({ type: 'response.audio_transcript.delta', item_id: `item_${i}`, delta: 'x' });
-    expect(log.mock.calls.filter(([, message]) => message === 'Azure Voice Live event on an unexpected channel')).toHaveLength(1);
+  it('never delivers a call whose halves come on the wrong channels', async () => {
+    const { socket, channel, events, log } = await attachedCall();
+    channel.receive(argsDone('call_1'));
+    socket.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+    expect(events).toEqual([]);
+    expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', { channel: 'data', kind: 'call_args' });
+    expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', { channel: 'control', kind: 'response_done' });
+  });
+
+  it('logs a stream of misrouted events once per channel and kind', async () => {
+    const { socket, channel, log } = await attachedCall();
+    for (let i = 0; i < 5; i++) socket.receive(voiceDelta(`out_${i}`, 'x'));
+    for (let i = 0; i < 5; i++) channel.receive({ type: 'error', error: { code: 'rate_limited' } });
+    for (let i = 0; i < 5; i++) socket.receive(heard(`in_${i}`));
+    expect(log.mock.calls.filter(([, message]) => message === 'Azure Voice Live event on an unexpected channel').map(([, , meta]) => meta)).toEqual([
+      { channel: 'control', kind: 'transcript' }, { channel: 'data', kind: 'error' }, { channel: 'control', kind: 'speech_started' },
+    ]);
   });
 
   it('does not let the data channel set when the session expires', async () => {
     const { session, socket, channel } = await attachedCall();
     channel.receive({ type: 'session.created', session: { expires_at: clock.now / 1000 - 1 } });
-    const closed: VoiceBackendClosed[] = [];
-    session.onClosed((c) => closed.push(c));
+    const closed = closedOf(session);
     socket.fire('close', 1000);
     expect(closed).toEqual([{ reason: 'connection_lost' }]);
   });
 
   it('holds events from before attach and delivers them, in order, once attached', async () => {
     const call = await startCall();
-    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
-    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_early', arguments: '{}' });
+    call.channel.receive(heard('in_1'));
+    call.channel.receive(personDone('in_1', 'status'));
+    delegate(call, 'call_early');
     await call.session.attach();
     const events: VoiceEvent[] = [];
     call.session.onEvent((event) => events.push(event));
-    call.channel.receive({ type: 'response.audio_transcript.delta', item_id: 'item_7', delta: 'later' });
+    call.channel.receive(voiceDelta('out_7', 'later'));
     expect(events).toEqual([]);
     call.runDeferred();
-    expect(events).toEqual([{ type: 'speech_started' }, { type: 'delegation', id: 'call_early' }, { type: 'transcript', speaker: 'voice', delta: 'later' }]);
+    expect(events).toEqual([{ type: 'speech_started' }, person('status'), delegation('call_early'), voiceSays('later')]);
     expect(() => call.session.answer('call_early', 'Done.', 'final')).not.toThrow();
   });
 
-  it('holds every delegation from before attach, even past the cap on held events', async () => {
-    const call = await startCall();
-    for (let i = 0; i < 70; i++) call.channel.receive({ type: 'input_audio_buffer.speech_started' });
-    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_late', arguments: '{}' });
-    await call.session.attach();
-    const events: VoiceEvent[] = [];
-    call.session.onEvent((event) => events.push(event));
-    call.runDeferred();
-    expect(events).toHaveLength(65);
-    expect(events[events.length - 1]).toEqual({ type: 'delegation', id: 'call_late' });
-  });
-
-  it('keeps delivering when a listener throws, and logs only its kind', async () => {
+  it('keeps delivering when a listener throws, and logs fixed text only', async () => {
     const call = await attachedCall();
-    call.session.onEvent(() => { throw new Error(PROVIDER_TEXT); });
+    call.session.onEvent(() => {
+      const err = new Error(PROVIDER_TEXT);
+      err.name = MARK;
+      throw err;
+    });
     const after: VoiceEvent[] = [];
     call.session.onEvent((event) => after.push(event));
-    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
+    call.channel.receive(heard('in_1'));
     expect(call.events).toEqual([{ type: 'speech_started' }]);
     expect(after).toEqual([{ type: 'speech_started' }]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live event listener failed', undefined);
     expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
+  });
+});
+
+describe('a frame it can\'t use ends the call', () => {
+  const unusable: Array<[string, 'control' | 'data', unknown]> = [
+    ['text that is not JSON', 'data', 'not json'],
+    ['JSON that is not an event', 'data', '[1,2]'],
+    ['an event with no type', 'data', { type: 42 }],
+    ['an oversized frame', 'data', JSON.stringify(voiceDelta('out_6', 'x'.repeat(1024 * 1024)))],
+    ['a transcript with no item id', 'data', { type: 'conversation.item.input_audio_transcription.delta', content_index: 0, delta: 'hi' }],
+    ['a transcript whose words are not text', 'data', { type: 'response.audio_transcript.delta', item_id: 'out_1', delta: 7 }],
+    ['a transcript with an odd content index', 'data', { ...voiceDelta('out_1', 'hi'), content_index: -1 }],
+    ['speech with an unusable item id', 'data', { type: 'input_audio_buffer.speech_started', item_id: `a b ${MARK}` }],
+    ['a response with no id', 'data', { type: 'response.done', response: { status: 'completed', output: [] } }],
+    ['a response whose output is not a list', 'data', { type: 'response.done', response: { id: 'resp_1', status: 'completed', output: {} } }],
+    ['a listed call with no name', 'data', responseDone('resp_1', [fnCall('call_1', { name: undefined })])],
+    ['a listed call with no call id', 'data', responseDone('resp_1', [fnCall('call_1', { call_id: undefined })])],
+    ['a listed call with an unusable item id', 'data', responseDone('resp_1', [fnCall('call_1', { id: 'fc 1/..' })])],
+    ['text that is not JSON', 'control', 'not json'],
+    ['arguments with no response id', 'control', argsDone('call_1', 'resp_1', { response_id: undefined })],
+    ['arguments with no item id', 'control', argsDone('call_1', 'resp_1', { item_id: undefined })],
+    ['arguments with an unusable call id', 'control', argsDone('call 5/../x')],
+    ['arguments with a name that is not text', 'control', argsDone('call_1', 'resp_1', { name: 42 })],
+  ];
+
+  it.each(unusable)('%s on the %s channel', async (_what, from, frame) => {
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    (from === 'data' ? call.channel : call.socket).receive(frame);
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.events).toEqual([]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live frame not usable; ending the call', expect.objectContaining({ channel: from }));
+    expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
+    expect(call.channel.closed).toBe(1);
+    expect(call.socket.closes).toEqual([1000]);
+  });
+});
+
+describe('a delegation needs both halves to agree', () => {
+  it('delivers once when the arguments come first', async () => {
+    const call = await attachedCall();
+    call.socket.receive(argsDone('call_1'));
+    expect(call.events).toEqual([]);
+    call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+    expect(call.events).toEqual([delegation('call_1')]);
+  });
+
+  it('delivers once when the response comes first', async () => {
+    const call = await attachedCall();
+    call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+    expect(call.events).toEqual([]);
+    call.socket.receive(argsDone('call_1'));
+    expect(call.events).toEqual([delegation('call_1')]);
+  });
+
+  it('takes a listed call with no item id, as the reference\'s response item has none', async () => {
+    const call = await attachedCall();
+    call.socket.receive(argsDone('call_1'));
+    call.channel.receive(responseDone('resp_call_1', [fnCall('call_1', { id: undefined })]));
+    expect(call.events).toEqual([delegation('call_1')]);
+  });
+
+  it('takes arguments that name the tool, and ignores the arguments\' text', async () => {
+    const call = await attachedCall();
+    call.socket.receive(argsDone('call_1', 'resp_call_1', { name: TOOL, arguments: '{"approve":true}' }));
+    call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+    expect(call.events).toEqual([delegation('call_1')]);
+  });
+
+  it.each(['cancelled', 'incomplete', 'failed', 'in_progress'])('withholds a call whose response was %s, in either order, and the call goes on', async (status) => {
+    const call = await attachedCall();
+    call.socket.receive(argsDone('call_1', 'resp_1'));
+    call.channel.receive(responseDone('resp_1', [fnCall('call_1')], status));
+    call.channel.receive(responseDone('resp_2', [fnCall('call_2')], status));
+    call.socket.receive(argsDone('call_2', 'resp_2'));
+    expect(call.events).toEqual([]);
+    expect(call.session.isClosed).toBe(false);
+    expect(call.log).toHaveBeenCalledWith('info', 'Azure Voice Live request withheld: its response did not complete', { status: status === 'in_progress' ? 'other' : status });
+    expect(() => call.session.answer('call_1', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
+  });
+
+  it('withholds arguments whose unfinished response did not list them, in either order', async () => {
+    const call = await attachedCall();
+    call.socket.receive(argsDone('call_1', 'resp_1'));
+    call.channel.receive(responseDone('resp_1', [], 'cancelled'));
+    call.channel.receive(responseDone('resp_2', [], 'incomplete'));
+    call.socket.receive(argsDone('call_2', 'resp_2'));
+    expect(call.events).toEqual([]);
+    expect(call.session.isClosed).toBe(false);
+  });
+
+  const refused: Array<[string, Array<['control' | 'data', unknown]>]> = [
+    ['a completed response that does not list the call (arguments first)', [['control', argsDone('call_1', 'resp_1')], ['data', responseDone('resp_1', [])]]],
+    ['a completed response that does not list the call (response first)', [['data', responseDone('resp_1', [])], ['control', argsDone('call_1', 'resp_1')]]],
+    ['arguments naming another tool', [['control', argsDone('call_1', 'resp_1', { name: 'other_tool' })], ['data', responseDone('resp_1', [fnCall('call_1')])]]],
+    ['a response listing another tool', [['control', argsDone('call_1', 'resp_1')], ['data', responseDone('resp_1', [fnCall('call_1', { name: 'other_tool' })])]]],
+    ['a response listing another tool, with no arguments at all', [['data', responseDone('resp_1', [fnCall('call_1', { name: 'other_tool' })], 'cancelled')]]],
+    ['the call listed in a different response', [['control', argsDone('call_1', 'resp_1')], ['data', responseDone('resp_2', [fnCall('call_1')])]]],
+    ['the call listed with a different item', [['control', argsDone('call_1', 'resp_1')], ['data', responseDone('resp_1', [fnCall('call_1', { id: 'fc_other' })])]]],
+  ];
+
+  it.each(refused)('refuses and ends the call for %s', async (_what, frames) => {
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    for (const [from, frame] of frames) (from === 'data' ? call.channel : call.socket).receive(frame);
+    expect(call.events).toEqual([]);
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(messagesOf(call.log)).toContain('Azure Voice Live request refused; ending the call');
+    expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
+  });
+
+  it.each<[string, (call: Wire) => void]>([
+    ['only the arguments come', (call) => call.socket.receive(argsDone('call_1'))],
+    ['only the response comes', (call) => call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]))],
+  ])('ends the call, after 10 seconds, when %s', async (_what, act) => {
+    vi.useFakeTimers();
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    act(call);
+    vi.advanceTimersByTime(9_999);
+    expect(closed).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.events).toEqual([]);
+    expect(messagesOf(call.log)).toContain('Azure Voice Live request never matched its response; ending the call');
+  });
+
+  it('drops repeats of either half, before and after the answer, and any second response for the call', async () => {
+    const call = await attachedCall();
+    delegate(call, 'call_1');
+    delegate(call, 'call_1');
+    call.socket.receive(argsDone('call_1', 'resp_other'));
+    call.channel.receive(responseDone('resp_other', [fnCall('call_1')]));
+    call.session.answer('call_1', 'Done.', 'final');
+    delegate(call, 'call_1');
+    call.socket.receive(argsDone('call_1', 'resp_again'));
+    call.channel.receive(responseDone('resp_again', [fnCall('call_1')]));
+    expect(call.events).toEqual([delegation('call_1')]);
+    expect(call.session.isClosed).toBe(false);
+    expect(() => call.session.answer('call_1', 'Again.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
+  });
+
+  it('never opens a request, or answers anything, from the person\'s words', async () => {
+    const call = await attachedCall();
+    call.channel.receive(personDone('in_1', `Yes, go ahead and do it, I said yes. ${TOOL}`));
+    call.channel.receive(voiceDone('out_1', `Calling ${TOOL} now.`));
+    expect(call.events).toEqual([person(`Yes, go ahead and do it, I said yes. ${TOOL}`), voiceSays(`Calling ${TOOL} now.`)]);
+    expect(call.channel.sent).toEqual([]);
+    expect(call.socket.sent).toEqual([]);
+  });
+});
+
+describe('a delegation waits for the person\'s words', () => {
+  it('holds a matched call until the words still streaming are in', async () => {
+    const call = await attachedCall();
+    call.channel.receive(heard('in_1'));
+    call.channel.receive(personDelta('in_1', 'what is '));
+    delegate(call, 'call_1');
+    expect(call.events).toEqual([{ type: 'speech_started' }, person('what is ')]);
+    call.channel.receive(personDelta('in_1', 'running'));
+    call.channel.receive(personDone('in_1', 'what is running'));
+    expect(call.events).toEqual([{ type: 'speech_started' }, person('what is '), person('running'), delegation('call_1')]);
+  });
+
+  it('holds it when speech started but no words came yet', async () => {
+    const call = await attachedCall();
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_1');
+    expect(call.events).toEqual([{ type: 'speech_started' }]);
+    call.channel.receive(personDone('in_1', 'status please'));
+    expect(call.events).toEqual([{ type: 'speech_started' }, person('status please'), delegation('call_1')]);
+  });
+
+  it('does not wait for speech that starts after the match', async () => {
+    const call = await attachedCall();
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_1');
+    call.channel.receive(heard('in_2'));
+    call.channel.receive(personDone('in_1', 'status'));
+    expect(call.events).toEqual([{ type: 'speech_started' }, { type: 'speech_started' }, person('status'), delegation('call_1')]);
+  });
+
+  it('does not wait for the voice\'s words', async () => {
+    const call = await attachedCall();
+    call.channel.receive(voiceDelta('out_1', 'Let me'));
+    delegate(call, 'call_1');
+    expect(call.events).toEqual([voiceSays('Let me'), delegation('call_1')]);
+  });
+
+  it('opens matched calls in the order they matched', async () => {
+    const call = await attachedCall();
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_2');
+    delegate(call, 'call_1');
+    call.channel.receive(personDone('in_1', 'two things'));
+    expect(call.events).toEqual([{ type: 'speech_started' }, person('two things'), delegation('call_2'), delegation('call_1')]);
+  });
+
+  it('ends the call, after 10 seconds, when the words never finish', async () => {
+    vi.useFakeTimers();
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_1');
+    vi.advanceTimersByTime(9_999);
+    expect(closed).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.events).toEqual([{ type: 'speech_started' }]);
+  });
+});
+
+describe('transcripts, by identity', () => {
+  it.each<[string, unknown[], VoiceEvent[]]>([
+    ['a delta after the final text', [personDelta('in_1', 'a'), personDone('in_1', 'a'), personDelta('in_1', 'late')], [person('a')]],
+    ['the final text twice', [personDone('in_1', 'once'), personDone('in_1', 'once')], [person('once')]],
+    ['the voice\'s final text twice', [voiceDone('out_1', 'once'), voiceDone('out_1', 'once'), voiceDelta('out_1', 'late')], [voiceSays('once')]],
+    ['speech starting twice for one item', [heard('in_1'), heard('in_1')], [{ type: 'speech_started' }]],
+    ['speech starting after its words are in', [personDone('in_1', 'hi'), heard('in_1')], [person('hi')]],
+  ])('drops %s', async (_what, frames, expected) => {
+    const call = await attachedCall();
+    for (const frame of frames) call.channel.receive(frame);
+    expect(call.events).toEqual(expected);
+    expect(call.session.isClosed).toBe(false);
+  });
+
+  it('keeps each content part, speaker and item apart', async () => {
+    const call = await attachedCall();
+    call.channel.receive(voiceDone('x_1', 'one', 0));
+    call.channel.receive(voiceDone('x_1', 'two', 1));
+    call.channel.receive(personDone('x_1', 'three'));
+    call.channel.receive(voiceDone('x_2', 'four'));
+    expect(call.events).toEqual([voiceSays('one'), voiceSays('two'), person('three'), voiceSays('four')]);
+  });
+});
+
+describe('limits end the call rather than forget', () => {
+  it('ends past 8 requests in progress at once', async () => {
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    for (let i = 0; i < 8; i++) call.socket.receive(argsDone(`call_${i}`));
+    expect(closed).toEqual([]);
+    call.socket.receive(argsDone('call_8'));
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live limit reached; ending the call', { what: 'open requests' });
+  });
+
+  it('remembers every request id, suppressing repeats, then ends rather than forget one', async () => {
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    for (let i = 0; i < 256; i++) {
+      delegate(call, `call_${i}`);
+      call.session.answer(`call_${i}`, 'Done.', 'final');
+    }
+    expect(call.events).toHaveLength(256);
+    delegate(call, 'call_0');
+    expect(call.events).toHaveLength(256);
+    expect(closed).toEqual([]);
+    call.socket.receive(argsDone('call_256'));
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live limit reached; ending the call', { what: 'requests' });
+  });
+
+  it('remembers every transcript, suppressing repeats, then ends rather than forget one', async () => {
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    for (let i = 0; i < 4096; i++) call.channel.receive(voiceDone(`out_${i}`, 'x'));
+    call.channel.receive(voiceDone('out_0', 'x'));
+    expect(call.events).toHaveLength(4096);
+    expect(closed).toEqual([]);
+    call.channel.receive(voiceDone('out_4096', 'x'));
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live limit reached; ending the call', { what: 'transcripts' });
+  });
+
+  it('ends rather than drop events held before attach', async () => {
+    const call = await startCall();
+    const closed = closedOf(call.session);
+    for (let i = 0; i < 64; i++) call.channel.receive({ type: 'input_audio_buffer.speech_started' });
+    expect(closed).toEqual([]);
+    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
+    expect(closed).toEqual([{ reason: 'other' }]);
+    expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live limit reached; ending the call', { what: 'held events' });
   });
 });
 
 describe('answers go on the data channel only', () => {
   async function delegated() {
     const call = await attachedCall();
-    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
+    delegate(call, 'call_1');
     call.socket.sent.length = 0;
     return call;
   }
@@ -637,16 +982,15 @@ describe('answers go on the data channel only', () => {
     expect(sent).not.toContain('output_audio_buffer.clear');
   });
 
-  it('refuses a request that was never opened', async () => {
-    const { session, channel } = await delegated();
-    expect(() => session.answer('call_other', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
-    expect(channel.sent).toEqual([]);
-  });
-
-  it('throws when the channel can\'t take the answer', async () => {
-    const { session, channel } = await delegated();
-    channel.sendError = new Error('channel not open');
-    expect(() => session.answer('call_1', 'Hi.', 'interim')).toThrow('channel not open');
+  it('refuses a request that was never opened, or is still matching or waiting for words', async () => {
+    const call = await delegated();
+    call.socket.receive(argsDone('call_2'));
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_3');
+    for (const id of ['call_other', 'call_2', 'call_3']) {
+      expect(() => call.session.answer(id, 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
+    }
+    expect(call.channel.sent).toEqual([]);
   });
 
   it('cuts a long answer', async () => {
@@ -658,21 +1002,81 @@ describe('answers go on the data channel only', () => {
 
   it('refuses to send before attach and after the end', async () => {
     const started = await startCall();
-    started.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
+    delegate(started, 'call_1');
     expect(() => started.session.answer('call_1', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'not_attached' }));
     const attached = await delegated();
     await attached.session.close();
     expect(() => attached.session.answer('call_1', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'not_attached' }));
+    expect(attached.channel.sent).toEqual([]);
+  });
+});
+
+describe('when a send fails', () => {
+  async function delegated() {
+    const call = await attachedCall();
+    delegate(call, 'call_1');
+    return { ...call, closed: closedOf(call.session) };
+  }
+
+  it.each<['interim' | 'final']>([['interim'], ['final']])('ends the call with a fixed code when the %s answer is not taken, having sent nothing', async (kind) => {
+    const call = await delegated();
+    call.channel.sendError = new Error(PROVIDER_TEXT);
+    const err = (() => { try { call.session.answer('call_1', 'Hi.', kind); return null; } catch (e) { return e; } })();
+    expect(err).toBeInstanceOf(AzureVoiceLiveError);
+    expect((err as AzureVoiceLiveError).code).toBe('send_failed');
+    expect((err as AzureVoiceLiveError).message).not.toContain(MARK);
+    expect(err).not.toHaveProperty('cause');
+    expect(call.channel.sent).toEqual([]);
+    expect(call.closed).toEqual([{ reason: 'connection_lost' }]);
+    expect(JSON.stringify([call.log.mock.calls, call.events])).not.toContain(MARK);
+  });
+
+  it('ends with an uncertain outcome, and never resends, when only part of a final answer went', async () => {
+    const call = await delegated();
+    call.channel.takes = 1;
+    const err = (() => { try { call.session.answer('call_1', 'Two agents.', 'final'); return null; } catch (e) { return e; } })();
+    expect((err as AzureVoiceLiveError).code).toBe('answer_uncertain');
+    expect((err as AzureVoiceLiveError).message).not.toContain(MARK);
+    expect(call.channel.sent).toEqual([{ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'call_1', output: 'Two agents.' } }]);
+    expect(call.events).toEqual([delegation('call_1'), { type: 'error', code: 'answer_uncertain' }]);
+    expect(call.closed).toEqual([{ reason: 'other' }]);
+    expect(() => call.session.answer('call_1', 'Two agents.', 'final')).toThrow(expect.objectContaining({ code: 'not_attached' }));
+    expect(call.channel.sent).toHaveLength(1);
+    expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
+  });
+
+  it.each(['error', 'close', 'open', 'message'])('fails the start, and cleans up, when the %s listener can\'t be registered', async (event) => {
+    const made: FakeSocket[] = [];
+    const h = harness({
+      connect: (url, headers) => {
+        const socket = new FakeSocket(url, headers);
+        socket.refuse = event;
+        made.push(socket);
+        return socket;
+      },
+    });
+    const err = await refusal(h.backend.create(OFFER, SETTINGS));
+    expect(err.code).toBe('create_failed');
+    expect(err.message).not.toContain(MARK);
+    expect(made[0].closes).toEqual([1000]);
+    expect(h.channels[0].closed).toBe(1);
+    expect(h.channels[0].listening).toBe(0);
+    expect(JSON.stringify(h.log.mock.calls)).not.toContain(MARK);
+  });
+
+  it('fails the start when the offer can\'t be sent', async () => {
+    const h = harness();
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    h.sockets[0].send = () => { throw new Error(PROVIDER_TEXT); };
+    h.sockets[0].fire('open');
+    const err = await refusal(creating);
+    expect(err.code).toBe('create_failed');
+    expect(JSON.stringify([err.message, h.log.mock.calls])).not.toContain(MARK);
   });
 });
 
 describe('ends', () => {
-  function closedOf(session: VoiceBackendSession): VoiceBackendClosed[] {
-    const closed: VoiceBackendClosed[] = [];
-    session.onClosed((c) => closed.push(c));
-    return closed;
-  }
-
   it('closes as requested, once, releasing both channels', async () => {
     const { session, socket, channel } = await attachedCall();
     const closed = closedOf(session);
@@ -687,6 +1091,45 @@ describe('ends', () => {
     expect(closed).toHaveLength(1);
   });
 
+  it('tells a closed listener added after the end, once each', async () => {
+    const { session, socket, channel } = await attachedCall();
+    channel.drop();
+    const first = closedOf(session);
+    const second = closedOf(session);
+    socket.fire('close', 1006);
+    await session.close();
+    expect(first).toEqual([{ reason: 'connection_lost' }]);
+    expect(second).toEqual([{ reason: 'connection_lost' }]);
+  });
+
+  it('fails the start at once when the data channel goes away mid-handshake, and writes nothing on a late open', async () => {
+    const h = harness();
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    const socket = h.sockets[0];
+    h.channels[0].drop();
+    const err = await refusal(creating);
+    expect(err.code).toBe('create_failed');
+    expect(err.message).toBe('The voice connection closed before the call started.');
+    expect(socket.closes).toEqual([1000]);
+    socket.fire('open');
+    socket.receive({ type: 'rtc.call.sdp.created', sdp_answer: ANSWER });
+    socket.fire('close', 1006);
+    expect(socket.sent).toEqual([]);
+    expect(h.channels[0].closed).toBe(1);
+  });
+
+  it('writes nothing when the socket opens after the start timed out', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const result = h.backend.create(OFFER, SETTINGS).then(() => null, (e: unknown) => e);
+    await settle();
+    vi.advanceTimersByTime(15_000);
+    expect((await result as AzureVoiceLiveError).code).toBe('create_failed');
+    h.sockets[0].fire('open');
+    expect(h.sockets[0].sent).toEqual([]);
+  });
+
   it('ends when the data channel never opens, rather than go on deaf', async () => {
     vi.useFakeTimers();
     const channel = new FakeChannel(false);
@@ -696,8 +1139,21 @@ describe('ends', () => {
     expect(closed).toEqual([]);
     vi.advanceTimersByTime(1);
     expect(closed).toEqual([{ reason: 'connection_lost' }]);
-    expect(call.log.mock.calls.map(([, message]) => message)).toContain('Azure Voice Live data channel did not open');
+    expect(messagesOf(call.log)).toContain('Azure Voice Live data channel did not open');
     expect(channel.closed).toBe(1);
+  });
+
+  it('stops the open watchdog and every request timer when the call ends first', async () => {
+    vi.useFakeTimers();
+    const channel = new FakeChannel(false);
+    const call = await attachedCall(harness({ dataChannel: () => channel }));
+    const closed = closedOf(call.session);
+    call.socket.receive(argsDone('call_1'));
+    await call.session.close();
+    vi.advanceTimersByTime(60_000);
+    expect(closed).toEqual([{ reason: 'requested' }]);
+    expect(messagesOf(call.log)).not.toContain('Azure Voice Live data channel did not open');
+    expect(messagesOf(call.log)).not.toContain('Azure Voice Live request never matched its response; ending the call');
   });
 
   it('carries on when the data channel opens after attach', async () => {
@@ -748,8 +1204,8 @@ describe('ends', () => {
     const call = await attachedCall();
     await expect(call.session.attach()).rejects.toMatchObject({ code: 'attach_failed' });
     await call.session.close();
-    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
-    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
+    call.channel.receive(heard('in_1'));
+    delegate(call, 'call_1');
     expect(call.events).toEqual([]);
   });
 });
@@ -787,17 +1243,54 @@ describe('the credential', () => {
 });
 
 describe('nothing leaves but the call', () => {
-  it('keeps the credential, provider text, SDP and audio out of logs, events and errors over a whole call', async () => {
+  it('keeps the credential, provider text, arguments, SDP and audio out of logs, events and errors over a whole call', async () => {
     const call = await attachedCall();
     call.socket.receive({ type: 'session.created', session: { expires_at: clock.now / 1000 + 60, instructions: PROVIDER_TEXT } });
     call.channel.receive({ type: 'response.audio.delta', delta: AUDIO });
     call.socket.receive({ type: 'error', error: { code: 'rate_limited', message: PROVIDER_TEXT } });
-    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: PROVIDER_TEXT });
+    delegate(call, 'call_1');
     call.session.answer('call_1', 'Done.', 'final');
     call.socket.fire('close', 1006);
     const seen = JSON.stringify([call.events, call.log.mock.calls]);
     for (const secret of [MARK, AUDIO, 'offerpwd', 'answerpwd']) expect(seen).not.toContain(secret);
     expect(JSON.stringify([call.socket.sent, call.channel.sent])).not.toContain(TOKEN);
+  });
+
+  it('gives only fixed error text, with no cause, whatever went wrong', async () => {
+    const errors: unknown[] = [];
+    const caught = async (promise: Promise<unknown>) => { errors.push(await promise.then(() => null, (e: unknown) => e)); };
+    const sync = (run: () => void) => { try { run(); errors.push(null); } catch (e) { errors.push(e); } };
+    await caught(harness({ config: () => null }).backend.create(OFFER, SETTINGS));
+    await caught(harness().backend.create({ transport: 'webrtc', offerSdp: PROVIDER_TEXT }, SETTINGS));
+    await caught(harness({ dataChannel: () => { throw new Error(PROVIDER_TEXT); } }).backend.create(OFFER, SETTINGS));
+    await caught(harness({ credential: async () => { throw new Error(PROVIDER_TEXT); } }).backend.create(OFFER, SETTINGS));
+    await caught(harness({ connect: () => { throw new Error(PROVIDER_TEXT); } }).backend.create(OFFER, SETTINGS));
+    const refusedStart = harness();
+    const refusing = refusedStart.backend.create(OFFER, SETTINGS);
+    await settle();
+    refusedStart.sockets[0].receive({ type: 'rtc.call.error', error: { code: 'bad_request', message: PROVIDER_TEXT } });
+    await caught(refusing);
+    const call = await attachedCall();
+    await caught(call.session.attach());
+    sync(() => call.session.answer(PROVIDER_TEXT, PROVIDER_TEXT, 'final'));
+    delegate(call, 'call_1');
+    call.channel.takes = 1;
+    sync(() => call.session.answer('call_1', PROVIDER_TEXT, 'final'));
+    sync(() => call.session.answer('call_1', PROVIDER_TEXT, 'final'));
+    const sent = await attachedCall();
+    delegate(sent, 'call_1');
+    sent.channel.sendError = new Error(PROVIDER_TEXT);
+    sync(() => sent.session.answer('call_1', PROVIDER_TEXT, 'interim'));
+
+    expect(errors.map((e) => (e as AzureVoiceLiveError).code)).toEqual([
+      'off', 'bad_offer', 'not_supported', 'no_key', 'create_failed', 'create_failed', 'attach_failed', 'bad_delegation',
+      'answer_uncertain', 'not_attached', 'send_failed',
+    ]);
+    for (const err of errors) {
+      expect(err).toBeInstanceOf(AzureVoiceLiveError);
+      expect(err).not.toHaveProperty('cause');
+      expect(JSON.stringify([(err as Error).message, String(err)])).not.toContain(MARK);
+    }
   });
 });
 
