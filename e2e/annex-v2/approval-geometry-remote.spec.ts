@@ -14,6 +14,7 @@ import * as path from 'path';
 import { installFakeClis, type FakeClis } from '../chat-fake-cli';
 import { chatFixturePath } from '../../src/main/orchestrators/adapters/testing/fake-cli';
 import { launchApp, type LaunchedApp } from '../launch';
+import { attachHandoffRefusalsOnFailure } from '../handoff-stage-diagnostics';
 import { closeAnnexApp, type AnnexAppRole } from './close-app';
 import { createDisposableProfile, type DisposableProfile } from '../app-profile';
 import { GeometryLog, originalSize, setWindowSize, WINDOW_SIZES } from '../approval-geometry';
@@ -28,6 +29,10 @@ let scratch: string | undefined;
 test.setTimeout(300_000);
 test.afterEach(async () => {
   const closed = await Promise.allSettled(apps.map((app) => closeAnnexApp(app, roles.get(app)!)));
+  await attachHandoffRefusalsOnFailure(test.info(), [
+    ...apps.map((app) => ({ label: roles.get(app) ?? 'app', userDataDir: app.userDataDir })),
+    ...profiles.map((profile, index) => ({ label: `profile-${index + 1}`, userDataDir: profile.userDataDir })),
+  ]);
   for (const result of closed) if (result.status === 'rejected') throw result.reason;
   apps.length = 0;
   for (const profile of profiles) profile.dispose();

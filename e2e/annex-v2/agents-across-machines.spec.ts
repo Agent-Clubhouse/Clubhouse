@@ -26,6 +26,7 @@ import { buildChatScript, writeChatScript } from '../../src/main/orchestrators/a
 import type { DeliveryFile } from '../../src/main/services/annex-delivery-store';
 import type { McpToolResult } from '../../src/main/services/clubhouse-mcp/types';
 import { launchApp, type LaunchedApp } from '../launch';
+import { attachHandoffRefusalsOnFailure } from '../handoff-stage-diagnostics';
 import { closeAnnexApp, type AnnexAppRole } from './close-app';
 import { assertDisposableProfile, createDisposableProfile, type DisposableProfile } from '../app-profile';
 import { untrackOpenApp } from '../e2e-cleanup';
@@ -114,6 +115,11 @@ test.afterEach(async () => {
     for (const result of closed) {
       if (result.status === 'rejected') errors.push(result.reason);
     }
+    await attachHandoffRefusalsOnFailure(info, [
+      ...(here ? [{ label: 'desk', userDataDir: here.userDataDir }] : []),
+      ...(there ? [{ label: 'studio', userDataDir: there.userDataDir }] : []),
+      ...profiles.map((profile, index) => ({ label: `profile-${index + 1}`, userDataDir: profile.userDataDir })),
+    ]);
     if (children.some((child) => !exited(child))) {
       errors.push(new Error('Fixture cleanup withheld because an owned desktop has not exited'));
     } else {

@@ -42,8 +42,10 @@ async function ensurePluginDataLocalGitignored(projectPath: string): Promise<voi
     let content = '';
     try {
       content = await fs.readFile(gitignorePath, 'utf-8');
-    } catch {
-      // File doesn't exist yet
+    } catch (err) {
+      // Only a missing file starts empty. Any other read failure skips the write,
+      // which would otherwise replace the whole .gitignore with this one line.
+      if (!isMissingFileError(err)) throw err;
     }
     if (content.includes(pattern)) return;
     const separator = content.length > 0 && !content.endsWith('\n') ? '\n' : '';

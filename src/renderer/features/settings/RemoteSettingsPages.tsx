@@ -373,7 +373,6 @@ export function RemoteOrchestratorSettingsView({ fingerprint, hostName, connecte
       )}
 
       <SettingsSection title="Local only settings">
-        <SettingsField label="Source control provider" help={remoteControlReason('app.orchestrators.source-control-provider', hostName)} disabled />
         <SettingsField label="Sleep idle chat agents after" help={remoteControlReason('app.orchestrators.chat-idle-timeout', hostName)} disabled />
       </SettingsSection>
     </SettingsPage>
