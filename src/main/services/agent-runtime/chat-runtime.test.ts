@@ -684,6 +684,69 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('retains the first remote input after clearContext with a reused provider turn ID', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      await withFederationInput({ ...remote, id: 'synthetic-old-session' }, () => runtime.sendMessage('synthetic old session input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      await runtime.clearContext();
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic new session input', { source: 'mcp' }));
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-reused-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([
+        { content: [{ type: 'text', text: 'synthetic old session input' }], delivery: 'prompt' },
+        { content: [{ type: 'text', text: 'synthetic new session input' }], delivery: 'prompt' },
+      ]);
+      const boundaries = transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended');
+      expect(boundaries.map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-reused-turn'], ['turn_ended', 'synthetic-reused-turn'],
+        ['turn_started', 'synthetic-reused-turn'], ['turn_ended', 'synthetic-reused-turn'],
+      ]);
+      expect(new Set(boundaries.map((event) => event.sessionId)).size).toBe(2);
+      const messages = transcript.filter((event) => event.type === 'user_message');
+      expect(messages).toHaveLength(2);
+      expect(new Set(messages.map((event) => event.data.messageId)).size).toBe(2);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it('does not let old activation prepare lineage after session replacement', async () => {
+    const { driver, runtime, activation, gate, cleanup, own, assertLive, cancelled } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const rollback = vi.fn(async () => {});
+    activation.mockImplementationOnce(async () => { entered(); await held.wait(); return rollback; });
+    try {
+      const sending = own(withFederationInput({ ...remote, id: 'synthetic-retired-session' }, () => runtime.sendMessage('synthetic retired input', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic retired activation', assertLive, cancelled);
+      await valueOf(own(runtime.clearContext()));
+      const next = await withFederationInput(remote, () => runtime.sendMessage('synthetic replacement input', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-replacement-turn', data: { trigger: 'prompt' } });
+      await flush();
+      held.release();
+      await expect(valueOf(sending)).rejects.toThrow('The original chat session changed before input dispatch.');
+      expect(rollback).toHaveBeenCalledTimes(1);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-replacement-turn').map((input) => input.messageId)).toEqual([next.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-replacement-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([{ content: [{ type: 'text', text: 'synthetic replacement input' }], delivery: 'prompt' }]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([next.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended').map((event) => [event.type, event.turnId])).toEqual([
+        ['turn_started', 'synthetic-replacement-turn'], ['turn_ended', 'synthetic-replacement-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
   it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
     const { driver, runtime, activation, cleanup } = await setup();
     try {

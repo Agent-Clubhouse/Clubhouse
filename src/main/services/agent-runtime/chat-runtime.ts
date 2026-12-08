@@ -370,7 +370,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const resumedInputs = !mission ? captureFederationInputs() : [];
     if (resumedInputs.length) {
       await activateLocalCausalInput(this.agentId, resumedInputs);
-      prepareFederationInputs(this.agentId, resumedInputs);
+      prepareFederationInputs(this.agentId, resumedInputs, 'prompt', this.sessionId);
     }
     await this.openSession(this.opts.resumeNativeSessionId);
     if (mission && (typeof mission !== 'string' || mission.trim() !== '')) {
@@ -1273,6 +1273,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     opts.beforeInput?.();
     const session = this.requireSession();
     const owner = this.submissionOwner;
+    const submissionSessionId = this.sessionId;
     const federationInputs = captureFederationInputs();
     this.receivedInput = true;
     const blocks: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
@@ -1384,9 +1385,17 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.pendingTrace === traceContext) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       throw error;
     }
+    if (this.ended || this.session !== session || owner !== this.submissionOwner) {
+      try { await rollbackAssignment(); }
+      finally {
+        if (pending) this.pendingTurns.delete(pending);
+        this.forgetReserved(pending);
+      }
+      throw new Error('The original chat session changed before input dispatch.');
+    }
     const atGeneration = this.observedTurnStarts;
     const preparedDuringTurn = this.turnId !== undefined;
-    const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
+    const federation = prepareFederationInputs(this.agentId, federationInputs, wanted, submissionSessionId);
     try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
     catch (error) {
       // Not sent: the transcript waits for the next message.
@@ -1639,6 +1648,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     // prompt has started. Dispatch must not replace that prompt's provenance.
     if (!session.sendWithReceipt && this.receiptlessStarts.size > 0) return;
     const owner = this.submissionOwner;
+    const submissionSessionId = this.sessionId;
     const next = this.queued.shift();
     if (!next) return;
     this.pendingDispatch = next;
@@ -1689,7 +1699,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.reserveTurn(session, owner, pending);
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
-        federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
+        if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before queued input dispatch.');
+        federation = prepareFederationInputs(this.agentId, next.federationInputs ?? [], 'prompt', submissionSessionId);
         const voiceContext = next.voiceContext?.length ? voiceCallBlocks(next.voiceContext) : [];
         const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
         for (const context of federation) context?.accepted(delivered);
@@ -1894,6 +1905,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTurns.clear();
       this.receiptlessStarts.clear();
       this.reservedInputs.clear();
+      this.turnInputs.clear();
       this.turnTrace = undefined;
       this.turnId = undefined;
       this.turnStartedAt = null;
