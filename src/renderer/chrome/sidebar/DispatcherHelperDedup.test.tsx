@@ -179,6 +179,7 @@ function enableLocalDispatcher() {
 }
 
 beforeEach(() => {
+  vi.spyOn(Date, 'now').mockReturnValue(NOW);
   localStorage.clear();
   useAgentDetailsStore.setState({ open: false, focus: null });
   useUIStore.setState({ explorerTab: 'agents', projectExplorerTab: {}, dispatcherOpen: false, activeHostId: null });
@@ -389,7 +390,7 @@ describe('Dispatcher controller helper deduplication, shared ARIA tree, rail and
     act(() => {
       useChatStore.setState({
         agents: {
-          'helper-debug': { ...createChatViewState('helper-debug'), state: 'working', turnStartedAt: NOW },
+          'helper-debug': { ...createChatViewState('helper-debug'), state: 'running', turnStartedAt: NOW },
         },
       });
     });
