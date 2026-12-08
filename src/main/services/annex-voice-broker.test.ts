@@ -538,6 +538,7 @@ describe('resume after a network switch', () => {
   it('replaces a live session atomically: not busy, the old one ends replaced, the same Dispatcher chat', async () => {
     const env = setup();
     const first = await okStart(env);
+    await advance(5 * 60_000);
     const second = await okStart(env, PHONE, { resumeOf: first.sessionId });
     expect(second.sessionId).not.toBe(first.sessionId);
     expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId: first.sessionId, reason: 'replaced' }]);
@@ -547,6 +548,9 @@ describe('resume after a network switch', () => {
     expect(second.expiresAt).toBe(first.expiresAt);
     // Both calls were bridged to the one Dispatcher port: its chat (and its context) is the same.
     expect(env.port.port.onDispatcherEvent).toHaveBeenCalledTimes(2);
+    // And the cap still ends the chain on time.
+    await advance(VOICE_BROKER_LIMITS.lifetimeMs - 5 * 60_000);
+    expect(ended(env).at(-1)).toEqual({ type: 'voice.ended', sessionId: second.sessionId, reason: 'lifetime_cap' });
   });
 
   it('is not charged to the start limit, and has its own', async () => {
