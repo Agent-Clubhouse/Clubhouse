@@ -52,7 +52,7 @@ import { appLog } from './log-service';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
-  voiceBrokerRefusal,
+  isVoiceBrokerHeartbeat, voiceBrokerRefusal,
   type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
@@ -168,10 +168,13 @@ export interface AnnexVoiceBroker {
   /** The per-Dispatcher block of GET /api/v1/mobile/voice/catalog. Advisory; computed fresh. */
   availability(caller: VoiceBrokerCaller): VoiceBrokerResult<VoiceBrokerAvailability>;
   /**
-   * The device was heard from on its paired event connection (its voice
-   * ping, or any authenticated request). Not a route of its own.
+   * A `voice.heartbeat` frame (VoiceBrokerHeartbeat) arrived from this caller
+   * on its paired event connection. Not a route of its own, and never
+   * answered: a malformed frame, an unknown or ended session, another
+   * device's or pairing's session, or a seq not above the last one is
+   * silently ignored.
    */
-  heartbeat(caller: VoiceBrokerCaller): void;
+  heartbeat(caller: VoiceBrokerCaller, frame: unknown): void;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
   onDeviceRevoked(deviceId: string): Promise<void>;
   /** This host is going to sleep: every call ends. */
@@ -209,6 +212,8 @@ interface Call {
   /** Last ping from the caller, and last sign of media from the backend (wall ms). */
   lastPing: number;
   lastMedia: number;
+  /** The highest heartbeat seq counted for this session (0 before the first). */
+  lastSeq: number;
   /** The turn being said, not yet handed to the call log. */
   turn: { at: string; speaker: 'person' | 'voice'; text: string } | null;
   /** Call-log writes for this call, in order. */
@@ -611,6 +616,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       chainId: old ? old.chainId : id,
       lastPing: now(),
       lastMedia: now(),
+      lastSeq: 0,
       turn: null,
       logged: Promise.resolve(),
     };
@@ -853,9 +859,15 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     };
   }
 
-  function heartbeat(caller: VoiceBrokerCaller): void {
-    if (!isCaller(caller)) return;
-    for (const call of active()) if (sameBinding(call.caller, caller)) call.lastPing = now();
+  function heartbeat(caller: VoiceBrokerCaller, frame: unknown): void {
+    if (disposed || !isCaller(caller) || !isVoiceBrokerHeartbeat(frame)) return;
+    const call = calls.get(frame.sessionId);
+    // Unknown, ended, or another device's or pairing's session: ignored alike, never answered.
+    if (!call || call.state === 'ended' || !sameBinding(call.caller, caller)) return;
+    if (authorize(caller)) return;
+    if (frame.seq <= call.lastSeq) return;
+    call.lastSeq = frame.seq;
+    call.lastPing = now();
   }
 
   async function onDeviceRevoked(deviceId: string): Promise<void> {

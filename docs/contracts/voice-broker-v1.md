@@ -53,9 +53,10 @@ record, never from the body or the path.
 | `GET /session/{id}/transcript?cursor=` | `transcript(caller, {sessionId, cursor?})` | `VoiceBrokerTranscriptPage` ([§8](#retrieval)) |
 | `GET /catalog` | `availability(caller)` for the per-Dispatcher block | see [§10](#catalog) |
 
-- **Heartbeat.** The caller pings over the existing paired event
-  connection, and the server calls `heartbeat(caller)` for each ping. There
-  is no endpoint of its own. See [§7](#heartbeat).
+- **Heartbeat.** The caller sends a `voice.heartbeat` frame over the
+  existing paired event connection, and the server passes each one to
+  `heartbeat(caller, frame)`. There is no endpoint of its own. See
+  [§7](#heartbeat).
 - **Server hooks.** The server also calls `onDeviceRevoked(deviceId)` on
   unpair, revoke or re-pair, and `onSuspend()` when the host goes to
   sleep. It calls `recheck()` after experimental settings are saved and
@@ -178,10 +179,39 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
 <a id="heartbeat"></a>
 ## 7. Heartbeat and media observation
 
-- **Heartbeat**: the caller sends a ping over the existing paired Annex
-  event connection at least every **15 s** while a call is on. Any ping
-  from the call's device AND pairing incarnation counts. Pings from
-  another device or pairing are ignored.
+- **Heartbeat frame** (`VoiceBrokerHeartbeat`, guard
+  `isVoiceBrokerHeartbeat`, in `src/shared/voice-broker.ts`):
+
+  ```ts
+  { type: 'voice.heartbeat', sessionId: string, seq: number }
+  ```
+
+  - It has exactly these three keys. There is no media, SDP, IP or device
+    data, and any extra key makes the frame malformed.
+  - It goes **caller → host**, as a message on the existing paired Annex
+    event connection that already carries the host's `voice.*` events to
+    the caller. The server unwraps its own envelope and hands the frame
+    object to `heartbeat(caller, frame)`, with the caller taken from the
+    connection's pairing record. It is not an HTTP request.
+  - The caller sends one at least every **15 s** while a call is on,
+    starting right after `POST /session` answers.
+  - `seq` is an integer from **1** up to 2^31 − 1 that goes up by one for
+    each frame. It is **per session**: a resume returns a new `sessionId`,
+    and its `seq` starts again at 1.
+  - The host **never answers** a heartbeat. The caller learns that a call
+    ended only from `voice.ended`.
+- **Host handling.** A frame counts only when all of these hold:
+  - it is well-formed;
+  - its session is known and not ended;
+  - the session belongs to the sending connection's device AND pairing
+    incarnation;
+  - the device still has its grant;
+  - its `seq` is greater than the last one counted for that session. Gaps
+    are fine; a repeated or older `seq` is ignored.
+
+  Anything else is silently ignored, all in the same way: unknown
+  sessions, another device's or pairing's session, malformed frames and
+  stale seqs. Nothing is logged with the frame's contents.
 - **Media observation**: any event from the backend on the host's control
   connection counts as media activity: a transcript delta, a mode change,
   a usage report, speech start or a delegation. GPT-Live in standby sends
@@ -281,14 +311,15 @@ Then the broker sends `voice.summary_ready {sessionId, messageId}`.
 <a id="catalog"></a>
 ## 10. Catalog and selection
 
-`GET /api/v1/mobile/voice/catalog` returns:
+`GET /api/v1/mobile/voice/catalog` returns 200 with
+`{providers: [...], availability: VoiceBrokerAvailability}`. The two parts are:
 
 - `providers: [{id, name, available, reason?, voices: [{id, label?, detail?}], defaultVoice}]`.
   These are reviewed IDs only. GPT-Live 1.1 has the 38 voice IDs in
   OpenAI's live create reference, and the default is `marin`. The data is
   owned by mbp-voice-settings (the desktop catalog), so the broker doesn't
   duplicate it.
-- The per-Dispatcher block from `availability(caller)`:
+- `availability`, the host Dispatcher's block from `availability(caller)`:
   `{dispatcherId, voice: {enabled, provider, providerAvailable,
   allowPairedCalls, disclosureVersion, reasons}}`.
   - `reasons` ⊆ `voice_off`, `calls_from_devices_off`, `key_missing`,
@@ -296,10 +327,24 @@ Then the broker sends `voice.summary_ready {sessionId, messageId}`.
   - It is computed on the host and read fresh each time, never kept as a
     flag on the caller.
   - It is **advisory**: `POST /session` enforces everything again.
-  - An unpaired caller is refused with `not_paired` and learns nothing
-    about the host.
+  - An unpaired caller gets 401 `{code: 'not_paired', message}` for the
+    whole route, with no providers and no availability, and learns nothing
+    about the host. A paired device without a voice grant gets 200, with
+    `not_allowed` in `reasons`.
   - `disclosure_required` is the caller's to show: it compares its
     accepted version with `disclosureVersion`.
+  - **Why this reason set** (accepted 2026-12-07):
+    - `not_paired` is never a reason, because an unpaired caller gets the
+      route's `not_paired` refusal instead of a body.
+    - `disclosure_required` is never a reason, because the host can't know
+      at read time which version the caller's person accepted. The caller
+      derives it from `disclosureVersion`.
+    - `voice_off` on `POST /session` covers both the flag and the host
+      setting. The catalog splits the setting out as
+      `calls_from_devices_off`, so a caller can say which one is off.
+    - `dispatcher_off` and `not_allowed` are the same codes as their POST
+      refusals.
+    - Callers show these reasons as they are and never infer them locally.
 
 **Selection.** `POST /session` takes an optional `voiceId` for **this call
 only**. The host's saved default for the next call doesn't change. An
