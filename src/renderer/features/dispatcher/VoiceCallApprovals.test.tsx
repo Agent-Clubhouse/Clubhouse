@@ -294,6 +294,22 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[CHAT].pendingPermissions.map((p) => p.requestId)).toEqual(['req_1']);
   });
 
+  it('muted with the call screen hidden: the bar offers Unmute, which sends audio again without the screen', async () => {
+    await startCall();
+    const [track] = main.tracks();
+    expect(screen.queryByTestId('voice-unmute')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('voice-call-mute'));
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(screen.getByTestId('voice-mic-indicator')).toHaveTextContent('Microphone on, muted');
+    fireEvent.click(screen.getByTestId('voice-unmute'));
+    expect(track.enabled).toBe(true);
+    expect(screen.queryByTestId('voice-unmute')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('voice-call-overlay')).not.toBeInTheDocument();
+    expect(track.readyState).toBe('live');
+    expect(main.stopSession).not.toHaveBeenCalled();
+    expect(respondPermission).not.toHaveBeenCalled();
+  });
+
   it('Hang up ends the call and leaves the approval pending', async () => {
     await startCall();
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));

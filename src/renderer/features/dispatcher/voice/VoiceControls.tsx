@@ -181,6 +181,10 @@ function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () 
           {muted ? 'Microphone on, muted' : 'Microphone on'}
         </span>
       )}
+      {/* Muted with the call screen hidden: unmuting doesn't need the screen back. */}
+      {micLive && muted && shown === 'hidden' && (
+        <Button kind="quiet" onClick={() => setMuted(false)} data-testid="voice-unmute">Unmute</Button>
+      )}
       {shownError && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{shownError}</span>}
       {usage && (
         <span className="ml-auto text-xs text-ctp-subtext0 tabular-nums" data-testid="voice-usage">
