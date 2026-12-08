@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FEDERATED_REQUEST_LIMITS } from '../../shared/dispatcher-federation-requests';
 import { CHAT_CONTRACT_VERSION, type ChatEventDraft } from '../../shared/chat';
 import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
@@ -280,6 +281,82 @@ describe('runtime-delivered federation ancestry', () => {
       expect(requireKnownFederationTurnInputs(agentId)).toEqual([]);
       expect(current).toThrow('The causal input session changed');
     } finally { stop(); }
+  });
+
+  it.each(['older-separate', 'coalesced-debt'])('recovers only the proven contribution after %s, never an unresolved sibling', () => {
+    const context = createFederationTurnContext();
+    // Both provider histories expose the same starts; neither names the
+    // pending local inputs. Their unknown message ownership remains sticky.
+    context.unknownInputOwnership(); context.start(); context.end();
+    const refused = context.prepare(input('synthetic-refusal'));
+    context.unknownInputOwnership();
+    refused.refused(); // A generic transport rejection has no non-submission proof.
+    expect(context.ancestryKnown()).toBe(false);
+    context.start(); context.end();
+    expect(context.ancestryKnown()).toBe(false);
+    refused.notSubmitted();
+    expect(context.ancestryKnown()).toBe(true);
+    const first = context.prepare(input('synthetic-correlated-steer'));
+    // Repeated causal IDs still represent distinct accepted contributions.
+    const sibling = context.prepare(input('synthetic-correlated-steer'), 'queued', true);
+    context.unknownInputOwnership();
+    context.start();
+    first.accepted('steer'); // Exact handle + matching observed generation.
+    expect(context.ancestryKnown()).toBe(false);
+    sibling.notSubmitted();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs().map(request => request.id)).toEqual(['synthetic-correlated-steer']);
+    context.end(); context.start();
+    expect(context.inputs()).toEqual([]);
+    expect(context.ancestryKnown()).toBe(true);
+    const stale = context.prepare(input('synthetic-stale-steer'), 'queued');
+    context.unknownInputOwnership();
+    context.end(); context.start(); context.end(); context.start();
+    stale.accepted('steer'); // A later generation cannot claim this input.
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.inputs()).toEqual([]);
+  });
+
+  it('expires captured causal authority exactly, with siblings and late settlements unable to extend it', () => {
+    let clock = 1000;
+    const context = createFederationTurnContext(() => clock);
+    context.unknownInputOwnership();
+    const request = { ...input('synthetic-expiring'), expiresAt: 1100 };
+    const first = context.prepare(request);
+    const second = context.prepare({ ...input('synthetic-later-expiring'), expiresAt: 1200 }, 'queued', true);
+    context.unknownInputOwnership(); context.start(); context.end();
+    request.expiresAt = 9000; // Caller mutation cannot change the captured contract.
+    clock = 1099; expect(context.ancestryKnown()).toBe(false);
+    clock = 1100; expect(context.ancestryKnown()).toBe(false); // Second parent is still live.
+    first.accepted('queued');
+    clock = 1199; expect(context.ancestryKnown()).toBe(false);
+    clock = 1200; expect(context.ancestryKnown()).toBe(true);
+    second.accepted('prompt'); first.accepted('queued'); first.accepted('steer');
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
+    context.start();
+    expect(context.inputs()).toEqual([]);
+    const unresolved = context.prepare(input('synthetic-without-contractual-expiry'));
+    context.unknownInputOwnership(); unresolved.refused();
+    clock += FEDERATED_REQUEST_LIMITS.ttl * 2;
+    context.start(); context.end();
+    expect(context.ancestryKnown()).toBe(false);
+    unresolved.notSubmitted();
+    expect(context.ancestryKnown()).toBe(true);
+  });
+
+  it('retains a bounded overflow lifetime without treating map eviction as recovery', () => {
+    let clock = 1000;
+    const context = createFederationTurnContext(() => clock);
+    context.unknownInputOwnership();
+    for (let i = 0; i <= FEDERATED_REQUEST_LIMITS.queued; i++) {
+      context.prepare({ ...input(`synthetic-overflow-${i}`), expiresAt: i === 0 ? 1300 : 1100 }, 'queued', true).accepted('queued');
+    }
+    context.start(); context.end();
+    clock = 1100; expect(context.ancestryKnown()).toBe(false);
+    clock = 1299; expect(context.ancestryKnown()).toBe(false);
+    clock = 1300; expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
   });
 
   it('does not leave input metadata on long-lived async tasks created during a wake', async () => {

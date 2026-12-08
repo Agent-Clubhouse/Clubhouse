@@ -91,9 +91,9 @@ describe('generic coalesced submission ownership (#5187)', () => {
       .map((event) => [event.type, event.turnId])).toEqual(turns);
   }
 
-  async function setup() {
+  async function setup(now?: () => number) {
     const driver = new FakeChatDriver('claude_stream_json', 'claude-code', nativeQueue);
-    const { runtime } = makeRuntime(driver);
+    const { runtime } = makeRuntime(driver, now ? { now } : {});
     const stopTracking = startFederationTurnTracking(runtime.agentId);
     let live = true;
     let cancel!: () => void;
@@ -1347,7 +1347,10 @@ describe('generic coalesced submission ownership (#5187)', () => {
   });
 
   it.each(['older-separate', 'coalesced-debt'].flatMap((history) => [false, true].map((late) => ({ history, late }))))('keeps indistinguishable local histories unattributed (%o)', async ({ history, late }) => {
-    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    let clock = Date.now();
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup(() => clock);
+    const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    restoreOnCleanup(() => clockSpy.mockRestore());
     const held = gate();
     let entered!: () => void;
     const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
@@ -1415,7 +1418,26 @@ describe('generic coalesced submission ownership (#5187)', () => {
         ['turn_started', 'synthetic-indistinguishable-U'], ['turn_ended', 'synthetic-indistinguishable-U'],
         ['turn_started', 'synthetic-indistinguishable-V'], ['turn_ended', 'synthetic-indistinguishable-V'],
       ]);
-      const foreign = await withFederationInput(remote, () => runtime.sendMessage('synthetic uncertain remote ancestry', { source: 'mcp' }));
+      const failure = new Error('synthetic refused before driver dispatch');
+      let checks = 0;
+      const beforeWrites = driver.last.sent.length;
+      await expect(withFederationInput({ ...remote, id: 'synthetic-proven-unsent', expiresAt: clock + 50 },
+        () => runtime.sendMessage('synthetic proven unsent input', { source: 'mcp', beforeInput: () => {
+          if (++checks === 2) throw failure;
+        } }))).rejects.toBe(failure);
+      expect(checks).toBe(2);
+      expect(driver.last.sent).toHaveLength(beforeWrites);
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const ambiguousRejection = new Error('synthetic ambiguous driver rejection');
+      spy.mockRejectedValueOnce(ambiguousRejection);
+      await expect(withFederationInput({ ...remote, id: 'synthetic-ambiguous-rejection', expiresAt: clock + 50 },
+        () => runtime.sendMessage('synthetic ambiguous rejected input', { source: 'mcp' }))).rejects.toBe(ambiguousRejection);
+      expect(driver.last.sent).toHaveLength(beforeWrites);
+      expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      const expiresAt = clock + 100;
+      const foreign = await withFederationInput({ ...remote, expiresAt }, () => runtime.sendMessage('synthetic uncertain remote ancestry', { source: 'mcp' }));
       const actualOwner = nativeQueue.shift();
       expect(actualOwner).toBe(history === 'older-separate' ? 'synthetic newer M' : 'synthetic uncertain remote ancestry');
       if (actualOwner === undefined) throw new Error('Synthetic provider has no accepted ancestry input');
@@ -1430,9 +1452,28 @@ describe('generic coalesced submission ownership (#5187)', () => {
       const ordinary = await runtime.sendMessage('synthetic ordinary input remains allowed', { source: 'user' });
       expect(ordinary.delivery).toBe('steer');
       expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      const sibling = await withFederationInput({ ...remote, id: 'synthetic-later-parent', expiresAt: expiresAt + 100 },
+        () => runtime.sendMessage('synthetic later-expiring remote', { source: 'mcp', delivery: 'queued' }));
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-uncertain-ancestry', data: { stopReason: 'end_turn' } });
       await flush();
-      for (const id of [foreign.messageId, ordinary.messageId]) expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === id)).toHaveLength(1);
+      const unknownCount = runtime.getPendingWorkDiagnostic().pendingTurnsCount;
+      const physicalWrites = driver.last.sent.length;
+      expect(unknownCount).toBeGreaterThan(0);
+      for (const at of [expiresAt - 1, expiresAt, expiresAt + 99]) {
+        clock = at;
+        expect(() => requireKnownFederationTurnInputs(runtime.agentId)).toThrow('Causal input ancestry is unknown');
+      }
+      clock = expiresAt + 100;
+      expect(requireKnownFederationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(federationAncestryKnown(runtime.agentId)).toBe(true);
+      // Contractual authority expiry does not establish membership, consume
+      // accepted input, or claim execution completion in either history.
+      expect(runtime.getTurnInputs('synthetic-uncertain-ancestry')).toEqual([]);
+      expect(runtime.getCurrentTurnSources().size).toBe(0);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(unknownCount);
+      expect(runtime.hasPendingWork()).toBe(true);
+      expect(driver.last.sent).toHaveLength(physicalWrites);
+      for (const id of [foreign.messageId, ordinary.messageId, sibling.messageId]) expect(transcript.filter((event) => event.type === 'user_message' && event.data.messageId === id)).toHaveLength(1);
       await runtime.clearContext();
       const known = await withFederationInput({ ...remote, id: 'synthetic-known-after-reset' }, () => runtime.sendMessage('synthetic single owner after reset', { source: 'voice' }));
       driver.last.emit({ type: 'turn_started', turnId: 'synthetic-known-after-reset', data: { trigger: 'prompt' } });
