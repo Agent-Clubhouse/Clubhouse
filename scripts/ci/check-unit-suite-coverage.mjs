@@ -65,6 +65,11 @@ export const expectedHeavy = {
     'io:src/main/services/read-only-repository-changes.git.test.ts',
     'main:src/main/services/annex-agent-calls.test.ts',
     'main:src/main/services/framebriar/feedback-service.sdk.test.ts',
+    'main:src/main/services/group-project-network-authors.sim.test.ts',
+    'main:src/main/services/group-project-network-catch-up.sim.test.ts',
+    'main:src/main/services/group-project-network-copies.sim.test.ts',
+    'main:src/main/services/group-project-network-outbox.sim.test.ts',
+    'main:src/main/services/group-project-network-write-authority.sim.test.ts',
     'main:src/main/services/group-project-network.sim.test.ts',
   ],
   producer: [
