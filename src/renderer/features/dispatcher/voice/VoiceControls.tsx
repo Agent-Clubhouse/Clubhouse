@@ -24,6 +24,8 @@ interface Props {
    * them. `showChat` hides the call screen (the call goes on).
    */
   approvals?: (showChat: () => void) => ReactNode;
+  /** Told when the call screen comes up or goes, so the view can make what is behind it inert. Keep it stable. */
+  onScreenChange?: (up: boolean) => void;
   /** Tests only: the call screen's level meter and Reduce Motion. */
   levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
@@ -85,7 +87,7 @@ function useVoiceUsage(phase: VoicePhase): VoiceUsageToday | null {
   return usage;
 }
 
-type ScreenProps = Pick<Props, 'approvals' | 'levelDeps' | 'reducedMotion'>;
+type ScreenProps = Pick<Props, 'approvals' | 'onScreenChange' | 'levelDeps' | 'reducedMotion'>;
 
 /**
  * Whether the call screen shows: from the start of a call until the person
@@ -95,8 +97,8 @@ type ScreenState = 'closed' | 'shown' | 'hidden' | 'ended';
 
 function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () => VoiceCallDeps; poppedOut: boolean; disclosure?: VoiceDisclosureStore; screen: ScreenProps }) {
   const audio = useRef<HTMLAudioElement | null>(null);
-  const { state, start, stop: stopCall } = useVoiceCall(deps ?? (() => browserVoiceDeps(() => audio.current)));
-  const { phase, micLive, error, mode, remote } = state;
+  const { state, start, stop: stopCall, setMuted } = useVoiceCall(deps ?? (() => browserVoiceDeps(() => audio.current)));
+  const { phase, micLive, muted, error, mode, remote } = state;
 
   const [shown, setShown] = useState<ScreenState>('closed');
   const [callSince, setCallSince] = useState(0);
@@ -117,6 +119,14 @@ function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () 
     }
   }, [phase]);
   const stop = () => { hungUp.current = true; stopCall(); };
+  // While the call screen is up, everything behind it is inert (the view's chat, this bar): Tab stays on the screen.
+  const screenUp = shown === 'shown' || shown === 'ended';
+  const onScreenChange = screen.onScreenChange;
+  useEffect(() => {
+    onScreenChange?.(screenUp);
+  }, [screenUp, onScreenChange]);
+  // Going away with the screen up: what was behind it comes back.
+  useEffect(() => () => onScreenChange?.(false), [onScreenChange]);
   const hide = () => {
     setShown('hidden');
     requestAnimationFrame(() => showCall.current?.focus());
@@ -153,6 +163,8 @@ function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () 
   const shownError = disclosureError ?? error;
   return (
     <div className="flex flex-shrink-0 items-center gap-3 px-7 py-1.5 border-b border-surface-0" data-testid="voice-controls">
+      {/* Under the call screen the bar can't be reached: the screen has its own hang-up and microphone indicator. */}
+      <div className="contents" inert={screenUp} data-testid="voice-bar">
       {poppedOut && <span className="text-xs text-ctp-subtext0" data-testid="voice-popout-note">What you say shows in the Dispatcher&apos;s own window.</span>}
       {phase === 'idle' ? (
         <Button onClick={begin} data-testid="voice-start">Talk to the Dispatcher</Button>
@@ -166,7 +178,7 @@ function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () 
       {micLive && (
         <span className="flex items-center gap-1.5 text-xs text-ctp-text" role="status" data-testid="voice-mic-indicator">
           <span className="w-2 h-2 rounded-full bg-ctp-red" aria-hidden="true" />
-          Microphone on
+          {muted ? 'Microphone on, muted' : 'Microphone on'}
         </span>
       )}
       {shownError && phase === 'idle' && <span className="text-xs text-ctp-error" role="alert" data-testid="voice-error">{shownError}</span>}
@@ -175,12 +187,16 @@ function VoiceCallControls({ deps, poppedOut, disclosure, screen }: { deps?: () 
           Today: {usageMinutes(usage.minutes)}, about ${usage.dollars.toFixed(2)}
         </span>
       )}
+      </div>
       <audio ref={audio} autoPlay hidden data-testid="voice-audio" />
       <VoiceDisclosure open={asking} onAccept={accept} onCancel={() => setAsking(false)} />
       {(shown === 'shown' || shown === 'ended') && (
         <CallScreen
           status={shown === 'ended' ? 'ended' : phase === 'starting' ? 'connecting' : mode === 'standby' ? 'standby' : 'active'}
           remote={remote}
+          micLive={micLive}
+          muted={muted}
+          onToggleMute={() => setMuted(!muted)}
           since={callSince}
           endedMessage={shown === 'ended' ? shownError : null}
           approvals={shown === 'shown' ? screen.approvals?.(hide) : undefined}

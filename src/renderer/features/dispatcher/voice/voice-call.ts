@@ -22,6 +22,8 @@ export interface VoiceCallState {
   phase: VoicePhase;
   /** A microphone track is live. */
   micLive: boolean;
+  /** The person muted the call: the microphone track stays live but sends silence (track.enabled false). */
+  muted: boolean;
   /** Why the last call couldn't start or ended badly, in words for the person. */
   error: string | null;
   /** While live: talking, or waiting quietly in the backend's standby. Active otherwise. */
@@ -59,7 +61,7 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 };
 
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, error: null, mode: 'active', remote: null };
+  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -154,6 +156,17 @@ export class VoiceCall {
     this.end({ tellMain: true, error: null });
   }
 
+  /**
+   * Mute or unmute while a call is on. Only the microphone tracks' `enabled`
+   * changes: they stay live, the session goes on, and unmuting sends audio
+   * again. Nothing else is told.
+   */
+  setMuted(muted: boolean): void {
+    if (this.state.phase === 'idle' || !this.stream) return;
+    for (const track of this.stream.getAudioTracks()) track.enabled = !muted;
+    if (muted !== this.state.muted) this.set({ muted });
+  }
+
   /** The view is going away: end the call. The object can start again later. */
   dispose(): void {
     this.end({ tellMain: true, error: null });
@@ -180,7 +193,7 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
     this.sessionId = null;
-    this.set({ phase: 'idle', micLive: false, error, mode: 'active', remote: null });
+    this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
   }
 
   /** Never throws, even if the bridge to main is already gone. */

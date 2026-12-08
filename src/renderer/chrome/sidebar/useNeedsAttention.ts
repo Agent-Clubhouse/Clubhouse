@@ -1,0 +1,92 @@
+/**
+ * This computer's Needs you queue: every local agent waiting on the person,
+ * oldest first (selectNeedsAttention), with the requests that live in their
+ * own stores: helpers an orchestrator asked to dispose (#2229),
+ * orchestrators waiting to start a helper (#2234) and Clubhouse permission
+ * requests (#2970), the Dispatcher's under its chat (#3036).
+ *
+ * The sidebar's Needs you and the voice call screen both read it here, so
+ * the two can't drift.
+ */
+import { useMemo } from 'react';
+import type { Agent, AgentDetailedStatus } from '../../../shared/types';
+import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
+import { useAgentStore } from '../../stores/agentStore';
+import { useProjectStore } from '../../stores/projectStore';
+import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
+import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../../stores/helperStartRequestStore';
+import { describeGrantRequests, grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useDispatcherAgentId, useDispatcherStore, visibleRequestAgentId } from '../../features/dispatcher/dispatcherStore';
+import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApprovals';
+import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
+import { useAgentStatuses } from '../../features/agents/agent-status-store';
+import { useOrderedShallow } from '../../hooks/useOrderedShallow';
+import { selectNeedsAttention, type NeedsAttentionItem } from './treeModel';
+
+type Pending = Record<string, { message: string; at: number }>;
+
+/** Local Needs you items from the given agents and statuses, across these projects and the Dispatcher's. */
+export function useLocalNeedsAttention(
+  agents: Record<string, Agent>,
+  detailed: Record<string, AgentDetailedStatus>,
+  localProjectIds: ReadonlySet<string>,
+  dispatcherAgentId: string | null,
+): NeedsAttentionItem[] {
+  const pendingDisposes = useHelperDisposeRequestStore((s) => s.requests);
+  const disposeRequests = useMemo(() => {
+    const out: Pending = {};
+    for (const [helperId, pending] of Object.entries(pendingDisposes)) {
+      out[helperId] = { message: describeHelperDispose(pending), at: pending.at };
+    }
+    return out;
+  }, [pendingDisposes]);
+  const pendingStarts = useHelperStartRequestStore((s) => s.requests);
+  const startRequests = useMemo(() => {
+    const out: Pending = {};
+    for (const [orchestratorId, list] of Object.entries(startRequestsByOrchestrator(pendingStarts))) {
+      out[orchestratorId] = { message: describeHelperStarts(list), at: Date.parse(list[0].createdAt) || 0 };
+    }
+    return out;
+  }, [pendingStarts]);
+  const pendingGrants = useGrantRequestStore((s) => s.requests);
+  // The Dispatcher asks under the id that holds its grants; it shows on its own row (#3036).
+  const dispatcherState = useDispatcherStore((s) => s.state);
+  // Other computers' requests this computer may answer show on its Dispatcher row (#3654).
+  const followerApprovals = useFollowerApprovals();
+  const grantRequests = useMemo(() => {
+    const out: Pending = {};
+    const byAgent = grantRequestsByAgent(pendingGrants, (id) => visibleRequestAgentId(id, dispatcherState));
+    for (const [shownId, list] of Object.entries(byAgent)) {
+      out[shownId] = { message: describeGrantRequests(list), at: Date.parse(list[0].createdAt) || 0 };
+    }
+    const chatId = dispatcherState?.chatAgentId;
+    const line = chatId ? dispatcherNeedsYouLine(byAgent[chatId] ?? [], followerApprovals) : null;
+    if (chatId && line) out[chatId] = line;
+    return out;
+  }, [pendingGrants, dispatcherState, followerApprovals]);
+  // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
+  const needsProjectIds = useMemo(
+    () => (dispatcherAgentId ? new Set([...localProjectIds, DISPATCHER_PROJECT_ID]) : localProjectIds),
+    [localProjectIds, dispatcherAgentId],
+  );
+  return useMemo(
+    () => selectNeedsAttention(agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests),
+    [agents, detailed, needsProjectIds, disposeRequests, startRequests, grantRequests],
+  );
+}
+
+/** The same queue, reading the agent, status and project stores itself; with each project's name. */
+export function useNeedsAttentionHere(): { items: NeedsAttentionItem[]; projectNames: Record<string, string> } {
+  const agents = useAgentStore(useOrderedShallow((s) => s.agents));
+  const detailed = useAgentStatuses();
+  const projects = useProjectStore((s) => s.projects);
+  const dispatcherAgentId = useDispatcherAgentId();
+  const localProjectIds = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
+  const projectNames = useMemo(() => {
+    const names: Record<string, string> = { [DISPATCHER_PROJECT_ID]: 'Dispatcher' };
+    for (const p of projects) names[p.id] = p.displayName || p.name;
+    return names;
+  }, [projects]);
+  const items = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
+  return { items, projectNames };
+}
