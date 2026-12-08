@@ -26,6 +26,8 @@ import { refreshDispatcherInstructions } from './dispatcher-service';
 import { _resetDispatcherNewsForTesting, _whenNewsSavedForTesting, heldNews } from './dispatcher-news';
 import { DEFAULT_INDEX, memoryAccessPath, memoryWrite, readMemoryAccess, recordMemoryRead } from './dispatcher-memory';
 import { getDispatcherMemoryPath, getDispatcherPath } from './dispatcher-paths';
+import { _setCallLogDepsForTesting, callJournalPath, recoverInterruptedCall, saveCallJournal, storeCallLog } from './dispatcher-voice-call-log';
+import type { VoiceCallLog } from '../voice/voice-call-log';
 
 h.base = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatcher-forget-test-'));
 afterAll(() => removeTestTempDirSync(h.base));
@@ -83,6 +85,32 @@ beforeEach(async () => {
 });
 
 describe('Forget everything (#3046)', () => {
+  it('erases the call journal and prevents queued saves, recovery and the final sink from restoring the forgotten call', async () => {
+    const summarize = vi.fn();
+    _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: memory, summarize, postCard: vi.fn() });
+    const log: VoiceCallLog = {
+      callId: 'forgotten-live-call', startedAt: '2026-12-07T14:00:00Z', endedAt: '2026-12-07T14:01:00Z', endReason: 'in_progress',
+      turns: [{ speaker: 'person', at: '2026-12-07T14:00:01Z', text: 'Forget these words.' }],
+    };
+    try {
+      await saveCallJournal(log);
+      expect(fs.existsSync(callJournalPath())).toBe(true);
+      const queued = saveCallJournal(log);
+      expect(await forgetEverything()).toEqual({ removed: 5, heldNews: 2 });
+      await queued;
+      expect(fs.existsSync(callJournalPath())).toBe(false);
+      await saveCallJournal(log);
+      expect(fs.existsSync(callJournalPath())).toBe(false);
+      expect(await recoverInterruptedCall()).toBeNull();
+      expect(await storeCallLog({ ...log, endReason: 'stopped' })).toBeNull();
+      expect(fs.readFileSync(path.join(memory(), 'index.md'), 'utf8')).toBe(DEFAULT_INDEX);
+      expect(fs.existsSync(path.join(memory(), 'calls'))).toBe(false);
+      expect(summarize).not.toHaveBeenCalled();
+    } finally {
+      _setCallLogDepsForTesting(null);
+    }
+  });
+
   it('clears all versions and the access record as well as current memory', async () => {
     await memoryWrite('topics/release.md', 'Status: confirmed\nSource: pm\n\nFirst', 'agent tool', memory());
     await memoryWrite('topics/release.md', 'Status: confirmed\nSource: pm\n\nSecond', 'agent tool', memory());
@@ -142,6 +170,18 @@ describe('Forget everything (#3046)', () => {
 });
 
 describe('what a phone\'s confirmation is bound to (#3206)', () => {
+  it('moves when the live call journal appears, changes or is removed', async () => {
+    const file = callJournalPath(memory());
+    const base = await forgetScopeFingerprint();
+    write(file, 'first transcript');
+    const present = await forgetScopeFingerprint();
+    expect(present).not.toBe(base);
+    write(file, 'a longer transcript');
+    expect(await forgetScopeFingerprint()).not.toBe(present);
+    fs.rmSync(file);
+    expect(await forgetScopeFingerprint()).toBe(base);
+  });
+
   it('counts every Forget everything', async () => {
     const before = getForgetGeneration();
     await forgetEverything();

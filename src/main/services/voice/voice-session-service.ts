@@ -17,12 +17,17 @@ import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceModeChange
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoiceBackend } from './voice-backends';
+import { selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
+import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
+import { stopVoiceSample } from './voice-preview';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
+import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
+import { END_CALL_INSTRUCTION, VoiceEndCall } from './voice-end-call';
 
 const NS = 'voice:bridge';
 
@@ -55,6 +60,8 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'While it runs, say only "Checking." or "Hold on."',
     'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+    'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+    'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
@@ -67,6 +74,8 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
     'Avoid repeated acknowledgments.',
     'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+    END_CALL_INSTRUCTION,
+    CALL_GREETING_INSTRUCTION,
   ].join(' ');
 }
 
@@ -90,11 +99,15 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
+  /** Voice approvals for this call: listens to the person's microphone transcript only. */
+  consent: ConsentArbiter;
   meter: VoiceUsageMeter;
   /** Keeps the call's transcript as Dispatcher memory when it ends (voice-call-log.ts). */
   callLog: ReturnType<typeof followCall>;
   /** Set once, by whichever end comes first. */
   ended: boolean;
+  release: () => void;
+  stopping?: boolean;
 }
 
 let active: Active | null = null;
@@ -131,10 +144,12 @@ export function getVoiceUsageToday(): VoiceUsageToday {
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.consent.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
   current.callLog.onEnded(reason);
   if (active === current) active = null;
+  if (!current.stopping && !starting) current.release();
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
       // telemetry-exempt: a listener's failure is logged by kind; the others still hear of the end.
@@ -157,14 +172,20 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
   if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
+  const release = reserveVoiceCall();
+  if (!release) throw new VoiceServiceError('busy', 'Voice is already on.');
   starting = true;
   cancelStart = false;
-  const backend = backendOverride ?? selectedVoiceBackend();
   try {
+    const backend = backendOverride ?? selectedVoiceBackend();
+    // A call ends any voice test first: never two billed sessions at once.
+    await stopVoiceSample();
+    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()),
       idleTimeoutS: backend.info.standbyAfterS,
+      voice: selectedVoice(backend.info),
     });
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
@@ -182,12 +203,21 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     }
     const callLog = followCall(session.id);
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
-    const bridge = new VoiceDispatcherBridge(session, port, {
+    // Hanging up by voice ends through stopVoiceSession, like the red button. It gets no port: it can't send or answer anything.
+    const endCall: VoiceEndCall = new VoiceEndCall(session, {
+      pendingRequests: (): number => bridge.pending.length,
+      waitingOnPerson: () => port.waitingOnPerson() !== null,
+      end: () => { void stopVoiceSession('stopped', session.id); },
+    });
+    const consent = new ConsentArbiter(session);
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
+      consent,
     });
-    const current: Active = { session, bridge, meter, callLog, ended: false };
+    const current: Active = { session, bridge, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
@@ -212,6 +242,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
     starting = false;
+    if (!active) release();
   }
 }
 
@@ -227,9 +258,14 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
     return;
   }
   if (sessionId !== undefined && current.session.id !== sessionId) return;
+  current.stopping = true;
   ended(current, reason);
-  await current.bridge.stop();
-  await current.session.close();
+  try {
+    await current.bridge.stop();
+    await current.session.close();
+  } finally {
+    current.release();
+  }
 }
 
 /** After settings are saved: voice ends if its flag or the Dispatcher was turned off. */

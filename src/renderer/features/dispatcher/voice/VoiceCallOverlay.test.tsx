@@ -57,13 +57,26 @@ function show(props: Partial<VoiceCallOverlayProps> = {}, levelDeps?: LevelMeter
 const ring = () => screen.getByTestId('voice-call-ring');
 const indicator = () => within(ring()).getByTestId('cosmic-indicator');
 
+/** The accessible status regions (not those under aria-hidden) whose text changes while `run` runs. */
+function statusChanges(run: () => void): HTMLElement[] {
+  const watched = screen.getAllByRole('status').map((el) => {
+    const o = new MutationObserver(() => undefined);
+    o.observe(el, { subtree: true, childList: true, characterData: true });
+    return { el, o };
+  });
+  run();
+  return watched.filter(({ o }) => { const n = o.takeRecords().length; o.disconnect(); return n > 0; }).map(({ el }) => el);
+}
+
 describe('the ring (the cosmic indicator, #5173)', () => {
   it("mounts the indicator in the Dispatcher's own colour (its color id through getAgentColorHex)", () => {
     const { deps } = fakeMeter();
     show({}, deps);
     expect(ring()).toHaveAttribute('data-ring-color', getAgentColorHex('emerald'));
     expect(indicator()).toHaveAttribute('data-state', 'listen');
-    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: listening');
+    // Hidden from assistive tech: the screen owns the call's announcements.
+    expect(ring()).toHaveAttribute('aria-hidden', 'true');
+    expect(within(ring()).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening');
     // Desktop size: it may grow to 22rem and shrinks with the window.
     expect(ring()).toHaveClass('w-full', 'max-w-[22rem]');
   });
@@ -95,16 +108,37 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     const { meter, deps, frame } = fakeMeter();
     show({ muted: true, micLive: true }, deps);
     expect(within(ring()).getByTestId('cosmic-indicator-muted')).toBeInTheDocument();
-    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: microphone muted');
+    expect(indicator()).toHaveAttribute('data-muted', 'true');
     meter.amp = 0.3;
     frame();
     expect(indicator()).toHaveAttribute('data-state', 'speak');
-    expect(within(ring()).getByRole('status')).toHaveTextContent('Voice call: speaking, microphone muted');
+    expect(indicator()).toHaveAttribute('data-muted', 'true');
   });
 
   it('is idle while connecting', () => {
     show({ status: 'connecting' });
     expect(indicator()).toHaveAttribute('data-state', 'idle');
+  });
+
+  it('shows no mute after the call ended', () => {
+    show({ status: 'ended', muted: true, micLive: true });
+    expect(indicator()).toHaveAttribute('data-muted', 'false');
+    expect(within(ring()).queryByTestId('cosmic-indicator-muted')).toBeNull();
+  });
+
+  it('announces through one region only: the mute changes just the mic status, a speak/listen flip none', () => {
+    const { meter, deps, frame } = fakeMeter();
+    const base = {
+      status: 'active' as const, agent: AGENT, name: 'Dispatcher', remote: REMOTE, transcript: [], micLive: true, reducedMotion: false,
+      levelDeps: deps, onHangUp: vi.fn(), onHide: vi.fn(), onClose: vi.fn(),
+    };
+    const { rerender } = render(<VoiceCallOverlay {...base} />);
+    expect(screen.getAllByRole('status').filter((el) => ring().contains(el))).toEqual([]);
+    const onMute = statusChanges(() => rerender(<VoiceCallOverlay {...base} muted />));
+    expect(onMute).toEqual([screen.getByTestId('voice-call-mic-indicator')]);
+    const onFlip = statusChanges(() => { meter.amp = 0.3; frame(); });
+    expect(indicator()).toHaveAttribute('data-state', 'speak');
+    expect(onFlip).toEqual([]);
   });
 
   it('stops metering and closes its audio context when the call screen goes', () => {

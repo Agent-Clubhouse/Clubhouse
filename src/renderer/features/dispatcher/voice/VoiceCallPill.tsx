@@ -4,7 +4,7 @@
  * keep talking. The Dispatcher's avatar inside an activity ring in its own
  * colour, the call's status and time, mute, hang-up and expand.
  *
- * Pending approvals only show as a count ("1 approval"): nothing here answers
+ * Waiting requests only show as a count ("1 waiting"): nothing here answers
  * one. Expand brings back the call screen, where the cards are.
  *
  * The avatar sits in the compact cosmic call indicator (#5173), which shows
@@ -25,7 +25,7 @@ export function pillShowing(s: VoiceCallShellState): boolean {
 }
 
 interface Props {
-  /** Approvals and questions waiting on the person in the Dispatcher chat, counted outside voice. */
+  /** Requests waiting on the person in the call screen's queue, counted outside voice. */
   pending: number;
   /** Bring the full call screen back: the host opens the Dispatcher view. */
   onExpand: () => void;
@@ -33,7 +33,6 @@ interface Props {
   levelDeps?: LevelMeterDeps;
   reducedMotion?: boolean;
 }
-
 
 const icon = (d: string) => (
   <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -99,6 +98,8 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
         data-motion={reduce ? 'reduced' : 'full'}
         data-speaking={speaking ? 'true' : 'false'}
         data-ring-color={color}
+        // The pill already announces the call's status and the mute; the indicator's own region would say it twice.
+        aria-hidden="true"
       >
         <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} approvalPending={!ended && pending > 0} getLevel={() => level.current} />
       </div>
@@ -113,7 +114,7 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
         {ended && error && <span className="text-xs text-ctp-error truncate" role="alert" data-testid="voice-call-pill-ended-message">{error}</span>}
         {!ended && pending > 0 && (
           <span className="text-xs text-ctp-text" data-testid="voice-call-pill-pending">
-            {pending} {pending === 1 ? 'approval' : 'approvals'}
+            {pending} waiting
           </span>
         )}
       </div>

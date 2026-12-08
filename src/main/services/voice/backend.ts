@@ -79,6 +79,11 @@ export interface VoiceSessionSettings {
   instructions: string;
   /** Seconds of quiet before standby. */
   idleTimeoutS: number;
+  /**
+   * One of the backend's info.voices, already resolved (an unknown choice is
+   * its default). Fixed for the session: a new choice applies from the next.
+   */
+  voice?: string;
 }
 
 export interface VoiceBackend {

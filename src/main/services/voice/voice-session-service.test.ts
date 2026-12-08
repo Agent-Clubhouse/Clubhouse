@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null) }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -14,29 +14,50 @@ vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => port }));
 vi.mock('./dispatcher-bridge', () => ({
   VoiceDispatcherBridge: class {
     stop = vi.fn(async () => undefined);
+    pending: string[] = [];
     constructor(readonly session: unknown, _port: unknown, readonly options: unknown) { bridges.push(this); }
   },
 }));
 // GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
+// The saved voice choice, per provider id.
+const savedVoices = vi.hoisted(() => ({} as Record<string, string>));
 vi.mock('./voice-backends', async () => {
-  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
-  return { selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }) };
+  const { GPT_LIVE_DESCRIPTOR, resolveVoice } = await import('../../../shared/voice');
+  return {
+    selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
+    selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
+  };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+// Voice approvals have their own suites (consent-arbiter, voice-full-stack); here only that a call gets one.
+vi.mock('./consent-arbiter', () => ({
+  ConsentArbiter: class {
+    stopped = 0;
+    stop(): void { this.stopped++; }
+    onLine(): () => void { return () => {}; }
+    takeLine(): null { return null; }
+    needsYouLine(fallback: string): string { return fallback; }
+    takeAnsweredDelegation(): boolean { return false; }
+  },
+}));
+const order = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.calls.push('stopVoiceSample'); }) }));
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
+import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -78,6 +99,7 @@ beforeEach(async () => {
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
   port.displayName.mockReturnValue('Juniper');
+  for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -106,6 +128,13 @@ describe('startVoiceSession', () => {
     expect(live.create.mock.calls[0]).toEqual([OFFER, CREATE_OPTIONS]);
   });
 
+  it('stops any voice test before it creates the call session', async () => {
+    order.calls.length = 0;
+    live.create.mockImplementationOnce(async () => { order.calls.push('create'); return fakeSession(); });
+    await startVoiceSession(OFFER);
+    expect(order.calls).toEqual(['stopVoiceSample', 'create']);
+  });
+
   it('passes a renderer object through as an invalid offer, never as settings', async () => {
     live.create.mockResolvedValue(fakeSession());
     const smuggled = { sdp: OFFER, baseUrl: 'http://127.0.0.1:1', deps: { baseUrl: 'http://evil' } };
@@ -122,6 +151,9 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
     expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
     expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    // An approval question is read verbatim, ahead of the first-person and no-code/paths rules.
+    expect(instructions).toContain('When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given');
+    expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
     expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
@@ -142,6 +174,8 @@ describe('startVoiceSession', () => {
       'While it runs, say only "Checking." or "Hold on."',
       'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
       'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+      'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
@@ -149,6 +183,8 @@ describe('startVoiceSession', () => {
       'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
       'Avoid repeated acknowledgments.',
       'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+      END_CALL_INSTRUCTION,
+      CALL_GREETING_INSTRUCTION,
     ].join(' '));
     // Never the live-prompting template's default.
     expect(instructions).not.toMatch(/moderate backchannel/i);
@@ -176,7 +212,12 @@ describe('startVoiceSession', () => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     // And the call as its log names it, so the transcript header can point at the call's memory page.
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) } });
+    expect(bridges[0].options).toEqual({
+      supportsAnnounce, supportsCancelSpeech,
+      call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
+      endCall: expect.any(Function),
+      consent: expect.objectContaining({ takeLine: expect.any(Function) }),
+    });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {
@@ -190,8 +231,20 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS, voice: 'marin' },
     ]);
+  });
+
+  it('starts the call with the voice chosen for that provider, and its default for one no longer offered', async () => {
+    savedVoices['test-voice'] = 'bright';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[0][1]).toMatchObject({ voice: 'bright' });
+    await stopVoiceSession();
+    savedVoices['test-voice'] = 'retired';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[1][1]).toMatchObject({ voice: 'plain' });
   });
 
   it('refuses when the Dispatcher is off, before any request', async () => {
@@ -384,6 +437,23 @@ describe('disclosure and limits', () => {
     off();
   });
 
+  it('asks for the greeting once per call: in the instructions it is created with, and not again on resume from standby', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+    expect(instructions.endsWith(CALL_GREETING_INSTRUCTION)).toBe(true);
+    setMode('standby');
+    advance(5_000);
+    setMode('active');
+    expect(live.create).toHaveBeenCalledTimes(1);
+    await stopVoiceSession();
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledTimes(2);
+    expect((live.create.mock.calls[1][1] as { instructions: string }).instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+  });
+
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {
     const standbyEndMs = VOICE_STANDBY_END_MINUTES * 60_000;
     live.create.mockResolvedValue(fakeSession());
@@ -487,6 +557,41 @@ describe('the call log at the end of a session', () => {
     backendEnds('expired');
     await vi.waitFor(() => expect(logs).toHaveLength(2));
     expect(logs[1].endReason).toBe('expired');
+  });
+
+  it('hanging up by voice: goodbye, then one end the red button’s way, and the call is cleaned up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ended: Array<{ sessionId: string; reason: string }> = [];
+      const offEnded = onVoiceSessionEnded((e) => ended.push(e));
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { endCall } = bridges[0].options as { endCall: (id: string, request: string) => boolean };
+      session.speechStarted();
+      session.hear('Okay, bye.');
+      expect(endCall('d1', 'Okay, bye.')).toBe(true);
+      expect(session.linesFor('d1')).toEqual([GOODBYE_LINE]);
+      expect(isVoiceSessionActive()).toBe(true);
+      // A second hang-up is a no-op.
+      expect(endCall('d2', 'Bye.')).toBe(true);
+      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS);
+      expect(isVoiceSessionActive()).toBe(false);
+      expect(session.close).toHaveBeenCalledTimes(1);
+      expect(bridges[0].stop).toHaveBeenCalledTimes(1);
+      expect(ended).toEqual([{ sessionId: 'live_1', reason: 'stopped' }]);
+      await vi.waitFor(() => expect(logs).toHaveLength(1));
+      expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
+      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS * 4);
+      expect(session.close).toHaveBeenCalledTimes(1);
+      offEnded();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the voice is told how hanging up works', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO)).toContain(END_CALL_INSTRUCTION);
   });
 
   it('hands on nothing when the voice flag is off', async () => {

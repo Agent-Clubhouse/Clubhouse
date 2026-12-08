@@ -113,7 +113,12 @@ export type MessageDelivery =
   | 'queued'; // held until the running turn ends
 
 export type ContentBlock =
-  | { type: 'text'; text: string }
+  | {
+      type: 'text';
+      text: string;
+      /** Model context only: never persisted or published as a chat bubble. */
+      contextOnly?: true;
+    }
   /**
    * `mediaRef`, `width` and `height` are added when a user's image is
    * echoed: the runtime stores a copy in the agent's media folder so remote
@@ -556,7 +561,7 @@ export interface ChatEventDataMap {
     requestId: string;
     optionId?: string;
     decision: 'allow' | 'deny' | 'cancelled';
-    by: 'user' | 'mode' | 'annex' | 'timeout' | 'agent';
+    by: 'user' | 'mode' | 'annex' | 'timeout' | 'agent' | 'voice';
   };
   question: {
     requestId: string;
@@ -639,6 +644,8 @@ export interface ChatEventDataMap {
     actionSummary?: ActionChatSummary;
     /** With code `event_omitted`: this stands in for an event too large for an Annex chat page. */
     omitted?: { type: string; originalBytes: number };
+    /** With code {@link VOICE_CALL_CARD_CODE}: a voice call's card. A later card for the same call replaces it. */
+    voiceCall?: VoiceCallCard;
   };
   error: { code: ChatErrorCode; message: string; fatal: boolean; willRetry?: boolean; toolCallId?: string };
   /**
@@ -647,6 +654,30 @@ export interface ChatEventDataMap {
    * Feeds the c.chat.protocol.unknown signal; `name` is the method or type.
    */
   protocol_unknown: { driver: ChatDriverId; kind: 'request' | 'notification' | 'field'; name: string };
+}
+
+/**
+ * A voice call's card in the Dispatcher chat (a notice, display only: the
+ * agent never receives it). Posted once the call's log is stored, with the
+ * summary still pending, and again, replacing it, when the summary is in.
+ */
+export const VOICE_CALL_CARD_CODE = 'voice_call_summary';
+
+export interface VoiceCallCard {
+  callId: string;
+  /** The stored log, relative to memory: `calls/<call>.md`. */
+  page: string;
+  title: string;
+  state: 'pending' | 'written' | 'unavailable';
+  /** The summary, once written. */
+  summary?: string;
+}
+
+/** A stored voice call log, read for the person (View transcript). */
+export interface CallLogRead {
+  page: string;
+  text: string;
+  truncated?: boolean;
 }
 
 /**
