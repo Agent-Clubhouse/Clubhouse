@@ -55,6 +55,87 @@ describe('CosmicIndicator', () => {
     expect(box.querySelector('canvas')).toHaveClass('absolute', 'inset-0', 'w-full', 'h-full');
   });
 
+  it('suspends animation offscreen or below minimum size, resizes on DPR changes, and disconnects on unmount', () => {
+    let size = 128;
+    let resize = () => {};
+    let intersect = (_visible: boolean) => {};
+    const resizeObserve = vi.fn();
+    const intersectionObserve = vi.fn();
+    const resizeDisconnect = vi.fn();
+    const intersectionDisconnect = vi.fn();
+    const queries: Array<{ query: string; listeners: Set<() => void> }> = [];
+    const frames = new Set<number>();
+    let frameId = 0;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 0, size, size));
+    // Only scheduling is under test; frames are held instead of drawing.
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      return this.isConnected ? { canvas: this } as CanvasRenderingContext2D : null;
+    });
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    vi.stubGlobal('devicePixelRatio', 1);
+    vi.stubGlobal('requestAnimationFrame', () => { frames.add(++frameId); return frameId; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback; }
+      observe = resizeObserve;
+      disconnect = resizeDisconnect;
+    });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        intersect = (visible) => callback([{ isIntersecting: visible }]);
+      }
+      observe = intersectionObserve;
+      disconnect = intersectionDisconnect;
+    });
+    vi.stubGlobal('matchMedia', (query: string) => {
+      const listeners = new Set<() => void>();
+      queries.push({ query, listeners });
+      return {
+        addEventListener: (_: string, listener: () => void) => listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
+      } as unknown as MediaQueryList;
+    });
+    let unmount = () => {};
+    try {
+      ({ unmount } = render(<CosmicIndicator {...props} />));
+      const box = screen.getByTestId('cosmic-indicator');
+      const canvas = box.querySelector('canvas')!;
+      expect(resizeObserve).toHaveBeenCalledWith(box);
+      expect(intersectionObserve).toHaveBeenCalledWith(box);
+      expect(canvas.width).toBe(128);
+      expect(frames.size).toBe(1);
+      intersect(false);
+      expect(frames.size).toBe(0);
+      resize();
+      expect(frames.size).toBe(0);
+      intersect(true);
+      expect(frames.size).toBe(1);
+      size = 0;
+      resize();
+      expect(frames.size).toBe(0);
+      size = 128;
+      resize();
+      expect(frames.size).toBe(1);
+      vi.stubGlobal('devicePixelRatio', 2);
+      for (const listener of [...queries[0].listeners]) listener();
+      expect(canvas.width).toBe(256);
+      expect(canvas.height).toBe(256);
+      expect(queries[0].listeners.size).toBe(0);
+      expect(queries[1].query).toBe('(resolution: 2dppx)');
+      unmount();
+      expect(frames.size).toBe(0);
+      expect(resizeDisconnect).toHaveBeenCalledOnce();
+      expect(intersectionDisconnect).toHaveBeenCalledOnce();
+      expect(queries[1].listeners.size).toBe(0);
+      resize();
+      intersect(true);
+      expect(frames.size).toBe(0);
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders without a 2D context, and never loads a remote picture', () => {
     const made: string[] = [];
     const setSrc = vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation((v: string) => { made.push(v); });

@@ -137,8 +137,6 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
     const host = box.current;
     const ctx = el?.getContext('2d') ?? null;
     if (!el || !host || !ctx) return;
-    // One props object reused every frame, with the meter's level read into it.
-    const frameProps: CosmicIndicatorProps = { ...latest.current };
     const loop = createIndicatorLoop<Scene>({
       requestFrame: (cb) => requestAnimationFrame(cb),
       cancelFrame: (id) => cancelAnimationFrame(id),
@@ -152,9 +150,8 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
       },
       draw: (scene, clock, bars, p) => drawFrame(ctx, scene, clock, bars, p, entry.current, image.current),
       props: () => {
-        Object.assign(frameProps, latest.current);
-        if (latest.current.getLevel) frameProps.level = latest.current.getLevel();
-        return frameProps;
+        const p = latest.current;
+        return p.getLevel ? { ...p, level: p.getLevel() } : p;
       },
     });
 
