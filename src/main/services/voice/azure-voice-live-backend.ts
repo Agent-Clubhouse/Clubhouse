@@ -1,56 +1,54 @@
 /**
  * Azure Voice Live as a VoiceBackend, on the person's own Azure subscription.
- * Not registered anywhere: the owner of the voice backends wires it (settings,
- * credential source, provider list). This module reads no environment, runs
- * no `az`, and has no account of its own.
+ * Not registered anywhere, and it fails closed: create() refuses until the
+ * owner of the voice backends supplies the renderer's data channel (see
+ * AzureVoiceLiveDataChannel). This module reads no environment, runs no
+ * `az`, and has no account of its own.
  *
- * Transport (WebRTC with a server-side control socket). Main opens
- * `wss://<resource>.services.ai.azure.com/voice-live/realtime/calls?api-version=2026-07-15&model=<model>`
- * with the credential in a header, sends `rtc.call.sdp.create` with the
- * renderer's SDP offer and the session settings, and gets
- * `rtc.call.sdp.created` with `sdp_answer` back. The socket stays open as the
- * control channel: "it remains open and carries session control messages,
- * error notifications, and tool/function call events that need to reach your
- * backend". Audio goes over RTP between the renderer and Azure; main never
- * holds it. Source:
- * https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-webrtc
- * (read 2026-12-07, page updated 2026-11-30).
+ * Transport: WebRTC (in preview: "Smart turn detection and WebRTC remain in
+ * preview", API reference), with two channels, each used only for what
+ * Microsoft routes to it
+ * (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-webrtc,
+ * read 2026-12-07, page updated 2026-11-30):
+ *
+ * - The control WebSocket, opened by main at
+ *   `wss://<resource>/voice-live/realtime/calls?api-version=2026-07-15&model=<model>`.
+ *   It "carries session control messages, error notifications, and
+ *   tool/function call events that need to reach your backend". Main sends
+ *   `rtc.call.sdp.create` (`sdp_offer`, `session`) and reads
+ *   `rtc.call.sdp.created` (`sdp_answer`), `rtc.call.error`,
+ *   `session.created`/`session.updated`, `error` and
+ *   `response.function_call_arguments.done`. The `rtc.call.*` frames appear
+ *   only in the guide's sample code, not in the API reference or the SDK.
+ * - The data channel `voice-live-events`, in the renderer's peer connection:
+ *   "To send and receive non-audio client and server events and response
+ *   metadata, use the WebRTC peer connection's data channel." It "carries
+ *   voice activity, response lifecycle, and transcription events". Speech
+ *   start and transcripts are read only from it, and answers are sent only on
+ *   it. The renderer holds it, so main reaches it through a port its owner
+ *   supplies. Without that port there is no transcript and no way to answer,
+ *   so create() refuses rather than start a call that would lose them.
  *
  * Auth: Entra as `Authorization: Bearer <token>` (scope
- * `https://ai.azure.com/.default`), or the resource key as an `api-key`
- * header. Both are headers here, never the query string. Source:
- * https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-how-to
- * (read 2026-12-07, page updated 2026-12-01).
+ * `https://ai.azure.com/.default`), or the resource key as `api-key`, both as
+ * headers (voice-live-how-to, read 2026-12-07, updated 2026-12-01).
  *
- * Events and client calls follow the Voice Live API reference,
- * https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15
- * (read 2026-12-07, page updated 2026-11-30):
+ * Client frames follow the Voice Live API reference
+ * (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15,
+ * read 2026-12-07, updated 2026-11-30): a final answer is
+ * `conversation.item.create` with a `function_call_output` item (`call_id`,
+ * `output`), then `response.create`; an interim answer is `response.create`
+ * with `pre_generated_assistant_message` (one text part, role assistant).
  *
- * - Delegation is a function tool. `response.function_call_arguments.done`
- *   (with `call_id`) becomes a delegation; its arguments are never read.
- * - A final answer is `conversation.item.create` with a
- *   `function_call_output` for that `call_id`, then `response.create`.
- * - An interim answer and announce() speak exact text with `response.create`
- *   and `response.pre_generated_assistant_message` ("generates an audio
- *   response for the predefined text").
- * - cancelSpeech() is `response.cancel` ("immediately stops response
- *   generation and related audio output").
- * - `input_audio_buffer.speech_started`, the input transcription and
- *   `response.audio_transcript.*` become speech_started and transcripts.
- * - `error` and `rtc.call.error` become an error with a short code only.
- * - `session.created`/`session.updated` carry `expires_at`; a control socket
- *   that drops after it reads as `expired`, otherwise `connection_lost`.
+ * Not offered: announce and cancelSpeech. No page says how an unprompted
+ * spoken line or `response.cancel` behaves on a WebRTC call, so
+ * supportsAnnounce and supportsCancelSpeech are false and the session has
+ * neither method.
  *
- * Known gaps (see docs/azure-voice-live-setup.md):
- * - The WebRTC page's tables list speech start and transcripts on the
- *   browser's data channel, not the control socket. They are mapped here if
- *   they arrive; whether they do needs a live check.
- * - The WebRTC page names `session.update` on the control socket but doesn't
- *   list `conversation.item.create`, `response.create` or `response.cancel`
- *   there. answer(), announce() and cancelSpeech() need a live check.
- * - No session-closed event, close reason, standby or usage seconds are
- *   documented, so there are no `mode` or `usage` events and no seconds.
- * - Voice Live bills per token; no per-minute price is published.
+ * Not stated here at all: a price per minute, standby, or where the key or
+ * sign-in comes from. Voice Live bills per token by model tier and documents
+ * no standby, so the descriptor fields that need those come from the owner
+ * (AzureVoiceLiveOwnerFields). This module never makes one up.
  *
  * Nothing here logs, throws or emits a credential, provider error text, SDP
  * or audio: log lines and error messages are fixed text plus a short code.
@@ -73,12 +71,12 @@ export const AZURE_DELEGATION_TOOL = 'ask_clubhouse';
 
 const CALLS_PATH = '/voice-live/realtime/calls';
 const CREATE_TIMEOUT_MS = 15_000;
-/** A larger frame ends the socket (ws maxPayload). Audio travels over RTP, not this socket. */
+/** A larger frame ends the control socket (ws maxPayload) and is dropped from the data channel. */
 const EVENT_MAX_BYTES = 1024 * 1024;
 const ID_MAX = 128;
 const TEXT_MAX = 16 * 1024;
 const ANSWER_TEXT_MAX_CHARS = 2_000;
-/** Events held between create and attach. */
+/** Events held between create and attach. Delegations are always held. */
 const PENDING_MAX = 64;
 /** Ids remembered to drop repeats. */
 const SEEN_MAX = 256;
@@ -91,6 +89,14 @@ export type AzureVoiceCredentialKind = 'entra' | 'key';
 
 /** Only this module can read a credential's value. */
 const secrets = new WeakMap<AzureVoiceCredential, string>();
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) return true;
+  }
+  return false;
+}
 
 /**
  * An Entra access token or a resource key, wrapped so it never prints.
@@ -127,14 +133,6 @@ export class AzureVoiceCredential {
   [inspect.custom](): string { return REDACTED; }
 }
 
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f) return true;
-  }
-  return false;
-}
-
 function authHeaders(credential: AzureVoiceCredential): Record<string, string> | null {
   const value = secrets.get(credential);
   if (!value) return null;
@@ -142,60 +140,63 @@ function authHeaders(credential: AzureVoiceCredential): Record<string, string> |
 }
 
 // ---------------------------------------------------------------------------
-// Descriptor
+// What the adapter states about itself
 
 const voice = (id: string, label: string, detail: string): VoiceOption => Object.freeze({ id, label, detail });
 
 /**
- * Voices, as Voice Live's session `voice: { name, type: 'azure-standard' }`
- * takes them (voice-live-how-to, "Audio output through Azure text to speech",
- * read 2026-12-07):
- * - `en-US-AvaMultilingualNeural` and `en-US-Ava:DragonHDLatestNeural` are
- *   that section's examples. HD voices are served only in southeastasia,
- *   centralindia, swedencentral, westeurope, eastus, eastus2 and westus2.
- * - The MAI voices are the en-US rows of the MAI voices table, with the
- *   `:MAI-Voice-2.1-Flash` suffix the table and its naming example use
- *   (https://learn.microsoft.com/azure/ai-services/speech-service/mai-voices,
- *   read 2026-12-07, page updated 2026-10-01; public preview). That page
- *   says Flash can be used via Voice Live. The Voice Live how-to's own example
- *   is `en-US-Harper:MAI-Voice-2-Flash`: the two pages disagree on the
- *   version, so the suffix needs a live check.
+ * Voices this adapter sends, as `voice: { name, type: 'azure-standard' }`.
+ * Only names Microsoft gives for a Voice Live session:
+ * - `en-US-AvaNeural`: the WebRTC guide's own azure-standard default.
+ * - `en-US-AvaMultilingualNeural`, `en-US-Ava:DragonHDLatestNeural` and
+ *   `en-US-Harper:MAI-Voice-2-Flash`: the voice-live-how-to examples ("Audio
+ *   output through Azure text to speech"), which the WebRTC guide's sample
+ *   carries over ("If migrating from websocket to webrtc, you can use the
+ *   same session config used in websocket"). HD voices are served only in
+ *   southeastasia, centralindia, swedencentral, westeurope, eastus, eastus2
+ *   and westus2; MAI-Voice-2-Flash is marked preview.
+ *
+ * Azure's wider catalog (600+ voices, and the MAI voices page's
+ * `:MAI-Voice-2.1` and `:MAI-Voice-2.1-Flash` names) is not offered: no
+ * Voice Live page gives those names for a Voice Live session.
  */
 export const AZURE_VOICE_LIVE_VOICES: readonly VoiceOption[] = Object.freeze([
-  voice('en-US-AvaMultilingualNeural', 'Ava', 'English · U.S. · Azure neural voice'),
+  voice('en-US-AvaNeural', 'Ava', 'English · U.S. · Azure neural voice'),
+  voice('en-US-AvaMultilingualNeural', 'Ava (multilingual)', 'English · U.S. · Azure neural voice'),
   voice('en-US-Ava:DragonHDLatestNeural', 'Ava HD', 'English · U.S. · Azure HD voice, some regions only'),
-  ...['Ethan', 'Grant', 'Harper', 'Iris', 'Jasper', 'Olivia', 'Sage'].map((name) => voice(
-    `en-US-${name}:MAI-Voice-2.1-Flash`, `${name} (MAI)`, 'English · U.S. · MAI-Voice-2.1-Flash, preview',
-  )),
+  voice('en-US-Harper:MAI-Voice-2-Flash', 'Harper (MAI)', 'English · U.S. · MAI-Voice-2-Flash, preview'),
 ]);
 
 /**
- * Azure Voice Live. Pricing: Voice Live bills per token, in Pro, Standard
- * and Lite tiers set by the model (overview and FAQ, read 2026-12-07: "Estimate
- * by audio minutes; tokens are billing unit"). No per-minute price is
- * published and the pricing page shows no figures without its scripts, so
- * the per-minute estimate is 0 here: the wiring must not show it as a price.
- * Voice Live documents no standby, so standbyPerMin is 0 and standbyAfterS is
- * only Clubhouse's idle wait; nothing is sent to Azure for it.
+ * Everything the descriptor says that this adapter can state as fact. The
+ * rest of VoiceBackendInfo (price, standby, key source) comes from the owner.
  */
-export const AZURE_VOICE_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
+export const AZURE_VOICE_LIVE_FACTS = Object.freeze({
   id: 'azure-voice-live',
   label: 'Azure Voice Live',
   voices: AZURE_VOICE_LIVE_VOICES,
-  defaultVoice: 'en-US-AvaMultilingualNeural',
+  defaultVoice: 'en-US-AvaNeural',
   provider: 'Microsoft Azure (your subscription)',
   audioRecipient: 'Microsoft Azure',
-  // A proposed name for the key's variable; the wiring owns where a key or sign-in comes from.
-  keySource: Object.freeze({ source: 'env' as const, name: 'AZURE_VOICE_LIVE_API_KEY' }),
-  activePerMin: 0,
-  standbyPerMin: 0,
-  pricingSource: 'https://azure.microsoft.com/pricing/details/speech/ (Voice Live, billed per token by model tier; no per-minute price published; read 2026-12-07)',
-  standbyAfterS: 60,
   delegationInstruction: `For anything about their projects, agents or work, call ${AZURE_DELEGATION_TOOL}, then speak what comes back briefly, as your own answer.`,
-  // response.create with pre_generated_assistant_message speaks given text with no request open.
-  supportsAnnounce: true,
-  // response.cancel stops the response and its audio.
-  supportsCancelSpeech: true,
+  supportsAnnounce: false,
+  supportsCancelSpeech: false,
+} satisfies Partial<VoiceBackendInfo>);
+
+/**
+ * The descriptor fields this adapter can't state: Voice Live bills per token
+ * (no price per minute is published), has no standby, and the sign-in or key
+ * comes from the wiring. The owner supplies them, and must not supply a made-
+ * up figure: the shared contract has no way to say "unknown" yet.
+ */
+export type AzureVoiceLiveOwnerFields = Omit<VoiceBackendInfo, keyof typeof AZURE_VOICE_LIVE_FACTS>;
+
+/** How Voice Live bills, as Microsoft states it. Not a price. */
+export const AZURE_VOICE_LIVE_BILLING = Object.freeze({
+  unit: 'tokens',
+  tiers: Object.freeze(['Pro', 'Standard', 'Lite']),
+  perMinutePublished: false,
+  source: 'https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-faq ("Estimate by audio minutes; tokens are billing unit", read 2026-12-07)',
 });
 
 /** The tool the voice model calls. It takes nothing: the person's words reach Clubhouse as their transcript. */
@@ -241,14 +242,20 @@ export function azureVoiceLiveCallsUrl(config: AzureVoiceLiveConfig): string | n
   return `wss://${host}${CALLS_PATH}?api-version=${AZURE_VOICE_LIVE_API_VERSION}&model=${encodeURIComponent(config.model)}`;
 }
 
-/** The session settings sent with the offer. Exported for tests. */
+/**
+ * The session settings sent with the offer. Transcription is
+ * `mai-transcribe-2`: the reference lists it for every model, and the
+ * overview says it is "available in all supported Voice Live resource
+ * regions" (`azure-speech` is listed only for non-multimodal models).
+ * Exported for tests.
+ */
 export function azureVoiceLiveSession(settings: VoiceSessionSettings): Record<string, unknown> {
   return {
     modalities: ['text', 'audio'],
     instructions: settings.instructions,
-    voice: { name: resolveVoice(AZURE_VOICE_LIVE_DESCRIPTOR, settings.voice), type: 'azure-standard' },
+    voice: { name: resolveVoice(AZURE_VOICE_LIVE_FACTS, settings.voice), type: 'azure-standard' },
     turn_detection: { type: 'server_vad' },
-    input_audio_transcription: { model: 'azure-speech' },
+    input_audio_transcription: { model: 'mai-transcribe-2' },
     tools: [DELEGATION_TOOL],
   };
 }
@@ -271,6 +278,20 @@ type Parsed =
   | { type: 'call'; callId: string; name?: string }
   | { type: 'error'; code?: string }
   | { type: 'ignored' };
+
+type Channel = 'control' | 'data';
+
+/** Which channel each event may come from, as the WebRTC guide's tables route them. Anything else is dropped. */
+const ROUTES: ReadonlyMap<Parsed['type'], Channel> = new Map<Parsed['type'], Channel>([
+  ['answer', 'control'],
+  ['bad_answer', 'control'],
+  ['call_error', 'control'],
+  ['expires', 'control'],
+  ['call', 'control'],
+  ['error', 'control'],
+  ['speech_started', 'data'],
+  ['transcript', 'data'],
+]);
 
 type Json = Record<string, unknown>;
 const isObj = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -321,7 +342,8 @@ function parse(raw: Buffer | ArrayBuffer | Buffer[] | string): Parsed {
       return { type: 'transcript', speaker, itemId: isId(e.item_id) ? e.item_id : undefined, text: value, whole };
     }
     case 'response.function_call_arguments.done': {
-      // The arguments are the model's own text and are never read.
+      // The arguments are the model's own text and are never read. `name` is in the SDK's type but
+      // not the reference's, so a call without one is taken as the only tool's.
       if (!isId(e.call_id)) return { type: 'ignored' };
       const name = typeof e.name === 'string' && e.name.length <= ID_MAX ? e.name : undefined;
       return { type: 'call', callId: e.call_id, ...(name !== undefined && { name }) };
@@ -352,18 +374,11 @@ function cutText(value: string, max: number): string {
   return value.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
 }
 
-/** Speak exactly this text (response.pre_generated_assistant_message). */
-function spokenEvent(content: string): Record<string, unknown> {
-  return {
-    type: 'response.create',
-    response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: content }] } },
-  };
-}
-
 // ---------------------------------------------------------------------------
 // Session
 
-export type AzureVoiceLiveErrorCode = 'off' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached' | 'bad_delegation';
+export type AzureVoiceLiveErrorCode =
+  | 'off' | 'not_supported' | 'no_key' | 'bad_offer' | 'create_failed' | 'bad_answer' | 'attach_failed' | 'not_attached' | 'bad_delegation';
 
 /** Fixed text only, and never a cause: an upstream error could quote a header. */
 export class AzureVoiceLiveError extends Error {
@@ -383,13 +398,37 @@ export interface AzureVoiceLiveSocket {
   close(code?: number): void;
 }
 
+/**
+ * Proposed: the renderer's `voice-live-events` data channel for one call,
+ * reached from main. Its owner builds it (renderer, IPC and the media
+ * contract are theirs); this adapter only reads frames from it and sends
+ * frames on it.
+ */
+export interface AzureVoiceLiveDataChannel {
+  /** Each text frame the renderer receives on the data channel, unchanged. */
+  onFrame(listener: (frame: string) => void): () => void;
+  /** Send one text frame on the data channel. Throws when it can't. */
+  send(frame: string): void;
+  /** The channel closed, or the renderer holding it went away. */
+  onClosed(listener: () => void): () => void;
+  /** Stop relaying. Called once, when the call ends or its start is refused. */
+  close(): void;
+}
+
 export type AzureVoiceLiveLog = (level: 'info' | 'warn', message: string, meta?: Record<string, string | number>) => void;
 
 export interface AzureVoiceLiveDeps {
+  /** The descriptor fields this adapter can't state. See AzureVoiceLiveOwnerFields. */
+  ownerFields: AzureVoiceLiveOwnerFields;
   /** Endpoint and model from settings; null when Azure voice isn't set up (or voice is off). */
   config: () => AzureVoiceLiveConfig | null;
   /** Main only: a wrapped Entra token or key, or null when neither is found. Called once per create. */
   credential: () => Promise<AzureVoiceCredential | null>;
+  /**
+   * The data channel for the call this offer starts. Until its owner builds
+   * one, leave it out: create() then refuses with not_supported.
+   */
+  dataChannel?: (media: VoiceMediaOffer) => AzureVoiceLiveDataChannel | null;
   /** Opens the control socket; a test stands in. */
   connect?: (url: string, headers: Record<string, string>) => AzureVoiceLiveSocket;
   /** Fixed messages and short codes only. Defaults to nothing. */
@@ -408,6 +447,8 @@ type State = 'connecting' | 'created' | 'attached' | 'closed';
 class AzureVoiceLiveSession implements VoiceBackendSession {
   private state: State = 'connecting';
   private socket: AzureVoiceLiveSocket | null = null;
+  private channel: AzureVoiceLiveDataChannel | null;
+  private readonly unsubscribe: Array<() => void> = [];
   private sdp = '';
   private expiresAt: number | undefined;
   /** Events before attach, delivered just after it; null once delivered. */
@@ -419,7 +460,20 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private readonly closedListeners = new Set<(closed: VoiceBackendClosed) => void>();
   private closedWith: VoiceBackendClosed | null = null;
 
-  constructor(readonly id: string, private readonly deps: AzureVoiceLiveDeps) {}
+  constructor(readonly id: string, channel: AzureVoiceLiveDataChannel, private readonly deps: AzureVoiceLiveDeps) {
+    this.channel = channel;
+    try {
+      this.unsubscribe.push(channel.onFrame((frame) => {
+        if (this.state !== 'closed') this.receive(parse(frame), 'data');
+      }));
+      // Without the data channel there are no transcripts and no answers: the call ends.
+      this.unsubscribe.push(channel.onClosed(() => this.end('connection_lost')));
+    } catch {
+      // telemetry-exempt: logged with fixed text; a channel that can't be followed ends the call before it starts.
+      this.log('warn', 'Azure Voice Live data channel could not be followed');
+      this.end('connection_lost');
+    }
+  }
 
   get answerSdp(): string { return this.sdp; }
   get isClosed(): boolean { return this.state === 'closed'; }
@@ -450,6 +504,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
           ? 'Azure answered without a usable voice call.'
           : "Azure didn't start voice. Check the endpoint, model and sign-in in Settings."));
       };
+      // The data channel already went away (or couldn't be followed): nothing is opened.
+      if (this.state === 'closed') { fail('create_failed', 'data channel unavailable'); return; }
       let socket: AzureVoiceLiveSocket;
       try {
         socket = (this.deps.connect ?? defaultConnect)(url, headers);
@@ -485,7 +541,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
           if (event.type === 'bad_answer') { fail('bad_answer', 'unusable answer'); return; }
           if (event.type === 'call_error' || event.type === 'error') { fail('create_failed', 'refused', event.code); return; }
         }
-        this.receive(event);
+        this.receive(event, 'control');
       });
       // A socket error is followed by close; before the answer it fails the start.
       socket.on('error', () => { if (!settled) fail('create_failed', 'connection failed'); });
@@ -521,7 +577,10 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (!this.open.has(delegationId)) throw new AzureVoiceLiveError('bad_delegation', 'That request is not open.');
     const said = cutText(content, ANSWER_TEXT_MAX_CHARS);
     if (kind === 'interim') {
-      this.send(spokenEvent(said));
+      this.send({
+        type: 'response.create',
+        response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: said }] } },
+      });
       return;
     }
     this.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: delegationId, output: said } });
@@ -529,25 +588,24 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.send({ type: 'response.create' });
   }
 
-  announce(content: string): void {
-    this.send(spokenEvent(cutText(content, ANSWER_TEXT_MAX_CHARS)));
-  }
-
-  cancelSpeech(): void {
-    this.send({ type: 'response.cancel' });
-  }
-
   close(): Promise<VoiceBackendClosed> {
     if (this.state !== 'closed') this.end('requested');
     return Promise.resolve(this.closedWith ?? { reason: 'requested' });
   }
 
+  /** Client events go on the data channel, the one the WebRTC guide names for them. */
   private send(event: Record<string, unknown>): void {
-    if (this.state !== 'attached' || !this.socket) throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
-    this.socket.send(JSON.stringify(event));
+    if (this.state !== 'attached' || !this.channel) throw new AzureVoiceLiveError('not_attached', 'Voice controls are not connected.');
+    this.channel.send(JSON.stringify(event));
   }
 
-  private receive(event: Parsed): void {
+  private receive(event: Parsed, from: Channel): void {
+    if (event.type === 'ignored') return;
+    if (ROUTES.get(event.type) !== from) {
+      // Not where the WebRTC guide routes it: dropped, so nothing arrives twice or from an unchecked source.
+      this.log('warn', 'Azure Voice Live event on an unexpected channel', { channel: from, kind: event.type });
+      return;
+    }
     switch (event.type) {
       case 'expires':
         this.expiresAt = event.at;
@@ -613,12 +671,18 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     if (this.state === 'closed') return;
     this.state = 'closed';
     const socket = this.socket;
+    const channel = this.channel;
     this.socket = null;
+    this.channel = null;
     this.pending = null;
     this.open.clear();
     this.calls.clear();
     this.streamed.clear();
+    for (const off of this.unsubscribe.splice(0)) {
+      try { off(); } catch { /* telemetry-exempt: the call is over; a failed unsubscribe changes nothing. */ }
+    }
     try { socket?.close(1000); } catch { /* telemetry-exempt: the socket is already closing; the end is recorded below. */ }
+    try { channel?.close(); } catch { /* telemetry-exempt: the relay is the owner's; the end is recorded below. */ }
     this.closedWith = { reason };
     this.log('info', 'Azure Voice Live call ended', { reason });
     for (const listener of this.closedListeners) {
@@ -631,18 +695,30 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 // Backend
 
 /**
- * Azure Voice Live as a VoiceBackend. The wiring passes where settings live
- * and how a credential is found; nothing here reads either on its own.
+ * Azure Voice Live as a VoiceBackend. The wiring passes the descriptor fields
+ * this adapter can't state, where settings live, how a credential is found,
+ * and the data channel; nothing here reads any of them on its own.
  */
 export function createAzureVoiceLiveBackend(deps: AzureVoiceLiveDeps): VoiceBackend {
+  // The adapter's facts win: the owner can't turn on a capability it doesn't have.
+  const info: VoiceBackendInfo = Object.freeze({ ...deps.ownerFields, ...AZURE_VOICE_LIVE_FACTS });
   return Object.freeze({
-    info: AZURE_VOICE_LIVE_DESCRIPTOR,
+    info,
     async create(media: VoiceMediaOffer, settings: VoiceSessionSettings): Promise<VoiceBackendSession> {
       const config = deps.config();
       const url = config ? azureVoiceLiveCallsUrl(config) : null;
       if (!url) throw new AzureVoiceLiveError('off', 'Azure Voice Live is not set up. Add its endpoint and model in Settings.');
-      // The offer is checked before any credential is fetched.
+      // The offer is checked before anything else is asked for.
       if (!isVoiceMediaOffer(media)) throw new AzureVoiceLiveError('bad_offer', 'The voice connection offer was not valid.');
+      // Fail closed: without the data channel the call would lose its transcripts and answers.
+      let channel: AzureVoiceLiveDataChannel | null = null;
+      try {
+        channel = deps.dataChannel?.(media) ?? null;
+      } catch {
+        // telemetry-exempt: reported as not_supported with fixed text.
+        channel = null;
+      }
+      if (!channel) throw new AzureVoiceLiveError('not_supported', "Azure Voice Live can't take calls in this build yet.");
       let credential: AzureVoiceCredential | null;
       try {
         credential = await deps.credential();
@@ -651,8 +727,11 @@ export function createAzureVoiceLiveBackend(deps: AzureVoiceLiveDeps): VoiceBack
         credential = null;
       }
       const headers = credential instanceof AzureVoiceCredential ? authHeaders(credential) : null;
-      if (!headers) throw new AzureVoiceLiveError('no_key', 'No Azure sign-in or key was found for voice.');
-      const session = new AzureVoiceLiveSession(`azvl_${randomUUID().replace(/-/g, '')}`, deps);
+      if (!headers) {
+        try { channel.close(); } catch { /* telemetry-exempt: the relay is the owner's; the start is refused below. */ }
+        throw new AzureVoiceLiveError('no_key', 'No Azure sign-in or key was found for voice.');
+      }
+      const session = new AzureVoiceLiveSession(`azvl_${randomUUID().replace(/-/g, '')}`, channel, deps);
       await session.connect(url, headers, azureVoiceLiveCallCreate(media.offerSdp, settings));
       return session;
     },

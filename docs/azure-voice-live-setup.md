@@ -1,81 +1,115 @@
-# Azure Voice Live voice backend (experimental, not wired)
+# Azure Voice Live voice backend (experimental, not wired, fails closed)
 
 `src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
 
-This module is **not registered or wired**. The owner of the voice backends adds it to `voice-backends.ts` and supplies its settings, credential source and Settings UI. Until then, nobody can select it.
+This module is **not registered or wired**, and it **fails closed**. `create()` refuses with `not_supported` until the owner of the voice backends supplies the renderer's data channel. The section "What it needs from its owner" below describes that channel. The refusal comes before any credential is fetched or any connection is opened. Without the data channel, a call would get no transcripts and could send no answers, so the adapter never starts one.
 
-## Setup steps for the person
+## Microsoft's catalog vs. what this adapter supports
 
-Everything runs on the person's own Foundry resource. Clubhouse creates nothing and stores no secret.
+| | Microsoft offers (catalog) | This adapter supports |
+|---|---|---|
+| Transport | WebSocket `/voice-live/realtime`; WebRTC `/voice-live/realtime/calls` (preview) | WebRTC only. A control WebSocket from main, plus the renderer's data channel through the owner's port. |
+| Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | `en-US-AvaNeural` (default), `en-US-AvaMultilingualNeural`, `en-US-Ava:DragonHDLatestNeural` and `en-US-Harper:MAI-Voice-2-Flash`. These are the only names a Voice Live page gives for a session. Any other name falls back to the default. |
+| Transcription | `azure-speech`, `mai-transcribe(-2)`, `gpt-4o-*-transcribe`, `whisper-1` | `mai-transcribe-2`, which the reference lists for every model. |
+| Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Its call is read from the control socket (`response.function_call_arguments.done`). |
+| Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the data channel. |
+| Interim answer | `response.create` with `pre_generated_assistant_message` | Sent on the data channel. |
+| Announce (speak unprompted) | Not documented for a WebRTC call | **Not offered.** `supportsAnnounce: false`, and sessions have no `announce()`. |
+| Stop speech | `response.cancel`; `output_audio_buffer.clear` (avatar mode only) | **Not offered.** `supportsCancelSpeech: false`, sessions have no `cancelSpeech()`, and neither frame is ever sent. |
+| Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only. The same events on the control socket are dropped and logged. |
+| Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
+| Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |
+| Standby, usage seconds, close reason | Not documented | None. |
 
-1. **Create a resource.** Create a Microsoft Foundry resource (kind `AIServices`) in your subscription. Note its endpoint, for example `https://<name>.services.ai.azure.com/`. Voice Live needs no deployment: you choose the model per call with `model=` ([quickstart](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-quickstart)). Check that your resource's region offers Voice Live ([regions](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=voice-live)).
-2. **Choose a model.** Use one from the Voice Live overview's table, for example `gpt-realtime` or `gpt-realtime-mini`. The model sets the price tier (Pro, Standard or Lite).
-   - Don't use `azure-realtime`. It speaks only in its own `azure-realtime-native` voices, and this backend sends Azure standard voices.
+## Which frames go on which channel
+
+Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-webrtc, updated 2026-11-30, read 2026-12-07).
+
+- **Control WebSocket.** Main opens it at `wss://<resource>/voice-live/realtime/calls?api-version=2026-07-15&model=<model>`. The guide says it "carries session control messages, error notifications, and tool/function call events that need to reach your backend".
+  - Main sends `rtc.call.sdp.create` with `sdp_offer` and `session`.
+  - Main reads these frames:
+    - `rtc.call.sdp.created` (`sdp_answer`)
+    - `rtc.call.error`
+    - `session.created` and `session.updated` (only `expires_at` is used)
+    - `error` (only `error.code` is used)
+    - `response.function_call_arguments.done` (only `call_id` and `name` are used; `arguments` is never read)
+  - The `rtc.call.*` frames appear only in the guide's sample code. Neither the API reference nor the SDK types include them.
+- **Data channel `voice-live-events`, in the renderer.** The guide says: "To send and receive non-audio client and server events and response metadata, use the WebRTC peer connection's data channel." It "carries voice activity, response lifecycle, and transcription events".
+  - Main reads these frames, relayed by the owner's port:
+    - `input_audio_buffer.speech_started`
+    - `conversation.item.input_audio_transcription.delta` and `.completed`
+    - `response.audio_transcript.delta` and `.done`
+  - Main sends only these frames:
+    - `conversation.item.create`: `{ item: { type: "function_call_output", call_id, output } }`
+    - `response.create`: either `{}`, or `{ response: { pre_generated_assistant_message: { type: "message", role: "assistant", content: [{ type: "text", text }] } } }`
+
+The client frame shapes match the Voice Live API reference 2026-07-15 (updated 2026-11-30). The reference spells out `function_call_output` with `call_id` and `output`, and `pre_generated_assistant_message` as one text part with role `assistant`. The function call's `name` is in the SDK's `ServerEventResponseFunctionCallArgumentsDone` type but not in the reference, so a call that has no name is taken as a call to the only tool.
+
+## What it needs from its owner (proposed contract)
+
+Each of these is owned outside this adapter, so none is changed here.
+
+1. **The data channel port.** `dataChannel(media) => AzureVoiceLiveDataChannel | null`, one per call. It has four methods:
+   - `onFrame(listener)`: relays each text frame the renderer receives on `voice-live-events`, unchanged.
+   - `send(frame)`: sends a text frame on the channel, and throws when it can't.
+   - `onClosed(listener)`: fires when the channel or the renderer goes away.
+   - `close()`: stops the relay.
+
+   To build it, the owner needs these pieces:
+   - **Renderer** (`src/renderer/features/dispatcher/voice/voice-call.ts`): today it makes no data channel. It would call `createDataChannel('voice-live-events')` before `createOffer()`, so that the offer negotiates the channel. It would also relay frames both ways.
+   - **IPC and preload:** a per-call channel pair. Main must also check that each frame comes from the window that started the call.
+   - **The media contract** (`src/shared/voice.ts`, `VoiceMediaOffer`): it needs a way to say that the offer carries a data channel. Otherwise the factory can't tell, and today it refuses.
+   - **Approval boundary:** the person's transcript, which feeds the consent arbiter's voice approvals, would come through the renderer instead of the backend's own socket. The owner should review that change against the approval boundary.
+   - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The bridge may need to wait for the person's transcript to finish before it reads the request.
+   - **Fail closed:** if the channel closes, the adapter ends the call as `connection_lost`, so a call never carries on without its transcripts.
+2. **Price, standby and key source.** Every value in the current `VoiceBackendInfo` contract has to be a fixed number or name. Voice Live has none of these to give, so the adapter's type `AzureVoiceLiveOwnerFields` leaves them to the owner, and its source never names them (the boundary test checks this).
+   - **Contract.** `src/shared/voice.ts:79-85` declares `activePerMin`, `standbyPerMin`, `pricingSource` and `standbyAfterS` as plain numbers and strings, and `:331` `VoiceProviderStatus.activePerMin` likewise. None of them can mean "unknown" or "per token". A union such as `pricing: { kind: 'per_minute', activePerMin, standbyPerMin } | { kind: 'per_token_unpublished', source }`, with an optional standby, would let them.
+   - **UI.**
+     - `src/renderer/features/settings/DispatcherVoiceSection.tsx:185` prints "About $X/min while active".
+     - `src/renderer/features/dispatcher/voice/VoiceDisclosure.tsx:30,50` prints the per-minute cost and "dropping to $Y a minute" after `standbyAfterS`.
+     - Both need wording for "billed per token, no estimate".
+   - **Usage meter.** `src/main/services/voice/usage.ts:67` prices with `VOICE_BACKEND` (GPT-Live) only.
+   - **Idle end.** `src/main/services/voice/voice-session-service.ts:187` passes `standbyAfterS` as the idle timeout. Voice Live never reports standby, so Clubhouse's "end after 5 minutes in standby" rule never fires. A Clubhouse-side idle end would be needed.
+   - **Key source.** `VoiceKeySource` (`src/shared/voice.ts:20-24`) can only name an environment variable, so it can't describe an `az login` sign-in.
+   - **Until the contract changes,** the owner must not wire this backend. Passing 0 or any other made-up figure would show a fabricated price.
+3. **Settings and the credential function.** The owner supplies the endpoint, the model and a function that returns an `AzureVoiceCredential` (`entraToken` or `apiKey`). The owner also registers the `voice:azure` log namespace.
+
+## Setup steps for the person, once wired
+
+1. **Create a resource.** Create a Microsoft Foundry resource (kind `AIServices`) and note its endpoint, `https://<name>.services.ai.azure.com/`. Voice Live needs no deployment: the model is chosen with `model=`. Check that your region offers Voice Live ([regions](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=voice-live)).
+2. **Choose a model.** Use one from the overview's table, for example `gpt-realtime` or `gpt-realtime-mini`. The model sets the price tier.
+   - Don't use `azure-realtime`. It speaks only in its own `azure-realtime-native` voices.
 3. **Sign in or use a key.** Choose one:
-   - **Microsoft Entra (recommended).** Assign yourself **Cognitive Services User** and **Foundry User** on the resource, then run `az login`. The token's scope is `https://ai.azure.com/.default`.
+   - **Microsoft Entra.** Assign yourself **Cognitive Services User** and **Foundry User** on the resource, then run `az login`. The token's scope is `https://ai.azure.com/.default`.
    - **Resource key.** Use the resource's key.
-4. **Enter the settings in Clubhouse.** Once the backend is wired, enter the endpoint and model in Settings. Settings should show whether each value and the sign-in or key were found.
 
-## How the backend works
+## How it handles the credential
 
-- **Transport.** The renderer still makes the WebRTC offer. Main opens the control WebSocket at `wss://<resource>/voice-live/realtime/calls?api-version=2026-07-15&model=<model>` and sends `rtc.call.sdp.create` with the offer and the session settings. It returns the `sdp_answer` from `rtc.call.sdp.created` to the renderer. Audio goes over RTP between the renderer and Azure; main never holds it. The socket stays open as the control channel.
-- **Auth.** The credential goes in a header only: `Authorization: Bearer <token>` for Entra, or `api-key: <key>`. It is never put in the URL. Only `https://*.services.ai.azure.com` and `https://*.cognitiveservices.azure.com` endpoints are accepted, so the credential can't be sent to any other host.
-- **Session.** The session sends the instructions, the voice as `{ name, type: "azure-standard" }`, `turn_detection: { type: "server_vad" }`, `input_audio_transcription: { model: "azure-speech" }`, and one function tool, `ask_clubhouse`. The tool takes no parameters.
-- **Delegation.** `response.function_call_arguments.done` for `ask_clubhouse` becomes a `delegation` with the `call_id` as its id. The function's arguments are never read.
-- **Answers.**
-  - A final answer is sent as a `conversation.item.create` (`function_call_output`), followed by `response.create`.
-  - An interim answer and `announce()` speak exact text with `response.create` and `pre_generated_assistant_message`.
-  - `cancelSpeech()` sends `response.cancel`.
-- **Events.** These become neutral events: speech start, transcripts (deltas, or a whole transcript when no deltas came for its item), delegation, and errors with a short code only. Everything else is dropped, including audio, provider error text, usage and rate limits.
-- **Ends.**
-  - `close()` ends the call as `requested`.
-  - A dropped control socket ends it as `connection_lost`, or as `expired` once the session's `expires_at` has passed.
-- **Credential.** `AzureVoiceCredential.entraToken(token)` and `.apiKey(key)` wrap the value. Printing, inspecting or serializing the credential gives `[redacted]`. It has no method that returns the value: only this module reads it, to build the header.
-- **What the module doesn't do.** It reads no environment, runs no `az`, makes no fetch, and imports no approval, consent or Dispatcher module. It never logs or emits the credential, provider error text, SDP or audio.
+- **Headers only.** The credential is sent as `Authorization: Bearer <token>` (Entra) or `api-key: <key>`, never in the URL.
+- **Azure hosts only.** It is sent only to `https://*.services.ai.azure.com` or `https://*.cognitiveservices.azure.com`.
+- **Wrapped.** `AzureVoiceCredential` prints, inspects and serializes as `[redacted]`, and has no method that returns its value. A module-private WeakMap holds the value, and only this module reads it, to build the header.
+- **Nothing leaks.** No credential, provider error text, SDP or audio reaches an event, a log line or an error.
+- **No other access.** The module reads no environment, runs no `az`, makes no fetch, and imports no approval, consent or Dispatcher module.
 
-## What the owner wires
+## Open checks (need a live resource; nothing here has been run against Azure)
 
-```ts
-createAzureVoiceLiveBackend({
-  config: () => ({ endpoint, model }) | null,                 // from settings; null when off or not set up
-  credential: async () => AzureVoiceCredential | null,         // main only: az token or env key, wrapped
-  log: (level, message, meta) => appLog('voice:azure', level, message, { meta }), // optional
-});
-```
-
-- The `voice:azure` log namespace is not registered yet. Main owns `src/shared/log-namespaces.ts`.
-- `create()` refuses with these codes:
-  - `off`: no usable config.
-  - `bad_offer`: the media offer is malformed.
-  - `no_key`: no credential, or finding one failed.
-  - `create_failed`: the socket failed, Azure refused, or 15 s passed with no answer.
-  - `bad_answer`: Azure answered without a usable SDP.
-- The offer is checked before a credential is fetched.
-
-## Limitations and open checks
-
-Nothing here has been run against Azure: everything was tested on mocks only. These need checking against a live resource before the backend is offered:
-
-1. **Transcripts and speech start may not reach main.** The WebRTC page's tables put `input_audio_buffer.speech_started` and the transcription events on the browser's data channel, not on the control socket. The backend maps them if they arrive. If they don't, the bridge never hears the person's words or a barge-in, so delegations would carry no request.
-   - Possible fixes: the renderer forwards data-channel events, or the voice contract gains delegation text.
-2. **Client events on the control socket aren't documented.** The WebRTC page names `session.update` on the control socket, but not `conversation.item.create`, `response.create` or `response.cancel`. `answer()`, `announce()` and `cancelSpeech()` depend on those three.
-3. **An interim answer while a function call is open.** The docs don't say whether `response.create` with a pre-generated message is accepted while a function call is waiting for its output.
-4. **`cancelSpeech()` with nothing playing.** Response lifecycle events go to the data channel, so main can't tell whether anything is playing. A cancel with nothing in progress may come back as an `error` event.
-5. **MAI voice version.** The MAI voices page lists `MAI-Voice-2.1` and `MAI-Voice-2.1-Flash`, and says Flash works through Voice Live. The Voice Live how-to's example is `en-US-Harper:MAI-Voice-2-Flash`. The backend offers the `:MAI-Voice-2.1-Flash` names, which needs a live check. MAI voices are in public preview.
-6. **No price per minute.** Voice Live bills per token by model tier. No per-minute price is published, and the pricing page shows no figures without its scripts. So the descriptor's `activePerMin` and `standbyPerMin` are 0. The UI must not show 0 as a price, and the usage meter has no rate for this backend.
-7. **No standby, usage seconds or close reason.** None of these is documented, so the backend sends no `mode` or `usage` events and reports no seconds. `standbyAfterS` (60) is only the descriptor field; nothing is sent to Azure for it. Clubhouse's standby-to-end rule never fires for this backend, so the owner should decide on a Clubhouse-side idle end.
-8. **The key variable name.** `keySource.name` is `AZURE_VOICE_LIVE_API_KEY`, a proposed name. The descriptor's `keySource` can only name an environment variable, so it can't express an `az login` sign-in. Showing sign-in status needs a contract change, which the owner makes.
-9. **Final answers are rephrased.** A final answer goes back as the tool's output, and the model speaks it in its own words, as GPT-Live does with commentary. A line that must be read word for word relies on the instructions saying so. Interim answers and `announce()` are spoken exactly as given.
-10. **No hang-up call.** No hang-up endpoint is documented. `close()` closes the control socket, and the renderer closes its peer connection.
+1. Whether the data channel accepts `conversation.item.create` and `response.create`. The guide says the data channel is for client events, but names none of them.
+2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
+3. The order in which a delegation (control socket) and the person's final transcript (data channel) arrive.
+4. Whether the function call's `name` is present. The SDK type has it and the reference doesn't.
+5. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
+6. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
+7. No hang-up call is documented. `close()` closes the control socket, and the renderer closes its peer connection.
 
 ## Sources
 
-All read 2026-12-07.
+All read 2026-12-07; dates are each page's last update.
 
-- Voice Live WebRTC (updated 2026-11-30): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-webrtc. Covers the `/voice-live/realtime/calls` control socket, `rtc.call.sdp.create`, `rtc.call.sdp.created` with `sdp_answer`, `rtc.call.error`, and which events go to the control socket and which to the data channel.
-- Voice Live how-to (updated 2026-12-01): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-how-to. Covers Entra bearer auth (scope `https://ai.azure.com/.default`), the `api-key` header, the roles, the session fields, and the voice config `{ name, type: "azure-standard" }` with HD voice regions.
-- Voice Live API reference 2026-07-15 (updated 2026-11-30): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15. Covers the event names and fields, `conversation.item.create`/`function_call_output`, `response.create` with `pre_generated_assistant_message`, `response.cancel`, `error`, and `expires_at`.
-- Voice Live overview (updated 2026-11-30): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live. Covers the models and their Pro, Standard and Lite tiers.
-- Voice Live FAQ (updated 2026-11-30): https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-faq. Covers function calling, including async calls; billing ("Estimate by audio minutes; tokens are billing unit"); and the 100,000 tokens per minute per resource quota.
-- MAI voices (updated 2026-10-01): https://learn.microsoft.com/azure/ai-services/speech-service/mai-voices. Covers the `MAI-Voice-2.1` and `-Flash` models, the voice names, and preview status.
-- Speech pricing: https://azure.microsoft.com/pricing/details/speech/. Lists the Voice Live tiers billed per million tokens; no figures render without the page's scripts.
+- Voice Live WebRTC, updated 2026-11-30: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-webrtc
+- Voice Live how-to, updated 2026-12-01: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-how-to
+- Voice Live API reference 2026-07-15, updated 2026-11-30: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15 (includes "Smart turn detection and WebRTC remain in preview")
+- `@azure/ai-voicelive` JS SDK reference: https://learn.microsoft.com/en-us/javascript/api/@azure/ai-voicelive/
+  - `ClientEventSessionUpdate`, `ClientEventResponseCreate` and `ServerEventResponseFunctionCallArgumentsDone`, each updated 2026-05-25.
+- Voice Live overview and FAQ, updated 2026-11-30: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live and …/voice-live-faq
+- MAI voices, updated 2026-10-01: https://learn.microsoft.com/azure/ai-services/speech-service/mai-voices
+- Speech pricing: https://azure.microsoft.com/pricing/details/speech/ (Voice Live tiers billed per million tokens; no figures render without the page's scripts)

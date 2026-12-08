@@ -1,9 +1,13 @@
 /**
  * Azure Voice Live as a VoiceBackend, on mocks only: a fake control socket
- * stands in for Azure, `ws` and fetch refuse to be used, and every credential
- * is a fake value. Covers the create handshake, neutral events, answers,
- * ends, the credential's redaction, what the module exports, and every word
- * the voice model is sent.
+ * and a fake data channel stand in for Azure and the renderer, `ws` and fetch
+ * refuse to be used, and every credential is a fake value.
+ *
+ * Covers the create handshake and its refusals (it fails closed without the
+ * data channel), which channel each event and command uses (with negative
+ * controls for the wrong one), the capabilities it does and doesn't claim,
+ * voices, prices it never states, ends, the credential's redaction, what the
+ * module exports, and every word the voice model is sent.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { format, inspect } from 'util';
@@ -14,14 +18,14 @@ vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => ({}) }));
 
 import { DEFAULT_DISPATCHER_NAME, DISPATCHER_CONTROLLER_NAME } from '../../../shared/dispatcher-name';
-import type { VoiceMediaOffer } from '../../../shared/voice';
+import type { VoiceBackendInfo, VoiceMediaOffer } from '../../../shared/voice';
 import type { VoiceBackendClosed, VoiceBackendSession, VoiceEvent, VoiceSessionSettings } from './backend';
 import { THIRD_PERSON_WORDS, voiceInstructions } from './voice-session-service';
 import * as azure from './azure-voice-live-backend';
 import {
-  AZURE_DELEGATION_TOOL, AZURE_VOICE_LIVE_API_VERSION, AZURE_VOICE_LIVE_DESCRIPTOR, AZURE_VOICE_LIVE_VOICES,
+  AZURE_DELEGATION_TOOL, AZURE_VOICE_LIVE_API_VERSION, AZURE_VOICE_LIVE_BILLING, AZURE_VOICE_LIVE_FACTS, AZURE_VOICE_LIVE_VOICES,
   AzureVoiceCredential, AzureVoiceLiveError, azureVoiceLiveCallCreate, azureVoiceLiveCallsUrl, createAzureVoiceLiveBackend,
-  type AzureVoiceLiveDeps, type AzureVoiceLiveLog, type AzureVoiceLiveSocket,
+  type AzureVoiceLiveDataChannel, type AzureVoiceLiveDeps, type AzureVoiceLiveLog, type AzureVoiceLiveOwnerFields, type AzureVoiceLiveSocket,
 } from './azure-voice-live-backend';
 
 const MARK = 'LEAKSENTINEL';
@@ -31,8 +35,17 @@ const PROVIDER_TEXT = `${MARK} provider said: invalid api-key ${KEY}`;
 const AUDIO = 'UklGRiQAAABXQVZFZm10IBAAAAABAAEA';
 const OFFER: VoiceMediaOffer = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwd\r\n' };
 const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwd\r\n';
-const SETTINGS: VoiceSessionSettings = { instructions: 'Speak briefly.', idleTimeoutS: 60, voice: 'en-US-Harper:MAI-Voice-2.1-Flash' };
+const SETTINGS: VoiceSessionSettings = { instructions: 'Speak briefly.', idleTimeoutS: 60, voice: 'en-US-Harper:MAI-Voice-2-Flash' };
 const CONFIG = { endpoint: 'https://my-voice.services.ai.azure.com/', model: 'gpt-realtime' };
+/** What the owner supplies. Test values: the adapter must pass them through, never set its own. */
+const OWNER: AzureVoiceLiveOwnerFields = Object.freeze({
+  keySource: Object.freeze({ source: 'env' as const, name: 'TEST_AZURE_KEY' }),
+  activePerMin: 0.123,
+  standbyPerMin: 0.045,
+  pricingSource: 'owner test fixture',
+  standbyAfterS: 42,
+});
+const PRICE_FIELDS = ['activePerMin', 'standbyPerMin', 'pricingSource', 'standbyAfterS', 'keySource'];
 
 type Listener = (...args: unknown[]) => void;
 
@@ -51,16 +64,41 @@ class FakeSocket implements AzureVoiceLiveSocket {
   receive(frame: unknown): void { this.fire('message', Buffer.from(typeof frame === 'string' ? frame : JSON.stringify(frame))); }
 }
 
+class FakeChannel implements AzureVoiceLiveDataChannel {
+  readonly sent: Array<Record<string, unknown>> = [];
+  closed = 0;
+  sendError: Error | null = null;
+  private readonly frames = new Set<(frame: string) => void>();
+  private readonly closes = new Set<() => void>();
+  onFrame(listener: (frame: string) => void): () => void { this.frames.add(listener); return () => { this.frames.delete(listener); }; }
+  onClosed(listener: () => void): () => void { this.closes.add(listener); return () => { this.closes.delete(listener); }; }
+  send(frame: string): void {
+    if (this.sendError) throw this.sendError;
+    this.sent.push(JSON.parse(frame) as Record<string, unknown>);
+  }
+  close(): void { this.closed++; }
+  receive(frame: unknown): void { for (const l of this.frames) l(typeof frame === 'string' ? frame : JSON.stringify(frame)); }
+  drop(): void { for (const l of this.closes) l(); }
+  get listening(): number { return this.frames.size + this.closes.size; }
+}
+
 const clock = { now: 1_800_000_000_000 };
 
 function harness(over: Partial<AzureVoiceLiveDeps> = {}) {
   const sockets: FakeSocket[] = [];
+  const channels: FakeChannel[] = [];
   const deferred: Array<() => void> = [];
   const log = vi.fn<AzureVoiceLiveLog>();
   const credential = vi.fn(async (): Promise<AzureVoiceCredential | null> => AzureVoiceCredential.entraToken(TOKEN));
   const deps: AzureVoiceLiveDeps = {
+    ownerFields: OWNER,
     config: () => CONFIG,
     credential,
+    dataChannel: () => {
+      const channel = new FakeChannel();
+      channels.push(channel);
+      return channel;
+    },
     connect: (url, headers) => {
       const socket = new FakeSocket(url, headers);
       sockets.push(socket);
@@ -74,6 +112,7 @@ function harness(over: Partial<AzureVoiceLiveDeps> = {}) {
   return {
     backend: createAzureVoiceLiveBackend(deps),
     sockets,
+    channels,
     log,
     credential,
     runDeferred: () => { for (const run of deferred.splice(0)) run(); },
@@ -92,7 +131,7 @@ async function startCall(h = harness()) {
   socket.fire('open');
   socket.receive({ type: 'rtc.call.sdp.created', sdp_answer: ANSWER });
   const session = await creating;
-  return { ...h, socket, session };
+  return { ...h, socket, channel: h.channels[0], session };
 }
 
 async function attachedCall(h = harness()) {
@@ -110,6 +149,13 @@ async function refusal(promise: Promise<unknown>): Promise<AzureVoiceLiveError> 
   return err as AzureVoiceLiveError;
 }
 
+/** Every key anywhere inside a value. */
+function keysIn(value: unknown, seen = new Set<unknown>()): string[] {
+  if (!value || typeof value !== 'object' || seen.has(value)) return [];
+  seen.add(value);
+  return Object.entries(value).flatMap(([k, v]) => [k, ...keysIn(v, seen)]);
+}
+
 const fetchSpy = vi.fn();
 beforeEach(() => {
   clock.now = 1_800_000_000_000;
@@ -124,29 +170,66 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('the descriptor', () => {
-  it('offers its default voice, each voice once, and the MAI voices by their documented suffix', () => {
-    const ids = AZURE_VOICE_LIVE_VOICES.map((v) => v.id);
-    expect(ids).toContain(AZURE_VOICE_LIVE_DESCRIPTOR.defaultVoice);
-    expect(new Set(ids).size).toBe(ids.length);
-    const mai = ids.filter((id) => id.includes(':MAI-'));
-    expect(mai.length).toBeGreaterThan(0);
-    for (const id of mai) expect(id).toMatch(/^en-US-[A-Z][a-z]+:MAI-Voice-2\.1-Flash$/);
-    expect(Object.isFrozen(AZURE_VOICE_LIVE_DESCRIPTOR)).toBe(true);
-  });
-
-  it('advertises announce and cancel, and its sessions have both', async () => {
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.supportsAnnounce).toBe(true);
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.supportsCancelSpeech).toBe(true);
+describe('what it claims', () => {
+  it('claims neither announce nor cancel, and its sessions have neither method', async () => {
+    const { backend } = harness();
+    expect(backend.info.supportsAnnounce).toBe(false);
+    expect(backend.info.supportsCancelSpeech).toBe(false);
     const { session } = await attachedCall();
-    expect(typeof session.announce).toBe('function');
-    expect(typeof session.cancelSpeech).toBe('function');
+    expect('announce' in session).toBe(false);
+    expect('cancelSpeech' in session).toBe(false);
   });
 
-  it('claims no per-minute price and says it bills per token', () => {
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.activePerMin).toBe(0);
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.standbyPerMin).toBe(0);
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.pricingSource).toMatch(/per token/);
+  it('keeps its own facts even if the owner passes a capability', () => {
+    const sneaky = { ...OWNER, supportsAnnounce: true, supportsCancelSpeech: true, voices: [{ id: 'en-US-JennyNeural' }] } as unknown as AzureVoiceLiveOwnerFields;
+    const { backend } = harness({ ownerFields: sneaky });
+    expect(backend.info.supportsAnnounce).toBe(false);
+    expect(backend.info.supportsCancelSpeech).toBe(false);
+    expect(backend.info.voices).toBe(AZURE_VOICE_LIVE_VOICES);
+  });
+
+  it('offers only the voice names Microsoft gives for a Voice Live session', () => {
+    expect(AZURE_VOICE_LIVE_VOICES.map((v) => v.id)).toEqual([
+      'en-US-AvaNeural', 'en-US-AvaMultilingualNeural', 'en-US-Ava:DragonHDLatestNeural', 'en-US-Harper:MAI-Voice-2-Flash',
+    ]);
+    expect(AZURE_VOICE_LIVE_FACTS.defaultVoice).toBe('en-US-AvaNeural');
+  });
+
+  it.each([
+    'en-US-Harper:MAI-Voice-2.1-Flash', // the MAI voices page's catalog name, not given for Voice Live
+    'en-US-Harper:MAI-Voice-2.1',
+    'en-US-JennyNeural', // in Azure's catalog, not given for Voice Live
+    'diya', // an azure-realtime-native voice
+    'marin', // GPT-Live's
+  ])('sends the default voice, never %s', (unsupported) => {
+    const sent = azureVoiceLiveCallCreate(OFFER.offerSdp, { ...SETTINGS, voice: unsupported });
+    expect(sent).toMatchObject({ session: { voice: { name: 'en-US-AvaNeural', type: 'azure-standard' } } });
+    expect(JSON.stringify(sent)).not.toContain(unsupported);
+  });
+
+  it('asks for the transcription model listed for every Voice Live model', () => {
+    expect(azureVoiceLiveCallCreate(OFFER.offerSdp, SETTINGS)).toMatchObject({ session: { input_audio_transcription: { model: 'mai-transcribe-2' } } });
+  });
+});
+
+describe('prices it never states', () => {
+  it('exports no price, standby or key-source field anywhere', () => {
+    const found = keysIn(azure).filter((k) => PRICE_FIELDS.includes(k));
+    expect(found).toEqual([]);
+  });
+
+  it('says how Voice Live bills without a figure', () => {
+    expect(AZURE_VOICE_LIVE_BILLING).toMatchObject({ unit: 'tokens', perMinutePublished: false });
+    expect(Object.values(AZURE_VOICE_LIVE_BILLING).filter((v) => typeof v === 'number')).toEqual([]);
+  });
+
+  it('takes the descriptor\'s price, standby and key source from the owner, unchanged', () => {
+    const { backend } = harness();
+    const info: VoiceBackendInfo = backend.info;
+    expect({
+      keySource: info.keySource, activePerMin: info.activePerMin, standbyPerMin: info.standbyPerMin,
+      pricingSource: info.pricingSource, standbyAfterS: info.standbyAfterS,
+    }).toEqual(OWNER);
   });
 });
 
@@ -176,19 +259,33 @@ describe('the endpoint', () => {
   });
 });
 
-describe('create', () => {
-  it('refuses when Azure voice is not set up, before fetching a credential', async () => {
-    const h = harness({ config: () => null });
+describe('create fails closed', () => {
+  it.each<[string, Partial<AzureVoiceLiveDeps>]>([
+    ['no data channel is wired (today)', { dataChannel: undefined }],
+    ['the owner has no channel for this offer', { dataChannel: () => null }],
+    ['building the channel fails', { dataChannel: () => { throw new Error(PROVIDER_TEXT); } }],
+  ])('refuses with not_supported when %s, before any credential or network', async (_what, over) => {
+    const h = harness(over);
     const err = await refusal(h.backend.create(OFFER, SETTINGS));
-    expect(err.code).toBe('off');
+    expect(err.code).toBe('not_supported');
+    expect(err.message).not.toContain(MARK);
     expect(h.credential).not.toHaveBeenCalled();
     expect(h.sockets).toHaveLength(0);
   });
 
-  it('refuses a malformed offer before fetching a credential', async () => {
-    const h = harness();
-    const err = await refusal(h.backend.create({ transport: 'webrtc', offerSdp: 'not sdp' }, SETTINGS));
-    expect(err.code).toBe('bad_offer');
+  it('refuses when Azure voice is not set up, before asking for a channel or credential', async () => {
+    const dataChannel = vi.fn(() => new FakeChannel());
+    const h = harness({ config: () => null, dataChannel });
+    expect((await refusal(h.backend.create(OFFER, SETTINGS))).code).toBe('off');
+    expect(dataChannel).not.toHaveBeenCalled();
+    expect(h.credential).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed offer before asking for a channel or credential', async () => {
+    const dataChannel = vi.fn(() => new FakeChannel());
+    const h = harness({ dataChannel });
+    expect((await refusal(h.backend.create({ transport: 'webrtc', offerSdp: 'not sdp' }, SETTINGS))).code).toBe('bad_offer');
+    expect(dataChannel).not.toHaveBeenCalled();
     expect(h.credential).not.toHaveBeenCalled();
   });
 
@@ -196,14 +293,26 @@ describe('create', () => {
     ['none was found', async () => null],
     ['finding one failed', async () => { throw new Error(`az said ${TOKEN}`); }],
     ['it is not a wrapped credential', async () => ({ kind: 'entra' }) as unknown as AzureVoiceCredential],
-  ])('refuses with no_key when %s, and connects nowhere', async (_what, credential) => {
+  ])('refuses with no_key when %s, connects nowhere and releases the channel', async (_what, credential) => {
     const h = harness({ credential });
     const err = await refusal(h.backend.create(OFFER, SETTINGS));
     expect(err.code).toBe('no_key');
     expect(err.message).not.toContain(MARK);
     expect(h.sockets).toHaveLength(0);
+    expect(h.channels[0].closed).toBe(1);
   });
 
+  it('opens nothing when the channel can\'t be followed', async () => {
+    const broken = new FakeChannel();
+    broken.onFrame = () => { throw new Error(PROVIDER_TEXT); };
+    const h = harness({ dataChannel: () => broken });
+    expect((await refusal(h.backend.create(OFFER, SETTINGS))).code).toBe('create_failed');
+    expect(h.sockets).toHaveLength(0);
+    expect(broken.closed).toBe(1);
+  });
+});
+
+describe('create', () => {
   it('sends an Entra token as a bearer header and a key as api-key, never in the URL', async () => {
     const entra = await startCall();
     expect(entra.socket.headers).toEqual({ Authorization: `Bearer ${TOKEN}` });
@@ -215,7 +324,7 @@ describe('create', () => {
     }
   });
 
-  it('sends the offer and session settings once the socket opens, and takes the SDP answer', async () => {
+  it('sends the offer and session settings on the control socket once it opens, and takes the SDP answer', async () => {
     const h = harness();
     const creating = h.backend.create(OFFER, SETTINGS);
     await settle();
@@ -223,33 +332,34 @@ describe('create', () => {
     expect(socket.sent).toEqual([]);
     socket.fire('open');
     expect(socket.sent).toEqual([azureVoiceLiveCallCreate(OFFER.offerSdp, SETTINGS)]);
-    expect(socket.sent[0]).toMatchObject({
+    expect(socket.sent[0]).toEqual({
       type: 'rtc.call.sdp.create',
       sdp_offer: OFFER.offerSdp,
       session: {
+        modalities: ['text', 'audio'],
         instructions: 'Speak briefly.',
-        voice: { name: 'en-US-Harper:MAI-Voice-2.1-Flash', type: 'azure-standard' },
-        tools: [{ type: 'function', name: AZURE_DELEGATION_TOOL }],
+        voice: { name: 'en-US-Harper:MAI-Voice-2-Flash', type: 'azure-standard' },
+        turn_detection: { type: 'server_vad' },
+        input_audio_transcription: { model: 'mai-transcribe-2' },
+        tools: [{ type: 'function', name: AZURE_DELEGATION_TOOL, description: expect.any(String), parameters: { type: 'object', properties: {} } }],
       },
     });
     socket.receive({ type: 'rtc.call.sdp.created', sdp_answer: ANSWER });
     const session = await creating;
     expect(session.answerSdp).toBe(ANSWER);
     expect(session.id).toMatch(/^azvl_[0-9a-f]{32}$/);
-    expect(session.isClosed).toBe(false);
+    expect(h.channels[0].sent).toEqual([]);
   });
 
-  it('uses the default voice for one it does not offer', () => {
-    const event = azureVoiceLiveCallCreate(OFFER.offerSdp, { ...SETTINGS, voice: 'marin' });
-    expect(event).toMatchObject({ session: { voice: { name: AZURE_VOICE_LIVE_DESCRIPTOR.defaultVoice, type: 'azure-standard' } } });
-  });
-
-  it('turns a refusal into a fixed message and a short code, never the provider text', async () => {
+  it.each<[string, unknown]>([
+    ['a call error', { type: 'rtc.call.error', operation: 'rtc.call.sdp.create', error: { type: 'invalid_request_error', code: 'missing_sdp', message: PROVIDER_TEXT } }],
+    ['a plain error', { type: 'error', error: { type: 'invalid_request_error', code: 'missing_sdp', message: PROVIDER_TEXT } }],
+  ])('turns %s before the answer into a fixed message and a short code', async (_what, frame) => {
     const h = harness();
     const creating = h.backend.create(OFFER, SETTINGS);
     await settle();
     h.sockets[0].fire('open');
-    h.sockets[0].receive({ type: 'rtc.call.error', operation: 'rtc.call.sdp.create', error: { type: 'invalid_request_error', code: 'missing_sdp', message: PROVIDER_TEXT } });
+    h.sockets[0].receive(frame);
     const err = await refusal(creating);
     expect(err.code).toBe('create_failed');
     expect(err.message).not.toContain(MARK);
@@ -257,25 +367,7 @@ describe('create', () => {
     expect(JSON.stringify(h.log.mock.calls)).not.toContain(MARK);
     expect(h.log).toHaveBeenCalledWith('warn', expect.any(String), expect.objectContaining({ code: 'missing_sdp' }));
     expect(h.sockets[0].closes).toEqual([1000]);
-  });
-
-  it('fails the start on a plain error before the answer, without its text', async () => {
-    const h = harness();
-    const creating = h.backend.create(OFFER, SETTINGS);
-    await settle();
-    h.sockets[0].fire('open');
-    h.sockets[0].receive({ type: 'error', error: { code: 'invalid_value', message: PROVIDER_TEXT } });
-    const err = await refusal(creating);
-    expect(err.code).toBe('create_failed');
-    expect(err.message).not.toContain(MARK);
-  });
-
-  it('still settles when the wiring\'s logger throws', async () => {
-    const h = harness({ log: () => { throw new Error('logger down'); } });
-    const creating = h.backend.create(OFFER, SETTINGS);
-    await settle();
-    h.sockets[0].fire('close', 1006);
-    expect((await refusal(creating)).code).toBe('create_failed');
+    expect(h.channels[0].closed).toBe(1);
   });
 
   it('refuses an answer with no usable SDP', async () => {
@@ -287,6 +379,17 @@ describe('create', () => {
     const err = await refusal(creating);
     expect(err.code).toBe('bad_answer');
     expect(err.message).not.toContain(MARK);
+  });
+
+  it('does not take an answer from the data channel', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const result = h.backend.create(OFFER, SETTINGS).then(() => null, (e: unknown) => e);
+    await settle();
+    h.sockets[0].fire('open');
+    h.channels[0].receive({ type: 'rtc.call.sdp.created', sdp_answer: ANSWER });
+    vi.advanceTimersByTime(15_000);
+    expect((await result as AzureVoiceLiveError).code).toBe('create_failed');
   });
 
   it.each<[string, (s: FakeSocket) => void]>([
@@ -311,6 +414,14 @@ describe('create', () => {
     expect(JSON.stringify(h.log.mock.calls)).not.toContain(MARK);
   });
 
+  it('still settles when the wiring\'s logger throws', async () => {
+    const h = harness({ log: () => { throw new Error('logger down'); } });
+    const creating = h.backend.create(OFFER, SETTINGS);
+    await settle();
+    h.sockets[0].fire('close', 1006);
+    expect((await refusal(creating)).code).toBe('create_failed');
+  });
+
   it('gives up when no answer comes', async () => {
     vi.useFakeTimers();
     const h = harness();
@@ -325,8 +436,8 @@ describe('create', () => {
   });
 });
 
-describe('events in neutral terms', () => {
-  it.each<[string, unknown[], VoiceEvent[]]>([
+describe('events, each from its own channel', () => {
+  const fromData: Array<[string, unknown[], VoiceEvent[]]> = [
     ['speech starting', [{ type: 'input_audio_buffer.speech_started', audio_start_ms: 10, item_id: 'item_1' }], [{ type: 'speech_started' }]],
     ['the person\'s words', [{ type: 'conversation.item.input_audio_transcription.delta', item_id: 'item_1', content_index: 0, delta: 'hi' }],
       [{ type: 'transcript', speaker: 'person', delta: 'hi' }]],
@@ -339,6 +450,18 @@ describe('events in neutral terms', () => {
       [{ type: 'transcript', speaker: 'person', delta: 'status please' }]],
     ['the voice\'s whole transcript with no deltas', [{ type: 'response.audio_transcript.done', item_id: 'item_5', transcript: 'Checking.' }],
       [{ type: 'transcript', speaker: 'voice', delta: 'Checking.' }]],
+    ['audio, lifecycle and anything else', [
+      { type: 'response.audio.delta', delta: AUDIO },
+      { type: 'response.created', response: {} },
+      { type: 'response.done', response: { usage: { total_tokens: 10 } } },
+      { type: 'conversation.item.created', item: { content: [{ transcript: PROVIDER_TEXT }] } },
+      { type: 'response.output_item.done', item: { type: 'function_call', call_id: 'call_9', name: AZURE_DELEGATION_TOOL } },
+    ], []],
+    ['anything malformed', ['not json', '[1,2]', { type: 42 }, { type: 'conversation.item.input_audio_transcription.delta', delta: 7 }], []],
+    ['an oversized frame', [{ type: 'response.audio_transcript.delta', item_id: 'item_6', delta: 'x'.repeat(1024 * 1024) }], []],
+  ];
+
+  const fromControl: Array<[string, unknown[], VoiceEvent[]]> = [
     ['a call to the delegation tool', [{ type: 'response.function_call_arguments.done', call_id: 'call_1', name: AZURE_DELEGATION_TOOL, arguments: PROVIDER_TEXT }],
       [{ type: 'delegation', id: 'call_1' }]],
     ['a call with no name (the only tool)', [{ type: 'response.function_call_arguments.done', call_id: 'call_2', arguments: '{}' }], [{ type: 'delegation', id: 'call_2' }]],
@@ -352,42 +475,68 @@ describe('events in neutral terms', () => {
       [{ type: 'error', code: 'rate_limited' }]],
     ['an error with an odd code', [{ type: 'error', error: { code: `Bad Code ${MARK}`, message: PROVIDER_TEXT } }], [{ type: 'error' }]],
     ['a call error after the start', [{ type: 'rtc.call.error', error: { code: 'server_error', message: PROVIDER_TEXT } }], [{ type: 'error', code: 'server_error' }]],
-    ['audio', [{ type: 'response.audio.delta', delta: AUDIO }, { type: 'input_audio_buffer.append', audio: AUDIO }], []],
-    ['response lifecycle and limits', [
-      { type: 'response.created', response: {} },
-      { type: 'response.done', response: { usage: { total_tokens: 10 } } },
+    ['rate limits, warnings and session updates', [
       { type: 'rate_limits.updated', rate_limits: [] },
       { type: 'warning', warning: { message: PROVIDER_TEXT } },
       { type: 'session.updated', session: { instructions: PROVIDER_TEXT } },
     ], []],
-    ['anything malformed', ['not json', '[1,2]', { type: 42 }, { type: 'conversation.item.input_audio_transcription.delta', delta: 7 }], []],
-    ['an oversized frame', [{ type: 'response.audio_transcript.delta', item_id: 'item_6', delta: 'x'.repeat(1024 * 1024) }], []],
-  ])('%s', async (_what, frames, expected) => {
-    const { socket, events } = await attachedCall();
-    for (const frame of frames) socket.receive(frame);
+  ];
+
+  it.each(fromData)('data channel: %s', async (_what, frames, expected) => {
+    const { channel, events } = await attachedCall();
+    for (const frame of frames) channel.receive(frame);
     expect(events).toEqual(expected);
     expect(JSON.stringify(events)).not.toContain(MARK);
     expect(JSON.stringify(events)).not.toContain(AUDIO);
   });
 
+  it.each(fromControl)('control socket: %s', async (_what, frames, expected) => {
+    const { socket, events } = await attachedCall();
+    for (const frame of frames) socket.receive(frame);
+    expect(events).toEqual(expected);
+    expect(JSON.stringify(events)).not.toContain(MARK);
+  });
+
+  it.each(fromData.filter(([, , expected]) => expected.length > 0))('drops %s when it comes on the control socket', async (_what, frames) => {
+    const { socket, events, log } = await attachedCall();
+    for (const frame of frames) socket.receive(frame);
+    expect(events).toEqual([]);
+    expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', expect.objectContaining({ channel: 'control' }));
+  });
+
+  it.each(fromControl.filter(([, , expected]) => expected.length > 0))('drops %s when it comes on the data channel', async (_what, frames) => {
+    const { channel, events, log } = await attachedCall();
+    for (const frame of frames) channel.receive(frame);
+    expect(events).toEqual([]);
+    expect(log).toHaveBeenCalledWith('warn', 'Azure Voice Live event on an unexpected channel', expect.objectContaining({ channel: 'data' }));
+  });
+
+  it('does not let the data channel set when the session expires', async () => {
+    const { session, socket, channel } = await attachedCall();
+    channel.receive({ type: 'session.created', session: { expires_at: clock.now / 1000 - 1 } });
+    const closed: VoiceBackendClosed[] = [];
+    session.onClosed((c) => closed.push(c));
+    socket.fire('close', 1000);
+    expect(closed).toEqual([{ reason: 'connection_lost' }]);
+  });
+
   it('holds events from before attach and delivers them, in order, once attached', async () => {
     const call = await startCall();
-    call.socket.receive({ type: 'input_audio_buffer.speech_started' });
+    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
     call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_early', arguments: '{}' });
     await call.session.attach();
     const events: VoiceEvent[] = [];
     call.session.onEvent((event) => events.push(event));
-    call.socket.receive({ type: 'response.audio_transcript.delta', item_id: 'item_7', delta: 'later' });
+    call.channel.receive({ type: 'response.audio_transcript.delta', item_id: 'item_7', delta: 'later' });
     expect(events).toEqual([]);
     call.runDeferred();
     expect(events).toEqual([{ type: 'speech_started' }, { type: 'delegation', id: 'call_early' }, { type: 'transcript', speaker: 'voice', delta: 'later' }]);
-    // The held delegation is open for an answer.
     expect(() => call.session.answer('call_early', 'Done.', 'final')).not.toThrow();
   });
 
   it('holds every delegation from before attach, even past the cap on held events', async () => {
     const call = await startCall();
-    for (let i = 0; i < 70; i++) call.socket.receive({ type: 'input_audio_buffer.speech_started' });
+    for (let i = 0; i < 70; i++) call.channel.receive({ type: 'input_audio_buffer.speech_started' });
     call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_late', arguments: '{}' });
     await call.session.attach();
     const events: VoiceEvent[] = [];
@@ -402,14 +551,14 @@ describe('events in neutral terms', () => {
     call.session.onEvent(() => { throw new Error(PROVIDER_TEXT); });
     const after: VoiceEvent[] = [];
     call.session.onEvent((event) => after.push(event));
-    call.socket.receive({ type: 'input_audio_buffer.speech_started' });
+    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
     expect(call.events).toEqual([{ type: 'speech_started' }]);
     expect(after).toEqual([{ type: 'speech_started' }]);
     expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
   });
 });
 
-describe('answers', () => {
+describe('answers go on the data channel only', () => {
   async function delegated() {
     const call = await attachedCall();
     call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
@@ -418,56 +567,60 @@ describe('answers', () => {
   }
 
   it('speaks an interim answer as given, and keeps the request open', async () => {
-    const { session, socket } = await delegated();
+    const { session, socket, channel } = await delegated();
     session.answer('call_1', 'Still checking.', 'interim');
     session.answer('call_1', 'Still working on it.', 'interim');
-    expect(socket.sent).toEqual(['Still checking.', 'Still working on it.'].map((text) => ({
+    expect(channel.sent).toEqual(['Still checking.', 'Still working on it.'].map((text) => ({
       type: 'response.create',
       response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text }] } },
     })));
-  });
-
-  it('returns a final answer as the tool output, asks for a response, and closes the request', async () => {
-    const { session, socket } = await delegated();
-    session.answer('call_1', 'Two agents are running.', 'final');
-    expect(socket.sent).toEqual([
-      { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'call_1', output: 'Two agents are running.' } },
-      { type: 'response.create' },
-    ]);
-    expect(() => session.answer('call_1', 'Again.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
-  });
-
-  it('refuses a request that was never opened', async () => {
-    const { session, socket } = await delegated();
-    expect(() => session.answer('call_other', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
     expect(socket.sent).toEqual([]);
   });
 
+  it('returns a final answer as the tool output, asks for a response, and closes the request', async () => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Two agents are running.', 'final');
+    expect(channel.sent).toEqual([
+      { type: 'conversation.item.create', item: { type: 'function_call_output', call_id: 'call_1', output: 'Two agents are running.' } },
+      { type: 'response.create' },
+    ]);
+    expect(socket.sent).toEqual([]);
+    expect(() => session.answer('call_1', 'Again.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
+  });
+
+  it('never sends a cancel or an unprompted line', async () => {
+    const { session, socket, channel } = await delegated();
+    session.answer('call_1', 'Done.', 'final');
+    const sent = JSON.stringify([socket.sent, channel.sent]);
+    expect(sent).not.toContain('response.cancel');
+    expect(sent).not.toContain('output_audio_buffer.clear');
+  });
+
+  it('refuses a request that was never opened', async () => {
+    const { session, channel } = await delegated();
+    expect(() => session.answer('call_other', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'bad_delegation' }));
+    expect(channel.sent).toEqual([]);
+  });
+
+  it('throws when the channel can\'t take the answer', async () => {
+    const { session, channel } = await delegated();
+    channel.sendError = new Error('channel not open');
+    expect(() => session.answer('call_1', 'Hi.', 'interim')).toThrow('channel not open');
+  });
+
   it('cuts a long answer', async () => {
-    const { session, socket } = await delegated();
+    const { session, channel } = await delegated();
     session.answer('call_1', 'a'.repeat(5000), 'final');
-    const item = (socket.sent[0] as { item: { output: string } }).item;
+    const item = (channel.sent[0] as { item: { output: string } }).item;
     expect(item.output).toHaveLength(2000);
   });
 
-  it('announces with no request open, and cancels speech', async () => {
-    const { session, socket } = await attachedCall();
-    socket.sent.length = 0;
-    session.announce!('Since we last spoke: a helper finished.');
-    session.cancelSpeech!();
-    expect(socket.sent).toEqual([
-      { type: 'response.create', response: { pre_generated_assistant_message: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'Since we last spoke: a helper finished.' }] } } },
-      { type: 'response.cancel' },
-    ]);
-  });
-
   it('refuses to send before attach and after the end', async () => {
-    const { session } = await startCall();
-    expect(() => session.announce!('Hi.')).toThrow(expect.objectContaining({ code: 'not_attached' }));
-    expect(() => session.cancelSpeech!()).toThrow(expect.objectContaining({ code: 'not_attached' }));
-    const attached = await attachedCall();
+    const started = await startCall();
+    started.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
+    expect(() => started.session.answer('call_1', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'not_attached' }));
+    const attached = await delegated();
     await attached.session.close();
-    expect(() => attached.session.announce!('Hi.')).toThrow(expect.objectContaining({ code: 'not_attached' }));
     expect(() => attached.session.answer('call_1', 'Hi.', 'final')).toThrow(expect.objectContaining({ code: 'not_attached' }));
   });
 });
@@ -479,23 +632,34 @@ describe('ends', () => {
     return closed;
   }
 
-  it('closes as requested, once', async () => {
-    const { session, socket } = await attachedCall();
+  it('closes as requested, once, releasing both channels', async () => {
+    const { session, socket, channel } = await attachedCall();
     const closed = closedOf(session);
     expect(await session.close()).toEqual({ reason: 'requested' });
     expect(await session.close()).toEqual({ reason: 'requested' });
     expect(closed).toEqual([{ reason: 'requested' }]);
     expect(socket.closes).toEqual([1000]);
+    expect(channel.closed).toBe(1);
+    expect(channel.listening).toBe(0);
     expect(session.isClosed).toBe(true);
     socket.fire('close', 1000);
     expect(closed).toHaveLength(1);
   });
 
+  it('ends when the data channel goes away, rather than go on deaf', async () => {
+    const { session, socket, channel } = await attachedCall();
+    const closed = closedOf(session);
+    channel.drop();
+    expect(closed).toEqual([{ reason: 'connection_lost' }]);
+    expect(socket.closes).toEqual([1000]);
+  });
+
   it('reads a dropped control socket as connection_lost', async () => {
-    const { session, socket } = await attachedCall();
+    const { session, socket, channel } = await attachedCall();
     const closed = closedOf(session);
     socket.fire('close', 1006);
     expect(closed).toEqual([{ reason: 'connection_lost' }]);
+    expect(channel.closed).toBe(1);
     expect(await session.close()).toEqual({ reason: 'connection_lost' });
   });
 
@@ -518,7 +682,8 @@ describe('ends', () => {
     const call = await attachedCall();
     await expect(call.session.attach()).rejects.toMatchObject({ code: 'attach_failed' });
     await call.session.close();
-    call.socket.receive({ type: 'input_audio_buffer.speech_started' });
+    call.channel.receive({ type: 'input_audio_buffer.speech_started' });
+    call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: '{}' });
     expect(call.events).toEqual([]);
   });
 });
@@ -551,7 +716,7 @@ describe('the credential', () => {
 
   it.each(['', '   ', 'a\r\nX-Injected: 1', 'tab\there'])('refuses an unusable value (%j) without quoting it', (value) => {
     expect(() => AzureVoiceCredential.apiKey(value)).toThrow(TypeError);
-    try { AzureVoiceCredential.entraToken(value); } catch (err) { expect((err as Error).message).toBe('That Azure credential is not usable.'); }
+    expect(() => AzureVoiceCredential.entraToken(value)).toThrow('That Azure credential is not usable.');
   });
 });
 
@@ -559,22 +724,21 @@ describe('nothing leaves but the call', () => {
   it('keeps the credential, provider text, SDP and audio out of logs, events and errors over a whole call', async () => {
     const call = await attachedCall();
     call.socket.receive({ type: 'session.created', session: { expires_at: clock.now / 1000 + 60, instructions: PROVIDER_TEXT } });
-    call.socket.receive({ type: 'response.audio.delta', delta: AUDIO });
+    call.channel.receive({ type: 'response.audio.delta', delta: AUDIO });
     call.socket.receive({ type: 'error', error: { code: 'rate_limited', message: PROVIDER_TEXT } });
     call.socket.receive({ type: 'response.function_call_arguments.done', call_id: 'call_1', arguments: PROVIDER_TEXT });
     call.session.answer('call_1', 'Done.', 'final');
     call.socket.fire('close', 1006);
     const seen = JSON.stringify([call.events, call.log.mock.calls]);
     for (const secret of [MARK, AUDIO, 'offerpwd', 'answerpwd']) expect(seen).not.toContain(secret);
-    // What went to Azure: the offer and the answer text, never the credential in a frame.
-    expect(JSON.stringify(call.socket.sent)).not.toContain(TOKEN);
+    expect(JSON.stringify([call.socket.sent, call.channel.sent])).not.toContain(TOKEN);
   });
 });
 
 describe('what the module exports', () => {
   it('is exactly the reviewed surface', () => {
     expect(Object.keys(azure).sort()).toEqual([
-      'AZURE_DELEGATION_TOOL', 'AZURE_VOICE_LIVE_API_VERSION', 'AZURE_VOICE_LIVE_DESCRIPTOR', 'AZURE_VOICE_LIVE_VOICES',
+      'AZURE_DELEGATION_TOOL', 'AZURE_VOICE_LIVE_API_VERSION', 'AZURE_VOICE_LIVE_BILLING', 'AZURE_VOICE_LIVE_FACTS', 'AZURE_VOICE_LIVE_VOICES',
       'AzureVoiceCredential', 'AzureVoiceLiveError', 'azureVoiceLiveCallCreate', 'azureVoiceLiveCallsUrl', 'azureVoiceLiveSession',
       'createAzureVoiceLiveBackend',
     ]);
@@ -585,9 +749,9 @@ describe('every word the voice model is sent', () => {
   const NAMES = ['Juniper', '', '  ', DEFAULT_DISPATCHER_NAME, DISPATCHER_CONTROLLER_NAME, 'my dispatcher', 'The Controller'];
 
   it.each(NAMES)('speaks of no one else, for the name %j', (name) => {
-    const instructions = voiceInstructions(AZURE_VOICE_LIVE_DESCRIPTOR, name);
+    const instructions = voiceInstructions(harness().backend.info, name);
     const sent = { ...azureVoiceLiveCallCreate(OFFER.offerSdp, { ...SETTINGS, instructions }), sdp_offer: undefined };
-    for (const text of [AZURE_VOICE_LIVE_DESCRIPTOR.delegationInstruction, instructions, JSON.stringify(sent)]) {
+    for (const text of [AZURE_VOICE_LIVE_FACTS.delegationInstruction, instructions, JSON.stringify(sent)]) {
       expect(text).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
       expect(text).not.toMatch(THIRD_PERSON_WORDS);
     }
@@ -595,7 +759,7 @@ describe('every word the voice model is sent', () => {
   });
 
   it('names the tool it defines, and the tool takes nothing', () => {
-    expect(AZURE_VOICE_LIVE_DESCRIPTOR.delegationInstruction).toContain(`call ${AZURE_DELEGATION_TOOL}`);
+    expect(AZURE_VOICE_LIVE_FACTS.delegationInstruction).toContain(`call ${AZURE_DELEGATION_TOOL}`);
     expect(azureVoiceLiveCallCreate(OFFER.offerSdp, SETTINGS)).toMatchObject({
       session: { tools: [{ type: 'function', name: AZURE_DELEGATION_TOOL, parameters: { type: 'object', properties: {} } }] },
     });

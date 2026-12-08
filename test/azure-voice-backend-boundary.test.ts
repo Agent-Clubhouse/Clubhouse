@@ -10,6 +10,10 @@
  * - It names no method that answers a permission, question, grant or held
  *   message, and none of the voice approval gate's names.
  * - No string it holds speaks of approving, granting, permissions or consent.
+ * - It never names a price, standby or key-source field: the owner supplies
+ *   those, so it can't state a made-up figure.
+ * - It has no announce or cancel command, and never sends response.cancel or
+ *   output_audio_buffer.clear: it claims neither capability.
  * - It passes the real lint config, voice block included.
  *
  * The file is read by ESLint's own parser (lintFiles), not by this test.
@@ -27,6 +31,10 @@ const FORBIDDEN_IDENTIFIERS = ['process', 'require', 'globalThis', 'global', 'fe
 const GATE_NAMES = /^(approveByVoice|openVoiceApprovalCall|listVoiceApprovals|onVoiceApprovalsChanged|VoiceApprovalCall)$/;
 const forbiddenCall = new RegExp(`^(${VOICE_FORBIDDEN_CALLS.join('|')}|RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$`);
 /** Lower-case grant only: "Grant" is the name of a MAI voice. */
+/** Descriptor fields the adapter must leave to its owner. */
+const OWNER_FIELDS = ['activePerMin', 'standbyPerMin', 'standbyAfterS', 'pricingSource', 'keySource'];
+/** Commands it doesn't claim: as a method name, or as a frame it sends. */
+const UNCLAIMED = ['announce', 'cancelSpeech', 'response.cancel', 'output_audio_buffer.clear'];
 const APPROVAL_WORDS = /[Aa]pprov|grant|[Pp]ermission|[Cc]onsent|[Aa]llow/;
 
 const scanRule: Rule.RuleModule = {
@@ -36,6 +44,8 @@ const scanRule: Rule.RuleModule = {
     const imported = (node: Rule.Node, source: unknown) => report(node, typeof source === 'string' ? `import:${source}` : 'import:<dynamic>');
     const text = (node: Rule.Node, value: string) => {
       if (APPROVAL_WORDS.test(value)) report(node, `words:${value}`);
+      if (OWNER_FIELDS.includes(value)) report(node, `owner:${value}`);
+      if (UNCLAIMED.includes(value)) report(node, `unclaimed:${value}`);
       if (forbiddenCall.test(value) || GATE_NAMES.test(value)) report(node, `name:${value}`);
     };
     return {
@@ -46,6 +56,8 @@ const scanRule: Rule.RuleModule = {
       Identifier: (node) => {
         if (FORBIDDEN_IDENTIFIERS.includes(node.name)) report(node, `identifier:${node.name}`);
         if (forbiddenCall.test(node.name) || GATE_NAMES.test(node.name)) report(node, `name:${node.name}`);
+        if (OWNER_FIELDS.includes(node.name)) report(node, `owner:${node.name}`);
+        if (UNCLAIMED.includes(node.name)) report(node, `unclaimed:${node.name}`);
       },
       Literal: (node) => { if (typeof node.value === 'string') text(node, node.value); },
       TemplateElement: (node) => text(node, node.value.cooked ?? ''),
@@ -91,6 +103,14 @@ describe('the Azure Voice Live backend', () => {
     expect(await found('words:')).toEqual([]);
   });
 
+  it('never names a price, standby or key-source field', async () => {
+    expect(await found('owner:')).toEqual([]);
+  });
+
+  it('has no announce or cancel command and sends neither frame', async () => {
+    expect(await found('unclaimed:')).toEqual([]);
+  });
+
   it('sees what it looks for, so a clean scan means something', async () => {
     const source = [
       "import { approveByVoice } from '../voice-approval-gate';",
@@ -99,6 +119,8 @@ describe('the Azure Voice Live backend', () => {
       "export const b = (rt: { respondPermission(x: string): void }) => rt.respondPermission('x');",
       "export const c = 'Allow it?';",
       "export const h = 'to grant access';",
+      'export const i = { activePerMin: 0, keySource: null };',
+      "export const j = { announce() {}, cancelSpeech() {}, frame: 'response.cancel' };",
       'export const d = () => fetch(`https://example.com`);',
       'export const e = approveByVoice;',
       "export const f = () => import('./consent-arbiter');",
@@ -110,6 +132,7 @@ describe('the Azure Voice Live backend', () => {
       'import:../voice-approval-gate', 'import:fs', 'import:./consent-arbiter',
       'identifier:process', 'identifier:env', 'identifier:fetch',
       'name:respondPermission', 'name:approveByVoice', 'words:Allow it?', 'words:to grant access',
+      'owner:activePerMin', 'owner:keySource', 'unclaimed:announce', 'unclaimed:cancelSpeech', 'unclaimed:response.cancel',
     ]));
   });
 
