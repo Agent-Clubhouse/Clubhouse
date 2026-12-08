@@ -20,6 +20,7 @@ import type { VoiceBackend, VoiceBackendSession } from './backend';
 import { selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
+import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
@@ -59,6 +60,8 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'While it runs, say only "Checking." or "Hold on."',
     'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+    'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+    'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
@@ -96,6 +99,8 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
+  /** Voice approvals for this call: listens to the person's microphone transcript only. */
+  consent: ConsentArbiter;
   meter: VoiceUsageMeter;
   /** Keeps the call's transcript as Dispatcher memory when it ends (voice-call-log.ts). */
   callLog: ReturnType<typeof followCall>;
@@ -139,6 +144,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.consent.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
   current.callLog.onEnded(reason);
@@ -203,13 +209,15 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       waitingOnPerson: () => port.waitingOnPerson() !== null,
       end: () => { void stopVoiceSession('stopped', session.id); },
     });
+    const consent = new ConsentArbiter(session);
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
       endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
+      consent,
     });
-    const current: Active = { session, bridge, meter, callLog, ended: false, release };
+    const current: Active = { session, bridge, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
