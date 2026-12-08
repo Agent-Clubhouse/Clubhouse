@@ -18,6 +18,23 @@ const h = vi.hoisted(() => ({
   dispatcherAvailable: true,
   consentArbiterCreated: 0,
   appLogCalls: [] as unknown[][],
+  resolveProcessLaunch: vi.fn((
+    binary: string,
+    args: string[],
+    _env?: NodeJS.ProcessEnv,
+    _cwd?: string,
+    _options?: { allowBatch?: boolean },
+  ): { binary: string; args: string[]; windowsVerbatimArguments?: boolean } => ({ binary, args })),
+}));
+
+vi.mock('../../util/process-launch', () => ({
+  resolveProcessLaunch: (
+    binary: string,
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+    cwd?: string,
+    options?: { allowBatch?: boolean },
+  ) => h.resolveProcessLaunch(binary, args, env, cwd, options),
 }));
 
 vi.mock('../log-service', () => ({
@@ -149,6 +166,8 @@ beforeEach(async () => {
   h.dispatcherAvailable = true;
   h.consentArbiterCreated = 0;
   h.appLogCalls = [];
+  h.resolveProcessLaunch.mockReset();
+  h.resolveProcessLaunch.mockImplementation((binary: string, args: string[]) => ({ binary, args }));
   _resetVoiceSettingsForTesting();
   _resetVoiceDisclosureForTesting();
   _resetAzureSignInStatusForTesting();
@@ -253,6 +272,31 @@ describe('2. Config validation and Entra-only auth (no API keys, no shell)', () 
         env: expect.objectContaining({ PATH: '/opt/homebrew/bin:/usr/bin' }),
       }),
     );
+    expect(h.resolveProcessLaunch).toHaveBeenCalledWith(
+      '/opt/homebrew/bin/az',
+      ['account', 'get-access-token', '--scope', 'https://ai.azure.com/.default', '--output', 'json'],
+      expect.objectContaining({ PATH: '/opt/homebrew/bin:/usr/bin' }),
+      expect.any(String),
+      { allowBatch: true },
+    );
+
+    // Windows az.cmd batch launch via resolveProcessLaunch (allowBatch: true, fixed args, windowsVerbatimArguments).
+    const winCmd = 'C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd';
+    const winLaunchArgs = ['/d', '/v:off', '/s', '/c', '""C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd" account get-access-token --scope https://ai.azure.com/.default --output json"'];
+    _setAzureCliResolverForTesting(() => winCmd);
+    h.resolveProcessLaunch.mockReturnValueOnce({
+      binary: 'C:\\Windows\\System32\\cmd.exe',
+      args: winLaunchArgs,
+      windowsVerbatimArguments: true,
+    });
+    execSpy.mockClear();
+    expect(await fetchAzureCliAccessToken()).toEqual({ ok: true, token: FAKE_TOKEN });
+    expect(execSpy).toHaveBeenCalledWith(
+      'C:\\Windows\\System32\\cmd.exe',
+      winLaunchArgs,
+      expect.objectContaining({ shell: false, windowsHide: true, windowsVerbatimArguments: true }),
+    );
+    _setAzureCliResolverForTesting(resolveSpy);
 
     const cred = await resolveAzureEntraCredential();
     expect(cred?.kind).toBe('entra');
