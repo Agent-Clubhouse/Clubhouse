@@ -473,3 +473,17 @@ describe('voice:stop-session', () => {
     expect(svc.stop).not.toHaveBeenCalled();
   });
 });
+
+describe('accepting the disclosure', () => {
+  it('writes it with Voice on, and nothing with Voice off', async () => {
+    const { acceptVoiceDisclosure } = await import('../services/voice/disclosure');
+    vi.mocked(acceptVoiceDisclosure).mockClear();
+    const accept = handlers.get(IPC.VOICE.ACCEPT_DISCLOSURE)!;
+    gates.voice = false;
+    await accept(createMockHostEvent());
+    expect(acceptVoiceDisclosure).not.toHaveBeenCalled();
+    gates.voice = true;
+    await accept(createMockHostEvent());
+    expect(acceptVoiceDisclosure).toHaveBeenCalledTimes(1);
+  });
+});

@@ -164,6 +164,8 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     }
   };
 
+  // With Voice off the choices show but can't be changed; main refuses the save too.
+  const locked = busy || reason === 'off';
   const keyName = provider.keySource.name;
   return (
     <SettingsSection title="Voice">
@@ -179,7 +181,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                   type="radio"
                   name="voice-provider"
                   checked={chosen}
-                  disabled={busy}
+                  disabled={locked}
                   onChange={() => void save({ provider: p.id })}
                 />
                 <span className="flex flex-col gap-0.5">
@@ -243,11 +245,12 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                   key={v.id}
                   role="option"
                   aria-selected={selected}
+                  aria-disabled={reason === 'off' || undefined}
                   tabIndex={0}
                   className={`flex items-center gap-2 px-2 py-1 rounded-md text-xs cursor-pointer ${selected ? 'bg-surface-1 text-ctp-text font-semibold ring-1 ring-inset ring-ctp-overlay1' : 'text-ctp-subtext1'}`}
-                  onClick={() => { if (!busy && !selected) void save({ provider: provider.id, voice: v.id }); }}
+                  onClick={() => { if (!locked && !selected) void save({ provider: provider.id, voice: v.id }); }}
                   onKeyDown={(e) => {
-                    if ((e.key === 'Enter' || e.key === ' ') && !busy && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
+                    if ((e.key === 'Enter' || e.key === ' ') && !locked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
                   }}
                 >
                   <span>{v.label ?? v.id}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
