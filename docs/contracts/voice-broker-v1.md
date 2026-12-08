@@ -281,14 +281,15 @@ Then the broker sends `voice.summary_ready {sessionId, messageId}`.
 <a id="catalog"></a>
 ## 10. Catalog and selection
 
-`GET /api/v1/mobile/voice/catalog` returns:
+`GET /api/v1/mobile/voice/catalog` returns 200 with
+`{providers: [...], availability: VoiceBrokerAvailability}`. The two parts are:
 
 - `providers: [{id, name, available, reason?, voices: [{id, label?, detail?}], defaultVoice}]`.
   These are reviewed IDs only. GPT-Live 1.1 has the 38 voice IDs in
   OpenAI's live create reference, and the default is `marin`. The data is
   owned by mbp-voice-settings (the desktop catalog), so the broker doesn't
   duplicate it.
-- The per-Dispatcher block from `availability(caller)`:
+- `availability`, the host Dispatcher's block from `availability(caller)`:
   `{dispatcherId, voice: {enabled, provider, providerAvailable,
   allowPairedCalls, disclosureVersion, reasons}}`.
   - `reasons` ⊆ `voice_off`, `calls_from_devices_off`, `key_missing`,
@@ -296,10 +297,24 @@ Then the broker sends `voice.summary_ready {sessionId, messageId}`.
   - It is computed on the host and read fresh each time, never kept as a
     flag on the caller.
   - It is **advisory**: `POST /session` enforces everything again.
-  - An unpaired caller is refused with `not_paired` and learns nothing
-    about the host.
+  - An unpaired caller gets 401 `{code: 'not_paired', message}` for the
+    whole route, with no providers and no availability, and learns nothing
+    about the host. A paired device without a voice grant gets 200, with
+    `not_allowed` in `reasons`.
   - `disclosure_required` is the caller's to show: it compares its
     accepted version with `disclosureVersion`.
+  - **Why this reason set** (accepted 2026-12-07):
+    - `not_paired` is never a reason, because an unpaired caller gets the
+      route's `not_paired` refusal instead of a body.
+    - `disclosure_required` is never a reason, because the host can't know
+      at read time which version the caller's person accepted. The caller
+      derives it from `disclosureVersion`.
+    - `voice_off` on `POST /session` covers both the flag and the host
+      setting. The catalog splits the setting out as
+      `calls_from_devices_off`, so a caller can say which one is off.
+    - `dispatcher_off` and `not_allowed` are the same codes as their POST
+      refusals.
+    - Callers show these reasons as they are and never infer them locally.
 
 **Selection.** `POST /session` takes an optional `voiceId` for **this call
 only**. The host's saved default for the next call doesn't change. An
