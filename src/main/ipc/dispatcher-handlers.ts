@@ -222,7 +222,7 @@ export function registerDispatcherHandlers(): void {
   dispatcher.onDispatcherChanged((state) => {
     broadcastToAllWindows(IPC.DISPATCHER.CHANGED, state);
     // Rebuild its wires without a restart. Its agent starting or stopping moves none, and nor do Behavior or recovery status.
-    const applied = JSON.stringify({ ...state, running: false, workRunning: false, requestsUnderWay: 0, behavior: null, controllerRecovery: null });
+    const applied = JSON.stringify({ ...state, running: false, workRunning: false, requestsUnderWay: 0, behavior: null, controllerRecovery: undefined });
     if (state.enabled && applied !== lastApplied) void restorePersistedBindings();
     lastApplied = applied;
   });

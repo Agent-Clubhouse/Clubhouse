@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatEvent } from '../../../shared/chat';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined), isChatAgent: () => false }));
 vi.mock('./dispatcher-clear-chat', () => ({ startDispatcherFresh: vi.fn(async () => ({ work: 'now' })) }));
 vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'work' }));
 

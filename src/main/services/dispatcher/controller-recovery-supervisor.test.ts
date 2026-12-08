@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type {
   AgentRuntime,
   ChatEvent,
@@ -97,9 +97,9 @@ interface FakeRuntimeOptions {
 
 interface FakeRuntimeControl {
   runtime: AgentRuntime;
-  releaseSpy: ReturnType<typeof vi.fn>;
-  addNoticeSpy: ReturnType<typeof vi.fn>;
-  clearContextSpy: ReturnType<typeof vi.fn>;
+  releaseSpy: Mock<(discard?: boolean) => void>;
+  addNoticeSpy: Mock<(notice: ChatEventDataMap['notice']) => Promise<void>>;
+  clearContextSpy: Mock<(guard?: () => void) => Promise<void>>;
   setRunning: (next: boolean) => void;
   setState: (next: ChatSessionState) => void;
   setSessionId: (next: string) => void;
@@ -128,9 +128,9 @@ function makeFakeRuntime(opts: FakeRuntimeOptions = {}): FakeRuntimeControl {
     ...opts.snapshot,
   };
 
-  const releaseSpy = vi.fn();
-  const addNoticeSpy = vi.fn(async (_notice: ChatEventDataMap['notice']) => undefined);
-  const clearContextSpy = vi.fn(async (guard?: () => void) => {
+  const releaseSpy = vi.fn<(discard?: boolean) => void>();
+  const addNoticeSpy = vi.fn<(notice: ChatEventDataMap['notice']) => Promise<void>>(async () => undefined);
+  const clearContextSpy = vi.fn<(guard?: () => void) => Promise<void>>(async (guard?: () => void) => {
     if (opts.onClearContext) {
       await opts.onClearContext(guard);
       return;
