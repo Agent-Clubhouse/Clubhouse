@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { VOICE_CONTEXT_MAX_BYTES, voiceContextBlock } from './voice-call-context';
+import { describe, expect, it, vi } from 'vitest';
+import { VOICE_CONTEXT_MAX_BYTES, VOICE_CONTEXT_WAIT_MS, requestVoiceCallContext, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
 
 function data(block: string): string {
   return JSON.parse(block.split('\n').at(-2)!);
@@ -34,4 +34,21 @@ describe('call background framing, budget and redaction', () => {
     expect(block.split('\n')).toHaveLength(6);
     expect(voiceContextBlock('   ')).toBe('');
   });
+});
+
+
+it('refuses a deadline-expired write even before its queued timeout callback runs', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0);
+  let id = '';
+  const request = requestVoiceCallContext({ sendVoiceMessage: async (text) => {
+    id = text.match(/Call id: ([^.]+)\./)![1];
+    return { kind: 'sent' };
+  } });
+  try {
+    await Promise.resolve();
+    now.mockReturnValue(VOICE_CONTEXT_WAIT_MS);
+    expect(writeVoiceCallContext(id, 'too late')).toBe(false);
+    expect(await request.background).toBe('');
+  } finally { request.cancel(); now.mockRestore(); vi.useRealTimers(); }
 });

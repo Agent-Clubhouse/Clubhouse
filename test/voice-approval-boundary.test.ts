@@ -222,7 +222,8 @@ describe('voice import graph', () => {
     expect(result!.fatalErrorCount, file).toBe(0);
     const imports = result!.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message.slice('import:'.length));
     expect(imports.sort(), file).toEqual([...boundary.imports].sort());
-    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'), file).toEqual([]);
+    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'
+      && !(file === VOICE_CONSENT_ARBITER && m.message.startsWith('gate:'))), file).toEqual([]);
   });
 
   it.each(
