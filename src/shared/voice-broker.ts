@@ -221,6 +221,12 @@ export type VoiceBrokerEvent =
   | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
   | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason }
   /**
+   * The person hung up by voice and the goodbye has begun. The call is still
+   * live: the host ends it once the caller reports the goodbye played
+   * (VoiceBrokerPlaybackDrained), or at its own cap. voice.ended follows.
+   */
+  | { type: 'voice.ending'; sessionId: string }
+  /**
    * The host's cleanup finished: the summary is written, or marked
    * unavailable. GET …/summary for it. A caller that missed it (asleep,
    * reconnecting) does a bounded GET instead; nothing is resubmitted.
@@ -347,6 +353,25 @@ export interface VoiceBrokerHeartbeat {
   type: 'voice.heartbeat';
   sessionId: string;
   seq: number;
+}
+
+/**
+ * The caller's answer to voice.ending, caller → host on the same connection
+ * as the heartbeat: its playback of the goodbye finished. Fire-and-forget,
+ * at most once per session. Exactly these two keys.
+ */
+export interface VoiceBrokerPlaybackDrained {
+  type: 'voice.playback_drained';
+  sessionId: string;
+}
+
+/** Whether a value is a well-formed playback-drained frame (shape only; the host also checks the binding). */
+export function isVoiceBrokerPlaybackDrained(value: unknown): value is VoiceBrokerPlaybackDrained {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  const keys = Object.keys(v);
+  if (keys.length !== 2 || !keys.includes('type') || !keys.includes('sessionId')) return false;
+  return v.type === 'voice.playback_drained' && typeof v.sessionId === 'string' && VOICE_BROKER_SESSION_ID.test(v.sessionId);
 }
 
 /** Whether a value is a well-formed heartbeat frame (shape only; the host also checks the binding). */

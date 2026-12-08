@@ -2883,6 +2883,38 @@ describe('annex-server', () => {
       return Object.assign(ws, { firstFrameType });
     }
 
+    it('hands a voice caller frame to the broker as that socket, from the envelope payload, for mTLS only (#5254)', async () => {
+      const ws = await connect();
+      // A phone whose saved pairing has an incarnation, which a voice caller needs.
+      const saved = freshSavedPairing({ ...TEST_CONTROLLER, kind: 'phone' as const, pairingId: 'voice-frames' });
+      vi.mocked(annexPeers.getPeer).mockImplementation(fp => fp === TEST_CONTROLLER.fingerprint ? saved : undefined);
+      annexServer._testing.registerPeerSocket(ws as any, TEST_CONTROLLER.fingerprint, TEST_CONTROLLER.tlsCertificateFingerprint);
+      const broker = { heartbeat: vi.fn(), playbackDrained: vi.fn() };
+      annexServer._testing.setVoiceHost({ existingAnnexVoiceBroker: () => broker, voiceDeviceRevoked: async () => undefined } as any);
+      try {
+        const sessionId = `vb_${'a'.repeat(32)}`;
+        const drained = { type: 'voice.playback_drained', sessionId };
+        const beat = { type: 'voice.heartbeat', sessionId, seq: 1 };
+        const send = (type: string, payload: unknown) => ws.emit('message', JSON.stringify({ type, payload }));
+        send('voice.playback_drained', drained);
+        send('voice.heartbeat', beat);
+        const caller = expect.objectContaining({ deviceId: TEST_CONTROLLER.fingerprint });
+        expect(broker.playbackDrained.mock.calls).toEqual([[caller, drained]]);
+        expect(broker.heartbeat.mock.calls).toEqual([[caller, beat]]);
+        // The frame type must match the envelope's, and a bearer socket is never a voice caller.
+        send('voice.playback_drained', beat);
+        send('voice.heartbeat', drained);
+        ws.emit('message', JSON.stringify(drained));
+        annexServer._testing.wsAuthTypes.set(ws as any, 'bearer');
+        send('voice.playback_drained', drained);
+        expect(broker.playbackDrained).toHaveBeenCalledTimes(1);
+        expect(broker.heartbeat).toHaveBeenCalledTimes(1);
+        expect(ws.send).not.toHaveBeenCalled();
+      } finally {
+        annexServer._testing.setVoiceHost(null);
+      }
+    });
+
     it('binds telemetry hello identities to one authenticated socket and ignores bearer/legacy input', async () => {
       const fixture = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../..', 'docs/fixtures/annex-tracing-v1.json'), 'utf8'));
       const ws = await connect();

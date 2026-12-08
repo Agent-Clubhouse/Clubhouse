@@ -197,7 +197,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
 const BROKER_MEMBERS = [
-  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'playbackDrained', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */

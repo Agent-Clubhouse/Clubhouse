@@ -25,6 +25,11 @@
  * a header, and nothing the caller sends can pick an endpoint, a key or a
  * backend.
  *
+ * Hanging up by voice works as on desktop (voice/voice-end-call.ts): the
+ * caller is told the goodbye has begun (voice.ending), and the call ends
+ * when it reports the goodbye played (voice.playback_drained), no sooner
+ * than the grace floor and no later than the cap.
+ *
  * Controls, each tested in annex-voice-broker.test.ts:
  *
  * - every call authorizes the caller (pairing and voice grant) first;
@@ -52,7 +57,7 @@ import { appLog } from './log-service';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
-  isVoiceBrokerHeartbeat, voiceBrokerRefusal,
+  isVoiceBrokerHeartbeat, isVoiceBrokerPlaybackDrained, voiceBrokerRefusal,
   type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
   type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
@@ -66,6 +71,7 @@ import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
+import { VoiceEndCall } from './voice/voice-end-call';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
 import { voiceInstructions } from './voice/voice-instructions';
@@ -122,6 +128,13 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   cleanupMs: 5_000,
 });
 
+/** The part of the Dispatcher bridge the broker uses. */
+interface BrokerBridge {
+  stop(): Promise<void>;
+  /** Requests still waiting on their answer: a hang-up asks first while there are any. */
+  readonly pending?: readonly string[];
+}
+
 export interface AnnexVoiceBrokerDeps {
   /**
    * Is this caller paired now, with this pairing incarnation, and allowed to
@@ -168,7 +181,11 @@ export interface AnnexVoiceBrokerDeps {
    * its side. So a broker call and a billed sample never run at once.
    */
   reservation?: { reserveCall(): (() => void) | null; callReserved(): boolean; sampleReserved(): boolean };
-  createBridge?: (session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend) => { stop(): Promise<void> };
+  createBridge?: (
+    session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend,
+    /** The bridge offers every delegation here first; true means it was a hang-up and goes no further. */
+    endCall: (delegationId: string, request: string) => boolean,
+  ) => BrokerBridge;
   usage?: VoiceUsageDeps;
   /** Wall-clock milliseconds. */
   now?: () => number;
@@ -200,6 +217,12 @@ export interface AnnexVoiceBroker {
    * silently ignored.
    */
   heartbeat(caller: VoiceBrokerCaller, frame: unknown): void;
+  /**
+   * A `voice.playback_drained` frame (VoiceBrokerPlaybackDrained) arrived
+   * from this caller on the same connection. Never answered. It only ends a
+   * call that is already saying goodbye; anything else is silently ignored.
+   */
+  playbackDrained(caller: VoiceBrokerCaller, frame: unknown): void;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
   onDeviceRevoked(deviceId: string): Promise<void>;
   /** This host is going to sleep: every call ends. */
@@ -230,7 +253,9 @@ interface Call {
   session: VoiceBackendSession | null;
   /** While starting: the backend session made so far, so dispose can close it if the start never finishes. */
   pendingSession: VoiceBackendSession | null;
-  bridge: { stop(): Promise<void> } | null;
+  bridge: BrokerBridge | null;
+  /** This call's hang-up by voice, once live. */
+  endCall: VoiceEndCall | null;
   meter: VoiceUsageMeter | null;
   lifetimeTimer: unknown;
   offs: Array<() => void>;
@@ -446,7 +471,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend) => new VoiceDispatcherBridge(session, port, brokerBridgeOptions(backend)));
+  const createBridge = deps.createBridge ?? ((session, port, backend, endCall) => new VoiceDispatcherBridge(session, port, { ...brokerBridgeOptions(backend), endCall }));
 
   /** Every call not yet forgotten: starting, live, or ended within the resume window. */
   const calls = new Map<string, Call>();
@@ -705,6 +730,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       session: null,
       pendingSession: null,
       bridge: null,
+      endCall: null,
       meter: null,
       lifetimeTimer: null,
       offs: [],
@@ -811,7 +837,19 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       call.session = live;
       call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
       call.meter.start();
-      call.bridge = createBridge(live, port, liveBackend);
+      // As on desktop: it can only end this call and speak on the delegation, never send or answer anything.
+      const endCall = new VoiceEndCall(live, {
+        pendingRequests: () => call.bridge?.pending?.length ?? 0,
+        waitingOnPerson: () => port.waitingOnPerson() !== null,
+        end: () => { void end(call, 'hangup'); },
+        onGoodbyeStarted: () => { if (call.state === 'live') send(call, { type: 'voice.ending', sessionId: call.id }); },
+        setTimer,
+        clearTimer,
+      });
+      call.endCall = endCall;
+      // Every ending stops it, so a late or stray playback_drained does nothing.
+      call.offs.push(() => endCall.stop());
+      call.bridge = createBridge(live, port, liveBackend, (id, request) => endCall.delegated(id, request));
       call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
         .catch(logFailure('Voice call log not started'));
       call.offs.push(live.onEvent((event) => {
@@ -1043,6 +1081,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.lastPing = now();
   }
 
+  function playbackDrained(caller: VoiceBrokerCaller, frame: unknown): void {
+    if (disposed || !isCaller(caller) || !isVoiceBrokerPlaybackDrained(frame)) return;
+    // Unknown, ended, or another device's or pairing's session: ignored alike. VoiceEndCall ignores the rest.
+    const call = liveCallFor(caller, frame.sessionId);
+    if (!call || authorize(caller)) return;
+    call.endCall?.playbackDrained();
+  }
+
   async function onDeviceRevoked(deviceId: string): Promise<void> {
     await endAll((c) => c.caller.deviceId === deviceId, 'revoked', 'not_paired');
     // Nothing of the device's can be resumed. Its rate counts and used clientSessionIds stay.
@@ -1101,7 +1147,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
+    start: trackedStart, renegotiate, hangUp, summary, transcript, availability, heartbeat, playbackDrained, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }

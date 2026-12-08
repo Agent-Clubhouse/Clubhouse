@@ -21,6 +21,7 @@ import {
 import { appLog } from './log-service';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
+import { GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, WAITING_REQUEST_LINE } from './voice/voice-end-call';
 import type { VoiceDayUsage } from './voice/usage';
 import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 import * as preview from './voice/voice-preview';
@@ -1779,5 +1780,137 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         await env.broker.dispose();
       }
     });
+  });
+});
+
+describe('hanging up by voice: the goodbye plays before the call ends (#5254)', () => {
+  const drainedFrame = (sessionId: string) => ({ type: 'voice.playback_drained', sessionId });
+  const endings = (env: Env) => env.events.filter((e) => e.event.type === 'voice.ending');
+
+  /** A live call on the real bridge whose person has just said goodbye. */
+  async function saidBye(env = setup({}, true)) {
+    const { sessionId } = await okStart(env);
+    const s = env.sessions[env.sessions.length - 1];
+    s.hear('okay, bye');
+    s.delegate('d-bye');
+    await flush();
+    return { env, s, sessionId, drain: (caller = PHONE, id = sessionId) => env.broker.playbackDrained(caller, drainedFrame(id)) };
+  }
+
+  it('says goodbye, sends voice.ending to that device only, and ends once the caller reports it played', async () => {
+    const { env, s, sessionId, drain } = await saidBye();
+    expect(s.linesFor('d-bye')).toEqual([GOODBYE_LINE]);
+    expect(env.port.port.sendVoiceMessage).not.toHaveBeenCalled();
+    expect(endings(env)).toEqual([{ to: PHONE, event: { type: 'voice.ending', sessionId } }]);
+    await advance(GOODBYE_GRACE_MS + 1_000);
+    expect(ended(env)).toEqual([]);
+    drain();
+    await flush();
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    expect(s.closeCalls).toBe(1);
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('holds a drain that arrives early until the grace floor', async () => {
+    const { env, sessionId, drain } = await saidBye();
+    await advance(400);
+    drain();
+    await advance(GOODBYE_GRACE_MS - 401);
+    expect(ended(env)).toEqual([]);
+    await advance(1);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+
+  it('ends at the cap when no drain arrives, and ignores one that comes later', async () => {
+    const { env, s, sessionId, drain } = await saidBye();
+    await advance(GOODBYE_CAP_MS - 1);
+    expect(ended(env)).toEqual([]);
+    await advance(1);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    const seen = env.events.length;
+    expect(() => drain()).not.toThrow();
+    await flush();
+    expect(env.events).toHaveLength(seen);
+    expect(s.closeCalls).toBe(1);
+  });
+
+  it('ignores a wrong or stale session, another device or pairing, and a malformed frame', async () => {
+    const env = setup({}, true);
+    const first = await okStart(env);
+    await env.broker.hangUp(PHONE, { sessionId: first.sessionId });
+    const { sessionId, drain } = await saidBye(env);
+    await advance(GOODBYE_GRACE_MS);
+    drain(PHONE, first.sessionId);
+    drain(PHONE, `vb_${'f'.repeat(32)}`);
+    drain(OTHER_PHONE);
+    drain(REPAIRED);
+    for (const frame of [null, sessionId, { type: 'voice.playback_drained' }, { type: 'voice.heartbeat', sessionId }, { ...drainedFrame(sessionId), extra: 1 }]) {
+      env.broker.playbackDrained(PHONE, frame);
+    }
+    env.auth.set('phone-a/pair-1', 'not_allowed');
+    drain();
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    env.auth.delete('phone-a/pair-1');
+    drain();
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([]);
+  });
+
+  it('ignores a drain before any goodbye', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    env.broker.playbackDrained(PHONE, drainedFrame(sessionId));
+    await advance(GOODBYE_CAP_MS);
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+    expect(endings(env)).toEqual([]);
+  });
+
+  it('ends once however many drains arrive', async () => {
+    const { env, s, drain } = await saidBye();
+    drain();
+    drain();
+    await advance(GOODBYE_GRACE_MS);
+    drain();
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toHaveLength(1);
+    expect(s.closeCalls).toBe(1);
+    expect(env.callLog.log.finish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['DELETE', async (env: Env, sessionId: string) => { await env.broker.hangUp(PHONE, { sessionId }); }, 'hangup'],
+    ['the backend connection dropping', async (env: Env) => { env.sessions[0].end('connection_lost'); await flush(); }, 'provider_error'],
+  ] as const)('ends at once on %s during the goodbye, and ignores the drain after it', async (_what, cut, reason) => {
+    const { env, s, sessionId, drain } = await saidBye();
+    await cut(env, sessionId);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason }]);
+    const seen = env.events.length;
+    drain();
+    await advance(GOODBYE_CAP_MS);
+    expect(ended(env)).toHaveLength(1);
+    expect(env.events).toHaveLength(seen);
+    expect(s.closeCalls).toBe(1);
+  });
+
+  it('asks first while a request waits on its answer, and says goodbye only after a yes', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const s = env.sessions[0];
+    s.hear('what is the build doing');
+    s.delegate('d1');
+    await flush();
+    s.speechStarted();
+    s.hear('bye');
+    s.delegate('d2');
+    await flush();
+    expect(s.linesFor('d2')).toEqual([WAITING_REQUEST_LINE]);
+    expect(endings(env)).toEqual([]);
+    s.speechStarted();
+    s.hear('yes');
+    s.delegate('d3');
+    await flush();
+    expect(s.linesFor('d3')).toEqual([GOODBYE_LINE]);
+    expect(endings(env).map((e) => e.event)).toEqual([{ type: 'voice.ending', sessionId }]);
   });
 });
