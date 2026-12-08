@@ -14,6 +14,9 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+// Call-start waiting has its own fake-backend service tests; these tests exercise the live call and consent stack.
+vi.mock('./voice-call-context', () => ({ requestVoiceCallContext: () => ({ background: Promise.resolve(''), cancel() {} }) }));
+
 const FAKE_KEY = 'sk-test-FULLSTACKSENTINEL-0123456789';
 const SESSION_ID = 'sess_fullstack_1';
 const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwdsentinel\r\n';

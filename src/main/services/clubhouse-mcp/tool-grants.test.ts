@@ -201,6 +201,7 @@ describe('tool grant declarations (#2967)', () => {
       list_agents: agent.read on all_agents
       inspect_helper: agent.read on agent_arg
       start_work: agent.message on self
+      voice_call_context: agent.message on self
       read_memory: agent.read on self
       write_memory: memory.write on self
       list_abilities: agent.read on self

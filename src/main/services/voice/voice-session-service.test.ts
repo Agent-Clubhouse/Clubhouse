@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null), sendVoiceMessage: vi.fn() }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -56,6 +56,8 @@ import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
+import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
+
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
@@ -98,6 +100,7 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
+  port.sendVoiceMessage.mockResolvedValue({ kind: 'unavailable' });
   port.displayName.mockReturnValue('Juniper');
   for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
@@ -603,5 +606,79 @@ describe('the call log at the end of a session', () => {
     await stopVoiceSession();
     await new Promise((resolve) => setImmediate(resolve));
     expect(logs).toEqual([]);
+  });
+});
+
+
+describe('desktop call-start background', () => {
+  const sentId = () => (port.sendVoiceMessage.mock.calls[0][0] as string).match(/Call id: ([^.]+)\./)![1];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    port.sendVoiceMessage.mockResolvedValue({ kind: 'sent' });
+    live.create.mockResolvedValue(fakeSession());
+  });
+  afterEach(async () => { await stopVoiceSession(); vi.useRealTimers(); });
+
+  it('requests once, creates no provider session while connecting, and adds only accepted background after the rules', async () => {
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(port.sendVoiceMessage).toHaveBeenCalledTimes(1);
+    expect(live.create).not.toHaveBeenCalled();
+    expect(isVoiceSessionActive()).toBe(false);
+    const id = sentId();
+    expect(writeVoiceCallContext('wrong-call', 'wrong')).toBe(false);
+    expect(live.create).not.toHaveBeenCalled();
+    expect(writeVoiceCallContext(id, 'Current topic: release tests.')).toBe(true);
+    expect(writeVoiceCallContext(id, 'duplicate')).toBe(false);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, {
+      ...CREATE_OPTIONS, instructions: CREATE_OPTIONS.instructions + voiceContextBlock('Current topic: release tests.'),
+    });
+    expect(writeVoiceCallContext(id, 'late')).toBe(false);
+  });
+
+  it('times out at the budget with standard instructions only and refuses the late write', async () => {
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS - 1);
+    const id = sentId();
+    expect(live.create).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(writeVoiceCallContext(id, 'late')).toBe(false);
+  });
+
+  it('falls back immediately on a send error without logging or propagating its text', async () => {
+    port.sendVoiceMessage.mockRejectedValue(new Error('upstream private detail'));
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(writeVoiceCallContext(sentId(), 'late')).toBe(false);
+  });
+
+  it('bounds even a send that never resolves', async () => {
+    port.sendVoiceMessage.mockReturnValue(new Promise(() => {}));
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+  });
+
+  it('hang-up cancels the wait immediately, creates nothing, refuses old ids on a new call', async () => {
+    const started = startVoiceSession(OFFER).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    const oldId = sentId();
+    await stopVoiceSession();
+    expect(await started).toMatchObject({ code: 'cancelled' });
+    expect(writeVoiceCallContext(oldId, 'stale')).toBe(false);
+    expect(live.create).not.toHaveBeenCalled();
+    port.sendVoiceMessage.mockClear();
+    const next = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    const nextId = sentId();
+    expect(nextId).not.toBe(oldId);
+    expect(writeVoiceCallContext(oldId, 'stale')).toBe(false);
+    expect(writeVoiceCallContext(nextId, 'new topic')).toBe(true);
+    await next;
   });
 });
