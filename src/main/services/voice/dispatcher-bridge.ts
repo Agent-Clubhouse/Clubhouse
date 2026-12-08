@@ -32,11 +32,9 @@
  * message, not as an answer. The bridge holds a VoiceDispatcherPort, which has
  * no call that answers anything.
  *
- * Both sides of the talk land in the Dispatcher chat: the person's delegated
- * words as their voice message, the rest as display-only notes. The port
- * also keeps those notes, bounded and in memory, as a labelled transcript the
- * Dispatcher's agent gets once in front of the next message a person sends
- * it (a delegation's words included), so it knows what was said on the call.
+ * Delegated requests reach chat as voice messages. Other live talk stays
+ * with voice. At call end the call log saves the full transcript and queues
+ * a bounded summary and saved-page pointer for the next person message.
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
