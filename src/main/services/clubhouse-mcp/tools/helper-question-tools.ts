@@ -1,27 +1,31 @@
 import { PendingChatRequestError } from '../../../../shared/chat';
 /**
- * Helper questions (#2366): a helper's question goes to its orchestrator, not
- * the user, while the orchestrator's control level is "hands-off".
+ * Helper questions (#2366): a helper's question goes to the agent in charge of
+ * it, never straight to the person.
  *
  * routeHelperQuestion is offered every question a chat agent asks (Claude
  * AskUserQuestion, Codex requestUserInput) before the user sees it. For a
- * helper whose parent orchestrates hands-off and is running, it sends the
- * parent the question, its options and a request id, and the helper stays
- * blocked. Anything else (no parent, an "ask" control level, a sleeping
- * parent, a parent without Clubhouse MCP, a failed delivery) leaves the question
- * with the user, as before. Terminal agents answer in their terminal and are
- * never routed.
+ * helper, it sends the owner (whoever started the helper, resolveHelperOwner)
+ * the question, its options and a request id, and the helper stays blocked:
  *
- * The parent answers with answer_helper_question, or passes the question to
- * the user with `escalate`. If the parent stops first, or loses Clubhouse MCP and
- * so can't call the tool, its helpers' open questions go to the user. The user can still answer a routed question in
- * the helper's chat; whichever answer comes first wins. The tool is in the
- * `orchestration` group, like the other tools an orchestrator uses on its
- * helpers.
+ * - A running owner gets it now. An asleep owner gets it on its next wake:
+ *   it waits in the owner inbox, which survives a restart. The Dispatcher is
+ *   woken for it; no other owner is.
+ * - An owner that is gone, or can't use Clubhouse tools, passes it to its own
+ *   owner, and from the top of the chain to the Dispatcher. The same happens
+ *   to a question already sent when its owner exits or loses Clubhouse tools.
+ * - Only when there is nobody (the Dispatcher is off) does it stay with the
+ *   person, in the helper's chat.
+ *
+ * The owner answers with answer_helper_question, or decides the person should
+ * answer with `escalate`: the question then shows in the helper's chat as the
+ * person's, and the Dispatcher's chat tells them (a needs_user report), never
+ * as a Needs you row for the helper. The person can still answer a routed
+ * question in the helper's chat; whichever answer comes first wins. Terminal
+ * agents answer in their terminal and are never routed. The routed questions
+ * are kept in the owner inbox, so a restart doesn't lose them.
  */
 
-import { holdsGrant } from '../grant-check';
-import { isDispatcherAgent } from '../dispatcher-gate';
 import { randomUUID } from 'crypto';
 import { registerGlobalTool } from '../tool-registry';
 import { mcpCallAccess } from '../mcp-call-gate';
@@ -31,30 +35,26 @@ import * as agentConfig from '../../agent-config';
 import { agentRegistry } from '../../agent-registry';
 import { getAgentRuntime } from '../../agent-runtime';
 import { isAgentStoppingError } from '../../agent-runtime/agent-stopping';
-import { getOrchestrationPolicy } from '../../orchestration-policy';
-import { findParent } from '../../helper-index';
 import { appLog } from '../../log-service';
-import { isDisposedAgent } from '../../../../shared/agent-helpers';
 import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../../../shared/chat';
 import { McpArgError, optionalString } from './validation';
 import { flushHelperUpdates } from './helper-delivery';
 import { formatQuestionLines } from '../../agent-runtime/pending-interaction-summary';
+import {
+  deliverToOwner, resolveFrom, resolveHelperOwner, setQueuedQuestionLifecycle,
+  type HelperOwner, type QueuedQuestionLifecycle,
+} from '../../helper-ownership/owner-delivery';
+import {
+  deleteRoutedQuestion, getRoutedQuestion, inboxNow, listRoutedQuestions, putRoutedQuestion,
+  type RoutedQuestionRecord,
+} from '../../helper-ownership/owner-inbox';
+import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
+import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
 
-interface RoutedQuestion {
-  helperId: string;
-  helperName: string;
-  parentId: string;
-  /** The helper runtime's own request id. */
-  requestId: string;
-  questions: ChatQuestion[];
-}
-
-/** Questions sent to a parent and not yet answered by it, by the id the parent was given. */
-const routed = new Map<string, RoutedQuestion>();
-/** Parents whose exit is watched, so their helpers' questions go to the user if they stop. */
+/** Owners whose exit is watched, so their helpers' open questions go up their chain if they stop. */
 const watchedParents = new Map<string, () => void>();
 
 function textResult(text: string, isError = false): McpToolResult {
@@ -74,7 +74,7 @@ function quote(text: string): string {
   return JSON.stringify(text);
 }
 
-/** The message a parent gets for a helper's question. */
+/** The message an owner gets for a helper's question. */
 export function formatHelperQuestion(helper: { id: string; name: string }, id: string, questions: ChatQuestion[]): string {
   return [
     `[QUESTION FROM HELPER:${helper.name} (${helper.id})] ${helper.name} is waiting for your answer. ` +
@@ -83,10 +83,40 @@ export function formatHelperQuestion(helper: { id: string; name: string }, id: s
   ].join('\n');
 }
 
+type SendOutcome = 'sent' | 'queued' | 'stopping';
+
 /**
- * Send a helper's question to its parent when the parent orchestrates
- * hands-off and is running. Returns the parent, or null when the user should
- * be asked. Never throws.
+ * Send a routed question to its owner: a running owner now (after the
+ * updates still in its delivery window), the Dispatcher woken, anyone else
+ * kept for its next wake.
+ */
+async function sendQuestion(record: RoutedQuestionRecord, owner: HelperOwner): Promise<SendOutcome> {
+  const helper = { id: record.helperId, name: record.helperName };
+  const text = formatHelperQuestion(helper, record.id, record.questions);
+  const routed = [{ sender: { agentId: helper.id, name: helper.name }, text: formatQuestionLines(record.questions).join('\n') }];
+  const runtime = getAgentRuntime(owner.ownerId);
+  if (!isDispatcherAgentId(owner.ownerId) && runtime?.isRunning()) {
+    // Updates still in the delivery window go first, so the question arrives after them, at once.
+    await flushHelperUpdates(owner.ownerId);
+    try {
+      await runtime.sendMessage(text, { source: 'mcp', taskId: `helper_question_${record.id}`, routed });
+    } catch (err) {
+      if (isAgentStoppingError(err)) return 'stopping';
+      throw err;
+    }
+    watchParent(owner.ownerId, runtime);
+    return 'sent';
+  }
+  const outcome = await deliverToOwner(owner.ownerId, {
+    kind: 'question', text, routed, helperId: helper.id, helperName: helper.name, questionId: record.id,
+  });
+  return outcome === 'delivered' ? 'sent' : 'queued';
+}
+
+/**
+ * Send a helper's question to the agent in charge of it. Returns that agent,
+ * or null when nobody can take it (the Dispatcher is off) and the person
+ * should be asked in the helper's chat. Never throws.
  */
 export async function routeHelperQuestion(helperId: string, question: QuestionData): Promise<QuestionRoute | null> {
   pruneRouted();
@@ -95,88 +125,116 @@ export async function routeHelperQuestion(helperId: string, question: QuestionDa
     if (!projectPath) return null;
     const helper = await agentConfig.getDurableConfig(projectPath, helperId);
     if (!helper?.parentAgentId) return null;
-    // The parent may be in another project (#2513); its policy is read from there.
-    const found = await findParent(projectPath, helper);
-    if (!found || isDisposedAgent(found.config)) return null;
-    const parent = found.config;
-    // It couldn't call answer_helper_question: the call gate doesn't know it (its settings couldn't be read).
-    if (mcpCallAccess(parent.id, found.projectPath) !== 'open') return null;
-    // Nor without the permission to message its helpers (#2971): answering is a message.
-    if (!holdsGrant(parent.id, 'agent.message', { kind: 'agent', relations: ['my_helper'] })) return null;
-    const policy = await getOrchestrationPolicy(found.projectPath, parent.id);
-    const controllerHandsOff = isDispatcherAgent(parent.id) && (!policy || policy.control === 'hands-off');
-    if (!controllerHandsOff && (!policy?.orchestrate || policy.control !== 'hands-off')) return null;
-    const runtime = getAgentRuntime(parent.id);
-    if (!runtime?.isRunning()) return null;
-
-    const id = `hq_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    // Updates still in the delivery window go first, so the question arrives after them, at once.
-    await flushHelperUpdates(parent.id);
-    routed.set(id, {
-      helperId, helperName: helper.name, parentId: parent.id, requestId: question.requestId, questions: question.questions,
-    });
-    try {
-      await runtime.sendMessage(formatHelperQuestion(helper, id, question.questions), {
-        source: 'mcp', taskId: `helper_question_${id}`,
-        routed: [{ sender: { agentId: helper.id, name: helper.name }, text: formatQuestionLines(question.questions).join('\n') }],
+    const skip = new Set<string>();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const owner = await resolveFrom(projectPath, helper, skip);
+      if (!owner) return null;
+      const record: RoutedQuestionRecord = {
+        id: `hq_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        helperId, helperName: helper.name, ownerId: owner.ownerId,
+        requestId: question.requestId, questions: question.questions, at: inboxNow(),
+      };
+      putRoutedQuestion(record);
+      const outcome = await sendQuestion(record, owner);
+      if (outcome === 'stopping') {
+        // The owner is exiting: the next one up takes it.
+        deleteRoutedQuestion(record.id);
+        skip.add(owner.ownerId);
+        continue;
+      }
+      appLog('core:mcp', 'info', 'Helper question sent to its owner', {
+        meta: { helperId, ownerId: owner.ownerId, questionId: record.id, questions: question.questions.length, outcome, ...(owner.fallback && { fallback: owner.fallback }) },
       });
-    } catch (err) {
-      routed.delete(id);
-      if (isAgentStoppingError(err)) return null;
-      throw err;
+      return { agentId: owner.ownerId, name: owner.ownerName };
     }
-    watchParent(parent.id, parent.name, runtime);
-    appLog('core:mcp', 'info', 'Helper question sent to its parent', {
-      meta: { helperId, parentId: parent.id, questionId: id, questions: question.questions.length },
-    });
-    return { agentId: parent.id, name: parent.name };
+    return null;
   } catch (err) {
-    // telemetry-exempt: logged; the question falls back to the user
-    appLog('core:mcp', 'warn', 'Could not send a helper question to its parent', {
+    // telemetry-exempt: logged; the question stays in the helper's chat
+    appLog('core:mcp', 'warn', 'Could not send a helper question to its owner', {
       meta: { helperId, error: errorText(err) },
     });
     return null;
   }
 }
 
-/** When the parent stops, its helpers' open questions go to the user. */
-function watchParent(parentId: string, parentName: string, runtime: { onExit(listener: () => void): () => void }): void {
+/** When an owner stops, its helpers' open questions go to the next owner up. */
+function watchParent(parentId: string, runtime: { onExit(listener: () => void): () => void }): void {
   if (watchedParents.has(parentId)) return;
   const unsubscribe = runtime.onExit(() => {
     watchedParents.get(parentId)?.();
     watchedParents.delete(parentId);
-    handQuestionsToUser(parentId, `${parentName} stopped before answering, so this question is yours.`);
+    void passQuestionsUp(parentId, 'stopped before answering');
   });
   watchedParents.set(parentId, unsubscribe);
 }
 
-/** Give a parent's open helper questions to the user. */
-function handQuestionsToUser(parentId: string, why: string): void {
-  for (const [id, entry] of [...routed]) {
-    if (entry.parentId !== parentId) continue;
-    routed.delete(id);
-    const helper = getAgentRuntime(entry.helperId);
-    void helper?.escalateQuestion?.(entry.requestId, why)
-      .catch((err: unknown) => {
-        // telemetry-exempt: logged; the question stays in the helper's chat
-        appLog('core:mcp', 'warn', 'Could not pass a helper question to the user', {
-          meta: { helperId: entry.helperId, error: errorText(err) },
+/**
+ * Give an owner's open helper questions to the next owner up its chain (the
+ * Dispatcher at the top). Only when there is nobody does a question go to
+ * the person, in the helper's chat.
+ */
+async function passQuestionsUp(ownerId: string, why: string): Promise<void> {
+  for (const entry of listRoutedQuestions()) {
+    if (entry.ownerId !== ownerId) continue;
+    try {
+      const helperRuntime = getAgentRuntime(entry.helperId);
+      if (!helperRuntime?.isRunning() || helperRuntime.hasPendingQuestion?.(entry.requestId) === false) {
+        deleteRoutedQuestion(entry.id);
+        continue;
+      }
+      // As routeHelperQuestion: an owner that is stopping is skipped for the next one up.
+      const skip = new Set([ownerId]);
+      let taken = false;
+      for (let attempt = 0; attempt < 4 && !taken; attempt++) {
+        const next = await resolveHelperOwner(entry.helperId, skip);
+        if (!next) break;
+        const moved = { ...entry, ownerId: next.ownerId };
+        putRoutedQuestion(moved);
+        const outcome = await sendQuestion(moved, next);
+        appLog('core:mcp', 'info', 'Helper question passed to the next owner up', {
+          meta: { helperId: entry.helperId, from: ownerId, to: next.ownerId, questionId: entry.id, outcome },
         });
+        if (outcome === 'stopping') skip.add(next.ownerId);
+        else taken = true;
+      }
+      if (!taken) {
+        deleteRoutedQuestion(entry.id);
+        await helperRuntime.escalateQuestion?.(entry.requestId, `The agent in charge of ${entry.helperName} ${why}, and nobody else can take it, so this question is yours.`);
+      }
+    } catch (err) {
+      // telemetry-exempt: logged; the question stays open in the helper's chat
+      appLog('core:mcp', 'warn', 'Could not pass a helper question up', {
+        meta: { helperId: entry.helperId, error: errorText(err) },
       });
+    }
   }
 }
 
-/** A parent that can't use Clubhouse tools can't answer: its open questions go to the user now. */
+/** An owner that can't use Clubhouse tools can't answer: its open questions go up now. */
 function onParentAccessChanged(parentId: string): void {
   if (mcpCallAccess(parentId, agentRegistry.get(parentId)?.projectPath) === 'open') return;
-  handQuestionsToUser(parentId, 'The agent that was asked can\'t use Clubhouse tools right now, so this question is yours.');
+  void passQuestionsUp(parentId, 'can\'t use Clubhouse tools right now');
 }
 
-/** Forget questions answered elsewhere (the user, in the helper's chat) or whose helper stopped. */
+/**
+ * Questions that waited for a sleeping owner join the same lifecycle as ones
+ * sent at once (owner-delivery's drain): an owner that wakes unable to answer
+ * passes them up, and one that got them is watched, so they go up if it stops.
+ */
+const queuedQuestionLifecycle: QueuedQuestionLifecycle = {
+  passUp: (ownerId, why) => passQuestionsUp(ownerId, why),
+  watch(ownerId) {
+    if (isDispatcherAgentId(ownerId)) return;
+    const runtime = getAgentRuntime(ownerId);
+    if (runtime?.isRunning()) watchParent(ownerId, runtime);
+  },
+};
+
+/** Forget questions answered elsewhere (the person, in the helper's chat). A stopped helper's stay, so its owner still hears. */
 function pruneRouted(): void {
-  for (const [id, entry] of routed) {
+  for (const entry of listRoutedQuestions()) {
     const runtime = getAgentRuntime(entry.helperId);
-    if (!runtime?.isRunning() || !runtime.hasPendingQuestion?.(entry.requestId)) routed.delete(id);
+    if (runtime?.isRunning() && runtime.hasPendingQuestion && !runtime.hasPendingQuestion(entry.requestId)) deleteRoutedQuestion(entry.id);
   }
 }
 
@@ -241,23 +299,30 @@ export function parseHelperAnswers(questions: ChatQuestion[], args: Record<strin
 async function answerHelperQuestion(agentId: string, args: Record<string, unknown>): Promise<McpToolResult> {
   const id = optionalString(args, 'requestId')?.trim();
   if (!id) throw new McpArgError('Missing required argument: requestId');
-  const entry = routed.get(id);
-  if (!entry || entry.parentId !== agentId) {
+  const entry = getRoutedQuestion(id);
+  if (!entry || entry.ownerId !== agentId) {
     throw new QuestionToolError(`No open helper question ${quote(id)}. It may have been answered already.`);
   }
   const runtime = getAgentRuntime(entry.helperId);
-  if (!runtime?.isRunning() || !runtime.hasPendingQuestion?.(entry.requestId)) {
-    routed.delete(id);
-    throw new QuestionToolError(`${entry.helperName}'s question is no longer open. The user may have answered it, or the helper stopped.`);
+  if (!runtime?.isRunning()) {
+    deleteRoutedQuestion(id);
+    throw new QuestionToolError(`${entry.helperName} is not running any more, so its question ended. Wake it with wake_helper if it still has work to do.`);
+  }
+  if (!runtime.hasPendingQuestion?.(entry.requestId)) {
+    deleteRoutedQuestion(id);
+    throw new QuestionToolError(`${entry.helperName}'s question is no longer open. The user may have answered it.`);
   }
 
   if (args.escalate === true) {
-    const parentName = (await parentNameOf(agentId)) ?? 'Your orchestrator';
-    const escalated = await runtime.escalateQuestion?.(entry.requestId, `${parentName} passed this question to you.`);
+    const ownerName = (await ownerNameOf(agentId)) ?? 'The agent in charge of it';
+    const escalated = await runtime.escalateQuestion?.(entry.requestId, `${ownerName} passed this question to you.`);
     if (!escalated) throw new QuestionToolError(`${entry.helperName}'s question is already with the user.`);
-    routed.delete(id);
-    appLog('core:mcp', 'info', 'answer_helper_question: escalated to the user', { meta: { agentId, helperId: entry.helperId, questionId: id } });
-    return textResult(`Passed ${entry.helperName}'s question to the user. ${entry.helperName} waits for their answer.`);
+    deleteRoutedQuestion(id);
+    const told = await tellPersonThroughDispatcher(entry, ownerName);
+    appLog('core:mcp', 'info', 'answer_helper_question: escalated to the user', { meta: { agentId, helperId: entry.helperId, questionId: id, told } });
+    return textResult(told
+      ? `Passed ${entry.helperName}'s question to the user through the Dispatcher's chat. They answer it in ${entry.helperName}'s chat, and ${entry.helperName} waits for them.`
+      : `Passed ${entry.helperName}'s question to the user: it is in ${entry.helperName}'s chat. The Dispatcher is off, so tell them yourself (notify_user) that it is waiting.`);
   }
 
   // Spoken words never answer for the person: a turn that only voice started passes the question on instead.
@@ -271,14 +336,43 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
   try { await runtime.answerQuestion(entry.requestId, answers); }
   catch (error) {
     if (error instanceof PendingChatRequestError) {
-      routed.delete(id);
+      deleteRoutedQuestion(id);
       throw new QuestionToolError(`${entry.helperName}'s question was already answered or has ended.`);
     }
     throw error;
   }
-  routed.delete(id);
+  deleteRoutedQuestion(id);
   appLog('core:mcp', 'info', 'answer_helper_question: answered', { meta: { agentId, helperId: entry.helperId, questionId: id } });
   return textResult(`Answered. ${entry.helperName} carries on.`);
+}
+
+/**
+ * An escalated question reaches the person as a needs_user report in the
+ * Dispatcher's chat, not as a Needs you row for the helper. False when the
+ * Dispatcher is off or the chat couldn't take it.
+ */
+async function tellPersonThroughDispatcher(entry: RoutedQuestionRecord, ownerName: string): Promise<boolean> {
+  if (!isDispatcherEnabled()) return false;
+  // Loaded here: the Dispatcher's service imports agent-system, which reaches this module (chat-spawn).
+  const [{ getDispatcherAgentId }, { deliverToChat }] = await Promise.all([
+    import('../../dispatcher/dispatcher-service'), import('../../dispatcher/dispatcher-channel'),
+  ]);
+  const dispatcherId = getDispatcherAgentId();
+  if (!dispatcherId) return false;
+  const message = [
+    `${ownerName} wants you to answer a question from its helper ${entry.helperName}. Answer it in ${entry.helperName}'s chat.`,
+    ...formatQuestionLines(entry.questions),
+  ].join('\n');
+  try {
+    const result = await deliverToChat(dispatcherId, { message, from: entry.helperName, kind: 'needs_user' });
+    return result.outcome === 'delivered' || result.outcome === 'started';
+  } catch (err) {
+    // telemetry-exempt: logged; the question is still in the helper's chat for the person
+    appLog('core:mcp', 'warn', 'Could not report an escalated helper question in the Dispatcher chat', {
+      meta: { helperId: entry.helperId, error: errorText(err) },
+    });
+    return false;
+  }
 }
 
 /** Every message the parent's running turn carries came from voice. */
@@ -287,7 +381,7 @@ function startedOnlyByVoice(agentId: string): boolean {
   return !!sources && sources.size > 0 && [...sources].every((source) => source === 'voice');
 }
 
-async function parentNameOf(agentId: string): Promise<string | undefined> {
+async function ownerNameOf(agentId: string): Promise<string | undefined> {
   const projectPath = agentRegistry.get(agentId)?.projectPath;
   if (!projectPath) return undefined;
   return (await agentConfig.getDurableConfig(projectPath, agentId))?.name;
@@ -299,11 +393,12 @@ let unwatchParentAccess: (() => void) | null = null;
 
 export function registerHelperQuestionTools(): void {
   unwatchParentAccess ??= onOrchestrationGateChange(onParentAccessChanged);
+  setQueuedQuestionLifecycle(queuedQuestionLifecycle);
   registerGlobalTool(
     'answer_helper_question',
     {
       description:
-        'Answer a question one of your helpers asked. While you orchestrate hands-off, a helper\'s ' +
+        'Answer a question one of your helpers asked. You are in charge of the helpers you start, so their ' +
         'questions come to you as "[QUESTION FROM HELPER:...]" messages with a requestId, and the helper ' +
         'waits until you answer. Give answer for a single question, or answers keyed by question number ' +
         'for several. For an option, give its label; for a pick-several question, a list. If the user ' +
@@ -341,7 +436,8 @@ export function registerHelperQuestionTools(): void {
 export function _resetHelperQuestionsForTesting(): void {
   unwatchParentAccess?.();
   unwatchParentAccess = null;
-  routed.clear();
+  setQueuedQuestionLifecycle(null);
+  for (const entry of listRoutedQuestions()) deleteRoutedQuestion(entry.id);
   for (const unsubscribe of watchedParents.values()) unsubscribe();
   watchedParents.clear();
 }

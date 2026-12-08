@@ -107,6 +107,7 @@ function linkFor(self: Machine) {
       const body = await as(other, (h) => h.groupProjectHost.networkSnapshot(readSyncRequest(wire(request))));
       return readSyncResponse(wire(body), other.fp);
     },
+    memberToolsSupport: async (): Promise<boolean | null> => true,
     sendWrites: async (machine: string, writes: unknown[]) => {
       if (!linkFor(self).connected(machine)) throw new Error('Satellite not connected');
       const other = byFp(machine);
@@ -1822,7 +1823,7 @@ describe('network group projects across two desktops (#3363)', () => {
     it('a switch saved on the copy lands under this computer\'s address on the host', async () => {
       const id = await policyProject();
       await bindingOf(B, 'builder', id);
-      await as(B, () => B.membership!.recordMemberDisabledTools(id, 'builder', ['clear_topic']));
+      await as(B, () => B.membership!.recordMemberDisabledTools(id, 'builder', ['clear_topic'], { turnOn: POLICY.builder.tools }));
       const onHost = await as(A, (h) => h.groupProjectHost.getMembership(id));
       expect(onHost.disabledTools).toEqual({ lead: POLICY.lead.tools, [`builder@${B.fp}`]: ['clear_topic'] });
       await expect(as(B, () => B.membership!.savedMemberDisabledTools(id, 'builder'))).resolves.toEqual(['clear_topic']);
@@ -1838,17 +1839,51 @@ describe('network group projects across two desktops (#3363)', () => {
       expect(Object.keys((await as(A, (h) => h.groupProjectHost.getMembership(id))).subscriptions ?? {}).sort()).toEqual([`builder@${B.fp}`, 'lead']);
     });
 
+    /** Queues a switch change, then rewrites it as a build from before per-member changes saved it: every member's list. */
+    async function queuedByOlderBuild(id: string, builder: string[]): Promise<void> {
+      down.add('Desk');
+      await as(B, (h) => h.groupProjectHost.updateMembership(id, (m) => { m.disabledTools = { ...m.disabledTools, builder }; }));
+      expect(await as(B, (h) => h.groupProjectHost.get(id))).toMatchObject({ network: { waitingWrites: 1 } });
+      await as(B, async () => {
+        const file = (await import('./group-project-paths')).networkOutboxPath();
+        const stored = JSON.parse(await fsp.readFile(file, 'utf-8'));
+        const patch = stored.items[0].write.patch;
+        delete patch.memberTools;
+        // This computer's agent named by its bare id (#3516), after the copy's view of every member.
+        patch.set.disabledTools = { lead: POLICY.lead.tools, [`builder@${B.fp}`]: POLICY.builder.tools, builder };
+        await fsp.writeFile(file, JSON.stringify(stored));
+      });
+      B.host!.groupProjectHost._resetForTesting();
+      B.host!.groupProjectHost.setNetworkLink(linkFor(B));
+      down.delete('Desk');
+      await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
+    }
+
     it('a switch queued before the fix with a bare id is applied under this computer\'s address, not dropped', async () => {
       const id = await policyProject();
+      await queuedByOlderBuild(id, [...POLICY.builder.tools, 'clear_topic']);
+      const onHost = await as(A, (h) => h.groupProjectHost.getMembership(id));
+      expect(onHost.disabledTools).toEqual({ lead: POLICY.lead.tools, [`builder@${B.fp}`]: [...POLICY.builder.tools, 'clear_topic'] });
+      expect(refusals).toEqual([]);
+    });
+
+    it('a list queued by an older build that would turn a tool back on is refused visibly', async () => {
+      const id = await policyProject();
+      await queuedByOlderBuild(id, ['clear_topic']);
+      const onHost = await as(A, (h) => h.groupProjectHost.getMembership(id));
+      expect(onHost.disabledTools).toEqual({ lead: POLICY.lead.tools, [`builder@${B.fp}`]: POLICY.builder.tools });
+      expect(refusals).toEqual([expect.objectContaining({ on: 'Studio', refusal: expect.objectContaining({ reason: expect.stringContaining('turn tools back on') }) })]);
+    });
+
+    it('a per-member change queued with a bare id is applied under this computer\'s address', async () => {
+      const id = await policyProject();
       down.add('Desk');
-      // What an older build queued: this computer's agent named by its bare id.
       await as(B, (h) => h.groupProjectHost.updateMembership(id, (m) => { m.disabledTools = { ...m.disabledTools, builder: ['clear_topic'] }; }));
-      expect(await as(B, (h) => h.groupProjectHost.get(id))).toMatchObject({ network: { waitingWrites: 1 } });
       down.delete('Desk');
       await as(B, (h) => h.groupProjectHost.flushOutbox(A.fp));
       const onHost = await as(A, (h) => h.groupProjectHost.getMembership(id));
-      // The host held ['wake_agent'] for it; the user's saved change wins.
-      expect(onHost.disabledTools).toEqual({ lead: POLICY.lead.tools, [`builder@${B.fp}`]: ['clear_topic'] });
+      // Merged into what the host holds: the change turns nothing on.
+      expect(onHost.disabledTools).toEqual({ lead: POLICY.lead.tools, [`builder@${B.fp}`]: [...POLICY.builder.tools, 'clear_topic'] });
       expect(refusals).toEqual([]);
     });
 

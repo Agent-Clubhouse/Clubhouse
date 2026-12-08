@@ -11,7 +11,7 @@ export interface VoiceSampleDeps {
   playSample(media: VoiceMediaOffer): Promise<VoiceSampleResult>;
   stopSample(sampleId: string): Promise<void>;
   /** Plays the remote audio, or stops it with null. */
-  playRemote(stream: MediaStream | null): void;
+  playRemote(stream: MediaStream | null): void | Promise<void>;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
 }
@@ -23,8 +23,7 @@ export function browserSampleDeps(audio: HTMLAudioElement): VoiceSampleDeps {
     stopSample: (id) => window.clubhouse.voice.stopSample(id),
     playRemote: (stream) => {
       audio.srcObject = stream;
-      // telemetry-exempt: autoplay refused leaves the sample silent; it still ends on time.
-      if (stream) void audio.play().catch((): void => undefined);
+      if (stream) return audio.play();
     },
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -47,7 +46,10 @@ export async function startVoiceSample(deps: VoiceSampleDeps): Promise<PlayingSa
   let timer: unknown = null;
   let finished = false;
   let resolveDone: () => void = () => undefined;
-  const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+  let rejectDone: (error: Error) => void = () => undefined;
+  const done = new Promise<void>((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+  // A track can fail before setup returns; the caller still receives this rejection through done.
+  void done.catch((): void => undefined);
   const stop = (): void => {
     if (finished) return;
     finished = true;
@@ -61,7 +63,13 @@ export async function startVoiceSample(deps: VoiceSampleDeps): Promise<PlayingSa
   };
   try {
     peer.addTransceiver('audio', { direction: 'recvonly' });
-    peer.ontrack = (event) => { if (!finished) deps.playRemote(event.streams[0] ?? null); };
+    peer.ontrack = (event) => {
+      if (finished) return;
+      void Promise.resolve().then(() => deps.playRemote(event.streams[0] ?? null)).catch(() => {
+        rejectDone(new Error("The voice sample couldn't play audio. Try again."));
+        stop();
+      });
+    };
     await peer.setLocalDescription(await peer.createOffer());
     const offerSdp = peer.localDescription?.sdp;
     if (!offerSdp) throw new Error("The sample couldn't start.");

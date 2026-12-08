@@ -76,6 +76,32 @@ vi.mock('../../agent-runtime', () => ({
 }));
 vi.mock('../../log-service', () => ({ appLog: vi.fn() }));
 
+// The Dispatcher: off unless a test turns it on (disp.id).
+const disp = vi.hoisted(() => ({ id: null as string | null, chat: [] as unknown[], woken: [] as unknown[] }));
+vi.mock('../../dispatcher/dispatcher-service', async (original) => ({
+  ...await original<typeof import('../../dispatcher/dispatcher-service')>(),
+  getDispatcherAgentId: () => disp.id,
+  isDispatcherAgentId: (id: string | null | undefined) => !!id && id === disp.id,
+  isDispatcherEnabled: () => !!disp.id,
+  dispatcherDisplayName: () => 'Dispatcher',
+}));
+vi.mock('../dispatcher-gate', async (original) => ({
+  ...await original<typeof import('../dispatcher-gate')>(),
+  isDispatcherCoordinatorId: (id: string) => !!id && id === disp.id,
+}));
+vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
+  ...await original<typeof import('../../dispatcher/dispatcher-settings')>(),
+  isDispatcherEnabled: () => !!disp.id,
+}));
+vi.mock('../../dispatcher/dispatcher-channel', async (original) => ({
+  ...await original<typeof import('../../dispatcher/dispatcher-channel')>(),
+  deliverToChat: vi.fn(async (_caller: string, report: unknown) => { disp.chat.push(report); return { outcome: 'delivered' }; }),
+}));
+vi.mock('./dispatcher-delivery', async (original) => ({
+  ...await original<typeof import('./dispatcher-delivery')>(),
+  deliverToDispatcher: vi.fn(async (req: unknown) => { disp.woken.push(req); return { delivered: true, woke: true }; }),
+}));
+
 import { AgentStoppingError } from '../../agent-runtime/agent-stopping';
 import {
   formatHelperQuestion,
@@ -84,7 +110,13 @@ import {
   routeHelperQuestion,
   _resetHelperQuestionsForTesting,
 } from './helper-question-tools';
-import { deliverHelperUpdate, _resetHelperDeliveryForTesting } from './helper-delivery';
+import { deliverHelperUpdate, flushHelperUpdates, _resetHelperDeliveryForTesting } from './helper-delivery';
+import * as os from 'os';
+import * as fs from 'fs';
+import {
+  flushOwnerInbox, listPending, listRoutedQuestions, _reloadOwnerInboxForTesting, _setOwnerInboxDepsForTesting,
+} from '../../helper-ownership/owner-inbox';
+import { drainOwner, stopOwnerDelivery } from '../../helper-ownership/owner-delivery';
 import { callTool, _resetForTesting } from '../tool-registry';
 import { agentRegistry } from '../../agent-registry';
 import { notifyToolGateChange, setOrchestrationEnabled, _resetOrchestrationGateForTesting } from '../orchestration-gate';
@@ -135,9 +167,15 @@ async function ask(helper: FakeRuntime, requestId: string, questions: ChatQuesti
 
 let orch: FakeRuntime;
 let helper: FakeRuntime;
+let inboxDir: string;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  disp.id = null;
+  disp.chat = [];
+  disp.woken = [];
+  inboxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'helper-owner-inbox-'));
+  _setOwnerInboxDepsForTesting({ file: () => path.join(inboxDir, 'inbox.json'), now: () => Date.now() });
   agents.clear();
   runtimes.clear();
   for (const id of [...agentRegistry.getAllRegistrations().keys()]) agentRegistry.untrack(id);
@@ -154,12 +192,18 @@ beforeEach(() => {
   helper = run('helper');
 });
 
+afterEach(async () => {
+  stopOwnerDelivery();
+  await flushOwnerInbox();
+  _setOwnerInboxDepsForTesting(null);
+  fs.rmSync(inboxDir, { recursive: true, force: true });
+});
+
 // ── Routing ────────────────────────────────────────────────────────────────
 
 describe('routeHelperQuestion', () => {
-  it('sends a hands-off helper\'s question to its parent, not the user', async () => {
+  it('sends a helper\'s question to its owner, not the user', async () => {
     const id = await ask(helper, 'q1', [BRANCH], orch);
-    expect(mockGetPolicy).toHaveBeenCalledWith(PROJECT, 'orch');
     const text = orch.sent[0];
     expect(text).toContain('[QUESTION FROM HELPER:Fixer (helper)]');
     expect(text).toContain(`answer_helper_question, requestId "${id}"`);
@@ -168,80 +212,259 @@ describe('routeHelperQuestion', () => {
     expect(text).toContain('Options: "main" (The default); "dev"');
   });
 
-  it.each(['ask-before-start', 'ask-everything'] as const)('leaves the question with the user under %s', async (control) => {
-    mockGetPolicy.mockResolvedValue({ orchestrate: true, access: 'same', control, maxHelpers: 5 });
-    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toBeNull();
-    expect(orch.sent).toEqual([]);
+  it.each([
+    ['ask-before-start', true], ['ask-everything', true], ['hands-off', false],
+  ] as const)('sends it to the owner whatever its control level (%s, orchestrate %s)', async (control, orchestrate) => {
+    mockGetPolicy.mockResolvedValue({ orchestrate, access: 'same', control, maxHelpers: 5 });
+    await ask(helper, 'q1', [BRANCH], orch);
+    expect(orch.sent).toHaveLength(1);
   });
 
-  it('leaves the question with the user when the parent no longer orchestrates', async () => {
-    mockGetPolicy.mockResolvedValue({ orchestrate: false, access: 'same', control: 'hands-off', maxHelpers: 5 });
-    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toBeNull();
-  });
-
-  it('leaves an agent without a parent, or with a disposed parent, asking the user', async () => {
+  it('leaves an agent without a parent asking the user', async () => {
     addAgent({ id: 'plain' });
     run('plain');
     expect(await routeHelperQuestion('plain', question('q1', [BRANCH]))).toBeNull();
-    addAgent({ id: 'orch', name: 'Orch', disposedAt: '2026-10-19T11:00:00.000Z' });
-    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toBeNull();
     expect(orch.sent).toEqual([]);
   });
 
-  it('sends the question to a parent in another project, under that project\'s policy', async () => {
+  it('sends it to the owner\'s own owner when the owner was disposed, and to the Dispatcher at the top', async () => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead', disposedAt: '2026-10-19T11:00:00.000Z' });
+    helper.pending.add('q1');
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'Lead' });
+    expect(lead.sent[0]).toContain('[QUESTION FROM HELPER:Fixer (helper)]');
+    expect(orch.sent).toEqual([]);
+
+    // No owner left: the Dispatcher takes it, woken if it sleeps.
+    addAgent({ id: 'lead', name: 'Lead', disposedAt: '2026-10-19T11:00:00.000Z' });
+    disp.id = 'disp';
+    helper.pending.add('q2');
+    expect(await routeHelperQuestion('helper', question('q2', [BRANCH]))).toEqual({ agentId: 'disp', name: 'Dispatcher' });
+    expect(disp.woken).toHaveLength(1);
+    expect((disp.woken[0] as { text: string }).text).toContain('[QUESTION FROM HELPER:Fixer (helper)]');
+  });
+
+  it('leaves it with the person in the helper\'s chat only when nobody can take it (owner gone, Dispatcher off)', async () => {
+    addAgent({ id: 'orch', name: 'Orch', disposedAt: '2026-10-19T11:00:00.000Z' });
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toBeNull();
+  });
+
+  it('sends the question to an owner in another project', async () => {
     const orchProject = path.join(path.sep, 'tmp', 'orchestrator-project');
     addAgent({ id: 'helper', name: 'Fixer', parentAgentId: 'orch', parentProjectPath: orchProject });
     await ask(helper, 'q1', [BRANCH], orch);
-    expect(mockGetPolicy).toHaveBeenCalledWith(orchProject, 'orch');
-    expect(mockGetPolicy).not.toHaveBeenCalledWith(PROJECT, 'orch');
     expect(orch.sent[0]).toContain('[QUESTION FROM HELPER:Fixer (helper)]');
   });
 
-  it('asks the user when the parent is asleep or shutting down', async () => {
-    orch.refuse = true;
-    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toBeNull();
+  it('keeps the question for a sleeping owner and delivers it when the owner wakes, never to the person', async () => {
     runtimes.delete('orch');
-    expect(await routeHelperQuestion('helper', question('q2', [BRANCH]))).toBeNull();
+    helper.pending.add('q1');
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'orch', name: 'Orch' });
+    expect(helper.escalated).toEqual([]);
+    expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'question', helperId: 'helper' })]);
+
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    expect(woken.sent).toHaveLength(1);
+    expect(woken.sent[0]).toContain('While you were asleep');
+    const id = /requestId "(hq_[a-z0-9]+)"/.exec(woken.sent[0])?.[1];
+    expect(listPending()).toEqual([]);
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'dev' });
+    expect(result.isError).toBeFalsy();
+    expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'dev' } }]);
+  });
+
+  it('keeps a sleeping owner\'s question across a restart', async () => {
+    runtimes.delete('orch');
+    helper.pending.add('q1');
+    await routeHelperQuestion('helper', question('q1', [BRANCH]));
+    await flushOwnerInbox();
+    // A restart: memory is gone, the file is read again.
+    _reloadOwnerInboxForTesting();
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({ helperId: 'helper', ownerId: 'orch', requestId: 'q1' })]);
+    expect(listPending()).toHaveLength(1);
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    const id = /requestId "(hq_[a-z0-9]+)"/.exec(woken.sent[0] ?? '')?.[1];
+    expect(id).toBeDefined();
+    expect((await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+  });
+
+  it('passes it up when the owner is shutting down', async () => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    orch.refuse = true;
+    helper.pending.add('q1');
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'Lead' });
+    expect(lead.sent).toHaveLength(1);
   });
 });
 
-// ── answer_helper_question ─────────────────────────────────────────────────
+describe('a question that waited for a sleeping owner', () => {
+  /** Route q1 while orch sleeps, optionally restart, then wake orch (orchestration on or off). */
+  async function queueThenWake(opts: { restart?: boolean; orchestrate: boolean }): Promise<FakeRuntime> {
+    runtimes.delete('orch');
+    helper.pending.add('q1');
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'orch', name: 'Orch' });
+    if (opts.restart) {
+      await flushOwnerInbox();
+      _reloadOwnerInboxForTesting();
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'question' })]);
+    }
+    setOrchestrationEnabled('orch', opts.orchestrate);
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    return woken;
+  }
 
-describe('a parent the call gate keeps closed', () => {
+  function withLead(): FakeRuntime {
+    addAgent({ id: 'lead', name: 'Lead' });
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    return run('lead', true);
+  }
+
+  for (const restart of [false, true]) {
+    const when = restart ? ' (after a restart)' : '';
+
+    it(`goes to the owner above when the owner wakes unable to answer${when}`, async () => {
+      const lead = withLead();
+      const woken = await queueThenWake({ restart, orchestrate: false });
+      // The woken owner gets nothing it couldn't answer; the queue no longer holds it for orch.
+      expect(woken.sent).toEqual([]);
+      expect(listPending().filter((i) => i.ownerId === 'orch')).toEqual([]);
+      await flushHelperUpdates('lead');
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      expect(id).toBeDefined();
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ id, ownerId: 'lead' })]);
+      expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'dev' })).isError).toBeFalsy();
+      expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'dev' } }]);
+      expect(helper.escalated).toEqual([]);
+    });
+
+    it(`goes to the person when the owner wakes unable to answer and nobody is above it${when}`, async () => {
+      const woken = await queueThenWake({ restart, orchestrate: false });
+      expect(woken.sent).toEqual([]);
+      expect(listPending()).toEqual([]);
+      expect(listRoutedQuestions()).toEqual([]);
+      expect(helper.escalated).toEqual([expect.objectContaining({ requestId: 'q1' })]);
+    });
+
+    it(`goes up when the owner that got it on waking stops before answering${when}`, async () => {
+      const lead = withLead();
+      const woken = await queueThenWake({ restart, orchestrate: true });
+      expect(woken.sent).toHaveLength(1);
+      expect(listPending()).toEqual([]);
+      // Watched as a question sent at once is.
+      expect(woken.exitListeners.size).toBe(1);
+      for (const listener of [...woken.exitListeners]) listener();
+      await vi.waitFor(() => expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead' })]));
+      await flushHelperUpdates('lead');
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+      expect(helper.escalated).toEqual([]);
+    });
+  }
+
+  it('skips an owner above that is stopping for the next one, and never orphans the question', async () => {
+    addAgent({ id: 'top', name: 'Top' });
+    const top = run('top', true);
+    addAgent({ id: 'lead', name: 'Lead', parentAgentId: 'top' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    lead.refuse = true; // Still running, but sendMessage throws AgentStoppingError.
+    const woken = await queueThenWake({ orchestrate: false });
+    await flushHelperUpdates('top');
+    expect(woken.sent).toEqual([]);
+    expect(lead.sent).toEqual([]);
+    expect(listPending()).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'top' })]);
+    const id = /requestId "(hq_[a-z0-9]+)"/.exec(top.sent.at(-1) ?? '')?.[1];
+    expect((await callTool('top', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+    expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'main' } }]);
+    expect(helper.escalated).toEqual([]);
+  });
+
+  it('gives it to the person when every owner above is stopping', async () => {
+    const lead = withLead();
+    lead.refuse = true;
+    const woken = await queueThenWake({ orchestrate: false });
+    expect(woken.sent).toEqual([]);
+    expect(listPending()).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([]);
+    expect(helper.escalated).toEqual([expect.objectContaining({ requestId: 'q1' })]);
+  });
+
+  it('still delivers taps and reports to an owner that wakes unable to answer questions', async () => {
+    runtimes.delete('orch');
+    const { deliverToOwner } = await import('../../helper-ownership/owner-delivery');
+    expect(await deliverToOwner('orch', { kind: 'tap', text: 'tap!', helperId: 'helper' })).toBe('queued');
+    setOrchestrationEnabled('orch', false);
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    expect(woken.sent).toHaveLength(1);
+    expect(woken.sent[0]).toContain('tap!');
+    expect(listPending()).toEqual([]);
+  });
+});
+
+describe('an owner the call gate keeps closed', () => {
   afterEach(() => { access.value = 'open'; });
 
-  it('never gets the question: it couldn\'t call answer_helper_question, so it stays with the user', async () => {
-    addAgent({ id: 'lead' });
+  it('never gets the question: it couldn\'t call answer_helper_question, so the owner above it does', async () => {
+    addAgent({ id: 'top', name: 'Top' });
+    addAgent({ id: 'lead', parentAgentId: 'top' });
     addAgent({ id: 'worker', parentAgentId: 'lead' });
     const parent = run('lead', true);
     run('worker');
-    mockGetPolicy.mockResolvedValue({ orchestrate: true, control: 'hands-off' });
     access.value = 'closed';
-    expect(await routeHelperQuestion('worker', question('q1', [BRANCH]))).toBeNull();
+    // Its owner above is asleep: the question waits for it, never for the person.
+    expect(await routeHelperQuestion('worker', question('q1', [BRANCH]))).toEqual({ agentId: 'top', name: 'Top' });
     expect(parent.sent).toEqual([]);
+    expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'top', kind: 'question' })]);
   });
 
-  it('hands over an open question when it loses its Clubhouse tools, so the helper isn\'t left waiting', async () => {
+  it('passes an open question up when the owner loses its Clubhouse tools, so the helper isn\'t left waiting', async () => {
+    addAgent({ id: 'top', name: 'Top' });
+    addAgent({ id: 'lead', parentAgentId: 'top' });
+    addAgent({ id: 'worker', parentAgentId: 'lead' });
+    run('lead', true);
+    const top = run('top', true);
+    const helper = run('worker');
+    helper.pending.add('q1');
+    registerHelperQuestionTools();
+    expect(await routeHelperQuestion('worker', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'lead' });
+
+    // A gate change that leaves it open passes nothing on.
+    notifyToolGateChange('lead');
+    expect(top.sent).toEqual([]);
+
+    access.value = 'closed';
+    notifyToolGateChange('lead');
+    access.value = 'open';
+    await vi.waitFor(() => expect(top.sent).toHaveLength(1));
+    expect(top.sent[0]).toContain('[QUESTION FROM HELPER:worker (worker)]');
+    expect(helper.escalated).toEqual([]);
+    expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'top' })]);
+  });
+
+  it('gives it to the person only when nobody above can take it', async () => {
     addAgent({ id: 'lead' });
     addAgent({ id: 'worker', parentAgentId: 'lead' });
     run('lead', true);
     const helper = run('worker');
     helper.pending.add('q1');
-    mockGetPolicy.mockResolvedValue({ orchestrate: true, control: 'hands-off' });
     registerHelperQuestionTools();
-    expect(await routeHelperQuestion('worker', question('q1', [BRANCH]))).toEqual({ agentId: 'lead', name: 'lead' });
-
-    // A gate change that leaves it open hands over nothing.
-    notifyToolGateChange('lead');
-    expect(helper.escalated).toEqual([]);
-
+    await routeHelperQuestion('worker', question('q1', [BRANCH]));
     access.value = 'closed';
     notifyToolGateChange('lead');
-    await vi.waitFor(() => expect(helper.escalated).toEqual([{ requestId: 'q1', notice: 'The agent that was asked can\'t use Clubhouse tools right now, so this question is yours.' }]));
-    // Once: it's the user's now, and the gate opening again doesn't take it away.
-    access.value = 'open';
-    notifyToolGateChange('lead');
-    expect(helper.escalated).toHaveLength(1);
+    await vi.waitFor(() => expect(helper.escalated).toHaveLength(1));
+    expect(helper.escalated[0].notice).toContain('nobody else can take it');
   });
 });
 
@@ -296,28 +519,49 @@ describe('answer_helper_question', () => {
     expect(helper.answers[0].answers).toEqual({ 'Which branch?': 'release/2', areas: ['ui', 'api'] });
   });
 
-  it('escalates to the user when asked', async () => {
+  it('escalates to the person through the Dispatcher\'s chat when asked, not as a Needs you row', async () => {
+    disp.id = 'disp';
     const id = await ask(helper, 'q1', [BRANCH], orch);
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, escalate: true });
     expect(result.isError).toBeFalsy();
-    expect(result.content[0].text).toContain('Passed Fixer\'s question to the user');
+    expect(result.content[0].text).toContain('through the Dispatcher\'s chat');
     expect(helper.escalated).toEqual([{ requestId: 'q1', notice: 'Orch passed this question to you.' }]);
     expect(helper.answers).toEqual([]);
+    expect(disp.chat).toEqual([expect.objectContaining({ kind: 'needs_user', from: 'Fixer' })]);
+    expect((disp.chat[0] as { message: string }).message).toContain('Answer it in Fixer\'s chat.');
   });
 
-  it('passes open questions to the user when the parent stops before answering', async () => {
+  it('escalates into the helper\'s chat, and says to tell the person, while the Dispatcher is off', async () => {
+    const id = await ask(helper, 'q1', [BRANCH], orch);
+    const result = await callTool('orch', 'answer_helper_question', { requestId: id, escalate: true });
+    expect(result.isError).toBeFalsy();
+    expect(result.content[0].text).toContain('notify_user');
+    expect(helper.escalated).toHaveLength(1);
+    expect(disp.chat).toEqual([]);
+  });
+
+  it('passes open questions up when the owner stops before answering', async () => {
+    addAgent({ id: 'lead', name: 'Lead' });
+    const lead = run('lead', true);
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
     const id = await ask(helper, 'q1', [BRANCH], orch);
     await ask(helper, 'q2', [BRANCH], orch);
     expect(orch.exitListeners.size).toBe(1);
     for (const listener of [...orch.exitListeners]) listener();
-    await Promise.resolve();
-    expect(helper.escalated).toEqual([
-      { requestId: 'q1', notice: 'Orch stopped before answering, so this question is yours.' },
-      { requestId: 'q2', notice: 'Orch stopped before answering, so this question is yours.' },
-    ]);
+    await vi.waitFor(() => expect(lead.sent).toHaveLength(2));
+    expect(helper.escalated).toEqual([]);
     expect(orch.exitListeners.size).toBe(0);
+    // The stopped owner's id no longer answers; the owner above has it now.
     const result = await callTool('orch', 'answer_helper_question', { requestId: id, answer: 'main' });
     expect(result.isError).toBe(true);
+    expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+  });
+
+  it('gives open questions to the person when the owner stops and nobody can take them', async () => {
+    await ask(helper, 'q1', [BRANCH], orch);
+    for (const listener of [...orch.exitListeners]) listener();
+    await vi.waitFor(() => expect(helper.escalated).toHaveLength(1));
+    expect(helper.escalated[0].notice).toContain('stopped before answering');
   });
 
   it('refuses another orchestrator\'s question', async () => {
