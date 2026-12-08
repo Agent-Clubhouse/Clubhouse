@@ -1,16 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => false }));
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => false, resolveVoiceKey: () => null }));
 
 import {
   CallTranscriptRecorder,
   _setVoiceCallLogDepsForTesting,
   followCall,
   onVoiceCallLog,
+  redactCallLog,
   type VoiceCallLog,
 } from './voice-call-log';
 import type { VoiceEvent } from './backend';
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 const FAKE_KEY = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh';
 
@@ -57,22 +60,29 @@ describe('the recorder', () => {
 });
 
 describe('followCall', () => {
-  it('hands the listeners the call once it ends, redacted, with a key split across deltas caught', () => {
+  it('hands the listeners the call once, on a later tick, off the end path', async () => {
     const follow = followCall('voice_1');
-    follow.onEvent({ type: 'transcript', speaker: 'person', delta: `key ${FAKE_KEY.slice(0, 20)}` });
-    follow.onEvent({ type: 'transcript', speaker: 'person', delta: `${FAKE_KEY.slice(20)} and Authorization: Bearer abc123secretvalue456` });
+    follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'Is it green?' });
     follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Noted.' });
     follow.onEnded('stopped');
     follow.onEnded('stopped');
+    expect(got).toHaveLength(0);
+    await tick();
     expect(got).toHaveLength(1);
-    const text = JSON.stringify(got[0]);
-    expect(text).not.toContain(FAKE_KEY);
-    expect(text).not.toContain('abc123secretvalue456');
     expect(got[0].turns.map((t) => t.speaker)).toEqual(['person', 'voice']);
     expect(got[0].endReason).toBe('stopped');
   });
 
-  it('hands on nothing while the flag is off, or when it went off during the call', () => {
+  it('redactCallLog catches a key split across deltas and an Authorization header, and keeps only text fields', () => {
+    const recorder = new CallTranscriptRecorder('voice_1');
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: `key ${FAKE_KEY.slice(0, 20)}` });
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: `${FAKE_KEY.slice(20)} and Authorization: Bearer abc123secretvalue456` });
+    const text = JSON.stringify(redactCallLog(recorder.end('stopped')!));
+    expect(text).not.toContain(FAKE_KEY);
+    expect(text).not.toContain('abc123secretvalue456');
+  });
+
+  it('hands on nothing while the flag is off, or when it went off during the call', async () => {
     _setVoiceCallLogDepsForTesting({ enabled: () => false });
     const offAtStart = followCall('voice_off');
     offAtStart.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
@@ -84,6 +94,7 @@ describe('followCall', () => {
     offDuring.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
     on = false;
     offDuring.onEnded('turned_off');
+    await tick();
     expect(got).toEqual([]);
   });
 
@@ -93,11 +104,12 @@ describe('followCall', () => {
     expect(got).toEqual([]);
   });
 
-  it('a failing listener never reaches the caller', () => {
+  it('a failing listener never reaches the caller', async () => {
     const offBad = onVoiceCallLog(() => { throw new Error('boom'); });
     const follow = followCall('voice_2');
     follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
     expect(() => follow.onEnded('stopped')).not.toThrow();
+    await tick();
     expect(got).toHaveLength(1);
     offBad();
   });

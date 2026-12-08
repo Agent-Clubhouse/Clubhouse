@@ -30,7 +30,14 @@ const NS = 'core:dispatcher';
 /** The most transcript text a summary prompt carries; a longer call is summarized from its start and end. */
 export const MAX_SUMMARY_PROMPT_TRANSCRIPT_CHARS = 60_000;
 
-export type CallSummaryOutcome = { ok: true; text: string } | { ok: false; reason: string };
+/**
+ * What the summary helper gave. A failure says whether a helper actually ran
+ * (`ran`): a refusal before any helper started doesn't count as a try.
+ */
+export type CallSummaryOutcome = { ok: true; text: string } | { ok: false; reason: string; ran: boolean };
+
+/** The most pending pages one upkeep run asks about; the rest wait for the next run. */
+export const MAX_SUMMARY_RETRIES_PER_RUN = 3;
 /** Starts the summary helper and returns its reply. The seam tests replace. */
 export type CallSummarizer = (request: { callId: string; prompt: string }) => Promise<CallSummaryOutcome>;
 
@@ -99,11 +106,13 @@ async function summarizeInto(page: string, log: CallLog, root: string | undefine
       outcome = await deps.summarize({ callId: log.callId, prompt: callSummaryPrompt(log) });
     } catch (err) {
       // telemetry-exempt: the page stays pending and upkeep asks again; only the error's kind is logged
-      outcome = { ok: false, reason: err instanceof Error ? err.name : 'error' };
+      // Unknown how far it got, so it counts as a try: a launcher that always throws can't retry forever.
+      outcome = { ok: false, reason: err instanceof Error ? err.name : 'error', ran: true };
     }
     const summary = cleanSummary(outcome);
     if (!summary) appLog(NS, 'info', 'Voice call summary left pending', { meta: { reason: outcome.ok === false ? outcome.reason.slice(0, 80) : 'empty' } });
-    await recordCallSummary(page, summary, root);
+    // A refusal (no grant, the cap, no candidate, no sandbox) isn't a try; only a helper that ran and failed is.
+    await recordCallSummary(page, summary, root, { countAttempt: outcome.ok === false ? outcome.ran : true });
   } finally {
     inFlight.delete(page);
   }
@@ -126,23 +135,37 @@ export async function storeCallLog(log: VoiceCallLog): Promise<{ page: string; s
   return { page, summary };
 }
 
-/** Parse a stored transcript line back into a turn, for a summary retry. */
-function parseTurn(line: string): CallTurn | null {
-  const match = /^- \[([^\]]*)\] (Person|Voice): (.*)$/.exec(line);
-  if (!match) return null;
-  return { at: match[1], speaker: match[2] === 'Person' ? 'person' : 'voice', text: match[3] };
+/**
+ * Stored transcript lines back into turns, for a summary retry. A line that
+ * isn't a turn's start continues the turn before it (a turn longer than a
+ * page is stored in pieces).
+ */
+export function parseTranscriptTurns(transcript: string): CallTurn[] {
+  const turns: CallTurn[] = [];
+  let last: CallTurn | null = null;
+  for (const line of transcript.split('\n')) {
+    const match = /^- \[([^\]]*)\] (Person|Voice): (.*)$/.exec(line);
+    if (match) {
+      last = { at: match[1], speaker: match[2] === 'Person' ? 'person' : 'voice', text: match[3] };
+      turns.push(last);
+    } else if (last && line && !/^The transcript continues on /.test(line)) {
+      last.text += line;
+    }
+  }
+  return turns;
 }
 
 /**
- * Upkeep's retry: ask again for each listed page still pending, one at a
- * time. Does nothing while voice is off.
+ * Upkeep's retry: ask again for the listed pages still pending, one at a
+ * time and at most MAX_SUMMARY_RETRIES_PER_RUN per run. Does nothing while
+ * voice is off.
  */
 export async function retryPendingCallSummaries(pages: string[], root?: string): Promise<void> {
   if (!deps.enabled()) return;
-  for (const page of pages) {
+  for (const page of pages.slice(0, MAX_SUMMARY_RETRIES_PER_RUN)) {
     const stored = await readCallTranscript(page, root);
     if (!stored || stored.log.header.summary !== 'pending') continue;
-    const turns = stored.transcript.split('\n').map(parseTurn).filter((t): t is CallTurn => t !== null);
+    const turns = parseTranscriptTurns(stored.transcript);
     // Redacted when stored; again here in case the page was edited by hand.
     const log = redactCallLog({
       callId: stored.log.header.callId,

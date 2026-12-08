@@ -6,11 +6,17 @@ import * as path from 'path';
 
 vi.mock('../base-dir', () => ({ getBaseDirPath: () => '/nonexistent-base-dir' }));
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../voice/voice-credentials', () => ({ isVoiceEnabled: () => false }));
+const keyState = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock('../voice/voice-credentials', () => ({
+  isVoiceEnabled: () => false,
+  resolveVoiceKey: () => (keyState.value ? { reveal: () => keyState.value } : null),
+}));
 
 import {
   _setCallLogDepsForTesting,
+  MAX_SUMMARY_RETRIES_PER_RUN,
   callSummaryPrompt,
+  parseTranscriptTurns,
   retryPendingCallSummaries,
   startVoiceCallLog,
   storeCallLog,
@@ -24,6 +30,7 @@ import {
   parseCallLogPage,
   type CallLog,
 } from './dispatcher-memory-calls';
+import { readCallTranscript, retiredCallLogs } from './dispatcher-memory-calls';
 import { readDispatcherMemory } from './dispatcher-memory-reader';
 import { runMemoryUpkeep } from './dispatcher-upkeep';
 import type { VoiceEvent } from '../voice/backend';
@@ -174,7 +181,7 @@ describe('the summary', () => {
 
 describe('summary pending fallback and the upkeep retry', () => {
   it.each([
-    ['the helper is refused', async () => ({ ok: false as const, reason: 'controller_helper_cap' })],
+    ['the helper is refused', async () => ({ ok: false as const, reason: 'controller_helper_cap', ran: false })],
     ['the helper throws', async () => { throw new Error('boom'); }],
     ['the helper answers nothing', async () => ({ ok: true as const, text: '   ' })],
   ])('keeps the transcript with a pending marker when %s', async (_name, impl) => {
@@ -199,7 +206,7 @@ describe('summary pending fallback and the upkeep retry', () => {
   });
 
   it('upkeep lists the pending page and the retry writes the summary and the timeline line', async () => {
-    summarize.mockResolvedValueOnce({ ok: false, reason: 'no_candidate' });
+    summarize.mockResolvedValueOnce({ ok: false, reason: 'no_candidate', ran: false });
     const stored = await storeCallLog(call());
     await stored!.summary;
     const report = await runMemoryUpkeep(new Date('2026-12-07T15:00:00Z'), { root });
@@ -218,7 +225,7 @@ describe('summary pending fallback and the upkeep retry', () => {
   });
 
   it('stops asking after a bounded number of tries and keeps the transcript', async () => {
-    summarize.mockResolvedValue({ ok: false, reason: 'auto_off' });
+    summarize.mockResolvedValue({ ok: false, reason: 'timeout', ran: true });
     const stored = await storeCallLog(call());
     await stored!.summary;
     for (let i = 0; i < CALL_SUMMARY_MAX_ATTEMPTS + 2; i++) await retryPendingCallSummaries([stored!.page], root);
@@ -362,5 +369,92 @@ describe('voice flag off', () => {
     } finally {
       stop();
     }
+  });
+});
+
+describe('review fixes', () => {
+  afterEach(() => { keyState.value = null; });
+
+  it('a refusal before any helper ran is not counted as a try; the page stays pending', async () => {
+    summarize.mockResolvedValue({ ok: false, reason: 'sandbox_required', ran: false });
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    for (let i = 0; i < CALL_SUMMARY_MAX_ATTEMPTS + 2; i++) await retryPendingCallSummaries([stored!.page], root);
+    const page = parseCallLogPage(readPage(stored!.page))!;
+    expect(page.header.summary).toBe('pending');
+    expect(page.header.attempts).toBe(0);
+  });
+
+  it(`asks about at most ${MAX_SUMMARY_RETRIES_PER_RUN} pending pages per upkeep run`, async () => {
+    summarize.mockResolvedValue({ ok: false, reason: 'controller_helper_cap', ran: false });
+    const pages: string[] = [];
+    for (let i = 0; i < MAX_SUMMARY_RETRIES_PER_RUN + 2; i++) {
+      const stored = await storeCallLog(call({ callId: `voice_session_${i}`, startedAt: `2026-12-07T1${i}:00:00.000Z` }));
+      await stored!.summary;
+      pages.push(stored!.page);
+    }
+    summarize.mockClear();
+    await retryPendingCallSummaries(pages, root);
+    expect(summarize).toHaveBeenCalledTimes(MAX_SUMMARY_RETRIES_PER_RUN);
+  });
+
+  it('a huge Parts header reads and retires only the part files that exist', async () => {
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    fs.writeFileSync(path.join(root, stored!.page), readPage(stored!.page).replace('Parts: 1', 'Parts: 999999999').replace('Retain: keep', 'Retain: retire'));
+    const started = Date.now();
+    const read = await readCallTranscript(stored!.page, root);
+    expect(read!.log.header.parts).toBeLessThanOrEqual(1_000);
+    expect(read!.transcript).toContain('Person: How is the checkout work going?');
+    expect(await retiredCallLogs(root)).toEqual([{ page: stored!.page, parts: [] }]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('a turn stored in pieces across lines is read back whole for a retry', () => {
+    const turns = parseTranscriptTurns([
+      '- [2026-12-07T14:00:05.000Z] Person: first part ',
+      'second part',
+      '- [2026-12-07T14:00:09.000Z] Voice: ok',
+      'The transcript continues on [x-part2.md](x-part2.md).',
+    ].join('\n'));
+    expect(turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:first part second part', 'voice:ok']);
+  });
+
+  it('redacts the exact voice key value, even where it has no key shape', async () => {
+    keyState.value = 'plainwordsecretvalue1234';
+    const stored = await storeCallLog(call({
+      turns: [{ speaker: 'person', at: '2026-12-07T14:00:05.000Z', text: 'the key is plainwordsecretvalue1234 ok' }],
+    }));
+    await stored!.summary;
+    expect(readPage(stored!.page)).not.toContain('plainwordsecretvalue1234');
+    expect(summarize.mock.calls[0][0].prompt).not.toContain('plainwordsecretvalue1234');
+  });
+
+  it('catches a key split across two turns, where only the joined text has its shape', async () => {
+    const stored = await storeCallLog(call({
+      turns: [
+        { speaker: 'person', at: '2026-12-07T14:00:05.000Z', text: `my key ${FAKE_KEY.slice(0, 22)}` },
+        { speaker: 'person', at: '2026-12-07T14:00:07.000Z', text: `${FAKE_KEY.slice(22)} thanks` },
+        { speaker: 'voice', at: '2026-12-07T14:00:09.000Z', text: 'I will not repeat that.' },
+      ],
+    }));
+    await stored!.summary;
+    const text = readPage(stored!.page);
+    expect(text).not.toContain(FAKE_KEY);
+    expect(text).not.toContain(FAKE_KEY.slice(8));
+    expect(text).toContain('Voice: I will not repeat that.');
+    expect(summarize.mock.calls[0][0].prompt).not.toContain(FAKE_KEY.slice(8));
+  });
+
+  it('keeps separate turns when no secret spans them', async () => {
+    const stored = await storeCallLog(call({
+      turns: [
+        { speaker: 'person', at: '2026-12-07T14:00:05.000Z', text: `key ${FAKE_KEY}` },
+        { speaker: 'voice', at: '2026-12-07T14:00:09.000Z', text: 'Noted.' },
+      ],
+    }));
+    await stored!.summary;
+    const page = parseCallLogPage(readPage(stored!.page))!;
+    expect(page.transcript.split('\n').filter((l) => l.startsWith('- ['))).toHaveLength(2);
   });
 });

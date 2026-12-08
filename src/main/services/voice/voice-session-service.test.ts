@@ -408,7 +408,9 @@ describe('the call log at the end of a session', () => {
     session.say('Yes, it passed.');
     await stopVoiceSession();
     expect(isVoiceSessionActive()).toBe(false);
-    expect(logs).toHaveLength(1);
+    // Handed on a later tick: the end path does no work for it.
+    expect(logs).toHaveLength(0);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
     expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
     expect(logs[0].turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:Is the build green?', 'voice:Yes, it passed.']);
 
@@ -417,7 +419,7 @@ describe('the call log at the end of a session', () => {
     await startVoiceSession(OFFER);
     second.hear('Still there?');
     backendEnds('expired');
-    expect(logs).toHaveLength(2);
+    await vi.waitFor(() => expect(logs).toHaveLength(2));
     expect(logs[1].endReason).toBe('expired');
   });
 
@@ -428,6 +430,7 @@ describe('the call log at the end of a session', () => {
     await startVoiceSession(OFFER);
     session.hear('Anything?');
     await stopVoiceSession();
+    await new Promise((resolve) => setImmediate(resolve));
     expect(logs).toEqual([]);
   });
 });

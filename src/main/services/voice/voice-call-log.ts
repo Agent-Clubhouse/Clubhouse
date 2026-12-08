@@ -4,15 +4,16 @@
  * A recorder follows one session's transcript events: the person's words and
  * the voice's, grouped into turns with the time each began. Only text is
  * kept; the events carry no audio and nothing here asks for any. When the
- * call ends, every turn goes through the voice redaction, and the finished
- * call is handed to whoever registered with onVoiceCallLog. Storing it and
+ * call ends, the finished call is handed, on a later tick, to whoever
+ * registered with onVoiceCallLog; redactCallLog (the voice redaction, with
+ * the voice key) is what storage runs before anything is kept. Storing it and
  * asking for its summary are the Dispatcher's side
  * (dispatcher/dispatcher-voice-call-log.ts), so voice itself imports nothing
  * beyond its reviewed boundary. Nothing is handed on while the voice flag is
  * off, and the call's end never waits for a listener.
  */
 import { appLog } from '../log-service';
-import { isVoiceEnabled } from './voice-credentials';
+import { isVoiceEnabled, resolveVoiceKey, type VoiceApiKey } from './voice-credentials';
 import { redactLiveText } from './live-redaction';
 import type { VoiceEvent } from './backend';
 
@@ -50,19 +51,58 @@ export function _setVoiceCallLogDepsForTesting(next: Partial<VoiceCallLogDeps> |
   deps = next ? { ...defaultDeps, ...next } : defaultDeps;
 }
 
-/** Redact one piece of transcript text with the voice's own scrubber. */
-export function redactTranscriptText(text: string): string {
-  return redactLiveText(text);
+/** The voice key, so its exact value is redacted as well as its shapes. Null when there is none. */
+function currentVoiceKey(): VoiceApiKey | null {
+  try {
+    return resolveVoiceKey();
+  } catch {
+    // telemetry-exempt: without the key, the shapes are still redacted
+    return null;
+  }
 }
 
-/** The call with every turn redacted and nothing but text fields. */
+/** Redact one piece of transcript text with the voice's own scrubber and the voice key. */
+export function redactTranscriptText(text: string, key: VoiceApiKey | null = currentVoiceKey()): string {
+  return redactLiveText(text, key);
+}
+
+/**
+ * The call with every turn redacted and nothing but text fields. A secret
+ * split across turns keeps its shape only when the turns are read together,
+ * so the joined text is checked too, and turns a secret spans are merged
+ * into the first of them, redacted as one.
+ */
 export function redactCallLog(log: VoiceCallLog): VoiceCallLog {
+  const key = currentVoiceKey();
+  const red = (text: string) => redactTranscriptText(text, key);
+  let turns: VoiceCallTurn[] = log.turns.map((t) => ({ speaker: t.speaker === 'voice' ? 'voice' : 'person', at: String(t.at), text: red(String(t.text)) }));
+  const joined = turns.map((t) => t.text).join('');
+  if (red(joined) !== joined) {
+    const merged: VoiceCallTurn[] = [];
+    let prev: VoiceCallTurn | null = null;
+    for (const turn of turns) {
+      if (prev) {
+        const both = prev.text + turn.text;
+        const redacted = red(both);
+        // Only a secret that reaches back into the first turn spans the boundary. A pattern that
+        // merely runs on from the first turn's end (a header value, already redacted there) leaves
+        // the first turn as it was and is not a split secret.
+        if (!redacted.startsWith(prev.text)) {
+          prev.text = redacted;
+          continue;
+        }
+      }
+      prev = { ...turn };
+      merged.push(prev);
+    }
+    turns = merged;
+  }
   return {
     callId: String(log.callId),
     startedAt: String(log.startedAt),
     endedAt: String(log.endedAt),
     endReason: String(log.endReason),
-    turns: log.turns.map((t) => ({ speaker: t.speaker === 'voice' ? 'voice' : 'person', at: String(t.at), text: redactTranscriptText(String(t.text)) })),
+    turns,
   };
 }
 
@@ -136,7 +176,9 @@ export class CallTranscriptRecorder {
 
 /**
  * The voice service's whole hook: follow a session, and at its end hand the
- * redacted call to the listeners without waiting. Neither callback throws.
+ * call to the listeners on a later tick, so the end path does no work for
+ * it. Storage redacts the call once (redactCallLog) before it is written or
+ * shown to the summary helper. Neither callback throws.
  */
 export function followCall(callId: string): { onEvent: (event: VoiceEvent) => void; onEnded: (reason: string) => void } {
   const recorder = deps.enabled() ? new CallTranscriptRecorder(callId) : null;
@@ -146,13 +188,14 @@ export function followCall(callId: string): { onEvent: (event: VoiceEvent) => vo
       const log = recorder?.end(reason);
       // Checked again at the end: the flag may have gone off during the call.
       if (!log || !deps.enabled() || !log.turns.some((t) => t.text.trim())) return;
-      const redacted = redactCallLog(log);
-      for (const sink of sinks) {
-        try { sink(redacted); } catch (err) {
-          // telemetry-exempt: a listener's failure is logged by kind; the others still get the call.
-          appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      setImmediate(() => {
+        for (const sink of sinks) {
+          try { sink(log); } catch (err) {
+            // telemetry-exempt: a listener's failure is logged by kind; the others still get the call.
+            appLog(NS, 'warn', 'Voice call log listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+          }
         }
-      }
+      });
     },
   };
 }

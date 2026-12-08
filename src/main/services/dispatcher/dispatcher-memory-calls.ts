@@ -37,6 +37,11 @@ export const CALL_LOG_KIND = 'voice call log';
 const CALL_PART_KIND = 'voice call log part';
 /** Room left on each page for its header and headings. */
 const TRANSCRIPT_CHARS_PER_PAGE = MAX_MEMORY_PAGE_CHARS - 4_000;
+/**
+ * The most parts a `Parts:` header is believed for. Readers also stop at the
+ * first missing part file, so a hand-edited header can't send them looping.
+ */
+export const MAX_CALL_PARTS = 1_000;
 /** A summary is a pointer, not a copy: a few hundred characters. */
 export const CALL_SUMMARY_MAX_CHARS = 600;
 /** Upkeep stops asking for a summary after this many failed tries; the transcript stays. */
@@ -206,7 +211,7 @@ export function parseCallLogPage(text: string): (CallLogPage & { title: string }
       summary: state === 'written' || state === 'unavailable' ? state : 'pending',
       attempts: Number.isInteger(attempts) && attempts >= 0 ? attempts : 0,
       retain: headers.get('Retain')?.toLowerCase() === 'retire' ? 'retire' : 'keep',
-      parts: Number.isInteger(parts) && parts >= 1 ? parts : 1,
+      parts: Number.isInteger(parts) && parts >= 1 ? Math.min(parts, MAX_CALL_PARTS) : 1,
     },
     extraHeaders,
     summaryText,
@@ -296,10 +301,12 @@ export async function readCallTranscript(page: string, root?: string): Promise<{
   const log = text === null ? null : parseCallLogPage(text);
   if (!log) return null;
   const pieces = [log.transcript.replace(/\n\nThe transcript continues on [^\n]*$/, '')];
+  // Parts are numbered from 2 with no gaps: stop at the first missing one, whatever the header says.
   for (let part = 2; part <= log.header.parts; part++) {
     const partText = await readIfExists(path.join(base, partPage(page, part)));
-    const at = partText?.search(/^## Transcript[ \t]*$/m) ?? -1;
-    if (partText && at >= 0) pieces.push(partText.slice(at).replace(/^## Transcript[ \t]*\n?/, '').trim());
+    if (partText === null) break;
+    const at = partText.search(/^## Transcript[ \t]*$/m);
+    if (at >= 0) pieces.push(partText.slice(at).replace(/^## Transcript[ \t]*\n?/, '').trim());
   }
   return { log, transcript: pieces.join('\n') };
 }
@@ -336,9 +343,11 @@ export async function retiredCallLogs(root?: string): Promise<Array<{ page: stri
     const log = parseCallLogPage((await readIfExists(path.join(base, page))) ?? '');
     if (log?.header.retain !== 'retire') continue;
     const parts: string[] = [];
+    // Only the part files that exist, stopping at the first gap, whatever the header says.
     for (let part = 2; part <= log.header.parts; part++) {
       const candidate = partPage(page, part);
-      if ((await readIfExists(path.join(base, candidate))) !== null) parts.push(candidate);
+      if ((await readIfExists(path.join(base, candidate))) === null) break;
+      parts.push(candidate);
     }
     out.push({ page, parts });
   }
@@ -350,7 +359,10 @@ export async function retiredCallLogs(root?: string): Promise<Array<{ page: stri
  * more failed attempt (unavailable after CALL_SUMMARY_MAX_ATTEMPTS). Returns
  * the new state, or null when the page is gone or no longer pending.
  */
-export async function recordCallSummary(page: string, summary: string | null, root?: string): Promise<CallSummaryState | null> {
+export async function recordCallSummary(
+  page: string, summary: string | null, root?: string, options: { countAttempt?: boolean } = {},
+): Promise<CallSummaryState | null> {
+  const countAttempt = options.countAttempt ?? true;
   const base = memoryPaths(root).root;
   // Set inside the write callback; cast so the later checks aren't narrowed to null.
   let state = null as CallSummaryState | null;
@@ -362,7 +374,7 @@ export async function recordCallSummary(page: string, summary: string | null, ro
     const log = previous === null ? null : parseCallLogPage(previous);
     if (!log || log.header.summary !== 'pending') return previous ?? '';
     title = log.title;
-    const attempts = log.header.attempts + 1;
+    const attempts = log.header.attempts + (countAttempt ? 1 : 0);
     state = bounded ? 'written' : attempts >= CALL_SUMMARY_MAX_ATTEMPTS ? 'unavailable' : 'pending';
     return renderCallLogPage(log.title, {
       ...log,
