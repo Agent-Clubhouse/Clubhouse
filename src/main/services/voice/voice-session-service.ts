@@ -23,6 +23,7 @@ import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { followCall } from './voice-call-log';
+import { END_CALL_INSTRUCTION, VoiceEndCall } from './voice-end-call';
 
 const NS = 'voice:bridge';
 
@@ -40,6 +41,7 @@ export function voiceInstructions(info: VoiceBackendInfo): string {
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
+    END_CALL_INSTRUCTION,
   ].join(' ');
 }
 
@@ -146,9 +148,16 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       throw err;
     }
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
-    const bridge = new VoiceDispatcherBridge(session, port, {
+    // Hanging up by voice ends through stopVoiceSession, like the red button. It gets no port: it can't send or answer anything.
+    const endCall: VoiceEndCall = new VoiceEndCall(session, {
+      pendingRequests: (): number => bridge.pending.length,
+      waitingOnPerson: () => port.waitingOnPerson() !== null,
+      end: () => { void stopVoiceSession('stopped', session.id); },
+    });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
     });
     const current: Active = { session, bridge, meter, callLog: followCall(session.id), ended: false };
     active = current;

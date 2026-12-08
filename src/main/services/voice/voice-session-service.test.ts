@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), waitingOnPerson: vi.fn(() => null) }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -14,6 +14,7 @@ vi.mock('./dispatcher-port', () => ({ createDispatcherPort: () => port }));
 vi.mock('./dispatcher-bridge', () => ({
   VoiceDispatcherBridge: class {
     stop = vi.fn(async () => undefined);
+    pending: string[] = [];
     constructor(readonly session: unknown, _port: unknown, readonly options: unknown) { bridges.push(this); }
   },
 }));
@@ -33,6 +34,7 @@ import {
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
+import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
@@ -143,7 +145,7 @@ describe('startVoiceSession', () => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, endCall: expect.any(Function) });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {
@@ -421,6 +423,41 @@ describe('the call log at the end of a session', () => {
     backendEnds('expired');
     await vi.waitFor(() => expect(logs).toHaveLength(2));
     expect(logs[1].endReason).toBe('expired');
+  });
+
+  it('hanging up by voice: goodbye, then one end the red button’s way, and the call is cleaned up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ended: Array<{ sessionId: string; reason: string }> = [];
+      const offEnded = onVoiceSessionEnded((e) => ended.push(e));
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { endCall } = bridges[0].options as { endCall: (id: string, request: string) => boolean };
+      session.speechStarted();
+      session.hear('Okay, bye.');
+      expect(endCall('d1', 'Okay, bye.')).toBe(true);
+      expect(session.linesFor('d1')).toEqual([GOODBYE_LINE]);
+      expect(isVoiceSessionActive()).toBe(true);
+      // A second hang-up is a no-op.
+      expect(endCall('d2', 'Bye.')).toBe(true);
+      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS);
+      expect(isVoiceSessionActive()).toBe(false);
+      expect(session.close).toHaveBeenCalledTimes(1);
+      expect(bridges[0].stop).toHaveBeenCalledTimes(1);
+      expect(ended).toEqual([{ sessionId: 'live_1', reason: 'stopped' }]);
+      await vi.waitFor(() => expect(logs).toHaveLength(1));
+      expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
+      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS * 4);
+      expect(session.close).toHaveBeenCalledTimes(1);
+      offEnded();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the voice is told how hanging up works', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO)).toContain(END_CALL_INSTRUCTION);
   });
 
   it('hands on nothing when the voice flag is off', async () => {
