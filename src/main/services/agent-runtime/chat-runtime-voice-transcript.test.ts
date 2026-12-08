@@ -21,6 +21,7 @@ import { FakeChatDriver } from './fake-chat-driver';
 import { removeAllChatEventListeners } from './chat-event-bus';
 import {
   VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PENDING_MAX_CHARS,
+  voiceTranscriptBlocks,
 } from './voice-call-transcript';
 
 async function flush(times = 10): Promise<void> {
@@ -63,6 +64,16 @@ const sentTexts = (driver: FakeChatDriver) => driver.last.sent.map((s) => s.cont
 const userMessages = () => transcript.filter((e): e is Extract<ChatEvent, { type: 'user_message' }> => e.type === 'user_message');
 
 describe('the voice call transcript reaches the model once, in front of a person\'s message', () => {
+  it('structurally marked transcript parts reach the model but never become user bubbles', async () => {
+    const { driver, runtime: rt } = await open();
+    const context = voiceTranscriptBlocks([{ speaker: 'person', text: 'A long call for reference' }], 10);
+    expect(context.length).toBeGreaterThan(1);
+    expect(context.every((block) => 'contextOnly' in block && block.contextOnly === true)).toBe(true);
+    await rt.sendMessage([...context, { type: 'text', text: 'What happened?' }], { source: 'user', delivery: 'prompt' });
+    expect(driver.last.sent[0].content).toEqual([...context, { type: 'text', text: 'What happened?' }]);
+    expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'What happened?' }]]);
+  });
+
   it('a typed message after a call the voice answered itself carries the transcript once', async () => {
     const { driver, runtime: rt } = await open();
     heardAndSaid(rt);

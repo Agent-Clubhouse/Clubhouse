@@ -6,8 +6,26 @@ const base = (id: string, ts: number) => ({ id, sessionId: 's', seq: ts, ts });
 const spoken = (id: string, ts: number, text: string) => ({ ...base(id, ts), kind: 'user_message', messageId: id, content: [], text, source: 'voice', delivery: 'auto' }) as unknown as ChatItem;
 const typed = (id: string, ts: number, text: string) => ({ ...base(id, ts), kind: 'user_message', messageId: id, content: [], text, source: 'user', delivery: 'auto' }) as unknown as ChatItem;
 const note = (id: string, ts: number, code: string, message: string) => ({ ...base(id, ts), kind: 'notice', level: 'info', code, message }) as ChatItem;
+const reply = (id: string, ts: number, text: string, subagentId?: string) => ({ ...base(id, ts), kind: 'agent_message', messageId: id, text, streaming: false, ...(subagentId && { subagentId }) }) as ChatItem;
 
 describe('voiceTranscript', () => {
+  it('keeps Dispatcher replies to spoken requests and hidden Clubhouse updates throughout a call', () => {
+    const items = [
+      reply('old', 5, 'Earlier reply'),
+      spoken('m1', 20, 'Please check the build'),
+      reply('a1', 21, 'Checking.'),
+      reply('a2', 22, '[FROM:Clubhouse] The build passed (task_id=t_123abc).'),
+      reply('nested', 23, 'Private helper work', 'subagent'),
+      reply('a3', 24, 'The update is ready.'),
+    ];
+    expect(voiceTranscript(items, 10)).toEqual([
+      { id: 'm1', speaker: 'person', text: 'Please check the build' },
+      { id: 'a1', speaker: 'dispatcher', text: 'Checking.' },
+      { id: 'a2', speaker: 'dispatcher', text: 'The build passed.' },
+      { id: 'a3', speaker: 'dispatcher', text: 'The update is ready.' },
+    ]);
+  });
+
   it("is this call's spoken lines from both sides, without main's note prefixes, oldest first", () => {
     const items = [
       spoken('old', 5, 'from an earlier call'),
