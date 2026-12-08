@@ -21,6 +21,9 @@ function fakeBroker(): AnnexVoiceBroker & Record<string, ReturnType<typeof vi.fn
   } as never;
 }
 
+/** The fake's members are vi.fn()s; this gives one back its mock type. */
+const mock = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
+
 function route(method: string, url: string): { kind: VoiceRouteKind; match: RegExpMatchArray } | null {
   for (const [kind, r] of Object.entries(VOICE_ROUTES) as Array<[VoiceRouteKind, { method: string; pattern: RegExp }]>) {
     const match = r.method === method ? url.match(r.pattern) : null;
@@ -100,7 +103,7 @@ describe('answerVoiceRoute', () => {
 
   it('a refusal keeps its status and body, and carries Retry-After when the broker gave one', async () => {
     const broker = fakeBroker();
-    broker.start.mockResolvedValueOnce({ status: 429, body: { code: 'rate_limited', message: 'slow', retryAfter: 42 } });
+    mock(broker.start).mockResolvedValueOnce({ status: 429, body: { code: 'rate_limited', message: 'slow', retryAfter: 42 } });
     const answer = await answerVoiceRoute(() => broker, caller, 'start', '/', [''] as unknown as RegExpMatchArray, {});
     expect(answer).toEqual({ status: 429, body: { code: 'rate_limited', message: 'slow', retryAfter: 42 }, retryAfter: 42 });
     const gone = await answerVoiceRoute(() => broker, caller, 'summary', '/', ['', 'vb_1'] as unknown as RegExpMatchArray);
@@ -111,7 +114,7 @@ describe('answerVoiceRoute', () => {
     const broker = fakeBroker();
     const ok = await answerVoiceRoute(() => broker, caller, 'catalog', '/', [''] as unknown as RegExpMatchArray);
     expect(ok).toEqual({ status: 200, body: { providers: [], availability: { dispatcherId: 'd1', voice: { reasons: [] } } } });
-    broker.availability.mockReturnValueOnce({ status: 401, body: { code: 'not_paired', message: 'pair' } });
+    mock(broker.availability).mockReturnValueOnce({ status: 401, body: { code: 'not_paired', message: 'pair' } });
     const refused = await answerVoiceRoute(() => broker, caller, 'catalog', '/', [''] as unknown as RegExpMatchArray);
     expect(refused).toEqual({ status: 401, body: { code: 'not_paired', message: 'pair' } });
   });
@@ -120,7 +123,7 @@ describe('answerVoiceRoute', () => {
     const broker = fakeBroker();
     let release!: () => void;
     const words = kind === 'summary' ? { summary: 'private words' } : { lines: [{ text: 'private words' }] };
-    broker[kind].mockReturnValueOnce(new Promise((resolve) => { release = () => resolve({ status: 200, body: words }); }));
+    mock(broker[kind]).mockReturnValueOnce(new Promise((resolve) => { release = () => resolve({ status: 200, body: words }); }));
     let admitted = true;
     const url = `/api/v1/mobile/voice/session/vb_9/${kind}`;
     const pending = answerVoiceRoute(() => broker, caller, kind, url, url.match(VOICE_ROUTES[kind].pattern)!, undefined, () => admitted);
@@ -169,7 +172,7 @@ describe('writeVoiceAnswer', () => {
   it.each(['summary', 'transcript'] as const)('a %s answer made while admitted, retired before the handler writes, publishes nothing', async (kind) => {
     const broker = fakeBroker();
     const body = kind === 'summary' ? { summary: 'private words' } : { lines: [{ text: 'private words' }] };
-    broker[kind].mockResolvedValueOnce({ status: 200, body });
+    mock(broker[kind]).mockResolvedValueOnce({ status: 200, body });
     let admitted = true;
     let checks = 0;
     const fence = () => { checks += 1; return admitted; };
