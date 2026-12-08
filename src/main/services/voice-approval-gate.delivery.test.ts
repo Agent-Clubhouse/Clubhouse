@@ -152,7 +152,7 @@ describe('approval speech and its independent gate', () => {
       projectPath: '/projects/Workshop', orchestratorId: 'requester', helperId: 'target', helperName: 'durable_untrusted_label',
       checks: { dirty: 0, unpushed: 0, unmerged: 0 }, forceRequested: false,
     });
-    recordStartRequest('/projects/Workshop', 'requester', 'durable_untrusted_label', { task: 'private raw task /private/path' });
+    recordStartRequest('/projects/Workshop', 'requester', 'durable_untrusted_label', { name: 'Private setup name', task: 'private raw task /private/path' });
     await Promise.resolve();
     const speech = session.announced.join(' ');
     expect(speech).toContain('remove voice test 1 in Workshop');
