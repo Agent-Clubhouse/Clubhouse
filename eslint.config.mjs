@@ -481,6 +481,38 @@ export default tseslint.config(
     },
   },
   {
+    // The phone voice broker keeps the voice block's import rules and, unlike the
+    // desktop call, may not import the consent arbiter either: a paired device's
+    // call never takes voice approvals. This entry replaces the voice block's
+    // no-restricted-imports for the broker, so it repeats it in full; the voice
+    // block's no-restricted-syntax rules still apply to the broker.
+    files: ['src/main/services/annex-voice-broker.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'electron', importNames: ['ipcMain', 'ipcRenderer'], message: 'Voice has no IPC of its own; it cannot reach permission or question answers.' },
+          ],
+          patterns: [
+            {
+              regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              regex: 'consent-arbiter',
+              message: 'A paired device\'s voice call never takes voice approvals: the broker does not use the consent arbiter.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // The same boundary for the renderer's voice call (the controls, the call
     // screen and its meter): nothing there imports an answer path or names an
     // answer method. Approval cards on the call screen come from the

@@ -97,6 +97,31 @@ const importsRule: Rule.RuleModule = {
   },
 };
 
+/** Reports only the imports that load a module at run time: `import type` and type-only specifiers are left out. */
+const runtimeImportsRule: Rule.RuleModule = {
+  meta: { type: 'problem', schema: [] },
+  create(context) {
+    const report = (node: Rule.Node, source: unknown) => {
+      context.report({ node, message: typeof source === 'string' ? `runtime:${source}` : 'runtime:<dynamic>' });
+    };
+    const typeOnly = (node: { importKind?: string; exportKind?: string; specifiers?: Array<{ importKind?: string; exportKind?: string }> }) =>
+      node.importKind === 'type' || node.exportKind === 'type'
+      || (!!node.specifiers && node.specifiers.length > 0 && node.specifiers.every((sp) => sp.importKind === 'type' || sp.exportKind === 'type'));
+    return {
+      ImportDeclaration: (node) => { if (!typeOnly(node as never)) report(node, node.source.value); },
+      ExportNamedDeclaration: (node) => { if (node.source && !typeOnly(node as never)) report(node, node.source.value); },
+      ExportAllDeclaration: (node) => { if (!typeOnly(node as never)) report(node, node.source.value); },
+      ImportExpression: (node) => report(node, node.source.type === 'Literal' ? node.source.value : undefined),
+      CallExpression: (node) => {
+        if (node.callee.type === 'Identifier' && node.callee.name === 'require') {
+          const arg = node.arguments[0];
+          report(node, arg?.type === 'Literal' ? arg.value : undefined);
+        }
+      },
+    };
+  },
+};
+
 /** Reports every identifier or string that names an answering method. */
 const namesRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
@@ -154,7 +179,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
     'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
-    'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+    'brokerBridgeOptions', 'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
   ],
 };
 
@@ -194,8 +219,8 @@ const graph = new ESLint({
   overrideConfigFile: path.join(root, 'eslint.config.mjs'),
   overrideConfig: [{
     files: [`${VOICE_DIR}/**/*.ts`, BROKER],
-    plugins: { 'voice-graph': { rules: { imports: importsRule, names: namesRule } } },
-    rules: { 'voice-graph/imports': 'warn', 'voice-graph/names': 'warn' },
+    plugins: { 'voice-graph': { rules: { imports: importsRule, names: namesRule, runtime: runtimeImportsRule } } },
+    rules: { 'voice-graph/imports': 'warn', 'voice-graph/names': 'warn', 'voice-graph/runtime': 'warn' },
   }],
 });
 const real = new ESLint({ cwd: root, overrideConfigFile: path.join(root, 'eslint.config.mjs') });
@@ -299,6 +324,30 @@ describe('voice import graph', () => {
     expect(seam.get(`${VOICE_DIR}/dispatcher-bridge.ts`)).toContain(`${VOICE_DIR}/backend`);
     expect(seam.get(`${VOICE_DIR}/voice-session-service.ts`)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`]));
     expect(seam.get(BROKER)).toEqual(expect.arrayContaining([`${VOICE_DIR}/backend`, `${VOICE_DIR}/voice-backends`, `${VOICE_DIR}/dispatcher-port`]));
+  });
+
+  it('the phone broker never loads the consent arbiter or the approval gate, directly or through any voice module', async () => {
+    const edges = new Map<string, string[]>();
+    for (const result of await voiceSources()) {
+      edges.set(result.file.replace(/\.ts$/, ''), result.messages
+        .filter((m) => m.ruleId === 'voice-graph/runtime')
+        .map((m) => resolveImport(result.file, m.message.slice('runtime:'.length)).replace(/\.ts$/, '')));
+    }
+    const start = BROKER.replace(/\.ts$/, '');
+    const seen = new Set<string>([start]);
+    const queue = [start];
+    while (queue.length) {
+      for (const next of edges.get(queue.shift()!) ?? []) {
+        if (!seen.has(next)) { seen.add(next); queue.push(next); }
+      }
+    }
+    expect(seen.has(`${VOICE_DIR}/voice-busy`)).toBe(true);
+    expect(seen.has(`${VOICE_DIR}/voice-instructions`)).toBe(true);
+    expect([...seen].filter((m) => /consent-arbiter|voice-approval-gate|voice-session-service/.test(m))).toEqual([]);
+    expect([...seen].filter((m) => m.endsWith('<dynamic>'))).toEqual([]);
+    // The desktop call does load the arbiter, so the walk would see it there.
+    const desktop = edges.get(`${VOICE_DIR}/voice-session-service`) ?? [];
+    expect(desktop).toContain(`${VOICE_DIR}/consent-arbiter`);
   });
 
   it.each(['dispatcher-bridge.ts', 'voice-session-service.ts'])('sees a non-literal dynamic import in %s, so the seam check would fail on one', async (file) => {
@@ -431,9 +480,18 @@ describe('the voice ESLint block, through the real flat config', () => {
     "import { x } from './clubhouse-mcp/ask-first';\nexport const y = x;",
     'export function f(rt: { respondPermission(a: string): void }) { rt.respondPermission("a"); }',
     'export function f(rt: Record<string, () => void>, name: string) { rt[name](); }',
+    "import { ConsentArbiter } from './voice/consent-arbiter';\nexport const c = ConsentArbiter;",
+    "import type { ConsentArbiter } from './voice/consent-arbiter';\nexport type C = ConsentArbiter;",
   ])('holds the phone broker to the same block: rejects %s', async (code) => {
     const messages = await lint(code, BROKER);
     expect(messages.length).toBeGreaterThan(0);
+  });
+
+  it('gives a paired device\'s call bridge no consent arbiter', async () => {
+    const { brokerBridgeOptions } = await import('../src/main/services/annex-voice-broker');
+    const options = brokerBridgeOptions({ info: { supportsAnnounce: true, supportsCancelSpeech: true } } as never);
+    expect(Object.keys(options).sort()).toEqual(['supportsAnnounce', 'supportsCancelSpeech']);
+    expect(options).not.toHaveProperty('consent');
   });
 
   it('rejects the gate from the phone broker', async () => {

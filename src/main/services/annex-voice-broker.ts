@@ -67,7 +67,8 @@ import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './vo
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
-import { isVoiceSessionBusy, setOtherVoiceBusy, voiceInstructions } from './voice/voice-session-service';
+import { isVoiceSessionBusy, setOtherVoiceBusy } from './voice/voice-busy';
+import { voiceInstructions } from './voice/voice-instructions';
 import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './voice/voice-reservation';
 
 const NS = 'voice:broker';
@@ -383,6 +384,14 @@ function cut(text: string, max: number): string {
   return text.slice(0, high >= 0xd800 && high <= 0xdbff ? max - 1 : max);
 }
 
+/**
+ * A paired device's call bridge: what the backend can do, and nothing else. It has no consent
+ * arbiter, so a call from a paired device never takes voice approvals or answers a Needs-you item.
+ */
+export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): { supportsAnnounce: boolean; supportsCancelSpeech: boolean } {
+  return { supportsAnnounce: backend.info.supportsAnnounce, supportsCancelSpeech: backend.info.supportsCancelSpeech };
+}
+
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
   const limits: VoiceBrokerLimits = { ...VOICE_BROKER_LIMITS, ...deps.limits };
   const logTo = deps.log ?? appLog;
@@ -420,10 +429,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
   const cursorKey = randomBytes(32);
-  const createBridge = deps.createBridge ?? ((session, port, backend) => new VoiceDispatcherBridge(session, port, {
-    supportsAnnounce: backend.info.supportsAnnounce,
-    supportsCancelSpeech: backend.info.supportsCancelSpeech,
-  }));
+  const createBridge = deps.createBridge ?? ((session, port, backend) => new VoiceDispatcherBridge(session, port, brokerBridgeOptions(backend)));
 
   /** Every call not yet forgotten: starting, live, or ended within the resume window. */
   const calls = new Map<string, Call>();
