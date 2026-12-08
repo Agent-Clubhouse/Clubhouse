@@ -20,7 +20,9 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     },
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
+    playbackDrained: (sessionId) => window.clubhouse.voice.playbackDrained?.(sessionId) ?? Promise.resolve(),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
+    onSessionEnding: (listener) => window.clubhouse.voice.onSessionEnding?.(listener) ?? (() => undefined),
     // An older preload without the notice: the call shows as active throughout.
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
     // Without it the call screen shows only what reaches the Dispatcher chat.

@@ -549,7 +549,18 @@ export interface VoiceSessionEnded {
   reason: VoiceEndReason;
 }
 
+/** Sent to the window that started a session when a voice-initiated hang-up begins its goodbye. */
+export interface VoiceSessionEnding {
+  sessionId: string;
+}
+
 const isString = (v: unknown): v is string => typeof v === 'string';
+
+export function isVoiceSessionEnding(value: unknown): value is VoiceSessionEnding {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 1 && isString(v.sessionId) && v.sessionId.length > 0;
+}
 
 export function isVoiceStartResult(value: unknown): value is VoiceStartResult {
   if (!value || typeof value !== 'object') return false;

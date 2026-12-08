@@ -26,10 +26,12 @@ import {
   type VoiceModeChanged,
   type VoicePrepareResult,
   type VoiceSessionEnded,
+  type VoiceSessionEnding,
   type VoiceStartResult,
   type VoiceTranscriptChanged,
   type VoiceTranscriptTurn,
 } from '../../../../shared/voice';
+import { watchPlaybackDrain, type PlaybackDrainDeps, type PlaybackDrainWatch } from './useAudioLevel';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -71,13 +73,19 @@ export interface VoiceCallDeps {
   startSession(media: VoiceMediaOffer): Promise<VoiceStartResult>;
   /** Ends this window's session: that one only, when its id is given; without one, a start still in progress. */
   stopSession(sessionId?: string): Promise<void>;
+  /** Tells main that goodbye playback on this window's session has drained. Optional: without it main's safety cap ends the call. */
+  playbackDrained?(sessionId: string): Promise<void>;
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
+  /** Main's notice that a voice-initiated hang-up began its goodbye and is waiting for playback to drain. */
+  onSessionEnding?(listener: (ending: VoiceSessionEnding) => void): () => void;
   /** Main's notice that this window's session moved between active and standby. Optional: without it a call shows as active. */
   onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
   /** Per-call data-port IPC for backends that require a WebRTC data channel (Azure Voice Live). */
   dataPort?: VoiceCallDataPortDeps;
   /** Main's latest words of this window's call. Optional: without it the screen shows only what reaches the chat. */
   onTranscriptChanged?(listener: (changed: VoiceTranscriptChanged) => void): () => void;
+  /** Tests only: the playback-drain meter's WebAudio, timer and clock. */
+  drainDeps?: PlaybackDrainDeps;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
@@ -112,10 +120,14 @@ export class VoiceCall {
   private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
+  private offEnding: (() => void) | null = null;
   private offMode: (() => void) | null = null;
   private offDataPortSend: (() => void) | null = null;
   private offDataPortClose: (() => void) | null = null;
   private offWords: (() => void) | null = null;
+  private drainWatch: PlaybackDrainWatch | null = null;
+  private endingSessionId: string | null = null;
+  private lastVoiceSignature = '';
 
   private finalWordsSessionId: string | null = null;
   private offFinalWords: (() => void) | null = null;
@@ -137,11 +149,17 @@ export class VoiceCall {
     this.set({ phase: 'starting', error: null, muted: false, heard: [] });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
+    const endingEarly = new Set<string>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
     this.offEnded = this.deps.onSessionEnded((ended) => {
       if (this.sessionId === null) endedEarly.set(ended.sessionId, ended);
       else if (ended.sessionId === this.sessionId) onEnded(ended);
     });
+    this.offEnding = this.deps.onSessionEnding?.((ending) => {
+      if (!current()) return;
+      if (this.sessionId === null) endingEarly.add(ending.sessionId);
+      else if (ending.sessionId === this.sessionId) this.beginDrain(ending.sessionId);
+    }) ?? null;
     // Only this call's own session, once its id is known; a notice for any other is ignored.
     this.offMode = this.deps.onModeChanged?.((changed) => {
       if (current() && this.sessionId !== null && changed.sessionId === this.sessionId && changed.mode !== this.state.mode) this.set({ mode: changed.mode });
@@ -154,7 +172,10 @@ export class VoiceCall {
         return;
       }
       if (this.sessionId === null) heardEarly.set(changed.sessionId, changed.turns);
-      else if (changed.sessionId === this.sessionId) this.set({ heard: changed.turns });
+      else if (changed.sessionId === this.sessionId) {
+        this.noteVoiceTranscript(changed.turns);
+        this.set({ heard: changed.turns });
+      }
     }) ?? null;
     const current = () => generation === this.generation;
     try {
@@ -183,7 +204,12 @@ export class VoiceCall {
       peer.ontrack = (event) => {
         const remote = event.streams[0] ?? null;
         this.deps.playRemote(remote);
-        if (current()) this.set({ remote });
+        if (current()) {
+          this.set({ remote });
+          if (remote && this.sessionId !== null && this.endingSessionId === this.sessionId) {
+            this.beginDrain(this.sessionId);
+          }
+        }
       };
       peer.onconnectionstatechange = () => {
         if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
@@ -215,9 +241,13 @@ export class VoiceCall {
       }
       this.sessionId = result.sessionId;
       const heard = heardEarly.get(result.sessionId);
-      if (heard) this.set({ heard });
+      if (heard) {
+        this.noteVoiceTranscript(heard);
+        this.set({ heard });
+      }
       const early = endedEarly.get(result.sessionId);
       if (early) { onEnded(early); return; }
+      if (endingEarly.has(result.sessionId)) this.beginDrain(result.sessionId);
       await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
       if (current()) this.set({ phase: 'live' });
     } catch (err) {
@@ -341,6 +371,12 @@ export class VoiceCall {
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
+    this.offEnding?.();
+    this.offEnding = null;
+    this.drainWatch?.stop();
+    this.drainWatch = null;
+    this.endingSessionId = null;
+    this.lastVoiceSignature = '';
     this.offMode?.();
     this.offMode = null;
     this.offDataPortSend?.();
@@ -405,6 +441,36 @@ export class VoiceCall {
     } catch {
       // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
       return Promise.resolve();
+    }
+  }
+
+  private beginDrain(sessionId: string): void {
+    this.endingSessionId = sessionId;
+    if (!this.state.remote || this.drainWatch) return;
+    this.drainWatch = watchPlaybackDrain(
+      this.state.remote,
+      () => { this.tellMainPlaybackDrained(sessionId); },
+      this.deps.drainDeps,
+    );
+  }
+
+  private tellMainPlaybackDrained(sessionId: string): void {
+    if (this.sessionId !== sessionId) return;
+    try {
+      void Promise.resolve(this.deps.playbackDrained?.(sessionId)).catch((): void => undefined);
+    } catch {
+      // telemetry-exempt: main's safety cap still ends the call.
+    }
+  }
+
+  private noteVoiceTranscript(turns: VoiceTranscriptTurn[]): void {
+    let sig = '';
+    for (let i = turns.length - 1; i >= 0; i--) {
+      if (turns[i].speaker === 'voice') { sig = `${turns[i].seq}:${turns[i].text.length}`; break; }
+    }
+    if (sig !== this.lastVoiceSignature) {
+      this.lastVoiceSignature = sig;
+      if (sig) this.drainWatch?.noteOutputActivity();
     }
   }
 

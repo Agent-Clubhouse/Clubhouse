@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
 import { ENDED_MESSAGES, VoiceCall } from './voice-call';
+import { DRAIN_POLL_MS, DRAIN_SILENCE_MS, type PlaybackDrainDeps } from './useAudioLevel';
 import { attachVoiceCall, resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
@@ -437,6 +438,193 @@ describe('the indicator follows the microphone', () => {
     const { call, main } = await liveCall();
     main.tracks()[0].lose();
     expect(call.getState().micLive).toBe(false);
+  });
+});
+
+describe('goodbye playback drain (#5254)', () => {
+  function fakeDrainMeter() {
+    let now = 0;
+    let amplitude = 0;
+    let tick: (() => void) | null = null;
+    const close = vi.fn();
+    const disconnect = vi.fn();
+    const drainDeps: PlaybackDrainDeps = {
+      createContext: () => ({
+        createMediaStreamSource: () => ({ connect: vi.fn(), disconnect }),
+        createAnalyser: () => ({
+          fftSize: 16,
+          getFloatTimeDomainData: (arr: Float32Array) => { arr.fill(amplitude); },
+        }),
+        close,
+      }),
+      setInterval: (cb) => { tick = cb; return 1; },
+      clearInterval: () => { tick = null; },
+      now: () => now,
+    };
+    const step = (ms: number) => {
+      const steps = Math.ceil(ms / DRAIN_POLL_MS);
+      for (let i = 0; i < steps; i++) {
+        now += DRAIN_POLL_MS;
+        tick?.();
+      }
+    };
+    return { drainDeps, setAmplitude: (a: number) => { amplitude = a; }, step, close, disconnect };
+  }
+
+  it('waits for goodbye speech to play and stay near-silent for DRAIN_SILENCE_MS before reporting drain once', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    main.ending({ sessionId: 'live_1' });
+    // Pre-speech silence before the model starts speaking must not trigger drain.
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS * 3);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye starts playing (above SPEAKING_LEVEL).
+    meter.setAmplitude(0.2);
+    meter.step(300);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Audio goes silent, but voice transcript activity arrives mid-window: resets quiet countdown.
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    main.words({ sessionId: 'live_1', turns: [{ seq: 1, speaker: 'voice', at: 1, text: "Okay, I'll hang up now. Goodbye." }] });
+    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Once quiet holds for the full DRAIN_SILENCE_MS, playbackDrained fires once and cleans up.
+    meter.step(DRAIN_POLL_MS * 2);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+    expect(main.playbackDrained).toHaveBeenCalledWith('live_1');
+    expect(meter.disconnect).toHaveBeenCalledTimes(1);
+    expect(meter.close).toHaveBeenCalledTimes(1);
+
+    // Further ticks never fire again.
+    meter.step(DRAIN_SILENCE_MS * 2);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an earlier in-flight phrase and drains after the goodbye (continuous earlier 0-300 ms, gap 300-1000 ms, goodbye 1000-3200 ms -> drains ~3650 ms)', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Earlier phrase plays continuously 0-300 ms when session-ending arrives.
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(300);
+
+    // Gap before the goodbye (300-1000 ms): must NOT trip drain at 750 ms or 1000 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye plays (1000-3200 ms): loud sample after sustained quiet arms the watcher.
+    meter.setAmplitude(0.2);
+    meter.step(2200); // t = 3200 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Quiet after goodbye: not yet drained at 3600 ms (silentSince set at 3250 ms), drains at 3650 ms.
+    meter.setAmplitude(0);
+    meter.step(400); // t = 3600 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(50); // t = 3650 ms
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+    expect(main.playbackDrained).toHaveBeenCalledWith('live_1');
+  });
+
+  it('does not arm on a 50 ms intra-phrase dip in the earlier phrase (probe case a: goodbye 1000-3200 ms)', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Earlier phrase 0-100 ms, 50 ms dip between words at 150 ms, resumes 200-300 ms.
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(100);
+    meter.setAmplitude(0);
+    meter.step(50);
+    meter.setAmplitude(0.2);
+    meter.step(150); // t = 300 ms
+
+    // Gap 300-1000 ms: must NOT trip drain at 750 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye 1000-3200 ms -> drains at 3650 ms.
+    meter.setAmplitude(0.2);
+    meter.step(2200);
+    meter.setAmplitude(0);
+    meter.step(450);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not arm on a late transcript delta from the earlier phrase (probe case b: goodbye 1000-3200 ms)', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Earlier phrase 0-300 ms with a late transcript delta arriving at 200 ms.
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(200);
+    main.words({ sessionId: 'live_1', turns: [{ seq: 2, speaker: 'voice', at: 2, text: 'Hold on, I will hang-' }] });
+    meter.step(100); // t = 300 ms
+
+    // Gap 300-1000 ms: transcript delta must NOT have armed it; no drain at 750 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye 1000-3200 ms -> drains at 3650 ms.
+    meter.setAmplitude(0.2);
+    meter.step(2200);
+    meter.setAmplitude(0);
+    meter.step(450);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
+  it('user-pressed Stop during goodbye is immediate and tears down the drain meter', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    main.ending({ sessionId: 'live_1' });
+    meter.setAmplitude(0.2);
+    meter.step(100);
+    call.stop();
+    expect(main.stopSession).toHaveBeenCalledWith('live_1');
+    expect(call.getState().phase).toBe('idle');
+    expect(meter.disconnect).toHaveBeenCalledTimes(1);
+    expect(meter.close).toHaveBeenCalledTimes(1);
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS * 3);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
   });
 });
 

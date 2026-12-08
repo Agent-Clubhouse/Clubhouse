@@ -1054,6 +1054,7 @@ export function createBridgeMock() {
       checkKeyAgain: async () => ({ enabled: false, key: 'missing' as const, keySource: { source: 'env' as const, name: 'OPENAI_API_KEY' } }),
       startSession: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
       stopSession: asyncNoop,
+      playbackDrained: asyncNoop,
       isDisclosureAccepted: async () => false,
       getDisclosurePrompt: async () => ({
         accepted: false,
@@ -1082,6 +1083,7 @@ export function createBridgeMock() {
       playSample: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
       stopSample: asyncNoop,
       onSessionEnded: () => () => {},
+      onSessionEnding: () => () => {},
       onModeChanged: () => () => {},
       onTranscriptChanged: () => () => {},
       onFlagChanged: () => () => {},

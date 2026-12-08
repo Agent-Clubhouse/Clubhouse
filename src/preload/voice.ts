@@ -4,6 +4,7 @@ import {
   isVoiceDataPortClosePayload,
   isVoiceDataPortSendPayload,
   isVoiceModeChanged,
+  isVoiceSessionEnding,
   isVoiceTranscriptChanged,
   type VoiceAzureConfigUpdate,
   type VoiceChoiceUpdate,
@@ -18,6 +19,7 @@ import {
   type VoicePrepareResult,
   type VoiceSampleResult,
   type VoiceSessionEnded,
+  type VoiceSessionEnding,
   type VoiceSettingsState,
   type VoiceStartResult,
   type VoiceTranscriptChanged,
@@ -47,6 +49,9 @@ export const voice = {
     /** Ends the session this window started: that one only, when its id is given. */
     stopSession: (sessionId?: string): Promise<void> =>
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
+    /** Tells main that goodbye output audio finished playing on this window's session. */
+    playbackDrained: (sessionId: string): Promise<void> =>
+      ipcRenderer.invoke(IPC.VOICE.PLAYBACK_DRAINED, String(sessionId)),
     isDisclosureAccepted: (provider?: 'gpt-live'): Promise<boolean> =>
       provider === 'gpt-live'
         ? ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE, 'gpt-live')
@@ -122,6 +127,14 @@ export const voice = {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDED, listener); };
+    },
+    /** A voice-initiated hang-up on this window's session began its goodbye. Anything malformed is dropped. */
+    onSessionEnding: (callback: (ending: VoiceSessionEnding) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, ending: unknown) => {
+        if (isVoiceSessionEnding(ending)) callback({ sessionId: ending.sessionId });
+      };
+      ipcRenderer.on(IPC.VOICE.SESSION_ENDING, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDING, listener); };
     },
     /** This window's live session moved between active and standby. Anything malformed is dropped. */
     onModeChanged: (callback: (changed: VoiceModeChanged) => void): (() => void) => {

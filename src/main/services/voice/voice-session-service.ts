@@ -17,7 +17,7 @@ import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
   VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
-  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceUsageToday,
+  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
 } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
@@ -68,6 +68,7 @@ interface Active {
   providerId: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
+  endCall: VoiceEndCall;
   /** Voice approvals for this call when the backend allows them (off for Azure). */
   consent?: ConsentArbiter;
   meter: VoiceUsageMeter;
@@ -103,6 +104,20 @@ export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void
   return () => { modeListeners.delete(listener); };
 }
 
+const endingListeners = new Set<(ending: VoiceSessionEnding) => void>();
+
+/** Told when a voice-initiated hang-up begins its goodbye and awaits playback drain. */
+export function onVoiceSessionEnding(listener: (ending: VoiceSessionEnding) => void): () => void {
+  endingListeners.add(listener);
+  return () => { endingListeners.delete(listener); };
+}
+
+/** Called by the owning window once goodbye playback has drained on the live session. */
+export function notifyVoicePlaybackDrained(sessionId: string): void {
+  if (!active || active.ended || active.session.id !== sessionId) return;
+  active.endCall.playbackDrained();
+}
+
 let usageDeps: VoiceUsageDeps = {};
 /** For tests: the meter's clocks, timers and store. */
 export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
@@ -134,6 +149,7 @@ function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
+  current.endCall.stop();
   current.consent?.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
@@ -268,6 +284,12 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       pendingRequests: (): number => bridge.pending.length,
       waitingOnPerson: () => port.waitingOnPerson() !== null,
       end: () => { void stopVoiceSession('stopped', session.id); },
+      onGoodbyeStarted: () => {
+        if (active?.session.id !== session.id || active.ended) return;
+        for (const listener of endingListeners) {
+          try { listener({ sessionId: session.id }); } catch { /* telemetry-exempt: drain notice only; safety cap still ends the call. */ }
+        }
+      },
     });
     // Spoken approvals are fail-closed per backend: only enabled when supportsVoiceApprovals === true (off for Azure).
     const consent = backend.info.supportsVoiceApprovals === true ? new ConsentArbiter(session) : undefined;
@@ -279,7 +301,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { providerId: backend.info.id, session, bridge, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {

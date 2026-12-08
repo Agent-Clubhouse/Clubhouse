@@ -172,7 +172,7 @@ describe('the IPC surface', () => {
   it('has only the reviewed voice channels and no channel taking or returning a key or token', () => {
     expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
       [
-        IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION,
+        IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION, IPC.VOICE.PLAYBACK_DRAINED,
         IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.GET_DISCLOSURE_PROMPT, IPC.VOICE.ACCEPT_DISCLOSURE,
         IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
         IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.SAVE_AZURE_CONFIG,

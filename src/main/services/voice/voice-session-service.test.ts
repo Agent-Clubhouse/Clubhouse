@@ -50,12 +50,12 @@ import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } 
 import { localDay, type VoiceDayUsage } from './usage';
 import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
-  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, onVoiceSessionEnded,
-  onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
+  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, notifyVoicePlaybackDrained, onVoiceSessionEnded,
+  onVoiceSessionEnding, onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
 } from './voice-session-service';
 import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
-import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
+import { END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
@@ -595,11 +595,13 @@ describe('the call log at the end of a session', () => {
     expect(logs[1].endReason).toBe('expired');
   });
 
-  it('hanging up by voice: goodbye, then one end the red button’s way, and the call is cleaned up', async () => {
+  it('hanging up by voice: goodbye, waits for playback drain, then one end the red button’s way (#5254)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const ended: Array<{ sessionId: string; reason: string }> = [];
+      const ending: Array<{ sessionId: string }> = [];
       const offEnded = onVoiceSessionEnded((e) => ended.push(e));
+      const offEnding = onVoiceSessionEnding((e) => ending.push(e));
       const session = fakeSession();
       live.create.mockResolvedValue(session);
       await startVoiceSession(OFFER);
@@ -608,19 +610,62 @@ describe('the call log at the end of a session', () => {
       session.hear('Okay, bye.');
       expect(endCall('d1', 'Okay, bye.')).toBe(true);
       expect(session.linesFor('d1')).toEqual([GOODBYE_LINE]);
+      expect(ending).toEqual([{ sessionId: 'live_1' }]);
       expect(isVoiceSessionActive()).toBe(true);
       // A second hang-up is a no-op.
       expect(endCall('d2', 'Bye.')).toBe(true);
-      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS);
-      expect(isVoiceSessionActive()).toBe(false);
+      // Still alive past the old 2.5 s grace window until playback drains.
+      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS + 1_000);
+      expect(isVoiceSessionActive()).toBe(true);
+      // Playback drains: ends immediately, once.
+      notifyVoicePlaybackDrained('live_1');
+      await vi.waitFor(() => expect(isVoiceSessionActive()).toBe(false));
       expect(session.close).toHaveBeenCalledTimes(1);
       expect(bridges[0].stop).toHaveBeenCalledTimes(1);
       expect(ended).toEqual([{ sessionId: 'live_1', reason: 'stopped' }]);
       await vi.waitFor(() => expect(logs).toHaveLength(1));
       expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
-      await vi.advanceTimersByTimeAsync(GOODBYE_GRACE_MS * 4);
+      // Duplicate drain or safety cap never ends twice.
+      notifyVoicePlaybackDrained('live_1');
+      await vi.advanceTimersByTimeAsync(GOODBYE_CAP_MS * 2);
       expect(session.close).toHaveBeenCalledTimes(1);
       offEnded();
+      offEnding();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hanging up by voice: fires the safety cap if playback never drains, and user End stays immediate (#5254)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const session = fakeSession();
+      live.create.mockResolvedValue(session);
+      await startVoiceSession(OFFER);
+      const { endCall } = bridges[0].options as { endCall: (id: string, request: string) => boolean };
+      session.speechStarted();
+      session.hear('Bye.');
+      expect(endCall('d1', 'Bye.')).toBe(true);
+      await vi.advanceTimersByTimeAsync(GOODBYE_CAP_MS - 1);
+      expect(isVoiceSessionActive()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.waitFor(() => expect(isVoiceSessionActive()).toBe(false));
+      expect(session.close).toHaveBeenCalledTimes(1);
+
+      // User-pressed End during goodbye is immediate and cancels the cap.
+      const session2 = fakeSession();
+      live.create.mockResolvedValue(session2);
+      await startVoiceSession(OFFER);
+      const { endCall: endCall2 } = bridges[1].options as { endCall: (id: string, request: string) => boolean };
+      session2.speechStarted();
+      session2.hear('Bye.');
+      expect(endCall2('d1', 'Bye.')).toBe(true);
+      await stopVoiceSession('stopped', session2.id);
+      expect(isVoiceSessionActive()).toBe(false);
+      expect(session2.close).toHaveBeenCalledTimes(1);
+      notifyVoicePlaybackDrained(session2.id);
+      await vi.advanceTimersByTimeAsync(GOODBYE_CAP_MS * 2);
+      expect(session2.close).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

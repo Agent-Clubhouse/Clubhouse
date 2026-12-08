@@ -9,7 +9,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const svc = vi.hoisted(() => ({
   start: vi.fn(),
   stop: vi.fn(async () => undefined),
+  playbackDrained: vi.fn(),
   endedListeners: new Set<(e: { sessionId: string; reason: string }) => void>(),
+  endingListeners: new Set<(e: { sessionId: string }) => void>(),
   modeListeners: new Set<(e: { sessionId: string; mode: string }) => void>(),
   usage: vi.fn(() => ({ minutes: 3, dollars: 0.15 })),
 }));
@@ -27,8 +29,10 @@ vi.mock('../services/voice/disclosure', () => ({ isVoiceDisclosureAccepted: () =
 vi.mock('../services/voice/voice-session-service', () => ({
   startVoiceSession: svc.start,
   stopVoiceSession: svc.stop,
+  notifyVoicePlaybackDrained: svc.playbackDrained,
   getVoiceUsageToday: svc.usage,
   onVoiceSessionEnded: (l: (e: { sessionId: string; reason: string }) => void) => { svc.endedListeners.add(l); return () => { svc.endedListeners.delete(l); }; },
+  onVoiceSessionEnding: (l: (e: { sessionId: string }) => void) => { svc.endingListeners.add(l); return () => { svc.endingListeners.delete(l); }; },
   onVoiceSessionMode: (l: (e: { sessionId: string; mode: string }) => void) => { svc.modeListeners.add(l); return () => { svc.modeListeners.delete(l); }; },
 }));
 
@@ -72,7 +76,9 @@ function senderEvent() {
 beforeEach(() => {
   svc.start.mockReset();
   svc.stop.mockClear();
+  svc.playbackDrained.mockClear();
   svc.endedListeners.clear();
+  svc.endingListeners.clear();
   svc.modeListeners.clear();
   _resetVoiceOwnerForTesting();
   _resetMicTokensForTesting();
@@ -471,6 +477,27 @@ describe('voice:stop-session', () => {
     await startFrom(1);
     await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }), { id: 'live_1' }))).rejects.toThrow();
     expect(svc.stop).not.toHaveBeenCalled();
+  });
+
+  it('forwards SESSION_ENDING to the owning window and accepts PLAYBACK_DRAINED only from it for the active session (#5254)', async () => {
+    const { event, send } = senderEvent();
+    const id = (event.sender as unknown as { id: number }).id;
+    svc.start.mockResolvedValueOnce({ sessionId: 'live_1', answerSdp: ANSWER });
+    await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
+
+    for (const l of [...svc.endingListeners]) l({ sessionId: 'live_other' });
+    expect(send).not.toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDING, expect.anything());
+    for (const l of [...svc.endingListeners]) l({ sessionId: 'live_1' });
+    expect(send).toHaveBeenCalledWith(IPC.VOICE.SESSION_ENDING, { sessionId: 'live_1' });
+
+    // Another window or another session id is ignored.
+    await handlers.get(IPC.VOICE.PLAYBACK_DRAINED)!(createMockHostEvent({ id: id + 1 }), 'live_1');
+    await handlers.get(IPC.VOICE.PLAYBACK_DRAINED)!(createMockHostEvent({ id }), 'live_other');
+    expect(svc.playbackDrained).not.toHaveBeenCalled();
+
+    // The owning window with the matching session id reaches the service.
+    await handlers.get(IPC.VOICE.PLAYBACK_DRAINED)!(createMockHostEvent({ id }), 'live_1');
+    expect(svc.playbackDrained).toHaveBeenCalledWith('live_1');
   });
 });
 
