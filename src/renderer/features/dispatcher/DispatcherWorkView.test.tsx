@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { ChatEvent } from '../../../shared/chat';
 import { foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
@@ -319,7 +319,7 @@ describe('a controller helper opened from the Helpers row (helper ownership)', (
     expect(screen.getByTestId('dispatcher-helper-view-task')).toHaveTextContent('Fix the flaky test');
     const card = screen.getByTestId('dispatcher-helper-permission');
     // Nothing answers it on its own.
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {});
     expect(respond).not.toHaveBeenCalled();
     fireEvent.click(within(card).getByRole('button', { name: /Allow/ }));
     await waitFor(() => expect(respond).toHaveBeenCalledWith('h1', 'p1', 'allow', undefined));
