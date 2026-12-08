@@ -763,6 +763,20 @@ describe('a delegation needs both halves to agree', () => {
     expect(call.log).toHaveBeenCalledWith('info', 'Azure Voice Live request withheld: its response did not complete', { status: 'incomplete' });
   });
 
+  it('withholds a call listed as not itself completed before its arguments, without taking a slot or ending the call', async () => {
+    vi.useFakeTimers();
+    const call = await attachedCall();
+    const closed = closedOf(call.session);
+    call.channel.receive(responseDone('resp_call_1', [fnCall('call_1', { status: 'incomplete' })]));
+    vi.advanceTimersByTime(60_000);
+    expect(closed).toEqual([]);
+    call.socket.receive(argsDone('call_1'));
+    for (let i = 2; i < 10; i++) call.socket.receive(argsDone(`call_${i}`));
+    expect(call.events).toEqual([]);
+    expect(closed).toEqual([]);
+    await call.session.close();
+  });
+
   const refused: Array<[string, Array<['control' | 'data', unknown]>]> = [
     ['a completed response that does not list the call (arguments first)', [['control', argsDone('call_1', 'resp_1')], ['data', responseDone('resp_1', [])]]],
     ['a completed response that does not list the call (response first)', [['data', responseDone('resp_1', [])], ['control', argsDone('call_1', 'resp_1')]]],
@@ -881,6 +895,22 @@ describe('a delegation waits for the person\'s words', () => {
     expect(closed).toEqual([{ reason: 'other' }]);
     expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live request refused; ending the call', { why: 'words lost' });
     expect(JSON.stringify(call.log.mock.calls)).not.toContain(MARK);
+  });
+
+  it('ends the call when words are lost while a call is still matching, whichever half came first', async () => {
+    for (const first of ['response', 'arguments'] as const) {
+      const call = await attachedCall();
+      const closed = closedOf(call.session);
+      call.channel.receive(heard('in_1'));
+      if (first === 'response') call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+      else call.socket.receive(argsDone('call_1'));
+      call.channel.receive({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'in_1', content_index: 0 });
+      expect(closed).toEqual([{ reason: 'other' }]);
+      expect(call.log).toHaveBeenCalledWith('warn', 'Azure Voice Live request refused; ending the call', { why: 'words lost' });
+      if (first === 'response') call.socket.receive(argsDone('call_1'));
+      else call.channel.receive(responseDone('resp_call_1', [fnCall('call_1')]));
+      expect(call.events).toEqual([{ type: 'speech_started' }]);
+    }
   });
 
   it('does not hold later calls on words already lost', async () => {

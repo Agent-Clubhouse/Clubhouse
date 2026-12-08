@@ -662,7 +662,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       if (settled) {
         // The call ended while the socket was being made: it is closed, never written to. ws reports a
         // close mid-handshake as an error, so a listener takes it.
-        try { socket.on('error', () => undefined); socket.close(1000); } catch { /* telemetry-exempt: the start already failed; nothing was sent. */ }
+        try { socket.on('error', () => undefined); } catch { /* telemetry-exempt: the close below still runs; nothing was sent. */ }
+        try { socket.close(1000); } catch { /* telemetry-exempt: the start already failed; nothing was sent. */ }
         return;
       }
       this.socket = socket;
@@ -868,17 +869,19 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   }
 
   /**
-   * Those words will never come. A call waiting for them would go to
-   * Clubhouse without them, so the call ends; later calls don't wait on them.
+   * Those words will never come. A call waiting for them, or still matching
+   * (its response may have started before they were lost), would go to
+   * Clubhouse without them, so the call ends. Later calls don't wait on them.
    */
   private wordsLost(key: string): void {
     if (this.items.get(key) === 'final') return;
     if (!this.track(key, 'final')) return;
-    if (this.gated.some((callId) => this.calls.get(callId)?.waitFor?.has(key))) {
-      this.refuse(null, 'words lost');
-      return;
+    for (const record of this.calls.values()) {
+      if (record.stage === 'correlating' || (record.stage === 'gated' && record.waitFor?.has(key))) {
+        this.refuse(null, 'words lost');
+        return;
+      }
     }
-    this.release();
   }
 
   private transcript(speaker: Speaker, key: string, words: string, whole: boolean): void {
@@ -961,8 +964,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       if (call.name !== AZURE_DELEGATION_TOOL) { this.refuse(null, 'unknown name'); return; }
       const known = this.calls.get(call.callId);
       if (known && (known.listed || known.stage !== 'correlating')) continue;
-      // A call in a response that didn't complete is withheld for good, even if its arguments come later.
-      const record = known ?? this.admit(call.callId, status === 'completed' ? 'correlating' : 'done');
+      // A call in a response that didn't complete, or listed as not itself completed, is withheld for
+      // good, even if its arguments come later.
+      const record = known ?? this.admit(call.callId, status === 'completed' && call.finished ? 'correlating' : 'done');
       if (!record) return;
       if (record.stage === 'done') continue;
       // A call the response lists as not itself completed is withheld like an unfinished response.
@@ -1107,6 +1111,8 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     for (const off of this.unsubscribe.splice(0)) {
       try { off(); } catch { /* telemetry-exempt: the call is over; a failed unsubscribe changes nothing. */ }
     }
+    // ws reports a close mid-handshake as an error: a listener takes it even if registering the real one failed.
+    try { socket?.on('error', () => undefined); } catch { /* telemetry-exempt: the close below still runs. */ }
     try { socket?.close(1000); } catch { /* telemetry-exempt: the socket is already closing; the end is recorded below. */ }
     try { channel?.close(); } catch { /* telemetry-exempt: the relay is the owner's; the end is recorded below. */ }
     this.log('info', 'Azure Voice Live call ended', { reason });

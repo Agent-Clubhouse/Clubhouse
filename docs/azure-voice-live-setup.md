@@ -40,7 +40,7 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
     - `conversation.item.input_audio_transcription.delta` and `.completed`
     - `conversation.item.input_audio_transcription.failed` (`item_id`, `content_index`; its `error` is never read). The reference lists it, but the data channel's table doesn't. It is read as a transcription event, from the data channel only. If it comes on the control socket, it is dropped like any misrouted event.
     - `response.audio_transcript.delta` and `.done`
-    - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` when present) are used.
+    - `response.done`. It is in the data table only, and only `response.id`, `response.status` and the `function_call` items in `response.output` (`call_id`, `name`, and `id` and `status` when present) are used.
   - Main sends only these frames:
     - `conversation.item.create`: `{ item: { type: "function_call_output", call_id, output } }`
     - `response.create`: either `{}`, or `{ response: { pre_generated_assistant_message: { type: "message", role: "assistant", content: [{ type: "text", text }] } } }`
@@ -76,7 +76,7 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
   - A `speech_started` without `item_id` can't be tied to its words, so it ends the call. Taking it would deliver a call before words nobody could wait for.
   - A call waits behind earlier matched calls. Speech that starts after the match doesn't hold it.
   - If the words don't finish within 10 s, the call ends (`other`).
-  - If the transcription `.failed` while a matched call waits on it, the call ends (`other`, `words lost`), because the request would reach Clubhouse without those words. A transcript that has failed no longer holds later calls.
+  - If a person's transcription `.failed` while any call is still matching or waiting for words, the call ends (`other`, `words lost`). That call's response may have begun before the words were lost, so it would reach Clubhouse without them, whichever half arrived first. A transcript that has failed no longer holds later calls.
 - **Never twice.** Every `call_id` is remembered for the whole call, in whatever stage: matching, waiting, open, answered, withheld or refused. A repeat of either half, or the same call under another response, is dropped.
 - **No approval from words.** Nothing in a transcript, the arguments or any frame's text opens, answers or approves anything.
 
@@ -87,7 +87,8 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
 - **Bad frames end the call** (`other`, logged by kind):
   - a frame that isn't JSON, or is over 1 MiB;
   - a known event without the ids it needs: a transcript without `item_id`, arguments without `call_id`, `item_id` or `response_id`, or a `response.done` without `response.id`;
-  - an unusable id or content index.
+  - a `speech_started` or `.failed` transcription without `item_id`;
+  - an unusable id or content index, or a listed call's `id` or `status` that is present but unusable (`null` included).
 
   Dropping such a frame could lose a transcript's end or a call's identity.
 
