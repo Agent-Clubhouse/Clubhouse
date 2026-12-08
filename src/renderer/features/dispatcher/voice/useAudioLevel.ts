@@ -119,6 +119,8 @@ export function useAudioLevel(stream: MediaStream | null, onLevel: (level: numbe
 export const DRAIN_SILENCE_MS = 400;
 /** Polling cadence for playback drain: uses a timer (not rAF) so it still runs if the window is hidden or minimized. */
 export const DRAIN_POLL_MS = 50;
+/** Consecutive quiet polls (~200 ms) required before a subsequent loud sample arms the drain watcher. */
+export const DRAIN_ARM_QUIET_POLLS = 4;
 
 export interface PlaybackDrainDeps {
   createContext(): LevelContext | null;
@@ -149,12 +151,12 @@ const NOOP_DRAIN_WATCH: PlaybackDrainWatch = { noteOutputActivity() {}, stop() {
 
 /**
  * Watches a remote WebRTC stream for goodbye playback to finish: arms only on
- * voice output that starts after ending began (either a quiet -> loud rising
- * edge, or audio playing after a new voice transcript delta), then waits for
- * the output level to stay at/below SPEAKING_LEVEL for DRAIN_SILENCE_MS
- * without new provider output activity, and calls onDrained once.
- * Reuses the same AnalyserNode + levelOf meter as useAudioLevel; if WebAudio
- * is unavailable, does nothing and lets main's safety cap end the call.
+ * a loud sample that follows sustained quiet (DRAIN_ARM_QUIET_POLLS consecutive
+ * quiet polls, ~200 ms) after ending began — never on transcript activity alone
+ * and never on a brief intra-phrase dip. Once armed, waits for the output level
+ * to stay at/below SPEAKING_LEVEL for DRAIN_SILENCE_MS without new provider
+ * output activity, then calls onDrained once. If nothing arms, main's safety
+ * cap ends the call.
  */
 export function watchPlaybackDrain(
   stream: MediaStream | null,
@@ -180,11 +182,9 @@ export function watchPlaybackDrain(
   }
 
   const samples = new Float32Array(analyser.fftSize);
-  /** Quiet seen after ending began, so a subsequent loud sample is a new phrase (rising edge). */
-  let sawQuiet = false;
-  /** New provider output-transcript activity seen after ending began. */
-  let sawOutputActivity = false;
-  /** Armed once goodbye audio (not an earlier in-flight phrase) has been heard. */
+  /** Consecutive quiet polls since ending began (or since the last loud sample). */
+  let quietPolls = 0;
+  /** Armed once a loud sample follows sustained quiet (>= DRAIN_ARM_QUIET_POLLS). */
   let armed = false;
   let silentSince: number | null = null;
   let stopped = false;
@@ -207,11 +207,12 @@ export function watchPlaybackDrain(
     const level = levelOf(samples);
     const now = deps.now();
     if (level > SPEAKING_LEVEL) {
-      if (sawQuiet || sawOutputActivity) armed = true;
+      if (!armed && quietPolls >= DRAIN_ARM_QUIET_POLLS) armed = true;
+      quietPolls = 0;
       silentSince = null;
       return;
     }
-    sawQuiet = true;
+    quietPolls++;
     if (!armed) return;
     if (silentSince === null) {
       silentSince = now;
@@ -227,7 +228,6 @@ export function watchPlaybackDrain(
   return {
     noteOutputActivity() {
       if (stopped || fired) return;
-      sawOutputActivity = true;
       silentSince = null;
     },
     stop,

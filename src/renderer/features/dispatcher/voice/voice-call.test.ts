@@ -509,7 +509,7 @@ describe('goodbye playback drain (#5254)', () => {
     expect(main.playbackDrained).toHaveBeenCalledTimes(1);
   });
 
-  it('ignores an earlier in-flight phrase and only arms when the goodbye starts (probe timeline: earlier 0-300 ms, goodbye 1000-1800 ms)', async () => {
+  it('ignores an earlier in-flight phrase and drains after the goodbye (continuous earlier 0-300 ms, gap 300-1000 ms, goodbye 1000-3200 ms -> drains ~3650 ms)', async () => {
     const meter = fakeDrainMeter();
     const main = fakeMain();
     main.deps.drainDeps = meter.drainDeps;
@@ -517,33 +517,33 @@ describe('goodbye playback drain (#5254)', () => {
     await call.start();
     main.peers[0].ontrack?.({ streams: [new FakeStream()] });
 
-    // Earlier phrase is still playing when session-ending arrives.
+    // Earlier phrase plays continuously 0-300 ms when session-ending arrives.
     meter.setAmplitude(0.2);
     main.ending({ sessionId: 'live_1' });
     meter.step(300);
 
-    // Gap before the goodbye (300-1000 ms): must NOT trip drain at 750 ms or 950 ms.
+    // Gap before the goodbye (300-1000 ms): must NOT trip drain at 750 ms or 1000 ms.
     meter.setAmplitude(0);
     meter.step(450); // t = 750 ms
     expect(main.playbackDrained).not.toHaveBeenCalled();
     meter.step(250); // t = 1000 ms
     expect(main.playbackDrained).not.toHaveBeenCalled();
 
-    // Goodbye plays (1000-1800 ms): rising edge arms the watcher.
+    // Goodbye plays (1000-3200 ms): loud sample after sustained quiet arms the watcher.
     meter.setAmplitude(0.2);
-    meter.step(800); // t = 1800 ms
+    meter.step(2200); // t = 3200 ms
     expect(main.playbackDrained).not.toHaveBeenCalled();
 
-    // Quiet after goodbye: drains after DRAIN_SILENCE_MS (400 ms).
+    // Quiet after goodbye: not yet drained at 3600 ms (silentSince set at 3250 ms), drains at 3650 ms.
     meter.setAmplitude(0);
-    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    meter.step(400); // t = 3600 ms
     expect(main.playbackDrained).not.toHaveBeenCalled();
-    meter.step(DRAIN_POLL_MS * 2);
+    meter.step(50); // t = 3650 ms
     expect(main.playbackDrained).toHaveBeenCalledTimes(1);
     expect(main.playbackDrained).toHaveBeenCalledWith('live_1');
   });
 
-  it('arms on continuous speech when a new voice transcript delta arrives after session-ending', async () => {
+  it('does not arm on a 50 ms intra-phrase dip in the earlier phrase (probe case a: goodbye 1000-3200 ms)', async () => {
     const meter = fakeDrainMeter();
     const main = fakeMain();
     main.deps.drainDeps = meter.drainDeps;
@@ -551,16 +551,57 @@ describe('goodbye playback drain (#5254)', () => {
     await call.start();
     main.peers[0].ontrack?.({ streams: [new FakeStream()] });
 
+    // Earlier phrase 0-100 ms, 50 ms dip between words at 150 ms, resumes 200-300 ms.
+    meter.setAmplitude(0.2);
+    main.ending({ sessionId: 'live_1' });
+    meter.step(100);
+    meter.setAmplitude(0);
+    meter.step(50);
+    meter.setAmplitude(0.2);
+    meter.step(150); // t = 300 ms
+
+    // Gap 300-1000 ms: must NOT trip drain at 750 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye 1000-3200 ms -> drains at 3650 ms.
+    meter.setAmplitude(0.2);
+    meter.step(2200);
+    meter.setAmplitude(0);
+    meter.step(450);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not arm on a late transcript delta from the earlier phrase (probe case b: goodbye 1000-3200 ms)', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    // Earlier phrase 0-300 ms with a late transcript delta arriving at 200 ms.
     meter.setAmplitude(0.2);
     main.ending({ sessionId: 'live_1' });
     meter.step(200);
-    // New voice output transcript arrives while audio is continuously playing (no gap).
-    main.words({ sessionId: 'live_1', turns: [{ seq: 2, speaker: 'voice', at: 2, text: "Okay, I'll hang up now. Goodbye." }] });
-    meter.step(300);
+    main.words({ sessionId: 'live_1', turns: [{ seq: 2, speaker: 'voice', at: 2, text: 'Hold on, I will hang-' }] });
+    meter.step(100); // t = 300 ms
+
+    // Gap 300-1000 ms: transcript delta must NOT have armed it; no drain at 750 ms.
+    meter.setAmplitude(0);
+    meter.step(450); // t = 750 ms
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    meter.step(250); // t = 1000 ms
     expect(main.playbackDrained).not.toHaveBeenCalled();
 
+    // Goodbye 1000-3200 ms -> drains at 3650 ms.
+    meter.setAmplitude(0.2);
+    meter.step(2200);
     meter.setAmplitude(0);
-    meter.step(DRAIN_SILENCE_MS + DRAIN_POLL_MS);
+    meter.step(450);
     expect(main.playbackDrained).toHaveBeenCalledTimes(1);
   });
 
