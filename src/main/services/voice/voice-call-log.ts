@@ -245,8 +245,10 @@ export class CallTranscriptRecorder {
     // Redaction can fold turns a secret spans into the first: each keeps the number of the turn it starts at.
     let next = 0;
     return redacted.map((turn) => {
-      while (next < heard.length - 1 && (heard[next].at !== turn.at || heard[next].speaker !== turn.speaker)) next++;
-      return { seq: from + next++, speaker: turn.speaker, at: Date.parse(turn.at), text: turn.text.slice(-VOICE_TRANSCRIPT_MAX_TURN_CHARS) };
+      const found = heard.findIndex((h, i) => i >= next && h.at === turn.at && h.speaker === turn.speaker);
+      const index = found < 0 ? next : found;
+      next = index + 1;
+      return { seq: from + index, speaker: turn.speaker, at: Date.parse(turn.at), text: turn.text.slice(-VOICE_TRANSCRIPT_MAX_TURN_CHARS) };
     }).slice(-VOICE_TRANSCRIPT_MAX_TURNS);
   }
 
