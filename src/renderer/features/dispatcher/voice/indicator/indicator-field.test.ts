@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DEFAULT_SEED, RIPPLE_LINE_NDC, RIPPLE_STYLE, TAU_PEAK, TIER_PARTICLES, barProfile, barTargets, curl, dustFor, emptyBars, moteAt, radialFade,
-  ripplesAt, seededRandom, stepBars,
+  DEFAULT_SEED, DUST_LAYERS, LAYER_SHARE, RIPPLE_LINE_NDC, RIPPLE_STYLE, TAU_PEAK, TIER_PARTICLES, barProfile, barTargets, curl, dustFor, emptyBars,
+  layerCounts, moteAt, radialFade, ripplesAt, seededRandom, stepBars, swarmAt,
 } from './indicator-field';
 import { createClock, layoutFor, stepClock, waveAmplitude, type IndicatorClock, type IndicatorProps } from './indicator-state';
 
@@ -29,6 +29,26 @@ describe('dust (§3)', () => {
     expect(dustFor(layoutFor(3000, 3000)!, 1)).toHaveLength(TIER_PARTICLES.L);
   });
 
+  it('stratifies every depth layer at every size, never truncating one away (caution 1)', () => {
+    for (const tier of ['S', 'M', 'L'] as const) {
+      const c = layerCounts(tier);
+      expect(c.bg + c.mid + c.fg).toBe(TIER_PARTICLES[tier]);
+      for (const l of DUST_LAYERS) expect(c[l] / TIER_PARTICLES[tier]).toBeCloseTo(LAYER_SHARE[l], 2);
+    }
+    // The compact size (the prototype dropped its whole foreground at ≤ 260 px).
+    for (const size of [48, 120, 140, 260]) {
+      const dust = dustFor(layoutFor(size, size)!, DEFAULT_SEED);
+      const counts = { bg: 0, mid: 0, fg: 0 };
+      for (const m of dust) counts[m.layer]++;
+      expect(counts).toEqual(layerCounts(layoutFor(size, size)!.tier));
+      expect(counts.fg).toBeGreaterThan(0);
+      // Interleaved: the first and last tenth each hold every layer.
+      for (const part of [dust.slice(0, dust.length / 10), dust.slice(-dust.length / 10)]) {
+        expect(new Set(part.map((m) => m.layer))).toEqual(new Set(DUST_LAYERS));
+      }
+    }
+  });
+
   it('follows Kepler: keplerK = (0.14 / r^1.5) × (0.85..1.15)', () => {
     for (const m of dustFor(layoutFor(320, 320)!, 3)) {
       const k = 0.14 / Math.pow(m.r, 1.5);
@@ -51,6 +71,43 @@ describe('dust (§3)', () => {
     expect(radialFade(90, 100, 20)).toBeLessThan(1);
     expect(radialFade(100, 100, 20)).toBe(0);
     expect(radialFade(140, 100, 20)).toBe(0);
+  });
+});
+
+describe('the swarm field', () => {
+  // Where dust lives: outside the sanctuary.
+  const grid = Array.from({ length: 81 }, (_, i) => [((i % 9) - 4) / 5, (Math.floor(i / 9) - 4) / 5]).filter(([x, y]) => Math.hypot(x, y) >= 0.4);
+
+  it('is still at rest and moves the cloud as one when a voice is heard', () => {
+    const idle = settle({ state: 'idle' }, 2).at(-1)!;
+    for (const [x, y] of grid) {
+      const s = swarmAt(x, y, idle);
+      expect(Math.hypot(s.dx, s.dy)).toBeLessThan(1e-9);
+      expect(s.turn).toBe(0);
+    }
+    for (const state of ['speak', 'listen', 'think'] as const) {
+      const c = settle({ state, level: 0.8 }, 2).at(-1)!;
+      expect(Math.max(...grid.map(([x, y]) => Math.hypot(swarmAt(x, y, c).dx, swarmAt(x, y, c).dy)))).toBeGreaterThan(0.005);
+    }
+  });
+
+  it('is cohesive: nearby motes get nearly the same push (a smooth field, not per-mote noise)', () => {
+    const c = settle({ state: 'speak', level: 1 }, 2).at(-1)!;
+    for (const [x, y] of grid) {
+      const a = swarmAt(x, y, c); const b = swarmAt(x + 0.01, y + 0.01, c);
+      expect(Math.hypot(a.dx - b.dx, a.dy - b.dy)).toBeLessThan(0.01);
+    }
+  });
+
+  it('stays small and never jumps from frame to frame, across a turn change', () => {
+    const frames = [...settle({ state: 'speak', level: 1 }, 1), ...settle({ state: 'listen', level: 1 }, 1)];
+    for (const c of frames) for (const [x, y] of grid) expect(Math.hypot(swarmAt(x, y, c).dx, swarmAt(x, y, c).dy)).toBeLessThan(0.06);
+    // Within one run the push changes smoothly.
+    const run = settle({ state: 'listen', level: 1 }, 1);
+    for (let i = 1; i < run.length; i++) {
+      const a = swarmAt(0.5, 0.2, run[i - 1]); const b = swarmAt(0.5, 0.2, run[i]);
+      expect(Math.hypot(a.dx - b.dx, a.dy - b.dy)).toBeLessThan(0.01);
+    }
   });
 });
 

@@ -40,15 +40,31 @@ export interface DustMote {
 /** Particle counts: the contract's tier targets (targets, not measured GPU acceptance), and never more. */
 export const TIER_PARTICLES: Readonly<Record<IndicatorLayout['tier'], number>> = Object.freeze({ S: 320, M: 900, L: 1600 });
 
+/** Each depth layer's share of the dust, the same at every size. */
+export const LAYER_SHARE: Readonly<Record<DustLayer, number>> = Object.freeze({ bg: 0.5, mid: 0.35, fg: 0.15 });
+export const DUST_LAYERS: readonly DustLayer[] = ['bg', 'mid', 'fg'];
+
+/**
+ * How many motes each layer gets at a tier. Smaller sizes are stratified,
+ * not truncated: every layer keeps its share (the compact size still has a
+ * foreground), and the counts sum to exactly the tier's target.
+ */
+export function layerCounts(tier: IndicatorLayout['tier']): Record<DustLayer, number> {
+  const n = TIER_PARTICLES[tier];
+  const fg = Math.round(n * LAYER_SHARE.fg);
+  const mid = Math.round(n * LAYER_SHARE.mid);
+  return { bg: n - fg - mid, mid, fg };
+}
+
 export function dustFor(layout: IndicatorLayout, seed: number): DustMote[] {
   const rand = seededRandom(seed);
-  const n = TIER_PARTICLES[layout.tier];
+  const counts = layerCounts(layout.tier);
   const inner = layout.sanctuaryR / layout.half + 0.04;
   const outer = 0.8;
   const motes: DustMote[] = [];
-  for (let i = 0; i < n; i++) {
-    const pick = rand();
-    const layer: DustLayer = pick < 0.5 ? 'bg' : pick < 0.85 ? 'mid' : 'fg';
+  // Interleaved, so any slice of the list holds every layer in proportion.
+  const order = interleave(counts);
+  for (const layer of order) {
     // Denser near the sanctuary, thinning into the void.
     const r = inner + Math.pow(rand(), 1.5) * (outer - inner);
     const jitter = rand();
@@ -63,6 +79,49 @@ export function dustFor(layout: IndicatorLayout, seed: number): DustMote[] {
     });
   }
   return motes;
+}
+
+/** Layers spread evenly through the list (largest remainder first), in a fixed order. */
+function interleave(counts: Record<DustLayer, number>): DustLayer[] {
+  const total = counts.bg + counts.mid + counts.fg;
+  const placed: Record<DustLayer, number> = { bg: 0, mid: 0, fg: 0 };
+  const out: DustLayer[] = [];
+  for (let i = 1; i <= total; i++) {
+    let pick: DustLayer = 'bg'; let lag = -Infinity;
+    for (const l of DUST_LAYERS) {
+      const d = (counts[l] * i) / total - placed[l];
+      if (placed[l] < counts[l] && d > lag) { lag = d; pick = l; }
+    }
+    placed[pick]++;
+    out.push(pick);
+  }
+  return out;
+}
+
+/**
+ * The swarm: one smooth field every mote samples, so neighbours move
+ * together like a single nanite cloud without any mote looking at another
+ * (O(N) per frame; no neighbour search). In NDC, before the curl flow:
+ * - a radial pulse travelling out from the centre with the voice (speaking
+ *   swells the cloud in rings, listening breathes it inward);
+ * - two slow spiral arms that gather motes into bands while thinking;
+ * - a turn: listening and speaking spin the cloud with the level.
+ */
+export function swarmAt(x: number, y: number, clock: IndicatorClock): { dx: number; dy: number; turn: number } {
+  const [, wListen, wThink, wSpeak] = clock.weights;
+  const r = Math.hypot(x, y) || 1e-6;
+  const theta = Math.atan2(y, x);
+  // Speaking rings travel out, listening ones in; blended by weight so a turn change never jumps.
+  const pulse = 0.028 * clock.envFast * (wSpeak * Math.sin(9 * r - clock.pulsePhase) - 0.6 * wListen * Math.sin(9 * r + clock.pulsePhase));
+  const arms = 0.022 * wThink * Math.sin(2 * theta - 5 * r + clock.thinkPhase);
+  const radial = (pulse + arms * 0.4) * clock.motionAmp;
+  const tangential = arms * clock.motionAmp;
+  const ux = x / r; const uy = y / r;
+  return {
+    dx: ux * radial - uy * tangential,
+    dy: uy * radial + ux * tangential,
+    turn: 0.08 * clock.envSlow * (wSpeak + wListen) * clock.motionAmp,
+  };
 }
 
 /**
@@ -96,9 +155,12 @@ export interface MoteFrame { x: number; y: number; r: number; alpha: number }
 /** Where a mote is this frame, in CSS pixels. Its alpha is 0 if any part of it would reach past r = 0.88. */
 export function moteAt(m: DustMote, L: IndicatorLayout, clock: IndicatorClock, corona = 1): MoteFrame {
   const depth = LAYER_DEPTH[m.layer];
-  const theta = m.theta0 + m.kepler * clock.orbitPhase + clock.yawPhase * (0.3 + 0.7 * depth);
+  const theta0 = m.theta0 + m.kepler * clock.orbitPhase + clock.yawPhase * (0.3 + 0.7 * depth);
   const rr = m.r * cloudScale(clock);
-  const bx = Math.cos(theta) * rr; const by = Math.sin(theta) * rr;
+  const sw = swarmAt(Math.cos(theta0) * rr, Math.sin(theta0) * rr, clock);
+  // Inner motes turn further than outer ones, so the turn reads as a swirl.
+  const theta = theta0 + sw.turn * (1 - m.r);
+  const bx = Math.cos(theta) * rr + sw.dx; const by = Math.sin(theta) * rr + sw.dy;
   const flow = curl(bx, by, clock.fluidPhase);
   const push = 0.035 * depth * clock.motionAmp;
   const x = bx + flow.vx * push; const y = by + flow.vy * push;

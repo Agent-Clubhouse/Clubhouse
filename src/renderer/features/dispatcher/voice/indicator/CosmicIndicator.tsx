@@ -12,10 +12,13 @@
  *
  * States, apart from colour: idle breathes; think runs a travelling wave
  * through the bars; listen draws dashed rings in and the cloud tightens;
- * speak sends solid rings out and the cloud swells. Muted listening is a
- * flat line with a slash and a dimmed corona; speaking ignores the mic
- * mute. The ARIA label names the state. Reduce Motion: ≤12 fps at 0.22×
- * speed. Hidden: no frames, and the clock pauses.
+ * speak sends solid rings out and the cloud swells. The dust moves as one
+ * swarm by sampling a shared field (O(N), no neighbour search). Muted
+ * listening is a flat line with a slash and a dimmed corona; speaking still
+ * animates. A struck-through microphone shows whenever the mic is muted, at
+ * every size. A polite status region names the state, mute and attention,
+ * and changes only when they do. Reduce Motion: ≤12 fps at 0.22× speed.
+ * Hidden: no frames, and the clock pauses.
  */
 import { useEffect, useMemo, useRef } from 'react';
 import {
@@ -36,9 +39,27 @@ const LABELS: Record<IndicatorState, string> = {
   speak: 'Voice call: speaking',
 };
 
+/**
+ * What the indicator says, from the state, mute and attention only (never
+ * levels), so the live region speaks only when one of those changes.
+ */
 export function indicatorLabel(state: IndicatorState, muted: boolean, approvalPending = false): string {
-  const base = state === 'listen' && muted ? 'Voice call: muted' : LABELS[state];
+  const base = !muted ? LABELS[state] : state === 'listen' ? 'Voice call: microphone muted' : `${LABELS[state]}, microphone muted`;
   return approvalPending ? `${base}. Something needs you in Clubhouse.` : base;
+}
+
+/** The muted cue that does not rely on colour: a struck-through microphone, shown at every size. */
+function MicOffIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-full h-full">
+      <path d="M9 9v3a3 3 0 0 0 5.1 2.1" />
+      <path d="M15 9.3V5a3 3 0 0 0-5.9-.7" />
+      <path d="M18.4 15A7 7 0 0 0 19 12" />
+      <path d="M5 12a7 7 0 0 0 11.2 5.6" />
+      <path d="M12 19v3" />
+      <path d="M3 3l18 18" />
+    </svg>
+  );
 }
 
 export interface CosmicIndicatorProps extends IndicatorProps {
@@ -49,7 +70,14 @@ export interface CosmicIndicatorProps extends IndicatorProps {
   className?: string;
 }
 
-interface Scene { layout: IndicatorLayout; scale: number; dust: DustMote[]; profile: number[] }
+export interface Scene { layout: IndicatorLayout; scale: number; dust: DustMote[]; profile: number[] }
+
+/** The scene for a box of `width` × `height` CSS pixels, or null if it is too small to draw. */
+export function sceneFor(width: number, height: number, dpr: number, seed: number, identity: number): Scene | null {
+  const layout = layoutFor(width, height);
+  if (!layout) return null;
+  return { layout, scale: backingSize(width, height, dpr).scale, dust: dustFor(layout, seed), profile: barProfile(layout.bars, identity) };
+}
 
 const createCanvas = (w: number, h: number) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
 
@@ -107,10 +135,10 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
 
     const resize = () => {
       const rect = host.getBoundingClientRect();
-      const layout = layoutFor(rect.width, rect.height);
-      const backing = backingSize(rect.width, rect.height, window.devicePixelRatio || 1);
+      const dpr = window.devicePixelRatio || 1;
+      const backing = backingSize(rect.width, rect.height, dpr);
       el.width = backing.width; el.height = backing.height;
-      scene = layout ? { layout, scale: backing.scale, dust: dustFor(layout, seed), profile: barProfile(layout.bars, identitySeedValue) } : null;
+      scene = sceneFor(rect.width, rect.height, dpr, seed, identitySeedValue);
       if (scene && bars.heights.length !== scene.layout.bars) bars = emptyBars(scene.layout.bars);
     };
     const tick = (now: number) => {
@@ -123,7 +151,7 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
         if (scene) {
           const flat = p.state === 'listen' && p.muted;
           bars = stepBars(bars, barTargets(p.state, waveAmplitude(clock, p), scene.profile, clock), realDt, flat);
-          draw(ctx, scene, clock, bars, p, entry.current, image.current);
+          drawFrame(ctx, scene, clock, bars, p, entry.current, image.current);
         } else {
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.clearRect(0, 0, el.width, el.height);
@@ -144,17 +172,31 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
     return () => { stop(); observer?.disconnect(); document.removeEventListener('visibilitychange', onVisibility); };
   }, [seed, identitySeedValue]);
 
+  const label = indicatorLabel(state, muted, !!approvalPending);
   return (
     <div
       ref={box}
-      role="img"
-      aria-label={indicatorLabel(state, muted, approvalPending)}
+      role="group"
+      aria-label="Voice call"
       data-testid="cosmic-indicator"
       data-state={state}
       data-muted={muted ? 'true' : 'false'}
       className={`relative w-full max-w-full aspect-square min-w-0 min-h-0 overflow-hidden ${className ?? ''}`}
     >
       <canvas ref={canvas} className="absolute inset-0 w-full h-full" aria-hidden="true" />
+      {muted && (
+        // Below the sanctuary, inside r = 0.88, never smaller than 12 px.
+        <span
+          data-testid="cosmic-indicator-muted"
+          aria-hidden="true"
+          className="absolute -translate-x-1/2 -translate-y-1/2 min-w-[12px] min-h-[12px] text-white/90 pointer-events-none"
+          style={{ left: '50%', top: '78%', width: '10%', height: '10%' }}
+        >
+          <MicOffIcon />
+        </span>
+      )}
+      {/* Announced only when the state, mute or attention changes; levels never touch this text. */}
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{label}</span>
     </div>
   );
 }
@@ -184,7 +226,8 @@ function sample(img: HTMLImageElement, fallbackColor: string, highContrast: bool
   }
 }
 
-function draw(
+/** Draws one frame. Exported so tests can record what reaches the canvas. */
+export function drawFrame(
   ctx: CanvasRenderingContext2D, scene: Scene, clock: IndicatorClock, bars: Bars, p: IndicatorProps,
   entry: PaletteEntry | null, img: HTMLImageElement | null,
 ) {
