@@ -15,7 +15,7 @@ function expectAllOff(main: FakeMain, call: VoiceCall): void {
 async function liveCall(main = fakeMain()) {
   const call = new VoiceCall(main.deps);
   await call.start();
-  expect(call.getState()).toEqual({ phase: 'live', micLive: true, muted: false, error: null, mode: 'active', remote: null });
+  expect(call.getState()).toEqual({ phase: 'live', micLive: true, muted: false, error: null, mode: 'active', remote: null, heard: [] });
   return { call, main };
 }
 
@@ -85,6 +85,27 @@ describe('starting a call', () => {
     call.stop();
     expect(call.getState()).toMatchObject({ phase: 'idle', mode: 'active', remote: null });
     expect(main.modeListeners.size).toBe(0);
+  });
+
+  it("keeps its own session's words, past its end and until the next start, even those that came before its id", async () => {
+    const turns = (text: string) => [{ seq: 0, speaker: 'voice' as const, at: 1, text }];
+    const main = fakeMain();
+    main.startSession.mockImplementationOnce(async () => {
+      main.words({ sessionId: 'live_1', turns: turns('Hello.') });
+      return { ok: true, sessionId: 'live_1', answerSdp: FAKE_ANSWER };
+    });
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    expect(call.getState().heard).toEqual(turns('Hello.'));
+    main.words({ sessionId: 'live_other', turns: turns('Not this call.') });
+    main.words({ sessionId: 'live_1', turns: turns('Hello again.') });
+    expect(call.getState().heard).toEqual(turns('Hello again.'));
+    call.stop();
+    expect(call.getState().heard).toEqual(turns('Hello again.'));
+    expect(main.wordsListeners.size).toBe(0);
+    void call.start();
+    expect(call.getState().heard).toEqual([]);
+    call.stop();
   });
 
   it('does nothing on a second start while one is on', async () => {
@@ -230,7 +251,7 @@ describe('every end turns the microphone off', () => {
     call.stop();
     answer();
     await start;
-    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null });
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] });
   });
 
   it('Stop while main is still preparing asks for no microphone', async () => {
@@ -253,7 +274,7 @@ describe('every end turns the microphone off', () => {
     const call = new VoiceCall(main.deps);
     await call.start();
     expect(main.getUserMedia).not.toHaveBeenCalled();
-    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: 'Read and accept how voice works before starting it.', mode: 'active', remote: null });
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: 'Read and accept how voice works before starting it.', mode: 'active', remote: null, heard: [] });
   });
 
   it('Stop while the microphone is still being granted', async () => {

@@ -1065,6 +1065,7 @@ export function createBridgeMock() {
       stopSample: asyncNoop,
       onSessionEnded: () => () => {},
       onModeChanged: () => () => {},
+      onTranscriptChanged: () => () => {},
       onFlagChanged: () => () => {},
     },
     goobers: {

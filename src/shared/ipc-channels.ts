@@ -1048,6 +1048,8 @@ export const IPC = {
     SESSION_ENDED: 'voice:session-ended',
     /** Main → the window that started it: the live session moved between active and standby (VoiceModeChanged). Never after it ends. */
     MODE_CHANGED: 'voice:mode-changed',
+    /** Main → the window that started it: the call's latest words, redacted (VoiceTranscriptChanged), as they are heard. */
+    TRANSCRIPT_CHANGED: 'voice:transcript-changed',
     /** Main → every window: the voice flag was saved, on or off (a boolean). */
     FLAG_CHANGED: 'voice:flag-changed',
     /** Whether the voice disclosure was accepted for its current text. Answers a boolean. */

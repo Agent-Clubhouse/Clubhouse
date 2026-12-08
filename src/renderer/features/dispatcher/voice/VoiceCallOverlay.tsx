@@ -12,13 +12,14 @@
  * Nothing in this file answers anything: the approvals slot is rendered as
  * given, and the voice session has no way into it.
  */
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import type { Agent } from '../../../../shared/types';
 import { getAgentColorHex } from '../../../../shared/name-generator';
 import { Button } from '../../../components/Button';
 import { MicIcon, MicOffIcon, PhoneHangUpIcon } from '../../agents/chat/icons';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import type { TranscriptLine } from './voice-transcript';
+import { TranscriptText } from './TranscriptText';
 import { VoiceCallTimer } from './VoiceCallTimer';
 import { CallIndicator } from './indicator/CallIndicator';
 
@@ -127,12 +128,17 @@ export function VoiceCallOverlay({
     else if (!e.shiftKey && (active === last || active === root)) { e.preventDefault(); first.focus(); }
   };
 
+  // The transcript follows its end, as lines arrive and as the last one grows, until the person scrolls up.
   const log = useRef<HTMLOListElement>(null);
-  const lastLine = transcript[transcript.length - 1]?.id;
-  useEffect(() => {
+  const following = useRef(true);
+  useLayoutEffect(() => {
     const el = log.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastLine]);
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [transcript]);
+  const onLogScroll = () => {
+    const el = log.current;
+    if (el) following.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_SLACK_PX;
+  };
 
   return (
     <div
@@ -187,6 +193,7 @@ export function VoiceCallOverlay({
           )}
           <ol
             ref={log}
+            onScroll={onLogScroll}
             role="log"
             aria-live="polite"
             aria-relevant="additions"
@@ -196,7 +203,9 @@ export function VoiceCallOverlay({
             {transcript.map((line) => (
               <li key={line.id} className="flex flex-col gap-0.5" data-speaker={line.speaker}>
                 <span className="text-xs text-ctp-subtext0">{line.speaker === 'person' ? 'You' : name}</span>
-                <span className="text-ctp-text whitespace-pre-wrap break-words">{line.text}</span>
+                {line.speaker === 'person'
+                  ? <span className="text-ctp-text whitespace-pre-wrap break-words">{line.text}</span>
+                  : <TranscriptText text={line.text} />}
               </li>
             ))}
           </ol>
@@ -243,6 +252,9 @@ export function VoiceCallOverlay({
     </div>
   );
 }
+
+/** Within this of the end counts as at the end. */
+const FOLLOW_SLACK_PX = 24;
 
 /**
  * A round call button: 64px, a 1px border, no shadow. Keyboard focus draws a

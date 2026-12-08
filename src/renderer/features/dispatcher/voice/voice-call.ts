@@ -14,7 +14,7 @@
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoiceMode, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
+import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoiceMode, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult, type VoiceTranscriptChanged, type VoiceTranscriptTurn } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -30,6 +30,8 @@ export interface VoiceCallState {
   mode: VoiceMode;
   /** The Dispatcher's voice while live, for playing and for the overlay's level meter. Nothing else reads it. */
   remote: MediaStream | null;
+  /** This call's latest words, both sides, for the call screen only. Kept after it ends, until the next start. */
+  heard: VoiceTranscriptTurn[];
 }
 
 export interface VoiceCallDeps {
@@ -47,6 +49,8 @@ export interface VoiceCallDeps {
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
   /** Main's notice that this window's session moved between active and standby. Optional: without it a call shows as active. */
   onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
+  /** Main's latest words of this window's call. Optional: without it the screen shows only what reaches the chat. */
+  onTranscriptChanged?(listener: (changed: VoiceTranscriptChanged) => void): () => void;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
@@ -61,7 +65,7 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 };
 
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
+  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -71,6 +75,7 @@ export class VoiceCall {
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
   private offMode: (() => void) | null = null;
+  private offWords: (() => void) | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {}
 
@@ -84,7 +89,7 @@ export class VoiceCall {
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
     const generation = ++this.generation;
-    this.set({ phase: 'starting', error: null, muted: false });
+    this.set({ phase: 'starting', error: null, muted: false, heard: [] });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
@@ -95,6 +100,13 @@ export class VoiceCall {
     // Only this call's own session, once its id is known; a notice for any other is ignored.
     this.offMode = this.deps.onModeChanged?.((changed) => {
       if (current() && this.sessionId !== null && changed.sessionId === this.sessionId && changed.mode !== this.state.mode) this.set({ mode: changed.mode });
+    }) ?? null;
+    // Words can arrive before the session's id has come back, too.
+    const heardEarly = new Map<string, VoiceTranscriptTurn[]>();
+    this.offWords = this.deps.onTranscriptChanged?.((changed) => {
+      if (!current()) return;
+      if (this.sessionId === null) heardEarly.set(changed.sessionId, changed.turns);
+      else if (changed.sessionId === this.sessionId) this.set({ heard: changed.turns });
     }) ?? null;
     const current = () => generation === this.generation;
     try {
@@ -137,6 +149,8 @@ export class VoiceCall {
         return;
       }
       this.sessionId = result.sessionId;
+      const heard = heardEarly.get(result.sessionId);
+      if (heard) this.set({ heard });
       const early = endedEarly.get(result.sessionId);
       if (early) { onEnded(early); return; }
       await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
@@ -182,6 +196,8 @@ export class VoiceCall {
     this.offEnded = null;
     this.offMode?.();
     this.offMode = null;
+    this.offWords?.();
+    this.offWords = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
       stopTracks(this.stream);
