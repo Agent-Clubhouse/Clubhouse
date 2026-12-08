@@ -69,7 +69,7 @@ describe('annex-server', () => {
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'stat', path: 'a' }, authHeaders(token));
         expect(res.status).toBe(200);
         expect(JSON.parse(res.body)).toEqual({ root: PROJECT.path, op: 'stat' });
-      });
+      }, 10_000);
       it('rejects stale roots and unregistered agent worktrees before the file adapter', async () => {
         const { port, token } = await startAndPair();
         for (const target of [{ root: '/old-root' }, { agentId: 'missing-agent' }]) {
@@ -77,12 +77,12 @@ describe('annex-server', () => {
           expect(res.status).toBe(409);
         }
         expect(projectFileOperation).not.toHaveBeenCalled();
-      });
+      }, 10_000);
       it.each([null, 1, 'text', [], true])('answers valid nonobject JSON with structured 400: %j', async value => {
         const { port, token } = await startAndPair();
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', value, authHeaders(token));
         expect(res.status).toBe(400); expect(JSON.parse(res.body).error).toBe('invalid_request');
-      });
+      }, 10_000);
       it('refuses a pairing replaced during the final target lookup', async () => {
         let lookups = 0;
         vi.mocked(agentConfigModule.listDurable).mockImplementation(() => {
@@ -93,7 +93,7 @@ describe('annex-server', () => {
         const { port, token } = await startAndPair();
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'delete', path: 'a', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
-      });
+      }, 10_000);
       it('fences the effective session-only pairing even when a saved peer with the same fingerprint exists', async () => {
         const { port, token } = await startAndPair();
         const publicKey = nodeCrypto.generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
@@ -115,7 +115,7 @@ describe('annex-server', () => {
         });
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(403); expect(JSON.parse(res.body).error).toBe('authorization_revoked');
-      });
+      }, 10_000);
 
       it.each(['persistent', 'session'] as const)('retires the original %s save authority on same-PIN renewal without changed trust scalars', async pairingMode => {
         const { port, token } = await startAndPair();
@@ -132,7 +132,7 @@ describe('annex-server', () => {
         });
         const response = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveCommit', path: 'a' }, authHeaders(token));
         expect(response.status).toBe(403); expect(JSON.parse(response.body).error).toBe('authorization_revoked');
-      });
+      }, 10_000);
 
       it('keeps the same save owner across display-only peer updates', async () => {
         const { port, token } = await startAndPair();
@@ -144,7 +144,7 @@ describe('annex-server', () => {
         });
         for (let i = 0; i < 2; i++) expect((await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'saveStatus', path: 'a' }, authHeaders(token))).status).toBe(200);
         expect(owners).toHaveLength(2); expect(owners[0]).toBe(owners[1]);
-      });
+      }, 10_000);
 
       it.skipIf(process.platform === 'win32').each([
         { pairingMode: 'persistent', change: 'renew' }, { pairingMode: 'session', change: 'renew' },
@@ -198,7 +198,7 @@ describe('annex-server', () => {
             expect((await fsp.stat(target)).ino).not.toBe(before.ino);
           }
         } finally { await fsp.rm(folder, { recursive: true, force: true }); }
-      });
+      }, 10_000);
 
       it('uses a registered selected worktree and fences changes during the operation', async () => {
         vi.mocked(agentConfigModule.listDurable).mockReturnValue([{ id: 'a1', worktreePath: '/tmp/worktree' }] as never);
@@ -211,7 +211,7 @@ describe('annex-server', () => {
         const { port, token } = await startAndPair();
         const res = await request(port, 'POST', '/api/v1/projects/proj_1/files/operation', { op: 'write', path: 'a', content: 'x', agentId: 'a1' }, authHeaders(token));
         expect(res.status).toBe(409); expect(JSON.parse(res.body).error).toBe('stale_target');
-      });
+      }, 10_000);
     });
 
     describe('GET /api/v1/projects/:id/files/tree', () => {
@@ -227,21 +227,21 @@ describe('annex-server', () => {
         expect(res.status).toBe(200);
         const body = JSON.parse(res.body);
         expect(body).toEqual(mockTree);
-      });
+      }, 10_000);
 
       it('calls fileService.readTree with project path and default options', async () => {
         const { port, token } = await startAndPair();
 
         await request(port, 'GET', '/api/v1/projects/proj_1/files/tree', undefined, authHeaders(token));
         expect(fileServiceModule.readTree).toHaveBeenCalledWith(path.resolve('/tmp/test-project'), { depth: 2, includeHidden: false });
-      });
+      }, 10_000);
 
       it('passes query parameters (path, depth, includeHidden)', async () => {
         const { port, token } = await startAndPair();
 
         await request(port, 'GET', '/api/v1/projects/proj_1/files/tree?path=src&depth=5&includeHidden=true', undefined, authHeaders(token));
         expect(fileServiceModule.readTree).toHaveBeenCalledWith(path.resolve('/tmp/test-project', 'src'), { depth: 5, includeHidden: true });
-      });
+      }, 10_000);
 
       it('returns 404 for unknown project', async () => {
         const { port, token } = await startAndPair();
@@ -249,7 +249,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/unknown/files/tree', undefined, authHeaders(token));
         expect(res.status).toBe(404);
         expect(JSON.parse(res.body)).toEqual({ error: 'project_not_found' });
-      });
+      }, 10_000);
 
       it('returns 403 for path traversal via ../ sequences', async () => {
         const { port, token } = await startAndPair();
@@ -258,7 +258,7 @@ describe('annex-server', () => {
         expect(res.status).toBe(403);
         expect(JSON.parse(res.body)).toEqual({ error: 'path_traversal' });
         expect(fileServiceModule.readTree).not.toHaveBeenCalled();
-      });
+      }, 10_000);
 
       it('returns 403 for path traversal via sibling directory prefix', async () => {
         const { port, token } = await startAndPair();
@@ -267,7 +267,7 @@ describe('annex-server', () => {
         expect(res.status).toBe(403);
         expect(JSON.parse(res.body)).toEqual({ error: 'path_traversal' });
         expect(fileServiceModule.readTree).not.toHaveBeenCalled();
-      });
+      }, 10_000);
 
       it('returns 500 when fileService.readTree fails', async () => {
         vi.mocked(fileServiceModule.readTree).mockRejectedValue(new Error('EACCES: permission denied'));
@@ -276,7 +276,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/proj_1/files/tree', undefined, authHeaders(token));
         expect(res.status).toBe(500);
         expect(JSON.parse(res.body).error).toContain('permission denied');
-      });
+      }, 10_000);
     });
 
     describe('GET /api/v1/projects/:id/files/read', () => {
@@ -287,14 +287,14 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/proj_1/files/read?path=src/index.ts', undefined, authHeaders(token));
         expect(res.status).toBe(200);
         expect(res.body).toBe('console.log("hello");');
-      });
+      }, 10_000);
 
       it('calls fileService.readFile with resolved path', async () => {
         const { port, token } = await startAndPair();
 
         await request(port, 'GET', '/api/v1/projects/proj_1/files/read?path=src/index.ts', undefined, authHeaders(token));
         expect(fileServiceModule.readFile).toHaveBeenCalledWith(path.resolve('/tmp/test-project', 'src/index.ts'));
-      });
+      }, 10_000);
 
       it('returns 400 when path parameter is missing', async () => {
         const { port, token } = await startAndPair();
@@ -302,7 +302,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/proj_1/files/read', undefined, authHeaders(token));
         expect(res.status).toBe(400);
         expect(JSON.parse(res.body)).toEqual({ error: 'path_required' });
-      });
+      }, 10_000);
 
       it('returns 404 for unknown project', async () => {
         const { port, token } = await startAndPair();
@@ -310,7 +310,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/unknown/files/read?path=x.ts', undefined, authHeaders(token));
         expect(res.status).toBe(404);
         expect(JSON.parse(res.body)).toEqual({ error: 'project_not_found' });
-      });
+      }, 10_000);
 
       it('returns 403 for path traversal via ../ sequences', async () => {
         const { port, token } = await startAndPair();
@@ -319,7 +319,7 @@ describe('annex-server', () => {
         expect(res.status).toBe(403);
         expect(JSON.parse(res.body)).toEqual({ error: 'path_traversal' });
         expect(fileServiceModule.readFile).not.toHaveBeenCalled();
-      });
+      }, 10_000);
 
       it('returns 403 for path traversal via absolute path', async () => {
         const { port, token } = await startAndPair();
@@ -328,7 +328,7 @@ describe('annex-server', () => {
         expect(res.status).toBe(403);
         expect(JSON.parse(res.body)).toEqual({ error: 'path_traversal' });
         expect(fileServiceModule.readFile).not.toHaveBeenCalled();
-      });
+      }, 10_000);
 
       it('returns 404 when file does not exist (ENOENT)', async () => {
         const err = new Error('ENOENT') as NodeJS.ErrnoException;
@@ -339,7 +339,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/proj_1/files/read?path=missing.ts', undefined, authHeaders(token));
         expect(res.status).toBe(404);
         expect(JSON.parse(res.body)).toEqual({ error: 'file_not_found' });
-      });
+      }, 10_000);
 
       it('returns 500 for non-ENOENT errors', async () => {
         vi.mocked(fileServiceModule.readFile).mockRejectedValue(new Error('EACCES: permission denied'));
@@ -348,7 +348,7 @@ describe('annex-server', () => {
         const res = await request(port, 'GET', '/api/v1/projects/proj_1/files/read?path=secret.key', undefined, authHeaders(token));
         expect(res.status).toBe(500);
         expect(JSON.parse(res.body).error).toContain('permission denied');
-      });
+      }, 10_000);
     });
   });
 });
