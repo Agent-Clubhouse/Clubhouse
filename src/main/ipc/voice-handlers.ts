@@ -7,6 +7,8 @@
  *   offerSdp }), the only thing taken from it. Which backend, where it
  *   connects and with which key are main's own (voice-session-service). The
  *   answer is the SDP answer and session id, or a code and a scrubbed message.
+ * - The call's words: the window that started a session is sent the latest
+ *   turns, redacted, as they are heard, for its call screen.
  * - Stop, and the end of a session: the window that started a session hears
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
@@ -21,6 +23,7 @@ import {
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
 import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
+import { watchLiveTranscript } from '../services/voice/voice-call-log';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -118,18 +121,26 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
     if (changed.sessionId !== sessionId || sender.isDestroyed()) return;
     sender.send(IPC.VOICE.MODE_CHANGED, { sessionId: changed.sessionId, mode: changed.mode });
   });
+  // The words, to this window only. Sent on the next turn, like the end below, and so ahead of it.
+  let pageGone = false;
+  const offWords = watchLiveTranscript(sessionId, (turns) => {
+    setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
+  });
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
     off();
     offMode();
+    offWords();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
     setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
+    pageGone = true;
     offMode();
+    offWords();
     if (owner?.sessionId === sessionId) owner = null;
     void service.stopVoiceSession('window_closed', sessionId);
   });

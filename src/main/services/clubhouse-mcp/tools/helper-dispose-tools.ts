@@ -171,7 +171,7 @@ async function handOffLocked(homePath: string, callerId: string, ref: string, ho
     const found = await findOwnHelper(homePath, callerId, ref);
     if ('error' in found) return textResult(found.error, true);
     const { helper, helperPath } = found;
-    if (isDisposedAgent(helper)) return textResult(`${helper.name} was already disposed.`, true);
+    if (isDisposedAgent(helper)) return textResult(`${helper.name} was already disposed. Its inactive record is retained for helper history; it is excluded from the live helper list.`, true);
     if (how === 'merged' && !(await agentConfig.isSameProject(helperPath, homePath))) {
       return textResult(
         `${helper.name} is in another project and repository, so its branch can't be merged into yours. `
@@ -217,7 +217,7 @@ async function disposeLocked(homePath: string, callerId: string, ref: string, fo
     const elsewhere = !(await agentConfig.isSameProject(helperPath, homePath));
     const who = { id: helper.id, name: helper.name };
     if (isDisposedAgent(helper)) {
-      return jsonResult({ status: 'disposed', helper: who, message: `${helper.name} was already disposed.` });
+      return jsonResult({ status: 'disposed', helper: who, message: `${helper.name} was already disposed. Its inactive record is retained for helper history; it is excluded from the live helper list.` });
     }
 
     const policy = await getOrchestrationPolicy(homePath, callerId);

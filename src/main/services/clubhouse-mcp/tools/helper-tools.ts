@@ -59,7 +59,7 @@ import * as agentSystem from '../../agent-system';
 import { getAgentRuntime } from '../../agent-runtime';
 import { findGitCommonDir, getDefaultBranch, getGitInfo } from '../../git-service';
 import { withoutClubhouseOwnedChanges } from '../../clubhouse-owned-files';
-import { findParent, listAllHelpers, listHelpersEverywhere, type HelperEntry } from '../../helper-index';
+import { listAllHelpers, listHelpersEverywhere, type HelperEntry } from '../../helper-index';
 import { clearHelperSpawning, isHelperSpawning, markHelperSpawning, resetHelperSpawning } from '../../helper-activity';
 import * as projectStore from '../../project-store';
 import {
@@ -104,6 +104,7 @@ import {
 import { McpArgError, optionalString } from './validation';
 import { accessCeilingRefusal } from '../access-ceiling';
 import { _resetHelperDeliveryForTesting, deliverHelperUpdate, deliverNow } from './helper-delivery';
+import { deliverToOwner, keepForOwner, resolveFrom } from '../../helper-ownership/owner-delivery';
 import { checkHelperEffort, checkHelperModel } from '../../model-check';
 import { AUTO_CLI, autoOffRefusal, decideAutoPlan, evaluateAutoHelperWake, planHelperStart, readHelperAuto, startDecisionRecord, type AutoLoad, type StartPlan } from '../../helper-routing';
 import { commitAutoDecision, reservedLoad, settleAutoDecision } from '../../helper-auto-state';
@@ -297,9 +298,8 @@ function notifyOrchestrator(orchestratorId: string, text: string): void {
     : deliver();
   delivery.then((delivery) => {
     if (delivery === 'delivered') return;
-    appLog('core:mcp', 'warn', 'Helper update not delivered: the orchestrator is not running', {
-      meta: { orchestratorId, delivery },
-    });
+    // Asleep or stopping: the notice waits for its next wake rather than being lost.
+    keepForOwner(orchestratorId, { kind: 'message', text: `[Clubhouse] ${text}`, routed: [{ fromClubhouse: true, text }] });
   }).catch((err: unknown) => {
     // telemetry-exempt: logged; an undelivered update must not fail the start
     appLog('core:mcp', 'warn', 'Helper update not delivered', {
@@ -1623,19 +1623,21 @@ async function messageParent(agentId: string, args: Record<string, unknown>): Pr
   if (!registration || !self?.parentAgentId) {
     throw new HelperToolError('message_parent is only for helper agents, and you have no parent agent.');
   }
-  // The parent may be in another project (#2511).
-  const parent = (await findParent(registration.projectPath, self))?.config;
-  if (!parent || isDisposedAgent(parent)) throw new HelperToolError('Your parent agent no longer exists.');
-  // Batched with the parent's other helper updates (#2414).
-  const delivery = await deliverHelperUpdate(parent.id, `[FROM HELPER:${self.name} (${self.id})] ${text}`, {
-    sender: { agentId: self.id, name: self.name }, text,
+  // The parent may be in another project (#2511). One that is gone, or can't use
+  // Clubhouse tools, hands over to its own owner, and the Dispatcher at the top.
+  const owner = await resolveFrom(registration.projectPath, self);
+  if (!owner) throw new HelperToolError('Your parent agent no longer exists, and the Dispatcher is off, so nobody can take the message.');
+  // Batched with the owner's other helper updates (#2414); kept for its next wake while it sleeps.
+  const delivery = await deliverToOwner(owner.ownerId, {
+    kind: 'message', text: `[FROM HELPER:${self.name} (${self.id})] ${text}`,
+    routed: [{ sender: { agentId: self.id, name: self.name }, text }], helperId: self.id, helperName: self.name,
   });
-  if (delivery === 'stopping') {
-    throw new HelperToolError(`${parent.name} is shutting down, so the message was not delivered.`);
+  if (delivery === 'queued') {
+    appLog('core:mcp', 'info', 'message_parent: kept for a sleeping owner', { meta: { agentId, ownerId: owner.ownerId, length: text.length } });
+    return textResult(`${owner.ownerName} is asleep. Your message waits and reaches it when it wakes.`);
   }
-  if (delivery !== 'delivered') throw new HelperToolError(`${parent.name} is asleep, so the message was not delivered.`);
-  appLog('core:mcp', 'info', 'message_parent: delivered', { meta: { agentId, parentId: parent.id, length: text.length } });
-  return textResult(`Message sent to ${parent.name}.`);
+  appLog('core:mcp', 'info', 'message_parent: delivered', { meta: { agentId, parentId: owner.ownerId, length: text.length } });
+  return textResult(`Message sent to ${owner.ownerName}.`);
 }
 
 // ── list_projects (#2515) ────────────────────────────────────────────────

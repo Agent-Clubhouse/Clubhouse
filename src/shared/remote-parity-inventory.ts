@@ -730,6 +730,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "dispatcher:inspect-memory-page": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-memory-access": { kind: 'host-only', reason: 'Dispatcher debug inspector: maintainer decision on #3912 (Q2) limits it to this computer’s Dispatcher; its private instruction, skill and memory evidence has no Annex route.' },
   "dispatcher:inspect-helpers": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of controller generic helpers and scribes (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
+  "dispatcher:helper-summaries": { kind: 'remote', equivalent: { route: { method: 'GET', path: '/api/v1/projects/project/agents/agent/helpers' } }, reason: 'Helper ownership: the Dispatcher controller\u2019s helpers are listed through the same helper route on its folder project, each live helper carrying the same ownership state fields (state, since, taps, pendingTaps) from helperOwnershipStatus that the desktop Helpers row shows.' },
   "dispatcher:inspect-scribe-detail": { kind: 'host-only', reason: 'Dispatcher debug inspector: local preview-only inspection of one scribe’s brief, cursor, working notes, episodes and spend (#4757), strictly gated by assertDispatcherDebugOn() with no Annex route.' },
   // HOOK_SERVER
   // TELEMETRY_SETTINGS
@@ -771,6 +772,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "voice:stop-session": { kind: 'host-only', reason: 'Experimental voice: the window that started this computer\'s voice session ends it, by session id when it has one.' },
   "voice:session-ended": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it ended, with the reason.' },
   "voice:mode-changed": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it moved between active and standby, for the call screen.' },
+  "voice:transcript-changed": { kind: 'host-only', reason: 'Main-to-renderer words of this computer\'s live voice call, redacted, to the window that started it, for its call screen. Annex gets its own voice contract in a later slice.' },
   "voice:flag-changed": { kind: 'host-only', reason: 'Main-to-renderer notice that this computer\'s experimental voice flag was saved, on or off, so open windows show or hide voice.' },
   "voice:get-disclosure": { kind: 'host-only', reason: 'Experimental voice: whether this computer\'s person accepted the voice disclosure. Annex shows its own disclosure with its voice contract in a later slice.' },
   "voice:accept-disclosure": { kind: 'host-only', reason: 'Experimental voice: records that the person accepted the voice disclosure on this computer, as one boolean.' },
