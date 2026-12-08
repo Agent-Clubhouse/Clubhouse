@@ -27,6 +27,8 @@ import { appLog } from './log-service';
 import type { VoiceBackend } from './voice/backend';
 import { GptLiveVoiceSession } from './voice/gpt-live-backend';
 import { createLiveSession, type LiveSocket } from './voice/live-session';
+import { redactLiveText } from './voice/live-redaction';
+import type { VoiceCallLog } from '../../shared/voice-call-log';
 import { VoiceApiKey } from './voice/voice-credentials';
 import { createAnnexVoiceBroker } from './annex-voice-broker';
 
@@ -83,10 +85,22 @@ function gptLiveOverFakes(): VoiceBackend {
   };
 }
 
+/** Everything handed to the host's call log, to show the key and SDP never reach it. */
+const stored: unknown[] = [];
+const callLog: VoiceCallLog = {
+  begin: async (...args) => { stored.push(args); },
+  append: async (...args) => { stored.push(args); },
+  finish: async (...args) => { stored.push(args); return { status: 'written', cardMessageId: null }; },
+  record: async () => null,
+  turns: async () => null,
+};
+
 function broker(events: VoiceBrokerEvent[]) {
   return createAnnexVoiceBroker({
     authorize: () => 'ok',
     emit: (_to, event) => { events.push(event); },
+    callLog,
+    redact: (text) => redactLiveText(text),
     backend: gptLiveOverFakes(),
     callsAllowed: () => true,
     hasKey: () => true,
@@ -132,13 +146,20 @@ describe('the phone voice broker over the real GPT-Live session code', () => {
     expectClean(started, 'start answer');
 
     sockets[0].socket.server({ type: 'session.input_transcript.delta', event_id: 'e1', delta: 'hello' });
+    // Someone reads a key aloud: the turn is redacted before the call log stores it.
+    sockets[0].socket.server({ type: 'session.output_transcript.delta', event_id: 'e3', delta: `the key is ${KEY}` });
     sockets[0].socket.server({ type: 'error', event_id: 'e2', error: { code: 'bad', message: `key ${KEY} and ${OFFER}` } });
     const sessionId = (started.body as { sessionId: string }).sessionId;
     expect(sessionId).not.toContain('sess_1');
     expect(await b.hangUp(PHONE, { sessionId })).toEqual({ status: 200, body: { ended: true } });
 
-    expect(events.map((e) => e.type)).toEqual(['voice.transcript', 'voice.ended']);
-    expectClean(events, 'events');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events.map((e) => e.type)).toEqual(['voice.transcript', 'voice.transcript', 'voice.ended', 'voice.summary_ready']);
+    // The live transcript event is the caller's own conversation and goes as said; only stored text is redacted.
+    expectClean(events.filter((e) => e.type !== 'voice.transcript'), 'events');
+    expect(stored.length).toBeGreaterThanOrEqual(4);
+    expectClean(stored, 'the call log');
+    expect(JSON.stringify(stored)).not.toContain(SDP_MARK);
     expect(JSON.stringify(events)).not.toContain(SDP_MARK);
     const logged = vi.mocked(appLog).mock.calls;
     expectClean(logged, 'log lines');

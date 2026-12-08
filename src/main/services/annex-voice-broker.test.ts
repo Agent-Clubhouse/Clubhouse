@@ -22,7 +22,8 @@ import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
 import type { VoiceDayUsage } from './voice/usage';
 import { FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
-import type { VoiceBrokerAuth, VoiceBrokerCaller } from '../../shared/voice-broker';
+import type { VoiceBrokerAuth, VoiceBrokerCaller, VoiceBrokerEndReason } from '../../shared/voice-broker';
+import type { VoiceCallLog, VoiceCallRecord, VoiceCallTurn } from '../../shared/voice-call-log';
 import {
   VOICE_BROKER_LIMITS, brokerInstructions, createAnnexVoiceBroker, isBrokerOfferSdp,
   type AnnexVoiceBrokerDeps,
@@ -59,7 +60,8 @@ async function advance(ms: number) {
   clock.now = until;
   await flush();
 }
-async function flush() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
+/** Let queued promise chains (the call log's ordered writes and cleanup) run. */
+async function flush() { for (let i = 0; i < 50; i++) await Promise.resolve(); }
 
 /** A Dispatcher port that can't answer anything, with an event source. */
 function fakePort() {
@@ -86,6 +88,7 @@ interface Env {
   port: ReturnType<typeof fakePort>;
   busy: { check: (() => boolean) | null };
   bridges: Array<{ stopped: boolean }>;
+  callLog: ReturnType<typeof fakeCallLog>;
 }
 
 let ids = 0;
@@ -97,6 +100,7 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
   const port = fakePort();
   const busy: Env['busy'] = { check: null };
   const bridges: Env['bridges'] = [];
+  const callLog = fakeCallLog();
   const create = vi.fn(async () => {
     const s = new FakeVoiceSession(`live_${sessions.length + 1}`, `v=0\r\nanswer-${sessions.length + 1}`);
     sessions.push(s);
@@ -127,9 +131,38 @@ function setup(over: Partial<AnnexVoiceBrokerDeps> = {}, realBridge = false): En
     setTimer,
     clearTimer,
     newSessionId: () => `vb_${(++ids).toString(16).padStart(32, '0')}`,
+    callLog: callLog.log,
     ...over,
+    // The silence timeout is off unless a test sets it, so time can pass in the other tests without pings.
+    limits: { silenceMs: Number.MAX_SAFE_INTEGER, ...over.limits },
   });
-  return { broker, sessions, events, create, flags, auth, port, busy, bridges };
+  return { broker, sessions, events, create, flags, auth, port, busy, bridges, callLog };
+}
+
+/** The host call log, in memory: one record and turn list per session. */
+function fakeCallLog() {
+  const records = new Map<string, VoiceCallRecord & { chainId: string }>();
+  const turns = new Map<string, VoiceCallTurn[]>();
+  const control = { finish: async (): Promise<'written' | 'unavailable'> => 'written' };
+  const log = {
+    begin: vi.fn(async (id: string, info: { owner: VoiceBrokerCaller; chainId: string; startedAt: string }) => {
+      if (!records.has(id)) records.set(id, { owner: info.owner, chainId: info.chainId, status: 'pending' });
+      if (!turns.has(id)) turns.set(id, []);
+    }),
+    append: vi.fn(async (id: string, turn: VoiceCallTurn) => { turns.get(id)?.push(turn); }),
+    finish: vi.fn(async (id: string, ending: { endedAt: string; endReason: VoiceBrokerEndReason }) => {
+      const status = await control.finish();
+      const r = records.get(id);
+      if (r) Object.assign(r, { status, endedAt: ending.endedAt, endReason: ending.endReason, ...(status === 'written' && { summary: `Summary of ${(turns.get(id) ?? []).length} turns.` }) });
+      return { status, cardMessageId: `card-${id}` };
+    }),
+    record: vi.fn(async (id: string) => records.get(id) ?? null),
+    turns: vi.fn(async (id: string, offset: number, limit: number) => {
+      const all = turns.get(id);
+      return all ? { turns: all.slice(offset, offset + limit), total: all.length } : null;
+    }),
+  } satisfies VoiceCallLog;
+  return { log, records, turns, control };
 }
 
 const ended = (env: Env) => env.events.filter((e) => e.event.type === 'voice.ended').map((e) => e.event);
@@ -765,5 +798,317 @@ describe('nothing sensitive in logs, results or events', () => {
       expect(JSON.stringify(refused), mark).not.toContain(mark);
       expect(JSON.stringify(env.events.map((e) => e.event)), mark).not.toContain(mark);
     }
+  });
+});
+
+const summaryReady = (env: Env) => env.events.filter((e) => e.event.type === 'voice.summary_ready').map((e) => e.event);
+
+describe('the call log: one writer, one cleanup per ending', () => {
+  it('begins a log for the caller, saves turns by speaker as they are said, redacted, and runs one cleanup at the end', async () => {
+    const env = setup({ redact: (t) => t.replace(/sk-[A-Za-z0-9]+/g, '<redacted>') });
+    const { sessionId } = await okStart(env);
+    expect(env.callLog.log.begin).toHaveBeenCalledWith(sessionId, { owner: PHONE, chainId: sessionId, startedAt: new Date(START_MS).toISOString() });
+    const s = env.sessions[0];
+    s.hear('my key is ');
+    s.hear('sk-SECRET123');
+    s.delegate('d1');
+    s.say('Checking.');
+    s.say(' Done.');
+    s.hear('thanks');
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    expect(env.callLog.turns.get(sessionId)?.map((t) => [t.speaker, t.text])).toEqual([
+      ['person', 'my key is <redacted>'], ['voice', 'Checking. Done.'], ['person', 'thanks'],
+    ]);
+    expect(env.callLog.log.finish).toHaveBeenCalledTimes(1);
+    expect(env.callLog.log.finish).toHaveBeenCalledWith(sessionId, { endedAt: new Date(START_MS).toISOString(), endReason: 'hangup' });
+    // It names the chat message holding the summary card, which the call log updated in place.
+    expect(summaryReady(env)).toEqual([{ type: 'voice.summary_ready', sessionId, messageId: `card-${sessionId}` }]);
+    // voice.ended comes first, summary_ready after the cleanup.
+    expect(env.events.map((e) => e.event.type).slice(-2)).toEqual(['voice.ended', 'voice.summary_ready']);
+  });
+
+  it.each([
+    ['hang-up', async (env: Env, id: string) => { await env.broker.hangUp(PHONE, { sessionId: id }); }],
+    ['the lifetime cap', async () => { await advance(VOICE_BROKER_LIMITS.lifetimeMs); }],
+    ['a provider end', async (env: Env) => { env.sessions[0].end('provider_ended'); }],
+    ['revocation', async (env: Env) => { await env.broker.onDeviceRevoked('phone-a'); }],
+    ['app quit', async (env: Env) => { await env.broker.dispose(); }],
+  ])('runs the same cleanup once after %s', async (_label, finish) => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    await finish(env, sessionId);
+    await flush();
+    expect(env.callLog.log.finish).toHaveBeenCalledTimes(1);
+    expect(env.callLog.log.finish.mock.calls[0][0]).toBe(sessionId);
+    expect(summaryReady(env)).toEqual([{ type: 'voice.summary_ready', sessionId, messageId: `card-${sessionId}` }]);
+  });
+
+  it('a resume chain keeps its chain id, and each session gets its own cleanup', async () => {
+    const env = setup();
+    const a = await okStart(env);
+    const b = await okStart(env, PHONE, { resumeOf: a.sessionId });
+    await flush();
+    expect(env.callLog.log.begin.mock.calls.map((c) => [c[0], c[1].chainId])).toEqual([[a.sessionId, a.sessionId], [b.sessionId, a.sessionId]]);
+    expect(env.callLog.log.finish.mock.calls.map((c) => [c[0], c[1].endReason])).toEqual([[a.sessionId, 'replaced']]);
+  });
+
+  it('a cleanup that fails sends no summary_ready, logs its kind only, and the caller reads pending', async () => {
+    const env = setup();
+    env.callLog.control.finish = async () => { throw new Error('summary helper said sk-LEAK'); };
+    const { sessionId } = await okStart(env);
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    expect(summaryReady(env)).toEqual([]);
+    expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('sk-LEAK');
+    expect((await env.broker.summary(PHONE, { sessionId })).body).toEqual({ sessionId, status: 'pending' });
+  });
+
+  it('a call-log write that fails does not end the call', async () => {
+    const env = setup();
+    env.callLog.log.append.mockRejectedValue(new Error('disk full'));
+    const { sessionId } = await okStart(env);
+    env.sessions[0].hear('one');
+    env.sessions[0].say('two');
+    await flush();
+    expect(env.broker.liveSessionIds()).toEqual([sessionId]);
+  });
+
+  it('splits a turn that reaches the per-turn cap', async () => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    env.sessions[0].hear('a'.repeat(3_000));
+    env.sessions[0].hear('b'.repeat(3_000));
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    const saved = env.callLog.turns.get(sessionId) ?? [];
+    expect(saved.length).toBe(1);
+    expect(saved[0].text.length).toBe(4_000);
+    expect(saved[0].text.endsWith('…')).toBe(true);
+  });
+});
+
+describe('catalog availability (advisory)', () => {
+  it('reads enabled with no reasons when everything is on', () => {
+    const env = setup({ dispatcherId: () => 'disp-1', voiceEnabled: () => true });
+    expect(env.broker.availability(PHONE)).toEqual({
+      status: 200,
+      body: { dispatcherId: 'disp-1', voice: {
+        enabled: true, provider: 'Test Voice', providerAvailable: true, allowPairedCalls: true, disclosureVersion: VOICE_DISCLOSURE_VERSION, reasons: [],
+      } },
+    });
+  });
+
+  it('names every reason, computed fresh on each read', () => {
+    const flags = { voice: true };
+    const env = setup({ voiceEnabled: () => flags.voice });
+    env.flags.voice = false;
+    env.flags.key = false;
+    env.port.port.available.mockReturnValue(false);
+    env.auth.set('phone-a/pair-1', 'not_allowed');
+    expect((env.broker.availability(PHONE).body as { voice: { reasons: string[]; enabled: boolean } }).voice)
+      .toMatchObject({ enabled: false, reasons: ['calls_from_devices_off', 'key_missing', 'dispatcher_off', 'not_allowed'] });
+    flags.voice = false;
+    expect((env.broker.availability(PHONE).body as { voice: { reasons: string[] } }).voice.reasons[0]).toBe('voice_off');
+  });
+
+  it('tells an unpaired caller nothing', () => {
+    const env = setup();
+    env.auth.set('phone-a/pair-1', 'not_paired');
+    expect(env.broker.availability(PHONE)).toEqual({ status: 401, body: { code: 'not_paired', message: VOICE_BROKER_REFUSAL_TEXT.not_paired } });
+  });
+
+  it('is advisory: a start still enforces everything', async () => {
+    const env = setup({ voiceEnabled: () => true });
+    expect((env.broker.availability(PHONE).body as { voice: { enabled: boolean } }).voice.enabled).toBe(true);
+    env.flags.key = false;
+    expect(codeOf(await env.broker.start(PHONE, startBody()))).toBe('key_missing');
+  });
+});
+
+describe('heartbeat and media observation', () => {
+  it('ends a call with hangup after 60 s with no ping and no media', async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    await advance(60_000);
+    expect(ended(env)).toEqual([]);
+    await advance(VOICE_BROKER_LIMITS.recheckMs);
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+    expect(env.sessions[0].closeCalls).toBe(1);
+  });
+
+  it('keeps a call whose caller pings, or whose media is active (a suspended caller)', async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    await okStart(env);
+    for (let i = 0; i < 8; i++) { await advance(15_000); env.broker.heartbeat(PHONE); }
+    for (let i = 0; i < 8; i++) { await advance(15_000); env.sessions[0].hear('still talking '); }
+    expect(ended(env)).toEqual([]);
+  });
+
+  it("ignores another device's or pairing's ping", async () => {
+    const env = setup({ limits: { silenceMs: 60_000 } });
+    const { sessionId } = await okStart(env);
+    for (let i = 0; i < 6; i++) { await advance(15_000); env.broker.heartbeat(OTHER_PHONE); env.broker.heartbeat(REPAIRED); }
+    expect(ended(env)).toEqual([{ type: 'voice.ended', sessionId, reason: 'hangup' }]);
+  });
+});
+
+describe('after-call retrieval: the caller\'s own calls only', () => {
+  async function endedCall(env: Env, words = 3) {
+    const { sessionId } = await okStart(env);
+    for (let i = 0; i < words; i++) {
+      env.sessions.at(-1)?.hear(`person ${i}`);
+      env.sessions.at(-1)?.say(`voice ${i}`);
+    }
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    return sessionId;
+  }
+
+  it('reads its summary and transcript', async () => {
+    const env = setup();
+    const sessionId = await endedCall(env, 1);
+    expect(await env.broker.summary(PHONE, { sessionId })).toEqual({
+      status: 200,
+      body: { sessionId, status: 'written', summary: 'Summary of 2 turns.', endedAt: new Date(START_MS).toISOString(), endReason: 'hangup' },
+    });
+    expect(await env.broker.transcript(PHONE, { sessionId })).toEqual({
+      status: 200,
+      body: { sessionId, turns: [
+        { at: new Date(START_MS).toISOString(), speaker: 'person', text: 'person 0' },
+        { at: new Date(START_MS).toISOString(), speaker: 'voice', text: 'voice 0' },
+      ] },
+    });
+  });
+
+  it('reads pending while the call is on', async () => {
+    const env = setup();
+    const { sessionId } = await okStart(env);
+    expect((await env.broker.summary(PHONE, { sessionId })).body).toEqual({ sessionId, status: 'pending' });
+  });
+
+  it("answers another device's, another pairing's, an unknown and an archived id alike: session_gone", async () => {
+    const env = setup();
+    env.auth.set('phone-a/pair-2', 'ok');
+    const sessionId = await endedCall(env);
+    const archived = await endedCall(env);
+    env.callLog.records.delete(archived);
+    env.callLog.turns.delete(archived);
+    const gone = { status: 410, body: { code: 'session_gone', message: VOICE_BROKER_REFUSAL_TEXT.session_gone } };
+    for (const [caller, id] of [[OTHER_PHONE, sessionId], [REPAIRED, sessionId], [PHONE, `vb_${'c'.repeat(32)}`], [PHONE, archived]] as const) {
+      expect(await env.broker.summary(caller, { sessionId: id })).toEqual(gone);
+      expect(await env.broker.transcript(caller, { sessionId: id })).toEqual(gone);
+    }
+    // Every one of them was looked up the same way.
+    expect(env.callLog.log.record).toHaveBeenCalledTimes(8);
+  });
+
+  it('checks pairing first, before any lookup', async () => {
+    const env = setup();
+    const sessionId = await endedCall(env);
+    env.auth.set('phone-a/pair-1', 'not_paired');
+    env.callLog.log.record.mockClear();
+    expect(codeOf(await env.broker.summary(PHONE, { sessionId }))).toBe('not_paired');
+    expect(codeOf(await env.broker.transcript(PHONE, { sessionId }))).toBe('not_paired');
+    expect(env.callLog.log.record).not.toHaveBeenCalled();
+  });
+
+  it('keeps the transcript readable when the summary is unavailable', async () => {
+    const env = setup();
+    env.callLog.control.finish = async () => 'unavailable';
+    const sessionId = await endedCall(env, 1);
+    expect(summaryReady(env)).toEqual([{ type: 'voice.summary_ready', sessionId, messageId: `card-${sessionId}` }]);
+    expect((await env.broker.summary(PHONE, { sessionId })).body).toMatchObject({ sessionId, status: 'unavailable' });
+    expect(((await env.broker.transcript(PHONE, { sessionId })).body as { turns: unknown[] }).turns).toHaveLength(2);
+  });
+
+  it('redacts again on read and bounds the summary', async () => {
+    const env = setup({ redact: (t) => t.replace(/sk-[A-Za-z0-9]+/g, '<redacted>') });
+    const sessionId = await endedCall(env, 1);
+    const record = env.callLog.records.get(sessionId);
+    if (record) record.summary = `sk-STORED ${'s'.repeat(9_000)}`;
+    env.callLog.turns.get(sessionId)?.push({ at: new Date(START_MS).toISOString(), speaker: 'voice', text: 'stored sk-OLD' });
+    const s = (await env.broker.summary(PHONE, { sessionId })).body as { summary: string };
+    expect(s.summary.startsWith('<redacted> ')).toBe(true);
+    expect(s.summary).toHaveLength(8_000);
+    const page = (await env.broker.transcript(PHONE, { sessionId })).body as { turns: Array<{ text: string }> };
+    expect(page.turns.at(-1)?.text).toBe('stored <redacted>');
+  });
+
+  it.each([{}, { sessionId: 'nope' }, { sessionId: `vb_${'0'.repeat(32)}`, extra: 1 }, { sessionId: `vb_${'0'.repeat(32)}`, cursor: 5 }])(
+    'refuses a malformed read %j as bad_request', async (body) => {
+      const env = setup();
+      expect(codeOf(await env.broker.transcript(PHONE, body))).toBe('bad_request');
+    },
+  );
+});
+
+describe('transcript paging', () => {
+  /** A finished call with these stored turns. */
+  async function storedCall(env: Env, texts: string[]) {
+    const { sessionId } = await okStart(env);
+    await env.broker.hangUp(PHONE, { sessionId });
+    await flush();
+    const at = new Date(START_MS).toISOString();
+    env.callLog.turns.set(sessionId, texts.map((text, i) => ({ at, speaker: i % 2 ? 'voice' : 'person', text })));
+    return sessionId;
+  }
+  const page = async (env: Env, body: Record<string, unknown>) => (await env.broker.transcript(PHONE, body)).body as { turns: Array<{ text: string }>; nextCursor?: string };
+
+  it('caps a page at 200 turns and walks every turn once with the cursor', async () => {
+    const env = setup();
+    const sessionId = await storedCall(env, Array.from({ length: 450 }, (_, i) => `t${i}`));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const p = await page(env, { sessionId, ...(cursor && { cursor }) });
+      expect(p.turns.length).toBeLessThanOrEqual(200);
+      seen.push(...p.turns.map((t) => t.text));
+      cursor = p.nextCursor;
+      pages++;
+    } while (cursor && pages < 10);
+    expect(pages).toBe(3);
+    expect(seen).toEqual(Array.from({ length: 450 }, (_, i) => `t${i}`));
+  });
+
+  it('keeps a page within 64 KB of UTF-8 JSON, whole turns only, and cuts a stored turn over 4,000 characters with a marker', async () => {
+    const env = setup();
+    // 3-byte characters: 4,000 of them are 12 KB of UTF-8.
+    const sessionId = await storedCall(env, Array.from({ length: 30 }, () => '€'.repeat(5_000)));
+    const first = await page(env, { sessionId });
+    const bytes = Buffer.byteLength(JSON.stringify({ sessionId, ...first }));
+    expect(bytes).toBeLessThanOrEqual(64 * 1024);
+    expect(first.turns.length).toBe(5);
+    for (const t of first.turns) {
+      expect(t.text).toHaveLength(4_000);
+      expect(t.text.endsWith('…')).toBe(true);
+    }
+    const second = await page(env, { sessionId, cursor: first.nextCursor });
+    expect(second.turns.length).toBe(5);
+  });
+
+  it("binds a cursor to its session, device and pairing: another session's cursor reads as expired", async () => {
+    const env = setup({ limits: { startsPerMinute: 10 } });
+    const a = await storedCall(env, Array.from({ length: 250 }, (_, i) => `a${i}`));
+    const b = await storedCall(env, Array.from({ length: 250 }, (_, i) => `b${i}`));
+    const cursor = (await page(env, { sessionId: a })).nextCursor;
+    expect(cursor).toBeTruthy();
+    expect(codeOf(await env.broker.transcript(PHONE, { sessionId: b, cursor }))).toBe('cursor_expired');
+  });
+
+  it('expires a cursor after 10 minutes, and refuses a tampered one', async () => {
+    const env = setup();
+    const sessionId = await storedCall(env, Array.from({ length: 250 }, (_, i) => `t${i}`));
+    const cursor = (await page(env, { sessionId })).nextCursor ?? '';
+    const [offset, expires, mac] = cursor.split('.');
+    expect(codeOf(await env.broker.transcript(PHONE, { sessionId, cursor: `0.${expires}.${mac}` }))).toBe('cursor_expired');
+    expect(codeOf(await env.broker.transcript(PHONE, { sessionId, cursor: `${offset}.${Number(expires) + 1}.${mac}` }))).toBe('cursor_expired');
+    expect(codeOf(await env.broker.transcript(PHONE, { sessionId, cursor: 'garbage' }))).toBe('bad_request');
+    expect((await env.broker.transcript(PHONE, { sessionId, cursor })).status).toBe(200);
+    await advance(10 * 60_000 + 1);
+    expect(await env.broker.transcript(PHONE, { sessionId, cursor })).toEqual({
+      status: 410, body: { code: 'cursor_expired', message: VOICE_BROKER_REFUSAL_TEXT.cursor_expired },
+    });
   });
 });

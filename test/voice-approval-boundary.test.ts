@@ -29,6 +29,8 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/shared/voice',
   // The phone broker's wire contract (types, limits and fixed refusals).
   'src/shared/voice-broker',
+  // The host call log's interface: the broker hands it turns and asks for the one cleanup. Types only.
+  'src/shared/voice-call-log',
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
@@ -119,7 +121,9 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 };
 
 /** Every member of the broker's API, the whole surface the Annex server wires. */
-const BROKER_MEMBERS = ['dispose', 'hangUp', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start'];
+const BROKER_MEMBERS = [
+  'availability', 'dispose', 'hangUp', 'heartbeat', 'liveSessionIds', 'onDeviceRevoked', 'onSuspend', 'recheck', 'renegotiate', 'start', 'summary', 'transcript',
+];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
 const PORT_MEMBERS = ['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
@@ -271,7 +275,7 @@ describe('the port and the waiting count export only what voice needs', () => {
     expect(members).toEqual(PORT_MEMBERS);
   });
 
-  it('the phone broker exposes only start, renegotiate, hang-up and ending calls: none answers anything', async () => {
+  it('the phone broker exposes only start, renegotiate, hang-up, after-call reads, a heartbeat and ending calls: none answers anything', async () => {
     const [result] = await exportsScan.lintFiles([path.join(root, BROKER)]);
     expect(result.fatalErrorCount).toBe(0);
     const members = result.messages.filter((m) => m.ruleId === 'voice-exports/members').map((m) => m.message.slice('member:'.length)).sort();

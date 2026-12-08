@@ -90,6 +90,8 @@ export const VOICE_BROKER_REFUSAL_CODES = [
   'dispatcher_off',
   /** The backend refused or failed. Its own text is never passed on. */
   'failed',
+  /** A transcript cursor that expired (or wasn't this caller's). Start the transcript again without one. */
+  'cursor_expired',
 ] as const;
 export type VoiceBrokerRefusalCode = (typeof VOICE_BROKER_REFUSAL_CODES)[number];
 
@@ -109,6 +111,7 @@ export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, 
   replayed: 'That voice start was already used.',
   dispatcher_off: 'Turn on the Dispatcher on this computer to talk with it.',
   failed: "Voice couldn't start.",
+  cursor_expired: 'That transcript page expired. Read the transcript again from the start.',
 });
 
 /** The HTTP status for each refusal. */
@@ -127,6 +130,7 @@ export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode
   replayed: 409,
   dispatcher_off: 409,
   failed: 502,
+  cursor_expired: 410,
 });
 
 /**
@@ -215,7 +219,112 @@ export type VoiceBrokerEvent =
    * answers it. Only the agent's id: never the question or its options.
    */
   | { type: 'voice.attention'; sessionId: string; kind: 'approval'; agentId: string }
-  | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason };
+  | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason }
+  /**
+   * The host's cleanup finished: the summary is written, or marked
+   * unavailable. GET …/summary for it. A caller that missed it (asleep,
+   * reconnecting) does a bounded GET instead; nothing is resubmitted.
+   * `messageId` is the Dispatcher chat message holding the call's summary
+   * card, updated in place.
+   */
+  | { type: 'voice.summary_ready'; sessionId: string; messageId?: string };
+
+/** Why a Dispatcher can't take a call from this caller right now. Advisory. */
+export const VOICE_BROKER_UNAVAILABLE_REASONS = [
+  /** The voice flag is off on the host. */
+  'voice_off',
+  /** The host's "Allow calls from paired devices" is off. */
+  'calls_from_devices_off',
+  /** The host has no voice key set. */
+  'key_missing',
+  /** The host's Dispatcher is off. */
+  'dispatcher_off',
+  /** Paired, but this device has no voice grant. */
+  'not_allowed',
+] as const;
+export type VoiceBrokerUnavailableReason = (typeof VOICE_BROKER_UNAVAILABLE_REASONS)[number];
+
+/**
+ * The per-Dispatcher block of GET /api/v1/mobile/voice/catalog, computed on
+ * the host and read fresh each time: never a flag the caller keeps. ADVISORY
+ * only; POST …/session enforces everything again. The providers and voices
+ * part of the catalog comes from the host's voice settings, not from here.
+ */
+export interface VoiceBrokerAvailability {
+  dispatcherId: string | null;
+  voice: {
+    /** No reason applies: a start would get past the host's checks. */
+    enabled: boolean;
+    /** The backend's name, as its maker writes it. */
+    provider: string;
+    /** The host has the backend's key. */
+    providerAvailable: boolean;
+    /** The host's "Allow calls from paired devices". */
+    allowPairedCalls: boolean;
+    /**
+     * The disclosure version a start must send. A caller whose person
+     * accepted an older one shows disclosure_required itself.
+     */
+    disclosureVersion: number;
+    reasons: VoiceBrokerUnavailableReason[];
+  };
+}
 
 /** A transcript delta longer than this is cut before it is sent. */
 export const VOICE_BROKER_DELTA_MAX_CHARS = 4_000;
+
+/** Where a call's summary is. */
+export type VoiceBrokerSummaryStatus = 'pending' | 'written' | 'unavailable';
+
+/** GET …/session/{id}/summary. */
+export interface VoiceBrokerSummaryAnswer {
+  sessionId: string;
+  status: VoiceBrokerSummaryStatus;
+  /** With 'written'. At most VOICE_BROKER_SUMMARY_MAX_CHARS, redacted. */
+  summary?: string;
+  /** ISO 8601 UTC, once the call has ended. */
+  endedAt?: string;
+  endReason?: VoiceBrokerEndReason;
+}
+
+/** One transcript turn: consecutive words from one speaker. */
+export interface VoiceBrokerTranscriptTurn {
+  /** When the turn began, ISO 8601 UTC. */
+  at: string;
+  speaker: 'person' | 'voice';
+  /** Redacted, at most VOICE_BROKER_TURN_MAX_CHARS. */
+  text: string;
+}
+
+/** GET …/session/{id}/transcript?cursor=. */
+export interface VoiceBrokerTranscriptPage {
+  sessionId: string;
+  turns: VoiceBrokerTranscriptTurn[];
+  /**
+   * Opaque. Bound to this session, device and pairing incarnation, and
+   * expires after VOICE_BROKER_CURSOR_TTL_MS. Absent on the last page.
+   */
+  nextCursor?: string;
+}
+
+/** Transcript page caps. */
+export const VOICE_BROKER_PAGE_MAX_TURNS = 200;
+export const VOICE_BROKER_PAGE_MAX_BYTES = 64 * 1024;
+export const VOICE_BROKER_TURN_MAX_CHARS = 4_000;
+export const VOICE_BROKER_SUMMARY_MAX_CHARS = 8_000;
+export const VOICE_BROKER_CURSOR_TTL_MS = 10 * 60_000;
+/** Longest cursor the host accepts. */
+export const VOICE_BROKER_CURSOR_MAX_CHARS = 512;
+
+/**
+ * Heartbeat, over the existing paired Annex event connection (no endpoint
+ * of its own): the caller pings at least this often while a call is on…
+ */
+export const VOICE_BROKER_HEARTBEAT_MS = 15_000;
+/**
+ * …and the host ends the call (voice.ended hangup) after this long with no
+ * ping AND no media activity from the backend. Background suspension or a
+ * network blip shorter than this keeps the call; past it, a resume within
+ * the resume window picks it up.
+ */
+export const VOICE_BROKER_SILENCE_MS = 60_000;

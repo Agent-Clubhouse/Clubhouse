@@ -47,19 +47,23 @@
  * re-paired or revoked. It is not the TCP/TLS connection: a phone that
  * switches networks reconnects with the same pairing and keeps its session.
  */
-import { randomBytes } from 'crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { appLog } from './log-service';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
   voiceBrokerRefusal,
-  type VoiceBrokerAuth, type VoiceBrokerCaller, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
+  type VoiceBrokerAuth, type VoiceBrokerAvailability, type VoiceBrokerCaller, type VoiceBrokerUnavailableReason, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
   type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
-  type VoiceBrokerStartAnswer,
+  type VoiceBrokerStartAnswer, type VoiceBrokerSummaryAnswer, type VoiceBrokerTranscriptPage, type VoiceBrokerTranscriptTurn,
+  VOICE_BROKER_CURSOR_MAX_CHARS, VOICE_BROKER_CURSOR_TTL_MS, VOICE_BROKER_END_REASONS, VOICE_BROKER_PAGE_MAX_BYTES, VOICE_BROKER_PAGE_MAX_TURNS,
+  VOICE_BROKER_SILENCE_MS, VOICE_BROKER_SUMMARY_MAX_CHARS, VOICE_BROKER_TURN_MAX_CHARS,
 } from '../../shared/voice-broker';
+import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
+import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
 import { selectedVoiceBackend } from './voice/voice-backends';
-import { isRemoteVoiceCallsAllowed, resolveVoiceKey } from './voice/voice-credentials';
+import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
@@ -83,6 +87,8 @@ export interface VoiceBrokerLimits {
   recheckMs: number;
   /** clientSessionIds remembered per device; the oldest go first past this. */
   replayMemory: number;
+  /** No ping from the caller and no media activity this long ends the call (hangup). */
+  silenceMs: number;
 }
 
 export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
@@ -95,6 +101,7 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   resumesPerChain: 5,
   recheckMs: 15_000,
   replayMemory: 10_000,
+  silenceMs: VOICE_BROKER_SILENCE_MS,
 });
 
 export interface AnnexVoiceBrokerDeps {
@@ -108,6 +115,14 @@ export interface AnnexVoiceBrokerDeps {
    * pairing incarnation is the one given. Drop it otherwise.
    */
   emit(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void;
+  /** The host's call log: the one writer of transcripts, memory pages and summaries. */
+  callLog: VoiceCallLog;
+  /**
+   * The host's voice redaction, applied to every turn before it is stored and
+   * again to whatever is read back. Production: redactLiveText from
+   * voice/live-redaction (secrets, keys, SDP). Default: secret values only.
+   */
+  redact?: (text: string) => string;
   /** The rest are fixed in production; tests stand in. */
   /**
    * This host's Dispatcher's display name, which the voice uses for itself.
@@ -117,6 +132,10 @@ export interface AnnexVoiceBrokerDeps {
   backend?: VoiceBackend;
   /** The voice flag and the host's "Allow calls from paired devices" are both on. */
   callsAllowed?: () => boolean;
+  /** The voice flag alone, for the catalog's reasons. */
+  voiceEnabled?: () => boolean;
+  /** This host's Dispatcher's id, for the catalog. Production: getDispatcherAgentId(). */
+  dispatcherId?: () => string | null;
   /** Whether a key is set. Only presence: the broker never reads the key. */
   hasKey?: () => boolean;
   dispatcherPort?: () => VoiceDispatcherPort;
@@ -142,6 +161,17 @@ export interface AnnexVoiceBroker {
   renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>>;
   /** DELETE /api/v1/mobile/voice/session/{id}, with the path's id as body.sessionId. */
   hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerHangUpAnswer>>;
+  /** GET /api/v1/mobile/voice/session/{id}/summary, with the path's id as body.sessionId. */
+  summary(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerSummaryAnswer>>;
+  /** GET /api/v1/mobile/voice/session/{id}/transcript?cursor=, as body {sessionId, cursor?}. */
+  transcript(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerTranscriptPage>>;
+  /** The per-Dispatcher block of GET /api/v1/mobile/voice/catalog. Advisory; computed fresh. */
+  availability(caller: VoiceBrokerCaller): VoiceBrokerResult<VoiceBrokerAvailability>;
+  /**
+   * The device was heard from on its paired event connection (its voice
+   * ping, or any authenticated request). Not a route of its own.
+   */
+  heartbeat(caller: VoiceBrokerCaller): void;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
   onDeviceRevoked(deviceId: string): Promise<void>;
   /** This host is going to sleep: every call ends. */
@@ -174,6 +204,15 @@ interface Call {
   meter: VoiceUsageMeter | null;
   lifetimeTimer: unknown;
   offs: Array<() => void>;
+  /** The first session of its resume chain. */
+  chainId: string;
+  /** Last ping from the caller, and last sign of media from the backend (wall ms). */
+  lastPing: number;
+  lastMedia: number;
+  /** The turn being said, not yet handed to the call log. */
+  turn: { at: string; speaker: 'person' | 'voice'; text: string } | null;
+  /** Call-log writes for this call, in order. */
+  logged: Promise<void>;
 }
 
 class Refused extends Error {
@@ -256,8 +295,8 @@ class RateLimit {
     const lastMinute = kept.filter((t) => now - t < MINUTE_MS);
     let freeAt = now;
     // Oldest first: the attempt that must age out for there to be room.
-    if (lastMinute.length >= this.perMinute) freeAt = Math.max(freeAt, (lastMinute.at(-this.perMinute) ?? now) + MINUTE_MS);
-    if (kept.length >= this.perHour) freeAt = Math.max(freeAt, (kept.at(-this.perHour) ?? now) + HOUR_MS);
+    if (lastMinute.length >= this.perMinute) freeAt = Math.max(freeAt, (lastMinute.slice(-this.perMinute)[0] ?? now) + MINUTE_MS);
+    if (kept.length >= this.perHour) freeAt = Math.max(freeAt, (kept.slice(-this.perHour)[0] ?? now) + HOUR_MS);
     if (freeAt > now) return Math.max(1, Math.ceil((freeAt - now) / 1000));
     kept.push(now);
     return 0;
@@ -295,6 +334,27 @@ export function brokerInstructions(base: string, name: string | null): string {
   return SPOKEN_NAME.test(plain) ? `${base} Your name is ${plain}; the person may call you that.` : base;
 }
 
+/** An ISO 8601 UTC time as the call log writes it. */
+function isIsoTime(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 40 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value);
+}
+
+/**
+ * Cut to `max` UTF-16 code units, never splitting a surrogate pair; a cut
+ * text ends with "…", which counts toward `max`.
+ */
+function cutMarked(text: string, max: number): string {
+  return text.length <= max ? text : `${cut(text, max - 1)}…`;
+}
+
+/** A stored turn as it may be sent: checked, redacted again and bounded; null if malformed. */
+function cleanTurn(turn: unknown, redact: (text: string) => string): VoiceBrokerTranscriptTurn | null {
+  const t = plainObject(turn);
+  if (!t || !isIsoTime(t.at) || (t.speaker !== 'person' && t.speaker !== 'voice') || typeof t.text !== 'string') return null;
+  const text = cutMarked(redact(t.text), VOICE_BROKER_TURN_MAX_CHARS);
+  return text ? { at: t.at, speaker: t.speaker, text } : null;
+}
+
 function cut(text: string, max: number): string {
   if (text.length <= max) return text;
   const high = text.charCodeAt(max - 1);
@@ -309,11 +369,16 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
   const callsAllowed = deps.callsAllowed ?? isRemoteVoiceCallsAllowed;
   const dispatcherName = deps.dispatcherName ?? (() => null);
+  const voiceEnabled = deps.voiceEnabled ?? isVoiceEnabled;
+  const dispatcherId = deps.dispatcherId ?? (() => null);
   const hasKey = deps.hasKey ?? (() => resolveVoiceKey() !== null);
   const portFor = deps.dispatcherPort ?? createDispatcherPort;
   const desktopBusy = deps.desktopVoiceBusy ?? isVoiceSessionBusy;
   const registerBusy = deps.registerBusy ?? setOtherVoiceBusy;
   const newId = deps.newSessionId ?? (() => `vb_${randomBytes(16).toString('hex')}`);
+  const redact = deps.redact ?? redactSecretValues;
+  /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
+  const cursorKey = randomBytes(32);
   const createBridge = deps.createBridge ?? ((session, port, backend) => new VoiceDispatcherBridge(session, port, {
     supportsAnnounce: backend.info.supportsAnnounce,
     supportsCancelSpeech: backend.info.supportsCancelSpeech,
@@ -372,8 +437,23 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     clearTimer(call.lifetimeTimer);
     for (const off of call.offs.splice(0)) off();
     call.meter?.stop();
+    flushTurn(call);
     log(NS, 'info', 'Phone voice session ended', { meta: { reason } });
     send(call, { type: 'voice.ended', sessionId: call.id, reason });
+    // The one cleanup for every ending: the call log writes the memory page and the summary, then the caller is told.
+    const ending = { endedAt: new Date(call.endedAt).toISOString(), endReason: reason };
+    call.logged = call.logged
+      .then(() => deps.callLog.finish(call.id, ending))
+      .then(
+        (finished) => {
+          const messageId = finished && typeof finished.cardMessageId === 'string' && finished.cardMessageId.length <= 256 ? finished.cardMessageId : null;
+          send(call, { type: 'voice.summary_ready', sessionId: call.id, ...(messageId && { messageId }) });
+        },
+        (err) => {
+          // telemetry-exempt: the call log retries and recovers on its own; kind only, and the caller's GET reads pending.
+          log(NS, 'warn', 'Voice call cleanup failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+        },
+      );
     try {
       await call.bridge?.stop();
     } catch (err) {
@@ -404,11 +484,40 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
   async function recheck(): Promise<void> {
     const host = hostRefusal();
+    const at = now();
     for (const call of active()) {
       const auth = deps.authorize(call.caller);
       if (host) await end(call, 'revoked', host);
       else if (auth !== 'ok') await end(call, 'revoked', auth);
+      // The caller went quiet (no ping) and so did the media: it was terminated. A suspended caller with a live call keeps it.
+      else if (call.state === 'live' && at - call.lastPing > limits.silenceMs && at - call.lastMedia > limits.silenceMs) await end(call, 'hangup');
     }
+  }
+
+  function logFailure(what: string): (err: unknown) => void {
+    return (err) => {
+      // telemetry-exempt: a call-log write failed; kind only, never the text. The call goes on.
+      log(NS, 'warn', what, { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    };
+  }
+
+  /** Hand the turn being said to the call log, redacted and bounded. */
+  function flushTurn(call: Call): void {
+    const said = call.turn;
+    call.turn = null;
+    if (!said) return;
+    const text = cutMarked(redact(said.text).trim(), VOICE_BROKER_TURN_MAX_CHARS);
+    if (!text) return;
+    const turn: VoiceBrokerTranscriptTurn = { at: said.at, speaker: said.speaker, text };
+    call.logged = call.logged.then(() => deps.callLog.append(call.id, turn)).catch(logFailure('Voice call turn not saved'));
+  }
+
+  /** Words as they come: a change of speaker starts a new turn, and so does a full one. */
+  function hear(call: Call, speaker: 'person' | 'voice', delta: string): void {
+    if (call.turn && call.turn.speaker !== speaker) flushTurn(call);
+    call.turn ??= { at: new Date(now()).toISOString(), speaker, text: '' };
+    call.turn.text += delta;
+    if (call.turn.text.length >= VOICE_BROKER_TURN_MAX_CHARS) flushTurn(call);
   }
 
   function authorize(caller: unknown): VoiceBrokerRefusalCode | null {
@@ -483,8 +592,9 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     if (others.length > 0 || desktopBusy()) return voiceBrokerRefusal('busy');
     rememberClientId(caller.deviceId, parsed.clientSessionId);
 
+    const id = newId();
     const call: Call = {
-      id: newId(),
+      id,
       caller: { deviceId: caller.deviceId, pairingIncarnation: caller.pairingIncarnation },
       state: 'starting',
       cancelled: null,
@@ -498,6 +608,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       meter: null,
       lifetimeTimer: null,
       offs: [],
+      chainId: old ? old.chainId : id,
+      lastPing: now(),
+      lastMedia: now(),
+      turn: null,
+      logged: Promise.resolve(),
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
     calls.set(call.id, call);
@@ -539,11 +654,21 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
     call.meter.start();
     call.bridge = createBridge(session, port, backend);
+    call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
+      .catch(logFailure('Voice call log not started'));
     call.offs.push(session.onEvent((event) => {
       if (call.state !== 'live') return;
+      // Any word, mode change, usage report or delegation from the backend is media activity.
+      call.lastMedia = now();
       if (event.type === 'transcript') {
         const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
-        if (delta) send(call, { type: 'voice.transcript', sessionId: call.id, speaker: event.speaker === 'voice' ? 'voice' : 'person', delta });
+        const speaker = event.speaker === 'voice' ? 'voice' : 'person';
+        if (delta) {
+          hear(call, speaker, delta);
+          send(call, { type: 'voice.transcript', sessionId: call.id, speaker, delta });
+        }
+      } else if (event.type === 'speech_started' || event.type === 'delegation') {
+        flushTurn(call);
       } else if (event.type === 'mode') {
         call.meter?.setMode(event.mode);
         send(call, { type: 'voice.mode', sessionId: call.id, mode: event.mode === 'standby' ? 'standby' : 'active' });
@@ -597,6 +722,142 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     return { status: 200, body: { ended: true } };
   }
 
+  /**
+   * The call's record, revalidated: this caller must be the device AND the
+   * pairing incarnation that made it, on every read. Unknown, archived and
+   * another caller's ids take the same branch, so they read alike.
+   */
+  async function ownedRecord(caller: VoiceBrokerCaller, sessionId: string): Promise<VoiceCallRecord | null> {
+    let record: VoiceCallRecord | null = null;
+    try {
+      record = await deps.callLog.record(sessionId);
+    } catch (err) {
+      // telemetry-exempt: logged by kind; an unreadable record reads as session_gone, like an unknown one.
+      logFailure('Voice call record not read')(err);
+    }
+    return record && isCaller(record.owner) && sameBinding(record.owner, caller) ? record : null;
+  }
+
+  async function summary(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerSummaryAnswer>> {
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    if (!v || !hasKeys(v, ['sessionId']) || !isSessionId(v.sessionId)) return voiceBrokerRefusal('bad_request');
+    const record = await ownedRecord(caller, v.sessionId);
+    if (!record) return voiceBrokerRefusal('session_gone');
+    const status = record.status === 'written' || record.status === 'unavailable' ? record.status : 'pending';
+    const text = status === 'written' && typeof record.summary === 'string' ? cutMarked(redact(record.summary), VOICE_BROKER_SUMMARY_MAX_CHARS) : '';
+    const endReason = (VOICE_BROKER_END_REASONS as readonly unknown[]).includes(record.endReason) ? record.endReason : undefined;
+    return {
+      status: 200,
+      body: {
+        sessionId: v.sessionId,
+        status: status === 'written' && !text ? 'unavailable' : status,
+        ...(text && { summary: text }),
+        ...(isIsoTime(record.endedAt) && { endedAt: record.endedAt }),
+        ...(endReason && { endReason }),
+      },
+    };
+  }
+
+  /** `offset.expiresAt.mac`: the mac binds it to the session, device and pairing incarnation. */
+  function cursorMac(caller: VoiceBrokerCaller, sessionId: string, offset: number, expires: number): string {
+    return createHmac('sha256', cursorKey)
+      .update(`${sessionId}\n${caller.deviceId}\n${caller.pairingIncarnation}\n${offset}\n${expires}`)
+      .digest('base64url');
+  }
+
+  function makeCursor(caller: VoiceBrokerCaller, sessionId: string, offset: number): string {
+    const expires = now() + VOICE_BROKER_CURSOR_TTL_MS;
+    return `${offset}.${expires}.${cursorMac(caller, sessionId, offset, expires)}`;
+  }
+
+  /** The offset a cursor stands for, or why not. */
+  function readCursor(caller: VoiceBrokerCaller, sessionId: string, cursor: string): number | 'bad_request' | 'cursor_expired' {
+    const match = /^(\d{1,7})\.(\d{1,15})\.([A-Za-z0-9_-]{43})$/.exec(cursor);
+    if (!match) return 'bad_request';
+    const [, offsetText, expiresText, macText] = match;
+    const offset = Number(offsetText);
+    const expires = Number(expiresText);
+    const given = Buffer.from(macText ?? '');
+    const expected = Buffer.from(cursorMac(caller, sessionId, offset, expires));
+    // Another caller's, another session's, a forged or an expired cursor all read as expired.
+    if (given.length !== expected.length || !timingSafeEqual(given, expected) || now() > expires) return 'cursor_expired';
+    return offset;
+  }
+
+  async function transcript(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerTranscriptPage>> {
+    const denied = authorize(caller);
+    if (denied) return voiceBrokerRefusal(denied);
+    const v = plainObject(body);
+    if (!v || !hasKeys(v, ['sessionId'], ['cursor']) || !isSessionId(v.sessionId)) return voiceBrokerRefusal('bad_request');
+    if (v.cursor !== undefined && (typeof v.cursor !== 'string' || v.cursor.length > VOICE_BROKER_CURSOR_MAX_CHARS)) return voiceBrokerRefusal('bad_request');
+    const sessionId = v.sessionId;
+    if (!(await ownedRecord(caller, sessionId))) return voiceBrokerRefusal('session_gone');
+    const offset = typeof v.cursor === 'string' ? readCursor(caller, sessionId, v.cursor) : 0;
+    if (typeof offset === 'string') return voiceBrokerRefusal(offset);
+    let stored: { turns: VoiceBrokerTranscriptTurn[]; total: number } | null = null;
+    try {
+      stored = await deps.callLog.turns(sessionId, offset, VOICE_BROKER_PAGE_MAX_TURNS);
+    } catch (err) {
+      // telemetry-exempt: logged by kind; an unreadable transcript reads as session_gone.
+      logFailure('Voice call transcript not read')(err);
+    }
+    if (!stored) return voiceBrokerRefusal('session_gone');
+    // Whole turns only, while the page's JSON stays within its UTF-8 byte cap (room kept for the envelope and a cursor).
+    let bytes = Buffer.byteLength(JSON.stringify({ sessionId, turns: [], nextCursor: 'x'.repeat(VOICE_BROKER_CURSOR_MAX_CHARS) }));
+    const turns: VoiceBrokerTranscriptTurn[] = [];
+    // Stored turns read for this page, kept or skipped: a malformed one still advances the offset, so a page never repeats.
+    let consumed = 0;
+    for (const t of stored.turns.slice(0, VOICE_BROKER_PAGE_MAX_TURNS)) {
+      const turn = cleanTurn(t, redact);
+      if (turn) {
+        const size = Buffer.byteLength(JSON.stringify(turn)) + 1;
+        if (turns.length > 0 && bytes + size > VOICE_BROKER_PAGE_MAX_BYTES) break;
+        bytes += size;
+        turns.push(turn);
+      }
+      consumed++;
+    }
+    const next = offset + consumed;
+    return { status: 200, body: { sessionId, turns, ...(consumed > 0 && next < stored.total && { nextCursor: makeCursor(caller, sessionId, next) }) } };
+  }
+
+  function availability(caller: VoiceBrokerCaller): VoiceBrokerResult<VoiceBrokerAvailability> {
+    // An unpaired caller learns nothing about this host.
+    if (disposed || !isCaller(caller) || deps.authorize(caller) === 'not_paired') return voiceBrokerRefusal('not_paired');
+    const allowed = deps.authorize(caller) === 'ok';
+    const voiceOn = voiceEnabled();
+    const pairedCalls = callsAllowed();
+    const keyFound = hasKey();
+    const reasons: VoiceBrokerUnavailableReason[] = [];
+    if (!voiceOn) reasons.push('voice_off');
+    else if (!pairedCalls) reasons.push('calls_from_devices_off');
+    if (!keyFound) reasons.push('key_missing');
+    if (!portFor().available()) reasons.push('dispatcher_off');
+    if (!allowed) reasons.push('not_allowed');
+    const backend = deps.backend ?? selectedVoiceBackend();
+    return {
+      status: 200,
+      body: {
+        dispatcherId: dispatcherId(),
+        voice: {
+          enabled: reasons.length === 0,
+          provider: backend.info.label,
+          providerAvailable: keyFound,
+          allowPairedCalls: pairedCalls,
+          disclosureVersion: VOICE_DISCLOSURE_VERSION,
+          reasons,
+        },
+      },
+    };
+  }
+
+  function heartbeat(caller: VoiceBrokerCaller): void {
+    if (!isCaller(caller)) return;
+    for (const call of active()) if (sameBinding(call.caller, caller)) call.lastPing = now();
+  }
+
   async function onDeviceRevoked(deviceId: string): Promise<void> {
     await endAll((c) => c.caller.deviceId === deviceId, 'revoked', 'not_paired');
     // Nothing of the device's can be resumed. Its rate counts and used clientSessionIds stay.
@@ -617,7 +878,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   }
 
   return {
-    start, renegotiate, hangUp, onDeviceRevoked, onSuspend, recheck, dispose,
+    start, renegotiate, hangUp, summary, transcript, availability, heartbeat, onDeviceRevoked, onSuspend, recheck, dispose,
     liveSessionIds: () => [...calls.values()].filter((c) => c.state === 'live').map((c) => c.id),
   };
 }
