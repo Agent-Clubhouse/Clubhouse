@@ -96,6 +96,13 @@ describe('generic coalesced submission ownership (#5187)', () => {
     const { runtime } = makeRuntime(driver);
     const stopTracking = startFederationTurnTracking(runtime.agentId);
     let live = true;
+    let cancel!: () => void;
+    const cancelled = new Promise<{ kind: 'rejected'; error: Error }>((resolve) => {
+      cancel = () => resolve({ kind: 'rejected', error: new Error('Synthetic test cleanup cancelled its pending wait') });
+    });
+    function own<T>(operation: Promise<T>): Observed<T> {
+      return Promise.race([observe(operation), cancelled]);
+    }
     const releases = new Set<() => void>();
     const restorers = new Set<() => void>();
     const assertLive = () => { if (!live) throw new Error('Synthetic test already finished'); };
@@ -104,9 +111,12 @@ describe('generic coalesced submission ownership (#5187)', () => {
       assertLive(); return async () => {};
     });
     let closing: Promise<void> | undefined;
+    let stopFailed = false;
+    let stopFailure: unknown;
     const cleanup = () => {
       if (closing) return closing;
       live = false;
+      cancel();
       for (const release of releases) release();
       // Restore shared resources before any await, even if stop later rejects.
       _resetHelperDeliveryForTesting();
@@ -114,13 +124,15 @@ describe('generic coalesced submission ownership (#5187)', () => {
       stopTracking();
       activation.mockRestore();
       for (const restore of restorers) restore();
-      closing = runtime.stop();
+      // Report a stop failure from the finish hook, without replacing the
+      // original assertion/send failure when cleanup runs in a finally block.
+      closing = runtime.stop().catch((error: unknown) => { stopFailed = true; stopFailure = error; });
       return closing;
     };
     // Also releases a suspended no-entry test when the runner finishes it.
-    onTestFinished(cleanup);
+    onTestFinished(async () => { await cleanup(); if (stopFailed) throw stopFailure; });
     try {
-      await runtime.start();
+      await valueOf(own(runtime.start()));
       assertLive();
       registerChatRuntime(runtime);
     } catch (error) {
@@ -132,9 +144,9 @@ describe('generic coalesced submission ownership (#5187)', () => {
       const held = new Promise<void>((done) => { resolve = done; });
       const release = () => { if (!released) { released = true; resolve(); } };
       releases.add(release);
-      return { release, wait: async () => { await held; assertLive(); } };
+      return { release, wait: async () => { await valueOf(own(held)); assertLive(); } };
     }
-    return { driver, runtime, activation, gate, cleanup, assertLive, restoreOnCleanup: (restore: () => void) => { restorers.add(restore); } };
+    return { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup: (restore: () => void) => { restorers.add(restore); } };
   }
 
   type Observed<T> = Promise<{ kind: 'resolved'; value: T } | { kind: 'rejected'; error: unknown }>;
@@ -144,10 +156,10 @@ describe('generic coalesced submission ownership (#5187)', () => {
     return operation.then((value) => ({ kind: 'resolved' as const, value }), (error: unknown) => ({ kind: 'rejected' as const, error }));
   }
 
-  async function requireEntry<T>(entry: Promise<void>, settled: Observed<T>, label: string, assertLive: () => void) {
-    const result = await Promise.race([entry.then(() => ({ kind: 'entered' as const })), settled]);
+  async function requireEntry<T>(entry: Observed<void>, settled: Observed<T>, label: string, assertLive: () => void, cancelled: Observed<never>) {
+    const result = await Promise.race([entry.then((outcome) => outcome.kind === 'resolved' ? { kind: 'entered' as const } : outcome), settled, cancelled]);
+    if (result.kind === 'rejected') throw result.error;
     assertLive();
-    if (result.kind === 'rejected') throw new Error(`${label} rejected before entering its activation barrier: ${String(result.error)}`);
     if (result.kind !== 'entered') throw new Error(`${label} settled without entering its activation barrier`);
   }
 
@@ -193,13 +205,13 @@ describe('generic coalesced submission ownership (#5187)', () => {
   });
 
   it('picks up a later remote exactly once after an initial turn drains a held remote alongside a helper notice', async () => {
-    const { driver, runtime, activation, gate, cleanup, assertLive, restoreOnCleanup } = await setup();
+    const { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup } = await setup();
     const held = gate();
     let entered!: () => void;
-    const entry = new Promise<void>((resolve) => { entered = resolve; });
-    let drainSent!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    let drainDone!: () => void;
     let drainFailed!: (error: unknown) => void;
-    const drainSettlement = observe(new Promise<void>((resolve, reject) => { drainSent = resolve; drainFailed = reject; }));
+    const drainSettlement = own(new Promise<void>((resolve, reject) => { drainDone = resolve; drainFailed = reject; }));
     let nativeRunning = false;
     let nativeTurn = 0;
     const modes: Array<{ text: string; requested: string; actual: string }> = [];
@@ -215,16 +227,9 @@ describe('generic coalesced submission ownership (#5187)', () => {
       }
       const result = await send(content, actual);
       assertLive();
-      if (text === 'synthetic queued remote') drainSent();
       return result;
     });
     restoreOnCleanup(() => sendSpy.mockRestore());
-    const unsubscribe = onChatEvent((event) => {
-      if (event.agentId !== runtime.agentId) return;
-      if (event.type === 'notice' && event.data.code === 'queued_send_failed') drainFailed(new Error('Synthetic remote drain failed before barrier entry'));
-      if (event.type === 'session_ended') drainFailed(new Error('Synthetic session ended before remote drain barrier entry'));
-    });
-    restoreOnCleanup(unsubscribe);
     try {
       const initial = await runtime.sendMessage('synthetic initial input', { source: 'user' });
       await flush();
@@ -236,10 +241,19 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(queued.delivery).toBe('queued');
       expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
       expect(driver.last.sent).toEqual([{ content: [{ type: 'text', text: 'synthetic initial input' }], delivery: 'prompt' }]);
+      // Observe the existing bounded drain operation itself, including a
+      // return that drops/skips the item and never calls driver.send.
+      const seam = runtime as unknown as { drainQueue: () => Promise<void> };
+      const drain = seam.drainQueue.bind(runtime);
+      const drainSpy = vi.spyOn(seam, 'drainQueue').mockImplementationOnce(async () => {
+        try { await drain(); drainDone(); }
+        catch (error) { drainFailed(error); throw error; }
+      });
+      restoreOnCleanup(() => drainSpy.mockRestore());
       activation.mockImplementationOnce(async () => { entered(); await held.wait(); return async () => {}; });
       nativeRunning = false;
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-1', data: {} });
-      await requireEntry(entry, drainSettlement, 'Queued remote drain', assertLive);
+      await requireEntry(entry, drainSettlement, 'Queued remote drain', assertLive, cancelled);
       expect(runtime.getState()).toBe('idle');
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
       held.release();
@@ -278,10 +292,10 @@ describe('generic coalesced submission ownership (#5187)', () => {
   });
 
   it.each(['remote', 'action'] as const)('dispatches later idle %s input after a notification starts a turn during remote activation', async (source) => {
-    const { driver, runtime, activation, gate, cleanup, assertLive, restoreOnCleanup } = await setup();
+    const { driver, runtime, activation, gate, cleanup, assertLive, own, cancelled, restoreOnCleanup } = await setup();
     const held = gate();
     let entered!: () => void;
-    const atActivation = new Promise<void>((resolve) => { entered = resolve; });
+    const atActivation = own(new Promise<void>((resolve) => { entered = resolve; }));
     activation.mockImplementationOnce(async () => { entered(); await held.wait(); return async () => {}; });
     const send = driver.last.send.bind(driver.last);
     const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
@@ -294,12 +308,12 @@ describe('generic coalesced submission ownership (#5187)', () => {
       return actual;
     });
     restoreOnCleanup(() => sendSpy.mockRestore());
-    const first = observe(withFederationInput(remote, () => runtime.sendMessage('synthetic remote message', {
+    const first = own(withFederationInput(remote, () => runtime.sendMessage('synthetic remote message', {
       source: 'mcp', taskId: 'synthetic-first-task', submit: false, delivery: 'queued',
       routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic remote message' }],
     })));
     try {
-      await requireEntry(atActivation, first, 'Direct idle remote send', assertLive);
+      await requireEntry(atActivation, first, 'Direct idle remote send', assertLive, cancelled);
       // Reservation exists, but prepareFederationInputs has not yet run.
       expect(federationTurnInputs(runtime.agentId)).toEqual([]);
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
