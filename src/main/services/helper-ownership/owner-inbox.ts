@@ -203,21 +203,6 @@ export function removePending(ids: Iterable<string>): void {
   scheduleSave();
 }
 
-/** Move an owner's waiting items to another owner (its own was disposed or can't answer). */
-export function reassignPending(fromOwnerId: string, toOwnerId: string): void {
-  load();
-  let moved = false;
-  pending = pending.map((i) => {
-    if (i.ownerId !== fromOwnerId) return i;
-    moved = true;
-    return { ...i, ownerId: toOwnerId };
-  });
-  for (const r of routed.values()) if (r.ownerId === fromOwnerId) { r.ownerId = toOwnerId; moved = true; }
-  if (!moved) return;
-  clearReportedIfEmpty();
-  scheduleSave();
-}
-
 /** The Dispatcher was told this owner has items waiting. */
 export function markReported(ownerId: string): void {
   load();

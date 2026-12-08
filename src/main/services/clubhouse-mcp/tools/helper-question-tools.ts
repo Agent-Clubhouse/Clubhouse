@@ -45,8 +45,8 @@ import {
   deleteRoutedQuestion, getRoutedQuestion, inboxNow, listRoutedQuestions, putRoutedQuestion,
   type RoutedQuestionRecord,
 } from '../../helper-ownership/owner-inbox';
-import { getDispatcherAgentId, isDispatcherAgentId, isDispatcherEnabled } from '../../dispatcher/dispatcher-service';
-import { deliverToChat } from '../../dispatcher/dispatcher-channel';
+import { isDispatcherCoordinatorId as isDispatcherAgentId } from '../dispatcher-gate';
+import { isDispatcherEnabled } from '../../dispatcher/dispatcher-settings';
 
 type QuestionData = ChatEventDataMap['question'];
 type QuestionRoute = NonNullable<QuestionData['routedTo']>;
@@ -328,8 +328,13 @@ async function answerHelperQuestion(agentId: string, args: Record<string, unknow
  * Dispatcher is off or the chat couldn't take it.
  */
 async function tellPersonThroughDispatcher(entry: RoutedQuestionRecord, ownerName: string): Promise<boolean> {
+  if (!isDispatcherEnabled()) return false;
+  // Loaded here: the Dispatcher's service imports agent-system, which reaches this module (chat-spawn).
+  const [{ getDispatcherAgentId }, { deliverToChat }] = await Promise.all([
+    import('../../dispatcher/dispatcher-service'), import('../../dispatcher/dispatcher-channel'),
+  ]);
   const dispatcherId = getDispatcherAgentId();
-  if (!dispatcherId || !isDispatcherEnabled()) return false;
+  if (!dispatcherId) return false;
   const message = [
     `${ownerName} wants you to answer a question from its helper ${entry.helperName}. Answer it in ${entry.helperName}'s chat.`,
     ...formatQuestionLines(entry.questions),

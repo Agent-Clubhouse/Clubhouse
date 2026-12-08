@@ -199,6 +199,8 @@ async function check(watch: Watch, helper: DurableAgentConfig): Promise<Finding>
     }
     case 'working': {
       if (live === null) return { become: 'asleep' };
+      // Its turn ended without the event being seen: idle, not silent.
+      if (live === 'idle') return { become: 'idle' };
       if (live === 'waiting_permission') return { become: 'waiting_permission' };
       if (live === 'waiting_input') return { become: 'waiting_owner' };
       const silent = now - watch.lastOutputAt;

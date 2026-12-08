@@ -38,6 +38,8 @@ vi.mock('../clubhouse-mcp/tools/dispatcher-delivery', () => ({
   }),
 }));
 const disp = vi.hoisted(() => ({ id: 'disp' as string | null }));
+vi.mock('../clubhouse-mcp/dispatcher-gate', () => ({ isDispatcherCoordinatorId: (id: string) => !!id && id === disp.id }));
+vi.mock('../dispatcher/dispatcher-settings', () => ({ isDispatcherEnabled: () => !!disp.id }));
 vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => disp.id,
   isDispatcherAgentId: (id: string | null | undefined) => !!id && id === disp.id,

@@ -34,8 +34,8 @@ import { appLog } from '../log-service';
 import { mcpCallAccess } from '../clubhouse-mcp/mcp-call-gate';
 import { holdsGrant } from '../clubhouse-mcp/grant-check';
 import { deliverHelperUpdate } from '../clubhouse-mcp/tools/helper-delivery';
-import { deliverToDispatcher } from '../clubhouse-mcp/tools/dispatcher-delivery';
-import { dispatcherDisplayName, getDispatcherAgentId, isDispatcherAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { isDispatcherCoordinatorId } from '../clubhouse-mcp/dispatcher-gate';
+import { isDispatcherEnabled } from '../dispatcher/dispatcher-settings';
 import {
   enqueueForOwner, inboxNow, listPending, markReported, pendingForOwner, removePending, wasReported,
   getRoutedQuestion, deleteRoutedQuestion, type InboxItem, type InboxItemKind,
@@ -53,6 +53,19 @@ export interface HelperOwner {
   fallback?: 'dispatcher';
   /** The owner is not the helper's parent but one further up. */
   viaChain?: true;
+}
+
+/**
+ * The Dispatcher's service and delivery are loaded when used: they import
+ * agent-system, which reaches this module through chat-spawn's question
+ * router, so a static import would be a cycle (see dispatcher-gate).
+ */
+const dispatcherService = () => import('../dispatcher/dispatcher-service');
+const dispatcherDelivery = () => import('../clubhouse-mcp/tools/dispatcher-delivery');
+
+/** The Dispatcher's agent, asleep or awake, by the gate's lookup. */
+function isDispatcherAgentId(agentId: string): boolean {
+  return isDispatcherCoordinatorId(agentId);
 }
 
 function errorText(err: unknown): string {
@@ -79,9 +92,11 @@ function canAnswer(owner: { id: string }, projectPath: string): boolean {
   return holdsGrant(owner.id, 'agent.message', { kind: 'agent', relations: ['my_helper'] });
 }
 
-function dispatcherOwner(): HelperOwner | null {
+async function dispatcherOwner(): Promise<HelperOwner | null> {
+  if (!isDispatcherEnabled()) return null;
+  const { getDispatcherAgentId, dispatcherDisplayName } = await dispatcherService();
   const id = getDispatcherAgentId();
-  if (!id || !isDispatcherEnabled()) return null;
+  if (!id) return null;
   return { ownerId: id, ownerName: dispatcherDisplayName('work'), fallback: 'dispatcher' };
 }
 
@@ -106,7 +121,7 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
   for (let depth = 0; depth < MAX_CHAIN; depth++) {
     if (!current.parentAgentId) break;
     if (isDispatcherAgentId(current.parentAgentId) && !skip.has(current.parentAgentId)) {
-      const d = dispatcherOwner();
+      const d = await dispatcherOwner();
       if (d) return { ownerId: d.ownerId, ownerName: d.ownerName, ...(depth > 0 && { viaChain: true as const }) };
       break;
     }
@@ -119,7 +134,7 @@ export async function resolveFrom(projectPath: string, helper: DurableAgentConfi
     path = found.projectPath;
     current = parent;
   }
-  const d = dispatcherOwner();
+  const d = await dispatcherOwner();
   return d && !skip.has(d.ownerId) ? d : null;
 }
 
@@ -138,6 +153,7 @@ export interface OwnerMessage {
 
 /** Wake-and-deliver to the Dispatcher, as the Dispatcher itself (waking yourself needs no grant). */
 async function deliverToTheDispatcher(dispatcherId: string, message: OwnerMessage): Promise<boolean> {
+  const [{ deliverToDispatcher }, { dispatcherDisplayName }] = await Promise.all([dispatcherDelivery(), dispatcherService()]);
   const delivery = await deliverToDispatcher({
     senderId: dispatcherId,
     targetId: dispatcherId,
@@ -257,8 +273,9 @@ export function scheduleAsleepReport(ownerId: string): void {
 async function reportAsleepOwner(ownerId: string): Promise<void> {
   const items = pendingForOwner(ownerId);
   if (items.length === 0 || wasReported(ownerId) || isRunning(ownerId)) return;
-  const dispatcherId = getDispatcherAgentId();
-  if (!dispatcherId || !isDispatcherEnabled()) return;
+  if (!isDispatcherEnabled()) return;
+  const dispatcherId = (await dispatcherService()).getDispatcherAgentId();
+  if (!dispatcherId) return;
   const projectPath = projectPathOf(ownerId);
   const owner = projectPath ? await agentConfig.getDurableConfig(projectPath, ownerId).catch((): null => null) : null;
   const name = owner?.name ?? ownerId;

@@ -85,6 +85,14 @@ vi.mock('../../dispatcher/dispatcher-service', async (original) => ({
   isDispatcherEnabled: () => !!disp.id,
   dispatcherDisplayName: () => 'Dispatcher',
 }));
+vi.mock('../dispatcher-gate', async (original) => ({
+  ...await original<typeof import('../dispatcher-gate')>(),
+  isDispatcherCoordinatorId: (id: string) => !!id && id === disp.id,
+}));
+vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
+  ...await original<typeof import('../../dispatcher/dispatcher-settings')>(),
+  isDispatcherEnabled: () => !!disp.id,
+}));
 vi.mock('../../dispatcher/dispatcher-channel', async (original) => ({
   ...await original<typeof import('../../dispatcher/dispatcher-channel')>(),
   deliverToChat: vi.fn(async (_caller: string, report: unknown) => { disp.chat.push(report); return { outcome: 'delivered' }; }),
