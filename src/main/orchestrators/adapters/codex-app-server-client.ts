@@ -29,6 +29,14 @@ import {
 export const CODEX_RPC_METHOD_NOT_FOUND = -32601;
 export const CODEX_RPC_INTERNAL_ERROR = -32603;
 
+/** Thrown before any RPC write when steer/interrupt targets a thread with no active turn. */
+export class NoActiveCodexTurnError extends Error {
+  constructor(readonly threadId: string, operation: 'steer' | 'interrupt' = 'steer') {
+    super(`No active Codex turn to ${operation} on thread ${threadId}`);
+    this.name = 'NoActiveCodexTurnError';
+  }
+}
+
 export interface CodexAppServerClientOpts
   extends Omit<BaseRpcOpts, 'onNotification' | 'onServerRequest'> {
   clientInfo?: ClientInfo;
@@ -172,7 +180,7 @@ export class CodexAppServerClient extends NdjsonRpcBase<CodexAppServerClientOpts
    */
   turnSteer(threadId: string, input: UserInput[], expectedTurnId = this.activeTurns.get(threadId), beforeInput?: () => void, onHandoffEntered?: () => void) {
     if (!expectedTurnId) {
-      return Promise.reject(new Error(`No active Codex turn to steer on thread ${threadId}`));
+      return Promise.reject(new NoActiveCodexTurnError(threadId, 'steer'));
     }
     const rpcOptions = (beforeInput || onHandoffEntered)
       ? { ...(beforeInput && { beforeWrite: beforeInput }), ...(onHandoffEntered && { onHandoffEntered }) }
