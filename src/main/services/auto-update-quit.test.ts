@@ -183,13 +183,13 @@ describe('auto-update-service: pending update info', () => {
 
     it.each(['ENOENT', 'ENOTDIR'])('stays silent and does not throw when file is absent (%s)', async (code) => {
       vi.mocked(fsp.unlink).mockRejectedValue(fsError(code));
-      await expect(clearPendingUpdateInfo()).resolves.toBeUndefined();
+      await expect(clearPendingUpdateInfo()).resolves.toBe(true);
       expect(appLog).not.toHaveBeenCalled();
     });
 
     it('warns once with bounded metadata on non-absence unlink failure and does not throw', async () => {
       vi.mocked(fsp.unlink).mockRejectedValue(fsError('EACCES'));
-      await expect(clearPendingUpdateInfo()).resolves.toBeUndefined();
+      await expect(clearPendingUpdateInfo()).resolves.toBe(false);
       expect(vi.mocked(appLog).mock.calls).toEqual([
         ['update:restore', 'warn', 'Could not remove pending update info', {
           meta: { op: 'pending-update-info-unlink', code: 'EACCES' },
@@ -203,7 +203,7 @@ describe('auto-update-service: pending update info', () => {
       ['missing code', undefined],
     ])('redacts %s to unknown on unlink failure', async (_label, code) => {
       vi.mocked(fsp.unlink).mockRejectedValue(oddError(code));
-      await expect(clearPendingUpdateInfo()).resolves.toBeUndefined();
+      await expect(clearPendingUpdateInfo()).resolves.toBe(false);
       expect(vi.mocked(appLog).mock.calls).toEqual([
         ['update:restore', 'warn', 'Could not remove pending update info', {
           meta: { op: 'pending-update-info-unlink', code: 'unknown' },
