@@ -595,7 +595,6 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     const controlIds = [
       'app.about.cli-install',
       'app.orchestrators.default-access',
-      'app.orchestrators.source-control-provider',
       'app.orchestrators.chat-idle-timeout',
       'app.display.theme',
       'app.display.idle-projects',
@@ -1066,6 +1065,7 @@ describe('Remote Updates, App catalog pages, Repository imports, and read-only i
     expect(screen.getByLabelText('Enable Claude Code')).toBeInTheDocument();
     expect(screen.getByLabelText('Enable Codex CLI')).toBeInTheDocument();
     expect(screen.queryByLabelText('Enable Antigravity')).not.toBeInTheDocument();
+    expect(screen.queryByText('Source control provider')).not.toBeInTheDocument();
     fireEvent.change(accessSelect, { target: { value: 'auto' } });
     await waitFor(() => expect(window.clubhouse.annexClient.appSetDefaultAccess).toHaveBeenCalledWith('fp-mini', {
       expectedRevision: rev1,
