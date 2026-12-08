@@ -140,6 +140,8 @@ export interface VoiceBridgeOptions {
   /** The call, as its log names it: the transcript header points at its memory page. */
   call?: VoiceCallRef;
   log?: typeof appLog;
+  /** Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on. */
+  endCall?: (delegationId: string, request: string) => boolean;
 }
 
 interface Delegation {
@@ -247,6 +249,7 @@ export class VoiceDispatcherBridge {
   private personSpeaking = false;
   private readonly log: typeof appLog;
   private readonly call: VoiceCallRef | undefined;
+  private readonly endCall?: (delegationId: string, request: string) => boolean;
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
@@ -257,6 +260,7 @@ export class VoiceDispatcherBridge {
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
     this.call = options.call;
+    this.endCall = options.endCall;
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
     this.offs.push(port.onDispatcherEvent((event, role) => this.onDispatcherEvent(event, role)));
@@ -317,6 +321,8 @@ export class VoiceDispatcherBridge {
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
+    // Hanging up by voice: a consumed delegation is dropped here; nothing is sent, queued or answered for it.
+    if (this.endCall?.(delegationId, request)) return;
     const d: Delegation = {
       id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
       progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,

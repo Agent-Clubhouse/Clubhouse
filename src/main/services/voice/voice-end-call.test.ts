@@ -1,0 +1,228 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+
+import { FakeVoiceSession } from './__tests__/fake-voice-backend';
+import { CHECKING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
+import type { VoiceDispatcherPort } from './dispatcher-port';
+import {
+  END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
+  WAITING_PERSON_LINE, WAITING_REQUEST_LINE, isConfirmYes, isHangUp,
+} from './voice-end-call';
+
+/** Manual timers. */
+const clock = { now: 0, timers: [] as Array<{ at: number; fn: () => void; live: boolean }> };
+function advance(ms: number) {
+  const until = clock.now + ms;
+  for (;;) {
+    const next = clock.timers.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    clock.now = next.at;
+    next.live = false;
+    next.fn();
+  }
+  clock.now = until;
+}
+const timers = {
+  setTimer: (fn: () => void, ms: number) => { const t = { at: clock.now + ms, fn, live: true }; clock.timers.push(t); return t; },
+  clearTimer: (t: unknown) => { if (t) (t as { live: boolean }).live = false; },
+};
+
+let session: FakeVoiceSession;
+let end: ReturnType<typeof vi.fn<() => void>>;
+let pending: number;
+let waiting: boolean;
+let endCall: VoiceEndCall;
+
+/** The person says something, then the voice model hands it on. */
+function personAsks(id: string, words: string): boolean {
+  session.speechStarted();
+  session.hear(words);
+  return endCall.delegated(id, words);
+}
+
+beforeEach(() => {
+  clock.now = 0;
+  clock.timers = [];
+  session = new FakeVoiceSession('live_end');
+  end = vi.fn<() => void>();
+  pending = 0;
+  waiting = false;
+  endCall = new VoiceEndCall(session, { pendingRequests: () => pending, waitingOnPerson: () => waiting, end, ...timers });
+});
+
+describe('what counts as hanging up', () => {
+  it.each(['Bye.', 'okay, bye', 'Goodbye!', 'Hang up, please.', 'that’s all, thanks', 'You can hang up.', 'End the call.', 'bye for now', 'Alright, thank you, bye.'])('"%s" is a hang-up', (text) => {
+    expect(isHangUp(text)).toBe(true);
+  });
+  it.each(['', 'okay', 'thanks', 'Say bye to the helper.', 'Hang up the build job', 'Is that all?', 'Stop the tests', 'bye the way, what failed?', 'yes'])('"%s" is not', (text) => {
+    expect(isHangUp(text)).toBe(false);
+  });
+  it('a yes is plain: "yes", "yeah, hang up anyway"; not "yes but wait"', () => {
+    expect(isConfirmYes('Yes.')).toBe(true);
+    expect(isConfirmYes('Yeah')).toBe(true);
+    expect(isConfirmYes('Yes, hang up anyway.')).toBe(true);
+    expect(isConfirmYes('yes but wait')).toBe(false);
+    expect(isConfirmYes('no')).toBe(false);
+  });
+  it('the instruction line and every spoken line have no Dispatcher or controller words', () => {
+    for (const text of [END_CALL_INSTRUCTION, GOODBYE_LINE, WAITING_REQUEST_LINE, WAITING_PERSON_LINE, STAYING_LINE]) {
+      expect(text).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
+    }
+  });
+});
+
+describe('hanging up by voice', () => {
+  it('intent → goodbye → one end, after the goodbye has had time', () => {
+    expect(personAsks('d1', 'Okay, bye.')).toBe(true);
+    expect(session.answers).toEqual([{ delegationId: 'd1', text: GOODBYE_LINE, kind: 'final' }]);
+    expect(end).not.toHaveBeenCalled();
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('a second hang-up (or any request) while ending is a no-op that is consumed', () => {
+    personAsks('d1', 'Bye.');
+    expect(personAsks('d2', 'Bye!')).toBe(true);
+    expect(personAsks('d3', 'What is the build status?')).toBe(true);
+    advance(GOODBYE_GRACE_MS * 3);
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(session.answers.map((a) => a.text)).toEqual([GOODBYE_LINE]);
+  });
+
+  it('anything else is left to the bridge', () => {
+    expect(personAsks('d1', 'What is the build status?')).toBe(false);
+    expect(session.answers).toEqual([]);
+    advance(60_000);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a session that closes first cancels the pending end', () => {
+    personAsks('d1', 'Bye.');
+    session.end('requested');
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+  });
+});
+
+describe('deferred while something is waiting', () => {
+  it('a request still waiting on its answer: asks first, and ends only on the person’s spoken yes', () => {
+    pending = 1;
+    expect(personAsks('d1', 'Bye.')).toBe(true);
+    expect(session.answers).toEqual([{ delegationId: 'd1', text: WAITING_REQUEST_LINE, kind: 'final' }]);
+    advance(GOODBYE_GRACE_MS * 2);
+    expect(end).not.toHaveBeenCalled();
+    expect(personAsks('d2', 'Yes.')).toBe(true);
+    expect(session.linesFor('d2')).toEqual([GOODBYE_LINE]);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('something waiting on the person: says so', () => {
+    waiting = true;
+    personAsks('d1', 'Hang up.');
+    expect(session.linesFor('d1')).toEqual([WAITING_PERSON_LINE]);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('the yes is read from the microphone, never from the request text', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    session.speechStarted();
+    session.hear('Hmm, what was the last thing?');
+    // The request says yes, but the person didn't.
+    expect(endCall.delegated('d2', 'Yes.')).toBe(false);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('a yes heard and answered by the voice without a hand-off still ends, once', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    session.speechStarted();
+    session.hear('Yeah.');
+    session.say('Okay.');
+    session.say(' Hanging up.');
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('lapses after the confirm window', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    advance(END_CALL_CONFIRM_MS);
+    expect(personAsks('d2', 'Yes.')).toBe(false);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('lapses on any other request, which goes on as usual; a no is only acknowledged', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    expect(personAsks('d2', 'Actually, what failed?')).toBe(false);
+    expect(personAsks('d3', 'Yes.')).toBe(false);
+    personAsks('d4', 'Bye.');
+    expect(personAsks('d5', 'No.')).toBe(true);
+    expect(session.linesFor('d5')).toEqual([STAYING_LINE]);
+    advance(END_CALL_CONFIRM_MS * 2);
+    expect(end).not.toHaveBeenCalled();
+  });
+});
+
+describe('inside the voice boundary', () => {
+  function spyPort(): VoiceDispatcherPort & Record<string, ReturnType<typeof vi.fn>> {
+    return {
+      available: vi.fn(() => true),
+      sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
+      addVoiceNote: vi.fn(async () => undefined),
+      waitingOnPerson: vi.fn(() => null),
+      turnCarries: vi.fn(() => false),
+      turnIsNews: vi.fn(() => false),
+      onDispatcherEvent: vi.fn(() => (): void => undefined),
+    };
+  }
+
+  it('through the real bridge, a hang-up never reaches the Dispatcher: nothing sent, noted, queued or checked', async () => {
+    const port = spyPort();
+    const ender: VoiceEndCall = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => port.waitingOnPerson() !== null, end, ...timers });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
+    session.speechStarted();
+    session.hear('Okay, bye.');
+    session.delegate('d1');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(port.sendVoiceMessage).not.toHaveBeenCalled();
+    expect(bridge.pending).toEqual([]);
+    expect(session.linesFor('d1')).toEqual([GOODBYE_LINE]);
+    expect(session.linesFor('d1')).not.toContain(CHECKING_LINE);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+    await bridge.stop();
+  });
+
+  it('through the real bridge, a request waiting on its answer defers the hang-up, and other words still go to the Dispatcher', async () => {
+    const port = spyPort();
+    const ender: VoiceEndCall = new VoiceEndCall(session, { pendingRequests: () => bridge.pending.length, waitingOnPerson: () => false, end, ...timers });
+    const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, { endCall: (id, request) => ender.delegated(id, request), ...timers, now: () => clock.now });
+    session.speechStarted();
+    session.hear('Is the build green?');
+    session.delegate('d1');
+    await vi.waitFor(() => expect(port.sendVoiceMessage).toHaveBeenCalledTimes(1));
+    session.speechStarted();
+    session.hear('Bye.');
+    session.delegate('d2');
+    expect(session.linesFor('d2')).toEqual([WAITING_REQUEST_LINE]);
+    expect(port.sendVoiceMessage).toHaveBeenCalledTimes(1);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+    await bridge.stop();
+  });
+
+  it('imports nothing but the backend interface: no port, no runtime, no approval path', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'voice-end-call.ts'), 'utf-8');
+    const imports = [...source.matchAll(/^import[^;]*from '([^']+)';/gm)].map((m) => m[1]);
+    expect(imports).toEqual(['./backend']);
+    expect(source).not.toMatch(/sendVoiceMessage|addVoiceNote|getAgentRuntime|dispatcher-port|require\(|import\(/);
+  });
+});
