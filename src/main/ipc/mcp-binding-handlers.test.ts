@@ -262,6 +262,24 @@ function getHandler(channel: string): HandlerFn {
 // ── Registration ──────────────────────────────────────────────────────
 
 describe('mcp-binding-handlers registration', () => {
+  it('looks up an approval alert name in the requesting project and preserves its routing identity', async () => {
+    const lookup = vi.spyOn(agentConfig, 'getDurableConfig').mockResolvedValue({ id: 'durable_alert', name: 'Renamed builder' } as Awaited<ReturnType<typeof agentConfig.getDurableConfig>>);
+    try {
+      const result = recordGrantRequest('display-name-alert', {
+        kind: 'call', agentId: 'durable_alert', agentName: 'durable_alert', projectPath: '/synthetic/dispatcher',
+        actions: ['browser.act'], where: 'browser', toolName: 'browser.evaluate',
+      });
+      if (!result.ok) throw new Error('Request not recorded');
+      await vi.waitFor(() => expect(broadcastToAllWindows).toHaveBeenCalledWith(
+        IPC.APP.AGENT_ATTENTION, 'durable_alert', expect.objectContaining({
+          requestId: result.request.requestId, title: 'Renamed builder needs you',
+        }),
+      ));
+      expect(lookup).toHaveBeenCalledWith('/synthetic/dispatcher', 'durable_alert');
+      expect(result.request.agentId).toBe('durable_alert');
+    } finally { lookup.mockRestore(); }
+  });
+
   it.each(['Dispatcher', 'Rosie'])('wires display-only remote sender names for chat named %s without inventing agent availability', async (name) => {
     dispatcherIdentity.name = name;
     vi.spyOn(projectStore, 'peekProjects').mockResolvedValue([{ id: 'p', name: 'Atlas', path: '/atlas' }]);
