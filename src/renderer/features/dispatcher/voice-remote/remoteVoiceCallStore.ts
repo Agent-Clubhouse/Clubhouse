@@ -138,7 +138,7 @@ function startActive(target: RemoteCallTarget, depsOverride?: () => RemoteVoiceC
     if (state.phase === 'live' && was !== 'live') {
       patch.connectedAt = h.now();
     }
-    if (state.attention && prevStore.screen === 'hidden') {
+    if (state.attention && state.attention !== prevStore.call.attention && prevStore.screen === 'hidden') {
       patch.screen = 'shown';
     }
     if (state.code === 'disclosure' || state.code === 'disclosure_required') {
