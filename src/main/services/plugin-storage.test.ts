@@ -660,13 +660,19 @@ describe('plugin-storage', () => {
       const kvFile = path.join(projectPath, '.clubhouse', 'plugin-data-local', 'p', 'kv', 'k.json');
 
       let gitignoreReads = 0;
-      vi.mocked(freshFsp.readFile).mockImplementation((async (p: unknown) => {
+      vi.mocked(freshFsp.readFile).mockImplementation(async (p, options) => {
         if (String(p) === gitignore) {
           if (++gitignoreReads === 1) throw fsError(code);
-          return 'node_modules/\n';
+          const content = 'node_modules/\n';
+          const encoding = typeof options === 'string'
+            ? options
+            : options && typeof options === 'object' && 'encoding' in options
+              ? options.encoding
+              : null;
+          return encoding ? content : Buffer.from(content);
         }
         throw fsError('ENOENT');
-      }) as typeof freshFsp.readFile);
+      });
       const writes = () => vi.mocked(freshFsp.writeFile).mock.calls.map(([p, content]) => [String(p), String(content)]);
 
       // First write: read fails -> .gitignore is not overwritten, key still saves, bounded P1 warning logged.
@@ -695,10 +701,10 @@ describe('plugin-storage', () => {
       const gitignore = path.join(projectPath, '.gitignore');
       const kvFile = path.join(projectPath, '.clubhouse', 'plugin-data-local', 'p', 'kv', 'k.json');
 
-      vi.mocked(freshFsp.readFile).mockImplementation((async (p: unknown) => {
+      vi.mocked(freshFsp.readFile).mockImplementation(async (p) => {
         if (String(p) === gitignore) throw oddError('EVIL /home/someone');
         throw fsError('ENOENT');
-      }) as typeof freshFsp.readFile);
+      });
 
       await expect(freshStorage.writeKey({ pluginId: 'p', scope: 'project-local', key: 'k', value: 1, projectPath })).resolves.toBeUndefined();
       expect(vi.mocked(freshFsp.writeFile).mock.calls.filter(([p]) => String(p) === gitignore)).toHaveLength(0);
