@@ -140,6 +140,9 @@ export interface RuntimeSendOptions {
    * when it can't, and prompts when idle. Default 'auto'.
    */
   delivery?: 'auto' | MessageDelivery;
+  /** Keep queued input in the runtime so removeQueued can retract it, even
+   * when the driver supports a native queue. Main-owned setup requests only. */
+  clientQueue?: true;
   /** For agent-to-agent messages; PTY runtimes ignore it. */
   taskId?: string;
   /** Who sent the message and its text without routing, for chat to show. Never reaches the agent. */

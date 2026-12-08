@@ -1253,8 +1253,13 @@ describe('app-generated call context delivery', () => {
     else chat.pending.pendingPermissionIds.push('permission-1');
     const request = createDispatcherPort().sendCallContextRequest('Prepare this call');
     expect(await request.sent).toEqual({ kind: 'unavailable' });
-    expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued' });
-    expect(chat.removeQueued).toHaveBeenCalledWith(['vm1']);
+    if (busy === 'permission') {
+      expect(chat.sendMessage).not.toHaveBeenCalled();
+      expect(chat.removeQueued).not.toHaveBeenCalled();
+    } else {
+      expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued', clientQueue: true });
+      expect(chat.removeQueued).toHaveBeenCalledWith(['vm1']);
+    }
     expectNothingAnswered();
   });
 

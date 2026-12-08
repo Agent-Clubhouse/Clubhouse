@@ -170,8 +170,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
         if (!runtime || !chatId || !runtime.removeQueued) return { kind: 'unavailable' };
         if (await isRevertRunning(chatId)) return { kind: 'reverting' };
         if (cancelled) return { kind: 'unavailable' };
-        const busy = port.waitingOnPerson() === 'dispatcher' || !!runtime.getPendingSnapshot?.()?.hasActiveTurn;
-        const result = await runtime.sendMessage([{ type: 'text', text }], { source: 'system', delivery: busy ? 'queued' : 'auto' });
+        if (port.waitingOnPerson() === 'dispatcher') return { kind: 'unavailable' };
+        // Always request a removable client queue: idle dispatch becomes a
+        // prompt, while a racing turn can never steer or queue at the provider.
+        const result = await runtime.sendMessage([{ type: 'text', text }], { source: 'system', delivery: 'queued', clientQueue: true });
         messageId = result.messageId;
         if (cancelled || result.delivery === 'queued') {
           remove();
