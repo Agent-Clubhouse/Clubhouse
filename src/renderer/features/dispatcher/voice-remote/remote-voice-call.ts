@@ -227,7 +227,7 @@ export class RemoteVoiceCall {
     switch (event.type) {
       case 'voice.transcript': this.addLine(event); break;
       case 'voice.mode': if (event.mode !== this.state.mode) this.set({ mode: event.mode }); break;
-      case 'voice.attention': this.set({ attention: { agentId: event.agentId } }); break;
+      case 'voice.attention': this.set({ attention: event.kind === 'cleared' ? null : { agentId: event.agentId } }); break;
       case 'voice.ended': this.end({ tellHost: false, error: remoteVoiceEndedMessage(event.reason, this.who()), code: null }); break;
     }
   }

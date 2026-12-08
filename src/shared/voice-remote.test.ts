@@ -63,6 +63,8 @@ describe('remote voice wire shapes', () => {
     expect(parseRemoteVoiceEvent('voice.transcript', { sessionId: 's1', speaker: 'dispatcher', delta: 'Hi' })).toBeNull();
     expect(parseRemoteVoiceEvent('voice.ended', { sessionId: 's1', reason: 'replaced' })).toEqual({ type: 'voice.ended', sessionId: 's1', reason: 'replaced' });
     expect(parseRemoteVoiceEvent('voice.ended', { sessionId: 's1', reason: 'nope' })).toBeNull();
+    expect(parseRemoteVoiceEvent('voice.attention', { sessionId: 's1', kind: 'approval', agentId: 'a' })).toEqual({ type: 'voice.attention', sessionId: 's1', kind: 'approval', agentId: 'a' });
+    expect(parseRemoteVoiceEvent('voice.attention', { sessionId: 's1', kind: 'cleared', agentId: 'a' })).toEqual({ type: 'voice.attention', sessionId: 's1', kind: 'cleared', agentId: 'a' });
     expect(parseRemoteVoiceEvent('voice.attention', { sessionId: 's1', kind: 'answer', agentId: 'a' })).toBeNull();
     expect(parseRemoteVoiceEvent('voice.mode', { sessionId: '../x', mode: 'active' })).toBeNull();
     expect(parseRemoteVoiceEvent('voice.other', { sessionId: 's1' })).toBeNull();

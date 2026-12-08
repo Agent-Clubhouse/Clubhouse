@@ -397,8 +397,16 @@ function cut(text: string, max: number): string {
  * A paired device's call bridge: what the backend can do, and nothing else. It has no consent
  * arbiter, so a call from a paired device never takes voice approvals or answers a Needs-you item.
  */
-export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): { supportsAnnounce: boolean; supportsCancelSpeech: boolean } {
-  return { supportsAnnounce: backend.info.supportsAnnounce, supportsCancelSpeech: backend.info.supportsCancelSpeech };
+export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): {
+  supportsAnnounce: boolean;
+  supportsCancelSpeech: boolean;
+  neutralHostLabel: string;
+} {
+  return {
+    supportsAnnounce: backend.info.supportsAnnounce,
+    supportsCancelSpeech: backend.info.supportsCancelSpeech,
+    neutralHostLabel: 'your other computer',
+  };
 }
 
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {
@@ -825,13 +833,27 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         }
       }));
       call.offs.push(live.onClosed((closed) => { void end(call, endReasonOfBackend(closed.reason)); }));
-      // Tell the phone when the Dispatcher asks a person: the agent's id only, never what it asks. A person answers.
+      // Tell the caller when the Dispatcher asks a person (agentId only) and clear the banner
+      // when that request resolves, cancels, or its turn/session stops (#5270).
+      const attentionAgents = new Set<string>();
       call.offs.push(port.onDispatcherEvent((event) => {
         if (call.state !== 'live') return;
-        if (event.type !== 'permission_request' && event.type !== 'question') return;
         const agentId = (event as { agentId?: unknown }).agentId;
-        if (typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256) {
+        if (typeof agentId !== 'string' || agentId.length === 0 || agentId.length > 256) return;
+        if (event.type === 'permission_request' || event.type === 'question') {
+          attentionAgents.add(agentId);
           send(call, { type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId });
+          return;
+        }
+        const clearedByEvent =
+          event.type === 'permission_resolved'
+          || event.type === 'question_resolved'
+          || event.type === 'turn_ended'
+          || event.type === 'session_ended'
+          || (event.type === 'session_state' && (event.data.state === 'sleeping' || event.data.state === 'error' || event.data.state === 'idle'));
+        if (clearedByEvent && attentionAgents.has(agentId) && port.waitingOnPerson() !== 'dispatcher') {
+          attentionAgents.delete(agentId);
+          send(call, { type: 'voice.attention', sessionId: call.id, kind: 'cleared', agentId });
         }
       }));
     } catch (err) {

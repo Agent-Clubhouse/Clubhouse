@@ -112,6 +112,7 @@ function broker(events: VoiceBrokerEvent[]) {
       sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} }),
       addVoiceNote: async () => undefined,
       waitingOnPerson: () => null,
+      waitingItems: () => ({ status: 'fresh', capturedAt: 0, items: [] }),
       turnCarries: () => false,
       turnIsNews: () => false,
       onDispatcherEvent: () => () => undefined,

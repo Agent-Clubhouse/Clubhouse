@@ -110,8 +110,14 @@ incarnation, on its paired event stream, as flat objects
   most 4,000 UTF-16 units. Consecutive deltas from the same speaker
   continue one line.
 - `voice.mode {mode: 'active' | 'standby'}`.
-- `voice.attention {kind: 'approval', agentId}`. It carries the agent's id
-  only, never the question or its options.
+- `voice.attention {kind: 'approval' | 'cleared', agentId}`. It carries the
+  agent's id only, never the question or its options. Spoken attention notices
+  never include computer names (hostnames, FQDNs, aliases, or device names).
+  - A receiver that does not recognize `kind` ignores the event.
+  - `cleared` means nothing of the Dispatcher's is waiting any more, so the
+    receiver drops the whole attention banner (not just that `agentId`; only
+    the last-resolved agent may receive one).
+  - Older hosts only send `approval` and never send `cleared`.
 - `voice.ended {reason}`, where `reason` is exactly one of `hangup`,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
   - `hangup`: DELETE, or the caller went silent ([§7](#heartbeat)).
