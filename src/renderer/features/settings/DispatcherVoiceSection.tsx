@@ -280,7 +280,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
       {isAzure && (
         <SettingsField label="Foundry resource endpoint" htmlFor={endpointId}>
-          <div className="flex flex-col gap-2" data-testid="voice-azure-config">
+          <div className="flex flex-col gap-2 w-72 min-w-0" data-testid="voice-azure-config">
             <div className="flex items-center gap-2">
               <input
                 id={endpointId}

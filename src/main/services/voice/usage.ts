@@ -60,6 +60,12 @@ export interface VoiceUsageDeps {
   store?: VoiceUsageStore;
   /** Minutes in standby before a call ends. */
   standbyEndMinutes?: number;
+  /**
+   * For backends with no provider standby mode (e.g. Azure Voice Live):
+   * Clubhouse-side quiet-minute cap reusing VOICE_STANDBY_END_MINUTES.
+   * Reset via noteActivity() whenever speech, transcript, or delegation occurs.
+   */
+  inactivityEndMinutes?: number;
   /** Which provider this usage belongs to (defaults to 'gpt-live'). */
   providerId?: string;
   /** Explicit pricing mode for display. Non-per-minute modes never compute $0 or use GPT-Live rates. */
@@ -231,6 +237,7 @@ export class VoiceUsageMeter {
   private readonly clearTimer: (handle: unknown) => void;
   private readonly store: VoiceUsageStore;
   private readonly standbyEndMs: number;
+  private readonly inactivityEndMs: number | null;
   private readonly providerId: string;
   private readonly pricing?: { providerId?: string; pricingMode?: VoicePricingMode; activePerMin?: number | null; standbyPerMin?: number | null };
   private mode: 'active' | 'standby' = 'active';
@@ -238,6 +245,8 @@ export class VoiceUsageMeter {
   private since = 0;
   /** Monotonic time standby began. */
   private standbySince = 0;
+  /** Monotonic time of the last call activity (speech, transcript, delegation). */
+  private lastActivity = 0;
   private lastSave = 0;
   private sessionActive = 0;
   private sessionStandby = 0;
@@ -252,6 +261,9 @@ export class VoiceUsageMeter {
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.store = deps.store ?? usageStore();
     this.standbyEndMs = (deps.standbyEndMinutes ?? VOICE_STANDBY_END_MINUTES) * 60_000;
+    this.inactivityEndMs = typeof deps.inactivityEndMinutes === 'number' && Number.isFinite(deps.inactivityEndMinutes) && deps.inactivityEndMinutes > 0
+      ? deps.inactivityEndMinutes * 60_000
+      : null;
     this.providerId = deps.providerId && PROVIDER_ID_RE.test(deps.providerId) ? deps.providerId : DEFAULT_PROVIDER_ID;
     if (deps.providerId !== undefined || deps.pricingMode !== undefined || deps.activePerMin !== undefined || deps.standbyPerMin !== undefined) {
       this.pricing = {
@@ -268,9 +280,17 @@ export class VoiceUsageMeter {
     this.running = true;
     this.day = storedDay(this.store, this.now());
     this.since = this.elapsed();
+    this.lastActivity = this.since;
     this.lastSave = this.since;
     this.mode = 'active';
     this.schedule();
+  }
+
+  /** Record call activity (speech, transcript, delegation) to reset the Clubhouse-side inactivity timer. */
+  noteActivity(): void {
+    if (!this.running) return;
+    this.lastActivity = this.elapsed();
+    if (this.inactivityEndMs !== null) this.schedule();
   }
 
   /** The backend paused (standby) or resumed (active) the session. */
@@ -360,6 +380,15 @@ export class VoiceUsageMeter {
     let waitMs = SAVE_EVERY_MS;
     if (this.mode === 'standby') {
       const left = this.standbySince + this.standbyEndMs - this.elapsed();
+      if (left <= 0) {
+        this.stop();
+        this.onIdle();
+        return;
+      }
+      waitMs = Math.min(waitMs, left);
+    }
+    if (this.inactivityEndMs !== null) {
+      const left = this.lastActivity + this.inactivityEndMs - this.elapsed();
       if (left <= 0) {
         this.stop();
         this.onIdle();

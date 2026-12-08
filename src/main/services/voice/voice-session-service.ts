@@ -15,6 +15,7 @@
  */
 import {
   AZURE_VOICE_LIVE_PROVIDER_ID,
+  VOICE_STANDBY_END_MINUTES,
   resolveVoicePricingMode,
   type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceUsageToday,
 } from '../../../shared/voice';
@@ -38,6 +39,13 @@ export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
 import { voiceInstructions } from './voice-instructions';
 
 const NS = 'voice:bridge';
+
+/**
+ * D2(a): include Dispatcher call context on Azure calls just like GPT-Live,
+ * covered by Azure's provider-specific disclosure. Flip to false (+ tests)
+ * to omit Dispatcher call context on Azure calls.
+ */
+const SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE = true;
 
 /** Set only by tests; otherwise the build's selected backend. */
 let backendOverride: VoiceBackend | undefined;
@@ -206,12 +214,17 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     await stopVoiceSample();
     if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
     assertConsentStillValid(backend, frozenContext);
-    const context = requestVoiceCallContext(port);
-    cancelContext = context.cancel;
-    const background = await context.background;
-    cancelContext = undefined;
-    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-    assertConsentStillValid(backend, frozenContext);
+    // D2(a): send Dispatcher call context on Azure calls when enabled (covered by Azure's disclosure).
+    const includeCallContext = backend.info.id !== AZURE_VOICE_LIVE_PROVIDER_ID || SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE;
+    let background = '';
+    if (includeCallContext) {
+      const context = requestVoiceCallContext(port);
+      cancelContext = context.cancel;
+      background = await context.background;
+      cancelContext = undefined;
+      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+      assertConsentStillValid(backend, frozenContext);
+    }
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()) + background,
@@ -219,13 +232,17 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       voice: selectedVoice(backend.info),
     });
     const pricingMode = resolveVoicePricingMode(backend.info);
-    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute')
+    // Backends without provider standby (standbyAfterS <= 0, e.g. Azure Voice Live) use a
+    // Clubhouse-side inactivity end reusing VOICE_STANDBY_END_MINUTES as a cost guard.
+    const inactivityEndMinutes = backend.info.standbyAfterS <= 0 ? VOICE_STANDBY_END_MINUTES : undefined;
+    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || inactivityEndMinutes !== undefined)
       ? {
         ...usageDeps,
         providerId: backend.info.id,
         pricingMode,
         activePerMin: backend.info.activePerMin,
         standbyPerMin: backend.info.standbyPerMin,
+        ...(inactivityEndMinutes !== undefined ? { inactivityEndMinutes } : {}),
       }
       : usageDeps;
     // Billing starts when the session is created, so the meter does too. A call
@@ -266,6 +283,9 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
+      if (event.type === 'speech_started' || event.type === 'transcript' || event.type === 'delegation') {
+        meter.noteActivity();
+      }
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.

@@ -44,6 +44,7 @@ vi.mock('./dispatcher-port', () => ({
     waitingOnPerson: () => null,
     onDispatcherEvent: () => () => undefined,
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
+    sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
     addVoiceNote: vi.fn(async () => undefined),
     turnCarries: () => false,
     turnIsNews: () => false,
@@ -57,10 +58,12 @@ vi.mock('./consent-arbiter', () => ({
     takeLine(): null { return null; }
     needsYouLine(fallback: string): string { return fallback; }
     takeAnsweredDelegation(): boolean { return false; }
+    pendingCount(): number { return 0; }
   },
 }));
 vi.mock('./voice-call-log', () => ({
-  followCall: () => ({ startedAt: Date.now(), onEvent: () => undefined, onEnded: () => undefined }),
+  followCall: () => ({ startedAt: Date.now(), onEvent: () => undefined, onEnded: () => undefined, setUnspokenUpdates: () => undefined }),
+  redactTranscriptText: (text: string) => text,
 }));
 vi.mock('./gpt-live-backend', async () => {
   const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
@@ -126,6 +129,8 @@ import {
   VoiceServiceError,
   _setVoiceBackendForTesting,
   _setVoiceUsageDepsForTesting,
+  onVoiceSessionEnded,
+  onVoiceSettingsChanged,
   startVoiceSession,
   stopVoiceSession,
 } from './voice-session-service';
@@ -521,5 +526,130 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     // Once GPT-Live v2 is accepted -> no-arg check returns true.
     h.disk.set('voice-disclosure.json', { version: 2, accepted: true });
     expect(isVoiceDisclosureAccepted()).toBe(true);
+  });
+
+  it('ends quiet Azure calls via Clubhouse-side idle end (VOICE_STANDBY_END_MINUTES) and resets on activity', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const prompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    expect(prompt.bullets.join(' ')).toContain('Dispatcher call context');
+    expect(prompt.bullets.join(' ')).toContain('5 minutes');
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: prompt.provider, version: prompt.version, noticeHash: prompt.noticeHash,
+      intendedHost: prompt.intendedHost, session: prompt.session,
+    });
+
+    let mono = 1_000;
+    const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
+    const store = {
+      data: { day: '2026-12-08', activeSeconds: 0, standbySeconds: 0 },
+      get() { return this.data; },
+      save(next: typeof this.data) { this.data = next; },
+    };
+    _setVoiceUsageDepsForTesting({
+      store,
+      now: () => new Date(2026, 11, 8, 12).getTime(),
+      elapsed: () => mono,
+      setTimer: (fn, ms) => { const t = { at: mono + ms, fn, live: true }; timers.push(t); return t; },
+      clearTimer: (handle) => { if (handle) (handle as { live: boolean }).live = false; },
+    });
+    const advance = async (ms: number) => {
+      const until = mono + ms;
+      for (;;) {
+        const next = timers.filter((t) => t.live && t.at <= until).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        mono = next.at;
+        next.live = false;
+        next.fn();
+        await Promise.resolve();
+      }
+      mono = until;
+      await Promise.resolve();
+    };
+
+    const fakeSession = new FakeVoiceSession('azvl_idle_guard');
+    _setVoiceBackendForTesting({
+      info: azureVoiceLiveBackend.info,
+      create: async () => fakeSession,
+    });
+    const endedEvents: Array<{ sessionId: string; reason: string }> = [];
+    const off = onVoiceSessionEnded((e) => endedEvents.push(e));
+    try {
+      await startVoiceSession(OFFER_NO_PORT);
+
+      // Activity after 4 minutes resets the 5-minute Clubhouse-side inactivity guard.
+      await advance(4 * 60_000);
+      expect(endedEvents).toHaveLength(0);
+      fakeSession.hear('still talking');
+
+      // Another 4 minutes later: still live (only 4 min since last activity).
+      await advance(4 * 60_000);
+      expect(endedEvents).toHaveLength(0);
+
+      // One more quiet minute (total 5 min since last activity): ends with reason 'idle'.
+      await advance(60_000);
+      await vi.waitFor(() => expect(endedEvents).toEqual([{ sessionId: 'azvl_idle_guard', reason: 'idle' }]));
+      await vi.waitFor(() => expect(fakeSession.closeCalls).toBe(1));
+    } finally {
+      off();
+    }
+  });
+
+  it('cancels an in-flight Azure start when voiceAzureLive turns off (startingProviderId), without cancelling GPT-Live', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const azPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: azPrompt.provider, version: azPrompt.version, noticeHash: azPrompt.noticeHash,
+      intendedHost: azPrompt.intendedHost, session: azPrompt.session,
+    });
+
+    let releaseAzureCreate!: (s: FakeVoiceSession) => void;
+    const pendingAzure = new FakeVoiceSession('azvl_inflight_flag_off');
+    _setVoiceBackendForTesting({
+      info: azureVoiceLiveBackend.info,
+      create: () => new Promise((resolve) => { releaseAzureCreate = resolve; }),
+    });
+
+    const azureStarting = startVoiceSession(OFFER_NO_PORT);
+    await vi.waitFor(() => expect(releaseAzureCreate).toBeDefined());
+
+    // Turn off voiceAzureLive while voiceDispatcher remains ON, then notify settings changed.
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    await onVoiceSettingsChanged();
+    releaseAzureCreate(pendingAzure);
+
+    const err = await azureStarting.catch((e) => e);
+    expect(err).toBeInstanceOf(VoiceServiceError);
+    expect((err as VoiceServiceError).code).toBe('cancelled');
+    expect(pendingAzure.closeCalls).toBe(1);
+
+    // Conversely, turning off voiceAzureLive while a GPT-Live start is in flight does NOT cancel GPT-Live.
+    _setVoiceBackendForTesting(undefined);
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveVoiceSettingsChoice({ provider: 'gpt-live' });
+    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: gptPrompt.provider, version: gptPrompt.version, noticeHash: gptPrompt.noticeHash,
+      intendedHost: gptPrompt.intendedHost, session: gptPrompt.session,
+    });
+
+    const { gptLiveBackend } = await import('./gpt-live-backend');
+    let releaseGptCreate!: (s: FakeVoiceSession) => void;
+    const pendingGpt = new FakeVoiceSession('gpt_inflight_azure_off');
+    vi.mocked(gptLiveBackend.create).mockImplementationOnce(() => new Promise((resolve) => { releaseGptCreate = resolve; }));
+
+    const gptStarting = startVoiceSession(OFFER_NO_PORT);
+    await vi.waitFor(() => expect(releaseGptCreate).toBeDefined());
+
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: false };
+    await onVoiceSettingsChanged();
+    releaseGptCreate(pendingGpt);
+
+    const started = await gptStarting;
+    expect(started.sessionId).toBe('gpt_inflight_azure_off');
+    await stopVoiceSession('stopped');
   });
 });

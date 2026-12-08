@@ -40,9 +40,10 @@
  * that can't be read, or a known one missing those ids, ends the call. Every
  * table is bounded and ends the call when full rather than forget an id.
  *
- * Auth: Entra as `Authorization: Bearer <token>` (scope
- * `https://ai.azure.com/.default`), or the resource key as `api-key`, both as
- * headers (voice-live-how-to, read 2026-12-07, updated 2026-12-01).
+ * Auth: Entra as `Authorization: Bearer <token>` (CLI v2 scope
+ * `https://ai.azure.com/.default`, which Clubhouse's wiring uses exclusively
+ * with no API-key path), or the adapter's resource-key wrapper as `api-key`,
+ * both as headers (voice-live-how-to, read 2026-12-07, updated 2026-12-01).
  *
  * Client frames follow the Voice Live API reference
  * (https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15,
@@ -140,7 +141,7 @@ function hasControlCharacter(value: string): boolean {
 export class AzureVoiceCredential {
   private constructor(readonly kind: AzureVoiceCredentialKind) {}
 
-  /** A token for scope `https://ai.azure.com/.default`, sent as `Authorization: Bearer`. */
+  /** A token for CLI v2 scope `https://ai.azure.com/.default`, sent as `Authorization: Bearer` (Clubhouse's sole auth path). */
   static entraToken(token: string): AzureVoiceCredential {
     return AzureVoiceCredential.wrap('entra', token);
   }

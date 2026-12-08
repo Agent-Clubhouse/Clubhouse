@@ -1698,15 +1698,17 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         },
         create: createSpy,
       };
-      const env = setup({ backend: azureLikeBackend });
+      const env = setup({ backend: azureLikeBackend, voiceEnabled: () => true });
       try {
         const avail = env.broker.availability(PHONE);
         expect(avail.status).toBe(200);
-        if (avail.status === 200) {
+        if (avail.status === 200 && 'voice' in avail.body) {
           expect(avail.body.voice.enabled).toBe(false);
           expect(avail.body.voice.providerAvailable).toBe(false);
           expect(avail.body.voice.disclosureVersion).toBe(VOICE_DISCLOSURE_VERSION);
           expect(avail.body.voice.reasons).toContain('calls_from_devices_off');
+        } else {
+          throw new Error('expected 200 availability response');
         }
 
         const started = await env.broker.start(PHONE, startBody());
@@ -1715,7 +1717,7 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         expect(createSpy).not.toHaveBeenCalled();
         expect(env.broker.liveSessionIds()).toHaveLength(0);
       } finally {
-        await cleanUp(env);
+        await env.broker.dispose();
       }
     });
   });

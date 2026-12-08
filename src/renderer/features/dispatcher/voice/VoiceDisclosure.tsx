@@ -96,7 +96,7 @@ export function VoiceDisclosure({
         {host ? (
           <>
             <li>Your voice goes to {b.audioRecipient}, which hears it and speaks {host.name}&apos;s replies. What you say also shows in {host.name}&apos;s chat on {host.computer}.</li>
-            <li>The call uses {host.computer}&apos;s own {b.keySource.source === 'env' ? b.keySource.name : b.keySource.command}, so {b.provider} bills that key&apos;s account. The key stays on {host.computer}.</li>
+            <li>The call uses {host.computer}&apos;s own {b.keySource.name}, so {b.provider} bills that key&apos;s account. The key stays on {host.computer}.</li>
             <li>
               A call costs about {dollars(b.activePerMin ?? 0)} a minute while it is active, dropping to {dollars(b.standbyPerMin ?? 0)} a minute
               after {quietBeforeStandby} of quiet. A call ends after {VOICE_STANDBY_END_MINUTES} quiet minutes.

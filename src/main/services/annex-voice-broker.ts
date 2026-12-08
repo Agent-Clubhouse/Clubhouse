@@ -73,6 +73,15 @@ import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './
 
 const NS = 'voice:broker';
 
+/**
+ * D1(a): decline paired-device (phone) calls cleanly while a desktop-only
+ * data-channel backend (e.g. Azure Voice Live) is selected — availability
+ * reports enabled: false using an existing wire reason, and start() fails
+ * closed before any credential or backend call. Flip this constant (+ tests)
+ * if paired-device policy changes later.
+ */
+const ALLOW_PAIRED_DATA_CHANNEL_BACKENDS = false;
+
 /** Limits. Every one is a constant here and can be set for tests. */
 export interface VoiceBrokerLimits {
   startsPerMinute: number;
@@ -756,9 +765,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     };
     try {
       backend = deps.backend ?? selectedVoiceBackend();
-      // Backends requiring a renderer WebRTC data channel (e.g. Azure Voice Live) are not supported on paired-device calls.
-      // Fail closed here before create() so no Azure credential or network call is ever attempted.
-      if (backend.info.requiresDataChannel) throw new Refused('failed');
+      // D1(a): fail closed before create() so no Azure credential or network call is ever attempted.
+      if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused('failed');
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
@@ -971,7 +979,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const pairedCalls = callsAllowed();
     const keyFound = hasKey();
     const backend = deps.backend ?? selectedVoiceBackend();
-    const pairedSupported = !backend.info.requiresDataChannel;
+    // D1(a): desktop-only data-channel backends are declined with no new wire reason enum value.
+    const pairedSupported = ALLOW_PAIRED_DATA_CHANNEL_BACKENDS || !backend.info.requiresDataChannel;
     const reasons: VoiceBrokerUnavailableReason[] = [];
     if (!voiceOn) reasons.push('voice_off');
     else if (!pairedCalls || !pairedSupported) reasons.push('calls_from_devices_off');

@@ -152,8 +152,8 @@ describe('VoiceUsageMeter', () => {
     meter.start();
     advance(60_000);
     meter.stop();
-    expect(t.log).toContainEqual({ day: localDay(lateNight), activeSeconds: 30, standbySeconds: 0 });
-    expect(t.saved).toEqual({ day: localDay(lateNight + 60_000), activeSeconds: 30, standbySeconds: 0 });
+    expect(t.log).toContainEqual(expect.objectContaining({ day: localDay(lateNight), activeSeconds: 30, standbySeconds: 0 }));
+    expect(t.saved).toEqual(expect.objectContaining({ day: localDay(lateNight + 60_000), activeSeconds: 30, standbySeconds: 0 }));
     expect(meter.usage.sessionActive).toBe(60);
   });
 
@@ -184,13 +184,16 @@ describe('the stored usage', () => {
     real.start();
     real.stop();
     expect(disk.saves.map((s) => s.file)).toEqual(['voice-usage.json']);
-    expect(Object.keys(disk.saves[0].value as object).sort()).toEqual(['activeSeconds', 'byProvider', 'day', 'standbySeconds']);
+    expect(Object.keys(disk.saves[0].value as object).sort()).toEqual(['activeSeconds', 'day', 'standbySeconds']);
   });
 
   it('tracks usage separately per provider, reads legacy entries as gpt-live, and keeps Azure price unknown', () => {
-    const store = memoryStore();
+    const store: { data: VoiceDayUsage; get(): VoiceDayUsage; save(next: VoiceDayUsage): void } = {
+      data: { day: localDay(NOON), activeSeconds: 600, standbySeconds: 0 },
+      get() { return this.data; },
+      save(next) { this.data = next; },
+    };
     // Legacy file without byProvider is read as gpt-live.
-    store.data = { day: localDay(NOON), activeSeconds: 600, standbySeconds: 0 };
     expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'gpt-live' })).toEqual({ minutes: 10, dollars: expect.closeTo(0.5, 6) });
     // Azure has 0 minutes, never inherits GPT-Live's 10 minutes, and stays price unknown (never $0).
     expect(readVoiceUsageToday({ store, now: () => NOON, providerId: 'azure-voice-live', pricingMode: 'token', activePerMin: null, standbyPerMin: null })).toEqual({

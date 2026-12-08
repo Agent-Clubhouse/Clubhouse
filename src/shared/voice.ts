@@ -209,7 +209,11 @@ export const GPT_LIVE_VOICES: readonly VoiceOption[] = Object.freeze([
  * on them. 60 s is the most quiet GPT-Live allows before standby. "Delegate
  * to the client" is GPT-Live's client delegation (session.delegation.created).
  */
-export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
+export type GptLiveDescriptor = VoiceBackendInfo & {
+  readonly keySource: { readonly source: 'env'; readonly name: string };
+};
+
+export const GPT_LIVE_DESCRIPTOR: GptLiveDescriptor = Object.freeze({
   id: 'gpt-live',
   label: 'GPT-Live',
   voices: GPT_LIVE_VOICES,
@@ -236,7 +240,7 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
 });
 
 /** The voice backend this build uses. */
-export const VOICE_BACKEND: VoiceBackendInfo = GPT_LIVE_DESCRIPTOR;
+export const VOICE_BACKEND: GptLiveDescriptor = GPT_LIVE_DESCRIPTOR;
 
 /** Seconds of silence before the backend puts a session in standby. */
 export const VOICE_STANDBY_AFTER_S = VOICE_BACKEND.standbyAfterS;
@@ -401,7 +405,7 @@ export interface VoiceDisclosureNoticeInput {
 export function buildVoiceDisclosureBullets(input: VoiceDisclosureNoticeInput): readonly string[] {
   const dollars = (n: number) => `$${n.toFixed(2)}`;
   const bullets: string[] = [
-    `Your voice goes to ${input.audioRecipient} (${input.intendedHost}), which hears it and speaks the Dispatcher's replies. What you say also shows in the Dispatcher chat.`,
+    `Your voice, Dispatcher call context, and replies go to ${input.audioRecipient} (${input.intendedHost}), which hears you and speaks the Dispatcher's replies. What you say also shows in the Dispatcher chat.`,
   ];
   if (input.keySource.source === 'entra') {
     bullets.push(
@@ -420,7 +424,7 @@ export function buildVoiceDisclosureBullets(input: VoiceDisclosureNoticeInput): 
     );
   } else if (pricingMode === 'token') {
     bullets.push(
-      `Voice Live is billed per token by ${input.providerOwner}; the cost of a call is price unknown in advance and there is no automatic standby discount.`,
+      `Voice Live is billed per token by ${input.providerOwner}; the cost of a call is price unknown in advance and there is no automatic standby discount. Clubhouse still ends a quiet call after ${VOICE_STANDBY_END_MINUTES} minutes.`,
     );
   } else {
     bullets.push('Pricing for this voice provider is price unknown.');

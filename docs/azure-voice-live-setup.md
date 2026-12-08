@@ -9,7 +9,7 @@
 | | Microsoft offers (catalog) | This adapter supports |
 |---|---|---|
 | Transport | WebSocket `/voice-live/realtime`; WebRTC `/voice-live/realtime/calls` (preview) | WebRTC only. A control WebSocket from main, plus the renderer's data channel through the owner's port. |
-| Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | `en-US-AvaNeural` (default), `en-US-AvaMultilingualNeural`, `en-US-Ava:DragonHDLatestNeural` and `en-US-Harper:MAI-Voice-2-Flash`. These are the only names a Voice Live page gives for a session. Any other name falls back to the default. |
+| Voices | 600+ Azure voices; HD voices; MAI voices `*:MAI-Voice-2.1` and `*:MAI-Voice-2.1-Flash` (MAI voices page); `azure-realtime-native` voices | Adapter defines four names; Clubhouse wiring exposes two: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`. Any other name falls back to the default. |
 | Transcription | `azure-speech`, `mai-transcribe(-2)`, `gpt-4o-*-transcribe`, `whisper-1` | `mai-transcribe-2`, which the reference lists for every model. |
 | Delegation | Function calling, including asynchronous calls | One tool, `ask_clubhouse`, with no parameters. Delivered only when both channels agree. The control socket's `response.function_call_arguments.done` (`call_id`, `item_id`, `response_id`) must match the data channel's `response.done` for that response, with status `completed` and a `function_call` in `output` with that `call_id` named `ask_clubhouse`. Anything else is withheld or refused. See "How a delegation is matched". |
 | Final answer | `conversation.item.create` (`function_call_output`) + `response.create` | Sent on the data channel. |
@@ -19,7 +19,7 @@
 | Speech start, transcripts | `input_audio_buffer.speech_started`, transcription and transcript events (data channel) | Read from the data channel only, each tracked by `item_id` and `content_index`. The same events on the control socket are dropped and logged once per kind. |
 | Errors, expiry | `error`, `rtc.call.error` (control socket); `expires_at` on `session.created`/`session.updated` | Read from the control socket only, as a short code. A drop after `expires_at` reads as `expired`. |
 | Billing | Per token, in Pro, Standard and Lite tiers set by the model. No price per minute is published. | States no price at all. See "Price, standby and key source". |
-| Standby, usage seconds, close reason | Not documented | None. |
+| Standby, usage seconds, close reason | Not documented | Adapter reports no standby; Clubhouse enforces a Clubhouse-side inactivity end (`VOICE_STANDBY_END_MINUTES = 5` quiet minutes) as a cost guard. |
 
 ## Which frames go on which channel
 
@@ -162,45 +162,29 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
 
   It does **not** guarantee that the renderer closed its peer connection or microphone, or that Azure stopped the session. Those belong to the owner's port and renderer (checklist below) and to Azure.
 
-## What it needs from its owner (proposed contract)
+## How Clubhouse wires this adapter (owner contract)
 
-Each of these is owned outside this adapter, so none is changed here.
+The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.test.ts`). Clubhouse's enablement wiring supplies each piece outside the adapter:
 
-1. **The data channel port.** `dataChannel(media) => AzureVoiceLiveDataChannel | null`, one per call. It has five methods:
-   - `onFrame(listener)`: relays each text frame the renderer receives on `voice-live-events`, unchanged.
-   - `send(frame)`: sends a text frame on the channel. It throws, having sent nothing, when it can't take the frame now.
-   - `onOpen(listener)`: fires when the channel opens, or at once if it already has.
-   - `onClosed(listener)`: fires when the channel closes, fails to open or the renderer goes away, or at once if that already happened.
-   - `close()`: stops the relay between main and the renderer.
-
-   To build it, the owner needs these pieces:
-   - **Renderer** (`src/renderer/features/dispatcher/voice/voice-call.ts`): today it makes no data channel. It would call `createDataChannel('voice-live-events')` before `createOffer()`, so that the offer negotiates the channel. It would also relay frames both ways.
-   - **IPC and preload:** a per-call channel pair. Main must also check that each frame comes from the window that started the call.
-   - **The media contract** (`src/shared/voice.ts`, `VoiceMediaOffer`): it needs a way to say that the offer carries a data channel. Otherwise the factory can't tell, and today it refuses.
-   - **Approval boundary:** the person's transcript would come through the renderer instead of the backend's own socket.
-     - For Azure it must not reach any approval or consent path. Voice approvals stay off for this backend (checklist item 6).
-     - The owner should review the new route against the approval boundary.
-   - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The adapter holds a matched call until the person's pending words are in (see "How a delegation is matched"). The port must deliver frames in the order the renderer received them, or close.
-   - **Fail closed:** the adapter ends the call as `connection_lost` if the channel closes, or if it hasn't opened 15 s after attach. A call never carries on without its transcripts.
-   - **Credential time limit:** the credential function gets 15 s. After that, the start is refused as `no_key` and the channel is released.
-   - **Flow control the port must provide:**
-     - Refuse or close on a frame over 1 MiB in the renderer, before IPC.
-     - Bound the frames in flight between renderer and main, and close the channel rather than drop one silently. The adapter treats a missing transcript end or call as fatal only when it can see it.
-     - Make `send()` throw rather than queue without limit when the channel's `bufferedAmount` is high.
-     - Never deliver a frame after `onClosed` fired or `close()` was called.
-2. **Price, standby and key source.** Every value in the current `VoiceBackendInfo` contract has to be a fixed number or name. Voice Live has none of these to give, so the adapter's type `AzureVoiceLiveOwnerFields` leaves them to the owner, and its source never names them (the boundary test checks this).
-   - **Contract.** `src/shared/voice.ts:79-85` declares `activePerMin`, `standbyPerMin`, `pricingSource` and `standbyAfterS` as plain numbers and strings, and `:331` `VoiceProviderStatus.activePerMin` likewise. None of them can mean "unknown" or "per token". A union such as `pricing: { kind: 'per_minute', activePerMin, standbyPerMin } | { kind: 'per_token_unpublished', source }`, with an optional standby, would let them.
-   - **UI.**
-     - `src/renderer/features/settings/DispatcherVoiceSection.tsx:185` prints "About $X/min while active".
-     - `src/renderer/features/dispatcher/voice/VoiceDisclosure.tsx:30,50` prints the per-minute cost and "dropping to $Y a minute" after `standbyAfterS`.
-     - Both need wording for "billed per token, no estimate".
-   - **Usage meter.** `src/main/services/voice/usage.ts:67` prices with `VOICE_BACKEND` (GPT-Live) only.
-   - **Idle end.** `src/main/services/voice/voice-session-service.ts:187` passes `standbyAfterS` as the idle timeout. Voice Live never reports standby, so Clubhouse's "end after 5 minutes in standby" rule never fires. A Clubhouse-side idle end would be needed.
-   - **Key source.** `VoiceKeySource` (`src/shared/voice.ts:20-24`) can only name an environment variable, so it can't describe an `az login` sign-in.
-   - **Until the contract changes,** the owner must not wire this backend. Passing 0 or any other made-up figure would show a fabricated price.
-3. **Settings, the credential function and error mapping.** The owner supplies the endpoint, the model and a function that returns an `AzureVoiceCredential` (`entraToken` or `apiKey`). The owner also registers the `voice:azure` log namespace.
-   - `src/main/ipc/voice-handlers.ts` passes on only `LiveSessionError` and `VoiceServiceError` codes. An `AzureVoiceLiveError` would reach the renderer as `failed`.
-   - `not_supported`, `not_attached` and `bad_delegation` are not in `VOICE_START_ERROR_CODES`, so the owner needs to map them.
+1. **Per-call data channel port (`src/main/services/voice/voice-data-port.ts`, `voice-handlers.ts`, `voice-call.ts`).**
+   - `dataChannel(media) => AzureVoiceLiveDataChannel | null` allocates one single-use port per desktop call during `voice:prepare`, bound to `{ senderId, windowId, generation, mediaDigest, sessionId }`.
+   - `voice-call.ts` creates `voice-live-events` BEFORE `createOffer()` and relays text frames strictly in order with 1 MiB size bounds, in-flight frame limits, and `dc.bufferedAmount` backpressure (closing fail-closed rather than dropping).
+   - Main checks sender, window, and port binding on every `open`, `frame`, `ack`, and `close`; nothing is delivered after `close()` or renderer/page leave.
+   - Without a port (including paired-device / phone v1 calls), `create()` fails closed with `not_supported` before any credential request.
+2. **Explicit pricing, Clubhouse-side idle end, and Entra-only key source (`src/shared/voice.ts`, `usage.ts`, `voice-session-service.ts`, `DispatcherVoiceSection.tsx`).**
+   - `VoicePricingMode` (`'per-minute' | 'token' | 'unknown'`) with nullable rates ensures Azure (`pricingMode: 'token'`) displays `"price unknown"` and never `$0` or free.
+   - `usage.ts` tracks seconds per provider (`byProvider`), reading legacy entries as `'gpt-live'`.
+   - Because Voice Live documents no standby mode, `voice-session-service.ts` enables a Clubhouse-side inactivity timer on `VoiceUsageMeter` reusing `VOICE_STANDBY_END_MINUTES` (5 quiet minutes), reset on `speech_started`, `transcript`, and `delegation` events, ending quiet Azure calls with `reason: 'idle'`.
+   - `VoiceKeySource` includes `{ source: 'entra', command: 'az login' }`, with distinct UI states for `"Azure CLI not found"` vs `"Needs sign-in"`.
+3. **Settings, Entra credential provider, error mapping, and `voice:azure` log namespace (`azure-voice-wiring.ts`, `azure-cli-token.ts`, `voice-handlers.ts`).**
+   - Gated behind its own preview-only flag `voiceAzureLive` (off by default, requiring `voiceDispatcher` too).
+   - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` resolved through Clubhouse's existing CLI PATH/login-shell helpers (and safe fixed-args `az.cmd` on Windows). No API keys or automatic fallback to legacy scopes.
+   - `voice-handlers.ts` maps `AzureVoiceLiveError` codes cleanly to fixed user-facing messages and `src/shared/log-namespaces.ts` registers `voice:azure`.
+4. **Provider-aware disclosure & D1/D2 defaults (`disclosure.ts`, `voice-session-service.ts`, `annex-voice-broker.ts`).**
+   - `VOICE_DISCLOSURE_VERSION` stays `2` so the paired-device (phone) v1 wire and existing GPT-Live acceptances remain unchanged.
+   - Azure versions its own disclosure separately (`AZURE_VOICE_DISCLOSURE_VERSION = 1`), bound to `{ provider, version, noticeHash, intendedHost, session }`, requiring an explicit binding on accept, invalidating on notice or host change, and freezing/revalidating across async start (including across the call-context wait).
+   - **D1(a):** Paired-device (phone) calls decline cleanly while Azure is selected (`availability.voice.enabled: false` using an existing wire reason, `start()` fails closed before any credential request).
+   - **D2(a):** Dispatcher call context is sent on Azure calls just like GPT-Live and is explicitly covered by Azure's disclosure notice.
 
 ## Setup steps for the person
 
@@ -239,7 +223,7 @@ Each of these is owned outside this adapter, so none is changed here.
    - Explicit `pricingMode: 'per-minute' | 'token' | 'unknown'`; Azure stays `"price unknown"` (never `$0` or free).
    - `usage.ts` tracks seconds per provider (`byProvider`), reading legacy entries as `'gpt-live'`.
    - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` with distinct `"Azure CLI not found"` vs `"Needs sign-in"` UI states; no API keys anywhere.
-   - Note: Azure Voice Live still documents no standby mode, so Clubhouse's 5-minute standby idle-end does not fire automatically on Azure calls.
+   - Clubhouse-side idle end (`VOICE_STANDBY_END_MINUTES = 5` quiet minutes via `VoiceUsageMeter`, reset on speech/transcript/delegation activity) guards Azure calls since Voice Live documents no standby mode.
 6. **The approval boundary — implemented.**
    - `supportsVoiceApprovals: false` on Azure; `voice-session-service.ts` fails closed and never creates `ConsentArbiter` for Azure. Relay frames and transcripts can never confer approval or consent.
    - Utterance-to-delegation correlation remains a provider protocol limitation (no causal user-input `item_id` on Azure function calls); no heuristic correlation is added.
