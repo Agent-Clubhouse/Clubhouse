@@ -121,6 +121,7 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
             pendingQuestions: 0,
             inFlightTools: 0,
             unknownOutcomes: 1,
+            waitingRequests: 1,
             queuedMessages: 0,
             existingPreservedQueue: false,
           },
@@ -135,6 +136,7 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
     expect(pendingEl.textContent).toContain('Recovery pending');
     expect(pendingEl.textContent).toContain('2 pending approvals');
     expect(pendingEl.textContent).toContain('1 unknown outcome');
+    expect(pendingEl.textContent).toContain('1 waiting request');
 
     useDispatcherStore.setState({
       state: {
@@ -166,7 +168,7 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
           version: 1,
           phase: 'failed',
           trigger: 'no_progress',
-          reason: 'unsafe_no_durable_fence',
+          reason: 'unsafe_queued_messages',
           updatedAt: 7_000,
           nextRetryAt: 22_000,
           stalled: true,
@@ -176,6 +178,7 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
             pendingQuestions: 0,
             inFlightTools: 0,
             unknownOutcomes: 0,
+            waitingRequests: 0,
             queuedMessages: 3,
             existingPreservedQueue: false,
           },

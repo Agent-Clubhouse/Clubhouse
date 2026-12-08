@@ -1,9 +1,9 @@
 /**
  * Bounded status contract for hidden own-controller recovery (#5187).
  *
- * Carries only closed-set phases, reasons, timestamps, counts, and opaque
- * queued message IDs. Never carries message text, prompts, credentials,
- * host paths, PIDs, or raw provider errors.
+ * Carries only closed-set phases, reasons, timestamps, and counts.
+ * Never carries message text, prompts, credentials, host paths, PIDs,
+ * or raw provider errors.
  */
 
 import { hasAsciiControl } from './ascii-control';
@@ -24,12 +24,13 @@ export const CONTROLLER_RECOVERY_REASONS = [
   'unsafe_pending_questions',
   'unsafe_in_flight_tools',
   'unsafe_unknown_outcome',
+  'unsafe_waiting_requests',
+  'unsafe_queued_messages',
   'unsafe_no_durable_fence',
   'unsafe_existing_preserved_queue',
-  'unsafe_queue_metadata_loss',
-  'unsafe_queue_truncation',
-  'queue_preservation_failed',
-  'queue_changed_during_save',
+  'unsafe_runtime_changed',
+  'unsafe_session_changed',
+  'unsafe_freeze_lost',
   'rate_limited',
   'backoff_active',
   'controller_disabled',
@@ -38,15 +39,13 @@ export const CONTROLLER_RECOVERY_REASONS = [
 ] as const;
 export type ControllerRecoveryReason = (typeof CONTROLLER_RECOVERY_REASONS)[number];
 
-/** Maximum opaque queued message IDs surfaced in a bounded status snapshot. */
-export const MAX_RECOVERY_STATUS_QUEUED_IDS = 50;
-
 /** Bounded counts describing why recovery is waiting or blocked. */
 export interface ControllerRecoveryBlockedBy {
   pendingApprovals: number;
   pendingQuestions: number;
   inFlightTools: number;
   unknownOutcomes: number;
+  waitingRequests: number;
   queuedMessages: number;
   existingPreservedQueue: boolean;
 }
@@ -62,8 +61,6 @@ export interface ControllerRecoveryStatus {
   nextRetryAt?: number;
   stalled?: boolean;
   stalledSince?: number;
-  preservedQueuedCount?: number;
-  preservedQueuedIds?: readonly string[];
   blockedBy?: ControllerRecoveryBlockedBy;
 }
 
@@ -86,8 +83,6 @@ const ALLOWED_STATUS_KEYS: ReadonlySet<string> = new Set([
   'nextRetryAt',
   'stalled',
   'stalledSince',
-  'preservedQueuedCount',
-  'preservedQueuedIds',
   'blockedBy',
 ]);
 const ALLOWED_BLOCKED_KEYS: ReadonlySet<string> = new Set([
@@ -95,6 +90,7 @@ const ALLOWED_BLOCKED_KEYS: ReadonlySet<string> = new Set([
   'pendingQuestions',
   'inFlightTools',
   'unknownOutcomes',
+  'waitingRequests',
   'queuedMessages',
   'existingPreservedQueue',
 ]);
@@ -115,6 +111,7 @@ function isBlockedBy(value: unknown): value is ControllerRecoveryBlockedBy {
     && isNonNegativeInt(v.pendingQuestions)
     && isNonNegativeInt(v.inFlightTools)
     && isNonNegativeInt(v.unknownOutcomes)
+    && isNonNegativeInt(v.waitingRequests)
     && isNonNegativeInt(v.queuedMessages)
     && typeof v.existingPreservedQueue === 'boolean';
 }
@@ -132,11 +129,6 @@ export function isControllerRecoveryStatus(value: unknown): value is ControllerR
   if (v.nextRetryAt !== undefined && !isNonNegativeInt(v.nextRetryAt)) return false;
   if (v.stalled !== undefined && typeof v.stalled !== 'boolean') return false;
   if (v.stalledSince !== undefined && !isNonNegativeInt(v.stalledSince)) return false;
-  if (v.preservedQueuedCount !== undefined && !isNonNegativeInt(v.preservedQueuedCount)) return false;
-  if (v.preservedQueuedIds !== undefined) {
-    if (!Array.isArray(v.preservedQueuedIds) || v.preservedQueuedIds.length > MAX_RECOVERY_STATUS_QUEUED_IDS) return false;
-    if (!v.preservedQueuedIds.every(isOpaqueId)) return false;
-  }
   if (v.blockedBy !== undefined && !isBlockedBy(v.blockedBy)) return false;
   return true;
 }
@@ -156,18 +148,19 @@ const REASON_TEXT: Record<ControllerRecoveryReason, string> = {
   none: 'No recovery needed.',
   repeated_failures: 'Controller failed repeated turns.',
   self_requested: 'Controller requested bounded recovery.',
-  silent_idle_stall: 'No controller progress observed while work is waiting.',
+  silent_idle_stall: 'No controller progress observed while local delivery is waiting.',
   unsafe_active_turn: 'Waiting for an active controller turn to settle.',
   unsafe_pending_approvals: 'Blocked on pending human approvals; approvals stay untouched.',
   unsafe_pending_questions: 'Blocked on open questions awaiting an answer.',
   unsafe_in_flight_tools: 'Blocked on in-flight tool calls with unresolved outcomes.',
   unsafe_unknown_outcome: 'Blocked on unconfirmed in-flight outcomes; recovery will not replay them.',
-  unsafe_no_durable_fence: 'Refused: no lossless durable queue fence is available for recovery.',
+  unsafe_waiting_requests: 'Blocked on requests awaiting a controller turn outcome; recovery will not cancel them.',
+  unsafe_queued_messages: 'Refused: queued messages are held and lossless restore is not available.',
+  unsafe_no_durable_fence: 'Refused: runtime does not expose a safe recovery fence.',
   unsafe_existing_preserved_queue: 'Refused: an unconsumed preserved queue already exists on disk.',
-  unsafe_queue_metadata_loss: 'Refused: queued message metadata could not be preserved losslessly.',
-  unsafe_queue_truncation: 'Refused: queued messages exceed lossless preservation bounds.',
-  queue_preservation_failed: 'Refused: could not durably commit queued messages before recovery.',
-  queue_changed_during_save: 'Refused: queued messages changed during durable preservation.',
+  unsafe_runtime_changed: 'Refused: controller runtime or running state changed before recovery mutated.',
+  unsafe_session_changed: 'Refused: controller session generation changed before recovery mutated.',
+  unsafe_freeze_lost: 'Refused: controller queue freeze ownership was lost before recovery mutated.',
   rate_limited: 'Recovery rate limit reached; waiting before another attempt.',
   backoff_active: 'Waiting for recovery backoff window before retrying.',
   controller_disabled: 'Dispatcher is turned off.',

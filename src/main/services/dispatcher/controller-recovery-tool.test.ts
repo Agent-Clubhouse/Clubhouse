@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }));
-vi.mock('../agent-system', () => ({ isAgentRunning: vi.fn(() => false) }));
-vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: vi.fn(() => []) }));
-vi.mock('./dispatcher-settings', () => ({ isDispatcherEnabled: vi.fn(() => true) }));
+vi.mock('../agent-runtime', () => ({ getAgentRuntime: () => undefined }));
+vi.mock('../agent-system', () => ({ isAgentRunning: () => false }));
+vi.mock('../annex-permission-queue', () => ({ listPendingForAgent: () => [] }));
+vi.mock('./dispatcher-settings', () => ({ isDispatcherEnabled: () => true }));
 vi.mock('./dispatcher-requests', () => ({
-  onRequestsChanged: vi.fn(() => () => {}),
-  requestsUnderWay: vi.fn(() => 0),
+  getRequests: () => [],
+  waitingRequests: () => ({ ids: [], started: 0 }),
 }));
 const grantFx = vi.hoisted(() => ({
   changes: new Map<string, { changes: Array<{ action: string; target: unknown; mode: string }> }>(),
@@ -75,6 +75,7 @@ function registerTestAgent(id: string, projectPath: string): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(askFirst).mockResolvedValue({ kind: 'asked', text: 'Waiting for user approval.' });
   resetToolRegistry();
   _resetDispatcherGateForTesting();
   _resetMcpCallGateForTesting();

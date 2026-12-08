@@ -96,6 +96,8 @@ describe('Dispatcher controller recovery with the request ledger (#3240, #3260)'
       kind: 'chat',
       agentId: 'coordinator',
       isRunning: () => true,
+      getSessionId: () => 's',
+      getNativeSessionId: () => 'bad-native',
       getState: () => 'idle',
       hasPendingWork: () => false,
       getPendingWorkDiagnostic: () => ({ state: 'idle', hasTurnId: false, draining: false, queuedCount: 1, pendingTurnsCount: 0, driverId: 'fake' }),

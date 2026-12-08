@@ -5,52 +5,54 @@
  * - Self identity comes ONLY from the trusted existing app boundary (registered controller ID
  *   lookup + dispatcher-gate + mcp-call-gate + Dispatcher enabled). Accepts no target ID,
  *   PID, process/shell command, or grant/approval override.
- * - Never auto-answers, modifies, or cancels pending human approvals or open questions.
+ * - Never auto-answers, modifies, or cancels pending human approvals, open questions, or
+ *   requests awaiting a controller turn outcome.
  * - Never replays accepted or UNKNOWN in-flight inputs, tools, or approvals, and never infers
  *   completion from `idle` or pre-start hold release when unresolved reservations remain.
- * - Positive recovery with held queued messages requires a proven atomic, generation-bound
- *   durable queue fence with end-to-end lossless identity, payload, metadata, and order
- *   preservation across restore. Without that fence (or when a pre-existing preservation file
- *   exists on disk, or any item risks truncation/metadata loss), refuses fail-closed BEFORE
- *   any persistence, stop, restart, or wake, keeping original state untouched.
- * - Independent no-progress observer detects silent idle stalls and surfaces visible blocked
- *   states (`pending` / `recovering` / `failed`) even when recovery itself is refused.
- * - Enforces rolling-window rate limiting, exponential backoff on failure, and bounded
- *   idempotency deduplication. Never logs private message text, prompts, or credentials.
+ * - Production queue snapshots are lossy and no raw lossless restore exists yet, so any held
+ *   queued messages or pre-existing preservation file on disk refuses fail-closed BEFORE any
+ *   persistence, stop, restart, or wake (strictly non-mutating).
+ * - Single delivery-hold ownership lives in `dispatcher-clear-chat.ts` (`holdInPlace: true`);
+ *   this supervisor never nests `holdDispatcherDeliveries` around `startDispatcherFresh`.
+ * - Revalidates trusted identity, exact runtime object, running state (including
+ *   absent-runtime-to-running), session generation, freeze ownership, and safety at every
+ *   mutation boundary after awaits; live in-place release always calls `freeze.release(false)`.
+ * - No-progress observation is strictly status-only: delegated work (`turn === 'past'`) and
+ *   human waits are healthy and never trigger stalled status, quarantine, cancellation, or restart.
  */
 
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
-import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { hasAsciiControl } from '../../../shared/ascii-control';
-import {
-  MESSAGE_SOURCES,
-  type AgentRuntime,
-  type ChatEvent,
-  type PreservedQueuedMessage,
-  type QueueStopFreezeHandle,
-  type RuntimePendingSnapshot,
+import type {
+  AgentRuntime,
+  ChatEvent,
+  QueueStopFreezeHandle,
+  RuntimePendingSnapshot,
 } from '../../../shared/chat';
 import {
   IDLE_CONTROLLER_RECOVERY,
-  MAX_RECOVERY_STATUS_QUEUED_IDS,
   type ControllerRecoveryBlockedBy,
   type ControllerRecoveryPhase,
   type ControllerRecoveryReason,
   type ControllerRecoveryStatus,
-  type ControllerRecoveryTrigger,
 } from '../../../shared/controller-recovery';
 import { getAgentRuntime } from '../agent-runtime';
-import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { chatTranscriptRoot } from '../agent-runtime/chat-transcript';
 import * as agentSystem from '../agent-system';
 import * as permissionQueue from '../annex-permission-queue';
 import { isDispatcherAgent } from '../clubhouse-mcp/dispatcher-gate';
 import { mcpCallAccess, type McpCallAccess } from '../clubhouse-mcp/mcp-call-gate';
 import { appLog } from '../log-service';
+import type { StartFreshDeps, StartFreshReason } from './dispatcher-clear-chat';
 import { getDispatcherPath } from './dispatcher-paths';
-import { onRequestsChanged, requestsUnderWay } from './dispatcher-requests';
+import {
+  getRequests,
+  waitingRequests,
+  type DispatcherRequest,
+  type WaitingRequests,
+} from './dispatcher-requests';
 import { isDispatcherEnabled } from './dispatcher-settings';
 
 const NS = 'core:dispatcher';
@@ -67,39 +69,12 @@ export const RECOVERY_BACKOFF_MAX_MS = 5 * 60_000;
 export const RECOVERY_IDEMPOTENCY_MAX_ENTRIES = 64;
 /** TTL for cached idempotency receipts (10 minutes). */
 export const RECOVERY_IDEMPOTENCY_TTL_MS = 10 * 60_000;
-/** Silent no-progress window while work is waiting before surfacing a stall (10 minutes). */
+/** Silent no-progress window while local delivery waits before surfacing stalled status (10 minutes). */
 export const CONTROLLER_NO_PROGRESS_MS = 10 * 60_000;
-/** Lossless per-item text bound; longer items would be truncated by current wake storage. */
-export const MAX_QUEUED_ITEM_TEXT_CHARS = 1_000;
-/** Lossless serialized queue byte bound; larger queues would evict oldest entries. */
-export const MAX_PRESERVED_QUEUE_BYTES = 32 * 1024;
-/** Maximum opaque messageId length preserved without truncation. */
+/** Maximum opaque key/id length accepted on bounded requests. */
 export const MAX_QUEUED_ID_CHARS = 128;
 
 const PRESERVED_QUEUE_FILENAME = 'preserved-queue.json';
-const VALID_MESSAGE_SOURCES: ReadonlySet<string> = new Set(MESSAGE_SOURCES);
-
-/**
- * Proven, atomic, generation-bound durable queue fence contract.
- *
- * Positive recovery with held queued messages requires BOTH exact atomic
- * preservation AND verified end-to-end lossless restore (identity, payload,
- * metadata, and order). The legacy `savePreservedQueue` helper in
- * `provider-move-bootstrap.ts` sanitizes/truncates/evicts and combines entries
- * on wake, so it MUST NOT be adapted to satisfy this interface.
- */
-export interface DurableRecoveryQueueFence {
-  readonly exactAtomicPreservation: true;
-  readonly exactRestoreSupported: true;
-  hasExistingPreserved(controllerId: string): Promise<boolean>;
-  preserveExact(
-    controllerId: string,
-    attemptId: string,
-    generation: number,
-    messages: readonly PreservedQueuedMessage[],
-  ): Promise<{ committed: true; preservedIds: readonly string[]; generation: number }>;
-  rollbackPreserved(controllerId: string, attemptId: string, generation: number): Promise<void>;
-}
 
 export interface ControllerRecoveryDeps {
   /** Trusted main-process lookup for the hidden controller's agent ID. */
@@ -116,16 +91,20 @@ export interface ControllerRecoveryDeps {
   isRunning?: (agentId: string) => boolean;
   /** Pending human permissions from the shared permission queue (read-only). */
   listPendingPermissions?: (agentId: string) => ReadonlyArray<{ requestId: string }>;
-  /** Number of user requests currently under way in the request ledger. */
-  requestsUnderWay?: () => number;
-  /** Read-only check for any pre-existing preservation file on disk (fails closed on I/O error). */
+  /** Current Dispatcher requests for distinguishing delegated work from stuck local delivery. */
+  listRequests?: () => ReadonlyArray<Pick<DispatcherRequest, 'id' | 'status' | 'turn' | 'agents'>>;
+  /** Requests currently owed an outcome by a controller turn. */
+  waitingRequests?: () => WaitingRequests;
+  /** Read-only check for an existing preservation file on disk (fails closed on I/O error). */
   hasExistingPreservedQueue?: (controllerId: string) => Promise<boolean>;
-  /** Optional proven end-to-end durable queue fence. Undefined on current main (fails closed for queued items). */
-  durableQueueFence?: DurableRecoveryQueueFence;
-  /** Delivery serialization fence around live recovery transitions. */
-  holdDeliveries?: <T>(controllerId: string, fn: () => Promise<T>) => Promise<T>;
-  /** Bounded application-owned recovery action (e.g. `startDispatcherFresh('work', {}, 'repeated_failures')`). */
-  executeRecovery?: () => Promise<unknown>;
+  /** Synchronous read-only check used at mutation boundaries (fails closed on I/O error). */
+  hasExistingPreservedQueueSync?: (controllerId: string) => boolean;
+  /** Optional hook for tests to simulate premature loss of freeze ownership. */
+  isFreezeOwned?: () => boolean;
+  /** Optional fake lifecycle overrides forwarded into `startDispatcherFresh` (real serialization seam stays active). */
+  clearDeps?: Partial<StartFreshDeps>;
+  /** Bounded application-owned recovery action (defaults to `startDispatcherFresh('work', clearDeps, clearReason)`). */
+  executeRecovery?: (clearDeps: StartFreshDeps, clearReason: StartFreshReason) => Promise<unknown>;
   /** Clock injection for deterministic synthetic tests. */
   now?: () => number;
   /** Attempt ID generator for deterministic synthetic tests. */
@@ -135,7 +114,7 @@ export interface ControllerRecoveryDeps {
 }
 
 export interface ControllerRecoveryRequest {
-  trigger: ControllerRecoveryTrigger;
+  trigger: 'repeated_failures' | 'self_request';
   idempotencyKey?: string;
 }
 
@@ -146,7 +125,6 @@ export interface ControllerRecoveryResult {
   deduplicated?: boolean;
   retryAfterMs?: number;
   nextRetryAt?: number;
-  preservedQueuedIds?: readonly string[];
   blockedBy?: ControllerRecoveryBlockedBy;
   status: ControllerRecoveryStatus;
 }
@@ -158,11 +136,6 @@ export interface SafePointEvaluation {
   blockedBy: ControllerRecoveryBlockedBy;
 }
 
-export interface QueueValidationResult {
-  ok: boolean;
-  reason?: 'unsafe_queue_metadata_loss' | 'unsafe_queue_truncation';
-}
-
 type StatusListener = (status: ControllerRecoveryStatus) => void;
 
 interface IdempotencyEntry {
@@ -170,6 +143,16 @@ interface IdempotencyEntry {
   recordedAt: number;
   inFlight?: Promise<ControllerRecoveryResult>;
   result?: ControllerRecoveryResult;
+}
+
+class RecoveryPreconditionError extends Error {
+  constructor(
+    readonly reason: ControllerRecoveryReason,
+    readonly deferrable: boolean,
+    readonly blockedBy?: ControllerRecoveryBlockedBy,
+  ) {
+    super(reason);
+  }
 }
 
 // ── Trusted controller identity registration (avoids dispatcher-service import cycle) ──
@@ -189,15 +172,13 @@ let inFlightAttempt: { attemptId: string; promise: Promise<ControllerRecoveryRes
 let attemptTimestamps: number[] = [];
 let consecutiveFailures = 0;
 let backoffUntil = 0;
-let fenceGeneration = 0;
 const idempotencyCache = new Map<string, IdempotencyEntry>();
 
-// Independent no-progress observer state.
+// Observation-only no-progress state (never triggers recovery, quarantine, cancellation, or restart).
 let workWaitingSince: number | null = null;
 let lastProgressAt = 0;
 let stalledSince: number | null = null;
 let noProgressTimer: ReturnType<typeof setTimeout> | null = null;
-let observerStop: (() => void) | null = null;
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -209,23 +190,7 @@ function isSafeAgentId(agentId: string): boolean {
   return !!agentId && agentId !== '.' && agentId !== '..' && !agentId.includes('/') && !agentId.includes('\\') && !hasAsciiControl(agentId);
 }
 
-/** Read-only check for an existing preserved-queue file on disk; fails closed on unexpected I/O errors. */
-async function defaultHasExistingPreservedQueue(controllerId: string): Promise<boolean> {
-  if (!isSafeAgentId(controllerId)) return true;
-  try {
-    const file = path.join(chatTranscriptRoot(), segment(controllerId), PRESERVED_QUEUE_FILENAME);
-    await fsp.lstat(file);
-    return true;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
-    // telemetry-exempt: fail closed when preservation file status cannot be confirmed.
-    appLog(NS, 'warn', 'Controller recovery could not verify preservation file absence', {
-      meta: { code: (err as NodeJS.ErrnoException)?.code ?? 'unknown' },
-    });
-    return true;
-  }
-}
-
+/** Synchronous read-only check for an existing preserved-queue file on disk; fails closed on unexpected I/O errors. */
 function defaultHasExistingPreservedQueueSync(controllerId: string): boolean {
   if (!isSafeAgentId(controllerId)) return true;
   try {
@@ -242,14 +207,12 @@ function defaultHasExistingPreservedQueueSync(controllerId: string): boolean {
   }
 }
 
-async function defaultHoldDeliveries<T>(controllerId: string, fn: () => Promise<T>): Promise<T> {
-  const { holdDispatcherDeliveries } = await import('../clubhouse-mcp/tools/dispatcher-delivery');
-  return holdDispatcherDeliveries(controllerId, fn);
-}
-
-async function defaultExecuteRecovery(): Promise<unknown> {
+async function defaultExecuteRecovery(
+  clearDeps: StartFreshDeps,
+  clearReason: StartFreshReason,
+): Promise<unknown> {
   const { startDispatcherFresh } = await import('./dispatcher-clear-chat');
-  return startDispatcherFresh('work', {}, 'repeated_failures');
+  return startDispatcherFresh('work', clearDeps, clearReason);
 }
 
 function normalizeIdempotencyKey(raw: string | undefined): string | undefined {
@@ -262,7 +225,6 @@ function normalizeIdempotencyKey(raw: string | undefined): string | undefined {
 function cloneStatus(status: ControllerRecoveryStatus): ControllerRecoveryStatus {
   return {
     ...status,
-    ...(status.preservedQueuedIds && { preservedQueuedIds: [...status.preservedQueuedIds] }),
     ...(status.blockedBy && { blockedBy: { ...status.blockedBy } }),
   };
 }
@@ -278,10 +240,6 @@ function setStatus(next: ControllerRecoveryStatus): ControllerRecoveryStatus {
     ...(next.nextRetryAt !== undefined && { nextRetryAt: next.nextRetryAt }),
     ...(next.stalled === true && { stalled: true }),
     ...(next.stalled === true && next.stalledSince !== undefined && { stalledSince: next.stalledSince }),
-    ...(next.preservedQueuedCount !== undefined && { preservedQueuedCount: next.preservedQueuedCount }),
-    ...(next.preservedQueuedIds !== undefined && {
-      preservedQueuedIds: next.preservedQueuedIds.slice(0, MAX_RECOVERY_STATUS_QUEUED_IDS),
-    }),
     ...(next.blockedBy !== undefined && { blockedBy: { ...next.blockedBy } }),
   };
   const changed = JSON.stringify(currentStatus) !== JSON.stringify(normalized);
@@ -346,84 +304,34 @@ function emptyBlockedBy(overrides: Partial<ControllerRecoveryBlockedBy> = {}): C
     pendingQuestions: 0,
     inFlightTools: 0,
     unknownOutcomes: 0,
+    waitingRequests: 0,
     queuedMessages: 0,
     existingPreservedQueue: false,
     ...overrides,
   };
 }
 
-// ── Queue & Safe-Point Verification ─────────────────────────────────────────
+// ── Safe-Point Verification ─────────────────────────────────────────────────
 
 /**
- * Validates that every held queued message carries complete, exact metadata
- * and fits within lossless preservation bounds without ID substitution,
- * metadata loss, text truncation, or byte-budget eviction.
- */
-export function validateQueuedMessagesForExactPreservation(
-  messages: readonly PreservedQueuedMessage[],
-  authoritativeQueueIds?: readonly string[],
-): QueueValidationResult {
-  if (authoritativeQueueIds) {
-    if (authoritativeQueueIds.length > messages.length) {
-      return { ok: false, reason: 'unsafe_queue_truncation' };
-    }
-    const snapshotIds = new Set(messages.map((m) => m.messageId));
-    for (const id of authoritativeQueueIds) {
-      if (!snapshotIds.has(id)) return { ok: false, reason: 'unsafe_queue_truncation' };
-    }
-  }
-  const seenIds = new Set<string>();
-  for (const item of messages) {
-    if (
-      typeof item.messageId !== 'string'
-      || item.messageId.length === 0
-      || item.messageId.length > MAX_QUEUED_ID_CHARS
-      || hasAsciiControl(item.messageId)
-      || seenIds.has(item.messageId)
-    ) {
-      return { ok: false, reason: 'unsafe_queue_metadata_loss' };
-    }
-    seenIds.add(item.messageId);
-    if (typeof item.source !== 'string' || !VALID_MESSAGE_SOURCES.has(item.source)) {
-      return { ok: false, reason: 'unsafe_queue_metadata_loss' };
-    }
-    if (typeof item.queuedAt !== 'number' || !Number.isFinite(item.queuedAt) || item.queuedAt <= 0) {
-      return { ok: false, reason: 'unsafe_queue_metadata_loss' };
-    }
-    if (typeof item.text !== 'string' || item.text.trim().length === 0) {
-      return { ok: false, reason: 'unsafe_queue_metadata_loss' };
-    }
-    if (item.text.length > MAX_QUEUED_ITEM_TEXT_CHARS) {
-      return { ok: false, reason: 'unsafe_queue_truncation' };
-    }
-  }
-  const serializedBytes = Buffer.byteLength(JSON.stringify({ version: 1, messages }), 'utf8');
-  if (serializedBytes > MAX_PRESERVED_QUEUE_BYTES) {
-    return { ok: false, reason: 'unsafe_queue_truncation' };
-  }
-  return { ok: true };
-}
-
-function queueSignature(messages: readonly PreservedQueuedMessage[]): string {
-  return JSON.stringify(messages.map((m) => [m.messageId, m.source, m.queuedAt, m.text]));
-}
-
-/**
- * Evaluates whether a live controller runtime is at a safe recovery point.
+ * Evaluates whether the controller is at a safe, non-destructive recovery point.
  *
  * Honors the #5187 queue/runtime contract:
- * - Pending approvals and open questions always block (approvals are never mutated).
+ * - Pending approvals, open questions, and requests awaiting a controller turn outcome always block.
  * - In-flight tools always block.
  * - Residual receiptless reservations (`pendingTurnsCount > 0`, `hasActiveTurn`,
  *   or `hasPendingWork({ heldQueue: false })`) stay UNKNOWN and block recovery
  *   even when `runtime.getState() === 'idle'`.
+ * - Any held queued message or pre-existing preservation file refuses fail-closed
+ *   (non-mutating) until raw lossless end-to-end restore exists.
  * - Non-chat runtimes or runtimes without `freezeQueueForStop`/`getPendingSnapshot`
- *   lack a durable fence and fail closed (`deferrable: false`).
+ *   lack a safe recovery fence and fail closed (`deferrable: false`).
  */
 export function evaluateControllerRecoverySafety(
   runtime: AgentRuntime | undefined,
   running: boolean,
   pendingPermissionQueueCount: number,
+  waitingRequestsCount = 0,
   existingPreservedQueue = false,
 ): SafePointEvaluation {
   if (pendingPermissionQueueCount > 0) {
@@ -436,6 +344,7 @@ export function evaluateControllerRecoverySafety(
         pendingApprovals: Math.max(pendingPermissionQueueCount, snap?.pendingPermissionIds.length ?? 0),
         pendingQuestions: snap?.pendingQuestionIds.length ?? 0,
         inFlightTools: snap?.inFlightToolCount ?? 0,
+        waitingRequests: waitingRequestsCount,
         queuedMessages: snap?.queuedMessages.length ?? 0,
         existingPreservedQueue,
       }),
@@ -448,7 +357,15 @@ export function evaluateControllerRecoverySafety(
         safe: false,
         deferrable: false,
         reason: 'unsafe_no_durable_fence',
-        blockedBy: emptyBlockedBy({ existingPreservedQueue }),
+        blockedBy: emptyBlockedBy({ waitingRequests: waitingRequestsCount, existingPreservedQueue }),
+      };
+    }
+    if (waitingRequestsCount > 0) {
+      return {
+        safe: false,
+        deferrable: true,
+        reason: 'unsafe_waiting_requests',
+        blockedBy: emptyBlockedBy({ waitingRequests: waitingRequestsCount, existingPreservedQueue }),
       };
     }
     if (existingPreservedQueue) {
@@ -472,25 +389,35 @@ export function evaluateControllerRecoverySafety(
       safe: false,
       deferrable: false,
       reason: 'unsafe_no_durable_fence',
-      blockedBy: emptyBlockedBy({ existingPreservedQueue }),
+      blockedBy: emptyBlockedBy({ waitingRequests: waitingRequestsCount, existingPreservedQueue }),
     };
   }
 
-  const snapshot = runtime.getPendingSnapshot();
-  return evaluateSnapshotSafety(runtime, snapshot, pendingPermissionQueueCount, existingPreservedQueue);
+  return evaluateSnapshotSafety(
+    runtime,
+    runtime.getPendingSnapshot(),
+    pendingPermissionQueueCount,
+    waitingRequestsCount,
+    existingPreservedQueue,
+  );
 }
 
 function evaluateSnapshotSafety(
   runtime: AgentRuntime,
   snapshot: RuntimePendingSnapshot,
   pendingPermissionQueueCount: number,
+  waitingRequestsCount: number,
   existingPreservedQueue: boolean,
 ): SafePointEvaluation {
   const state = runtime.getState();
   const diagnostic = runtime.getPendingWorkDiagnostic?.();
   const hasPendingNonHeld = runtime.hasPendingWork?.({ heldQueue: false }) === true;
   const authoritativeQueueIds = runtime.getQueueState?.()?.queuedMessageIds;
-  const queuedCount = Math.max(snapshot.queuedMessages.length, authoritativeQueueIds?.length ?? 0);
+  const queuedCount = Math.max(
+    snapshot.queuedMessages.length,
+    authoritativeQueueIds?.length ?? 0,
+    diagnostic?.queuedCount ?? 0,
+  );
 
   const pendingApprovals = Math.max(
     pendingPermissionQueueCount,
@@ -512,6 +439,7 @@ function evaluateSnapshotSafety(
     pendingQuestions,
     inFlightTools,
     unknownOutcomes,
+    waitingRequests: waitingRequestsCount,
     queuedMessages: queuedCount,
     existingPreservedQueue,
   });
@@ -537,6 +465,12 @@ function evaluateSnapshotSafety(
     || state === 'starting'
   ) {
     return { safe: false, deferrable: true, reason: 'unsafe_active_turn', blockedBy };
+  }
+  if (waitingRequestsCount > 0) {
+    return { safe: false, deferrable: true, reason: 'unsafe_waiting_requests', blockedBy };
+  }
+  if (queuedCount > 0) {
+    return { safe: false, deferrable: false, reason: 'unsafe_queued_messages', blockedBy };
   }
   if (existingPreservedQueue) {
     return { safe: false, deferrable: false, reason: 'unsafe_existing_preserved_queue', blockedBy };
@@ -695,21 +629,33 @@ async function runRecoveryAttempt(
   deps: ControllerRecoveryDeps,
   nowFn: () => number,
 ): Promise<ControllerRecoveryResult> {
+  const isEnabled = deps.isEnabled ?? isDispatcherEnabled;
+  const controllerAgentId = deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null);
   const getRuntime = deps.getRuntime ?? getAgentRuntime;
   const isRunning = deps.isRunning ?? agentSystem.isAgentRunning;
   const listPendingPermissions = deps.listPendingPermissions ?? permissionQueue.listPendingForAgent;
+  const getWaitingRequests = deps.waitingRequests ?? deps.clearDeps?.takeWaiting ?? waitingRequests;
   const executeRecovery = deps.executeRecovery ?? defaultExecuteRecovery;
-  const fence = deps.durableQueueFence;
-  const checkExistingPreserved = deps.hasExistingPreservedQueue
-    ?? (fence ? (id: string) => fence.hasExistingPreserved(id) : defaultHasExistingPreservedQueue);
 
-  const now = nowFn();
-  const runtime = getRuntime(controllerId);
-  const running = isRunning(controllerId) || !!runtime?.isRunning();
-  const pendingPerms = listPendingPermissions(controllerId);
+  const checkExistingSync = (): boolean => (
+    deps.hasExistingPreservedQueueSync
+      ? deps.hasExistingPreservedQueueSync(controllerId)
+      : (!deps.hasExistingPreservedQueue && defaultHasExistingPreservedQueueSync(controllerId))
+  );
 
-  // Fast synchronous check for live unsafe conditions and missing runtime fence before any I/O.
-  const preCheck = evaluateControllerRecoverySafety(runtime, running, pendingPerms.length, false);
+  // Capture initial runtime identity and generation BEFORE any await.
+  const capturedRuntime = getRuntime(controllerId);
+  const capturedRunning = isRunning(controllerId) || !!capturedRuntime?.isRunning();
+  const capturedSessionId = capturedRuntime?.getSessionId?.();
+  const capturedNativeSessionId = capturedRuntime?.getNativeSessionId?.();
+
+  const preCheck = evaluateControllerRecoverySafety(
+    capturedRuntime,
+    capturedRunning,
+    listPendingPermissions(controllerId).length,
+    getWaitingRequests().ids.length,
+    checkExistingSync(),
+  );
   if (!preCheck.safe) {
     const phase: ControllerRecoveryPhase = preCheck.deferrable ? 'pending' : 'failed';
     const status = setStatus({
@@ -718,7 +664,7 @@ async function runRecoveryAttempt(
       trigger: request.trigger,
       reason: preCheck.reason,
       attemptId,
-      updatedAt: now,
+      updatedAt: nowFn(),
       ...(stalledSince !== null && { stalled: true, stalledSince }),
       blockedBy: preCheck.blockedBy,
     });
@@ -734,373 +680,144 @@ async function runRecoveryAttempt(
     };
   }
 
-  // Sleeping controller with no live runtime: always verify no pre-existing preservation file before recovery.
-  if (!runtime) {
-    const hasExisting = (deps.hasExistingPreservedQueue || fence)
-      ? await checkExistingPreserved(controllerId)
-      : defaultHasExistingPreservedQueueSync(controllerId);
-    if (hasExisting) {
-      const blockedBy = emptyBlockedBy({ existingPreservedQueue: true });
-      const status = setStatus({
-        version: 1,
-        phase: 'failed',
-        trigger: request.trigger,
-        reason: 'unsafe_existing_preserved_queue',
-        attemptId,
-        updatedAt: nowFn(),
-        ...(stalledSince !== null && { stalled: true, stalledSince }),
-        blockedBy,
-      });
-      appLog(NS, 'warn', 'Controller recovery refused: pre-existing preserved queue on disk', {
-        meta: { trigger: request.trigger, reason: 'unsafe_existing_preserved_queue' },
-      });
-      return { outcome: 'refused', reason: 'unsafe_existing_preserved_queue', attemptId, blockedBy, status };
-    }
-
-    attemptTimestamps.push(nowFn());
-    setStatus({
-      version: 1,
-      phase: 'recovering',
-      trigger: request.trigger,
-      reason: request.trigger === 'repeated_failures' ? 'repeated_failures' : request.trigger === 'no_progress' ? 'silent_idle_stall' : 'self_requested',
-      attemptId,
-      updatedAt: nowFn(),
-      ...(stalledSince !== null && { stalled: true, stalledSince }),
-    });
-
-    const runAction = () => executeRecovery();
-    try {
-      await (deps.holdDeliveries ? deps.holdDeliveries(controllerId, runAction) : runAction());
-      resetFailureBackoff();
-      clearStallState();
-      const status = setStatus({ version: 1, phase: 'idle', updatedAt: nowFn() });
-      appLog(NS, 'info', 'Controller recovery completed (sleeping controller)', {
-        meta: { trigger: request.trigger, attemptId },
-      });
-      return { outcome: 'recovered', reason: 'none', attemptId, status };
-    } catch {
-      // telemetry-exempt: structured failure state + backoff returned to caller and logged by bounded code.
-      const nextRetryAt = recordFailureBackoff(nowFn());
-      const status = setStatus({
-        version: 1,
-        phase: 'failed',
-        trigger: request.trigger,
-        reason: 'recovery_failed',
-        attemptId,
-        updatedAt: nowFn(),
-        nextRetryAt,
-        ...(stalledSince !== null && { stalled: true, stalledSince }),
-      });
-      appLog(NS, 'error', 'Controller recovery failed', {
-        meta: { trigger: request.trigger, attemptId, nextRetryAt },
-      });
-      return { outcome: 'failed', reason: 'recovery_failed', attemptId, nextRetryAt, status };
-    }
-  }
-
-  // Live chat runtime: acquire freeze handle BEFORE checking/preserving queue or stopping.
-  const freeze: QueueStopFreezeHandle = runtime.freezeQueueForStop!();
-  let freezeReleased = false;
-  const releaseFreeze = (discard: boolean) => {
-    if (freezeReleased) return;
-    freezeReleased = true;
-    freeze.release(discard);
+  // Acquire queue stop-freeze on live runtime; live in-place release always uses discard=false to preserve queued work.
+  const freeze: QueueStopFreezeHandle | null = capturedRuntime ? capturedRuntime.freezeQueueForStop!() : null;
+  let freezeActive = freeze !== null;
+  const releaseFreeze = (): void => {
+    if (!freeze || !freezeActive) return;
+    freezeActive = false;
+    freeze.release(false);
   };
 
-  let stagedGeneration: number | null = null;
-  let preservedIds: readonly string[] = [];
+  let pushedAttemptAt: number | null = null;
 
-  const rollbackStagedBestEffort = async (): Promise<void> => {
-    if (stagedGeneration === null || !fence) return;
-    const gen = stagedGeneration;
-    stagedGeneration = null;
-    try {
-      await fence.rollbackPreserved(controllerId, attemptId, gen);
-    } catch {
-      // telemetry-exempt: logged by code only; failure state already surfaced to caller.
-      appLog(NS, 'error', 'Controller recovery could not roll back staged durable queue', {
-        meta: { attemptId, generation: gen },
-      });
+  const assertIdentity = (): void => {
+    if (!isEnabled() || controllerAgentId() !== controllerId) {
+      throw new RecoveryPreconditionError('controller_disabled', false);
+    }
+  };
+
+  const assertBeforeMutate = (): void => {
+    assertIdentity();
+    const currentRuntime = getRuntime(controllerId);
+    const currentRunning = isRunning(controllerId) || !!currentRuntime?.isRunning();
+    if (currentRuntime !== capturedRuntime || currentRunning !== capturedRunning) {
+      throw new RecoveryPreconditionError('unsafe_runtime_changed', false);
+    }
+    if (capturedRuntime) {
+      if (!freezeActive || deps.isFreezeOwned?.() === false) {
+        throw new RecoveryPreconditionError('unsafe_freeze_lost', false);
+      }
+      if (
+        currentRuntime.getSessionId?.() !== capturedSessionId
+        || currentRuntime.getNativeSessionId?.() !== capturedNativeSessionId
+      ) {
+        throw new RecoveryPreconditionError('unsafe_session_changed', false);
+      }
+    }
+    const existingNow = checkExistingSync();
+    const waitingCount = getWaitingRequests().ids.length;
+    const safety = capturedRuntime && freeze
+      ? evaluateSnapshotSafety(
+          capturedRuntime,
+          freeze.snapshot(),
+          listPendingPermissions(controllerId).length,
+          waitingCount,
+          existingNow,
+        )
+      : evaluateControllerRecoverySafety(
+          currentRuntime,
+          currentRunning,
+          listPendingPermissions(controllerId).length,
+          waitingCount,
+          existingNow,
+        );
+    if (!safety.safe) {
+      throw new RecoveryPreconditionError(safety.reason, safety.deferrable, safety.blockedBy);
     }
   };
 
   try {
-    const hasExisting = await checkExistingPreserved(controllerId);
-    const frozenSnapshot = freeze.snapshot();
-    const frozenSafety = evaluateSnapshotSafety(runtime, frozenSnapshot, listPendingPermissions(controllerId).length, hasExisting);
-    if (!frozenSafety.safe) {
-      releaseFreeze(false);
-      const phase: ControllerRecoveryPhase = frozenSafety.deferrable ? 'pending' : 'failed';
+    if (deps.hasExistingPreservedQueue) {
+      const hasExisting = await deps.hasExistingPreservedQueue(controllerId);
+      if (hasExisting) {
+        throw new RecoveryPreconditionError(
+          'unsafe_existing_preserved_queue',
+          false,
+          emptyBlockedBy({ existingPreservedQueue: true }),
+        );
+      }
+    }
+
+    assertBeforeMutate();
+
+    const startTs = nowFn();
+    pushedAttemptAt = startTs;
+    attemptTimestamps.push(startTs);
+    const clearReason: StartFreshReason = request.trigger === 'repeated_failures' ? 'repeated_failures' : 'self_recovery';
+    const statusReason: ControllerRecoveryReason = request.trigger === 'repeated_failures' ? 'repeated_failures' : 'self_requested';
+    setStatus({
+      version: 1,
+      phase: 'recovering',
+      trigger: request.trigger,
+      reason: statusReason,
+      attemptId,
+      updatedAt: startTs,
+      ...(stalledSince !== null && { stalled: true, stalledSince }),
+    });
+
+    const clearDeps: StartFreshDeps = {
+      ...deps.clearDeps,
+      workAgentId: () => controllerId,
+      isRunning,
+      getRuntime,
+      takeWaiting: getWaitingRequests,
+      holdInPlace: true,
+      preserveRequests: true,
+      assertAuthorized: assertIdentity,
+      assertBeforeMutate,
+    };
+
+    await executeRecovery(clearDeps, clearReason);
+    releaseFreeze();
+    resetFailureBackoff();
+    clearStallState();
+    const status = setStatus({ version: 1, phase: 'idle', updatedAt: nowFn() });
+    appLog(NS, 'info', 'Controller recovery completed', {
+      meta: { trigger: request.trigger, attemptId },
+    });
+    return { outcome: 'recovered', reason: 'none', attemptId, status };
+  } catch (err) {
+    // telemetry-exempt: structured refusal/failure state + backoff returned to caller and logged by bounded code.
+    releaseFreeze();
+    if (err instanceof RecoveryPreconditionError) {
+      if (pushedAttemptAt !== null) {
+        const idx = attemptTimestamps.lastIndexOf(pushedAttemptAt);
+        if (idx >= 0) attemptTimestamps.splice(idx, 1);
+      }
+      const phase: ControllerRecoveryPhase = err.deferrable ? 'pending' : 'failed';
       const status = setStatus({
         version: 1,
         phase,
         trigger: request.trigger,
-        reason: frozenSafety.reason,
+        reason: err.reason,
         attemptId,
         updatedAt: nowFn(),
         ...(stalledSince !== null && { stalled: true, stalledSince }),
-        blockedBy: frozenSafety.blockedBy,
+        ...(err.blockedBy && { blockedBy: err.blockedBy }),
       });
-      appLog(NS, 'warn', 'Controller recovery refused under queue freeze', {
-        meta: { trigger: request.trigger, reason: frozenSafety.reason, phase },
+      appLog(NS, 'warn', 'Controller recovery refused at mutation boundary', {
+        meta: { trigger: request.trigger, attemptId, reason: err.reason, phase },
       });
       return {
-        outcome: frozenSafety.deferrable ? 'pending' : 'refused',
-        reason: frozenSafety.reason,
+        outcome: err.deferrable ? 'pending' : 'refused',
+        reason: err.reason,
         attemptId,
-        blockedBy: frozenSafety.blockedBy,
+        ...(err.blockedBy && { blockedBy: err.blockedBy }),
         status,
       };
     }
 
-    const authoritativeIds = runtime.getQueueState?.()?.queuedMessageIds;
-    const queued = frozenSnapshot.queuedMessages;
-    const hasQueued = queued.length > 0 || (authoritativeIds?.length ?? 0) > 0;
-
-    if (hasQueued) {
-      const validation = validateQueuedMessagesForExactPreservation(queued, authoritativeIds);
-      if (!validation.ok) {
-        releaseFreeze(false);
-        const reason = validation.reason!;
-        const blockedBy = emptyBlockedBy({ queuedMessages: Math.max(queued.length, authoritativeIds?.length ?? 0) });
-        const status = setStatus({
-          version: 1,
-          phase: 'failed',
-          trigger: request.trigger,
-          reason,
-          attemptId,
-          updatedAt: nowFn(),
-          ...(stalledSince !== null && { stalled: true, stalledSince }),
-          blockedBy,
-        });
-        appLog(NS, 'warn', 'Controller recovery refused: queued items cannot be preserved losslessly', {
-          meta: { trigger: request.trigger, reason, queuedCount: blockedBy.queuedMessages },
-        });
-        return { outcome: 'refused', reason, attemptId, blockedBy, status };
-      }
-
-      if (!fence || fence.exactAtomicPreservation !== true || fence.exactRestoreSupported !== true) {
-        releaseFreeze(false);
-        const blockedBy = emptyBlockedBy({ queuedMessages: queued.length });
-        const status = setStatus({
-          version: 1,
-          phase: 'failed',
-          trigger: request.trigger,
-          reason: 'unsafe_no_durable_fence',
-          attemptId,
-          updatedAt: nowFn(),
-          ...(stalledSince !== null && { stalled: true, stalledSince }),
-          blockedBy,
-        });
-        appLog(NS, 'warn', 'Controller recovery refused: no lossless end-to-end durable restore fence', {
-          meta: { trigger: request.trigger, reason: 'unsafe_no_durable_fence', queuedCount: queued.length },
-        });
-        return { outcome: 'refused', reason: 'unsafe_no_durable_fence', attemptId, blockedBy, status };
-      }
-    }
-
-    const initialSig = queueSignature(queued);
-    const holdDeliveries = deps.holdDeliveries ?? defaultHoldDeliveries;
-
-    return await holdDeliveries(controllerId, async (): Promise<ControllerRecoveryResult> => {
-      // Re-verify controller enablement, identity, and safety inside the delivery hold.
-      if (!(deps.isEnabled ?? isDispatcherEnabled)() || (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))() !== controllerId) {
-        releaseFreeze(false);
-        const status = setStatus({
-          version: 1,
-          phase: 'failed',
-          trigger: request.trigger,
-          reason: 'controller_disabled',
-          attemptId,
-          updatedAt: nowFn(),
-        });
-        return { outcome: 'refused', reason: 'controller_disabled', attemptId, status };
-      }
-
-      const recheckExisting = await checkExistingPreserved(controllerId);
-      const heldSnapshot = freeze.snapshot();
-      const heldSafety = evaluateSnapshotSafety(runtime, heldSnapshot, listPendingPermissions(controllerId).length, recheckExisting);
-      if (!heldSafety.safe) {
-        releaseFreeze(false);
-        const phase: ControllerRecoveryPhase = heldSafety.deferrable ? 'pending' : 'failed';
-        const status = setStatus({
-          version: 1,
-          phase,
-          trigger: request.trigger,
-          reason: heldSafety.reason,
-          attemptId,
-          updatedAt: nowFn(),
-          ...(stalledSince !== null && { stalled: true, stalledSince }),
-          blockedBy: heldSafety.blockedBy,
-        });
-        return {
-          outcome: heldSafety.deferrable ? 'pending' : 'refused',
-          reason: heldSafety.reason,
-          attemptId,
-          blockedBy: heldSafety.blockedBy,
-          status,
-        };
-      }
-
-      if (queueSignature(heldSnapshot.queuedMessages) !== initialSig) {
-        releaseFreeze(false);
-        const blockedBy = emptyBlockedBy({ queuedMessages: heldSnapshot.queuedMessages.length });
-        const status = setStatus({
-          version: 1,
-          phase: 'failed',
-          trigger: request.trigger,
-          reason: 'queue_changed_during_save',
-          attemptId,
-          updatedAt: nowFn(),
-          ...(stalledSince !== null && { stalled: true, stalledSince }),
-          blockedBy,
-        });
-        return { outcome: 'refused', reason: 'queue_changed_during_save', attemptId, blockedBy, status };
-      }
-
-      if (heldSnapshot.queuedMessages.length > 0 && fence) {
-        const expectedIds = heldSnapshot.queuedMessages.map((m) => m.messageId);
-        const generation = ++fenceGeneration;
-        try {
-          const committed = await fence.preserveExact(controllerId, attemptId, generation, heldSnapshot.queuedMessages);
-          const idsMatch = committed.committed === true
-            && committed.generation === generation
-            && committed.preservedIds.length === expectedIds.length
-            && committed.preservedIds.every((id, idx) => id === expectedIds[idx]);
-          if (!idsMatch) {
-            stagedGeneration = generation;
-            await rollbackStagedBestEffort();
-            releaseFreeze(false);
-            const blockedBy = emptyBlockedBy({ queuedMessages: heldSnapshot.queuedMessages.length });
-            const status = setStatus({
-              version: 1,
-              phase: 'failed',
-              trigger: request.trigger,
-              reason: 'queue_preservation_failed',
-              attemptId,
-              updatedAt: nowFn(),
-              ...(stalledSince !== null && { stalled: true, stalledSince }),
-              blockedBy,
-            });
-            return { outcome: 'refused', reason: 'queue_preservation_failed', attemptId, blockedBy, status };
-          }
-          stagedGeneration = generation;
-          preservedIds = [...expectedIds];
-        } catch {
-          // telemetry-exempt: structured preservation refusal returned to caller and logged by bounded code.
-          releaseFreeze(false);
-          const blockedBy = emptyBlockedBy({ queuedMessages: heldSnapshot.queuedMessages.length });
-          const status = setStatus({
-            version: 1,
-            phase: 'failed',
-            trigger: request.trigger,
-            reason: 'queue_preservation_failed',
-            attemptId,
-            updatedAt: nowFn(),
-            ...(stalledSince !== null && { stalled: true, stalledSince }),
-            blockedBy,
-          });
-          appLog(NS, 'error', 'Controller recovery refused: durable queue fence commit failed', {
-            meta: { trigger: request.trigger, attemptId, queuedCount: heldSnapshot.queuedMessages.length },
-          });
-          return { outcome: 'refused', reason: 'queue_preservation_failed', attemptId, blockedBy, status };
-        }
-
-        // Verify nothing mutated while preserving before committing recovery.
-        const postSaveSnapshot = freeze.snapshot();
-        if (queueSignature(postSaveSnapshot.queuedMessages) !== initialSig) {
-          await rollbackStagedBestEffort();
-          releaseFreeze(false);
-          const blockedBy = emptyBlockedBy({ queuedMessages: postSaveSnapshot.queuedMessages.length });
-          const status = setStatus({
-            version: 1,
-            phase: 'failed',
-            trigger: request.trigger,
-            reason: 'queue_changed_during_save',
-            attemptId,
-            updatedAt: nowFn(),
-            ...(stalledSince !== null && { stalled: true, stalledSince }),
-            blockedBy,
-          });
-          return { outcome: 'refused', reason: 'queue_changed_during_save', attemptId, blockedBy, status };
-        }
-      }
-
-      attemptTimestamps.push(nowFn());
-      setStatus({
-        version: 1,
-        phase: 'recovering',
-        trigger: request.trigger,
-        reason: request.trigger === 'repeated_failures' ? 'repeated_failures' : request.trigger === 'no_progress' ? 'silent_idle_stall' : 'self_requested',
-        attemptId,
-        updatedAt: nowFn(),
-        ...(stalledSince !== null && { stalled: true, stalledSince }),
-        ...(preservedIds.length > 0 && {
-          preservedQueuedCount: preservedIds.length,
-          preservedQueuedIds: preservedIds,
-        }),
-      });
-
-      try {
-        await executeRecovery();
-        releaseFreeze(true);
-        stagedGeneration = null;
-        resetFailureBackoff();
-        clearStallState();
-        const status = setStatus({ version: 1, phase: 'idle', updatedAt: nowFn() });
-        appLog(NS, 'info', 'Controller recovery completed', {
-          meta: { trigger: request.trigger, attemptId, preservedQueuedCount: preservedIds.length },
-        });
-        return {
-          outcome: 'recovered',
-          reason: 'none',
-          attemptId,
-          ...(preservedIds.length > 0 && { preservedQueuedIds: preservedIds }),
-          status,
-        };
-      } catch {
-        // telemetry-exempt: structured failure state + backoff returned to caller and logged by bounded code.
-        // Distinguish safe in-place failure (still running) from crash / unknown acceptance (stopped mid-recovery).
-        const stillLive = isRunning(controllerId) || runtime.isRunning();
-        if (stillLive) {
-          await rollbackStagedBestEffort();
-          releaseFreeze(false);
-        } else {
-          // Runtime stopped/crashed: retain committed durable record intact and never replay.
-          releaseFreeze(true);
-        }
-        const nextRetryAt = recordFailureBackoff(nowFn());
-        const status = setStatus({
-          version: 1,
-          phase: 'failed',
-          trigger: request.trigger,
-          reason: 'recovery_failed',
-          attemptId,
-          updatedAt: nowFn(),
-          nextRetryAt,
-          ...(stalledSince !== null && { stalled: true, stalledSince }),
-          ...(!stillLive && preservedIds.length > 0 && {
-            preservedQueuedCount: preservedIds.length,
-            preservedQueuedIds: preservedIds,
-          }),
-        });
-        appLog(NS, 'error', 'Controller recovery execution failed', {
-          meta: { trigger: request.trigger, attemptId, stillLive, nextRetryAt },
-        });
-        return {
-          outcome: 'failed',
-          reason: 'recovery_failed',
-          attemptId,
-          nextRetryAt,
-          ...(!stillLive && preservedIds.length > 0 && { preservedQueuedIds: preservedIds }),
-          status,
-        };
-      }
-    });
-  } catch {
-    // telemetry-exempt: structured failure state + backoff returned to caller and logged by bounded code.
-    await rollbackStagedBestEffort();
-    releaseFreeze(false);
     const nextRetryAt = recordFailureBackoff(nowFn());
     const status = setStatus({
       version: 1,
@@ -1112,14 +829,14 @@ async function runRecoveryAttempt(
       nextRetryAt,
       ...(stalledSince !== null && { stalled: true, stalledSince }),
     });
-    appLog(NS, 'error', 'Controller recovery aborted unexpectedly', {
+    appLog(NS, 'error', 'Controller recovery execution failed', {
       meta: { trigger: request.trigger, attemptId, nextRetryAt },
     });
     return { outcome: 'failed', reason: 'recovery_failed', attemptId, nextRetryAt, status };
   }
 }
 
-// ── Independent No-Progress Observer (Silent Idle Stall Detection) ──────────
+// ── Observation-Only No-Progress Detector ───────────────────────────────────
 
 function clearNoProgressTimer(): void {
   if (noProgressTimer) clearTimeout(noProgressTimer);
@@ -1132,31 +849,88 @@ function clearStallState(): void {
   clearNoProgressTimer();
 }
 
-function hasWaitingControllerWork(controllerId: string, deps: ControllerRecoveryDeps): boolean {
+interface LocalDeliveryObservation {
+  stuckLocalDelivery: boolean;
+  blockedBy: ControllerRecoveryBlockedBy;
+}
+
+/**
+ * Classifies whether the controller has true stuck local delivery vs healthy waits.
+ *
+ * - Delegated work (`status === 'under_way' && turn === 'past'`) is HEALTHY.
+ * - Human waits (pending approvals, open questions, `waiting_permission`,
+ *   `waiting_input`, or `waiting_user` requests) are HEALTHY.
+ * - Only local queued messages, requests awaiting local controller pickup
+ *   (`turn === 'sending' | 'awaiting'`), or unresolved local turn reservations
+ *   without any human wait count as stuck local delivery.
+ */
+function inspectLocalDeliveryStall(
+  controllerId: string,
+  deps: ControllerRecoveryDeps,
+): LocalDeliveryObservation {
   const getRuntime = deps.getRuntime ?? getAgentRuntime;
   const listPendingPermissions = deps.listPendingPermissions ?? permissionQueue.listPendingForAgent;
-  const reqCount = (deps.requestsUnderWay ?? requestsUnderWay)();
-  if (reqCount > 0) return true;
-  if (listPendingPermissions(controllerId).length > 0) return true;
+  const listRequests = deps.listRequests ?? getRequests;
   const runtime = getRuntime(controllerId);
-  if (!runtime || runtime.kind !== 'chat') return false;
-  const snap = runtime.getPendingSnapshot?.();
-  const diag = runtime.getPendingWorkDiagnostic?.();
-  if (snap) {
-    if (
-      snap.queuedMessages.length > 0
-      || snap.pendingPermissionIds.length > 0
-      || snap.pendingQuestionIds.length > 0
-      || (snap.inFlightToolCount ?? 0) > 0
-      || snap.hasActiveTurn
-    ) {
-      return true;
-    }
+  const requests = listRequests();
+
+  const snap = runtime?.kind === 'chat' ? runtime.getPendingSnapshot?.() : undefined;
+  const diag = runtime?.kind === 'chat' ? runtime.getPendingWorkDiagnostic?.() : undefined;
+  const state = runtime?.kind === 'chat' ? runtime.getState() : undefined;
+  const authoritativeQueueIds = runtime?.kind === 'chat' ? runtime.getQueueState?.()?.queuedMessageIds : undefined;
+  const hasPendingNonHeld = runtime?.kind === 'chat' && runtime.hasPendingWork?.({ heldQueue: false }) === true;
+
+  const pendingApprovals = Math.max(
+    listPendingPermissions(controllerId).length,
+    snap?.pendingPermissionIds.length ?? 0,
+    state === 'waiting_permission' ? 1 : 0,
+  );
+  const pendingQuestions = Math.max(
+    snap?.pendingQuestionIds.length ?? 0,
+    state === 'waiting_input' ? 1 : 0,
+  );
+  const hasWaitingUserRequest = requests.some((r) => r.status === 'waiting_user');
+
+  const queuedMessages = Math.max(
+    snap?.queuedMessages.length ?? 0,
+    authoritativeQueueIds?.length ?? 0,
+    diag?.queuedCount ?? 0,
+  );
+  const localWaitingRequests = requests.filter(
+    (r) => r.status === 'under_way' && (r.turn === 'sending' || r.turn === 'awaiting'),
+  ).length;
+  const inFlightTools = snap?.inFlightToolCount ?? 0;
+  const pendingTurnsCount = diag?.pendingTurnsCount ?? 0;
+  const unknownOutcomes = pendingTurnsCount > 0
+    ? pendingTurnsCount
+    : (state === 'idle' && (snap?.hasActiveTurn || hasPendingNonHeld || diag?.hasTurnId === true || diag?.draining === true) ? 1 : 0);
+
+  const blockedBy = emptyBlockedBy({
+    pendingApprovals,
+    pendingQuestions,
+    inFlightTools,
+    unknownOutcomes,
+    waitingRequests: localWaitingRequests,
+    queuedMessages,
+  });
+
+  if (pendingApprovals > 0 || pendingQuestions > 0 || hasWaitingUserRequest) {
+    return { stuckLocalDelivery: false, blockedBy };
   }
-  if (diag && (diag.queuedCount > 0 || diag.pendingTurnsCount > 0 || diag.hasTurnId || diag.draining)) {
-    return true;
+
+  return {
+    stuckLocalDelivery: queuedMessages > 0 || localWaitingRequests > 0 || unknownOutcomes > 0,
+    blockedBy,
+  };
+}
+
+function clearObservedStallStatus(now: number): void {
+  if (
+    currentStatus.phase !== 'recovering'
+    && (currentStatus.stalled || (currentStatus.phase === 'pending' && currentStatus.trigger === 'no_progress'))
+  ) {
+    setStatus({ version: 1, phase: 'idle', updatedAt: now });
   }
-  return runtime.hasPendingWork?.() === true;
 }
 
 function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
@@ -1168,15 +942,14 @@ function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
   const remaining = Math.max(0, anchor + threshold - nowFn());
   noProgressTimer = setTimeout(() => {
     noProgressTimer = null;
-    void evaluateControllerNoProgress(deps);
+    evaluateControllerNoProgress(deps);
   }, remaining);
   noProgressTimer.unref?.();
 }
 
 /**
- * Fold a controller chat event into independent progress observation.
- * Real forward progress resets the stall clock; queued/pending work arms a
- * single bounded timer with zero background polling when nothing waits.
+ * Fold a controller chat event into observation-only progress tracking.
+ * Real forward progress resets the stall clock and clears any stale observed status.
  */
 export function observeControllerProgressEvent(event: ChatEvent, deps: ControllerRecoveryDeps = {}): void {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
@@ -1193,15 +966,14 @@ export function observeControllerProgressEvent(event: ChatEvent, deps: Controlle
   if (isForwardProgress) {
     lastProgressAt = now;
     stalledSince = null;
-    if (!hasWaitingControllerWork(controllerId, deps)) {
+    clearObservedStallStatus(now);
+    const obs = inspectLocalDeliveryStall(controllerId, deps);
+    if (!obs.stuckLocalDelivery) {
       workWaitingSince = null;
       clearNoProgressTimer();
-      if (currentStatus.phase === 'pending' || currentStatus.stalled) {
-        setStatus({ version: 1, phase: 'idle', updatedAt: now });
-      }
       return;
     }
-    workWaitingSince ??= now;
+    workWaitingSince = now;
     armNoProgressTimer(deps);
     return;
   }
@@ -1217,20 +989,20 @@ export function observeControllerProgressEvent(event: ChatEvent, deps: Controlle
   }
 }
 
-/** Re-check whether work is waiting on the controller and arm/disarm the bounded timer. */
+/** Re-check whether local delivery is stuck on the controller and arm/disarm the bounded timer. */
 export function syncControllerWaitingObservation(deps: ControllerRecoveryDeps = {}): void {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
   const enabled = (deps.isEnabled ?? isDispatcherEnabled)();
   const now = (deps.now ?? Date.now)();
   if (!enabled || !controllerId) {
     clearStallState();
+    clearObservedStallStatus(now);
     return;
   }
-  if (!hasWaitingControllerWork(controllerId, deps)) {
+  const obs = inspectLocalDeliveryStall(controllerId, deps);
+  if (!obs.stuckLocalDelivery) {
     clearStallState();
-    if (currentStatus.phase === 'pending' && currentStatus.stalled) {
-      setStatus({ version: 1, phase: 'idle', updatedAt: now });
-    }
+    clearObservedStallStatus(now);
     return;
   }
   if (workWaitingSince === null) {
@@ -1241,25 +1013,25 @@ export function syncControllerWaitingObservation(deps: ControllerRecoveryDeps = 
 }
 
 /**
- * Evaluate silent no-progress stall condition and trigger bounded recovery.
- * Even when recovery itself is refused (unsafe approvals, unknown outcomes,
- * missing durable fence, rate limit, or backoff), surfaces a truthful visible
- * stalled/blocked status (`pending` or `failed`).
+ * Observation-only no-progress evaluation.
+ *
+ * Surfaces visible stalled status (`phase: 'pending', stalled: true`) ONLY for
+ * true stuck local delivery after the threshold. NEVER triggers recovery,
+ * quarantine, request cancellation, or restart.
  */
-export async function evaluateControllerNoProgress(deps: ControllerRecoveryDeps = {}): Promise<ControllerRecoveryResult | null> {
+export function evaluateControllerNoProgress(deps: ControllerRecoveryDeps = {}): ControllerRecoveryStatus | null {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
   const enabled = (deps.isEnabled ?? isDispatcherEnabled)();
-  const nowFn = deps.now ?? Date.now;
-  const now = nowFn();
+  const now = (deps.now ?? Date.now)();
   if (!enabled || !controllerId) {
     clearStallState();
+    clearObservedStallStatus(now);
     return null;
   }
-  if (!hasWaitingControllerWork(controllerId, deps)) {
+  const obs = inspectLocalDeliveryStall(controllerId, deps);
+  if (!obs.stuckLocalDelivery) {
     clearStallState();
-    if (currentStatus.phase === 'pending' && currentStatus.stalled) {
-      setStatus({ version: 1, phase: 'idle', updatedAt: now });
-    }
+    clearObservedStallStatus(now);
     return null;
   }
 
@@ -1271,36 +1043,28 @@ export async function evaluateControllerNoProgress(deps: ControllerRecoveryDeps 
   }
 
   stalledSince ??= anchor + threshold;
-  const result = await requestOwnControllerRecovery({ trigger: 'no_progress' }, deps);
-  if (result.outcome !== 'recovered') {
-    // Ensure stalled visibility persists even when recovery is refused/pending/failed.
-    const nextPhase: ControllerRecoveryPhase = result.status.phase === 'idle' ? 'pending' : result.status.phase;
-    const status = setStatus({
-      ...result.status,
-      phase: nextPhase,
-      trigger: 'no_progress',
-      stalled: true,
-      stalledSince,
-      updatedAt: nowFn(),
-    });
-    return { ...result, status };
+  if (currentStatus.phase === 'recovering' || inFlightAttempt) {
+    return getControllerRecoveryStatus();
   }
-  return result;
-}
-
-/** Install event-driven no-progress observation once with the Dispatcher's other handlers. */
-export function installControllerRecoveryObserver(deps: ControllerRecoveryDeps = {}): () => void {
-  if (observerStop) return observerStop;
-  const unsubChat = onChatEvent((event) => observeControllerProgressEvent(event, deps));
-  const unsubReq = onRequestsChanged(() => syncControllerWaitingObservation(deps));
-  syncControllerWaitingObservation(deps);
-  observerStop = () => {
-    unsubChat();
-    unsubReq();
-    clearNoProgressTimer();
-    observerStop = null;
-  };
-  return observerStop;
+  const status = setStatus({
+    version: 1,
+    phase: 'pending',
+    trigger: 'no_progress',
+    reason: 'silent_idle_stall',
+    stalled: true,
+    stalledSince,
+    updatedAt: now,
+    blockedBy: obs.blockedBy,
+  });
+  appLog(NS, 'warn', 'Controller local delivery no-progress observed', {
+    meta: {
+      reason: 'silent_idle_stall',
+      queuedMessages: obs.blockedBy.queuedMessages,
+      waitingRequests: obs.blockedBy.waitingRequests,
+      unknownOutcomes: obs.blockedBy.unknownOutcomes,
+    },
+  });
+  return status;
 }
 
 /** For tests: await any recovery attempt currently in flight. */
@@ -1310,15 +1074,12 @@ export function _whenControllerRecoverySettledForTesting(): Promise<void> {
 
 /** For tests: reset supervisor, backoff, rate limit, idempotency cache, and observer state. */
 export function _resetControllerRecoveryForTesting(): void {
-  observerStop?.();
-  observerStop = null;
   clearStallState();
   lastProgressAt = 0;
   inFlightAttempt = null;
   attemptTimestamps = [];
   consecutiveFailures = 0;
   backoffUntil = 0;
-  fenceGeneration = 0;
   idempotencyCache.clear();
   currentStatus = { ...IDLE_CONTROLLER_RECOVERY };
   statusListeners.clear();

@@ -31,7 +31,7 @@ export const CONTROLLER_RECOVERY_TOOL_DEF: Omit<McpToolDefinition, 'name'> = {
   description:
     'Request bounded application-owned recovery of your own Dispatcher controller session. ' +
     'Takes no target, process, or shell arguments. Refuses fail-closed if approvals, open questions, ' +
-    'in-flight tools, unknown outcomes, or queued messages without a lossless durable fence are present.',
+    'in-flight tools, unknown outcomes, waiting requests, or held queued messages are present.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -100,7 +100,6 @@ export async function handleRecoverOwnController(
     ...(result.deduplicated && { deduplicated: true }),
     ...(result.retryAfterMs !== undefined && { retryAfterMs: result.retryAfterMs }),
     ...(result.nextRetryAt !== undefined && { nextRetryAt: result.nextRetryAt }),
-    ...(result.preservedQueuedIds && { preservedQueuedIds: result.preservedQueuedIds }),
     ...(result.blockedBy && { blockedBy: result.blockedBy }),
     phase: result.status.phase,
   }, isError);

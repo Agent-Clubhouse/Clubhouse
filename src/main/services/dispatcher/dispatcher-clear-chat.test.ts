@@ -399,3 +399,88 @@ it('stops a remote restart when authorization changes during the session read', 
   })).rejects.toThrow('revoked');
   expect(quarantine).not.toHaveBeenCalled();
 });
+
+describe('hardened recovery mode (holdInPlace, preserveRequests, assertBeforeMutate, distinct reason text) (#5187)', () => {
+  it('forwards assertBeforeMutate into runtime.clearContext and refuses before side effects when invariants or waiting requests fail', async () => {
+    let safe = true;
+    const quarantine = vi.fn(async () => undefined);
+    const endWaiting = vi.fn();
+    const clearContext = vi.fn(async (guard?: () => void) => {
+      safe = false;
+      guard?.();
+    });
+    const fakeRuntime = {
+      clearContext,
+      isSwappingSession: () => false,
+      getNativeSessionId: () => 'live-native',
+    };
+
+    await expect(startDispatcherWorkFresh('self_recovery', {
+      workAgentId: () => 'work',
+      isRunning: () => true,
+      getRuntime: () => fakeRuntime as unknown as ReturnType<typeof getAgentRuntime>,
+      runningProvider: () => 'claude-code',
+      savedProvider: async () => 'claude-code',
+      verifyPolicy: async () => undefined,
+      prepareStart: async () => undefined,
+      holdDeliveries: async (_id, fn) => fn(),
+      holdInPlace: true,
+      preserveRequests: true,
+      takeWaiting: () => ({ ids: [], started: 1 }),
+      endWaiting,
+      quarantine,
+      assertBeforeMutate: () => { if (!safe) throw new Error('invariant_changed'); },
+    })).rejects.toThrow('invariant_changed');
+    expect(clearContext).toHaveBeenCalledTimes(1);
+    expect(quarantine).not.toHaveBeenCalled();
+    expect(endWaiting).not.toHaveBeenCalled();
+
+    // Waiting requests are preserved rather than cancelled when preserveRequests is true.
+    safe = true;
+    const clearSpy = vi.fn(async () => undefined);
+    await expect(startDispatcherWorkFresh('self_recovery', {
+      workAgentId: () => 'work',
+      isRunning: () => true,
+      runningProvider: () => 'claude-code',
+      savedProvider: async () => 'claude-code',
+      verifyPolicy: async () => undefined,
+      prepareStart: async () => undefined,
+      holdDeliveries: async (_id, fn) => fn(),
+      holdInPlace: true,
+      preserveRequests: true,
+      takeWaiting: () => ({ ids: ['req_owed'], started: 1 }),
+      endWaiting,
+      clearContext: clearSpy,
+      quarantine,
+    })).rejects.toThrow(/waiting requests/);
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(quarantine).not.toHaveBeenCalled();
+    expect(endWaiting).not.toHaveBeenCalled();
+  });
+
+  it('emits distinct controller and chat notice text for self_recovery vs repeated_failures', async () => {
+    const notices: Array<[string, string]> = [];
+    await startDispatcherFresh('work', {
+      workAgentId: () => 'work',
+      chatAgentId: () => 'chat',
+      isRunning: () => true,
+      runningProvider: () => 'claude-code',
+      savedProvider: async () => 'claude-code',
+      verifyPolicy: async () => undefined,
+      workSessionId: async () => 'old-native',
+      prepareStart: async () => undefined,
+      clearContext: async () => undefined,
+      quarantine: async () => undefined,
+      holdDeliveries: async (_id, fn) => fn(),
+      holdInPlace: true,
+      preserveRequests: true,
+      takeWaiting: () => ({ ids: [], started: 0 }),
+      addNotice: async (id, notice) => { notices.push([id, notice.message]); },
+    }, 'self_recovery');
+
+    expect(notices).toEqual([
+      ['work', 'Started fresh. The controller requested bounded recovery, so the previous session ended and is not resumed again.'],
+      ['chat', 'Dispatcher recovered its controller session. Memory, agents, connections, Actions and settings are unchanged.'],
+    ]);
+  });
+});

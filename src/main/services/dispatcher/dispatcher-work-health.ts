@@ -4,16 +4,16 @@
  * problem, so every wake, retry, restart and Dispatcher switch fails the same
  * way. After REPEATED_TURN_FAILURES turns in a row fail on one session, recovery
  * is requested through the bounded controller recovery supervisor: that session
- * is quarantined only when safe-point and durable-fence checks pass, preserving
- * approvals, unknown in-flight outcomes, and queued work.
+ * is quarantined only when safe-point and mutation-boundary checks pass,
+ * preserving approvals, unknown in-flight outcomes, waiting requests, and queued work.
  *
  * Only turns count. A turn that ends well resets the count; one cancelled
  * leaves it; errors a fresh session would hit too (login, billing, rate
  * limits, timeouts, provider outages) never count. Counts live for this run of
  * Clubhouse; a quarantine is saved.
  *
- * Silent idle stalls (no turn errors) are watched independently by the
- * controller recovery supervisor's no-progress observer.
+ * Local delivery no-progress is observed through the SAME single chat-event
+ * subscription (plus one request-ledger subscription) and is strictly status-only.
  */
 import type { ChatEvent } from '../../../shared/chat';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
@@ -22,12 +22,13 @@ import { countsTowardQuarantine, REPEATED_TURN_FAILURES } from '../agent-runtime
 import { appLog } from '../log-service';
 import {
   _resetControllerRecoveryForTesting,
-  installControllerRecoveryObserver,
   observeControllerProgressEvent,
   requestOwnControllerRecovery,
+  syncControllerWaitingObservation,
   type ControllerRecoveryDeps,
 } from './controller-recovery-supervisor';
 import { startDispatcherFresh } from './dispatcher-clear-chat';
+import { onRequestsChanged } from './dispatcher-requests';
 import { getDispatcherAgentId } from './dispatcher-service';
 
 interface SessionFailures {
@@ -48,7 +49,7 @@ let turnExcused = false;
 /** A recovery attempt is under way: the turns it ends don't count again. */
 let recovering: Promise<void> | null = null;
 
-/** Fold one chat event of the controller into its failure count. Exported for tests. */
+/** Fold one chat event of the controller into its failure count and progress observation. Exported for tests. */
 export function noteWorkChatEvent(event: ChatEvent, deps: WorkHealthDeps = {}): void {
   const workAgentId = deps.workAgentId ?? getDispatcherAgentId;
   const workId = workAgentId();
@@ -56,7 +57,9 @@ export function noteWorkChatEvent(event: ChatEvent, deps: WorkHealthDeps = {}): 
   const recoveryDeps: ControllerRecoveryDeps = {
     ...deps.recoveryDeps,
     controllerAgentId: workAgentId,
-    executeRecovery: deps.startFresh ?? (() => startDispatcherFresh('work', {}, 'repeated_failures')),
+    executeRecovery: deps.startFresh
+      ? () => deps.startFresh!()
+      : (clearDeps, clearReason) => startDispatcherFresh('work', clearDeps, clearReason),
   };
   observeControllerProgressEvent(event, recoveryDeps);
   if (event.type === 'turn_started') {
@@ -84,13 +87,18 @@ export function noteWorkChatEvent(event: ChatEvent, deps: WorkHealthDeps = {}): 
   }).finally(() => { recovering = null; });
 }
 
-let unsubscribe: (() => void) | null = null;
-let stopObserver: (() => void) | null = null;
+let unsubscribeChat: (() => void) | null = null;
+let unsubscribeRequests: (() => void) | null = null;
 
-/** Watch the controller conversation and silent no-progress stalls. Called once, with the Dispatcher's other handlers. */
+/** Watch the controller conversation with ONE chat observer and ONE request-ledger observer. Called once with the Dispatcher's other handlers. */
 export function installDispatcherWorkHealth(): void {
-  unsubscribe ??= onChatEvent((event) => noteWorkChatEvent(event));
-  stopObserver ??= installControllerRecoveryObserver();
+  if (!unsubscribeChat) {
+    unsubscribeChat = onChatEvent((event) => noteWorkChatEvent(event));
+  }
+  if (!unsubscribeRequests) {
+    unsubscribeRequests = onRequestsChanged(() => syncControllerWaitingObservation());
+    syncControllerWaitingObservation();
+  }
 }
 
 /** For tests: the recovery in flight, if any. */
@@ -100,10 +108,10 @@ export function _whenRecoveredForTesting(): Promise<void> {
 
 /** For tests. */
 export function _resetDispatcherWorkHealthForTesting(): void {
-  unsubscribe?.();
-  unsubscribe = null;
-  stopObserver?.();
-  stopObserver = null;
+  unsubscribeChat?.();
+  unsubscribeChat = null;
+  unsubscribeRequests?.();
+  unsubscribeRequests = null;
   failures = null;
   turnExcused = false;
   recovering = null;

@@ -6,9 +6,17 @@ vi.mock('../agent-runtime', () => ({ getAgentRuntime: vi.fn(() => undefined) }))
 vi.mock('./dispatcher-clear-chat', () => ({ startDispatcherFresh: vi.fn(async () => ({ work: 'now' })) }));
 vi.mock('./dispatcher-service', () => ({ getDispatcherAgentId: () => 'work' }));
 
+import { getAgentRuntime } from '../agent-runtime';
+import { publishChatEvent } from '../agent-runtime/chat-event-bus';
 import { REPEATED_TURN_FAILURES } from '../agent-runtime/stale-session';
 import { startDispatcherFresh } from './dispatcher-clear-chat';
-import { _resetDispatcherWorkHealthForTesting, _whenRecoveredForTesting, noteWorkChatEvent, type WorkHealthDeps } from './dispatcher-work-health';
+import {
+  _resetDispatcherWorkHealthForTesting,
+  _whenRecoveredForTesting,
+  installDispatcherWorkHealth,
+  noteWorkChatEvent,
+  type WorkHealthDeps,
+} from './dispatcher-work-health';
 
 let seq = 0;
 function ev(type: ChatEvent['type'], data: unknown, agentId = 'work'): ChatEvent {
@@ -57,7 +65,16 @@ describe('Dispatcher controller health (#3240)', () => {
       noteWorkChatEvent(ev('turn_ended', { stopReason: 'error' }), { nativeSessionId: () => native });
     }
     await _whenRecoveredForTesting();
-    expect(startDispatcherFresh).toHaveBeenCalledWith('work', {}, 'repeated_failures');
+    expect(startDispatcherFresh).toHaveBeenCalledWith(
+      'work',
+      expect.objectContaining({
+        holdInPlace: true,
+        preserveRequests: true,
+        assertAuthorized: expect.any(Function),
+        assertBeforeMutate: expect.any(Function),
+      }),
+      'repeated_failures',
+    );
   });
 
   it('a turn that ends well resets the count', () => {
@@ -99,5 +116,53 @@ describe('Dispatcher controller health (#3240)', () => {
     expect(startFresh).toHaveBeenCalledTimes(1);
     finish();
     await _whenRecoveredForTesting();
+  });
+
+  it('installs only a single chat-event observer even when called repeatedly (#5187)', async () => {
+    installDispatcherWorkHealth();
+    installDispatcherWorkHealth();
+    vi.mocked(startDispatcherFresh).mockClear();
+    vi.mocked(getAgentRuntime).mockReturnValue({
+      kind: 'chat',
+      agentId: 'work',
+      isRunning: () => false,
+      getSessionId: () => 'sess_1',
+      getNativeSessionId: () => 'bad-native',
+      getState: () => 'idle',
+      getPendingSnapshot: () => ({
+        pendingPermissionIds: [],
+        pendingQuestionIds: [],
+        queuedMessages: [],
+        hasActiveTurn: false,
+        inFlightToolCount: 0,
+      }),
+      freezeQueueForStop: () => ({
+        snapshot: () => ({
+          pendingPermissionIds: [],
+          pendingQuestionIds: [],
+          queuedMessages: [],
+          hasActiveTurn: false,
+          inFlightToolCount: 0,
+        }),
+        release: vi.fn(),
+      }),
+    } as unknown as ReturnType<typeof getAgentRuntime>);
+
+    // Emit REPEATED_TURN_FAILURES - 1 errors: if two observers were registered, this would double-count and trigger early.
+    for (let i = 0; i < REPEATED_TURN_FAILURES - 1; i++) {
+      publishChatEvent(ev('turn_started', { trigger: 'immediate' }));
+      publishChatEvent(ev('error', { code: 'protocol_error', message: 'failed', fatal: false }));
+      publishChatEvent(ev('turn_ended', { stopReason: 'error' }));
+    }
+    await _whenRecoveredForTesting();
+    expect(startDispatcherFresh).not.toHaveBeenCalled();
+
+    // One more failure reaches REPEATED_TURN_FAILURES exactly once.
+    publishChatEvent(ev('turn_started', { trigger: 'immediate' }));
+    publishChatEvent(ev('error', { code: 'protocol_error', message: 'failed', fatal: false }));
+    publishChatEvent(ev('turn_ended', { stopReason: 'error' }));
+    await _whenRecoveredForTesting();
+    expect(startDispatcherFresh).toHaveBeenCalledTimes(1);
+    vi.mocked(getAgentRuntime).mockReturnValue(undefined);
   });
 });

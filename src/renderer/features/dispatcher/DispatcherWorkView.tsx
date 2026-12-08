@@ -46,6 +46,9 @@ function blockedDetailParts(blocked: ControllerRecoveryBlockedBy | undefined): s
   if (blocked.unknownOutcomes > 0) {
     parts.push(`${blocked.unknownOutcomes} unknown ${blocked.unknownOutcomes === 1 ? 'outcome' : 'outcomes'}`);
   }
+  if (blocked.waitingRequests > 0) {
+    parts.push(`${blocked.waitingRequests} waiting ${blocked.waitingRequests === 1 ? 'request' : 'requests'}`);
+  }
   if (blocked.queuedMessages > 0) {
     parts.push(`${blocked.queuedMessages} queued ${blocked.queuedMessages === 1 ? 'message' : 'messages'}`);
   }
