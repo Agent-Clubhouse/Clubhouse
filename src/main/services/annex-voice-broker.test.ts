@@ -1499,6 +1499,51 @@ describe('a broker call and a voice sample never run at once (the shared voice r
     expect(env.reservation.call).toBe(true);
   });
 
+  describe('a synchronous throw on the way to live is a failed start: nothing stays starting, and the reservation goes', () => {
+    const boom = () => { throw new Error('step failed'); };
+    /** How many times one good start asks for the Dispatcher port: the last of them is the go-live one. */
+    async function portCallsPerStart(): Promise<number> {
+      let n = 0;
+      const port = fakePort().port;
+      const counted = setup({ dispatcherPort: () => { n++; return port; } });
+      expect((await counted.broker.start(PHONE, startBody())).status).toBe(200);
+      return n;
+    }
+
+    it.each<[string, () => Promise<Partial<AnnexVoiceBrokerDeps>> | Partial<AnnexVoiceBrokerDeps>]>([
+      ['choosing the backend', () => ({ backend: undefined })],
+      ['getting the Dispatcher port', async () => {
+        const goLive = await portCallsPerStart();
+        let n = 0;
+        const port = fakePort().port;
+        return { dispatcherPort: () => { if (++n === goLive) boom(); return port; } };
+      }],
+      ['starting the usage meter', () => ({ usage: { elapsed: () => clock.now, now: () => clock.now, setTimer, clearTimer, store: { get: boom, save: boom } } })],
+      ['making the bridge', () => ({ createBridge: boom })],
+      ['beginning the call log', () => {
+        const log = fakeCallLog().log;
+        return { callLog: { ...log, begin: vi.fn(boom) } };
+      }],
+      ['subscribing to the Dispatcher\'s events', () => {
+        const port = fakePort().port;
+        return { dispatcherPort: () => ({ ...port, onDispatcherEvent: vi.fn(boom) }) };
+      }],
+    ])('when %s throws', async (_label, arrange) => {
+      const env = setup(await arrange());
+      const r = await env.broker.start(PHONE, startBody());
+      expect(r.status).not.toBe(200);
+      expect(codeOf(r)).toBe('failed');
+      await flush();
+      expect(env.broker.liveSessionIds()).toEqual([]);
+      expect(env.busy.check?.()).toBe(false);
+      expect(env.reservation.call).toBe(false);
+      // Whatever it made is closed, and its bridge (when it had one) stopped.
+      for (const s of env.sessions) expect(s.isClosed).toBe(true);
+      for (const b of env.bridges) expect(b.stopped).toBe(true);
+      expect(env.events.filter((e) => e.event.type === 'voice.ended')).toEqual([]);
+    });
+  });
+
   it('a start cancelled while the backend creates keeps the reservation until it has closed what it made', async () => {
     const env = setup();
     const made = new FakeVoiceSession('live_late', 'v=0\r\nlate');

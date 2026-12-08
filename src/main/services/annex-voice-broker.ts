@@ -695,8 +695,44 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     calls.set(call.id, call);
     if (old) old.resumedBy = call.id;
 
-    const backend = deps.backend ?? selectedVoiceBackend();
+    let backend: VoiceBackend | null = null;
     let session: VoiceBackendSession | null = null;
+    /**
+     * The one failed-start path, for a throw at any step from choosing the
+     * backend until the call is live: the call is no longer tracked or busy,
+     * whatever it had made is stopped and closed (bounded), and only then does
+     * it let go of the shared voice reservation.
+     */
+    const failStart = async (err: unknown): Promise<ReturnType<typeof voiceBrokerRefusal>> => {
+      // The bookkeeping first, before any diagnostics: the call is no longer tracked or busy, whatever happens next.
+      call.state = 'ended';
+      call.endedAt = now();
+      call.endReason = 'provider_error';
+      calls.delete(call.id);
+      call.pendingSession = null;
+      if (old && old.resumedBy === call.id) old.resumedBy = null;
+      const code = refusalForBackendError(err);
+      const made = session;
+      const bridge = call.bridge;
+      const meter = call.meter;
+      call.session = null;
+      call.bridge = null;
+      call.meter = null;
+      try {
+        for (const off of call.offs.splice(0)) await bounded(off, 'Voice broker unsubscribe');
+        if (meter) await bounded(() => meter.stop(), 'Voice broker meter stop');
+        // telemetry-exempt: logged by code only (the backend logged its own scrubbed detail); the phone gets the fixed refusal.
+        log(NS, 'warn', 'Phone voice start failed', { meta: { code } });
+        // Closing what never went live (bounded); the start is already refused.
+        await Promise.all([
+          bridge ? bounded(() => bridge.stop(), 'Voice broker bridge stop') : null,
+          made ? bounded(() => made.close(), 'Voice broker backend close') : null,
+        ]);
+      } finally {
+        letGo(call);
+      }
+      return voiceBrokerRefusal(code);
+    };
     /**
      * After EVERY await, before anything more is made: an unpair, revoke,
      * suspend, settings change or dispose that came while it waited either
@@ -713,6 +749,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (host) throw new Refused(host);
     };
     try {
+      backend = deps.backend ?? selectedVoiceBackend();
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
@@ -729,68 +766,58 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       stillWanted();
       if (session.isClosed) throw new Refused('failed');
     } catch (err) {
-      // The bookkeeping first, before any diagnostics: the call is no longer tracked or busy, whatever happens next.
-      call.state = 'ended';
-      call.endedAt = now();
-      call.endReason = 'provider_error';
-      calls.delete(call.id);
-      call.pendingSession = null;
-      if (old && old.resumedBy === call.id) old.resumedBy = null;
-      // telemetry-exempt: logged by code only (the backend logged its own scrubbed detail); the phone gets the fixed refusal.
-      const code = refusalForBackendError(err);
-      log(NS, 'warn', 'Phone voice start failed', { meta: { code } });
-      // Closing a session that never went live (bounded); the start is already refused.
-      const made = session;
-      try {
-        if (made) await bounded(() => made.close(), 'Voice broker backend close');
-      } finally {
-        letGo(call);
-      }
-      return voiceBrokerRefusal(code);
+      return failStart(err);
     }
 
     // Synchronous from here until the call is live and tracked: no unpair, revoke, suspend or dispose can come in between.
-    const port = portFor();
-    call.pendingSession = null;
-    call.session = session;
-    call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
-    call.meter.start();
-    call.bridge = createBridge(session, port, backend);
-    call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
-      .catch(logFailure('Voice call log not started'));
-    call.offs.push(session.onEvent((event) => {
-      if (call.state !== 'live') return;
-      // Any word, mode change, usage report or delegation from the backend is media activity.
-      call.lastMedia = now();
-      if (event.type === 'transcript') {
-        const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
-        const speaker = event.speaker === 'voice' ? 'voice' : 'person';
-        if (delta) {
-          hear(call, speaker, delta);
-          send(call, { type: 'voice.transcript', sessionId: call.id, speaker, delta });
+    // A throw here (the port, the meter, the bridge, the call log, a subscription) takes the same failed-start path.
+    const live = session;
+    const liveBackend = backend;
+    try {
+      const port = portFor();
+      call.pendingSession = null;
+      call.session = live;
+      call.meter = new VoiceUsageMeter(() => { void end(call, 'lifetime_cap'); }, deps.usage);
+      call.meter.start();
+      call.bridge = createBridge(live, port, liveBackend);
+      call.logged = deps.callLog.begin(call.id, { owner: call.caller, chainId: call.chainId, startedAt: new Date(now()).toISOString() })
+        .catch(logFailure('Voice call log not started'));
+      call.offs.push(live.onEvent((event) => {
+        if (call.state !== 'live') return;
+        // Any word, mode change, usage report or delegation from the backend is media activity.
+        call.lastMedia = now();
+        if (event.type === 'transcript') {
+          const delta = cut(event.delta, VOICE_BROKER_DELTA_MAX_CHARS);
+          const speaker = event.speaker === 'voice' ? 'voice' : 'person';
+          if (delta) {
+            hear(call, speaker, delta);
+            send(call, { type: 'voice.transcript', sessionId: call.id, speaker, delta });
+          }
+        } else if (event.type === 'speech_started' || event.type === 'delegation') {
+          flushTurn(call);
+        } else if (event.type === 'mode') {
+          call.meter?.setMode(event.mode);
+          send(call, { type: 'voice.mode', sessionId: call.id, mode: event.mode === 'standby' ? 'standby' : 'active' });
         }
-      } else if (event.type === 'speech_started' || event.type === 'delegation') {
-        flushTurn(call);
-      } else if (event.type === 'mode') {
-        call.meter?.setMode(event.mode);
-        send(call, { type: 'voice.mode', sessionId: call.id, mode: event.mode === 'standby' ? 'standby' : 'active' });
-      }
-    }));
-    call.offs.push(session.onClosed((closed) => { void end(call, endReasonOfBackend(closed.reason)); }));
-    // Tell the phone when the Dispatcher asks a person: the agent's id only, never what it asks. A person answers.
-    call.offs.push(port.onDispatcherEvent((event) => {
-      if (call.state !== 'live') return;
-      if (event.type !== 'permission_request' && event.type !== 'question') return;
-      const agentId = (event as { agentId?: unknown }).agentId;
-      if (typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256) {
-        send(call, { type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId });
-      }
-    }));
+      }));
+      call.offs.push(live.onClosed((closed) => { void end(call, endReasonOfBackend(closed.reason)); }));
+      // Tell the phone when the Dispatcher asks a person: the agent's id only, never what it asks. A person answers.
+      call.offs.push(port.onDispatcherEvent((event) => {
+        if (call.state !== 'live') return;
+        if (event.type !== 'permission_request' && event.type !== 'question') return;
+        const agentId = (event as { agentId?: unknown }).agentId;
+        if (typeof agentId === 'string' && agentId.length > 0 && agentId.length <= 256) {
+          send(call, { type: 'voice.attention', sessionId: call.id, kind: 'approval', agentId });
+        }
+      }));
+    } catch (err) {
+      return failStart(err);
+    }
     call.state = 'live';
     call.lifetimeTimer = setTimer(() => { void end(call, 'lifetime_cap'); }, Math.max(0, call.deadline - now()));
     armRecheck();
     log(NS, 'info', 'Phone voice session started', { meta: { resumed: old !== null } });
-    return { status: 200, body: { sessionId: call.id, answerSdp: session.answerSdp, expiresAt: new Date(call.deadline).toISOString() } };
+    return { status: 200, body: { sessionId: call.id, answerSdp: live.answerSdp, expiresAt: new Date(call.deadline).toISOString() } };
   }
 
   async function renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>> {
