@@ -285,6 +285,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
   private observedTurnStarts = 0;
+  private turnPublication?: { session: ChatDriverSession; owner: symbol; done: Promise<void>; release: () => void };
   /**
    * Receiptless idle prompts awaiting an observed start. A generic start
    * releases this admission hold, but cannot prove every accepted prompt
@@ -522,11 +523,15 @@ export class ChatAgentRuntime implements AgentRuntime {
           continue;
         }
         if (this.isEchoedAnswer(draft)) continue;
-        await this.observe(draft);
-        if (this.session !== session) break;
-        await this.emit(draft);
-        if (this.session !== session) break;
-        await this.afterEvent(draft);
+        const publication = draft.type === 'turn_started' || draft.type === 'turn_ended'
+          ? this.beginTurnPublication(session) : undefined;
+        try {
+          await this.observe(draft);
+          if (this.session !== session) break;
+          await this.emit(draft);
+          if (this.session !== session) break;
+          await this.afterEvent(draft, publication?.release);
+        } finally { publication?.release(); }
       }
     } catch (err) {
       if (this.session === session) {
@@ -805,10 +810,29 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
   }
 
-  private async afterEvent(draft: ChatEventDraft): Promise<void> {
+  private beginTurnPublication(session: ChatDriverSession) {
+    let resolve!: () => void;
+    const done = new Promise<void>((finish) => { resolve = finish; });
+    const publication = { session, owner: this.submissionOwner, done, release: () => {
+      resolve();
+      if (this.turnPublication === publication) this.turnPublication = undefined;
+    } };
+    this.turnPublication = publication;
+    return publication;
+  }
+
+  /** Checked synchronously after each wait, so a new boundary cannot slip between the check and dispatch. */
+  private pendingTurnPublication(session: ChatDriverSession, owner: symbol): Promise<void> | undefined {
+    if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before input dispatch.');
+    const publication = this.turnPublication;
+    return publication?.session === session && publication.owner === owner ? publication.done : undefined;
+  }
+
+  private async afterEvent(draft: ChatEventDraft, published?: () => void): Promise<void> {
     switch (draft.type) {
       case 'turn_started':
         await this.setState('running');
+        published?.();
         break;
       case 'turn_ended': {
         const session = this.session;
@@ -850,6 +874,9 @@ export class ChatAgentRuntime implements AgentRuntime {
             ? 'waiting_input'
             : 'idle';
         await this.setState(nextState);
+        // Lifecycle publication is complete. Drain may reenter sendMessage;
+        // it must never wait for the drain operation that invoked it.
+        published?.();
         if (nextState === 'idle') {
           await this.drainQueue();
           if (this.isEligibleForIdleTimer(session)) this.armIdleTimer();
@@ -931,6 +958,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.ended) return;
     this.ended = true;
     this.stopping = false;
+    this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
     this.discardQueue('session_close', reason);
@@ -1274,6 +1302,10 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     const owner = this.submissionOwner;
     const submissionSessionId = this.sessionId;
+    let publication: Promise<void> | undefined;
+    let waitedForPublication = false;
+    while ((publication = this.pendingTurnPublication(session, owner))) { waitedForPublication = true; await publication; }
+    if (waitedForPublication) opts.beforeInput?.();
     const federationInputs = captureFederationInputs();
     this.receivedInput = true;
     const blocks: ContentBlock[] = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
@@ -1385,18 +1417,26 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.pendingTrace === traceContext) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       throw error;
     }
-    if (this.ended || this.session !== session || owner !== this.submissionOwner) {
+    try {
+      while ((publication = this.pendingTurnPublication(session, owner))) await publication;
+    } catch (error) {
       try { await rollbackAssignment(); }
       finally {
         if (pending) this.pendingTurns.delete(pending);
         this.forgetReserved(pending);
       }
-      throw new Error('The original chat session changed before input dispatch.');
+      throw error;
     }
     const atGeneration = this.observedTurnStarts;
     const preparedDuringTurn = this.turnId !== undefined;
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted, submissionSessionId);
-    try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
+    try {
+      opts.beforeInput?.();
+      delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput);
+      // Accepted transport results remain accepted even after replacement.
+      // Wait only for this submission's still-owned lifecycle publication.
+      while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
+    }
     catch (error) {
       // Not sent: the transcript waits for the next message.
       this.voiceTranscript.restore(voiceContext);
@@ -1649,6 +1689,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (!session.sendWithReceipt && this.receiptlessStarts.size > 0) return;
     const owner = this.submissionOwner;
     const submissionSessionId = this.sessionId;
+    let publication: Promise<void> | undefined;
+    while ((publication = this.pendingTurnPublication(session, owner))) await publication;
     const next = this.queued.shift();
     if (!next) return;
     this.pendingDispatch = next;
@@ -1699,10 +1741,11 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.reserveTurn(session, owner, pending);
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
-        if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before queued input dispatch.');
+        while ((publication = this.pendingTurnPublication(session, owner))) await publication;
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? [], 'prompt', submissionSessionId);
         const voiceContext = next.voiceContext?.length ? voiceCallBlocks(next.voiceContext) : [];
         const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
+        while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
         for (const context of federation) context?.accepted(delivered);
         this.settleQueued(next, 'delivered');
         const deliveredAt = this.now();
@@ -1772,6 +1815,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     if (this.ended) return;
     appLog('core:chat', 'info', 'Abandoning chat start', { meta: { agentId: this.agentId, driver: this.opts.driverId, sessionOpen: !!this.session } });
     this.ended = true;
+    this.turnPublication?.release();
     this.detailsRecorder = undefined;
     this.displayRunId = undefined;
     this.discardQueue('session_close', 'fallback');
@@ -1814,6 +1858,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.stopping = true;
     this.detailsRecorder = undefined; this.displayRunId = undefined;
     this.session = undefined;
+    this.turnPublication?.release();
     // Stopped mid-start: cancel the driver start so it can't open a session
     // (or time out and fall back) after this runtime has ended.
     this.cancelOpening();
@@ -1887,6 +1932,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.contextReplacement = replacement = Symbol();
     const old = this.session;
     this.session = undefined;
+    this.turnPublication?.release();
     // Between closing the old session and opening the new one, isRunning() is
     // false; isSwappingSession() keeps the agent counted as a chat agent, so a
     // view asking "which runtime?" mid-clear doesn't get "terminal" (#2218).
