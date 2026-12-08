@@ -1412,6 +1412,29 @@ it('does not retain future-turn debt when Codex accepts two prompts into one nat
 describe('native submission ownership', () => {
   it.each(['activation', 'before-prompt', 'fallback-steer'] as const)('does not resurrect old native ownership after replacement during %s', async (boundary) => {
     const driver = new FakeChatDriver('codex_app_server', 'codex-cli', { ...STEERLESS, steer: true });
+    type Outcome<T> = { kind: 'resolved'; value: T } | { kind: 'rejected'; error: unknown };
+    const operations: Promise<unknown>[] = [];
+    const observe = <T,>(operation: Promise<T>): Promise<Outcome<T>> => {
+      const settled: Promise<Outcome<T>> = operation.then(
+        (value) => ({ kind: 'resolved', value }), (error: unknown) => ({ kind: 'rejected', error }),
+      );
+      operations.push(settled); return settled;
+    };
+    let live = true;
+    const assertLive = () => { if (!live) throw new Error('Synthetic native ownership test finished'); };
+    let cancel!: () => void;
+    const cancelled = new Promise<Outcome<never>>((resolve) => { cancel = () => resolve({ kind: 'rejected', error: new Error('Synthetic native ownership wait cancelled') }); });
+    async function valueOf<T>(operation: Promise<Outcome<T>>) {
+      const outcome = await Promise.race([operation, cancelled]);
+      if (outcome.kind === 'rejected') throw outcome.error;
+      assertLive(); return outcome.value;
+    }
+    async function requireEntry<T>(entry: Promise<void>, operation: Promise<Outcome<T>>, label: string) {
+      const outcome = await Promise.race([entry.then(() => ({ kind: 'entered' as const })), operation, cancelled]);
+      if (outcome.kind === 'rejected') throw outcome.error;
+      assertLive();
+      if (outcome.kind !== 'entered') throw new Error(`${label} settled without entering its barrier`);
+    }
     let releaseStep!: () => void;
     let enteredStep!: () => void;
     let releaseClose!: () => void;
@@ -1422,42 +1445,69 @@ describe('native submission ownership', () => {
     const closeEntered = new Promise<void>((resolve) => { enteredClose = resolve; });
     let heldPrompt = false;
     const { runtime } = makeRuntime(driver, { beforePrompt: async () => {
+      assertLive();
       if (boundary !== 'before-prompt' || heldPrompt) return;
-      heldPrompt = true; enteredStep(); await step;
+      heldPrompt = true; enteredStep(); await step; assertLive();
     } });
     const actualActivate = localCausalWork.activateLocalCausalInput;
     let actualRollback: (() => Promise<void>) | undefined;
     const activation = boundary === 'before-prompt' ? undefined : vi.spyOn(localCausalWork, 'activateLocalCausalInput')
       .mockImplementationOnce(async (...args) => {
         actualRollback = await actualActivate(...args);
-        enteredStep(); await step;
+        assertLive(); enteredStep(); await step; assertLive();
         return actualRollback;
       });
     const stopTracking = startFederationTurnTracking(runtime.agentId);
+    let restoreClose = () => {};
+    let cleanupPromise: Promise<void> | undefined;
+    let stopFailed = false;
+    let stopFailure: unknown;
+    const cleanup = () => {
+      if (cleanupPromise) return cleanupPromise;
+      live = false; cancel(); releaseStep(); releaseClose();
+      activation?.mockRestore(); restoreClose(); stopTracking();
+      cleanupPromise = (async () => {
+        // Join the actual observed operations, not their cleanup-cancelled races.
+        // clearContext's authorization check prevents a late replacement start.
+        await Promise.all(operations);
+        try { await runtime.stop(); }
+        catch (error) { stopFailed = true; stopFailure = error; }
+      })();
+      return cleanupPromise;
+    };
+    onTestFinished(async () => { await cleanup(); if (stopFailed) throw stopFailure; });
     const settled = vi.fn();
-    await runtime.start();
-    const old = driver.last;
-    const originalClose = old.close.bind(old);
-    const close = vi.spyOn(old, 'close').mockImplementationOnce(async () => {
-      enteredClose(); await closing; await originalClose();
-    });
     try {
-      Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
+      await valueOf(observe(runtime.start()));
+      const old = driver.last;
+      const originalClose = old.close.bind(old);
+      const close = vi.spyOn(old, 'close').mockImplementationOnce(async () => {
+        enteredClose(); await closing; await originalClose();
+      });
+      restoreClose = () => close.mockRestore();
+      const oldReceipt = vi.fn(async (...args: Parameters<typeof old.send>) => {
         await old.send(...args);
-        return { delivery: 'prompt', nativeTurn: { id: 'same-native', completed: false } };
-      } });
-      const sending = runtime.sendMessage('old input', { source: 'user', delivery: boundary === 'fallback-steer' ? 'steer' : 'prompt' });
-      await stepEntered;
+        return { delivery: 'prompt' as const, nativeTurn: { id: 'same-native', completed: false } };
+      });
+      Object.assign(old, { sendWithReceipt: oldReceipt });
+      const sending = observe(runtime.sendMessage('old input', { source: 'user', delivery: boundary === 'fallback-steer' ? 'steer' : 'prompt', beforeInput: assertLive }));
+      await requireEntry(stepEntered, sending, 'Synthetic old preparation');
       expect(old.sent).toHaveLength(0);
-      const clearing = runtime.clearContext();
-      await closeEntered;
+      const clearing = observe(runtime.clearContext(assertLive));
+      await requireEntry(closeEntered, clearing, 'Synthetic old close');
       releaseStep();
-      expect(await sending).toMatchObject({ delivery: 'prompt' });
+      const refused = await Promise.race([sending, cancelled]);
+      expect(refused.kind).toBe('rejected');
+      if (refused.kind !== 'rejected') throw new Error('Synthetic old input unexpectedly reached transport');
+      expect(refused.error).toEqual(new Error('The original chat session changed before input dispatch.'));
+      assertLive();
       if (activation) expect(await activation.mock.results[0].value).toBe(actualRollback);
-      // Existing source permits this modeled accepted operation while close
-      // is held. Its physical send/publication is not the discriminator.
-      expect(old.sent).toHaveLength(1);
-      releaseClose(); await clearing;
+      // Replacement revoked this operation before native acceptance. Already
+      // accepted receipt controls below remain a separate contract.
+      expect(oldReceipt).not.toHaveBeenCalled();
+      expect(old.sent).toHaveLength(0);
+      expect(transcript.filter((event) => event.type === 'user_message' && event.data.content.some((block) => block.type === 'text' && block.text === 'old input'))).toHaveLength(0);
+      releaseClose(); await valueOf(clearing);
       expect(driver.sessions).toHaveLength(2);
       expect(runtime.getState()).toBe('idle');
       expect.soft(runtime.hasPendingWork()).toBe(false);
@@ -1465,33 +1515,37 @@ describe('native submission ownership', () => {
       Object.assign(driver.last, { sendWithReceipt: async (...args: Parameters<typeof driver.last.send>) => ({
         delivery: await driver.last.send(...args), nativeTurn: { id: ++count === 1 ? 'same-native' : `new-${count}`, completed: false },
       }) });
-      await withFederationInput({ id: 'new-causal', cause: { rootId: 'new-causal', depth: 4 } } as FederatedRequest,
-        () => runtime.sendMessage('new first', { source: 'mcp' }));
+      const first = await valueOf(observe(withFederationInput({ id: 'new-causal', cause: { rootId: 'new-causal', depth: 4 } } as FederatedRequest,
+        () => runtime.sendMessage('new first', { source: 'mcp', beforeInput: assertLive }))));
       expect(runtime.hasPendingWork()).toBe(true);
-      driver.last.emit({ type: 'turn_started', data: { nativeTurnId: 'same-native' } });
-      driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-new-first', data: { trigger: 'prompt', nativeTurnId: 'same-native' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-new-first', data: { stopReason: 'end_turn' } }); await flush(); assertLive();
       expect(federationTurnInputs(runtime.agentId).map((r) => r.id)).toEqual(['new-causal']);
+      expect(runtime.getTurnInputs('synthetic-new-first').map((input) => input.messageId)).toEqual([first.messageId]);
       expect.soft(runtime.hasPendingWork()).toBe(false);
       // Probe admission while the genuine completed causal turn is retained;
       // later unrelated turns would legitimately clear that context.
-      expect((await runtime.sendMessage('new second', { source: 'action', delivery: 'queued' })).delivery).toBe('prompt');
-      expect((await runtime.sendMessage('new third', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'new', onSettled: settled } })).delivery).toBe('queued');
-      expect((await runtime.sendMessage('new fourth', { source: 'user', delivery: 'queued' })).delivery).toBe('queued');
+      const second = await valueOf(observe(runtime.sendMessage('new second', { source: 'action', delivery: 'queued', beforeInput: assertLive })));
+      expect(second.delivery).toBe('prompt');
+      const third = await valueOf(observe(runtime.sendMessage('new third', { source: 'action', delivery: 'queued', beforeInput: assertLive, actionQueue: { actionId: 'new', onSettled: settled } })));
+      expect(third.delivery).toBe('queued');
+      const fourth = await valueOf(observe(runtime.sendMessage('new fourth', { source: 'user', delivery: 'queued', beforeInput: assertLive })));
+      expect(fourth.delivery).toBe('queued');
       expect(driver.last.sent).toHaveLength(2);
       expect(settled).not.toHaveBeenCalled();
-      for (const id of ['new-2', 'new-3', 'new-4']) {
-        driver.last.emit({ type: 'turn_started', data: { nativeTurnId: id } });
-        driver.last.emit({ type: 'turn_ended', data: {} }); await flush();
+      for (const [id, messageId] of [['new-2', second.messageId], ['new-3', third.messageId], ['new-4', fourth.messageId]] as const) {
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-${id}`, data: { trigger: 'prompt', nativeTurnId: id } });
+        driver.last.emit({ type: 'turn_ended', turnId: `synthetic-${id}`, data: { stopReason: 'end_turn' } }); await flush(); assertLive();
+        expect(runtime.getTurnInputs(`synthetic-${id}`).map((input) => input.messageId)).toEqual([messageId]);
       }
       expect(settled).toHaveBeenCalledExactlyOnceWith('delivered');
       expect(driver.last.sent.map((x) => x.content)).toEqual(['new first', 'new second', 'new third', 'new fourth'].map((text) => [{ type: 'text', text }]));
       expect(runtime.hasPendingWork()).toBe(false);
-      expect(old.sent).toHaveLength(1);
+      expect(oldReceipt).not.toHaveBeenCalled();
+      expect(old.sent).toHaveLength(0);
       expect(driver.last.sent).toHaveLength(4);
-    } finally {
-      releaseStep(); releaseClose(); activation?.mockRestore(); close.mockRestore();
-      await runtime.stop(); stopTracking();
-    }
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([first.messageId, second.messageId, third.messageId, fourth.messageId]);
+    } finally { await cleanup(); }
   });
 
   it.each([
