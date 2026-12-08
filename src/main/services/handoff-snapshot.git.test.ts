@@ -5,11 +5,12 @@ import * as os from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
-import { afterAll, afterEach, beforeAll, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach as rawBeforeEach, describe, expect, it as rawIt, vi } from 'vitest';
 import { canonicalHandoffManifest, HANDOFF_TRANSFER_DEFAULTS, type HandoffWorktreeManifest } from '../../shared/handoff-manifest';
 import { checkHandoffSnapshot, prepareHandoffSnapshot, verifyHandoffSnapshot, type HandoffSnapshot, type PrepareHandoffSnapshot } from './handoff-snapshot';
 import { CheckpointFixtureLifetime, ownCheckpointExecFile } from '../../../test/checkpoint-fixture-lifetime';
 import { ownedRegistration, preservingFailure } from '../../../test/dispatcher-work-owner';
+import { copyGitFixture } from '../../../test/git-fixture';
 import { removeTestTempDirSync } from '../../../test/temp-dir';
 
 interface HandoffFixtureResources { directories: string[] }
@@ -118,42 +119,21 @@ async function initializeRepository(files: Record<string, string>, format?: 'sha
   await git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'Fixture base');
 }
 
-const standardRepositoryFiles: Record<string, string> = {
-  '.gitignore': 'models/\nignored-unselected.txt\nnode_modules/\n', 'tracked.txt': 'base\n', 'deleted.txt': 'delete me\n',
+const standardRepositoryFixture = {
+  files: {
+    '.gitignore': 'models/\nignored-unselected.txt\nnode_modules/\n',
+    'tracked.txt': 'base\n',
+    'deleted.txt': 'delete me\n',
+  },
+  message: 'Fixture base',
 };
 
-// The standard repository costs five Git processes, which is slow on hosted Windows. Build it once per file with
-// the same commands and the same isolated Git configuration as initializeRepository (so the effective repository
-// configuration, template files, branch and identity are unchanged), then give each test its own copy of it. The
-// seed is never used as a test repository; every test mutates only its own copy.
-let standardSeedRoot: string | undefined;
-let standardSeed: string | undefined;
-beforeAll(async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-snapshot-seed-'));
-  standardSeedRoot = directory; // Recorded before any await so teardown removes a partly built seed.
-  const seedRoot = await fs.promises.realpath(directory);
-  const config = path.join(seedRoot, 'empty-git-config');
-  await fs.promises.writeFile(config, '');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_SYSTEM: config, GIT_CONFIG_NOSYSTEM: '0' };
-  const seed = path.join(seedRoot, 'repo');
-  await fs.promises.mkdir(seed);
-  const seedGit = (...args: string[]) => exec('git', args, { cwd: seed, env });
-  await seedGit('init', '-q', '-b', 'main');
-  await seedGit('config', 'user.name', 'Fixture');
-  await seedGit('config', 'user.email', 'fixture@example.com');
-  for (const [name, content] of Object.entries(standardRepositoryFiles)) await fs.promises.writeFile(path.join(seed, name), content);
-  await seedGit('add', '.');
-  await seedGit('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'Fixture base');
-  standardSeed = seed;
-});
-afterAll(() => { if (standardSeedRoot) removeTestTempDirSync(standardSeedRoot); });
-
 async function initializeStandardRepository(): Promise<void> {
-  if (!standardSeed) throw new Error('Standard Git repository seed is missing');
-  // `repo` is the empty directory prepared by prepareHandoffFixture. Node's cp refuses any existing target when
-  // errorOnExist is set, so remove only that known-empty directory: a non-recursive rmdir fails if it has contents.
+  // `repo` is the empty directory prepared by prepareHandoffFixture. copyGitFixture
+  // refuses any existing destination, so remove only that known-empty directory.
+  // Keep seed creation and every private copy inside the owned beforeEach.
   await fs.promises.rmdir(repo);
-  await fs.promises.cp(standardSeed, repo, { recursive: true, force: false, errorOnExist: true });
+  await copyGitFixture(repo, standardRepositoryFixture);
 }
 
 function closeHandoffFixture(current: CheckpointFixtureLifetime, resources: HandoffFixtureResources): Promise<void> {
