@@ -1391,16 +1391,26 @@ describe('canvas store: remote then local', () => {
     // Back to local; the active-id read (the last before the swap) hangs.
     let finishActiveRead!: () => void;
     slow['canvas-active-id'] = new Promise<void>((r) => { finishActiveRead = r; });
+    let signalActiveReadEntered!: () => void;
+    const activeReadEntered = new Promise<void>((r) => { signalActiveReadEntered = r; });
+    const read = storage.read;
+    storage.read = vi.fn((key: string) => {
+      const result = read(key);
+      if (key === 'canvas-active-id') signalActiveReadEntered();
+      return result;
+    });
     const loading = store.getState().loadCanvas(storage);
-    await new Promise((r) => setTimeout(r, 10));
-    // An autosave mid-load: the store still holds the satellite's canvas.
-    expect(store.getState().activeCanvasId).toBe('REMOTE-CANVAS');
-    expect(store.getState().dataOrigin).toBe('remote');
-    await store.getState().saveCanvas(storage);
-    expect(saved()).not.toMatch(/REMOTE-/);
-
-    finishActiveRead();
-    await loading;
+    try {
+      await activeReadEntered;
+      // An autosave mid-load: the store still holds the satellite's canvas.
+      expect(store.getState().activeCanvasId).toBe('REMOTE-CANVAS');
+      expect(store.getState().dataOrigin).toBe('remote');
+      await store.getState().saveCanvas(storage);
+      expect(saved()).not.toMatch(/REMOTE-/);
+    } finally {
+      finishActiveRead();
+      await loading;
+    }
     expect(store.getState().activeCanvasId).not.toBe('REMOTE-CANVAS');
     expect(store.getState().dataOrigin).toBe('local');
     await store.getState().saveCanvas(storage);
@@ -1434,14 +1444,16 @@ describe('canvas store: remote then local', () => {
     // A re-bind that hangs, like a slow MCP call.
     let finishBind!: () => void;
     const bindOpen = new Promise<void>((r) => { finishBind = r; });
+    let signalBindEntered!: () => void;
+    const bindEntered = new Promise<void>((r) => { signalBindEntered = r; });
     const previous = (globalThis as any).window?.clubhouse;
     (globalThis as any).window = {
       ...(globalThis as any).window,
-      clubhouse: { ...(previous || {}), mcpBinding: { bind: vi.fn(() => bindOpen), setInstructions: vi.fn(), setDisabledTools: vi.fn() } },
+      clubhouse: { ...(previous || {}), mcpBinding: { bind: vi.fn(() => { signalBindEntered(); return bindOpen; }), setInstructions: vi.fn(), setDisabledTools: vi.fn() } },
     };
+    const loading = store.getState().loadWires(storage);
     try {
-      const loading = store.getState().loadWires(storage);
-      await new Promise((r) => setTimeout(r, 10));
+      await bindEntered;
       // The autosave lands mid-rebind: the store still holds the satellite's wires.
       expect(store.getState().wireDefinitions.some((w) => w.agentId === 'REMOTE-AGENT')).toBe(true);
       await store.getState().saveWires(storage);
@@ -1451,7 +1463,12 @@ describe('canvas store: remote then local', () => {
       await loading;
       expect(store.getState().wireDefinitions.map((w) => w.agentId)).toEqual(['local-agent']);
     } finally {
-      (globalThis as any).window.clubhouse = previous;
+      finishBind();
+      try {
+        await loading;
+      } finally {
+        (globalThis as any).window.clubhouse = previous;
+      }
     }
   });
 
