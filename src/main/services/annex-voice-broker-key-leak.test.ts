@@ -107,6 +107,7 @@ function broker(events: VoiceBrokerEvent[]) {
     dispatcherPort: () => ({
       available: () => true,
       displayName: () => 'Dispatcher',
+      personality: () => ({ preset: 'friendly', text: '' }),
       sendVoiceMessage: async () => ({ kind: 'sent' }),
       addVoiceNote: async () => undefined,
       waitingOnPerson: () => null,
@@ -116,6 +117,8 @@ function broker(events: VoiceBrokerEvent[]) {
     }),
     desktopVoiceBusy: () => false,
     registerBusy: () => undefined,
+    // Each broker here its own reservation, so a call one test leaves on never holds main's shared one.
+    reservation: { reserveCall: () => () => undefined, callReserved: () => false, sampleReserved: () => false },
     usage: { store: { get: () => ({ day: '2026-12-07', activeSeconds: 0, standbySeconds: 0 }), save: () => undefined } },
   });
 }

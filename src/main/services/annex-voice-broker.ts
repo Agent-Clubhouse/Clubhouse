@@ -68,6 +68,7 @@ import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatch
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy, voiceInstructions } from './voice/voice-session-service';
+import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './voice/voice-reservation';
 
 const NS = 'voice:broker';
 
@@ -150,6 +151,13 @@ export interface AnnexVoiceBrokerDeps {
   desktopVoiceBusy?: () => boolean;
   /** Told whether the broker has a call, so a desktop start waits. Null on dispose. */
   registerBusy?: (check: (() => boolean) | null) => void;
+  /**
+   * Main's shared voice reservation (voice/voice-reservation), the one desktop
+   * calls and voice samples use: a broker call holds the call side from
+   * admission until its cleanup drains, and is refused while a sample holds
+   * its side. So a broker call and a billed sample never run at once.
+   */
+  reservation?: { reserveCall(): (() => void) | null; callReserved(): boolean; sampleReserved(): boolean };
   createBridge?: (session: VoiceBackendSession, port: VoiceDispatcherPort, backend: VoiceBackend) => { stop(): Promise<void> };
   usage?: VoiceUsageDeps;
   /** Wall-clock milliseconds. */
@@ -397,6 +405,17 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const portFor = deps.dispatcherPort ?? createDispatcherPort;
   const desktopBusy = deps.desktopVoiceBusy ?? isVoiceSessionBusy;
   const registerBusy = deps.registerBusy ?? setOtherVoiceBusy;
+  const reservation = deps.reservation ?? { reserveCall: reserveVoiceCall, callReserved: isVoiceCallReserved, sampleReserved: isVoiceSampleReserved };
+  /** The shared call reservation, held while any call in `holding` is starting, live or still cleaning up. */
+  let held: (() => void) | null = null;
+  const holding = new Set<Call>();
+  /** This call's cleanup has drained: the reservation goes once no other call holds it (a resume overlaps the call it replaces). */
+  function letGo(call: Call): void {
+    if (!holding.delete(call) || holding.size > 0) return;
+    const release = held;
+    held = null;
+    release?.();
+  }
   const newId = deps.newSessionId ?? (() => `vb_${randomBytes(16).toString('hex')}`);
   const redact = deps.redact ?? redactSecretValues;
   /** Signs transcript cursors. New each launch, so a cursor never outlives the process. */
@@ -485,10 +504,14 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const session = call.session;
     call.session = null;
     call.bridge = null;
-    await Promise.all([
-      bridge ? bounded(() => bridge.stop(), 'Voice broker bridge stop') : null,
-      session ? bounded(() => session.close(), 'Voice broker backend close') : null,
-    ]);
+    try {
+      await Promise.all([
+        bridge ? bounded(() => bridge.stop(), 'Voice broker bridge stop') : null,
+        session ? bounded(() => session.close(), 'Voice broker backend close') : null,
+      ]);
+    } finally {
+      letGo(call);
+    }
   }
 
   /**
@@ -634,9 +657,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       const retryAfter = starts.take(caller.deviceId, now());
       if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
     }
-    // A resume doesn't wait on the call it replaces; anything else on this Mac is busy.
+    // A resume doesn't wait on the call it replaces; anything else on this Mac is busy: a desktop call, a
+    // voice sample playing or draining, or a call reservation that isn't the broker's.
     const others = active().filter((c) => c !== old);
-    if (others.length > 0 || desktopBusy()) return voiceBrokerRefusal('busy');
+    if (others.length > 0 || desktopBusy() || reservation.sampleReserved() || (!held && reservation.callReserved())) return voiceBrokerRefusal('busy');
     rememberClientId(caller.deviceId, parsed.clientSessionId);
 
     const id = newId();
@@ -664,6 +688,10 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       logged: Promise.resolve(),
     };
     if (!isSessionId(call.id) || calls.has(call.id)) return voiceBrokerRefusal('failed');
+    // Nothing was awaited since the busy check, so the reservation is free or already the broker's.
+    held ??= reservation.reserveCall();
+    if (!held) return voiceBrokerRefusal('busy');
+    holding.add(call);
     calls.set(call.id, call);
     if (old) old.resumedBy = call.id;
 
@@ -713,7 +741,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       log(NS, 'warn', 'Phone voice start failed', { meta: { code } });
       // Closing a session that never went live (bounded); the start is already refused.
       const made = session;
-      if (made) await bounded(() => made.close(), 'Voice broker backend close');
+      try {
+        if (made) await bounded(() => made.close(), 'Voice broker backend close');
+      } finally {
+        letGo(call);
+      }
       return voiceBrokerRefusal(code);
     }
 
@@ -973,6 +1005,12 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     } finally {
       registerBusy(null);
       calls.clear();
+      // Whatever a start stuck past dispose still holds: the broker is gone, so the shared reservation is too.
+      // Such a start closes its session as soon as its backend answers, and never meters it.
+      holding.clear();
+      const release = held;
+      held = null;
+      release?.();
     }
   }
 
