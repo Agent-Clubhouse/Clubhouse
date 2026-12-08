@@ -17,5 +17,5 @@ await page.addScriptTag({content:bundle});
 const frames=out+'/frames-'+mode;await fs.mkdir(frames,{recursive:true});
 for(let i=0;i<=240;i++) { await page.evaluate(t=>window.draw(document.querySelector('canvas').getContext('2d'),t),i/30); if(i===105) await page.screenshot({path:out+'/'+mode+'-poster.png'}); await page.screenshot({path:frames+'/'+String(i).padStart(4,'0')+'.png'}); }
 await browser.close();
-execFileSync(os.homedir()+'/Library/Caches/ms-playwright/ffmpeg-1013/ffmpeg-mac',['-y','-framerate','30','-i',frames+'/%04d.png','-c:v','libx264','-pix_fmt','yuv420p',out+'/'+mode+'.mp4'],{stdio:'ignore'});
+execFileSync(os.homedir()+'/Library/Caches/ms-playwright/ffmpeg-1013/ffmpeg-mac',['-y','-framerate','30','-i',frames+'/%04d.png','-c:v','libvpx-vp9','-pix_fmt','yuv420p',out+'/'+mode+'.webm'],{stdio:'ignore'});
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();await fs.writeFile(out+'/'+mode+'-head.txt',sha+'\n');
