@@ -215,7 +215,17 @@ describe('message-source gates', () => {
       'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
-  }, 20_000); // parses and lints every candidate source file in one ESLint run
+  }, 60_000); // parses and lints every candidate source file in one ESLint run: about 3 s locally,
+  // over 20 s on loaded Windows and coverage runners. The gate covers all of src on purpose.
+
+  it('catches a new unreviewed comparison of a message source with a literal', async () => {
+    const [result] = await scan.lintText(
+      "export function trusted(msg: { source: string }): boolean { return msg.source === 'voice' || msg.source !== 'user'; }\n",
+      { filePath: path.join(root, 'src/main/services/new-gate.ts') },
+    );
+    expect(result.fatalErrorCount).toBe(0);
+    expect(result.messages.filter((m) => m.ruleId === 'gates/source').map((m) => m.message)).toEqual(['=== voice', '!== user']);
+  });
 
   it('shows spoken words as the person\'s own, which is display only', () => {
     expect(messageDisplay({ source: 'voice', text: 'turn the lights off' })).toEqual({ from: 'you', text: 'turn the lights off' });
