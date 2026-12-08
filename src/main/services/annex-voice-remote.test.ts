@@ -4,7 +4,7 @@
  * guards, events only to the owning window, and no SDP, key or token in any
  * log line.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemoteVoiceCaller, type RemoteVoiceDeps, type RemoteVoiceRequest } from './annex-voice-remote';
 import { REMOTE_VOICE_REFUSAL_CODES, REMOTE_VOICE_RESUME_MAX } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
@@ -298,5 +298,102 @@ describe('the host\'s voice availability', () => {
     expect(await c.availability(MACHINE)).toEqual({ ok: false, code: 'not_paired' });
     const { c: c2 } = caller({}, fakeHost({ GET: { status: 200, body: { dispatcherId: 'd', voice: AVAILABILITY.voice } } }));
     expect(await c2.availability(MACHINE)).toEqual({ ok: false, code: 'bad_answer' });
+  });
+});
+
+describe('the heartbeat', () => {
+  const sid = (n: number) => `vb_${String(n).padStart(32, '0')}`;
+  function beating(overrides: Partial<RemoteVoiceDeps> = {}) {
+    let n = 0;
+    const host = fakeHost();
+    host.request.mockImplementation(async (machine: string, input: RemoteVoiceRequest) => {
+      host.calls.push({ machine, input });
+      const body = input.method === 'POST' ? { sessionId: sid(++n), answerSdp: ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' } : { ended: true };
+      return { status: 200, body: Buffer.from(JSON.stringify(body)) };
+    });
+    const frames: Array<{ machine: string; frame: unknown }> = [];
+    const sendFrame = vi.fn((machine: string, frame: unknown) => { frames.push({ machine, frame }); });
+    const made = caller({ sendFrame, ...overrides }, host);
+    return { ...made, frames, sendFrame };
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('beats at the answer and every 15 s, with exactly type, sessionId and seq from 1', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, 'MacMini', OFFER);
+    expect(frames).toEqual([{ machine: MACHINE, frame: { type: 'voice.heartbeat', sessionId: sid(1), seq: 1 } }]);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(frames).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(frames.map((f) => (f.frame as { seq: number }).seq)).toEqual([1, 2, 3, 4]);
+    for (const { frame } of frames) expect(Object.keys(frame as object).sort()).toEqual(['seq', 'sessionId', 'type']);
+  });
+
+  it('carries no SDP, IP, key, token or speech', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.transcript', { sessionId: sid(1), speaker: 'person', delta: `secret words ${KEY}` });
+    await vi.advanceTimersByTimeAsync(45_000);
+    const text = JSON.stringify(frames);
+    for (const leak of ['v=0', 'ice-pwd', 'OFFERSECRETPWD', 'ANSWERSECRETPWD', '192.168.1.20', '10.0.0.9', KEY, TOKEN, 'secret words']) expect(text).not.toContain(leak);
+  });
+
+  it('stops on hang-up', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    await c.stop(WIN, sid(1));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(frames).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops when the window goes away', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    await c.ownerGone(WIN);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(frames).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops when the host ends the call', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    c.receive(MACHINE, 'voice.ended', { sessionId: sid(1), reason: 'hangup' });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(frames).toHaveLength(1);
+  });
+
+  it('a resume stops the old beat and starts the new session again at seq 1', async () => {
+    const { c, frames } = beating();
+    await c.start(WIN, MACHINE, OFFER);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await c.start(WIN, MACHINE, OFFER, sid(1));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(frames.map((f) => f.frame)).toEqual([
+      { type: 'voice.heartbeat', sessionId: sid(1), seq: 1 },
+      { type: 'voice.heartbeat', sessionId: sid(1), seq: 2 },
+      { type: 'voice.heartbeat', sessionId: sid(2), seq: 1 },
+      { type: 'voice.heartbeat', sessionId: sid(2), seq: 2 },
+    ]);
+  });
+
+  it('a send that throws doesn\'t stop the next beat or the call', async () => {
+    const sendFrame = vi.fn(() => { throw new Error('socket'); });
+    const { c } = beating({ sendFrame });
+    expect((await c.start(WIN, MACHINE, OFFER)).ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(sendFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refused start never beats', async () => {
+    const sendFrame = vi.fn();
+    const { c } = caller({ sendFrame }, fakeHost({ POST: { status: 409, body: { code: 'busy', message: 'x' } } }));
+    await c.start(WIN, MACHINE, OFFER);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendFrame).not.toHaveBeenCalled();
   });
 });

@@ -42,6 +42,7 @@ async function productionDeps(): Promise<RemoteVoiceDeps> {
     isVoiceEnabled,
     isDisclosureAccepted: isVoiceDisclosureAccepted,
     supportsPut: false,
+    sendFrame: annex.sendRemoteVoiceFrame,
     log: (level, msg, meta) => appLog('voice:remote', level, msg, { meta }),
   };
 }

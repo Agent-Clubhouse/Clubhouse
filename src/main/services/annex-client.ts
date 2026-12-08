@@ -4677,6 +4677,17 @@ export async function requestRemoteVoice(
   return { status: response.status, body: response.body };
 }
 
+/**
+ * A voice heartbeat to a paired computer, on the same event connection its
+ * voice.* events come on. Fire-and-forget; the frame is the broker's
+ * { type, sessionId, seq }, carried in the stream's { type, payload } envelope.
+ */
+export function sendRemoteVoiceFrame(machine: string, frame: { type: 'voice.heartbeat'; sessionId: string; seq: number }): void {
+  const sat = satelliteFor(machine);
+  if (!sat) return;
+  sendToSatelliteNow(sat.fingerprint, { type: frame.type, payload: { type: frame.type, sessionId: frame.sessionId, seq: frame.seq } });
+}
+
 /** Whether this computer is paired with `machine`, and can reach it now. */
 export function remoteVoicePeerState(machine: string): 'connected' | 'offline' | 'unpaired' {
   const key = machine.toLowerCase();

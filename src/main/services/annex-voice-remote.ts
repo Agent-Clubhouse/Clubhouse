@@ -14,6 +14,11 @@
  * - A dropped call is resumed (resumeOf) only by the window that owned it, on
  *   the same computer, while the host hasn't ended it, before its lifetime
  *   ends, and at most REMOTE_VOICE_RESUME_MAX times.
+ * - While a call is on, a heartbeat ({ type, sessionId, seq } and nothing
+ *   else) goes to the host on the paired event connection: one when the host
+ *   answers, then every VOICE_BROKER_HEARTBEAT_MS. It stops the moment the
+ *   call ends here or there: hang-up, the window leaving, the host's end, or
+ *   a resume replacing the session (whose new session starts again at seq 1).
  */
 import { randomUUID } from 'crypto';
 import {
@@ -23,6 +28,9 @@ import {
   type RemoteVoiceStartResult,
 } from '../../shared/voice-remote';
 import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
+import {
+  VOICE_BROKER_HEARTBEAT_MS, VOICE_BROKER_HEARTBEAT_SEQ_MAX, isVoiceBrokerHeartbeat, type VoiceBrokerHeartbeat,
+} from '../../shared/voice-broker';
 
 export interface RemoteVoiceRequest {
   method: 'GET' | 'POST' | 'DELETE' | 'PUT';
@@ -45,6 +53,8 @@ export interface RemoteVoiceDeps {
   /** The paired connection carries PUT. Without it, an ICE restart is renegotiate_unsupported and the caller resumes. */
   supportsPut: boolean;
   log(level: 'info' | 'warn', msg: string, meta: Record<string, string | number | boolean>): void;
+  /** Sends a frame to the host on the paired event connection. Fire-and-forget; the host never answers a heartbeat. */
+  sendFrame?(machine: string, frame: VoiceBrokerHeartbeat): void;
   newId?: () => string;
   now?: () => number;
 }
@@ -67,6 +77,9 @@ interface Session {
   resumes: number;
   /** The host ended it: it can't be resumed. */
   ended: boolean;
+  /** The last heartbeat seq sent. */
+  seq: number;
+  heartbeat: ReturnType<typeof setInterval> | null;
 }
 
 type Listener = (owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent) => void;
@@ -127,8 +140,10 @@ export class RemoteVoiceCaller {
     const parsed = parseJson(response.body);
     if (!isRemoteVoiceStartResponse(parsed)) return this.refuse(machineKey, 'bad_answer', { status: response.status });
 
-    if (resumeOf !== undefined) this.sessions.delete(resumeOf);
-    this.sessions.set(parsed.sessionId, { machine: machineKey, owner, expiresAt: Date.parse(parsed.expiresAt), resumes, ended: false });
+    if (resumeOf !== undefined) this.forget(resumeOf);
+    const session: Session = { machine: machineKey, owner, expiresAt: Date.parse(parsed.expiresAt), resumes, ended: false, seq: 0, heartbeat: null };
+    this.sessions.set(parsed.sessionId, session);
+    this.startHeartbeat(parsed.sessionId, session);
     this.deps.log('info', resumeOf !== undefined ? 'Remote voice call resumed' : 'Remote voice call started', { machine: machineKey, resumes });
     return { ok: true, sessionId: parsed.sessionId, answerSdp: parsed.answerSdp, expiresAt: parsed.expiresAt };
   }
@@ -161,7 +176,7 @@ export class RemoteVoiceCaller {
   async stop(owner: RemoteVoiceOwner, sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session || session.owner !== owner) return;
-    this.sessions.delete(sessionId);
+    this.forget(sessionId);
     if (session.ended) return;
     await this.hangUp(session.machine, sessionId);
   }
@@ -222,8 +237,43 @@ export class RemoteVoiceCaller {
     for (const listener of [...this.listeners]) {
       try { listener(session.owner, machineKey, event); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
     }
-    if (event.type === 'voice.ended') this.sessions.delete(event.sessionId);
+    if (event.type === 'voice.ended') this.forget(event.sessionId);
     return true;
+  }
+
+  /** One heartbeat now, then every VOICE_BROKER_HEARTBEAT_MS until the session is forgotten. */
+  private startHeartbeat(sessionId: string, session: Session): void {
+    const send = this.deps.sendFrame;
+    if (!send) return;
+    const beat = (): void => {
+      if (this.sessions.get(sessionId) !== session || session.seq >= VOICE_BROKER_HEARTBEAT_SEQ_MAX) { this.stopHeartbeat(session); return; }
+      // Exactly the three fields: nothing about the media, the person or this computer.
+      const frame: VoiceBrokerHeartbeat = { type: 'voice.heartbeat', sessionId, seq: session.seq + 1 };
+      if (!isVoiceBrokerHeartbeat(frame)) { this.stopHeartbeat(session); return; }
+      session.seq = frame.seq;
+      try {
+        send(session.machine, frame);
+      } catch {
+        // telemetry-exempt: a lost beat is covered by the next; the host ends the call only after a minute without one or any media.
+      }
+    };
+    beat();
+    if (this.sessions.get(sessionId) !== session) return;
+    session.heartbeat = setInterval(beat, VOICE_BROKER_HEARTBEAT_MS);
+    (session.heartbeat as { unref?: () => void }).unref?.();
+  }
+
+  private stopHeartbeat(session: Session): void {
+    if (session.heartbeat) clearInterval(session.heartbeat);
+    session.heartbeat = null;
+  }
+
+  /** The session is over here: no more heartbeats, no more events. */
+  private forget(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.stopHeartbeat(session);
+    this.sessions.delete(sessionId);
   }
 
   private async hangUp(machine: string, sessionId: string): Promise<void> {
