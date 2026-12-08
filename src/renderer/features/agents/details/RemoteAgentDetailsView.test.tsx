@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Agent } from '../../../../shared/types';
 import { isRemoteAgentDetails, REMOTE_DETAILS_CARD_IDS, type RemoteAgentDetails } from '../../../../shared/remote-agent-details';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
@@ -35,6 +35,15 @@ beforeEach(() => {
   Object.assign(window.clubhouse.annexClient, { agentDetails: read, chatPage, agentChanges: changes, agentSettings: vi.fn(async () => ({ status: 'unavailable' })) });
   for (const [object, method] of [[window.clubhouse.actions, 'list'], [window.clubhouse.git, 'branchChanges'], [window.clubhouse.agent, 'getDurableConfig'], [window.clubhouse.managed, 'getSetup'], [window.clubhouse.mcpBinding, 'getAgentConnection'], [window.clubhouse.canvas, 'getAgentCanvases']] as const) Object.assign(object, { [method]: vi.fn() });
 });
+/**
+ * A fake clock that also follows real time, so waitFor and findBy behave as usual and
+ * every timer the view starts after this can be advanced. Call it before rendering.
+ */
+function useFollowingClock() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  // Unmount first, so the view clears its own timers on the clock that made them.
+  onTestFinished(() => { cleanup(); vi.useRealTimers(); });
+}
 describe('remote full Details host evidence', () => {
   const evidence = (runId = 'runtime-a') => ({ version: 1 as const, runId, agentId: 'a1', sessionId: 's1', nativeSessionId: 'n1', providerId: 'claude-code', driver: 'claude_agent_sdk' as const,
     startedAt: 1000, startSeq: 1, readAt: 9999, lastSeq: 3000, completeFromStart: true, values: {
@@ -356,12 +365,13 @@ describe('remote full Details host evidence', () => {
     expect(localRead).not.toHaveBeenCalled(); localRead.mockRestore();
   });
   it.each(['unavailable', 'unsupported'] as const)('does not fall back to retained CLI reports when a new host explicitly says %s', async (state) => {
+    useFollowingClock();
     read.mockResolvedValue({ status: 'ok', value: { ...fixture(), providerEvidenceState: state } });
     chatPage.mockResolvedValue(page('RETAINED_VERSION', { displayRunId: 'runtime-a' }));
     render(<AgentDetails agent={agent} />);
     await waitFor(() => expect(useChatStore.getState().remoteReadReceipts[agent.id]?.displayRunId).toBe('runtime-a'));
     await waitFor(() => expect(read).toHaveBeenCalledTimes(state === 'unavailable' ? 2 : 1));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(screen.queryByText('Host CLI RETAINED_VERSION')).not.toBeInTheDocument();
     expect(screen.queryByText('host-skill')).not.toBeInTheDocument();
     expect(screen.queryByText('High (default)')).not.toBeInTheDocument();
@@ -369,6 +379,7 @@ describe('remote full Details host evidence', () => {
     if (state === 'unavailable') expect(screen.getByRole('button', { name: 'Refresh CLI reports' })).toBeInTheDocument();
   });
   it('does not promote an earlier display report after newer CLI metadata arrives during hydration', async () => {
+    useFollowingClock();
     const first = { ...fixture(), providerEvidence: evidence() };
     const nextEvidence = evidence(); nextEvidence.lastSeq = 4000; nextEvidence.values.cliVersion = 'NEW_VERSION'; nextEvidence.observedAt.cliVersion = 4000;
     read.mockResolvedValueOnce({ status: 'ok', value: first }).mockResolvedValue({ status: 'ok', value: { ...fixture(), providerEvidence: nextEvidence } });
@@ -377,10 +388,11 @@ describe('remote full Details host evidence', () => {
     await screen.findByText('Host CLI NEW_VERSION');
     expect(screen.queryByText('Host CLI INITIAL_VERSION')).not.toBeInTheDocument();
     expect(read).toHaveBeenCalledTimes(2);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(read).toHaveBeenCalledTimes(2);
   });
   it.each(['replacement', 'missing-run-id', 'offline', 'error'] as const)('withholds initial CLI reports across same-session %s hydration', async (mode) => {
+    useFollowingClock();
     const first = { ...fixture(), providerEvidence: evidence() };
     read.mockResolvedValueOnce({ status: 'ok', value: first }).mockResolvedValue({ status: 'error' });
     chatPage.mockResolvedValue(page('TAIL_VERSION', { displayRunId: mode === 'missing-run-id' ? undefined : mode === 'replacement' ? 'runtime-b' : 'runtime-a', ...(mode === 'offline' ? { readOnly: true, state: 'sleeping' } : mode === 'error' ? { state: 'error' } : {}) }));
@@ -389,7 +401,7 @@ describe('remote full Details host evidence', () => {
     expect(screen.queryByText('Host CLI INITIAL_VERSION')).not.toBeInTheDocument();
     expect(screen.queryByText('initial-skill')).not.toBeInTheDocument();
     expect(screen.queryByText('INITIAL_MCP')).not.toBeInTheDocument();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     expect(read).toHaveBeenCalledTimes(2);
   });
 
@@ -477,6 +489,7 @@ describe('remote full Details host evidence', () => {
     expect(screen.getByText('host-skill')).toBeInTheDocument();
   });
   it('loads initially, retains values and disclosure focus across coalesced refreshes, and ignores turn churn', async () => {
+    useFollowingClock();
     let finish!: (value: unknown) => void;
     const value = fixture();
     value.cards.find((c) => c.id === 'settings')!.notes = ['Host metadata observed at the field observation time.'];
@@ -487,7 +500,7 @@ describe('remote full Details host evidence', () => {
     await waitFor(() => expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI'));
     const count = read.mock.calls.length;
     view.rerender(<AgentDetails agent={agent} chat={{ ...chat, turnId: 'new-turn' }} />);
-    await new Promise((resolve) => setTimeout(resolve, 180));
+    await vi.advanceTimersByTimeAsync(180);
     expect(read).toHaveBeenCalledTimes(count);
     read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     act(() => { satellite(); satellite(); satellite(); });
@@ -605,6 +618,7 @@ describe('remote full Details host evidence', () => {
     expect(screen.getByTestId('remote-details-freshness')).toHaveTextContent('Only part of the host transcript is loaded');
   });
   it.each(['readOnly', 'error', 'session-ended'] as const)('withholds current claims after Details succeeds but delayed hydration is %s', async (mode) => {
+    useFollowingClock();
     const value = fixture();
     value.spawnedAt = 1;
     value.cards.find((c) => c.id === 'skills-mcp')!.rows.push({ label: 'Clubhouse MCP', value: 'Connected · CURRENT_HANDSHAKE' });
@@ -635,7 +649,7 @@ describe('remote full Details host evidence', () => {
     expect(screen.getByTestId('details-card-session')).not.toHaveTextContent('Last session');
     expect(useChatStore.getState().remoteReadReceipts[agent.id]).toMatchObject({ live: mode !== 'readOnly', state: mode === 'session-ended' ? null : mode === 'readOnly' ? 'sleeping' : 'error' });
     // The unchanged contradictory read must not form a poll loop.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 220)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
     expect(read).toHaveBeenCalledTimes(2);
   });
   it('invalidates a successful live receipt after a later same-session stop, including a failed lifecycle reread', async () => {
@@ -682,6 +696,7 @@ describe('selected host outgoing Connections consumer', () => {
   });
 
   it.each(['offline', 'snapshot-unavailable', 'denied', 'dispatcher-role', 'quick-role'] as const)('withholds prior connection records across %s continuity changes', async (mode) => {
+    useFollowingClock();
     read.mockResolvedValue({ status: 'ok', value: selected() });
     const view = render(<AgentDetails agent={agent} />); await waitFor(() => expect(read).toHaveBeenCalled()); openSkills();
     await screen.findByText('Recorded connection to SELECTED_HOST_WIRE');
@@ -697,7 +712,7 @@ describe('selected host outgoing Connections consumer', () => {
     expect(screen.queryByText(/SELECTED_HOST_WIRE/)).not.toBeInTheDocument();
     if (mode === 'snapshot-unavailable' || mode === 'denied') {
       await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 180)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(180); });
       expect(screen.queryByText(/SELECTED_HOST_WIRE/)).not.toBeInTheDocument();
     }
     expect(window.clubhouse.mcpBinding.getAgentConnection).not.toHaveBeenCalled(); expect(window.clubhouse.agent.getDurableConfig).not.toHaveBeenCalled();
@@ -842,6 +857,7 @@ describe('real-chat Dispatcher private Other machines admission', () => {
   });
 
   it('shows positive-receipt peers when an older host lacks the Details read, and withholds them on revocation', async () => {
+    useFollowingClock();
     read.mockResolvedValue({ status: 'unavailable' });
     const snap = privateSnapshot();
     satellite({ snapshot: snap, snapshotReceipt: 'positive-a', connectionGeneration: 1 });
@@ -852,16 +868,17 @@ describe('real-chat Dispatcher private Other machines admission', () => {
     expect(screen.queryByTestId('other-machine-PRIVATE_OLD_PEER')).not.toBeInTheDocument();
     expect(screen.getByTestId('details-card-other-machines')).toHaveTextContent('Earlier private peers are withheld');
     act(() => satellite({ snapshot: snap, snapshotReceipt: undefined, connectionGeneration: 2 }));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(190); });
     expect(screen.queryByTestId('other-machine-PRIVATE_OLD_PEER')).not.toBeInTheDocument();
   });
 
   it.each(['forbidden', 'error', 'offline', 'rate_limited'] as const)('withholds positive-receipt peers when the Details read is %s', async (status) => {
+    useFollowingClock();
     read.mockResolvedValue({ status, retryAfterMs: 1000 });
     satellite({ snapshot: privateSnapshot(), snapshotReceipt: 'positive-a', connectionGeneration: 1 });
     render(<AgentDetails agent={agent} />);
     await waitFor(() => expect(read).toHaveBeenCalled()); openPeers();
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(190); });
     expect(screen.queryByTestId('other-machine-PRIVATE_OLD_PEER')).not.toBeInTheDocument();
     expect(screen.getByTestId('details-card-other-machines')).toHaveTextContent('Earlier private peers are withheld');
   });
@@ -898,6 +915,7 @@ describe('real-chat Dispatcher private Other machines admission', () => {
   });
 
   it.each(['needsPairing', 'receipt', 'offline', 'snapshotUnavailable', 'paused'] as const)('hides current private peers on %s, including an unchanged/retained snapshot and successful stale mock Details', async (mode) => {
+    useFollowingClock();
     const snap = privateSnapshot();
     satellite({ snapshot: snap, snapshotReceipt: 'positive-a' });
     const presence = vi.spyOn(window.clubhouse.dispatcher, 'getPresence').mockResolvedValue({ remotes: [{ machineId: 'LOCAL_FALLBACK', machineName: 'Local', address: null, dispatcherName: 'Local', label: 'Local', state: 'online', link: { state: 'active' } }] });
@@ -906,7 +924,7 @@ describe('real-chat Dispatcher private Other machines admission', () => {
     expect(screen.getByTestId('other-machine-PRIVATE_OLD_PEER')).toBeInTheDocument();
     act(() => satellite({ snapshot: mode === 'paused' ? { ...snap, sessionPaused: true } : snap, snapshotReceipt: mode === 'receipt' ? undefined : 'positive-a',
       ...(mode === 'needsPairing' && { needsPairing: true }), ...(mode === 'offline' && { state: 'disconnected' }), ...(mode === 'snapshotUnavailable' && { snapshotUnavailable: true }) }));
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 190)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(190); });
     expect(screen.queryByTestId('other-machine-PRIVATE_OLD_PEER')).not.toBeInTheDocument();
     expect(screen.queryByTestId('other-machine-LOCAL_FALLBACK')).not.toBeInTheDocument();
     expect(screen.getByTestId('details-card-other-machines')).toHaveTextContent('Earlier private peers are withheld');
