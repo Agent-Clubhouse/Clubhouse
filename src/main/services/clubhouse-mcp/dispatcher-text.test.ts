@@ -18,8 +18,9 @@ import { ClaudeCodeProvider } from '../../orchestrators/claude-code-provider';
 import { CodexCliProvider } from '../../orchestrators/codex-cli-provider';
 import { CopilotCliProvider } from '../../orchestrators/copilot-cli-provider';
 import { DISPATCHER_CHAT_INSTRUCTIONS, DISPATCHER_INSTRUCTIONS } from '../dispatcher/dispatcher-service';
-import { dispatcherSkills, skillsSection } from '../dispatcher/dispatcher-skills';
+import { dispatcherSkills, instructionsWithSkills, skillsSection } from '../dispatcher/dispatcher-skills';
 import { defaultChatDelivery } from '../dispatcher/dispatcher-channel';
+import { BUILTIN_TEXT } from '../managed-agents/builtin-text/index';
 import { agentNews } from '../dispatcher/dispatcher-news';
 import { cardRequestText } from '../dispatcher/dispatcher-agent-cards';
 import { PERSONALITY_PRESET_TEXT, personalityInstructions } from '../../../shared/dispatcher-personality';
@@ -224,6 +225,30 @@ describe('how the Dispatcher speaks and acts (#3185)', () => {
     expect(DISPATCHER_INSTRUCTIONS).toContain('do not invent tools or assume a connection establishes board membership');
     expect(DISPATCHER_INSTRUCTIONS).toContain('Never silently apply a pending or refused change');
     expect(DISPATCHER_INSTRUCTIONS).toContain("Only the user's own words are their approval");
+  });
+
+  it.each(PROVIDERS.map((p) => [p.id, p] as const))('tells %s which work its own helpers are for, and not to leave one unseen', (_id, provider) => {
+    const generated = instructionsWithSkills(DISPATCHER_INSTRUCTIONS, 'work', provider.conventions);
+    expect(generated).toContain('Your own helpers (`start_helper`) are only for Scribes, quick computer chores and tasks with no clear home');
+    expect(generated).toContain('Project work and coding go to that project\'s agent; wake it if asleep');
+    expect(generated).toContain('If none fits, say so and suggest one');
+    expect(generated).toContain('handle its questions and stalls yourself, and never answer its permission prompts');
+    expect(generated).toContain('Use `needs_user` only when truly needed');
+    expect(generated).toContain('check for uncommitted or unpushed work, `hand_off`, then `dispose_helper`');
+    expect(tools('dispatcher').find((t) => t.name === 'start_helper')?.description)
+      .toContain('If you are the Dispatcher, start helpers only for Scribes, quick computer chores and tasks with no clear home');
+  });
+
+  it('puts whoever starts a helper in charge of it, in every built-in text about helpers (user rule)', () => {
+    for (const file of ['clubhouse-basics.md', 'orchestrator.md']) {
+      expect(BUILTIN_TEXT[file], file).toMatch(/in charge of (?:it|them)/);
+      expect(BUILTIN_TEXT[file], file).toContain('waiting on a question or prompt, quiet for a while, finished but not wrapped up, or asleep with unfinished work');
+      expect(BUILTIN_TEXT[file], file).toContain('Never answer a permission prompt for a helper');
+      expect(BUILTIN_TEXT[file], file).toMatch(/[Nn]ever loosen security/);
+      expect(BUILTIN_TEXT[file], file).toContain('only when it truly needs them');
+    }
+    expect(BUILTIN_TEXT['helper.md']).toContain('The agent that started you is in charge of you: take questions and blockers to it, not to the person.');
+    expect(tools('dispatcher').find((t) => t.name === 'start_helper')?.description).toContain('You are in charge of every helper you start');
   });
 
   const instructions: Array<[string, string]> = [['chat instructions', DISPATCHER_CHAT_INSTRUCTIONS], ['instructions', DISPATCHER_INSTRUCTIONS]];

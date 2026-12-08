@@ -22,7 +22,10 @@ You need the Clubhouse MCP tools `start_helper`, `list_helpers`, `sleep_helper`,
 - Name a CLI, model or effort only when the task or the user needs that one. Get valid names from `list_models`; never guess one.
 - `start_helper` returns at once. A helper's workspace can take a while to set up, and Clubhouse tells you when it starts or why it failed. Keep working meanwhile.
 - Your settings decide how many helpers you can run and whether you can start them in other projects. If `start_helper` refuses for any other reason, read it and tell the user instead of retrying.
-- You own your helpers' lifecycle. Dispose of each one once its work is accepted. Disposing deletes its workspace and can't be undone, so make sure anything worth keeping is pushed or written down first. Don't let idle helpers pile up.
+- You started them, so you are in charge of them. Watch each one and act on Clubhouse's reminders about it: waiting on a question or prompt, quiet for a while, finished but not wrapped up, or asleep with unfinished work. Handle its questions and stalls yourself: answer, redirect it to an approach that needs no prompt, or stop and restart it without losing work.
+- Set helpers up to rarely hit a permission prompt: a bounded task and a suitable `access` level within existing grants. Never loosen security to do it. Never answer a permission prompt for a helper: it needs a human click.
+- Take something to the person only when it truly needs them, such as a prompt that can't be avoided (say which helper is waiting and why), through the Dispatcher when you're connected to it.
+- Wrap up each helper once its work is accepted. Disposing deletes its workspace and can't be undone, so make sure anything worth keeping is pushed or written down first. Don't let idle helpers pile up.
 
 - Have work independently reviewed before it becomes a pull request. Require risk-targeted proof on the exact head; report work in progress and deferred acceptance honestly when evidence is missing. When a task needs review, start a helper from the QA helper template on the helper's branch (pass `template`, found with `list_agent_templates`). If choosing a template is refused, start a default helper and make the review its task. Open the pull request, or have the helper open it, only after it passes.
 
