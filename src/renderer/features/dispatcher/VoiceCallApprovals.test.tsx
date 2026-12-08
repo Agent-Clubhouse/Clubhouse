@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import type { Agent } from '../../../shared/types';
 import type { DispatcherState } from '../../../shared/dispatcher-types';
-import { createChatViewState, useChatStore, type ChatItem, type PendingPermission } from '../../stores/chatStore';
+import { createChatViewState, useChatStore, type ChatItem, type PendingPermission, type PendingQuestion } from '../../stores/chatStore';
+import type { ChatQuestion, ChatQuestionAnswers } from '../../../shared/chat/events';
 import { useAgentStore } from '../../stores/agentStore';
 import { useDispatcherStore } from './dispatcherStore';
 import { VoiceControls } from './voice/VoiceControls';
@@ -63,6 +64,28 @@ const respondPermission = vi.fn(async (agentId: string, requestId: string, _opti
   setPending(s.pendingPermissions.filter((p) => p.requestId !== requestId), agentId);
 });
 
+const BRANCH: ChatQuestion = { id: 'branch', prompt: 'Which branch?', header: 'Branch', options: [{ id: 'main', label: 'main' }, { id: 'dev', label: 'dev' }], allowFreeText: false };
+const TARGET: ChatQuestion = { id: 'target', prompt: 'Deploy where?', options: [{ id: 'staging', label: 'staging' }, { id: 'prod', label: 'prod' }], allowFreeText: false };
+
+function question(requestId: string, questions: ChatQuestion[]): PendingQuestion {
+  return { requestId, questions, ts: Date.now() };
+}
+
+/** The Dispatcher chat's pending questions, with the state the runtime reports alongside them. */
+function setQuestions(list: PendingQuestion[], agentId = CHAT) {
+  useChatStore.setState((s) => ({
+    agents: { ...s.agents, [agentId]: { ...s.agents[agentId], pendingQuestions: list, state: list.length ? 'waiting_input' : 'running' } },
+    live: { ...s.live, [agentId]: true },
+  }));
+}
+
+/** The chat store's own answer to a question, spied: a successful answer resolves it, as the runtime would. */
+const answerQuestion = vi.fn(async (agentId: string, requestId: string, _answers: ChatQuestionAnswers) => {
+  setQuestions(useChatStore.getState().agents[agentId].pendingQuestions.filter((q) => q.requestId !== requestId), agentId);
+});
+
+const questionCard = () => within(screen.getByTestId('voice-call-approvals')).getByTestId('chat-question');
+
 let main: FakeMain;
 
 function install() {
@@ -82,6 +105,7 @@ function install() {
     live: {},
     loaded: { [CHAT]: true },
     respondPermission: respondPermission as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    answerQuestion: answerQuestion as unknown as ReturnType<typeof useChatStore.getState>['answerQuestion'],
   });
   // The Dispatcher's own request is already waiting when the call starts.
   setPending([permission('req_1')]);
@@ -120,6 +144,7 @@ function expectCallGoesOn() {
 beforeEach(() => {
   seq = 0;
   respondPermission.mockClear();
+  answerQuestion.mockClear();
   main = fakeMain();
   install();
 });
@@ -253,10 +278,10 @@ describe('approvals on the voice call screen', () => {
     await startCall();
     act(() => {
       setPending([]);
-      useChatStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], state: 'waiting_input', pendingQuestions: [{ requestId: 'q1', questions: [{ question: 'Which branch?', header: 'Branch', options: [{ label: 'main' }, { label: 'dev' }] }], ts: Date.now() }] } } }));
+      setQuestions([question('q1', [BRANCH])]);
     });
     expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-reason', 'question');
-    expect(within(screen.getByTestId('voice-call-approvals')).getByTestId('chat-question')).toBeInTheDocument();
+    expect(questionCard()).toHaveTextContent('Which branch?');
     expect(screen.getByTestId('voice-call-approvals').contains(document.activeElement)).toBe(false);
     fireEvent.click(screen.getByTestId('voice-call-hide'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
@@ -264,6 +289,45 @@ describe('approvals on the voice call screen', () => {
     expect(main.stopSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('voice-show-call'));
     expect(screen.getByTestId('voice-call-overlay')).toBeInTheDocument();
+  });
+
+  it("a question is answered only by clicking its option, through that agent's answerQuestion; voice sends nothing", async () => {
+    await startCall();
+    act(() => {
+      setPending([]);
+      setQuestions([question('q1', [BRANCH])]);
+    });
+    act(() => {
+      addItem({ kind: 'user_message', messageId: 'm1', content: [], text: 'Yes, main.', source: 'voice', delivery: 'queued' });
+      addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): yes main' });
+      main.mode({ sessionId: 'live_1', mode: 'standby' });
+      main.mode({ sessionId: 'live_1', mode: 'active' });
+    });
+    expect(answerQuestion).not.toHaveBeenCalled();
+    expect(within(questionCard()).getByRole('button', { name: /main/ })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /main/ }), { detail: 1 });
+    await waitFor(() => expect(answerQuestion).toHaveBeenCalledTimes(1));
+    expect(answerQuestion).toHaveBeenCalledWith(CHAT, 'q1', { branch: 'main' });
+    expectCallGoesOn();
+  });
+
+  it("a queued question opens with its own empty draft, never the previous one's choices", async () => {
+    await startCall();
+    act(() => {
+      setPending([]);
+      setQuestions([question('qA', [BRANCH, TARGET]), question('qB', [BRANCH, TARGET])]);
+    });
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /main/ }), { detail: 1 });
+    fireEvent.click(within(questionCard()).getByRole('button', { name: /staging/ }), { detail: 1 });
+    fireEvent.keyDown(questionCard(), { key: 'Enter' });
+    await waitFor(() => expect(answerQuestion).toHaveBeenCalledWith(CHAT, 'qA', { branch: 'main', target: 'staging' }));
+    // B is next: nothing picked, and Enter sends nothing until the person picks B's own answers.
+    await waitFor(() => expect(useChatStore.getState().agents[CHAT].pendingQuestions.map((q) => q.requestId)).toEqual(['qB']));
+    await waitFor(() => expect(within(questionCard()).getByRole('button', { name: /main/ })).toBeEnabled());
+    expect(within(questionCard()).queryAllByRole('button', { pressed: true })).toHaveLength(0);
+    fireEvent.keyDown(questionCard(), { key: 'Enter' });
+    await act(async () => { await Promise.resolve(); });
+    expect(answerQuestion).toHaveBeenCalledTimes(1);
   });
 
   it('Reduce Motion: the ring on the call screen is static', async () => {

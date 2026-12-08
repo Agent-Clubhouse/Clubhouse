@@ -178,9 +178,23 @@ function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }
   const question = state?.pendingQuestions[0];
   const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? []);
   const busy = useAnswering(agent.id, question?.requestId ?? '') || guarded.locked.has(question?.requestId ?? '');
-  const [draft, setDraft] = useState<QuestionDraft>(createQuestionDraft);
+  // One draft per request, as ChatView keeps them: the next question in the queue never opens with this one's choices.
+  const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   if (!question) return fallback;
-  return <QuestionCard key={question.requestId} autoFocus={false} request={question} busy={busy} onAnswer={guarded.answerQuestion} draft={draft} onDraftChange={setDraft} />;
+  const id = question.requestId;
+  return (
+    <QuestionCard
+      key={id}
+      autoFocus={false}
+      request={question}
+      busy={busy}
+      onAnswer={guarded.answerQuestion}
+      draft={drafts[id]}
+      onDraftChange={(update) => setDrafts((previous) => ({
+        ...previous, [id]: typeof update === 'function' ? update(previous[id] ?? createQuestionDraft()) : update,
+      }))}
+    />
+  );
 }
 
 /** Clubhouse permission requests: the Dispatcher's own card, or Review for any other agent's. */
