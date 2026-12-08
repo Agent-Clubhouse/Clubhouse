@@ -24,6 +24,7 @@ import { selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { isVoiceEnabled } from './voice-credentials';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './usage';
+import { isVoiceCallReserved, reserveVoiceSample } from './voice-reservation';
 
 const NS = 'voice:bridge';
 
@@ -114,6 +115,9 @@ interface Playing {
   startedAt: number | null;
   /** Counts it into today's voice usage from its creation. */
   meter?: VoiceUsageMeter;
+  setupDone: Promise<void>;
+  release: () => void;
+  draining?: Promise<void>;
 }
 
 /** The least time between one test ending and the next starting, so clicks can't run up the bill. */
@@ -124,13 +128,11 @@ let lastEndedAt: number | null = null;
 let seq = 0;
 
 export function isVoiceSamplePlaying(): boolean {
-  return playing !== null;
+  return playing !== null && !playing.ended;
 }
 
-/** The session service, loaded on first use (it pulls in the agent system). */
 async function callIsActive(): Promise<boolean> {
-  if (deps.callActive) return deps.callActive();
-  return (await import('./voice-session-service')).isVoiceSessionActive();
+  return isVoiceCallReserved() || (deps.callActive?.() ?? false);
 }
 
 /**
@@ -147,7 +149,12 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
   if (lastEndedAt !== null && now() - lastEndedAt < VOICE_SAMPLE_MIN_GAP_MS) {
     throw new VoiceSampleError('busy', 'Wait a moment before testing another voice.');
   }
-  const mine: Playing = { id: `sample_${++seq}`, session: null, timer: null, ended: false, onEnded, startedAt: null };
+  if (isVoiceCallReserved()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
+  const release = reserveVoiceSample();
+  if (!release) throw new VoiceSampleError('busy', 'A voice test is already playing.');
+  let finishSetup!: () => void;
+  const setupDone = new Promise<void>((resolve) => { finishSetup = resolve; });
+  const mine: Playing = { id: `sample_${++seq}`, session: null, timer: null, ended: false, onEnded, startedAt: null, setupDone, release };
   // Claimed before anything is awaited, so a second click can't start another.
   playing = mine;
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
@@ -155,6 +162,7 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
     if (await callIsActive()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
   };
   try {
+    try {
     await refuseDuringCall();
     const backend = (deps.backend ?? selectedVoiceBackend)();
     const speaker = await (deps.speaker ?? readSpeaker)();
@@ -171,9 +179,6 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
     appLog(NS, 'info', 'Voice test started', { meta: { provider: backend.info.id, voice } });
     if (mine.ended) {
       // Stopped (a call started, or the page left) while it was being created: it was still billed.
-      mine.meter.stop();
-      lastEndedAt = now();
-      await session.close();
       throw new VoiceSampleError('busy', 'The voice test was stopped.');
     }
     // The time runs from the session's creation, when billing starts.
@@ -181,7 +186,12 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
     session.onClosed(() => { if (playing === mine) void stopVoiceSample(mine.id); });
     // Attached only so main can end it at the provider; its events are never read.
     await session.attach();
+    if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
     return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
+    } finally {
+      // A stopper may now close the session, including one returned by a cancelled create.
+      finishSetup();
+    }
   } catch (err) {
     await stopVoiceSample(mine.id);
     throw err;
@@ -192,15 +202,10 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
 export async function stopVoiceSample(sampleId?: string): Promise<void> {
   const current = playing;
   if (!current || (sampleId !== undefined && current.id !== sampleId)) return;
+  if (current.draining) return current.draining;
   current.ended = true;
-  playing = null;
   // Saved before anything is awaited, so a read of today's usage after this sees the test.
   current.meter?.stop();
-  // Only a test that reached the provider (and was billed) holds off the next one.
-  if (current.startedAt !== null) {
-    lastEndedAt = (deps.now ?? Date.now)();
-    appLog(NS, 'info', 'Voice test ended', { meta: { seconds: Math.round((lastEndedAt - current.startedAt) / 100) / 10 } });
-  }
   (deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>)))(current.timer);
   try {
     current.onEnded?.();
@@ -208,11 +213,23 @@ export async function stopVoiceSample(sampleId?: string): Promise<void> {
     // telemetry-exempt: logged by kind; the sample still ends.
     appLog(NS, 'warn', 'Voice sample end listener failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
   }
-  if (!current.session || current.session.isClosed) return;
-  try {
-    await current.session.close();
-  } catch (err) {
-    // telemetry-exempt: logged by kind; the provider ends an unattached or dropped session on its own.
-    appLog(NS, 'warn', 'Voice sample could not be closed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
-  }
+  current.draining = (async () => {
+    try {
+      await current.setupDone;
+      // A pending create can have made a billed session after Stop was requested.
+      current.meter?.stop();
+      if (current.session && !current.session.isClosed) await current.session.close();
+    } catch (err) {
+      // telemetry-exempt: logged by kind; the provider ends an unattached or dropped session on its own.
+      appLog(NS, 'warn', 'Voice sample could not be closed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    } finally {
+      if (current.startedAt !== null) {
+        lastEndedAt = (deps.now ?? Date.now)();
+        appLog(NS, 'info', 'Voice test ended', { meta: { seconds: Math.round((lastEndedAt - current.startedAt) / 100) / 10 } });
+      }
+      if (playing === current) playing = null;
+      current.release();
+    }
+  })();
+  return current.draining;
 }
