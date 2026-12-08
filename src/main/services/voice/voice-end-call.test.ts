@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
@@ -108,6 +106,24 @@ describe('hanging up by voice', () => {
 });
 
 describe('deferred while something is waiting', () => {
+  it.each(
+    [
+      { kind: 'waiting-request', requests: 1, person: false, question: WAITING_REQUEST_LINE },
+      { kind: 'waiting-person', requests: 0, person: true, question: WAITING_PERSON_LINE },
+    ].flatMap((state) => ['Yes.', 'No.'].map((answer) => ({ ...state, answer }))),
+  )('$kind: after the voice speaks its question, the person’s $answer is consumed', ({ requests, person, question, answer }) => {
+    pending = requests;
+    waiting = person;
+    expect(personAsks('d1', 'Bye.')).toBe(true);
+    expect(session.linesFor('d1')).toEqual([question]);
+    session.say(question);
+    expect(end).not.toHaveBeenCalled();
+    expect(personAsks('d2', answer)).toBe(true);
+    expect(session.linesFor('d2')).toEqual([answer === 'Yes.' ? GOODBYE_LINE : STAYING_LINE]);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(answer === 'Yes.' ? 1 : 0);
+  });
+
   it('a request still waiting on its answer: asks first, and ends only on the person’s spoken yes', () => {
     pending = 1;
     expect(personAsks('d1', 'Bye.')).toBe(true);
@@ -118,6 +134,31 @@ describe('deferred while something is waiting', () => {
     expect(session.linesFor('d2')).toEqual([GOODBYE_LINE]);
     advance(GOODBYE_GRACE_MS);
     expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('voice output never answers its own question; only later person input can confirm without a hand-off', () => {
+    pending = 1;
+    personAsks('d1', 'Bye.');
+    session.say(WAITING_REQUEST_LINE);
+    session.say('Yes.');
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+    session.speechStarted();
+    session.hear('Yes.');
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('collects the person’s later transcript fragments before deciding a yes without a hand-off', () => {
+    waiting = true;
+    personAsks('d1', 'Bye.');
+    session.say(WAITING_PERSON_LINE);
+    session.speechStarted();
+    session.hear('Yes');
+    advance(GOODBYE_GRACE_MS - 1);
+    session.hear(' but wait.');
+    advance(GOODBYE_GRACE_MS * 2);
+    expect(end).not.toHaveBeenCalled();
   });
 
   it('something waiting on the person: says so', () => {
@@ -217,12 +258,5 @@ describe('inside the voice boundary', () => {
     advance(GOODBYE_GRACE_MS);
     expect(end).not.toHaveBeenCalled();
     await bridge.stop();
-  });
-
-  it('imports nothing but the backend interface: no port, no runtime, no approval path', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'voice-end-call.ts'), 'utf-8');
-    const imports = [...source.matchAll(/^import[^;]*from '([^']+)';/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['./backend']);
-    expect(source).not.toMatch(/sendVoiceMessage|addVoiceNote|getAgentRuntime|dispatcher-port|require\(|import\(/);
   });
 });

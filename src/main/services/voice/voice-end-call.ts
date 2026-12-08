@@ -88,6 +88,7 @@ export class VoiceEndCall {
   private confirm: { timer: unknown } | null = null;
   /** The person's words since they last started speaking, from the microphone transcript. */
   private heard = '';
+  private confirmInputTimer: unknown = null;
   private endTimer: unknown = null;
   private readonly offs: Array<() => void> = [];
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -121,8 +122,9 @@ export class VoiceEndCall {
     if (!isHangUp(request)) return false;
     const waitingRequest = this.deps.pendingRequests() > 0;
     if (waitingRequest || this.deps.waitingOnPerson()) {
-      this.say(delegationId, waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
+      this.heard = '';
       this.confirm = { timer: this.setTimer(() => this.lapse(), END_CALL_CONFIRM_MS) };
+      this.say(delegationId, waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
       return true;
     }
     this.goodbye(delegationId);
@@ -136,18 +138,31 @@ export class VoiceEndCall {
   }
 
   private onEvent(event: VoiceEvent): void {
-    if (event.type === 'speech_started') { this.heard = ''; return; }
-    if (event.type !== 'transcript') return;
-    if (event.speaker === 'person') { this.heard += event.delta; return; }
-    // The voice answered the person without handing it on: their words are complete. A plain yes still ends the call.
-    if (this.confirm && this.heard.trim()) {
+    if (event.type === 'speech_started') { this.clearConfirmInput(); this.heard = ''; return; }
+    if (event.type !== 'transcript' || event.speaker !== 'person') return;
+    this.heard += event.delta;
+    if (!this.confirm || !this.heard.trim()) return;
+    // There is no utterance-finished event. A delegation resolves it immediately;
+    // otherwise collect input fragments for a quiet grace interval. Voice output
+    // (including our own confirmation question) never confirms or lapses anything.
+    this.clearConfirmInput();
+    this.confirmInputTimer = this.setTimer(() => {
+      this.confirmInputTimer = null;
+      if (!this.confirm) return;
       const yes = isConfirmYes(this.heard);
       this.lapse();
-      if (yes) this.endAfterGrace();
-    }
+      if (yes && !this.ending) { this.ending = true; this.deps.end(); }
+    }, GOODBYE_GRACE_MS);
+  }
+
+  private clearConfirmInput(): void {
+    if (this.confirmInputTimer === null) return;
+    this.clearTimer(this.confirmInputTimer);
+    this.confirmInputTimer = null;
   }
 
   private lapse(): void {
+    this.clearConfirmInput();
     if (!this.confirm) return;
     this.clearTimer(this.confirm.timer);
     this.confirm = null;
