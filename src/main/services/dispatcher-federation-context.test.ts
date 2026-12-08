@@ -123,6 +123,36 @@ describe('runtime-delivered federation ancestry', () => {
     } finally { stopTracking(); }
   });
 
+  it.each(['ended', 'cleared', 'replaced'] as const)('keeps newly prepared session input through its first start after the old session is %s', (boundary) => {
+    const agentId = `synthetic-session-ownership-${boundary}`;
+    const stopTracking = startFederationTurnTracking(agentId);
+    let seq = 0;
+    const publish = (draft: ChatEventDraft, sessionId = 'synthetic-A') => publishChatEvent({
+      v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq: ++seq, ts: seq, ...draft,
+    });
+    try {
+      prepareFederationInput(agentId, input('synthetic-old'), 'prompt', false, 'synthetic-A')?.accepted('prompt');
+      publish({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } });
+      publish({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      const stale = prepareFederationInput(agentId, input('synthetic-stale'), 'queued', false, 'synthetic-A');
+      if (boundary === 'ended') publish({ type: 'session_ended', data: { reason: 'stopped' } });
+      if (boundary === 'cleared') publish({ type: 'notice', data: { code: 'context_cleared', level: 'info', message: 'Synthetic clear' } }, 'synthetic-B');
+      // Explicit dispatch ownership also handles replacement with no terminal event.
+      prepareFederationInput(agentId, input('synthetic-new'), 'prompt', false, 'synthetic-B')?.accepted('prompt');
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-new')]);
+      stale?.accepted('queued');
+      publish({ type: 'turn_started', turnId: 'synthetic-reused-turn', data: { trigger: 'prompt' } }, 'synthetic-B');
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-new')]);
+      stale?.accepted('steer');
+      publish({ type: 'session_ended', data: { reason: 'stopped' } });
+      publish({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } });
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-new')]);
+      publish({ type: 'turn_ended', turnId: 'synthetic-reused-turn', data: { stopReason: 'end_turn' } }, 'synthetic-B');
+      publish({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } }, 'synthetic-B');
+      expect(federationTurnInputs(agentId)).toEqual([]);
+    } finally { stopTracking(); }
+  });
+
   it('clears a system lifecycle on sleep and preserves later non-chat hook tracking', () => {
     const agentId = 'synthetic-system-sleep';
     const stopTracking = startFederationTurnTracking(agentId);

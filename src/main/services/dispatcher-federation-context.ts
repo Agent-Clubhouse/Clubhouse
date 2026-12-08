@@ -31,6 +31,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let system = false;
   let observedStarts = 0;
   let epoch = 0;
+  let chatSession: string | undefined;
   const systemActive = new Map<symbol, FederatedRequest>();
   let activity = now();
   let started = 0;
@@ -50,7 +51,13 @@ export function createFederationTurnContext(now = () => Date.now()) {
     for (const [key, request] of systemActive) if ((request.expiresAt ?? Infinity) <= now()) systemActive.delete(key);
     if (terminal && now() - activity >= HOOK_TURN_STALE_MS) open = false;
   };
+  const clear = () => { epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
   return {
+    sessionId() { return chatSession; },
+    ownSession(sessionId: string) {
+      if (chatSession !== undefined && chatSession !== sessionId) clear();
+      chatSession = sessionId;
+    },
     promptDelivery() { prune(); if (!open) pending.clear(); },
     touch(at: number) { activity = Math.max(activity, at); },
     isOpen() { prune(); return system || open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
@@ -69,7 +76,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
     startSystem() { system = true; observedStarts++; systemActive.clear(); },
     endSystem() { system = false; systemActive.clear(); },
     end() { open = false; },
-    clear() { epoch++; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); },
+    clear,
     prepare(request: FederatedRequest, delivery: MessageDelivery = 'prompt', append = false) {
       prune();
       if (!open && delivery === 'prompt' && !append) pending.clear();
@@ -121,25 +128,27 @@ export function federationTurnOpen(agentId: string): boolean {
 export function federationTurnInputs(agentId: string): FederatedRequest[] { return agents.get(agentId)?.inputs() ?? []; }
 export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
-  let chatSession: string | undefined;
   let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;
   const stopChat = onChatEvent((event) => {
     if (event.agentId !== agentId) return;
+    if (event.type === 'session_started') {
+      if (context.sessionId() !== event.sessionId) chatTurn = undefined;
+      context.ownSession(event.sessionId);
+    }
     if (event.type === 'turn_started') {
-      if (chatSession !== undefined && chatSession !== event.sessionId) context.clear();
-      chatSession = event.sessionId;
+      context.ownSession(event.sessionId);
       chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
       if (chatTurn.system) context.startSystem();
       else context.start();
       startedInput(agentId, context);
     }
-    if (event.type === 'turn_ended' && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {
+    if (event.type === 'turn_ended' && context.sessionId() === event.sessionId && chatTurn?.sessionId === event.sessionId && chatTurn.turnId === event.turnId) {
       // A late end from a distinct provider turn must not close its successor.
       if (chatTurn.system) context.endSystem();
       else context.end();
       chatTurn = undefined;
     }
-    if ((event.type === 'notice' && event.data.code === 'context_cleared') || event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')) {
+    if ((event.type === 'notice' && event.data.code === 'context_cleared') || ((context.sessionId() === undefined || context.sessionId() === event.sessionId) && (event.type === 'session_ended' || (event.type === 'session_state' && event.data.state === 'error')))) {
       chatTurn = undefined;
       context.clear();
     }
@@ -148,7 +157,7 @@ export function startFederationTurnTracking(agentId: string): () => void {
     if (!('agentId' in event) || event.agentId !== agentId) return;
     // Hooks lack a chat turn id. While explicit provider-owned work is open,
     // they cannot prove that a pending remote input has started instead.
-    if (chatTurn?.system && (event.type === 'turn.started' || event.type === 'turn.ended')) return;
+    if (chatTurn?.system && chatTurn.sessionId === context.sessionId() && (event.type === 'turn.started' || event.type === 'turn.ended')) return;
     if (event.type === 'turn.started' && event.via !== 'chat') { context.start(!!event.prompt, 'hook'); startedInput(agentId, context); }
     if (event.type === 'turn.ended' && event.via !== 'chat') context.end();
     if (event.type === 'agent.asleep') { chatTurn = undefined; context.clear(); }
@@ -157,12 +166,19 @@ export function startFederationTurnTracking(agentId: string): () => void {
   const stopTracking = () => { stopChat(); stopApp(); context.clear(); if (agents.get(agentId) === context) agents.delete(agentId); };
   return stopTracking;
 }
-export function prepareFederationInput(agentId: string, request = captureFederationInput(), delivery: MessageDelivery = 'prompt', append = false) {
+export function prepareFederationInput(agentId: string, request = captureFederationInput(), delivery: MessageDelivery = 'prompt', append = false, sessionId?: string) {
   if (!request) return;
   if (!agents.has(agentId)) startFederationTurnTracking(agentId);
-  return agents.get(agentId)!.prepare(request, delivery, append);
+  const context = agents.get(agentId)!;
+  if (sessionId !== undefined) context.ownSession(sessionId);
+  return context.prepare(request, delivery, append);
 }
-export function prepareFederationInputs(agentId: string, requests = captureFederationInputs(), delivery: MessageDelivery = 'prompt') {
+/** Chat dispatch names its session before the first turn; terminal callers leave it unset. */
+export function prepareFederationInputs(agentId: string, requests = captureFederationInputs(), delivery: MessageDelivery = 'prompt', sessionId?: string) {
+  if (sessionId !== undefined) {
+    if (!agents.has(agentId)) startFederationTurnTracking(agentId);
+    agents.get(agentId)!.ownSession(sessionId);
+  }
   if (!requests.length && delivery === 'prompt') agents.get(agentId)?.promptDelivery();
-  return requests.map((request, i) => prepareFederationInput(agentId, request, delivery, i > 0));
+  return requests.map((request, i) => prepareFederationInput(agentId, request, delivery, i > 0, sessionId));
 }
