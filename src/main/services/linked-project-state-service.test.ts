@@ -63,28 +63,82 @@ function mesh(...desktops: Desktop[]) {
   const online = new Set(desktops.map((d) => d.self));
   const connectListeners = new Map<string, Set<(machine: string) => void>>();
   const stops: Array<() => void> = [];
+  const inFlightPosts = new Set<Promise<void>>();
+  const pendingSyncs = new Set<string>();
+  const syncWaiters = new Set<() => void>();
+  let activity = 0;
+
+  const wakeWaiters = () => {
+    for (const resolve of syncWaiters) resolve();
+    syncWaiters.clear();
+  };
+  const touch = () => { activity++; };
+  const markPending = (from: string, to: string, kind: 'links' | 'linked') => {
+    if (!online.has(from) || !online.has(to)) return;
+    pendingSyncs.add(`${from}->${to}:${kind}`);
+    touch();
+  };
+  const clearMachineSyncs = (machine: string) => {
+    for (const key of [...pendingSyncs]) {
+      if (key.startsWith(`${machine}->`) || key.includes(`->${machine}:`)) pendingSyncs.delete(key);
+    }
+    if (pendingSyncs.size === 0) wakeWaiters();
+  };
+
   for (const d of desktops) {
     const others = desktops.filter((o) => o !== d);
     const listeners = new Set<(machine: string) => void>();
     connectListeners.set(d.self, listeners);
-    const options: ReplicaNetworkOptions = {
+    const makeOptions = (kind: 'links' | 'linked'): ReplicaNetworkOptions => ({
       transport: {
         connected: (m) => online.has(d.self) && online.has(m),
-        post: async (machine, path, body) => {
-          const peer = desktops.find((o) => o.self === machine)!;
-          const current = () => online.has(d.self) && online.has(machine);
-          if (!current()) throw new Error('ECONNREFUSED');
-          if (path === PROJECT_LINKS_CAPABILITIES_PATH || path === LINKED_PROJECT_STATE_CAPABILITIES_PATH) return { status: 200, body: { version: 1, maxRecords: 200 } };
-          if (path === PROJECT_LINKS_SYNC_PATH) return { status: 200, body: await receiveProjectLinks(d.self, body, current, peer.links) };
-          if (path === LINKED_PROJECT_STATE_SYNC_PATH) return { status: 200, body: await receiveLinkedProjectState(d.self, body, current, peer.linked) };
-          return { status: 404, body: {} };
+        post: (machine, path, body) => {
+          touch();
+          const run = (async () => {
+            const peer = desktops.find((o) => o.self === machine)!;
+            const current = () => online.has(d.self) && online.has(machine);
+            if (!current()) throw new Error('ECONNREFUSED');
+            if (path === PROJECT_LINKS_CAPABILITIES_PATH || path === LINKED_PROJECT_STATE_CAPABILITIES_PATH) return { status: 200, body: { version: 1, maxRecords: 200 } };
+            if (path === PROJECT_LINKS_SYNC_PATH) return { status: 200, body: await receiveProjectLinks(d.self, body, current, peer.links) };
+            if (path === LINKED_PROJECT_STATE_SYNC_PATH) return { status: 200, body: await receiveLinkedProjectState(d.self, body, current, peer.linked) };
+            return { status: 404, body: {} };
+          })();
+          let settled!: Promise<void>;
+          const finish = () => { inFlightPosts.delete(settled); touch(); };
+          settled = run.then(finish, finish);
+          inFlightPosts.add(settled);
+          return run;
         },
         onConnected: (l) => { listeners.add(l); return () => listeners.delete(l); },
       },
       members: () => others.map((o) => o.self), isMember: (m) => others.some((o) => o.self === m),
       pairing: () => 'pin', onMembershipChanged: () => () => {},
-    };
-    stops.push(startProjectLinksNetwork({ ...options, store: d.links }), startLinkedProjectStateNetwork({ ...options, store: d.linked }));
+      onSynced: (machine, synced) => {
+        touch();
+        if (synced) {
+          pendingSyncs.delete(`${d.self}->${machine}:${kind}`);
+          if (pendingSyncs.size === 0) wakeWaiters();
+        }
+      },
+    });
+    stops.push(
+      d.links.onChange((change) => {
+        if (!change.recordsChanged) return;
+        for (const o of others) if (o.self.toLowerCase() !== change.source?.toLowerCase()) markPending(d.self, o.self, 'links');
+      }),
+      d.linked.onChange((change) => {
+        if (!change.recordsChanged) return;
+        for (const o of others) if (o.self.toLowerCase() !== change.source?.toLowerCase()) markPending(d.self, o.self, 'linked');
+      }),
+    );
+    for (const o of others) {
+      markPending(d.self, o.self, 'links');
+      markPending(d.self, o.self, 'linked');
+    }
+    stops.push(
+      startProjectLinksNetwork({ ...makeOptions('links'), store: d.links }),
+      startLinkedProjectStateNetwork({ ...makeOptions('linked'), store: d.linked }),
+    );
   }
   const announce = (machine: string) => {
     for (const d of desktops) {
@@ -92,10 +146,46 @@ function mesh(...desktops: Desktop[]) {
       if (d.self !== machine && online.has(d.self)) for (const l of connectListeners.get(d.self)!) l(machine);
     }
   };
+  /** Wait until all in-flight posts, queued replica syncs, store queues and reconciles have settled. */
+  const quiesce = async (): Promise<void> => {
+    let stablePasses = 0;
+    while (stablePasses < 3) {
+      const before = activity;
+      await Promise.all(desktops.map((d) => d.service.settled()));
+      await Promise.all(desktops.map((d) => d.links.migrate()));
+      if (inFlightPosts.size > 0) await Promise.all([...inFlightPosts]);
+      if (pendingSyncs.size > 0) {
+        await new Promise<void>((resolve) => { syncWaiters.add(resolve); });
+      }
+      await Promise.resolve();
+      if (activity === before && inFlightPosts.size === 0 && pendingSyncs.size === 0) {
+        stablePasses++;
+      } else {
+        stablePasses = 0;
+      }
+    }
+  };
   return {
-    offline: (d: Desktop) => { online.delete(d.self); },
-    online: (d: Desktop) => { online.add(d.self); announce(d.self); },
-    stop: () => { for (const s of stops) s(); for (const d of desktops) d.service.stop(); },
+    offline: (d: Desktop) => { online.delete(d.self); clearMachineSyncs(d.self); },
+    online: (d: Desktop) => {
+      online.add(d.self);
+      for (const o of desktops) {
+        if (o !== d && online.has(o.self)) {
+          markPending(d.self, o.self, 'links');
+          markPending(d.self, o.self, 'linked');
+          markPending(o.self, d.self, 'links');
+          markPending(o.self, d.self, 'linked');
+        }
+      }
+      announce(d.self);
+    },
+    quiesce,
+    stop: () => {
+      for (const s of stops) s();
+      for (const d of desktops) d.service.stop();
+      pendingSyncs.clear();
+      wakeWaiters();
+    },
   };
 }
 let net: ReturnType<typeof mesh> | undefined;
@@ -186,9 +276,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
       expect(b.links.groups()).toHaveLength(1);
       expect(a.state.inactiveProjectIds).not.toContain('site');
     });
-    await a.service.settled(); await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await a.service.settled(); await b.service.settled();
+    await net.quiesce();
     expect(mark()).toMatchObject({ value: true, at: 0 });
     expect(b.linked.records().find((r) => r.project.machine === A && r.field === 'inactive')).toMatchObject({ value: true, at: 0 });
   });
@@ -206,9 +294,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await vi.waitFor(() => expect(b.links.groups()).toEqual([]));
     await b.links.apply({ type: 'link', a: 'q', b: 'r' });
     await vi.waitFor(() => expect(b.links.groups()).toHaveLength(1));
-    await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(b.state.pinnedProjectIds).toEqual(expect.arrayContaining(['q', 'r']));
   });
 
@@ -243,9 +329,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await b.service.settled();
     failing = false;
     await b.links.apply({ type: 'link', a: 'other-b', b: remote(A, 'other') });
-    await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(b.state.inactiveProjectIds).not.toContain('site-b');
   });
 
@@ -265,9 +349,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     await c.service.settled();
     await c.links.apply({ type: 'split', a: 'site-c' });
     await vi.waitFor(() => expect(c.links.groups()).toEqual([]));
-    await c.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await c.service.settled();
+    await net.quiesce();
     expect(c.state.inactiveProjectIds).not.toContain('site-c');
   });
 
@@ -348,8 +430,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     expect(a.state.pinnedProjectIds).toContain('site');
     clock += 1000;
     a.apply({ type: 'setPinned', projectId: 'site', pinned: false });
-    await a.service.settled(); await b.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
+    await net.quiesce();
     expect(b.state.pinnedProjectIds).toContain('site-b');
   });
 
@@ -359,9 +440,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     clock += 1000;
     a.apply({ type: 'setPinned', projectId: 'other', pinned: true });
     a.apply({ type: 'setInactive', projectId: 'idle', inactive: true, at: clock });
-    await a.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(a.state.pinnedProjectIds).toEqual(['solo', 'other']);
     expect(b.state).toEqual({ ...DEFAULT_PROJECT_STATE, pinnedProjectIds: [remote(A, 'other')] });
     expect(a.service.isLinked('solo')).toBe(false);
@@ -437,9 +516,7 @@ describe('Pin and Mark inactive shared by linked copies', () => {
     clock += 1000;
     a.apply({ type: 'setInactive', projectId: 'site', inactive: false, at: clock });
     a.apply({ type: 'setInactive', projectId: 'solo', inactive: false, at: clock });
-    await a.service.settled();
-    await new Promise((r) => setTimeout(r, 20));
-    await b.service.settled();
+    await net.quiesce();
     expect(a.linked.records().some((r) => r.field === 'activated')).toBe(false);
     expect(b.state.projectActivity['site-b']).toBe(old);
   });
