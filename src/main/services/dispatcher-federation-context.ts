@@ -32,10 +32,14 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let observedStarts = 0;
   let epoch = 0;
   let chatSession: string | undefined;
+  let inputOwnershipUnknown = false;
+  let currentInputOwnershipKnown = true;
+  const uncertainAncestry = new Set<symbol>();
+  let ancestryOverflow = false;
   const systemActive = new Map<symbol, FederatedRequest>();
   let activity = now();
   let started = 0;
-  const pending = new Map<symbol, { request: FederatedRequest; at: number }>();
+  const pending = new Map<symbol, { request: FederatedRequest; at: number; identified: boolean }>();
   const active = new Map<symbol, FederatedRequest>();
   const capPending = () => {
     while (pending.size > FEDERATED_REQUEST_LIMITS.queued) {
@@ -51,9 +55,28 @@ export function createFederationTurnContext(now = () => Date.now()) {
     for (const [key, request] of systemActive) if ((request.expiresAt ?? Infinity) <= now()) systemActive.delete(key);
     if (terminal && now() - activity >= HOOK_TURN_STALE_MS) open = false;
   };
-  const clear = () => { epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
+  const uncertain = (key: symbol) => {
+    uncertainAncestry.add(key);
+    if (uncertainAncestry.size > FEDERATED_REQUEST_LIMITS.queued) {
+      uncertainAncestry.delete(uncertainAncestry.values().next().value!);
+      ancestryOverflow = true;
+    }
+  };
+  const ancestryKnown = () => {
+    prune();
+    return (open || system) && currentInputOwnershipKnown
+      || (!ancestryOverflow && uncertainAncestry.size === 0 && !(inputOwnershipUnknown && pending.size > 0));
+  };
+  const clear = () => { inputOwnershipUnknown = false; currentInputOwnershipKnown = true; uncertainAncestry.clear(); ancestryOverflow = false; epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
   return {
     sessionId() { return chatSession; },
+    ownershipEpoch() { return epoch; },
+    ownershipGeneration() { return observedStarts; },
+    ancestryKnown,
+    unknownInputOwnership() {
+      inputOwnershipUnknown = true;
+      for (const [key, value] of pending) if (!value.identified) uncertain(key);
+    },
     ownSession(sessionId: string) {
       if (chatSession !== undefined && chatSession !== sessionId) clear();
       chatSession = sessionId;
@@ -61,19 +84,21 @@ export function createFederationTurnContext(now = () => Date.now()) {
     promptDelivery() { prune(); if (!open) pending.clear(); },
     touch(at: number) { activity = Math.max(activity, at); },
     isOpen() { prune(); return system || open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
-    inputs() { prune(); if (system) return [...systemActive.values()]; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
+    inputs() { prune(); if (!ancestryKnown()) return []; if (system) return [...systemActive.values()]; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
     start(prompt = true, via: 'chat' | 'hook' = 'chat') {
-      prune(); system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++; observedStarts++;
+      prune(); currentInputOwnershipKnown = !inputOwnershipUnknown;
+      if (inputOwnershipUnknown) for (const [key, value] of pending) if (!value.identified) uncertain(key);
+      system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++; observedStarts++;
       // A post-Stop tool hook is a continuation, not evidence of independent work.
       if (prompt || pending.size) {
         active.clear();
-        for (const [key, value] of pending) active.set(key, value.request);
+        for (const [key, value] of pending) { active.set(key, value.request); if (currentInputOwnershipKnown) value.identified = true; }
         pending.clear();
       }
     },
     // Provider-owned work consumes no input. Keep earlier/pending ancestry,
     // but expose only steers prepared for this system turn while it is running.
-    startSystem() { system = true; observedStarts++; systemActive.clear(); },
+    startSystem() { currentInputOwnershipKnown = true; system = true; observedStarts++; systemActive.clear(); },
     endSystem() { system = false; systemActive.clear(); },
     end() { open = false; },
     clear,
@@ -85,29 +110,32 @@ export function createFederationTurnContext(now = () => Date.now()) {
       const atEpoch = epoch;
       const preparedDuringTurn = open || system;
       const key = Symbol();
-      pending.set(key, { request: structuredClone(request), at: now() });
+      const contribution = { request: structuredClone(request), at: now(), identified: false };
+      pending.set(key, contribution);
       if (system && delivery === 'steer') { systemActive.set(key, structuredClone(request)); pending.delete(key); }
       if (!system && open && delivery === 'steer') { active.set(key, structuredClone(request)); pending.delete(key); }
       capPending();
       return {
         accepted(delivered: MessageDelivery | 'woke' | undefined) {
           if (epoch !== atEpoch) return;
-          if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); pending.set(key, { request: structuredClone(request), at: now() }); }
+          if (inputOwnershipUnknown && !contribution.identified && delivered !== 'steer') uncertain(key);
+          if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); contribution.at = now(); pending.set(key, contribution); }
           else if (delivered === 'steer') {
             // Delivery is confirmed as steer, so it can never be a future
             // prompt. Attribute only to the unchanged observed turn, or the
             // first start after idle preparation, never to a replacement.
             const matches = observedStarts === atGeneration || (!preparedDuringTurn && observedStarts === atGeneration + 1);
             pending.delete(key);
-            if (matches && system) systemActive.set(key, structuredClone(request));
-            else if (matches && open) active.set(key, structuredClone(request));
+            if (matches && system) { contribution.identified = true; uncertainAncestry.delete(key); systemActive.set(key, structuredClone(request)); }
+            else if (matches && open) { contribution.identified = true; uncertainAncestry.delete(key); active.set(key, structuredClone(request)); }
+            else if (inputOwnershipUnknown && !contribution.identified) uncertain(key);
           }
           prune();
           capPending();
         },
-        refused() { systemActive.delete(key); pending.delete(key); if (started === atStart) active.delete(key); },
+        refused() { if (epoch !== atEpoch) return; systemActive.delete(key); pending.delete(key); if (started === atStart) active.delete(key); },
         /** Positive non-submission evidence revokes only this contribution, even after a reentrant start. */
-        notSubmitted() { pending.delete(key); active.delete(key); systemActive.delete(key); },
+        notSubmitted() { if (epoch !== atEpoch) return; uncertainAncestry.delete(key); pending.delete(key); active.delete(key); systemActive.delete(key); },
       };
     },
   };
@@ -126,6 +154,32 @@ export function federationTurnOpen(agentId: string): boolean {
   return context?.isOpen() ?? false;
 }
 export function federationTurnInputs(agentId: string): FederatedRequest[] { return agents.get(agentId)?.inputs() ?? []; }
+/** Admission can inspect inputs without asserting causal authority. */
+export function federationAncestryKnown(agentId: string): boolean { return agents.get(agentId)?.ancestryKnown() ?? true; }
+export function markFederationInputOwnershipUnknown(agentId: string): void { agents.get(agentId)?.unknownInputOwnership(); }
+/** Authority-dependent readers fail before inventing a new root from missing ancestry. */
+export function requireKnownFederationTurnInputs(agentId: string): FederatedRequest[] {
+  if (!federationAncestryKnown(agentId)) throw new Error('Causal input ancestry is unknown; this operation cannot establish authority.');
+  return federationTurnInputs(agentId);
+}
+/** Recheck after awaits; an old caller cannot inherit a replacement session's authority. */
+export function captureKnownFederationTurnInputs(agentId: string): () => FederatedRequest[] {
+  const context = agents.get(agentId);
+  const epoch = context?.ownershipEpoch();
+  const generation = context?.ownershipGeneration();
+  const fingerprint = (values: readonly FederatedRequest[]) => JSON.stringify(values.map((value) => [
+    value.id, value.cause, value.epoch, value.origin?.machineId, value.origin?.agentId, value.targetId,
+    value.machineId, value.expiresAt, value.localRequestId, value.localWorkIds,
+  ]));
+  const snapshot = fingerprint(requireKnownFederationTurnInputs(agentId));
+  return () => {
+    if (agents.get(agentId) !== context || context?.ownershipEpoch() !== epoch || context?.ownershipGeneration() !== generation) throw new Error('The causal input session changed before this operation completed.');
+    const current = requireKnownFederationTurnInputs(agentId);
+    if (fingerprint(current) !== snapshot) throw new Error('The causal input ancestry changed before this operation completed.');
+    return current;
+  };
+}
+
 export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
   let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CHAT_CONTRACT_VERSION, type ChatEventDraft } from '../../shared/chat';
 import { publishChatEvent } from './agent-runtime/chat-event-bus';
 import type { FederatedRequest } from '../../shared/dispatcher-federation-requests';
-import { captureFederationInput, createFederationTurnContext, withFederationInput, onFederationTurnInput, prepareFederationInput, startFederationTurnTracking, federationTurnInputs, federationTurnOpen } from './dispatcher-federation-context';
+import { captureFederationInput, createFederationTurnContext, withFederationInput, federationAncestryKnown, requireKnownFederationTurnInputs, captureKnownFederationTurnInputs, markFederationInputOwnershipUnknown, onFederationTurnInput, prepareFederationInput, startFederationTurnTracking, federationTurnInputs, federationTurnOpen } from './dispatcher-federation-context';
 import { publishAppEvent } from './app-event-bus';
 const input = (id: string) => ({ id } as FederatedRequest);
 
@@ -196,6 +196,90 @@ describe('runtime-delivered federation ancestry', () => {
     expect(context.inputs()).toEqual([input('synthetic-prior')]);
     context.start();
     expect(context.inputs()).toEqual([]);
+  });
+
+  it('separates local identity ambiguity from unresolved foreign ancestry through subsequent turns', () => {
+    const context = createFederationTurnContext();
+    context.unknownInputOwnership();
+    context.start();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
+    context.end();
+    const foreign = context.prepare(input('synthetic-uncertain-parent'));
+    context.unknownInputOwnership();
+    foreign.accepted('prompt');
+    expect(context.ancestryKnown()).toBe(false);
+    context.start(); context.end(); context.start();
+    expect(context.ancestryKnown()).toBe(false);
+    expect(context.inputs()).toEqual([]);
+    context.startSystem();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
+    context.endSystem();
+    expect(context.ancestryKnown()).toBe(false);
+    foreign.notSubmitted(); // Positive non-submission evidence revokes only this contribution.
+    expect(context.ancestryKnown()).toBe(true);
+  });
+
+  it('does not let a late known acceptance taint unrelated local work or stale callbacks restore authority after reset', () => {
+    const context = createFederationTurnContext();
+    const known = context.prepare(input('synthetic-known-parent'));
+    context.start();
+    context.unknownInputOwnership();
+    known.accepted('prompt');
+    context.end(); context.start();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
+    const stale = context.prepare(input('synthetic-stale-parent'), 'queued');
+    context.unknownInputOwnership();
+    context.clear(); context.ownSession('synthetic-new-session');
+    stale.accepted('queued'); stale.accepted('steer'); stale.refused();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([]);
+    const fresh = context.prepare(input('synthetic-new-parent'));
+    fresh.accepted('prompt'); context.start();
+    stale.notSubmitted();
+    expect(context.ancestryKnown()).toBe(true);
+    expect(context.inputs()).toEqual([input('synthetic-new-parent')]);
+  });
+
+  it('keeps ordinary admission nonthrowing but fences authority readers across session replacement', () => {
+    const agentId = 'synthetic-authority-reader';
+    const stop = startFederationTurnTracking(agentId);
+    try {
+      markFederationInputOwnershipUnknown(agentId);
+      expect(requireKnownFederationTurnInputs(agentId)).toEqual([]);
+      const stale = captureKnownFederationTurnInputs(agentId);
+      prepareFederationInput(agentId, input('synthetic-foreign'), 'prompt', false, 'synthetic-old-session')?.accepted('prompt');
+      expect(federationTurnInputs(agentId)).toEqual([]);
+      expect(federationAncestryKnown(agentId)).toBe(false);
+      expect(() => requireKnownFederationTurnInputs(agentId)).toThrow('Causal input ancestry is unknown');
+      publishChatEvent({ v: CHAT_CONTRACT_VERSION, agentId, sessionId: 'synthetic-new-session', seq: 1, ts: 1,
+        type: 'notice', data: { level: 'info', code: 'context_cleared', message: 'Synthetic reset' } });
+      expect(federationAncestryKnown(agentId)).toBe(true);
+      expect(requireKnownFederationTurnInputs(agentId)).toEqual([]);
+      expect(stale).toThrow('The causal input session changed');
+    } finally { stop(); }
+  });
+
+  it('revokes an authority snapshot on same-turn ancestry changes and later observed generations', () => {
+    const agentId = 'synthetic-ancestry-snapshot';
+    const stop = startFederationTurnTracking(agentId);
+    let seq = 0;
+    const publish = (draft: ChatEventDraft) => publishChatEvent({ v: CHAT_CONTRACT_VERSION, agentId, sessionId: 'synthetic-session', seq: ++seq, ts: seq, ...draft });
+    try {
+      prepareFederationInput(agentId, input('synthetic-A'))?.accepted('prompt');
+      publish({ type: 'turn_started', turnId: 'synthetic-known-turn', data: { trigger: 'prompt' } });
+      const old = captureKnownFederationTurnInputs(agentId);
+      prepareFederationInput(agentId, input('synthetic-B'), 'steer')?.accepted('steer');
+      expect(federationAncestryKnown(agentId)).toBe(true);
+      expect(old).toThrow('The causal input ancestry changed');
+      const current = captureKnownFederationTurnInputs(agentId);
+      publish({ type: 'turn_ended', turnId: 'synthetic-known-turn', data: { stopReason: 'end_turn' } });
+      publish({ type: 'turn_started', turnId: 'synthetic-unrelated-turn', data: { trigger: 'prompt' } });
+      expect(requireKnownFederationTurnInputs(agentId)).toEqual([]);
+      expect(current).toThrow('The causal input session changed');
+    } finally { stop(); }
   });
 
   it('does not leave input metadata on long-lived async tasks created during a wake', async () => {
