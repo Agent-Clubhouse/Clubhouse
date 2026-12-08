@@ -13,16 +13,21 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceSessionEnding, VoiceUsageToday } from '../../../shared/voice';
+import {
+  AZURE_VOICE_LIVE_PROVIDER_ID,
+  VOICE_STANDBY_END_MINUTES,
+  resolveVoicePricingMode,
+  type VoiceEndReason, type VoiceMediaOffer, type VoiceModeChanged, type VoiceSessionEnded, type VoiceSessionEnding, type VoiceUsageToday,
+} from '../../../shared/voice';
 import { appLog } from '../log-service';
-import { isVoiceEnabled } from './voice-credentials';
+import { isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoice, selectedVoiceBackend } from './voice-backends';
+import { disclosureContextForBackend, selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
-import { isVoiceDisclosureAccepted } from './disclosure';
+import { isVoiceDisclosureAccepted, sameVoiceDisclosureContext, type VoiceDisclosureContext } from './disclosure';
 import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
@@ -35,6 +40,13 @@ import { voiceInstructions } from './voice-instructions';
 
 const NS = 'voice:bridge';
 
+/**
+ * D2(a): include Dispatcher call context on Azure calls just like GPT-Live,
+ * covered by Azure's provider-specific disclosure. Flip to false (+ tests)
+ * to omit Dispatcher call context on Azure calls.
+ */
+const SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE = true;
+
 /** Set only by tests; otherwise the build's selected backend. */
 let backendOverride: VoiceBackend | undefined;
 
@@ -43,7 +55,7 @@ export function _setVoiceBackendForTesting(next?: VoiceBackend): void {
   backendOverride = next;
 }
 
-export type VoiceServiceErrorCode = 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
+export type VoiceServiceErrorCode = 'off' | 'dispatcher_off' | 'busy' | 'cancelled' | 'disclosure';
 
 export class VoiceServiceError extends Error {
   constructor(readonly code: VoiceServiceErrorCode, message: string) {
@@ -53,11 +65,12 @@ export class VoiceServiceError extends Error {
 }
 
 interface Active {
+  providerId: string;
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
   endCall: VoiceEndCall;
-  /** Voice approvals for this call: listens to the person's microphone transcript only. */
-  consent: ConsentArbiter;
+  /** Voice approvals for this call when the backend allows them (off for Azure). */
+  consent?: ConsentArbiter;
   meter: VoiceUsageMeter;
   /** Keeps the call's transcript as Dispatcher memory when it ends (voice-call-log.ts). */
   callLog: ReturnType<typeof followCall>;
@@ -69,6 +82,7 @@ interface Active {
 
 let active: Active | null = null;
 let starting = false;
+let startingProviderId: string | null = null;
 // The phone broker reads this through voice-busy.ts, so it never imports this module (or the consent arbiter).
 setDesktopVoiceBusy(() => active !== null || starting);
 /** Stop came while a session was starting: it ends as soon as it exists. */
@@ -110,9 +124,25 @@ export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
   usageDeps = deps;
 }
 
-/** Today's voice use on this computer, including a call in progress. For display only. */
+/** Today's voice use on this computer for the active/selected provider. For display only. */
 export function getVoiceUsageToday(): VoiceUsageToday {
-  return active ? active.meter.today() : readVoiceUsageToday(usageDeps);
+  if (active) return active.meter.today();
+  try {
+    const info = (backendOverride ?? selectedVoiceBackend()).info;
+    const mode = resolveVoicePricingMode(info);
+    if (!backendOverride || info.id === AZURE_VOICE_LIVE_PROVIDER_ID || mode !== 'per-minute') {
+      return readVoiceUsageToday({
+        ...usageDeps,
+        providerId: info.id,
+        pricingMode: mode,
+        activePerMin: info.activePerMin,
+        standbyPerMin: info.standbyPerMin,
+      });
+    }
+  } catch {
+    // telemetry-exempt: test mocks without a backend fall back to default usage read.
+  }
+  return readVoiceUsageToday(usageDeps);
 }
 
 function ended(current: Active, reason: VoiceEndReason): void {
@@ -120,7 +150,7 @@ function ended(current: Active, reason: VoiceEndReason): void {
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
   current.endCall.stop();
-  current.consent.stop();
+  current.consent?.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
   current.callLog.onEnded(reason);
@@ -139,6 +169,45 @@ export interface VoiceStarted {
   answerSdp: string;
 }
 
+function contextFor(backend: VoiceBackend): VoiceDisclosureContext | undefined {
+  return typeof disclosureContextForBackend === 'function' ? disclosureContextForBackend(backend.info) : undefined;
+}
+
+function providerFlagEnabled(providerId: string): boolean {
+  if (!isVoiceEnabled()) return false;
+  if (providerId === AZURE_VOICE_LIVE_PROVIDER_ID) {
+    return typeof isVoiceAzureEnabled === 'function' ? isVoiceAzureEnabled() : false;
+  }
+  return true;
+}
+
+/**
+ * Revalidate frozen consent and provider selection across async boundaries.
+ * Changing the provider, endpoint, or notice while a start is in flight must
+ * never start a new provider on old consent or complete on invalidated consent.
+ */
+function assertConsentStillValid(frozenBackend: VoiceBackend, frozenContext: VoiceDisclosureContext | undefined): void {
+  if (!backendOverride && !providerFlagEnabled(frozenBackend.info.id)) {
+    throw new VoiceServiceError('off', 'Voice is turned off in Experimental settings.');
+  }
+  if (!isVoiceDisclosureAccepted(frozenContext)) {
+    throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
+  }
+  if (!backendOverride && frozenContext) {
+    const currentBackend = selectedVoiceBackend();
+    const currentContext = contextFor(currentBackend);
+    if (
+      currentBackend.info.id !== frozenBackend.info.id
+      || !currentContext
+      || (typeof sameVoiceDisclosureContext === 'function'
+        ? !sameVoiceDisclosureContext(currentContext, frozenContext)
+        : currentContext.noticeHash !== frozenContext.noticeHash || currentContext.intendedHost !== frozenContext.intendedHost)
+    ) {
+      throw new VoiceServiceError('disclosure', 'Voice provider or disclosure changed while starting. Please start again.');
+    }
+  }
+}
+
 /**
  * Start voice from the renderer's media offer. Only the offer is taken from
  * the caller; the backend checks its shape before using any of it.
@@ -147,35 +216,61 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   if (active || starting || isOtherVoiceBusy()) throw new VoiceServiceError('busy', 'Voice is already on.');
   const port = createDispatcherPort();
   if (!port.available()) throw new VoiceServiceError('dispatcher_off', 'Turn on the Dispatcher to talk with it.');
-  if (!isVoiceDisclosureAccepted()) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
+  // Freeze backend and disclosure context synchronously before any await.
+  const backend = backendOverride ?? selectedVoiceBackend();
+  const frozenContext = contextFor(backend);
+  if (!isVoiceDisclosureAccepted(frozenContext)) throw new VoiceServiceError('disclosure', 'Read and accept how voice works before starting it.');
   const release = reserveVoiceCall();
   if (!release) throw new VoiceServiceError('busy', 'Voice is already on.');
   starting = true;
+  startingProviderId = backend.info.id;
   cancelStart = false;
   try {
-    const backend = backendOverride ?? selectedVoiceBackend();
     // A call ends any voice test first: never two billed sessions at once.
     await stopVoiceSample();
     if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
-    const context = requestVoiceCallContext(port);
-    cancelContext = context.cancel;
-    const background = await context.background;
-    cancelContext = undefined;
-    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+    assertConsentStillValid(backend, frozenContext);
+    // D2(a): send Dispatcher call context on Azure calls when enabled (covered by Azure's disclosure).
+    const includeCallContext = backend.info.id !== AZURE_VOICE_LIVE_PROVIDER_ID || SEND_DISPATCHER_CALL_CONTEXT_TO_AZURE;
+    let background = '';
+    if (includeCallContext) {
+      const context = requestVoiceCallContext(port);
+      cancelContext = context.cancel;
+      background = await context.background;
+      cancelContext = undefined;
+      if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+      assertConsentStillValid(backend, frozenContext);
+    }
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()) + background,
       idleTimeoutS: backend.info.standbyAfterS,
       voice: selectedVoice(backend.info),
     });
+    const pricingMode = resolveVoicePricingMode(backend.info);
+    // Backends without provider standby (standbyAfterS <= 0, e.g. Azure Voice Live) use a
+    // Clubhouse-side inactivity end reusing VOICE_STANDBY_END_MINUTES as a cost guard.
+    const inactivityEndMinutes = backend.info.standbyAfterS <= 0 ? VOICE_STANDBY_END_MINUTES : undefined;
+    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute' || inactivityEndMinutes !== undefined)
+      ? {
+        ...usageDeps,
+        providerId: backend.info.id,
+        pricingMode,
+        activePerMin: backend.info.activePerMin,
+        standbyPerMin: backend.info.standbyPerMin,
+        ...(inactivityEndMinutes !== undefined ? { inactivityEndMinutes } : {}),
+      }
+      : usageDeps;
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.
-    const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, usageDeps);
+    const meter = new VoiceUsageMeter(() => { void stopVoiceSession('idle', session.id); }, meterDeps);
     meter.start();
     try {
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+      assertConsentStillValid(backend, frozenContext);
       await session.attach();
       if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+      assertConsentStillValid(backend, frozenContext);
     } catch (err) {
       // telemetry-exempt: attach already logged its scrubbed detail; the session is ended and the error passed on.
       await session.close();
@@ -196,20 +291,23 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
         }
       },
     });
-    const consent = new ConsentArbiter(session);
+    // Spoken approvals are fail-closed per backend: only enabled when supportsVoiceApprovals === true (off for Azure).
+    const consent = backend.info.supportsVoiceApprovals === true ? new ConsentArbiter(session) : undefined;
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
       endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
-      consent,
-      consentDelivery: consent,
+      ...(consent ? { consent, consentDelivery: consent } : {}),
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { session, bridge, endCall, consent, meter, callLog, ended: false, release };
+    const current: Active = { providerId: backend.info.id, session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
+      if (event.type === 'speech_started' || event.type === 'transcript' || event.type === 'delegation') {
+        meter.noteActivity();
+      }
       if (event.type !== 'mode') return;
       meter.setMode(event.mode);
       // The owner window hears the mode for its overlay; never once the session has ended.
@@ -233,6 +331,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     cancelContext?.();
     cancelContext = undefined;
     starting = false;
+    startingProviderId = null;
     if (!active) release();
   }
 }
@@ -262,11 +361,12 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
   }
 }
 
-/** After settings are saved: voice ends if its flag or the Dispatcher was turned off. */
+/** After settings are saved: voice ends if its flag, its provider's flag, or the Dispatcher was turned off. */
 export async function onVoiceSettingsChanged(): Promise<void> {
   if (!active && !starting) return;
+  const providerId = active?.providerId ?? startingProviderId ?? '';
   // While starting, this cancels the start; the session it makes is closed at once.
-  if (!isVoiceEnabled() || !createDispatcherPort().available()) await stopVoiceSession('turned_off');
+  if (!providerFlagEnabled(providerId) || !createDispatcherPort().available()) await stopVoiceSession('turned_off');
 }
 
 export function isVoiceSessionActive(): boolean {

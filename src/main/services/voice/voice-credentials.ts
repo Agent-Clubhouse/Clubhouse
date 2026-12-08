@@ -23,7 +23,7 @@ import { inspect } from 'util';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
 import { getSettings as getExperimentalSettings } from '../experimental-settings';
-import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
 
 const NS = 'voice:credentials';
 const REDACTED = '[redacted]';
@@ -41,12 +41,19 @@ export class VoiceApiKey {
 /** What the last "Check again" found, for voice only. Undefined until one ran. */
 let rechecked: { key: VoiceApiKey | null } | undefined;
 
-// Both are read by name below (voice code has no computed member reads); these stop compiling if the shared names change.
+// Read by name below (voice code has no computed member reads); these stop compiling if the shared names change.
 const _FLAG_READ = 'voiceDispatcher' satisfies typeof VOICE_DISPATCHER_FLAG;
+const _AZURE_FLAG_READ = 'voiceAzureLive' satisfies typeof VOICE_AZURE_FLAG;
 const _KEY_READ = 'OPENAI_API_KEY' satisfies typeof VOICE_KEY_ENV_NAME;
 
 export function isVoiceEnabled(): boolean {
   return getExperimentalSettings().voiceDispatcher === true;
+}
+
+/** Azure Voice Live is enabled ONLY when both voiceDispatcher and voiceAzureLive are on. */
+export function isVoiceAzureEnabled(): boolean {
+  const flags = getExperimentalSettings();
+  return flags.voiceDispatcher === true && flags.voiceAzureLive === true;
 }
 
 const _REMOTE_CALLS_READ = 'voiceRemoteCalls' satisfies typeof VOICE_REMOTE_CALLS_FLAG;

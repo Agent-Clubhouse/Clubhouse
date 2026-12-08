@@ -6,27 +6,36 @@
  * available provider and that provider's default voice.
  */
 import { createSettingsStore } from '../settings-store';
+import { normalizeAzureVoiceEndpoint } from '../../../shared/voice';
 
 export interface VoiceChoices {
   /** The chosen provider's id, or '' for none chosen. */
   provider: string;
   /** Provider id → chosen voice id. */
   voices: Record<string, string>;
+  /** Non-secret Azure Foundry resource endpoint (`https://<resource>.<host>`), or '' when unset. */
+  azureEndpoint?: string;
 }
 
-const TOKEN = /^[a-z0-9_-]{1,64}$/;
+const PROVIDER_TOKEN = /^[a-z0-9_-]{1,64}$/;
+const VOICE_TOKEN = /^[A-Za-z0-9_:-]{1,64}$/;
 const MAX_PROVIDERS = 16;
 
 function clean(raw: Record<string, unknown>): VoiceChoices {
-  const provider = typeof raw.provider === 'string' && TOKEN.test(raw.provider) ? raw.provider : '';
+  const provider = typeof raw.provider === 'string' && PROVIDER_TOKEN.test(raw.provider) ? raw.provider : '';
   // Built from entries, never by computed key: voice code reads and writes members by name only.
   const kept: Array<[string, string]> = [];
   if (raw.voices && typeof raw.voices === 'object' && !Array.isArray(raw.voices)) {
     for (const [id, voice] of Object.entries(raw.voices as Record<string, unknown>).slice(0, MAX_PROVIDERS)) {
-      if (TOKEN.test(id) && typeof voice === 'string' && TOKEN.test(voice)) kept.push([id, voice]);
+      if (PROVIDER_TOKEN.test(id) && typeof voice === 'string' && VOICE_TOKEN.test(voice)) kept.push([id, voice]);
     }
   }
-  return { provider, voices: Object.fromEntries(kept) };
+  const normalizedEndpoint = typeof raw.azureEndpoint === 'string' ? normalizeAzureVoiceEndpoint(raw.azureEndpoint) : null;
+  return {
+    provider,
+    voices: Object.fromEntries(kept),
+    ...(normalizedEndpoint ? { azureEndpoint: normalizedEndpoint } : {}),
+  };
 }
 
 /** The saved voice for one provider, if any. */
@@ -37,7 +46,7 @@ export function savedVoiceFor(choices: VoiceChoices, providerId: string): string
   return voice;
 }
 
-// A person's choices, so changes go to the settings audit (ids only; never a key).
+// A person's choices, so changes go to the settings audit (ids and validated host only; never a key or token).
 const makeStore = () => createSettingsStore<VoiceChoices>('voice-settings.json', { provider: '', voices: {} }, clean, { audit: { key: 'voice' } });
 let store: ReturnType<typeof makeStore> | undefined;
 function disk() {
@@ -46,14 +55,39 @@ function disk() {
 
 export function readVoiceChoices(): VoiceChoices {
   const saved = disk().get();
-  return { provider: saved.provider, voices: { ...saved.voices } };
+  return {
+    provider: saved.provider,
+    voices: { ...saved.voices },
+    ...(saved.azureEndpoint ? { azureEndpoint: saved.azureEndpoint } : {}),
+  };
 }
 
 /** Save a provider choice, and that provider's voice when given. Ids only; checked by the caller against what's offered. */
 export async function saveVoiceChoice(provider: string, voice?: string): Promise<VoiceChoices> {
   const current = readVoiceChoices();
   const others = Object.entries(current.voices).filter(([id]) => id !== provider);
-  const next = clean({ provider, voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]) });
+  const next = clean({
+    provider,
+    voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]),
+    ...(current.azureEndpoint ? { azureEndpoint: current.azureEndpoint } : {}),
+  });
+  await disk().save(next);
+  return next;
+}
+
+/** Save the validated non-secret Azure Foundry resource endpoint (or clear it with ''). */
+export async function saveAzureVoiceEndpoint(endpoint: string): Promise<VoiceChoices> {
+  const trimmed = endpoint.trim();
+  const normalized = trimmed === '' ? '' : normalizeAzureVoiceEndpoint(trimmed);
+  if (trimmed !== '' && !normalized) {
+    throw new Error('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
+  }
+  const current = readVoiceChoices();
+  const next = clean({
+    provider: current.provider,
+    voices: current.voices,
+    ...(normalized ? { azureEndpoint: normalized } : {}),
+  });
   await disk().save(next);
   return next;
 }

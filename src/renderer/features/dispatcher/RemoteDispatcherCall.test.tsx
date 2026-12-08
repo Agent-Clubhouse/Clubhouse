@@ -132,6 +132,8 @@ describe('calling another computer\'s Dispatcher', () => {
     expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
     await waitFor(() => expect(start).toHaveBeenCalledWith('macmini', { transport: 'webrtc', offerSdp: FAKE_OFFER }, undefined));
+    expect(window.clubhouse.voice.isDisclosureAccepted).toHaveBeenCalledWith('gpt-live');
+    expect(window.clubhouse.voice.acceptDisclosure).toHaveBeenCalledWith('gpt-live');
   });
 
   it('shows the call screen as "Tael · Mac Mini" with the host\'s transcript, and hang-up tells the host', async () => {

@@ -18,7 +18,7 @@ import { Button } from '../../../components/Button';
 import { useVoiceFlag } from '../voice/useVoiceCall';
 import { VoiceCallOverlay } from '../voice/VoiceCallOverlay';
 import type { LevelMeterDeps } from '../voice/useAudioLevel';
-import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from '../voice/VoiceDisclosure';
+import { VoiceDisclosure, browserPairedVoiceDisclosure, type VoiceDisclosureStore } from '../voice/VoiceDisclosure';
 import type { RemoteVoiceCallDeps, RemoteVoiceCallState, RemoteVoicePhase } from './remote-voice-call';
 import { browserRemoteVoiceDeps, useRemoteVoiceCall } from './useRemoteVoiceCall';
 
@@ -88,7 +88,7 @@ function Controls({ machine, peer, agent, approvals, deps, readAvailability, dis
   const { state, start, hangUp: hangUpCall } = useRemoteVoiceCall(machine, peer, deps ?? (() => browserRemoteVoiceDeps(() => audio.current)));
   const { phase, micLive, error, code, attention } = state;
   const whyNot = useWhyNot(machine, peer, phase, readAvailability ?? mainAvailability);
-  const store = useRef(disclosure ?? browserVoiceDisclosure()).current;
+  const store = useRef(disclosure ?? browserPairedVoiceDisclosure()).current;
   const [asking, setAsking] = useState(false);
   const [disclosureError, setDisclosureError] = useState<string | null>(null);
   const mounted = useRef(true);
