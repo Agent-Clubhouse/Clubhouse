@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null), sendVoiceMessage: vi.fn() }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null), sendCallContextRequest: vi.fn() }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -100,7 +100,7 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
-  port.sendVoiceMessage.mockResolvedValue({ kind: 'unavailable' });
+  port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'unavailable' }), cancel: vi.fn() });
   port.displayName.mockReturnValue('Juniper');
   for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
@@ -611,11 +611,11 @@ describe('the call log at the end of a session', () => {
 
 
 describe('desktop call-start background', () => {
-  const sentId = () => (port.sendVoiceMessage.mock.calls[0][0] as string).match(/Call id: ([^.]+)\./)![1];
+  const sentId = () => (port.sendCallContextRequest.mock.calls[0][0] as string).match(/Call id: ([^.]+)\./)![1];
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    port.sendVoiceMessage.mockResolvedValue({ kind: 'sent' });
+    port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'sent' }), cancel: vi.fn() });
     live.create.mockResolvedValue(fakeSession());
   });
   afterEach(async () => { await stopVoiceSession(); vi.useRealTimers(); });
@@ -623,7 +623,7 @@ describe('desktop call-start background', () => {
   it('requests once, creates no provider session while connecting, and adds only accepted background after the rules', async () => {
     const started = startVoiceSession(OFFER);
     await vi.advanceTimersByTimeAsync(0);
-    expect(port.sendVoiceMessage).toHaveBeenCalledTimes(1);
+    expect(port.sendCallContextRequest).toHaveBeenCalledTimes(1);
     expect(live.create).not.toHaveBeenCalled();
     expect(isVoiceSessionActive()).toBe(false);
     const id = sentId();
@@ -649,15 +649,23 @@ describe('desktop call-start background', () => {
     expect(writeVoiceCallContext(id, 'late')).toBe(false);
   });
 
+  it('falls back immediately on queued delivery and cancels only that setup request', async () => {
+    const cancel = vi.fn();
+    port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'sent', messageId: 'context', delivery: 'queued' }), cancel });
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(cancel).toHaveBeenCalled();
+  });
+
   it('falls back immediately on a send error without logging or propagating its text', async () => {
-    port.sendVoiceMessage.mockRejectedValue(new Error('upstream private detail'));
+    port.sendCallContextRequest.mockImplementation(() => ({ sent: Promise.reject(new Error('upstream private detail')), cancel: vi.fn() }));
     await startVoiceSession(OFFER);
     expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
     expect(writeVoiceCallContext(sentId(), 'late')).toBe(false);
   });
 
   it('bounds even a send that never resolves', async () => {
-    port.sendVoiceMessage.mockReturnValue(new Promise(() => {}));
+    port.sendCallContextRequest.mockReturnValue({ sent: new Promise(() => {}), cancel: vi.fn() });
     const started = startVoiceSession(OFFER);
     await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS);
     await started;
@@ -672,7 +680,7 @@ describe('desktop call-start background', () => {
     expect(await started).toMatchObject({ code: 'cancelled' });
     expect(writeVoiceCallContext(oldId, 'stale')).toBe(false);
     expect(live.create).not.toHaveBeenCalled();
-    port.sendVoiceMessage.mockClear();
+    port.sendCallContextRequest.mockClear();
     const next = startVoiceSession(OFFER);
     await vi.advanceTimersByTimeAsync(0);
     const nextId = sentId();

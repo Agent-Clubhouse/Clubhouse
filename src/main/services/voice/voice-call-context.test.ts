@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => true, resolveVoiceKey: () => ({ reveal: () => 'test-only-opaque-voice-key' }) }));
 import { VOICE_CONTEXT_MAX_BYTES, VOICE_CONTEXT_WAIT_MS, requestVoiceCallContext, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
 
 function data(block: string): string {
@@ -21,6 +23,7 @@ describe('call background framing, budget and redaction', () => {
     const block = voiceContextBlock(text);
     for (const secret of [key, 'contextsentinel', 'iceSentinel', 'privateSentinel']) expect(block).not.toContain(secret);
     expect(block).toContain('<redacted>');
+    expect(voiceContextBlock('The key is test-only-opaque-voice-key')).not.toContain('test-only-opaque-voice-key');
     const across = voiceContextBlock('x'.repeat(VOICE_CONTEXT_MAX_BYTES - 10) + ` ${key}`);
     expect(across).not.toContain('sk-test-');
   });
@@ -41,10 +44,10 @@ it('refuses a deadline-expired write even before its queued timeout callback run
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const now = vi.spyOn(performance, 'now').mockReturnValue(0);
   let id = '';
-  const request = requestVoiceCallContext({ sendVoiceMessage: async (text) => {
+  const request = requestVoiceCallContext({ sendCallContextRequest: (text) => ({ cancel() {}, sent: (async () => {
     id = text.match(/Call id: ([^.]+)\./)![1];
-    return { kind: 'sent' };
-  } });
+    return { kind: 'sent' as const };
+  })() }) });
   try {
     await Promise.resolve();
     now.mockReturnValue(VOICE_CONTEXT_WAIT_MS);

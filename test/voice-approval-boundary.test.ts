@@ -66,7 +66,7 @@ const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: str
   // Starting background has no session/events/consent access, and the arbiter
   // cannot import the block: it continues to read microphone events alone.
   [`${VOICE_DIR}/voice-call-context.ts`]: {
-    imports: ['crypto', './dispatcher-port', './live-redaction'],
+    imports: ['crypto', './dispatcher-port', './voice-call-log'],
     forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
   },
   [VOICE_CONSENT_ARBITER]: {
@@ -159,7 +159,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
 };
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },

@@ -34,6 +34,7 @@ vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.an
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
 
 import { createDispatcherPort } from './dispatcher-port';
+import { requestVoiceCallContext, VOICE_CONTEXT_WAIT_MS } from './voice-call-context';
 import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import {
   CHECKING_LINE, DELEGATION_TIMEOUT_MS, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
@@ -103,6 +104,7 @@ function fakeRuntime() {
     kind: 'chat' as const,
     pending: { pendingPermissionIds: [] as string[], pendingQuestionIds: [] as string[], hasActiveTurn: false },
     sendMessage: vi.fn(simSend),
+    removeQueued: vi.fn(async (_ids: string[]) => [] as string[]),
     addNotice: vi.fn(async () => undefined),
     addVoiceTranscript: vi.fn(),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
@@ -1236,10 +1238,42 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
     expect(createDispatcherPort().displayName()).toBe('Juniper');
+  });
+});
+
+
+describe('app-generated call context delivery', () => {
+  it.each(['active turn', 'permission'] as const)('immediately removes setup queued behind an %s', async (busy) => {
+    if (busy === 'active turn') chat.pending.hasActiveTurn = true;
+    else chat.pending.pendingPermissionIds.push('permission-1');
+    const request = createDispatcherPort().sendCallContextRequest('Prepare this call');
+    expect(await request.sent).toEqual({ kind: 'unavailable' });
+    expect(chat.sendMessage).toHaveBeenCalledExactlyOnceWith([{ type: 'text', text: 'Prepare this call' }], { source: 'system', delivery: 'queued' });
+    expect(chat.removeQueued).toHaveBeenCalledWith(['vm1']);
+    expectNothingAnswered();
+  });
+
+  it.each(['timeout', 'cancel'] as const)('removes only the setup request on %s, even when its delivery receipt arrives later', async (end) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let deliver!: (result: SendResult) => void;
+    chat.sendMessage.mockImplementationOnce(() => new Promise<SendResult>((resolve) => { deliver = resolve; }));
+    const context = requestVoiceCallContext(createDispatcherPort());
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+      if (end === 'cancel') context.cancel();
+      else await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS);
+      expect(await context.background).toBe('');
+      expect(chat.removeQueued).not.toHaveBeenCalled();
+      deliver({ messageId: 'only-context-request', delivery: 'queued' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(chat.removeQueued).toHaveBeenCalledWith(['only-context-request']);
+      expectNothingAnswered();
+    } finally { context.cancel(); vi.useRealTimers(); }
   });
 });

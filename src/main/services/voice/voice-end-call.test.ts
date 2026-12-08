@@ -235,6 +235,7 @@ describe('inside the voice boundary', () => {
       available: vi.fn(() => true),
       displayName: vi.fn(() => 'Juniper'),
       personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
+      sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} })),
       sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),

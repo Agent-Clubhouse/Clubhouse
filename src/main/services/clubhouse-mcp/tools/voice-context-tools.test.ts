@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../voice/voice-credentials', () => ({ isVoiceEnabled: () => true, resolveVoiceKey: () => null }));
+
 vi.mock('../../plugin-manifest-registry', () => ({ getManifest: () => ({ permissions: ['mcp.tools'] }) }));
 vi.mock('../../dispatcher/dispatcher-settings', async (original) => ({
   ...await original<typeof import('../../dispatcher/dispatcher-settings')>(), isDispatcherEnabled: () => true,
@@ -23,10 +25,10 @@ beforeEach(async () => {
   for (const id of ['chat', 'controller', 'ordinary']) setMcpCaller(id, '/fixture', {});
   setDispatcherChatAgent('chat', true);
   setDispatcherAgent('controller', true);
-  const request = requestVoiceCallContext({ sendVoiceMessage: async (text) => {
+  const request = requestVoiceCallContext({ sendCallContextRequest: (text) => ({ cancel() {}, sent: (async () => {
     callId = text.match(/Call id: ([^.]+)\./)![1];
-    return { kind: 'sent' };
-  } });
+    return { kind: 'sent' as const };
+  })() }) });
   cancel = request.cancel;
   background = request.background;
   await vi.advanceTimersByTimeAsync(0);

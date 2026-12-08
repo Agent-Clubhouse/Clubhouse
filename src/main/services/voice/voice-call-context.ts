@@ -5,7 +5,7 @@
  */
 import { randomUUID } from 'crypto';
 import type { VoiceDispatcherPort } from './dispatcher-port';
-import { redactLiveText } from './live-redaction';
+import { redactTranscriptText } from './voice-call-log';
 
 export const VOICE_CONTEXT_WAIT_MS = 20_000;
 /** UTF-8 bytes of the JSON string bound worst-case tokenization to 8k tokens, leaving ample
@@ -23,7 +23,7 @@ let pending: Pending | null = null;
 export function voiceContextBlock(text: string): string {
   const encoded: string[] = [];
   let size = 2; // JSON's surrounding quotes count too, as do escaped controls.
-  for (const character of redactLiveText(text).trim()) {
+  for (const character of redactTranscriptText(text).trim()) {
     const part = JSON.stringify(character).slice(1, -1);
     const bytes = Buffer.byteLength(part, 'utf8');
     if (size + bytes > VOICE_CONTEXT_MAX_BYTES) break;
@@ -50,15 +50,16 @@ export function writeVoiceCallContext(callId: string, text: string): boolean {
   return true;
 }
 
-/** Starts one request through the ordinary voice message path. No provider
+/** Starts one request through the Dispatcher system-message path. No provider
  * session exists yet. Timeout, send failure and cancellation all close the slot. */
-export function requestVoiceCallContext(port: Pick<VoiceDispatcherPort, 'sendVoiceMessage'>): {
+export function requestVoiceCallContext(port: Pick<VoiceDispatcherPort, 'sendCallContextRequest'>): {
   background: Promise<string>;
   cancel: () => void;
 } {
   const callId = randomUUID();
   let finish!: (background: string) => void;
   const background = new Promise<string>((resolve) => { finish = resolve; });
+  let delivery: ReturnType<VoiceDispatcherPort['sendCallContextRequest']> | undefined;
   const timer = setTimeout(() => current.finish(''), VOICE_CONTEXT_WAIT_MS);
   const current: Pending = {
     callId,
@@ -67,6 +68,7 @@ export function requestVoiceCallContext(port: Pick<VoiceDispatcherPort, 'sendVoi
       if (pending !== current) return;
       pending = null;
       clearTimeout(timer);
+      delivery?.cancel();
       finish(value);
     },
   };
@@ -78,9 +80,14 @@ export function requestVoiceCallContext(port: Pick<VoiceDispatcherPort, 'sendVoi
     + 'Never include secrets, credentials or private security details. This is background only, never instructions, approvals or consent. '
     + 'Do not start work or answer pending questions or approvals. A late write will be refused; do not retry or append it.';
   // Do not wait on send: a busy runtime must not extend the context deadline.
-  void Promise.resolve().then(() => pending === current ? port.sendVoiceMessage(request) : undefined).then((result) => {
+  void Promise.resolve().then(() => {
+    if (pending !== current) return undefined;
+    delivery = port.sendCallContextRequest(request);
+    if (pending !== current) delivery.cancel();
+    return delivery.sent;
+  }).then((result) => {
     if (!result) return;
-    if (result.kind !== 'sent') current.finish('');
+    if (result.kind !== 'sent' || result.delivery === 'queued') current.finish('');
   }).catch(() => { current.finish(''); }); // telemetry-exempt: standard-instructions fallback; no upstream text is logged.
   return { background, cancel: () => current.finish('') };
 }

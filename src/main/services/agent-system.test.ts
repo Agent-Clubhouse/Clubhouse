@@ -1207,10 +1207,10 @@ describe('agent-system', () => {
       afterEach(() => { dispatcherOn.value = false; });
       const dispatcherStart = (projectPath: string) => spawnAgent({ agentId: 'dispatcher-chat-id', projectPath, cwd: projectPath, kind: 'durable' });
 
-      it('skip the CLI\'s permission check for the chat alone: exactly start_work and tell_user, in chat and the terminal', async () => {
+      it('skip the CLI\'s permission check for the chat alone: the internal handoff and voice-context tools, in chat and the terminal', async () => {
         await dispatcherStart('/dispatcher-chat-folder');
-        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user']);
-        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user']);
+        expect(mockTryStartChatAgent.mock.calls.at(-1)![0].preapprovedClubhouseTools).toEqual(['start_work', 'tell_user', 'voice_call_context']);
+        expect(mockProvider.buildSpawnCommand.mock.calls.at(-1)![0].allowedTools).toEqual(['mcp__clubhouse__start_work', 'mcp__clubhouse__tell_user', 'mcp__clubhouse__voice_call_context']);
       });
 
       it.each([

@@ -251,22 +251,22 @@ Paired phones also receive one-hop, machine-labelled approval rows from the conn
 App-owned requests use agentId and projectPath `__app__`. `places.app` places them on an empty host without a registered project or visible Dispatcher; Needs you shows the same local review controls.
 
 
-**Desktop voice call-start background (#5202, part A).** While the existing renderer
-`starting` phase displays Connecting (with Cancel), main sends one ordinary
-`source: voice` message to the chat Dispatcher with a fresh call id. No provider
-session is created until the chat writes `voice_call_context({callId, text})`, or
-20 seconds elapse. The chat alone has this tool (`dispatcherChat`, `agent.message`
-on self); the controller and ordinary agents cannot call it, including from stale
-tool lists. It accepts only the matching pending call, once. Send failure or the
-deadline falls back to the standard instructions; hanging up cancels the wait and
-creates no session. Late answers are refused, never appended.
+**Desktop voice call-start background (#5202, part A).** While the existing renderer `starting`
+phase displays Connecting (with Cancel), main sends one ordinary `source: system` message to the
+chat Dispatcher with a fresh call id. No provider session is created until the chat writes
+`voice_call_context({callId, text})`, or 20 seconds elapse. The chat alone has this tool
+(`dispatcherChat`, `agent.message` on self); the controller and ordinary agents cannot call it,
+including from stale tool lists. It accepts only the matching pending call, once. Queued delivery is
+removed immediately and falls back without waiting. Send failure or the deadline falls back to the
+standard instructions; hanging up cancels the wait and creates no session. Timeout and cancellation
+also remove this request if it is queued. Late answers are refused, never appended.
 
-The chat chooses active topics, memory topic notes and relevant recent conversation
-from timestamps, with identity and hand-down context. Main applies the existing
-live redaction before an 8,000 UTF-8 byte cap on the quoted JSON string (including escaped
-controls, without splitting a character), then
-quotes the result as labelled untrusted background after the standard instructions.
-This leaves room inside the 16k-token provider limit even for worst-case tokenization.
-The block goes only to provider creation: no transcript or consent/approval API
-receives it. No context text is logged or persisted by the handoff. Paired-device
-broker calls and voice samples retain their standard instructions and timing.
+The chat chooses active topics, memory topic notes and relevant recent conversation from timestamps,
+with identity and hand-down context. Main applies the existing live redaction before an 8,000 UTF-8
+byte cap on the quoted JSON string (including escaped controls, without splitting a character), then
+quotes the result as labelled untrusted background after the standard instructions. This leaves room
+inside the 16k-token provider limit even for worst-case tokenization. The block goes only to
+provider creation: no transcript or consent/approval API receives it. The internal writer is
+concealed in chat history and preapproved only for the Dispatcher chat; its normal runtime tool
+records retain their existing storage rules. The handoff itself writes no context log or file.
+Paired-device broker calls and voice samples retain their standard instructions and timing.
