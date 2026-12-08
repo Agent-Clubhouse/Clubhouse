@@ -675,15 +675,10 @@ describe('OrchestratorSettingsView', () => {
       expect(screen.queryByText('.clubhouse/clubhouse-mode.md')).not.toBeInTheDocument();
     });
 
-    it('sets the app-wide source control provider in its own store (D61)', async () => {
-      const save = vi.fn().mockResolvedValue(undefined);
-      window.clubhouse.settings.get = vi.fn().mockImplementation(async (key: string) => (key === 'source_control' ? { provider: 'azure-devops' } : null));
-      window.clubhouse.settings.save = save;
+    it('does not show the app-level source control provider row (#4747)', () => {
       render(<OrchestratorSettingsView />);
-      const select = screen.getByLabelText('Source control provider');
-      await waitFor(() => expect(select).toHaveValue('azure-devops'));
-      fireEvent.change(select, { target: { value: 'github' } });
-      await waitFor(() => expect(save).toHaveBeenCalledWith('source_control', { provider: 'github' }));
+      expect(screen.queryByLabelText('Source control provider')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('app-source-control-provider')).not.toBeInTheDocument();
     });
 
     it('offers no Clubhouse Mode choice for a project', () => {
