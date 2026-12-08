@@ -889,4 +889,126 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     expect(resolveLocalSpy).toHaveBeenCalledWith('helper-mix', 'queue-legacy-b', 'allow');
     expect(respondSpy).not.toHaveBeenCalled();
   });
+
+  it('enforces full-preview digest review, live click-time revalidation and same-tick double-click protection on QueuePermissionCard (#5261)', async () => {
+    const remoteHelperId = namespacedAgentId('sat-r', 'helper-r');
+    const remoteReqId = namespacedAgentId('sat-r', 'queue-trunc');
+    const remoteHelper = makeAgent(remoteHelperId, namespacedProjectId('sat-r', 'proj-r'), { name: 'Remote Helper', parentAgentId: namespacedAgentId('sat-r', 'lead-r') });
+    const respondChatSpy = vi.fn(async () => {});
+    const resolveLocalSpy = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+    const resolveRemoteSpy = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    let finishFetch!: (value: unknown) => void;
+    const chatPageSpy = vi.spyOn(window.clubhouse.annexClient, 'chatPage').mockImplementation(
+      () => new Promise((resolve) => { finishFetch = resolve; }),
+    );
+
+    const initialPerm = {
+      requestId: remoteReqId,
+      agentId: remoteHelperId,
+      toolName: 'synthetic_tool',
+      toolInput: { command: 'preview-v1' },
+      toolInputTruncated: { originalBytes: 2_000_000 },
+      message: 'Truncated remote hook',
+      createdAt: NOW + 10,
+      timeoutMs: 60_000,
+    };
+
+    useChatStore.setState({
+      agents: { [remoteHelperId]: { ...createChatViewState(remoteHelperId), sessionId: 's-remote' } },
+      live: { [remoteHelperId]: true },
+      loaded: { [remoteHelperId]: true },
+      loading: {},
+      partial: {},
+      respondPermission: respondChatSpy as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    usePendingPermissionStore.setState({
+      byRequestId: { [remoteReqId]: initialPerm },
+      selectedTarget: { agentId: remoteHelperId, requestId: remoteReqId, source: 'queue' },
+    });
+
+    await act(async () => { render(<ChatView agent={remoteHelper} />); });
+    expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', remoteReqId);
+    expect(screen.getByTestId('queue-permission-approve')).toBeDisabled();
+    expect(chatPageSpy).toHaveBeenCalledWith('sat-r', 'helper-r', { permissionRequestId: 'queue-trunc' });
+    expect(resolveRemoteSpy).not.toHaveBeenCalled();
+
+    // Complete v1 full preview -> Approve enabled.
+    await act(async () => finishFetch({
+      request: { ...initialPerm, agentId: 'helper-r', requestId: 'queue-trunc', toolInput: { command: 'complete-v1' } },
+      digest: 'sha256:v1',
+    }));
+    expect(screen.getByTestId('queue-permission-approve')).toBeEnabled();
+    const staleApproveV1 = screen.getByTestId('queue-permission-approve');
+
+    // Mutate live entry before click (content + truncation bytes changed) -> click sends ZERO IPC calls.
+    const updatedPerm = {
+      ...initialPerm,
+      toolInput: { command: 'preview-v2' },
+      toolInputTruncated: { originalBytes: 2_400_000 },
+    };
+    act(() => {
+      usePendingPermissionStore.getState().addPending(updatedPerm);
+      fireEvent.click(staleApproveV1);
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveRemoteSpy).not.toHaveBeenCalled();
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+    expect(respondChatSpy).not.toHaveBeenCalled();
+
+    // Re-fetched v2 preview enables Approve; same-tick double-click sends ONCE with exact current digest sha256:v2.
+    expect(chatPageSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('queue-permission-approve')).toBeDisabled();
+    await act(async () => finishFetch({
+      request: { ...updatedPerm, agentId: 'helper-r', requestId: 'queue-trunc', toolInput: { command: 'complete-v2' } },
+      digest: 'sha256:v2',
+    }));
+    fireEvent.click(screen.getByText('Show complete input'));
+    expect(screen.getByText(/complete-v2/)).toBeInTheDocument();
+
+    let releaseRemote!: (v: { status: 'resolved' }) => void;
+    resolveRemoteSpy.mockImplementation(() => new Promise((r) => { releaseRemote = r; }));
+    const approveV2 = screen.getByTestId('queue-permission-approve');
+    act(() => {
+      fireEvent.click(approveV2);
+      fireEvent.click(approveV2);
+    });
+    expect(resolveRemoteSpy).toHaveBeenCalledTimes(1);
+    expect(resolveRemoteSpy).toHaveBeenCalledWith('sat-r', 'helper-r', 'queue-trunc', 'allow', 'sha256:v2');
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+    expect(respondChatSpy).not.toHaveBeenCalled();
+    await act(async () => { releaseRemote({ status: 'resolved' }); });
+
+    // Route change before click (live entry gains chatRequestId) -> QueuePermissionCard refuses with 0 IPC calls.
+    cleanup();
+    const localHelper = makeAgent('helper-route', 'proj-l', { name: 'Route Helper', parentAgentId: 'lead-l' });
+    const routePerm = {
+      requestId: 'queue-route-1',
+      agentId: 'helper-route',
+      toolName: 'synthetic_tool',
+      message: 'Unlinked initially',
+      createdAt: NOW + 40,
+      timeoutMs: 60_000,
+    };
+    useChatStore.setState({
+      agents: { 'helper-route': { ...createChatViewState('helper-route'), sessionId: 's-route' } },
+      live: { 'helper-route': true },
+      loaded: { 'helper-route': true },
+      loading: {},
+      partial: {},
+      respondPermission: respondChatSpy as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    usePendingPermissionStore.setState({
+      byRequestId: { 'queue-route-1': routePerm },
+      selectedTarget: { agentId: 'helper-route', requestId: 'queue-route-1', source: 'queue' },
+    });
+    await act(async () => { render(<ChatView agent={localHelper} />); });
+    const staleRouteApprove = screen.getByTestId('queue-permission-approve');
+    act(() => {
+      usePendingPermissionStore.getState().addPending({ ...routePerm, chatRequestId: 'chat-linked-1' });
+      fireEvent.click(staleRouteApprove);
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+    expect(respondChatSpy).not.toHaveBeenCalled();
+  });
 });

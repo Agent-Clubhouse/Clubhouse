@@ -130,4 +130,58 @@ describe('pendingPermissionStore', () => {
     // Still pending — nothing confirmed it was answered.
     expect(usePendingPermissionStore.getState().byRequestId['req-1']).toBeDefined();
   });
+
+  it('refuses unreviewed truncated remote allow before IPC while allowing deny or reviewed digest (#5261)', async () => {
+    const remote = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    const permission = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||trunc-1',
+      toolInput: { command: 'preview...' },
+      toolInputTruncated: { originalBytes: 2_000_000 },
+    });
+    usePendingPermissionStore.getState().hydrateRemote('sat', [permission]);
+
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow'),
+    ).rejects.toThrow('only a preview');
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow', '   '),
+    ).rejects.toThrow('only a preview');
+    expect(remote).not.toHaveBeenCalled();
+    expect(resolveSpy).not.toHaveBeenCalled();
+    expect(usePendingPermissionStore.getState().byRequestId[permission.requestId]).toBeDefined();
+
+    // Exact reviewed digest is forwarded to Annex.
+    await expect(
+      usePendingPermissionStore.getState().resolve(permission.agentId, permission.requestId, 'allow', 'sha256:exact'),
+    ).resolves.toEqual({ status: 'resolved' });
+    expect(remote).toHaveBeenCalledWith('sat', 'agent', 'trunc-1', 'allow', 'sha256:exact');
+
+    // Deny without digest remains allowed on a truncated remote request.
+    const denyPerm = makePermission({
+      agentId: 'remote||sat||agent',
+      requestId: 'remote||sat||trunc-2',
+      toolInputTruncated: { originalBytes: 2_000_000 },
+    });
+    usePendingPermissionStore.getState().addPending(denyPerm);
+    await expect(
+      usePendingPermissionStore.getState().resolve(denyPerm.agentId, denyPerm.requestId, 'deny'),
+    ).resolves.toEqual({ status: 'resolved' });
+    expect(remote).toHaveBeenCalledWith('sat', 'agent', 'trunc-2', 'deny');
+  });
+
+  it('guards synchronously against same-tick duplicate resolve calls for the same request (#5261)', async () => {
+    let finish!: (v: { status: 'resolved' }) => void;
+    resolveSpy.mockImplementation(() => new Promise((r) => { finish = r; }));
+    usePendingPermissionStore.getState().addPending(makePermission());
+
+    const first = usePendingPermissionStore.getState().resolve('agent-1', 'req-1', 'allow');
+    const second = usePendingPermissionStore.getState().resolve('agent-1', 'req-1', 'allow');
+
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    await expect(second).resolves.toEqual({ status: 'rejected', reason: 'not_found' });
+    finish({ status: 'resolved' });
+    await expect(first).resolves.toEqual({ status: 'resolved' });
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+  });
 });

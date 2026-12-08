@@ -64,6 +64,12 @@ export function selectPendingForAgent(
     .sort((a, b) => a.createdAt - b.createdAt);
 }
 
+/**
+ * Synchronous per-request in-flight map keyed by requestId -> exact live pending object
+ * so same-tick double taps or competing surfaces send at most one IPC call (#5261).
+ */
+const inFlightResolves = new Map<string, PendingPermissionInfo>();
+
 export const usePendingPermissionStore = create<PendingPermissionState>((set, get) => ({
   byRequestId: {},
   selectedTarget: null,
@@ -128,16 +134,29 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
     const pending = get().byRequestId[requestId];
     if (!pending) return { status: 'rejected', reason: 'not_found' };
     if (pending.agentId !== agentId) return { status: 'rejected', reason: 'agent_mismatch' };
-    const outcome = remote
-      ? reviewedDigest
-        ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)
-        : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
-      : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
+    if (remote && decision === 'allow' && pending.toolInputTruncated && (!reviewedDigest || !reviewedDigest.trim())) {
+      throw new Error('This remote request is only a preview. Review the complete request before approving.');
+    }
+    // Synchronous per-request in-flight guard against same-tick double taps (#5261).
+    if (inFlightResolves.get(requestId) === pending) {
+      return { status: 'rejected', reason: 'not_found' };
+    }
+    inFlightResolves.set(requestId, pending);
+    let outcome: PermissionResolveOutcome;
+    try {
+      outcome = remote
+        ? reviewedDigest
+          ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)
+          : await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision)
+        : await window.clubhouse.agent.resolvePendingPermission(agentId, requestId, decision);
+    } finally {
+      if (inFlightResolves.get(requestId) === pending) inFlightResolves.delete(requestId);
+    }
     // Clear the prompt whether or not the decision applied: a rejected resolve
     // means the request is gone (expired/already answered) or was never ours,
     // and either way leaving a dead prompt on screen helps nobody. The main
     // process stays the sole authority on what the agent is actually told.
-    get().removePending(requestId);
+    if (get().byRequestId[requestId] === pending) get().removePending(requestId);
     return outcome;
   },
 }));
