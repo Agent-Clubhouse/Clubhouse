@@ -516,6 +516,8 @@ export interface ComposerProps {
    * Dispatcher's Behavior chip (#3045), whose one choice covers them.
    */
   behaviorChip?: ReactNode;
+  /** Beside Send: the Dispatcher chat's voice call button (#5161), when voice is available. */
+  callButton?: ReactNode;
 }
 
 export type ComposerLayout = 'wide' | 'narrow' | 'line';
@@ -777,6 +779,7 @@ export function Composer(props: ComposerProps) {
 
   const sendButtons = (
     <span className={`${line ? '' : 'ml-auto'} flex-shrink-0 flex items-center gap-1.5`}>
+      {props.callButton}
       {running ? (
         <>
           <button

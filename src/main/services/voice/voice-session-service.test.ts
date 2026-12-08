@@ -30,7 +30,7 @@ import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } 
 import { localDay, type VoiceDayUsage } from './usage';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
-  onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
+  onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
@@ -233,6 +233,39 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     backendEnds('expired');
     expect(isVoiceSessionActive()).toBe(false);
+  });
+});
+
+describe('active and standby, for the call screen', () => {
+  it('tells listeners each mode with the session id, and nothing once the session has ended', async () => {
+    const heard: unknown[] = [];
+    const off = onVoiceSessionMode((changed) => heard.push(changed));
+    try {
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      setMode('standby');
+      setMode('active');
+      expect(heard).toEqual([{ sessionId: 'live_1', mode: 'standby' }, { sessionId: 'live_1', mode: 'active' }]);
+      backendEnds('expired');
+      setMode('standby');
+      expect(heard).toHaveLength(2);
+    } finally { off(); }
+  });
+
+  it('says nothing after Stop either, and a listener that throws leaves the call going', async () => {
+    const heard: unknown[] = [];
+    const offBad = onVoiceSessionMode(() => { throw new Error('boom'); });
+    const off = onVoiceSessionMode((changed) => heard.push(changed));
+    try {
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      setMode('standby');
+      expect(heard).toEqual([{ sessionId: 'live_1', mode: 'standby' }]);
+      expect(isVoiceSessionActive()).toBe(true);
+      await stopVoiceSession();
+      setMode('active');
+      expect(heard).toHaveLength(1);
+    } finally { offBad(); off(); }
   });
 });
 

@@ -13,7 +13,7 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
+import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
@@ -109,6 +109,14 @@ export function onVoiceSessionEnded(listener: (ended: VoiceSessionEnded) => void
   return () => { endedListeners.delete(listener); };
 }
 
+const modeListeners = new Set<(changed: VoiceModeChanged) => void>();
+
+/** Told when the live session moves between active and standby, until it ends. Display only. */
+export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void): () => void {
+  modeListeners.add(listener);
+  return () => { modeListeners.delete(listener); };
+}
+
 let usageDeps: VoiceUsageDeps = {};
 /** For tests: the meter's clocks, timers and store. */
 export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
@@ -183,7 +191,12 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
-      if (event.type === 'mode') meter.setMode(event.mode);
+      if (event.type !== 'mode') return;
+      meter.setMode(event.mode);
+      // The owner window hears the mode for its overlay; never once the session has ended.
+      if (!current.ended) for (const listener of modeListeners) {
+        try { listener({ sessionId: session.id, mode: event.mode }); } catch { /* telemetry-exempt: display only; the call goes on. */ }
+      }
     });
     session.onClosed((closed) => {
       appLog(NS, 'info', 'Voice session ended', { meta: { reason: closed.reason, seconds: closed.seconds } });
