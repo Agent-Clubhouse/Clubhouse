@@ -1494,7 +1494,7 @@ export class ActionsEngine {
         settlement = delivery;
         const receipt = run.steps[stepIndex];
         if (!receipt) return;
-        receipt.delivery = delivery;
+        receipt.delivery = delivery === 'uncertain' ? 'dropped' : delivery;
         receipt.detail = delivery === 'delivered' ? 'Delivered the queued message'
           : delivery === 'expired' ? 'Queued message expired before delivery'
             : delivery === 'replaced' ? 'Queued message replaced by a newer message from this action'

@@ -1,4 +1,5 @@
 import { StringDecoder } from 'string_decoder';
+import { ChatNonAdmissionError } from '../../../shared/chat/runtime';
 import { LogRedactor } from '../../../shared/log-redaction';
 import type { ChildProcess } from 'child_process';
 import type {
@@ -199,10 +200,17 @@ export class ClaudeSdkTransport extends ClaudeTransportBase {
     return { code: child.exitCode, signal: child.signalCode };
   }
 
-  send(input: ClaudeUserInput): void {
+  send(input: ClaudeUserInput, onBeforeWrite?: () => void): void {
     this.logRedactor.remember(input);
-    if (!this.query || this.isEnded) throw new Error('Claude SDK session is not running');
-    this.input.push(toWireUserMessage(input, this.sessionId) as unknown as SDKUserMessage);
+    if (!this.query || this.isEnded) {
+      throw new ChatNonAdmissionError('Claude SDK session is not running', {
+        stage: 'before_write',
+        code: 'session_not_open',
+      });
+    }
+    const wire = toWireUserMessage(input, this.sessionId) as unknown as SDKUserMessage;
+    onBeforeWrite?.();
+    this.input.push(wire);
   }
 
   async interrupt(): Promise<void> {

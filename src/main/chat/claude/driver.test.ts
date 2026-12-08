@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CHAT_CONTRACT_VERSION, COMPACTION_STARTED, isChatEvent, type ChatEventDraft } from '../../../shared/chat/events';
-import type { ChatDriverStartOptions } from '../../../shared/chat/runtime';
+import { ChatNonAdmissionError, isChatNonAdmissionError, type ChatDriverStartOptions } from '../../../shared/chat/runtime';
 import {
   ClaudeChatDriver,
   claudeCapabilities,
@@ -1544,6 +1544,95 @@ describe('pre-approved Clubhouse tools (#3578)', () => {
       toolName: 'mcp__clubhouse__start_work', reasonType: 'classifier', reason: 'Relays an approval the user did not give in this session',
     });
     expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE-REQUEST-3578');
+    await session.close();
+  });
+});
+
+describe('Claude pre-write NonAdmission contract (#5187)', () => {
+  const opts = { agentId: 'a', provider: 'claude-code', cwd: '/', binaryPath: 'claude', level: 'ask' as const };
+  async function openSession() {
+    const transport = new ScriptedTransport();
+    const session = await new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => transport }).start(opts);
+    const drafts = new Drafts(session.events);
+    return { session, transport, drafts };
+  }
+
+  it('matches ChatNonAdmissionError strictly by attemptId when supplied', () => {
+    const tagged = new ChatNonAdmissionError('bad input', { stage: 'before_write', code: 'invalid_image', attemptId: 'att-1' });
+    const untagged = new ChatNonAdmissionError('bad input', { stage: 'before_write', code: 'invalid_image' });
+    expect(isChatNonAdmissionError(tagged)).toBe(true);
+    expect(isChatNonAdmissionError(tagged, 'att-1')).toBe(true);
+    expect(isChatNonAdmissionError(tagged, 'att-2')).toBe(false);
+    expect(isChatNonAdmissionError(untagged)).toBe(true);
+    expect(isChatNonAdmissionError(untagged, 'att-1')).toBe(false);
+    expect(isChatNonAdmissionError(new Error('plain'))).toBe(false);
+  });
+
+  it('throws attempt-bound ChatNonAdmissionError before handoff on invalid image, beforeInput, and closed transport without starting a turn', async () => {
+    const { session, transport, drafts } = await openSession();
+    const handoff = vi.fn();
+    const expectNonAdmission = async (p: Promise<unknown>, attemptId: string, code: string) => {
+      const err = await p.catch((e) => e);
+      expect(isChatNonAdmissionError(err, attemptId)).toBe(true);
+      expect(err).toMatchObject({ stage: 'before_write', code, attemptId });
+      return err as Error;
+    };
+
+    await expectNonAdmission(
+      session.send([{ type: 'image', mimeType: 'image/tiff', data: 'AA' }], 'prompt', undefined, { attemptId: 'att-img', onHandoffEntered: handoff }),
+      'att-img',
+      'invalid_image',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+
+    const fenceErr = await expectNonAdmission(
+      session.send([{ type: 'text', text: 'blocked' }], 'prompt', () => { throw new Error('fence rejected'); }, { attemptId: 'att-fence', onHandoffEntered: handoff }),
+      'att-fence',
+      'before_input_refused',
+    );
+    expect(fenceErr.message).toBe('fence rejected');
+    expect(handoff).not.toHaveBeenCalled();
+
+    // Transport refusal before write (e.g. unwritable stdin / closed transport) leaves turnRunning clean.
+    const originalSend = transport.send.bind(transport);
+    transport.send = () => {
+      throw new ChatNonAdmissionError('Claude stream-json stdin is not writable', { stage: 'before_write', code: 'transport_not_writable' });
+    };
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'unwritable' }], 'prompt', undefined, { attemptId: 'att-stdin', onHandoffEntered: handoff }),
+      'att-stdin',
+      'transport_not_writable',
+    );
+    expect(handoff).not.toHaveBeenCalled();
+    expect(drafts.of('turn_started')).toHaveLength(0);
+
+    // Session stays clean: a subsequent valid send starts a normal prompt turn and invokes onHandoffEntered once.
+    transport.send = originalSend;
+    expect(await session.send([{ type: 'text', text: 'ok' }], 'steer', undefined, { attemptId: 'att-ok', onHandoffEntered: handoff })).toBe('prompt');
+    expect(handoff).toHaveBeenCalledTimes(1);
+
+    // Closed session throws session_not_open before handoff.
+    transport.emit({ kind: 'session_ended', code: 0, signal: null });
+    await drafts.waitFor('session_ended');
+    await expectNonAdmission(
+      session.send([{ type: 'text', text: 'after end' }], 'prompt', undefined, { attemptId: 'att-closed', onHandoffEntered: handoff }),
+      'att-closed',
+      'session_not_open',
+    );
+    expect(handoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps errors thrown after onHandoffEntered ambiguous (not ChatNonAdmissionError)', async () => {
+    const { session, transport } = await openSession();
+    const handoff = vi.fn();
+    transport.send = (_input, onBeforeWrite) => {
+      onBeforeWrite?.();
+      throw new Error('EPIPE mid-write');
+    };
+    const err = await session.send([{ type: 'text', text: 'mid-write' }], 'prompt', undefined, { attemptId: 'att-epipe', onHandoffEntered: handoff }).catch((e) => e);
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(Error);
+    expect(isChatNonAdmissionError(err)).toBe(false);
     await session.close();
   });
 });
