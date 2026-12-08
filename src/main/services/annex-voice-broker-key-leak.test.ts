@@ -106,6 +106,7 @@ function broker(events: VoiceBrokerEvent[]) {
     hasKey: () => true,
     dispatcherPort: () => ({
       available: () => true,
+      displayName: () => 'Dispatcher',
       sendVoiceMessage: async () => ({ kind: 'sent' }),
       addVoiceNote: async () => undefined,
       waitingOnPerson: () => null,

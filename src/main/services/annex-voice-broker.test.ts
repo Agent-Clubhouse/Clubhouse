@@ -68,6 +68,7 @@ function fakePort() {
   const listeners = new Set<(event: ChatEvent, role: DispatcherRole) => void>();
   const port = {
     available: vi.fn(() => true),
+    displayName: vi.fn(() => 'Dispatcher'),
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const, messageId: 'm1' })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
