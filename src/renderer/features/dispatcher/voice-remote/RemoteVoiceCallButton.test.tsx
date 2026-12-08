@@ -25,6 +25,7 @@ import type { ChatActions } from '../../agents/chat/useChatSession';
 import { RemoteChatContext } from '../../agents/chat/remote-chat';
 import { openDispatcher } from '../dispatcherNav';
 import { useDispatcherStore } from '../dispatcherStore';
+import { RemoteDispatcherCall } from '../RemoteDispatcherCall';
 import { remoteDispatcherChat } from '../remoteDispatcherTarget';
 import { VoiceCallButton } from '../voice/VoiceCallButton';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from '../voice/voiceCallStore';
@@ -333,5 +334,50 @@ describe('RemoteVoiceCallButton (#5255)', () => {
     const btn = screen.getByTestId('voice-call-button');
     expect(btn).toHaveAttribute('aria-label', 'Start voice call');
     expect(btn).not.toHaveAttribute('data-remote-machine');
+  });
+
+  it('with Azure selected locally, both the bar button and the composer button check and record GPT-Live consent', async () => {
+    const isDisclosureAccepted = vi.fn(async (provider?: string) => provider === 'azure-voice-live');
+    const acceptDisclosure = vi.fn(async () => undefined);
+    const getSettings = vi.fn(async () => ({ provider: 'azure-voice-live', voice: 'marin' }));
+    Object.assign(window.clubhouse.voice, { isDisclosureAccepted, acceptDisclosure, getSettings });
+
+    // 1. Composer button -> checks & records 'gpt-live' consent through RemoteVoiceCallHost.
+    const first = render(
+      <>
+        <RemoteVoiceCallHost />
+        <RemoteVoiceCallButton agent={REMOTE_AGENT} />
+      </>,
+    );
+    fireEvent.click(await screen.findByTestId('voice-call-button'));
+    expect(await screen.findByTestId('voice-disclosure')).toBeInTheDocument();
+    expect(isDisclosureAccepted).toHaveBeenCalledWith('gpt-live');
+    expect(remoteStart).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
+    await waitFor(() => expect(remoteStart).toHaveBeenCalledTimes(1));
+    expect(acceptDisclosure).toHaveBeenCalledWith('gpt-live');
+    first.unmount();
+
+    // 2. Bar button (RemoteDispatcherCall) -> also checks & records 'gpt-live' consent.
+    isDisclosureAccepted.mockClear();
+    acceptDisclosure.mockClear();
+    remoteStart.mockClear();
+    resetRemoteVoiceCallStoreForTests();
+
+    render(
+      <>
+        <RemoteVoiceCallHost />
+        <RemoteDispatcherCall machine={MACHINE} />
+      </>,
+    );
+    fireEvent.click(await screen.findByTestId('remote-voice-call'));
+    expect(await screen.findByTestId('voice-disclosure')).toBeInTheDocument();
+    expect(isDisclosureAccepted).toHaveBeenCalledWith('gpt-live');
+    expect(remoteStart).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('voice-disclosure-accept'));
+    await waitFor(() => expect(remoteStart).toHaveBeenCalledTimes(1));
+    expect(acceptDisclosure).toHaveBeenCalledWith('gpt-live');
   });
 });
