@@ -288,11 +288,12 @@ export interface AgentRuntime {
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**
    * Keep voice call talk the agent never received as a message ('person' for
-   * the person's words, 'voice' for the voice model's), bounded and in memory,
-   * as labelled context for the next message from a person. Sends nothing.
-   * Chat runtimes only.
+   * the person's words, 'voice' for the voice model's), whole and in memory,
+   * as labelled context for the next message from a person. `callPage` is the
+   * memory page the call's log is kept on (calls/…). Sends nothing. Chat
+   * runtimes only.
    */
-  addVoiceTranscript?(speaker: 'person' | 'voice', text: string): void;
+  addVoiceTranscript?(speaker: 'person' | 'voice', text: string, callPage?: string): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 

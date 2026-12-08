@@ -6,7 +6,7 @@
  * any backend and any Dispatcher CLI pair up. When the voice model delegates
  * (a `delegation` event), the bridge:
  *
- * 1. says "Checking with the Dispatcher." at once (an interim answer);
+ * 1. says "Checking." at once (an interim answer);
  * 2. sends what the person said since the last delegation, from the input
  *    transcript, to the Dispatcher's chat agent as an ordinary chat message
  *    with source 'voice' (dispatcher-port). Sends go one at a time, in the
@@ -41,21 +41,25 @@
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
-import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
+import type { DispatcherRole, VoiceCallRef, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 import type { ConsentArbiter } from './consent-arbiter';
 
 const NS = 'voice:bridge';
 
-export const CHECKING_LINE = 'Checking with the Dispatcher.';
+/*
+ * The voice IS the Dispatcher: no spoken line says it is checking with
+ * "the Dispatcher" or a "controller" (pinned in dispatcher-bridge.test.ts).
+ */
+export const CHECKING_LINE = 'Checking.';
 export const NEEDS_YOU_LINE = 'This needs you in Clubhouse.';
 export const ELSEWHERE_LINE = 'Something else needs you in Clubhouse.';
-export const NO_ANSWER_LINE = "The Dispatcher is still working on it. You'll see the result in Clubhouse.";
-export const UNAVAILABLE_LINE = "The Dispatcher isn't running right now.";
+export const NO_ANSWER_LINE = "I'm still working on it. You'll see the result in Clubhouse.";
+export const UNAVAILABLE_LINE = "I can't do that right now. Check Clubhouse.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
 export const SLASH_LINE = 'Slash commands need the keyboard.';
 /** Said when the voice hands over words that were only the answer to a voice-approval question. */
 export const ANSWER_TAKEN_LINE = 'Okay.';
-export const REVERTING_LINE = 'The Dispatcher is restoring files right now. Ask again when that is done.';
+export const REVERTING_LINE = "I'm restoring files right now. Ask again when that is done.";
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
 
@@ -67,11 +71,11 @@ export const DELEGATION_TIMEOUT_MS = 120_000;
  * instead.
  */
 export const PROGRESS_LINES = {
-  reading: 'Still checking. The Dispatcher is reading files.',
-  searching: 'Still checking. The Dispatcher is searching.',
-  changing: 'Still working. The Dispatcher is making changes.',
-  running: 'Still working. The Dispatcher is running a command.',
-  fetching: 'Still checking. The Dispatcher is looking something up.',
+  reading: "Still checking. I'm reading files.",
+  searching: "Still checking. I'm searching.",
+  changing: "Still working. I'm making changes.",
+  running: "Still working. I'm running a command.",
+  fetching: "Still checking. I'm looking something up.",
   helper: 'Still working. A helper is on it.',
   working: 'Still working on it.',
 } as const;
@@ -136,6 +140,8 @@ export interface VoiceBridgeOptions {
   supportsAnnounce?: boolean;
   /** The backend's supportsCancelSpeech: a line the person talks over is stopped. */
   supportsCancelSpeech?: boolean;
+  /** The call, as its log names it: the transcript header points at its memory page. */
+  call?: VoiceCallRef;
   /**
    * Voice approvals (consent-arbiter.ts): its question is said at the end of
    * the next line, in place of NEEDS_YOU_LINE, or at once when it can be. The
@@ -249,6 +255,7 @@ export class VoiceDispatcherBridge {
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
+  private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
@@ -259,6 +266,7 @@ export class VoiceDispatcherBridge {
     this.supportsAnnounce = options.supportsAnnounce === true;
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
+    this.call = options.call;
     this.consent = options.consent;
     if (this.consent) this.offs.push(this.consent.onLine(() => this.sayConsentLine()));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
@@ -707,7 +715,7 @@ export class VoiceDispatcherBridge {
 
   private async note(kind: 'said' | 'heard', text: string): Promise<void> {
     try {
-      await this.port.addVoiceNote(kind, text);
+      await this.port.addVoiceNote(kind, text, this.call);
     } catch (err) {
       // telemetry-exempt: a lost transcript note is logged by kind; the conversation goes on.
       this.log(NS, 'warn', 'Voice note could not be added to the Dispatcher chat', { meta: { kind: err instanceof Error ? err.name : typeof err } });

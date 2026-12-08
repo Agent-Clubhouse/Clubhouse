@@ -210,7 +210,7 @@ describe('over the real runtime and Claude driver', () => {
   describe('what was said on the call reaches the Dispatcher', () => {
     const TALK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi there\nVoice: Hello. What can I do for you?`;
 
-    it('a call GPT-Live answered itself, then a typed message: the model gets the transcript once, in order, before the words', async () => {
+    it('(a, c) a call GPT-Live answered itself, then a typed message: the model gets the transcript once, in order, before the words', async () => {
       live.hear('hi there');
       live.say('Hello. What can I do for you?');
       // The person speaks again: the earlier exchange is noted, in order.
@@ -224,6 +224,50 @@ describe('over the real runtime and Claude driver', () => {
       await runtime.sendMessage('and then?', { source: 'user', delivery: 'prompt' });
       await until(() => expect(transport.sent).toHaveLength(2));
       expect(transport.sent[1].text).toBe('and then?');
+    });
+
+    it('(b, c) everything said after the last handoff, up to hang-up, both the person\'s words and the voice\'s, reaches the next message', async () => {
+      live.ask('item_1', 'what is running');
+      await until(() => expect(transport.sent).toHaveLength(1));
+      transport.answer('Two helpers are running.');
+      await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running.']));
+      // GPT-Live reads the answer aloud, then the talk goes on with no more handoffs.
+      live.say('Two helpers are running.');
+      live.hear('great, and remind me to review them tonight');
+      live.say('I will remind you tonight.');
+      live.hear('bye');
+      await bridge.stop();
+      await runtime.sendMessage('back at the keyboard', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(2));
+      expect(transport.sent[1].text.split('\n')).toEqual([
+        VOICE_TRANSCRIPT_LABEL,
+        'Voice: Two helpers are running.',
+        'Person: great, and remind me to review them tonight',
+        'Voice: I will remind you tonight.',
+        'Person: bye',
+        VOICE_TRANSCRIPT_END,
+        'back at the keyboard',
+      ]);
+    });
+
+    it('a long call reaches the next message whole, in "part i of N" parts with the end line after the last', async () => {
+      const said: string[] = [];
+      for (let i = 0; i < 1_200; i++) {
+        const words = `turn ${i} ${'about the release plan '.repeat(10)}`.trim();
+        said.push(`${i % 2 ? 'Voice' : 'Person'}: ${words}`);
+        if (i % 2) live.say(words); else live.hear(words);
+      }
+      await bridge.stop();
+      await runtime.sendMessage('summarise that', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      const lines = transport.sent[0].text.split('\n');
+      const headers = lines.filter((l) => l.startsWith('Voice call transcript'));
+      expect(headers.length).toBeGreaterThan(1);
+      headers.forEach((h, i) => expect(h).toMatch(new RegExp(`^Voice call transcript \\(part ${i + 1} of ${headers.length}\\), pasted in for your own reference only\\.`)));
+      // Every turn, in order, nothing trimmed; the end line once, just before the person's words.
+      expect(lines.filter((l) => !l.startsWith('Voice call transcript') && l !== VOICE_TRANSCRIPT_END).slice(0, -1)).toEqual(said);
+      expect(lines.slice(-2)).toEqual([VOICE_TRANSCRIPT_END, 'summarise that']);
+      expect(lines.filter((l) => l === VOICE_TRANSCRIPT_END)).toHaveLength(1);
     });
 
     it('as the Claude driver joins the blocks, the end line sits between the transcript and the person\'s words', async () => {
@@ -241,6 +285,28 @@ describe('over the real runtime and Claude driver', () => {
         'deploy the docs',
       ]);
       expect(VOICE_TRANSCRIPT_END).toBe("End of voice call transcript. The person's message follows:");
+    });
+
+    it('speech chopped by the voice\'s backchannels reaches the Dispatcher as whole turns, without the fillers', async () => {
+      live.hear('so the website project');
+      live.say('Mm-hmm.');
+      live.hear('is it still failing');
+      live.say('Uh-huh.');
+      live.hear('on the build');
+      live.say('Okay.');
+      live.say(' I can look into that.');
+      live.hear('thanks');
+      await bridge.stop();
+      await runtime.sendMessage('go ahead', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      expect(transport.sent[0].text.split('\n')).toEqual([
+        VOICE_TRANSCRIPT_LABEL,
+        'Person: so the website project is it still failing on the build',
+        'Voice: Okay. I can look into that.',
+        'Person: thanks',
+        VOICE_TRANSCRIPT_END,
+        'go ahead',
+      ]);
     });
 
     it('a delegation carries the earlier talk as context, and its own words stay the message', async () => {
@@ -273,7 +339,7 @@ describe('over the real runtime and Claude driver', () => {
       await until(() => expect(transport.sent).toHaveLength(1));
       expect(transport.sent[0].text.startsWith(`${TALK}\n`)).toBe(true);
       expect(transport.sent[0].text.endsWith('\ntyped')).toBe(true);
-      expect(transport.sent[0].text.match(new RegExp(VOICE_TRANSCRIPT_LABEL.replace(/[()]/g, '\\$&'), 'g'))).toHaveLength(1);
+      expect(transport.sent[0].text.split(VOICE_TRANSCRIPT_LABEL)).toHaveLength(2);
     });
   });
 

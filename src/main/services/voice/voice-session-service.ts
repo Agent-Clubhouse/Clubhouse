@@ -23,30 +23,53 @@ import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { ConsentArbiter } from './consent-arbiter';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
+import { followCall } from './voice-call-log';
 
 const NS = 'voice:bridge';
 
+/** Words that would make the voice speak of itself in the third person. No model-facing string has them. */
+export const THIRD_PERSON_WORDS = /\bdispatcher\b|\bcontroller\b/i;
+
 /**
  * What a voice model is told: Clubhouse's rules, the same for every backend,
- * with the backend's own wording for handing a request to Clubhouse. It
- * talks; the Dispatcher decides and acts. It speaks as the Dispatcher, by
- * the name the person gave it, hands everything but small talk to it, and
- * must never act as if it can approve anything.
+ * with the backend's own wording for delegating. The voice is the person's
+ * Dispatcher and always speaks in the first person. No model-facing string
+ * names the role ("Dispatcher") or its controller, since that primes the
+ * model to speak of it as someone else: only the person's own name for it is
+ * used, and a name that is the role's default, or has the role's word in
+ * it, is left out. It delegates everything but small talk and must never act
+ * as if it can approve anything.
  */
-export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = 'Dispatcher'): string {
-  const name = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64) || 'Dispatcher';
+export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): string {
+  const cleaned = dispatcherName.replace(/\s+/g, ' ').trim().slice(0, 64);
+  const name = THIRD_PERSON_WORDS.test(cleaned) ? '' : cleaned;
   return [
-    `You are ${name}, the Clubhouse Dispatcher, which runs coding agents for the person you are talking with. You are speaking with them by voice.`,
-    `If they ask who you are, say you are ${name}, their Dispatcher in Clubhouse.`,
-    'Answer greetings and small talk yourself. Hand everything else to the Dispatcher: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, hand it over.',
+    name
+      ? `You are ${name}. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.`
+      : 'You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+    name
+      ? `If they ask who you are, say you are ${name}, and you run their coding agents in Clubhouse.`
+      : 'If they ask who you are, say you run their coding agents in Clubhouse.',
+    'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
     info.delegationInstruction,
-    "In this voice you have none of the Dispatcher's tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the Dispatcher did not give you.",
+    'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+    'While it runs, say only "Checking." or "Hold on."',
+    'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
     'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
     'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
+    // GPT-Live has no backchannel, VAD or turn-detection setting ("GPT-Live decides
+    // when to speak"); its live-prompting guide
+    // (https://developers.openai.com/api/docs/guides/live-prompting, read 2026-12-07)
+    // tunes backchannels and acknowledgments by prompt only. This is its "None"
+    // option, then the words people heard it say aloud, named outright.
+    'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+    'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+    'Avoid repeated acknowledgments.',
+    'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
   ].join(' ');
 }
 
@@ -73,6 +96,8 @@ interface Active {
   /** Voice approvals for this call: listens to the person's microphone transcript only. */
   consent: ConsentArbiter;
   meter: VoiceUsageMeter;
+  /** Keeps the call's transcript as Dispatcher memory when it ends (voice-call-log.ts). */
+  callLog: ReturnType<typeof followCall>;
   /** Set once, by whichever end comes first. */
   ended: boolean;
 }
@@ -105,6 +130,8 @@ function ended(current: Active, reason: VoiceEndReason): void {
   current.ended = true;
   current.consent.stop();
   current.meter.stop();
+  // Stored in the background: the end never waits for the log or its summary.
+  current.callLog.onEnded(reason);
   if (active === current) active = null;
   for (const listener of endedListeners) {
     try { listener({ sessionId: current.session.id, reason }); } catch (err) {
@@ -151,15 +178,18 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       meter.stop();
       throw err;
     }
+    const callLog = followCall(session.id);
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
     const consent = new ConsentArbiter(session);
     const bridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      call: { callId: session.id, startedAt: callLog.startedAt },
       consent,
     });
-    const current: Active = { session, bridge, consent, meter, ended: false };
+    const current: Active = { session, bridge, consent, meter, callLog, ended: false };
     active = current;
+    session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
       if (event.type === 'mode') meter.setMode(event.mode);
     });

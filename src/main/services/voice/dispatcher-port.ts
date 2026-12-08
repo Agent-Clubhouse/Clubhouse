@@ -24,7 +24,14 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import { personWaitingCount } from '../person-waiting';
+
+/** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
+export interface VoiceCallRef {
+  callId: string;
+  startedAt: string;
+}
 
 export type DispatcherRole = 'chat' | 'controller';
 export type PersonWaiting = 'dispatcher' | 'elsewhere' | null;
@@ -51,14 +58,14 @@ export interface VoiceDispatcherPort {
    */
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
   /**
-   * Show voice talk in the Dispatcher chat: 'said' for what the voice model
-   * said, 'heard' for words of the person's that went to nobody. The notice
-   * is display only. The same words are kept, bounded and in memory, and go
-   * to the agent once as labelled context in front of the next message a
-   * person sends it (typed, spoken, from Annex); they start no turn and
-   * answer nothing.
+   * Keep voice talk for the Dispatcher's chat agent: 'said' for what the
+   * voice model said, 'heard' for words of the person's that went to nobody.
+   * Nothing shows in the chat. The words are kept whole, in memory, and go to
+   * the agent once as labelled context in front of the next message a person
+   * sends it (typed, spoken, from Annex); they start no turn and answer
+   * nothing.
    */
-  addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
+  addVoiceNote(kind: 'said' | 'heard', text: string, call?: VoiceCallRef): Promise<void>;
   /**
    * Whether anything waits on a person: 'dispatcher' when either Dispatcher
    * agent asked (its permission or question, a grant or remote approval it
@@ -77,9 +84,6 @@ export interface VoiceDispatcherPort {
   onDispatcherEvent(listener: (event: ChatEvent, role: DispatcherRole) => void): () => void;
 }
 
-export const VOICE_NOTE_CODES = { said: 'voice_reply', heard: 'voice_heard' } as const;
-const NOTE_PREFIX = { said: 'Voice: ', heard: 'You (spoken): ' } as const;
-const NOTE_MAX_CHARS = 4_000;
 /**
  * Message sources that can be the person's own, so a turn carrying one is
  * never news. 'user', 'voice' and 'annex' always are. A mission is theirs
@@ -134,16 +138,14 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
-    async addVoiceNote(kind, text) {
+    async addVoiceNote(kind, text, call) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       const said = kind === 'said';
-      // Kept for the next message a person sends the chat, as labelled context: a notice never reaches the agent.
-      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text.slice(0, NOTE_MAX_CHARS));
-      await runtime?.addNotice?.({
-        level: 'info',
-        code: said ? VOICE_NOTE_CODES.said : VOICE_NOTE_CODES.heard,
-        message: `${said ? NOTE_PREFIX.said : NOTE_PREFIX.heard}${text.slice(0, NOTE_MAX_CHARS)}`,
-      });
+      // Kept, whole, for the next message a person sends the chat, as labelled
+      // context. Nothing is posted in the chat: the call screen shows the live
+      // transcript, and the call log's card follows the call. The header names
+      // the memory page the call log keeps it on (calls/…, by its id and start).
+      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text, call ? callLogPage(call) : undefined);
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();

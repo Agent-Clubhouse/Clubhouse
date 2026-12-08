@@ -44,8 +44,11 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/dispatcher/dispatcher-service',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
+  // callLogPage only: the memory page a call's log is kept on, named in the transcript header.
+  'src/main/services/dispatcher/dispatcher-memory-calls',
 ]);
 const PORT_ONLY = new Set([
+  'src/main/services/dispatcher/dispatcher-memory-calls',
   'src/main/services/agent-runtime/checkpoint-tracker',
   'src/main/services/person-waiting',
   'src/main/services/agent-runtime',
@@ -130,7 +133,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
-  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
+  [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
 };
 

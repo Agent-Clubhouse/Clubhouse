@@ -59,7 +59,10 @@ function MaintenanceDialog({ machine, projectId, computer, mode, onDismiss }: {
     const request = pending && submitted ? submitted : { operation: (mode === 'reset' ? 'reset' : 'save-defaults') as ProjectManagementOperation, input: { projectId, operationId: crypto.randomUUID(), ...(mode === 'reset' ? { confirmName: confirmation, expectedDigest: reset?.digest } : { patch }) } };
     setSubmitted(request); setBusy(true);
     try { setResult(await window.clubhouse.annexClient.projectManagement(machine, request.operation, request.input)); }
-    catch { setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Reload before retrying.` }); }
+    catch {
+      // telemetry-exempt: reset and defaults save share this catch, which cannot tell whether the host applied the request; the dialog shows "No confirmed result" but does not force a reload before another send.
+      setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Reload before retrying.` });
+    }
     finally { setBusy(false); }
   };
   const locked = busy || pending || done;
