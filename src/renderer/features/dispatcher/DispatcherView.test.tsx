@@ -6,7 +6,15 @@ vi.mock('../agents/chat/AgentRuntimePane', () => ({
 }));
 vi.mock('../agents/AgentTerminal', () => ({ AgentTerminal: () => null }));
 vi.mock('./DispatcherSetup', () => ({ DispatcherSetup: () => <div data-testid="dispatcher-setup-stub" /> }));
-vi.mock('./voice/VoiceControls', () => ({ VoiceControls: () => <div data-testid="voice-controls-stub" /> }));
+vi.mock('./voice/VoiceControls', () => ({
+  // The stub raises and drops the call screen the way VoiceControls tells the view.
+  VoiceControls: ({ onScreenChange }: { onScreenChange?: (up: boolean) => void }) => (
+    <div data-testid="voice-controls-stub">
+      <button type="button" data-testid="stub-screen-up" onClick={() => onScreenChange?.(true)} />
+      <button type="button" data-testid="stub-screen-down" onClick={() => onScreenChange?.(false)} />
+    </div>
+  ),
+}));
 
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent } from '../../../shared/types';
@@ -172,6 +180,19 @@ describe('DispatcherView Inspect tab (#3912)', () => {
     expect(screen.getByTestId('dispatcher-chat-panel').contains(voice)).toBe(false);
     expect(screen.getByRole('tablist').parentElement?.contains(voice) ?? false).toBe(false);
     expect(voice.closest('.hidden')).toBeNull();
+  });
+
+  it('makes the chat behind the voice call screen inert while it is up, and only then', async () => {
+    await renderSettled(<DispatcherView />);
+    const behind = screen.getByTestId('dispatcher-behind-call');
+    expect(behind.contains(screen.getByTestId('runtime-pane'))).toBe(true);
+    expect(behind.hasAttribute('inert')).toBe(false);
+    await act(async () => { fireEvent.click(screen.getByTestId('stub-screen-up')); });
+    expect(behind.hasAttribute('inert')).toBe(true);
+    // Voice itself (where the call screen lives) is never inside what goes inert.
+    expect(behind.contains(screen.getByTestId('voice-controls-stub'))).toBe(false);
+    await act(async () => { fireEvent.click(screen.getByTestId('stub-screen-down')); });
+    expect(behind.hasAttribute('inert')).toBe(false);
   });
 
   it('drops the tab and the inspector when debug is turned off, and comes back on Chat', async () => {

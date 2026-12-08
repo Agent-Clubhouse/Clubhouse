@@ -8,9 +8,11 @@
  *   recording sent files (chat-sent-files) and clearing an agent's chain
  *   (app-event-bus);
  * - 'voice' is compared only to display it (message-routing shows the words
- *   as the person's), to match it (the bridge finds its own message) or to
- *   refuse it (a helper's question; news on a voice call). None grants
- *   anything.
+ *   as the person's; the call screen lists them in its transcript), to match
+ *   it (the bridge finds its own message) or to
+ *   refuse it (a helper's question; news on a voice call), or to put the
+ *   voice call transcript as context in front of a person's message. None
+ *   grants anything.
  *
  * A new comparison fails this test until it is reviewed and added. If it
  * trusts 'user', decide whether 'voice' must stay out (it almost always must).
@@ -48,6 +50,13 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/voice/dispatcher-port.ts has annex': 1,
   'src/main/services/voice/dispatcher-port.ts has mission': 1,
   'src/main/services/voice/dispatcher-port.ts has shoulder_tap': 1,
+  // Context only: the voice call transcript goes in front of a message the person sent anyway (the same list
+  // as the port's). It never starts a turn, is held while a permission or question waits, and grants nothing.
+  'src/main/services/agent-runtime/voice-call-transcript.ts has user': 1,
+  'src/main/services/agent-runtime/voice-call-transcript.ts has voice': 1,
+  'src/main/services/agent-runtime/voice-call-transcript.ts has annex': 1,
+  'src/main/services/agent-runtime/voice-call-transcript.ts has mission': 1,
+  'src/main/services/agent-runtime/voice-call-transcript.ts has shoulder_tap': 1,
   'src/main/services/app-event-bus.ts === annex': 1,
   // Display only: who a message reads as from. Grants nothing.
   'src/shared/chat/message-routing.ts === user': 1,
@@ -58,6 +67,8 @@ const REVIEWED: Record<string, number> = {
   'src/shared/chat/message-routing.ts === group_project': 2,
   'src/shared/chat/message-routing.ts === shoulder_tap': 1,
   'src/shared/chat/message-routing.ts === mission': 1,
+  // Display only: the voice call screen lists this call's spoken messages in its transcript. Grants nothing.
+  'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice': 1,
   // MCP notices batch together; nothing about the person.
   'src/main/services/agent-runtime/chat-runtime.ts === mcp': 2,
   // Not message sources: sound packs, agent-default provenance and library asset sources.
@@ -195,9 +206,11 @@ describe('message-source gates', () => {
     }
     expect(found).toEqual(REVIEWED);
     expect(Object.keys(found).filter((k) => / voice$/.test(k)).sort()).toEqual([
+      'src/main/services/agent-runtime/voice-call-transcript.ts has voice',
       'src/main/services/clubhouse-mcp/tools/helper-question-tools.ts === voice',
       'src/main/services/voice/dispatcher-bridge.ts !== voice',
       'src/main/services/voice/dispatcher-port.ts has voice',
+      'src/renderer/features/dispatcher/voice/voice-transcript.ts === voice',
       'src/shared/chat/message-routing.ts === voice',
     ]);
   }, 20_000); // parses and lints every candidate source file in one ESLint run

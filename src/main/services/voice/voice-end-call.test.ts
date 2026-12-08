@@ -216,6 +216,7 @@ describe('inside the voice boundary', () => {
   function spyPort(): VoiceDispatcherPort & Record<string, ReturnType<typeof vi.fn>> {
     return {
       available: vi.fn(() => true),
+      displayName: vi.fn(() => 'Juniper'),
       sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),

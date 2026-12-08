@@ -1,6 +1,6 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
-import type { VoiceKeyStatus, VoiceMediaOffer, VoiceMicStatus, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceUsageToday } from '../shared/voice';
+import { isVoiceModeChanged, type VoiceKeyStatus, type VoiceMediaOffer, type VoiceMicStatus, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult, type VoiceUsageToday } from '../shared/voice';
 
 /**
  * Experimental voice with the Dispatcher. No call takes or returns a key: a
@@ -35,6 +35,14 @@ export const voice = {
       const listener = (_event: IpcRendererEvent, ended: VoiceSessionEnded) => callback(ended);
       ipcRenderer.on(IPC.VOICE.SESSION_ENDED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.SESSION_ENDED, listener); };
+    },
+    /** This window's live session moved between active and standby. Anything malformed is dropped. */
+    onModeChanged: (callback: (changed: VoiceModeChanged) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, changed: unknown) => {
+        if (isVoiceModeChanged(changed)) callback({ sessionId: changed.sessionId, mode: changed.mode });
+      };
+      ipcRenderer.on(IPC.VOICE.MODE_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.MODE_CHANGED, listener); };
     },
     /** The voice flag was saved, in any window. */
     onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {

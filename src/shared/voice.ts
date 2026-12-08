@@ -104,7 +104,7 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
   standbyPerMin: 0.02,
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
-  delegationInstruction: 'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
+  delegationInstruction: 'For anything about their projects, agents or work, delegate to the client, then speak what comes back briefly, as your own answer.',
   // GPT-Live documents no way to speak with no delegation open (live-delegation and
   // live-conversations guides, read 2026-12-07).
   supportsAnnounce: false,
@@ -225,4 +225,20 @@ export function isVoiceSessionEnded(value: unknown): value is VoiceSessionEnded 
   if (!value || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
   return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_END_REASONS as readonly unknown[]).includes(v.reason);
+}
+
+/** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */
+export const VOICE_MODES = ['active', 'standby'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/** Sent to the window that started a session when the backend moves it between active and standby. */
+export interface VoiceModeChanged {
+  sessionId: string;
+  mode: VoiceMode;
+}
+
+export function isVoiceModeChanged(value: unknown): value is VoiceModeChanged {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_MODES as readonly unknown[]).includes(v.mode);
 }
