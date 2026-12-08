@@ -12,6 +12,9 @@ import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
 import { useDispatcherStore } from '../dispatcherStore';
+import { useChatStore } from '../../../stores/chatStore';
+import type { ChatEvent } from '../../../../shared/chat';
+import { groupChatItems } from '../group-chat';
 import { VoiceControls } from './VoiceControls';
 import { VoiceCallHost } from './VoiceCallHost';
 import { VoiceCallButton } from './VoiceCallButton';
@@ -189,6 +192,35 @@ describe('the composer call button (#5161)', () => {
 });
 
 describe('the window\'s voice call', () => {
+  it('shows successive chat replies during a call, after switching views, and on its ended screen', async () => {
+    useChatStore.getState().reset(CHAT);
+    useChatStore.setState((s) => ({ loaded: { ...s.loaded, [CHAT]: true } }));
+    render(<App />);
+    await talk();
+    let seq = 0;
+    const emit = (type: ChatEvent['type'], data: unknown) => act(() => {
+      useChatStore.getState().applyEvent({ v: 2, agentId: CHAT, sessionId: 'call-chat', seq: ++seq, ts: Date.now() + 1, type, data } as ChatEvent);
+    });
+    emit('user_message', { messageId: 'spoken', source: 'voice', delivery: 'prompt', content: [{ type: 'text', text: 'Check the build' }] });
+    emit('agent_message', { messageId: 'first', text: 'Checking the build.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('Checking the build.');
+    emit('user_message', { messageId: 'news', source: 'mcp', delivery: 'prompt', content: [{ type: 'text', text: '[FROM:Clubhouse] News for the user. Tell them in your own words.' }] });
+    emit('agent_message_chunk', { messageId: 'second', text: 'The build ' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build');
+    emit('agent_message', { messageId: 'second', text: 'The build passed.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    expect(screen.getByTestId('voice-call-transcript')).not.toHaveTextContent('News for the user');
+    fireEvent.click(screen.getByTestId('navigate'));
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
+    expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
+    useChatStore.getState().reset(CHAT);
+  });
+
   it('asks for the microphone only after the call button, and sends main only the offer', async () => {
     render(<App />);
     await screen.findByTestId('voice-call-button');
