@@ -4,9 +4,8 @@
  * - send what the person said to the Dispatcher's chat agent, as an ordinary
  *   chat message with source 'voice' (the same runtime.sendMessage the
  *   composer uses, never 'user');
- * - write what the voice model said, and the person's words that went to
- *   nobody, into that chat as display-only notices, and keep them as context
- *   for the next message a person sends the chat (it sends nothing itself);
+ * - accept live display notes without forwarding them to the chat model;
+ *   the call log supplies a summary and saved transcript pointer at call end;
  * - say whether anything is waiting on a person (a permission or question in
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
@@ -24,7 +23,6 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
-import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import { personWaitingCount } from '../person-waiting';
 
 /** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
@@ -148,14 +146,8 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
-    async addVoiceNote(kind, text, call) {
-      const runtime = chatRuntime(getDispatcherChatAgentId());
-      const said = kind === 'said';
-      // Kept, whole, for the next message a person sends the chat, as labelled
-      // context. Nothing is posted in the chat: the call screen shows the live
-      // transcript, and the call log's card follows the call. The header names
-      // the memory page the call log keeps it on (calls/…, by its id and start).
-      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text, call ? callLogPage(call) : undefined);
+    async addVoiceNote() {
+      // Live call talk stays with voice. The call log supplies call-end context.
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();

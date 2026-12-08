@@ -233,7 +233,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/DeleteGroupProjectDialog.tsx","sha256":"1253cfdb152b3e4829e9244a7f69ae4b7ef9c23f4c40227a4ea1e80b2e3e3bc2"},
     {"file":"src/renderer/features/settings/DeveloperTelemetrySection.tsx","sha256":"66cafa57ab74ab12f12a3aeb3adc634f5c0001fee92f309e5703ad53cabfcdd1"},
     {"file":"src/renderer/features/settings/DispatcherConnectedAgents.tsx","sha256":"615438cf61521112cee8c74880608bbca1e08d5f6e98079cfcba604666f83e0b"},
-    {"file":"src/renderer/features/settings/DispatcherLeadSection.tsx","sha256":"a988416dcfa4fd9df57ffb9b1b788243a7f98a6cf670e9031bccb262a01c295c"},
+    {"file":"src/renderer/features/settings/DispatcherLeadSection.tsx","sha256":"1e814dd902225afeca0dfac644b2995fa062697d07784d5ef1a73d70fc988540"},
     {"file":"src/renderer/features/settings/DispatcherSettingsView.tsx","sha256":"860d2d887ea2761a2c9eac1e93c8571add96b8ed558bdb0fa58a422de75130cf"},
     {"file":"src/renderer/features/settings/DispatcherVoiceSection.tsx","sha256":"c92e10b919e68fc623f0a9c72459927adddb3a69b142346fb1fcf10c371f73c6"},
     {"file":"src/renderer/features/settings/DisplaySettingsView.tsx","sha256":"0110984023c1d417d6fe15d5dfba33d41b331ff5a677efd5ad2ec0be0dd81188"},

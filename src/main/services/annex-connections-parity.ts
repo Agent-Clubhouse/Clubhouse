@@ -45,6 +45,12 @@ import {
   isValidSaveGuidanceRequest,
   isValidToolNameList,
   isValidUnbindCause,
+  SET_TOOLS_ENABLE_UNAVAILABLE,
+  SET_TOOLS_ENABLE_UNAVAILABLE_MESSAGE,
+  SET_TOOLS_KEPT_OFF_MESSAGE,
+  SET_TOOLS_REFUSED,
+  SET_TOOLS_UNCONFIRMED,
+  SET_TOOLS_UNKNOWN_MESSAGE,
   type RemoteAgentNavigationConfig,
   type RemoteAgentNavigationProject,
   type RemoteAgentNavigationTarget,
@@ -60,6 +66,9 @@ import { ConnectionsAuthorizationRevokedError, isConnectionsAuthRevokedError } f
 import { addCardConnection, listConnectionPickerTargets } from './connection-card';
 import {
   applyConnectionTools,
+  copyMemberToolState,
+  MemberEnableUnavailableError,
+  type CopyMemberToolState,
   makeTwoWay,
   removeSourceAcrossMachines,
   setLocalWake,
@@ -81,7 +90,9 @@ import {
 import { isRemovalUnsaved, listDispatcherLinksForUser } from './dispatcher-connections';
 import { federationDirection } from './dispatcher-federation-policy';
 import { bindToGroupProject } from './group-project-bind';
+import { GroupProjectHostError } from './group-project-host';
 import { excludeMember, isMembershipManaged } from './group-project-membership';
+import { appLog } from './log-service';
 import { ORCHESTRATOR_CONNECTION_SOURCE_ID } from './orchestrator-connections';
 import {
   clearBindingRemovedByUser,
@@ -127,8 +138,9 @@ export interface AnnexConnectionsParityDeps {
     agentId: string,
     targetId: string,
     disabledTools: string[],
-    options: { restore?: boolean; start?: boolean; precondition?: ConnectionCommitPrecondition },
+    options: { restore?: boolean; start?: boolean; precondition?: ConnectionCommitPrecondition; turnOn?: string[]; refuseUnappliedEnable?: boolean; queuedAs?: (operationId: string) => void },
   ) => Promise<string[]>;
+  copyMemberToolState: typeof copyMemberToolState;
   setLocalWake: (fromAgentId: string, toAgentId: string, on: boolean, precondition?: ConnectionCommitPrecondition) => Promise<void>;
   removeConnectionSource: (
     agentId: string,
@@ -206,6 +218,7 @@ function getDefaultDeps(): AnnexConnectionsParityDeps {
       precondition ? makeTwoWay(fromAgentId, toAgentId, precondition) : makeTwoWay(fromAgentId, toAgentId)
     ),
     applyConnectionTools: (agentId, targetId, disabledTools, options) => applyConnectionTools(agentId, targetId, disabledTools, options),
+    copyMemberToolState: (agentId, targetId) => copyMemberToolState(agentId, targetId),
     setLocalWake: (fromAgentId, toAgentId, on, precondition) => (
       precondition ? setLocalWake(fromAgentId, toAgentId, on, precondition) : setLocalWake(fromAgentId, toAgentId, on)
     ),
@@ -246,6 +259,37 @@ const committedChanged = (): ConnectionsParityReply => ({
   status: 409,
   body: { error: 'connections_committed_connection_changed', committed: true },
 });
+
+/** Fixed text per kind of failure; nothing the group project's computer wrote is passed on. */
+const COPY_CHANGE_MESSAGES: Partial<Record<GroupProjectHostError['code'], string>> = {
+  refused: 'The group project’s computer didn’t take this change.',
+  read_only: 'This group project is read-only on that computer.',
+  queue_full: 'Too many changes are already waiting for the group project’s computer.',
+};
+
+/**
+ * A change from a copy that didn't answer: what is off now, and which change it
+ * was. Only an error saying it wasn't saved is a refusal; any other leaves the
+ * outcome unknown. `state` is missing when it couldn't be read, or the
+ * connection is gone. `operationId`: the change, once it was saved to send.
+ */
+function copyChangeReply(err: unknown, state: CopyMemberToolState | undefined, operationId: string | undefined): ConnectionsParityReply {
+  const code = err instanceof GroupProjectHostError ? err.code : undefined;
+  const unknown = !code || code === 'outcome_unknown';
+  // The unknown outcome's own text is this app's, saying what is and isn't known.
+  const said = unknown
+    ? code ? (err as Error).message : SET_TOOLS_UNKNOWN_MESSAGE
+    : COPY_CHANGE_MESSAGES[code] ?? 'Could not update connection tools.';
+  return {
+    status: 409,
+    body: {
+      error: unknown ? SET_TOOLS_UNCONFIRMED : SET_TOOLS_REFUSED,
+      message: state?.keptOff.length ? `${said} ${SET_TOOLS_KEPT_OFF_MESSAGE}` : said,
+      ...(state && { disabledTools: state.disabledTools, keptOff: state.keptOff }),
+      ...(operationId && { operationId }),
+    },
+  };
+}
 
 function redactText(input: string): string {
   return createDiagRedactor({ homeDir: os.homedir() }).text(input);
@@ -619,12 +663,14 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
     if (!isValidConnectionId(body.agentId)) return refuse(400, 'invalid_agent_id');
     if (!isValidConnectionAddress(body.targetId)) return refuse(400, 'invalid_target_id');
     if (!isValidToolNameList(body.disabledTools)) return refuse(400, 'invalid_disabled_tools');
-    let opts: { restore?: boolean; start?: boolean } = {};
+    let opts: { restore?: boolean; start?: boolean; turnOn?: string[] } = {};
     if (body.options !== undefined) {
-      if (!isPlainObject(body.options) || !hasOnlyKeys(body.options, ['restore', 'start'])) return refuse(400, 'invalid_options');
+      if (!isPlainObject(body.options) || !hasOnlyKeys(body.options, ['restore', 'start', 'turnOn'])) return refuse(400, 'invalid_options');
       if (body.options.restore !== undefined && typeof body.options.restore !== 'boolean') return refuse(400, 'invalid_options');
       if (body.options.start !== undefined && typeof body.options.start !== 'boolean') return refuse(400, 'invalid_options');
-      opts = { restore: body.options.restore === true, start: body.options.start === true };
+      const turnOn = body.options.turnOn;
+      if (turnOn !== undefined && !isValidToolNameList(turnOn)) return refuse(400, 'invalid_options');
+      opts = { restore: body.options.restore === true, start: body.options.start === true, ...(isValidToolNameList(turnOn) && { turnOn }) };
     }
     if (isPluginBinding(body.agentId, body.targetId)) return refuse(403, 'plugin_binding_forbidden');
     if (!authorized()) return revoked();
@@ -638,24 +684,55 @@ export function createAnnexConnectionsParityHost(deps: AnnexConnectionsParityDep
       audited = true;
       deps.auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId);
     };
+    const targetId = body.targetId;
+    const memberState = async (): Promise<CopyMemberToolState | 'unreadable' | undefined> => {
+      try {
+        return await deps.copyMemberToolState(agentId, targetId);
+      } catch (err) {
+        // telemetry-exempt: logged; the reply then claims nothing it couldn't read
+        appLog('core:annex', 'warn', 'Could not read a member’s tool switches for a reply', { meta: { agentId, error: err instanceof Error ? err.message : String(err) } });
+        return 'unreadable';
+      }
+    };
+    // This request's change, if it now waits for a copy's host. Said even if the connection is gone since.
+    let queuedId: string | undefined;
+    const pending = () => (queuedId ? { waitingForHost: true as const, operationId: queuedId } : {});
     try {
-      await deps.applyConnectionTools(body.agentId, body.targetId, body.disabledTools, {
+      await deps.applyConnectionTools(agentId, targetId, body.disabledTools, {
         restore: opts.restore === true,
         start: opts.start === true,
         precondition,
+        refuseUnappliedEnable: true,
+        queuedAs: (operationId) => { queuedId = operationId; },
+        ...(opts.turnOn && { turnOn: opts.turnOn }),
       });
       committed = true;
       audit();
       if (!authorized()) return committedChanged();
-      return { status: 200, body: { ok: true } };
+      const state = await memberState();
+      if (!authorized()) return committedChanged();
+      if (state === 'unreadable') return { status: 200, body: { ok: true, unconfirmed: true, ...pending() } };
+      if (!state) return { status: 200, body: { ok: true, ...pending() } };
+      const { keptOff: _kept, ...reply } = state;
+      return { status: 200, body: { ok: true, ...reply, ...pending() } };
     } catch (err) {
       // telemetry-exempt: structured 409 refusal returned to the authenticated caller.
       if (committed) audit();
       if (isConnectionsAuthRevokedError(err) || !authorized()) {
         return committed ? committedChanged() : revoked();
       }
+      if (err instanceof MemberEnableUnavailableError) {
+        return { status: 409, body: { error: SET_TOOLS_ENABLE_UNAVAILABLE, message: SET_TOOLS_ENABLE_UNAVAILABLE_MESSAGE } };
+      }
+      const state = await memberState();
+      if (!authorized()) return committed ? committedChanged() : revoked();
+      // By the error and the change it names, never by whether the connection is still there.
+      const operationId = (err as { operationId?: string } | undefined)?.operationId ?? queuedId;
+      if (operationId || state || (err instanceof GroupProjectHostError && err.code === 'outcome_unknown')) {
+        return copyChangeReply(err, state === 'unreadable' ? undefined : state, operationId);
+      }
       const message = err instanceof Error ? redactText(err.message) : 'Could not update connection tools.';
-      return { status: 409, body: { error: 'set_disabled_tools_refused', message } };
+      return { status: 409, body: { error: SET_TOOLS_REFUSED, message } };
     }
   }
 

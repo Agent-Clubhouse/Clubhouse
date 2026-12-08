@@ -84,6 +84,52 @@ describe('selected computer app settings', () => {
     expect(window.clubhouse.annexClient.getAppSettings).toHaveBeenCalledTimes(2);
     expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledOnce();
   });
+  it.each([
+    ['committed', 'app_settings_committed_connection_changed', 'The change was saved on Computer A, then its connection changed. Current settings could not be read; reload to inspect them.'],
+    ['unconfirmed', 'synthetic missing reply', 'The change on Computer A was not confirmed and its current settings could not be read. Reload before trying again.'],
+  ] as const)('withholds previous controls after a %s save and rejected read-back until Reload succeeds, without repeating the write', async (_status, failure, notice) => {
+    const update: RemoteAppSetting = { key: 'update.autoUpdate', revision: 'c'.repeat(64), stored: true, effective: true, source: 'saved', writable: true };
+    const runtime: RemoteAppSetting = { key: 'chatRuntime.codex-cli', revision: 'd'.repeat(64), stored: 'chat', effective: 'chat', source: 'saved', writable: true };
+    const previous: RemoteAppSettings = { ...settings(), catalog: [update, runtime] };
+    const reloaded: RemoteAppSettings = { ...settings('b', false), catalog: [
+      { ...update, revision: 'e'.repeat(64), stored: false, effective: false },
+      { ...runtime, revision: 'f'.repeat(64), stored: 'terminal', effective: 'terminal' },
+    ] };
+    vi.mocked(window.clubhouse.annexClient.getAppSettings)
+      .mockResolvedValueOnce(previous)
+      .mockRejectedValueOnce(new Error('synthetic host read-back unavailable'))
+      .mockResolvedValueOnce(reloaded);
+    vi.mocked(window.clubhouse.annexClient.patchAppSettings).mockRejectedValueOnce(new Error(failure));
+
+    render(<RemoteAppSettingsPanel />); choose('host-a');
+    const toggle = await screen.findByRole('switch', { name: 'Automatic updates on Computer A' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('combobox', { name: 'Codex CLI view on Computer A' })).toHaveValue('chat');
+    expect(window.clubhouse.annexClient.patchAppSettings).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+
+    expect(await screen.findByText(notice)).toHaveAttribute('role', 'alert');
+    expect(screen.queryByRole('switch', { name: 'Automatic updates on Computer A' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Codex CLI view on Computer A' })).not.toBeInTheDocument();
+    expect(vi.mocked(window.clubhouse.annexClient.getAppSettings).mock.calls).toEqual([['host-a'], ['host-a']]);
+    expect(vi.mocked(window.clubhouse.annexClient.patchAppSettings).mock.calls).toEqual([[
+      'host-a', { version: 1, expectedRevision: 'c'.repeat(64), key: 'update.autoUpdate', value: false },
+    ]]);
+
+    const reload = screen.getByRole('button', { name: 'Reload Computer A settings' });
+    expect(reload).toBeEnabled();
+    fireEvent.click(reload);
+    const restoredToggle = await screen.findByRole('switch', { name: 'Automatic updates on Computer A' });
+    expect(restoredToggle).toBeEnabled();
+    expect(restoredToggle).toHaveAttribute('aria-checked', 'false');
+    const restoredRuntime = screen.getByRole('combobox', { name: 'Codex CLI view on Computer A' });
+    expect(restoredRuntime).toBeEnabled();
+    expect(restoredRuntime).toHaveValue('terminal');
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    expect(vi.mocked(window.clubhouse.annexClient.getAppSettings).mock.calls).toEqual([['host-a'], ['host-a'], ['host-a']]);
+    expect(window.clubhouse.annexClient.patchAppSettings).toHaveBeenCalledOnce();
+    expect(window.clubhouse.app.saveExperimentalSettings).not.toHaveBeenCalled();
+  });
   it('explains the effect of a saved remote flag on the host’s open views per row', async () => {
     vi.mocked(window.clubhouse.annexClient.getAppSettings).mockResolvedValue({ ...settings(), catalog: [{ key: 'experimental.dispatcherDebug', revision: 'a'.repeat(64), stored: true, effective: true, source: 'saved', writable: true }] });
     render(<RemoteAppSettingsPanel />); choose('host-a');

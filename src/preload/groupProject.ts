@@ -25,7 +25,7 @@ export const groupProject = {
     ipcRenderer.invoke(IPC.GROUP_PROJECT.CREATE_ON_HOST, host, name, options, retryOf),
   get: (id: string): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.GET, id),
-  update: (id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }): Promise<unknown> =>
+  update: (id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }): Promise<unknown> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.UPDATE, id, fields),
   previewDelete: (id: string): Promise<GroupProjectDeleteImpact> =>
     ipcRenderer.invoke(IPC.GROUP_PROJECT.PREVIEW_DELETE, id),
