@@ -20,7 +20,7 @@ const NAMES = ['Juniper', '', '  ', DEFAULT_DISPATCHER_NAME, DISPATCHER_CONTROLL
 
 /** Every exported line the bridge can speak, and every progress line. */
 function cannedLines(): string[] {
-  const lines = Object.values(bridge).filter((v): v is string => typeof v === 'string');
+  const lines = (Object.values(bridge) as unknown[]).filter((v): v is string => typeof v === 'string');
   return [...lines, ...Object.values(bridge.PROGRESS_LINES)];
 }
 
