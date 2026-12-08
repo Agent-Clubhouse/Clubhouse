@@ -1,0 +1,93 @@
+/**
+ * The /api/v1/mobile/voice routes (docs/contracts/voice-broker-v1.md §2),
+ * mapped onto broker calls and back. Pure: the Annex server authenticates the
+ * request, names the caller from its own pairing record (never the body or
+ * path), caps the body before it is parsed and sends the answer; this module
+ * only says which broker call a route is and what goes back. Nothing here
+ * loads the voice stack, so the server can import it eagerly.
+ */
+import type { AnnexVoiceBroker } from './annex-voice-broker';
+import { voiceBrokerRefusal, type VoiceBrokerCaller, type VoiceBrokerRefusal } from '../../shared/voice-broker';
+
+/** The route patterns, one per method and path, as the server's route table registers them. */
+export const VOICE_ROUTES = {
+  start: { method: 'POST', pattern: /^\/api\/v1\/mobile\/voice\/session$/ },
+  hangUp: { method: 'DELETE', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)$/ },
+  renegotiate: { method: 'PUT', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/offer$/ },
+  summary: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/summary$/ },
+  transcript: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/session\/([^/?#]+)\/transcript(\?.*)?$/ },
+  catalog: { method: 'GET', pattern: /^\/api\/v1\/mobile\/voice\/catalog$/ },
+} as const;
+
+export type VoiceRouteKind = keyof typeof VOICE_ROUTES;
+
+/** The routes that take a JSON body: POST /session and PUT …/offer. */
+export function voiceRouteTakesBody(kind: VoiceRouteKind): boolean {
+  return kind === 'start' || kind === 'renegotiate';
+}
+
+/** A body's cap, checked before it is parsed. An offer is at most 65,536 UTF-16 units of ASCII SDP; the rest is small. */
+export const VOICE_BODY_MAX_BYTES = 128 * 1024;
+
+/** An HTTP answer: status, JSON body, and Retry-After (seconds) when the broker gave one. */
+export interface VoiceHttpAnswer {
+  status: number;
+  body: unknown;
+  retryAfter?: number;
+}
+
+function answerOf(result: { status: number; body: unknown }): VoiceHttpAnswer {
+  const refusal = result.status !== 200 ? result.body as Partial<VoiceBrokerRefusal> : null;
+  const retryAfter = refusal && typeof refusal.retryAfter === 'number' ? refusal.retryAfter : undefined;
+  return { status: result.status, body: result.body, ...(retryAfter !== undefined && { retryAfter }) };
+}
+
+/** What every voice route answers a device with no current pairing, before anything else is read or asked. */
+export function notPairedAnswer(): VoiceHttpAnswer {
+  return answerOf(voiceBrokerRefusal('not_paired'));
+}
+
+/** What a body that isn't JSON gets, in the broker's own refusal form. */
+export function badRequestAnswer(): VoiceHttpAnswer {
+  return answerOf(voiceBrokerRefusal('bad_request'));
+}
+
+/**
+ * One voice route's answer. `caller` is null when the request's device has no
+ * current pairing: every route, the catalog included, is refused before the
+ * broker or the provider list is asked anything. `match` is the route
+ * pattern's match on the URL; `body` the parsed JSON for routes that take one.
+ */
+export async function answerVoiceRoute(
+  broker: () => AnnexVoiceBroker,
+  caller: VoiceBrokerCaller | null,
+  kind: VoiceRouteKind,
+  url: string,
+  match: RegExpMatchArray,
+  body?: unknown,
+): Promise<VoiceHttpAnswer> {
+  if (!caller) return notPairedAnswer();
+  // The path id is passed on as it is: the broker answers an id that isn't one of its own as session_gone.
+  const sessionId = match[1];
+  switch (kind) {
+    case 'start': return answerOf(await broker().start(caller, body));
+    case 'renegotiate': {
+      const fields = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
+      return answerOf(await broker().renegotiate(caller, { sessionId, offerSdp: fields.offerSdp }));
+    }
+    case 'hangUp': return answerOf(await broker().hangUp(caller, { sessionId }));
+    case 'summary': return answerOf(await broker().summary(caller, { sessionId }));
+    case 'transcript': {
+      const cursor = new URL(url, 'http://annex').searchParams.get('cursor');
+      return answerOf(await broker().transcript(caller, { sessionId, ...(cursor !== null && { cursor }) }));
+    }
+    case 'catalog': {
+      const availability = broker().availability(caller);
+      // A refusal (not paired by now) goes out whole, with no providers.
+      if (availability.status !== 200) return answerOf(availability);
+      // The provider list is the desktop voice catalog's. Until it is on this host the list is empty, and
+      // callers read the availability block only (contract §10).
+      return { status: 200, body: { providers: [], availability: availability.body } };
+    }
+  }
+}

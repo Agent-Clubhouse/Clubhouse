@@ -339,6 +339,8 @@ import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-t
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
+import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { isVoiceBrokerHeartbeat, type VoiceBrokerAuth, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
 import { createAnnexAgentIcons } from './annex-agent-icon-host';
@@ -537,6 +539,107 @@ function admittedPairingCurrent(ws: WebSocket): boolean {
   const admittedUnder = wsPeerIncarnations.get(ws);
   return !fingerprint || !admittedUnder || admittedUnder === pairingIncarnationNow(fingerprint);
 }
+
+// --- Voice broker (docs/contracts/voice-broker-v1.md) ---------------------------------------------
+// A caller is its device (identity fingerprint) and the pairing in effect for it, both from this
+// server's own authentication and pairing record: never the body or path. The principal it was last
+// authorized as is kept by that binding, so the broker's every check asks the authorizer again.
+
+/** The host's voice module, once a caller has used a voice route (nothing of voice loads before). */
+let voiceHost: typeof import('./annex-voice-host') | null = null;
+const voicePrincipals = new Map<string, AnnexPrincipal>();
+const voiceBindingKey = (caller: VoiceBrokerCaller) => `${caller.deviceId}\n${caller.pairingIncarnation}`;
+
+/** The voice caller for an authorized principal: null when its device has no pairing in effect. */
+function voiceCallerOf(principal: AnnexPrincipal): VoiceBrokerCaller | null {
+  const pairingIncarnation = pairingIncarnationNow(principal.fingerprint);
+  if (!pairingIncarnation) return null;
+  const caller = { deviceId: principal.fingerprint, pairingIncarnation };
+  voicePrincipals.set(voiceBindingKey(caller), principal);
+  return caller;
+}
+
+/** The broker's authorize: that pairing is still the one in effect, and its principal is still allowed now. */
+function authorizeVoiceCaller(caller: VoiceBrokerCaller): VoiceBrokerAuth {
+  if (pairingIncarnationNow(caller.deviceId) !== caller.pairingIncarnation) return 'not_paired';
+  const principal = voicePrincipals.get(voiceBindingKey(caller));
+  if (!principal || isRefusal(reauthorize(principal, authorizerDeps))) return 'not_paired';
+  return 'ok';
+}
+
+/**
+ * The broker's emit: only to that device's event sockets admitted under that same pairing, still
+ * paired now, in the stream's {type, payload} envelope. A pairing that ended (an unpair, then a late
+ * summary_ready) reaches no one.
+ */
+function emitVoiceEvent(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void {
+  if (!wss || pairingIncarnationNow(caller.deviceId) !== caller.pairingIncarnation) return;
+  const frame = JSON.stringify({ type: event.type, payload: event });
+  for (const client of wss.clients) {
+    if (wsPeerFingerprints.get(client) !== caller.deviceId || wsPeerIncarnations.get(client) !== caller.pairingIncarnation) continue;
+    if (!socketStillPaired(client)) continue;
+    safeSend(client, frame);
+  }
+}
+
+async function loadVoiceBroker() {
+  voiceHost ??= await import('./annex-voice-host');
+  return voiceHost.annexVoiceBroker({ authorize: authorizeVoiceCaller, emit: emitVoiceEvent });
+}
+
+/** A voice.heartbeat frame on an event socket: the caller is the socket's own pairing. Never answered. */
+function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
+  const broker = voiceHost?.existingAnnexVoiceBroker();
+  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
+  const fingerprint = wsPeerFingerprints.get(ws);
+  const admittedUnder = wsPeerIncarnations.get(ws);
+  if (!fingerprint || !admittedUnder || admittedUnder !== pairingIncarnationNow(fingerprint)) return;
+  const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
+  if (!auth.ok) return;
+  const caller = { deviceId: fingerprint, pairingIncarnation: admittedUnder };
+  voicePrincipals.set(voiceBindingKey(caller), auth.principal);
+  broker.heartbeat(caller, frame);
+}
+
+/** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
+function voiceDeviceEnded(fingerprint: string): void {
+  for (const key of [...voicePrincipals.keys()]) if (key.startsWith(`${fingerprint}\n`)) voicePrincipals.delete(key);
+  if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
+}
+
+function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (answer.retryAfter !== undefined && !res.headersSent) res.setHeader('Retry-After', String(answer.retryAfter));
+  sendJson(res, answer.status, answer.body);
+}
+
+/**
+ * Every /api/v1/mobile/voice route. A device with no pairing in effect is refused before its body is
+ * read or the broker (or its provider list) is asked anything; a body is capped before it is parsed,
+ * and the caller is checked again once it has arrived.
+ */
+function voiceRouteHandler(kind: VoiceRouteKind) {
+  return async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    const caller = voiceCallerOf(ctx.principal);
+    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
+    let body: unknown;
+    if (voiceRouteTakesBody(kind)) {
+      let raw: string;
+      try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
+        if (isBodyTooLarge(err)) { refuseOversizedBody(ctx.req, ctx.res); return; }
+        sendVoiceAnswer(ctx.res, badRequestAnswer()); return;
+      }
+      const recheck = ctx.reauthorize();
+      if (isRefusal(recheck)) { sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
+      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, badRequestAnswer()); return; }
+    } else {
+      ctx.req.resume();
+    }
+    const broker = await loadVoiceBroker();
+    sendVoiceAnswer(ctx.res, await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body));
+  };
+}
+
 /**
  * Virtual /ws clients serving a reverse subscription (#3613 P4): a member this
  * machine opened a control connection to, receiving this machine's stream over
@@ -11079,6 +11182,7 @@ const ANNEX_HTTP_ROUTE_TABLE: AnnexHttpRoute[] = [
   { method: 'POST', pattern: /^\/api\/v1\/projects\/([^/?]+)\/files\/watches$/, handler: handleFileWatchRoute },
   { method: 'GET', pattern: /^\/api\/v1\/file-watches\/([^/?]+)\/events(?:\?.*)?$/, handler: handleFileWatchRoute },
   { method: 'DELETE', pattern: /^\/api\/v1\/file-watches\/([^/?]+)$/, handler: handleFileWatchRoute },
+  ...(Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).map((kind) => ({ ...VOICE_ROUTES[kind], handler: voiceRouteHandler(kind) })),
 ];
 
 /** The REST route table's methods and patterns (telemetry route templates are checked against it). */
@@ -11575,6 +11679,12 @@ function handleWsMessage(ws: WebSocket, data: string): void {
       rememberAnnexIncidentTrace();
       return safeSend(ws, JSON.stringify({ type: 'telemetry:hello:ack', payload: ack }));
     }), true);
+    return;
+  }
+
+  // The voice broker's heartbeat: the frame is the envelope's payload, the caller this socket's pairing.
+  if (type === 'voice.heartbeat') {
+    voiceHeartbeat(ws, msg.payload);
     return;
   }
 
@@ -13524,6 +13634,7 @@ export function revokePeer(fingerprint: string): boolean {
   loggedRefusals.delete(fingerprint);
   // What it fetched whole was for this pairing: pairing again starts over (#2731).
   forgetReviewedBy(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
@@ -13546,12 +13657,14 @@ export function endConnectionsOfEndedPairing(fingerprint: string, incarnation: s
     // A row that had no saved pairing gaining one ends nothing that was admitted.
     if (!incarnation) return;
     annexControl.closeFor(fingerprint, 'in', true);
+    voiceDeviceEnded(fingerprint);
     endShellsOfPeer(fingerprint, incarnation);
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true, incarnation);
     return;
   }
   if (mobileSessionPeers.has(fingerprint)) return;
   awaitingFirstConnection.delete(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
   networkChannel.closeFor(fingerprint);
@@ -13566,6 +13679,7 @@ export function closeSocketsUnlessController(fingerprint: string): void {
   const peer = findPairedPeer(fingerprint);
   if (annexPeers.controlsThisMachine(peer) && peer!.tlsCertificateFingerprint) return;
   awaitingFirstConnection.delete(fingerprint);
+  voiceDeviceEnded(fingerprint);
   endShellsOfPeer(fingerprint);
   closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
 }
@@ -13580,6 +13694,7 @@ export function revokeAllPeers(): void {
     awaitingFirstConnection.clear();
     loggedRefusals.clear();
     for (const fingerprint of fingerprints) {
+      voiceDeviceEnded(fingerprint);
       endShellsOfPeer(fingerprint);
       closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
       networkChannel.closeFor(fingerprint);

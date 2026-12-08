@@ -1,0 +1,123 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { AnnexVoiceBroker } from './annex-voice-broker';
+import { VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceRouteTakesBody, type VoiceRouteKind } from './annex-voice-routes';
+
+const caller = { deviceId: 'phone-1', pairingIncarnation: 'abc123' };
+
+function fakeBroker(): AnnexVoiceBroker & Record<string, ReturnType<typeof vi.fn>> {
+  return {
+    start: vi.fn(async () => ({ status: 200, body: { sessionId: 'vb_1', answerSdp: 'v=0', expiresAt: 1 } })),
+    renegotiate: vi.fn(async () => ({ status: 501, body: { code: 'renegotiate_unsupported', message: 'no' } })),
+    hangUp: vi.fn(async () => ({ status: 200, body: { ended: true } })),
+    summary: vi.fn(async () => ({ status: 410, body: { code: 'session_gone', message: 'gone' } })),
+    transcript: vi.fn(async () => ({ status: 200, body: { lines: [] } })),
+    availability: vi.fn(() => ({ status: 200, body: { dispatcherId: 'd1', voice: { reasons: [] } } })),
+    heartbeat: vi.fn(),
+    onDeviceRevoked: vi.fn(async () => undefined),
+    onSuspend: vi.fn(async () => undefined),
+    recheck: vi.fn(async () => undefined),
+    dispose: vi.fn(async () => undefined),
+    liveSessionIds: vi.fn(() => []),
+  } as never;
+}
+
+function route(method: string, url: string): { kind: VoiceRouteKind; match: RegExpMatchArray } | null {
+  for (const [kind, r] of Object.entries(VOICE_ROUTES) as Array<[VoiceRouteKind, { method: string; pattern: RegExp }]>) {
+    const match = r.method === method ? url.match(r.pattern) : null;
+    if (match) return { kind, match };
+  }
+  return null;
+}
+
+describe('voice routes', () => {
+  it.each([
+    ['POST', '/api/v1/mobile/voice/session', 'start'],
+    ['DELETE', '/api/v1/mobile/voice/session/vb_0123', 'hangUp'],
+    ['PUT', '/api/v1/mobile/voice/session/vb_0123/offer', 'renegotiate'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/summary', 'summary'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript', 'transcript'],
+    ['GET', '/api/v1/mobile/voice/session/vb_0123/transcript?cursor=abc', 'transcript'],
+    ['GET', '/api/v1/mobile/voice/catalog', 'catalog'],
+  ])('%s %s is %s', (method, url, kind) => {
+    expect(route(method, url)?.kind).toBe(kind);
+  });
+
+  it.each([
+    ['GET', '/api/v1/mobile/voice/session'],
+    ['POST', '/api/v1/mobile/voice/catalog'],
+    ['GET', '/api/v1/mobile/voice/session/a/b/summary'],
+    ['DELETE', '/api/v1/mobile/voice/session/'],
+    ['GET', '/api/v1/mobile/voice/catalog?x=1'],
+    ['POST', '/api/v1/mobile/voice/session?x=1'],
+  ])('%s %s is no voice route', (method, url) => {
+    expect(route(method, url)).toBeNull();
+  });
+
+  it('only start and renegotiate read a body', () => {
+    expect((Object.keys(VOICE_ROUTES) as VoiceRouteKind[]).filter(voiceRouteTakesBody)).toEqual(['start', 'renegotiate']);
+  });
+});
+
+describe('answerVoiceRoute', () => {
+  it('a device with no pairing in effect is refused 401 not_paired on every route, and the broker is never asked', async () => {
+    const broker = fakeBroker();
+    const get = vi.fn(() => broker);
+    for (const kind of Object.keys(VOICE_ROUTES) as VoiceRouteKind[]) {
+      const answer = await answerVoiceRoute(get, null, kind, '/x', ['/x', 'vb_1'] as unknown as RegExpMatchArray, { offerSdp: 'v=0' });
+      expect(answer).toEqual(notPairedAnswer());
+      expect(answer.status).toBe(401);
+    }
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('start passes the body and the caller as they are', async () => {
+    const broker = fakeBroker();
+    const body = { offerSdp: 'v=0', clientSessionId: 'x'.repeat(16), disclosureVersion: 1 };
+    const answer = await answerVoiceRoute(() => broker, caller, 'start', '/api/v1/mobile/voice/session', [''] as unknown as RegExpMatchArray, body);
+    expect(broker.start).toHaveBeenCalledWith(caller, body);
+    expect(answer.status).toBe(200);
+  });
+
+  it('path ids go to the broker as the sessionId; the body never names the session', async () => {
+    const broker = fakeBroker();
+    const url = '/api/v1/mobile/voice/session/vb_9/offer';
+    await answerVoiceRoute(() => broker, caller, 'renegotiate', url, url.match(VOICE_ROUTES.renegotiate.pattern)!, { offerSdp: 'v=0', sessionId: 'vb_other' });
+    expect(broker.renegotiate).toHaveBeenCalledWith(caller, { sessionId: 'vb_9', offerSdp: 'v=0' });
+    const del = '/api/v1/mobile/voice/session/vb_9';
+    await answerVoiceRoute(() => broker, caller, 'hangUp', del, del.match(VOICE_ROUTES.hangUp.pattern)!);
+    expect(broker.hangUp).toHaveBeenCalledWith(caller, { sessionId: 'vb_9' });
+  });
+
+  it('transcript passes a cursor only when there is one', async () => {
+    const broker = fakeBroker();
+    const plain = '/api/v1/mobile/voice/session/vb_9/transcript';
+    await answerVoiceRoute(() => broker, caller, 'transcript', plain, plain.match(VOICE_ROUTES.transcript.pattern)!);
+    expect(broker.transcript).toHaveBeenLastCalledWith(caller, { sessionId: 'vb_9' });
+    const withCursor = `${plain}?cursor=c%2B1`;
+    await answerVoiceRoute(() => broker, caller, 'transcript', withCursor, withCursor.match(VOICE_ROUTES.transcript.pattern)!);
+    expect(broker.transcript).toHaveBeenLastCalledWith(caller, { sessionId: 'vb_9', cursor: 'c+1' });
+  });
+
+  it('a refusal keeps its status and body, and carries Retry-After when the broker gave one', async () => {
+    const broker = fakeBroker();
+    broker.start.mockResolvedValueOnce({ status: 429, body: { code: 'rate_limited', message: 'slow', retryAfter: 42 } });
+    const answer = await answerVoiceRoute(() => broker, caller, 'start', '/', [''] as unknown as RegExpMatchArray, {});
+    expect(answer).toEqual({ status: 429, body: { code: 'rate_limited', message: 'slow', retryAfter: 42 }, retryAfter: 42 });
+    const gone = await answerVoiceRoute(() => broker, caller, 'summary', '/', ['', 'vb_1'] as unknown as RegExpMatchArray);
+    expect(gone).toEqual({ status: 410, body: { code: 'session_gone', message: 'gone' } });
+  });
+
+  it('the catalog wraps availability with providers; a refused availability goes out whole', async () => {
+    const broker = fakeBroker();
+    const ok = await answerVoiceRoute(() => broker, caller, 'catalog', '/', [''] as unknown as RegExpMatchArray);
+    expect(ok).toEqual({ status: 200, body: { providers: [], availability: { dispatcherId: 'd1', voice: { reasons: [] } } } });
+    broker.availability.mockReturnValueOnce({ status: 401, body: { code: 'not_paired', message: 'pair' } });
+    const refused = await answerVoiceRoute(() => broker, caller, 'catalog', '/', [''] as unknown as RegExpMatchArray);
+    expect(refused).toEqual({ status: 401, body: { code: 'not_paired', message: 'pair' } });
+  });
+
+  it('a body that is not JSON is the broker\'s bad_request', () => {
+    expect(badRequestAnswer().status).toBe(400);
+    expect((badRequestAnswer().body as { code: string }).code).toBe('bad_request');
+  });
+});
