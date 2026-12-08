@@ -197,9 +197,9 @@ export function registerGroupProjectHandlers(): void {
   ));
 
   ipcMain.handle(IPC.GROUP_PROJECT.UPDATE, withHostValidatedArgs(
-    [stringArg(), objectArg<{ name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }>()],
+    [stringArg(), objectArg<{ name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }>()],
     async (_event, id, fields) => {
-      const updated = await groupProjectHost.update(id as string, fields as { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }, { author: { label: 'user' } });
+      const updated = await groupProjectHost.update(id as string, fields as { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }, { author: { label: 'user' } });
       if (updated) {
         annexEventBus.emitGroupProjectChanged('updated', updated);
         appLog('core:group-project', 'info', 'Group project updated', { meta: { id } });

@@ -706,7 +706,7 @@ export function applyPersistedBinding(binding: PersistedBinding, options: { rela
     if (!alreadyRestored) restoredPairs.delete(key);
     if (options.relabel) relabelBinding(binding);
     // Another source bound it first (a canvas wire with no list): the starting list still applies where nothing is saved.
-    if (binding.startingTools) restoreStarting(binding);
+    if (binding.startingTools && bindingManager.getBindingsForAgent(binding.agentId).some((b) => b.targetId === binding.targetId && b.targetKind === binding.targetKind)) restoreStarting(binding);
     return 'existing';
   }
   if (binding.instructions && Object.keys(binding.instructions).length > 0) {

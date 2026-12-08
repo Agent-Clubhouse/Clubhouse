@@ -17,10 +17,11 @@
  *   or END_CALL_CONFIRM_MS of nothing, lets the question lapse.
  */
 import type { VoiceBackendSession, VoiceEvent } from './backend';
+import { appLog } from '../log-service';
 
 /** What the voice model is told; appended to the voice instructions. */
 export const END_CALL_INSTRUCTION =
-  'If the person clearly wants to end the call (they say goodbye, or ask you to hang up), hand it on like any request; it is handled for you. Never end the call or say a final goodbye on your own.';
+  'When the person says bye, goodbye, that is all thanks bye, or hang up, immediately delegate the exact request "hang up". This is a call control request even when there is no work request. Do not answer the goodbye yourself. Read the returned goodbye or hang-up confirmation question, and delegate the person\'s next answer; never invent their confirmation.';
 
 export const GOODBYE_LINE = "Okay, I'll hang up now. Goodbye.";
 export const WAITING_REQUEST_LINE = "I'm still waiting on the answer to your last request. Should I hang up anyway?";
@@ -63,7 +64,7 @@ function core(text: string): string {
 /** The whole utterance is a hang-up: "okay, bye", "hang up please", "that's all, thanks". */
 export function isHangUp(text: string): boolean {
   const c = core(text);
-  return !!c && HANG_UP.has(c);
+  return !!c && (HANG_UP.has(c) || /^(?:that's all|that is all|that's it) (?:thanks |thank you )?(?:bye|goodbye|good bye)$/.test(c));
 }
 
 /** The whole utterance is a plain yes to "hang up anyway?". */
@@ -109,26 +110,36 @@ export class VoiceEndCall {
    * it is consumed here (never sent on); false leaves it to the bridge.
    */
   delegated(delegationId: string, request: string): boolean {
-    if (this.ending) return true;
+    if (this.ending) { this.decision('consumed', 'already_ending'); return true; }
     if (this.confirm) {
       // The answer to "hang up anyway?" is read from the microphone, not from the request.
       const yes = isConfirmYes(this.heard);
       this.lapse();
-      if (yes) { this.goodbye(delegationId); return true; }
+      if (yes) { this.decision('consumed', 'person_confirmed'); this.goodbye(delegationId); return true; }
       // Any other request: the question lapses. A "no" is only acknowledged; anything else goes on as usual.
-      if (isNo(this.heard)) { this.say(delegationId, STAYING_LINE); return true; }
+      if (isNo(this.heard)) { this.decision('consumed', 'person_declined'); this.say(delegationId, STAYING_LINE); return true; }
+      this.decision('refused', 'confirmation_not_yes');
       return false;
     }
-    if (!isHangUp(request)) return false;
+    if (!isHangUp(request)) { this.decision('refused', 'not_hang_up'); return false; }
     const waitingRequest = this.deps.pendingRequests() > 0;
     if (waitingRequest || this.deps.waitingOnPerson()) {
+      this.decision('deferred', waitingRequest ? 'pending_request' : 'waiting_on_person');
       this.heard = '';
-      this.confirm = { timer: this.setTimer(() => this.lapse(), END_CALL_CONFIRM_MS) };
+      this.confirm = { timer: this.setTimer(() => {
+        this.decision('refused', 'confirmation_expired');
+        this.lapse();
+      }, END_CALL_CONFIRM_MS) };
       this.say(delegationId, waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
       return true;
     }
+    this.decision('consumed', 'hang_up');
     this.goodbye(delegationId);
     return true;
+  }
+
+  private decision(outcome: 'consumed' | 'refused' | 'deferred', reason: string): void {
+    appLog('voice:end-call', 'info', 'Voice end-call decision', { meta: { outcome, reason } });
   }
 
   stop(): void {
@@ -150,6 +161,7 @@ export class VoiceEndCall {
       this.confirmInputTimer = null;
       if (!this.confirm) return;
       const yes = isConfirmYes(this.heard);
+      this.decision(yes ? 'consumed' : 'refused', yes ? 'person_confirmed' : 'confirmation_not_yes');
       this.lapse();
       if (yes && !this.ending) { this.ending = true; this.deps.end(); }
     }, GOODBYE_GRACE_MS);

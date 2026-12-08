@@ -23,6 +23,8 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
     // An older preload without the notice: the call shows as active throughout.
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
+    // Without it the call screen shows only what reaches the Dispatcher chat.
+    onTranscriptChanged: (listener) => window.clubhouse.voice.onTranscriptChanged?.(listener) ?? (() => undefined),
     ...(typeof window.clubhouse.voice.dataPortOpen === 'function'
       ? {
         dataPort: {

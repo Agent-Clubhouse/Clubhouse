@@ -4,6 +4,7 @@ import {
   isVoiceDataPortClosePayload,
   isVoiceDataPortSendPayload,
   isVoiceModeChanged,
+  isVoiceTranscriptChanged,
   type VoiceAzureConfigUpdate,
   type VoiceChoiceUpdate,
   type VoiceDataPortClosePayload,
@@ -19,6 +20,7 @@ import {
   type VoiceSessionEnded,
   type VoiceSettingsState,
   type VoiceStartResult,
+  type VoiceTranscriptChanged,
   type VoiceUsageToday,
 } from '../shared/voice';
 
@@ -47,7 +49,7 @@ export const voice = {
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
     isDisclosureAccepted: (): Promise<boolean> =>
       ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
-    /** Current provider-aware v3 disclosure prompt and per-session consent binding challenge. */
+    /** Current provider-aware disclosure prompt and per-session consent binding challenge. */
     getDisclosurePrompt: (): Promise<VoiceDisclosurePrompt> =>
       ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE_PROMPT),
     /** Records acceptance bound to `{ provider, version, noticeHash, intendedHost, session }`. */
@@ -124,6 +126,14 @@ export const voice = {
       };
       ipcRenderer.on(IPC.VOICE.MODE_CHANGED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.MODE_CHANGED, listener); };
+    },
+    /** This window's live call's latest words, as they are heard. Anything malformed is dropped. */
+    onTranscriptChanged: (callback: (changed: VoiceTranscriptChanged) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, changed: unknown) => {
+        if (isVoiceTranscriptChanged(changed)) callback({ sessionId: changed.sessionId, turns: changed.turns });
+      };
+      ipcRenderer.on(IPC.VOICE.TRANSCRIPT_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.TRANSCRIPT_CHANGED, listener); };
     },
     /** The voice flag was saved, in any window. */
     onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {

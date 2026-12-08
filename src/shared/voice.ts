@@ -28,6 +28,14 @@ export const AZURE_VOICE_LIVE_DEFAULT_MODEL = 'gpt-realtime';
 /** Entra OAuth2 scope requested via Azure CLI v2 (`--scope`) for Foundry Voice Live. */
 export const AZURE_VOICE_LIVE_TOKEN_SCOPE = 'https://ai.azure.com/.default';
 
+/**
+ * Host setting: "Allow calls from paired devices". Off unless turned on, and
+ * only counts while VOICE_DISPATCHER_FLAG is on. When off, a paired phone or
+ * computer calling this one's Dispatcher is refused as voice_off and a call
+ * in progress ends (voice.ended revoked).
+ */
+export const VOICE_REMOTE_CALLS_FLAG = 'voiceRemoteCalls';
+
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
 
@@ -569,6 +577,38 @@ export function isVoiceModeChanged(value: unknown): value is VoiceModeChanged {
   return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_MODES as readonly unknown[]).includes(v.mode);
 }
 
+/** The most turns of a live call's words its window is sent, the latest ones, and the most characters of any one (its end). */
+export const VOICE_TRANSCRIPT_MAX_TURNS = 40;
+export const VOICE_TRANSCRIPT_MAX_TURN_CHARS = 4_000;
+
+/** One turn of a live call's words, redacted, for the call screen. */
+export interface VoiceTranscriptTurn {
+  /** The turn's number in the call, so a turn that is still growing keeps its identity. */
+  seq: number;
+  speaker: 'person' | 'voice';
+  /** When the turn began, in ms. */
+  at: number;
+  text: string;
+}
+
+/** Sent to the window that started a session as words are heard: the latest turns, whole each time. */
+export interface VoiceTranscriptChanged {
+  sessionId: string;
+  turns: VoiceTranscriptTurn[];
+}
+
+function isVoiceTranscriptTurn(value: unknown): value is VoiceTranscriptTurn {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Number.isInteger(v.seq) && (v.speaker === 'person' || v.speaker === 'voice') && Number.isFinite(v.at) && typeof v.text === 'string';
+}
+
+export function isVoiceTranscriptChanged(value: unknown): value is VoiceTranscriptChanged {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2 && isString(v.sessionId) && Array.isArray(v.turns) && v.turns.every(isVoiceTranscriptTurn);
+}
+
 /** The voice to use: the chosen one if the backend still offers it, otherwise its default. */
 export function resolveVoice(info: Pick<VoiceBackendInfo, 'voices' | 'defaultVoice'>, chosen: string | null | undefined): string {
   return chosen && info.voices.some((v) => v.id === chosen) ? chosen : info.defaultVoice;
@@ -579,6 +619,8 @@ export type VoiceAzureAuthStatus = 'ready' | 'sign_in_required' | 'cli_missing';
 
 /** One voice provider this build can use, as Dispatcher settings shows it. */
 export interface VoiceProviderStatus {
+  /** Whether main can explicitly request sample speech. */
+  supportsPreview?: boolean;
   id: string;
   label: string;
   provider: string;

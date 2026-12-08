@@ -142,6 +142,7 @@ export function voiceSettingsState(): VoiceSettingsState {
           key: azureHostValid && authStatus === 'ready' ? 'found' : 'missing',
           voices: info.voices,
           defaultVoice: info.defaultVoice,
+          supportsPreview: info.supportsAnnounce,
           voice: selectedVoice(info),
           azureEndpoint,
           azureAuthStatus: authStatus,
@@ -163,8 +164,9 @@ export function voiceSettingsState(): VoiceSettingsState {
           : 'missing',
         voices: info.voices,
         defaultVoice: info.defaultVoice,
+        supportsPreview: info.supportsAnnounce,
         voice: selectedVoice(info),
-        supportsSample: true,
+        supportsSample: info.supportsAnnounce,
         pairedDevicesUnavailable: false,
       };
     }),
@@ -177,6 +179,7 @@ export function voiceSettingsState(): VoiceSettingsState {
  * is saved. Applies from the next session: a session's voice is fixed once it starts.
  */
 export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promise<VoiceSettingsState> {
+  // With Voice off nothing is written: the choice waits until the person turns it on.
   if (!isVoiceEnabled()) throw new Error('Voice is turned off in Experimental settings.');
   const available = availableVoiceBackends();
   const backend = available.find((b) => b.info.id === update.provider);

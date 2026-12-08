@@ -53,10 +53,10 @@ function DefaultHelperTemplateSection() {
     let cancelled = false;
     void unwrap(managed().getDefaultHelperTemplate())
       .then((id) => { if (!cancelled) setCurrent(id); })
-      .catch((err) => { /* telemetry-exempt: shown under the field */ if (!cancelled) setError(errorText(err)); });
+      .catch((err) => { /* shown under the field */ if (!cancelled) setError(errorText(err)); });
     void unwrap(managed().getHelperTemplateChoice())
       .then((on) => { if (!cancelled) setChoice(on); })
-      .catch((err) => { /* telemetry-exempt: shown under the field */ if (!cancelled) setChoiceError(errorText(err)); });
+      .catch((err) => { /* shown under the field */ if (!cancelled) setChoiceError(errorText(err)); });
     return () => { cancelled = true; };
   }, []);
 

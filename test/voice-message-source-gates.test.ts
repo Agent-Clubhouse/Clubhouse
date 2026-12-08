@@ -50,6 +50,8 @@ const REVIEWED: Record<string, number> = {
   'src/main/services/voice/dispatcher-port.ts has annex': 1,
   'src/main/services/voice/dispatcher-port.ts has mission': 1,
   'src/main/services/voice/dispatcher-port.ts has shoulder_tap': 1,
+  // Refuses: app-generated system inputs (including call setup) never become spoken news.
+  'src/main/services/voice/dispatcher-port.ts has system': 1,
   // Context only: the voice call transcript goes in front of a message the person sent anyway (the same list
   // as the port's). It never starts a turn, is held while a permission or question waits, and grants nothing.
   'src/main/services/agent-runtime/voice-call-transcript.ts has user': 1,

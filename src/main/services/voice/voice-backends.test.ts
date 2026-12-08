@@ -109,6 +109,12 @@ describe('choosing a provider and a voice', () => {
     await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'nova' })).rejects.toThrow('no voice with that name');
     expect(disk.has('voice-settings.json')).toBe(false);
   });
+
+  it('refuses any choice with Voice off, and saves nothing', async () => {
+    flags.voice = false;
+    await expect(saveVoiceSettingsChoice({ provider: 'gpt-live', voice: 'willow' })).rejects.toThrow('turned off');
+    expect(disk.has('voice-settings.json')).toBe(false);
+  });
 });
 
 describe('the settings state', () => {
@@ -121,8 +127,8 @@ describe('the settings state', () => {
       providers: [{
         id: 'gpt-live', label: 'GPT-Live', provider: 'OpenAI', pricingMode: 'per-minute', activePerMin: GPT_LIVE_DESCRIPTOR.activePerMin,
         keySource: { source: 'env', name: 'OPENAI_API_KEY' }, key: 'found',
-        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow',
-        supportsSample: true, pairedDevicesUnavailable: false,
+        voices: GPT_LIVE_VOICES, defaultVoice: 'marin', voice: 'willow', supportsPreview: false,
+        supportsSample: false, pairedDevicesUnavailable: false,
       }],
     });
   });

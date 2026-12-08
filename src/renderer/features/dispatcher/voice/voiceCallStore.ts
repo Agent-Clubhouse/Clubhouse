@@ -18,7 +18,7 @@ import type { VoiceDisclosureStore } from './VoiceDisclosure';
  */
 export type CallScreen = 'closed' | 'shown' | 'hidden' | 'ended';
 
-export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
+export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
 
 export interface VoiceCallShellState {
   call: VoiceCallState;

@@ -27,6 +27,8 @@ import {
   type VoicePrepareResult,
   type VoiceSessionEnded,
   type VoiceStartResult,
+  type VoiceTranscriptChanged,
+  type VoiceTranscriptTurn,
 } from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
@@ -43,6 +45,8 @@ export interface VoiceCallState {
   mode: VoiceMode;
   /** The Dispatcher's voice while live, for playing and for the overlay's level meter. Nothing else reads it. */
   remote: MediaStream | null;
+  /** This call's latest words, both sides, for the call screen only. Kept after it ends, until the next start. */
+  heard: VoiceTranscriptTurn[];
 }
 
 /** Bounded per-call data-port IPC bridge (used when prepare returns a dataChannel). */
@@ -72,6 +76,8 @@ export interface VoiceCallDeps {
   onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
   /** Per-call data-port IPC for backends that require a WebRTC data channel (Azure Voice Live). */
   dataPort?: VoiceCallDataPortDeps;
+  /** Main's latest words of this window's call. Optional: without it the screen shows only what reaches the chat. */
+  onTranscriptChanged?(listener: (changed: VoiceTranscriptChanged) => void): () => void;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
@@ -95,7 +101,7 @@ export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>
 };
 
 export class VoiceCall {
-  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
+  private state: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null, heard: [] };
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
@@ -109,6 +115,10 @@ export class VoiceCall {
   private offMode: (() => void) | null = null;
   private offDataPortSend: (() => void) | null = null;
   private offDataPortClose: (() => void) | null = null;
+  private offWords: (() => void) | null = null;
+
+  private finalWordsSessionId: string | null = null;
+  private offFinalWords: (() => void) | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {}
 
@@ -121,8 +131,10 @@ export class VoiceCall {
 
   async start(): Promise<void> {
     if (this.state.phase !== 'idle') return;
+    this.offFinalWords?.();
+    this.offFinalWords = null;
     const generation = ++this.generation;
-    this.set({ phase: 'starting', error: null, muted: false });
+    this.set({ phase: 'starting', error: null, muted: false, heard: [] });
     // A session can end before its id has come back to this window: remember those.
     const endedEarly = new Map<string, VoiceSessionEnded>();
     const onEnded = (ended: VoiceSessionEnded) => this.end({ tellMain: false, error: ENDED_MESSAGES[ended.reason] ?? null });
@@ -133,6 +145,16 @@ export class VoiceCall {
     // Only this call's own session, once its id is known; a notice for any other is ignored.
     this.offMode = this.deps.onModeChanged?.((changed) => {
       if (current() && this.sessionId !== null && changed.sessionId === this.sessionId && changed.mode !== this.state.mode) this.set({ mode: changed.mode });
+    }) ?? null;
+    // Words can arrive before the session's id has come back, too.
+    const heardEarly = new Map<string, VoiceTranscriptTurn[]>();
+    this.offWords = this.deps.onTranscriptChanged?.((changed) => {
+      if (!current()) {
+        if (changed.sessionId === this.finalWordsSessionId) this.set({ heard: changed.turns });
+        return;
+      }
+      if (this.sessionId === null) heardEarly.set(changed.sessionId, changed.turns);
+      else if (changed.sessionId === this.sessionId) this.set({ heard: changed.turns });
     }) ?? null;
     const current = () => generation === this.generation;
     try {
@@ -192,6 +214,8 @@ export class VoiceCall {
         return;
       }
       this.sessionId = result.sessionId;
+      const heard = heardEarly.get(result.sessionId);
+      if (heard) this.set({ heard });
       const early = endedEarly.get(result.sessionId);
       if (early) { onEnded(early); return; }
       await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
@@ -339,6 +363,9 @@ export class VoiceCall {
         // telemetry-exempt: bridge to main may already be gone with the window.
       }
     }
+    const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
+    if (!finalWords) this.offWords?.();
+    this.offWords = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
       stopTracks(this.stream);
@@ -351,17 +378,29 @@ export class VoiceCall {
     }
     this.peer = null;
     this.deps.playRemote(null);
-    if (tellMain && wasActive) this.tellMainToStop(this.sessionId ?? undefined);
+    if (tellMain && wasActive) {
+      const sessionId = this.sessionId;
+      // Main flushes pending words before acknowledging stop. Media is already
+      // off, but keep this session's final words available on the ended screen.
+      const off = finalWords;
+      this.finalWordsSessionId = sessionId;
+      this.offFinalWords = off;
+      void this.tellMainToStop(sessionId ?? undefined).then(() => {
+        off?.();
+        if (this.offFinalWords === off) this.offFinalWords = null;
+      });
+    }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });
   }
 
   /** Never throws, even if the bridge to main is already gone. */
-  private tellMainToStop(sessionId?: string): void {
+  private tellMainToStop(sessionId?: string): Promise<void> {
     try {
-      void Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
+      return Promise.resolve(this.deps.stopSession(sessionId)).catch((): void => undefined);
     } catch {
       // telemetry-exempt: the bridge to main is gone with the window; main ends the session on window close.
+      return Promise.resolve();
     }
   }
 

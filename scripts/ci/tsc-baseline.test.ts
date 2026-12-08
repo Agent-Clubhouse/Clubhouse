@@ -327,19 +327,39 @@ describe('typecheck baseline (#4508)', () => {
       expect(invokeRootTsc(true).status).toBe(0);
     });
 
-    it('keeps Validate typecheck caches separate, config-keyed, main-only save, and preserves every gate', () => {
+    it('keeps Validate typecheck caches separate, TS-version and tsconfig-keyed, cold on fallback/schedule, main-only save, and preserves every gate', () => {
       const job = workflowJob('typecheck');
 
-      // Separate restore caches with dependency + config hashes.
-      expect(job).toContain('uses: actions/cache/restore@v6');
-      expect(job).toContain('path: .cache/tsc/root.tsbuildinfo');
-      expect(job).toContain("key: tsc-root-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json') }}-${{ github.sha }}");
-      expect(job).toContain('path: .cache/tsc/tests.tsbuildinfo');
-      expect(job).toContain("key: tsc-tests-v1-${{ runner.os }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'tsconfig.tests.json') }}-${{ github.sha }}");
+      // TypeScript version output feeds both keys and restore-key prefixes (#5232).
+      expect(job).toContain('id: tsc-meta');
+      expect(job).toContain("require('typescript/package.json').version");
 
-      // Incremental flags wired to the separate files.
-      expect(job).toContain('npx tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/root.tsbuildinfo');
-      expect(job).toContain('npm run typecheck:tests -- --tsbuildinfo .cache/tsc/tests.tsbuildinfo');
+      // Separate restore caches with TS version + lockfile + all tsconfig*.json hashes, skipped on daily schedule.
+      const keyHash = "hashFiles('package-lock.json', '**/tsconfig*.json', '!**/node_modules/**')";
+      const rootPrefix = `tsc-root-v2-\${{ runner.os }}-ts\${{ steps.tsc-meta.outputs.ts_version }}-\${{ ${keyHash} }}-`;
+      const testsPrefix = `tsc-tests-v2-\${{ runner.os }}-ts\${{ steps.tsc-meta.outputs.ts_version }}-\${{ ${keyHash} }}-`;
+      expect(job).toContain('uses: actions/cache/restore@v6');
+      expect(job).toContain("if: ${{ github.event_name != 'schedule' }}");
+      expect(job).toContain('path: .cache/tsc/root.tsbuildinfo');
+      expect(job).toContain(`key: ${rootPrefix}\${{ github.sha }}`);
+      expect(job).toContain(`restore-keys: |\n            ${rootPrefix}`);
+      expect(job).toContain('path: .cache/tsc/tests.tsbuildinfo');
+      expect(job).toContain(`key: ${testsPrefix}\${{ github.sha }}`);
+      expect(job).toContain(`restore-keys: |\n            ${testsPrefix}`);
+
+      // Fallback restores and daily scheduled runs discard tsbuildinfo before tsc so only exact-SHA hits stay warm.
+      const discardIdx = job.indexOf('Discard fallback or scheduled tsbuildinfo so tsc runs cold');
+      const rootTscIdx = job.indexOf('npx tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/root.tsbuildinfo');
+      const testsTscIdx = job.indexOf('npm run typecheck:tests -- --tsbuildinfo .cache/tsc/tests.tsbuildinfo');
+      expect(discardIdx).toBeGreaterThan(-1);
+      expect(rootTscIdx).toBeGreaterThan(discardIdx);
+      expect(testsTscIdx).toBeGreaterThan(discardIdx);
+      expect(job).toContain('steps.tsc-root-cache.outputs.cache-matched-key');
+      expect(job).toContain('steps.tsc-root-cache.outputs.cache-primary-key');
+      expect(job).toContain('steps.tsc-tests-cache.outputs.cache-matched-key');
+      expect(job).toContain('steps.tsc-tests-cache.outputs.cache-primary-key');
+      expect(job).toContain('rm -f .cache/tsc/root.tsbuildinfo');
+      expect(job).toContain('rm -f .cache/tsc/tests.tsbuildinfo');
 
       // Every existing typecheck / API-surface gate remains intact.
       expect(job).toContain('npm run typecheck:test-matchers');

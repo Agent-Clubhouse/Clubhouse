@@ -5,7 +5,10 @@ import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
-import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
+
+const REMOTE_CALLS_LABEL = 'Allow calls from paired devices';
+const REMOTE_CALLS_HELP = 'A paired phone or computer can talk with this computer\'s Dispatcher by voice, with the access it already has here. This computer starts each call with its own OpenAI key, which never leaves it; the caller\'s audio goes to OpenAI directly. Voice never approves anything: approvals are tapped on the device, under this computer\'s rules. Off by default.';
 
 /** Feature definitions for the experimental settings page. */
 export const EXPERIMENTAL_FEATURES: Array<{
@@ -114,6 +117,19 @@ export function ExperimentalSettingsView() {
           Voice&apos;s provider, key and voice are in Dispatcher settings.{' '}
           <Button kind="ghost" onClick={openDispatcherSettings}>Open Dispatcher settings</Button>
         </p>
+      )}
+
+      {settings[VOICE_DISPATCHER_FLAG] && (
+        <SettingsSection title="Calls from paired devices">
+          <SettingsField label={REMOTE_CALLS_LABEL} help={REMOTE_CALLS_HELP}>
+            <Toggle
+              aria-label={REMOTE_CALLS_LABEL}
+              checked={!!settings[VOICE_REMOTE_CALLS_FLAG]}
+              disabled={saving}
+              onChange={(enabled) => handleToggle(VOICE_REMOTE_CALLS_FLAG, enabled)}
+            />
+          </SettingsField>
+        </SettingsSection>
       )}
 
       <SettingsSection title="Apply changes">

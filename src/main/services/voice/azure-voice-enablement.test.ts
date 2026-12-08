@@ -496,11 +496,30 @@ describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
     await stopVoiceSession('stopped');
   });
 
-  it('fails closed with not_supported for a phone v1 offer (no dataPortId)', async () => {
+  it('fails closed with not_supported for a phone v1 offer (no dataPortId) without requesting an Azure credential', async () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    const execSpy = vi.fn();
+    _setAzureCliExecForTesting(execSpy as never);
     const err = await azureVoiceLiveBackend.create(OFFER_NO_PORT, { instructions: 'test', idleTimeoutS: 0 }).catch((e) => e);
     expect(err).toBeInstanceOf(AzureVoiceLiveError);
     expect((err as AzureVoiceLiveError).code).toBe('not_supported');
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('no-arg isVoiceDisclosureAccepted (used by voice-remote-handlers.ts) checks GPT-Live v2 only and never leaks Azure consent', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const azPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    expect(await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: azPrompt.provider, version: azPrompt.version, noticeHash: azPrompt.noticeHash,
+      intendedHost: azPrompt.intendedHost, session: azPrompt.session,
+    })).toBe(true);
+    // Only Azure is accepted -> no-arg check for GPT-Live remote calls MUST stay false.
+    expect(isVoiceDisclosureAccepted()).toBe(false);
+    // Once GPT-Live v2 is accepted -> no-arg check returns true.
+    h.disk.set('voice-disclosure.json', { version: 2, accepted: true });
+    expect(isVoiceDisclosureAccepted()).toBe(true);
   });
 });

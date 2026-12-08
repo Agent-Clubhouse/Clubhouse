@@ -113,7 +113,8 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         if (seq > (confirmedPreferenceSeq[key] ?? 0)) { confirmedPreferences[key] = patch[key]; confirmedPreferenceSeq[key] = seq; }
       }
     } catch {
-      // telemetry-exempt: main logs its own save failures; the switch goes back to what's saved.
+      // telemetry-exempt: no renderer report. Main's aggregate settings signal covers disk-write failures only, not a refused (invalid) patch or a reply lost after the write committed.
+      // On any failure the switch goes back to its last confirmed value, which may differ from what was persisted until settings are read again.
       // Only a field whose latest save this was goes back, to its last saved value: a later save wins.
       set((s) => {
         const reverted = { ...s.settings };

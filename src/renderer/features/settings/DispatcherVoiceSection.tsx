@@ -128,7 +128,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
   const voices = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const all = provider?.voices ?? [];
+    const all = [...(provider?.voices ?? [])].sort((a, b) => Number(!!a.detail && !a.detail.includes('English')) - Number(!!b.detail && !b.detail.includes('English')));
     return q ? all.filter((v) => `${v.id} ${v.label ?? ''} ${v.detail ?? ''}`.toLowerCase().includes(q)) : all;
   }, [provider, query]);
 
@@ -225,7 +225,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
    */
   const playSample = async () => {
     // One at a time, counted from the click: a second click while the first is still starting is ignored.
-    if (sample || starting.current || !audio.current || provider.supportsSample === false) return;
+    if (sample || starting.current || !audio.current || !sampleSupported) return;
     starting.current = true;
     setStartingShown(true);
     setSampleError(null);
@@ -234,7 +234,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       if (!live.current) { playing.stop(); return; }
       setSample(playing);
       // A test is billed and counted, so Usage today is read again once it ends.
-      void playing.done.then(() => { if (live.current) { setSample(null); readUsage(); } });
+      void playing.done.catch((err: unknown) => {
+        if (live.current) setSampleError(err instanceof Error ? err.message : 'The voice test couldn’t play.');
+      }).finally(() => { if (live.current) { setSample(null); readUsage(); } });
     } catch (err) {
       // telemetry-exempt: main's refusal or a connection failure, shown to the person; main logs billed tests.
       if (live.current) setSampleError(err instanceof Error ? err.message : 'The voice test couldn’t play.');
@@ -246,8 +248,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
 
   const isAzure = provider.id === AZURE_VOICE_LIVE_PROVIDER_ID;
   const keyName = provider.keySource.source === 'env' ? provider.keySource.name : provider.keySource.command;
-  const sampleSupported = provider.supportsSample !== false;
-
+  const sampleSupported = provider.supportsPreview !== false && provider.supportsSample !== false;
   return (
     <SettingsSection title="Voice">
       <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button in the Dispatcher.</p>
@@ -353,7 +354,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       )}
 
       <SettingsField label="Voice" htmlFor={`${listId}-search`}>
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 w-72 min-w-0" data-testid="voice-picker">
           <input
             id={`${listId}-search`}
             type="search"
@@ -372,9 +373,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                   key={v.id}
                   role="option"
                   aria-selected={selected}
-                  aria-disabled={controlsLocked}
+                  aria-disabled={reason === 'off' || undefined}
                   tabIndex={0}
-                  className={`flex justify-between gap-3 px-2 py-1 text-xs ${controlsLocked ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1'}`}
+                  className={`flex items-center gap-2 px-2 py-1 rounded-md text-xs ${controlsLocked ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${selected ? 'bg-surface-1 text-ctp-text font-semibold ring-1 ring-inset ring-ctp-overlay1' : 'text-ctp-subtext1'}`}
                   onClick={() => { if (!controlsLocked && !selected) void save({ provider: provider.id, voice: v.id }); }}
                   onKeyDown={(e) => {
                     if ((e.key === 'Enter' || e.key === ' ') && !controlsLocked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
@@ -388,7 +389,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
             {voices.length === 0 && <li className={settingsHelp}>No voice matches.</li>}
           </ul>
           <p className={settingsHelp}>Applies from your next call.</p>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-col items-start gap-2">
             <Button
               kind="ghost"
               disabled={!sampleSupported || (reason !== null && reason !== 'mic') || busy || sample !== null || startingShown}
@@ -398,9 +399,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
               {sample ? 'Playing…' : startingShown ? 'Starting…' : 'Test this voice'}
             </Button>
             <p className={settingsHelp}>
-              {sampleSupported
-                ? `${name} introduces itself in this voice for up to ${VOICE_SAMPLE_MAX_MS / 1000} seconds. It uses the ${provider.label} API and is billed to your ${provider.provider} key. Nothing is kept.`
-                : `Voice samples are not available for ${provider.label} yet.`}
+              {!sampleSupported
+                ? `${provider.label} can't play a sample yet. You'll hear this voice when you start a call.`
+                : <>{name} introduces itself in this voice for up to {VOICE_SAMPLE_MAX_MS / 1000} seconds. It uses the {provider.label} API and is billed to your {provider.provider} key. Nothing is kept.</>}
             </p>
           </div>
           {sampleError && <p className={settingsError} role="alert">{sampleError}</p>}

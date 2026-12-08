@@ -96,8 +96,11 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'voice:approve',
   'voice:azure',
   'voice:bridge',
+  'voice:broker',
   'voice:credentials',
+  'voice:end-call',
   'voice:live',
+  'voice:remote',
 ];
 
 /** Known namespaces plus any seen this run, sorted and de-duplicated. */

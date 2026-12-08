@@ -37,6 +37,8 @@ export interface GrantRequest {
   toolName?: string;
   /** Main-owned metadata, omitted by device/event projections and never accepted from wire claims. */
   readonly callerContext?: RemoteGrantCallerContext;
+  /** Main-owned: the call came from an agent on another computer. `agentId` is then the local recipient, and `agentName` the caller's address. Omitted by device projections. */
+  readonly remoteCaller?: { readonly machine: string };
   /** `call`: the call's arguments, in full: Allow covers exactly these. The plain-words line, then the arguments. */
   details?: string;
   /** `call`: the plain-words line a tool gives for the call (#3068), also at the top of `details`. */

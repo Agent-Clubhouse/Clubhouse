@@ -33,6 +33,7 @@ vi.mock('../services/voice/voice-session-service', () => ({
 }));
 
 import { ipcMain } from 'electron';
+import { _setVoiceCallLogDepsForTesting, followCall } from '../services/voice/voice-call-log';
 import { IPC } from '../../shared/ipc-channels';
 import { isVoiceStartResult } from '../../shared/voice';
 import { _resetVoiceOwnerForTesting, registerVoiceHandlers, systemMicAccess } from './voice-handlers';
@@ -282,6 +283,46 @@ describe('voice:start-session', () => {
     expect(svc.modeListeners.size).toBe(0);
   });
 
+  it("sends the call's words to the starting window only, the last of them ahead of the end", async () => {
+    _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => new Date('2026-12-07T14:00:00Z') });
+    try {
+      const call = followCall('live_words');
+      svc.start.mockResolvedValue({ sessionId: 'live_words', answerSdp: ANSWER });
+      const owner = senderEvent();
+      const other = senderEvent();
+      await handlers.get(IPC.VOICE.START_SESSION)!(owner.event, MEDIA);
+      call.onEvent({ type: 'transcript', speaker: 'person', delta: 'Hello.' });
+      call.onEnded('stopped');
+      emitEnded('live_words', 'expired');
+      expect(owner.send).not.toHaveBeenCalled();
+      await nextTurn();
+      expect(owner.send.mock.calls).toEqual([
+        [IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId: 'live_words', turns: [{ seq: 0, speaker: 'person', at: Date.parse('2026-12-07T14:00:00Z'), text: 'Hello.' }] }],
+        [IPC.VOICE.SESSION_ENDED, { sessionId: 'live_words', reason: 'expired' }],
+      ]);
+      expect(other.send).not.toHaveBeenCalled();
+    } finally {
+      _setVoiceCallLogDepsForTesting(null);
+    }
+  });
+
+  it("sends no words to a window that left", async () => {
+    _setVoiceCallLogDepsForTesting({ enabled: () => true });
+    try {
+      const call = followCall('live_left');
+      svc.start.mockResolvedValue({ sessionId: 'live_left', answerSdp: ANSWER });
+      const { event, send, sender } = senderEvent();
+      await handlers.get(IPC.VOICE.START_SESSION)!(event, MEDIA);
+      call.onEvent({ type: 'transcript', speaker: 'person', delta: 'Hello.' });
+      sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+      call.onEnded('window_closed');
+      await nextTurn();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      _setVoiceCallLogDepsForTesting(null);
+    }
+  });
+
   it('sends nothing to a window destroyed before the deferred send', async () => {
     svc.start.mockResolvedValue({ sessionId: 'live_1', answerSdp: ANSWER });
     const { event, send, sender } = senderEvent();
@@ -430,5 +471,19 @@ describe('voice:stop-session', () => {
     await startFrom(1);
     await expect(Promise.resolve().then(() => handlers.get(IPC.VOICE.STOP_SESSION)!(createMockHostEvent({ id: 1 }), { id: 'live_1' }))).rejects.toThrow();
     expect(svc.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe('accepting the disclosure', () => {
+  it('writes it with Voice on, and nothing with Voice off', async () => {
+    const { acceptVoiceDisclosure } = await import('../services/voice/disclosure');
+    vi.mocked(acceptVoiceDisclosure).mockClear();
+    const accept = handlers.get(IPC.VOICE.ACCEPT_DISCLOSURE)!;
+    gates.voice = false;
+    await accept(createMockHostEvent());
+    expect(acceptVoiceDisclosure).not.toHaveBeenCalled();
+    gates.voice = true;
+    await accept(createMockHostEvent());
+    expect(acceptVoiceDisclosure).toHaveBeenCalledTimes(1);
   });
 });

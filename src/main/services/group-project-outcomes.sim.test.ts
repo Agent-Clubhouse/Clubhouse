@@ -96,6 +96,7 @@ function linkFor(self: Machine) {
       const body = await as(other, (h) => h.groupProjectHost.networkSnapshot(readSyncRequest(wire(request))));
       return readSyncResponse(wire(body), other.fp);
     },
+    memberToolsSupport: async (): Promise<boolean | null> => true,
     sendWrites: async (machine: string, writes: unknown[]) => {
       if (!linkFor(self).connected(machine)) throw new Error('Satellite not connected');
       const other = byFp(machine);
@@ -592,7 +593,9 @@ describe('a member’s tool switches changed on a copy (#5096)', () => {
     // The copy's computer was loaded last, so this shares its modules.
     const grants = await import('./connection-grants');
     const bindings = B.bindings!.bindingManager;
-    const change = (tools: string[], options?: { restore?: boolean }) => as(B, () => grants.applyConnectionTools('agent_b', id, tools, options));
+    // As the tools dialog saves: it names what was off and is on now.
+    const change = (tools: string[], options?: { restore?: boolean }) => as(B, () => grants.applyConnectionTools('agent_b', id, tools,
+      options ?? { turnOn: (bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? []).filter((tool) => !tools.includes(tool)) }));
     bindings.bind('agent_b', { targetId: id, targetKind: 'group-project', label: 'Launch' });
     await change(recorded);
     const live = () => bindings.getBindingsForAgent('agent_b')[0].disabledTools ?? [];

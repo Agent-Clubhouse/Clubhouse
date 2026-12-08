@@ -1,6 +1,6 @@
 /** Test doubles for a voice call: microphone tracks, a stream, a peer connection and main. Tests only. */
 import { vi } from 'vitest';
-import type { VoiceMediaOffer, VoiceMicStatus, VoiceModeChanged, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult } from '../../../../../shared/voice';
+import type { VoiceMediaOffer, VoiceMicStatus, VoiceModeChanged, VoicePrepareResult, VoiceSessionEnded, VoiceStartResult, VoiceTranscriptChanged } from '../../../../../shared/voice';
 import type { VoiceCallDeps } from '../voice-call';
 
 export const FAKE_OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n';
@@ -77,6 +77,9 @@ export interface FakeMain {
   modeListeners: Set<(e: VoiceModeChanged) => void>;
   /** Main's notice that a session moved between active and standby. */
   mode(e: VoiceModeChanged): void;
+  wordsListeners: Set<(e: VoiceTranscriptChanged) => void>;
+  /** Main's latest words of a session. */
+  words(e: VoiceTranscriptChanged): void;
   /** Every track any stream ever had. */
   tracks(): FakeTrack[];
 }
@@ -86,6 +89,7 @@ export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live
   const peers: FakePeer[] = [];
   const endedListeners = new Set<(e: VoiceSessionEnded) => void>();
   const modeListeners = new Set<(e: VoiceModeChanged) => void>();
+  const wordsListeners = new Set<(e: VoiceTranscriptChanged) => void>();
   const getUserMedia = vi.fn(async () => { const s = new FakeStream(); streams.push(s); return s; });
   const startSession = vi.fn(async (_media: VoiceMediaOffer) => result);
   const stopSession = vi.fn(async () => undefined);
@@ -102,11 +106,14 @@ export function fakeMain(result: VoiceStartResult = { ok: true, sessionId: 'live
     stopSession,
     onSessionEnded: (l) => { endedListeners.add(l); return () => { endedListeners.delete(l); }; },
     onModeChanged: (l) => { modeListeners.add(l); return () => { modeListeners.delete(l); }; },
+    onTranscriptChanged: (l) => { wordsListeners.add(l); return () => { wordsListeners.delete(l); }; },
   };
   return {
     deps, streams, peers, prepare, micStatus, getUserMedia, startSession, stopSession, playRemote, endedListeners, modeListeners,
     end: (e) => { for (const l of [...endedListeners]) l(e); },
     mode: (e) => { for (const l of [...modeListeners]) l(e); },
+    wordsListeners,
+    words: (e) => { for (const l of [...wordsListeners]) l(e); },
     tracks: () => streams.flatMap((s) => s.tracks),
   };
 }

@@ -158,7 +158,16 @@ function broadcastBindingsChanged(): void {
 let handlersRegistered = false;
 
 const notifyGrantAttention = createGrantAttentionNotifier((agentId, payload) =>
-  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload));
+  broadcastToAllWindows(IPC.APP.AGENT_ATTENTION, agentId, payload),
+  async (request) => {
+    const dispatcher = getDispatcherState().config;
+    if (dispatcher?.id === request.agentId) return dispatcher.name;
+    const chat = getDispatcherChatConfig();
+    if (chat?.id === request.agentId) return chat.name;
+    // Resolve on the originating host, including helpers in the Dispatcher's synthetic project.
+    return (await agentConfig.getDurableConfig(request.projectPath, request.agentId))?.name;
+  },
+  (machine) => annexClient.machineAlias(machine) || annexPeers.listPeers().find((p) => p.fingerprint.toLowerCase() === machine)?.alias);
 
 export function registerMcpBindingHandlers(): void {
   if (handlersRegistered) return; // Already registered — idempotent
@@ -175,7 +184,7 @@ export function registerMcpBindingHandlers(): void {
   });
   // Permission requests (#2970) go to the main window only, for Needs you.
   onGrantRequestsChanged((change) => {
-    notifyGrantAttention(change);
+    void notifyGrantAttention(change);
     const win = findMainWindow();
     if (change.kind === 'added') win?.webContents.send(IPC.AGENT.GRANT_REQUEST, change.request);
     else win?.webContents.send(IPC.AGENT.GRANT_REQUESTS_CLOSED, change.requestIds);
@@ -416,7 +425,7 @@ export function registerMcpBindingHandlers(): void {
   ));
 
   ipcMain.handle(IPC.MCP_BINDING.SET_DISABLED_TOOLS, withHostValidatedArgs(
-    [stringArg(), stringArg(), arrayArg(stringArg()), objectArg<{ restore?: boolean; start?: boolean }>({ optional: true })],
+    [stringArg(), stringArg(), arrayArg(stringArg()), objectArg<{ restore?: boolean; start?: boolean; turnOn?: string[] }>({ optional: true })],
     (event, agentId, targetId, disabledTools, options) => {
       assertCallerIsAppWindow(event);
       assertNotPluginBinding(agentId as string, targetId as string);
@@ -427,8 +436,9 @@ export function registerMcpBindingHandlers(): void {
       }
       // An agent-to-agent direction's tools live in the connection store (D129); a canvas wire
       // bound again only fills a store that has none (`restore`); a wire just drawn starts with wake on (`start`).
-      const opts = options as { restore?: boolean; start?: boolean } | undefined;
-      return applyConnectionTools(agentId as string, targetId as string, disabledTools as string[], { restore: opts?.restore === true, start: opts?.start === true })
+      const opts = options as { restore?: boolean; start?: boolean; turnOn?: unknown } | undefined;
+      const turnOn = Array.isArray(opts?.turnOn) ? opts.turnOn.filter((tool): tool is string => typeof tool === 'string') : undefined;
+      return applyConnectionTools(agentId as string, targetId as string, disabledTools as string[], { restore: opts?.restore === true, start: opts?.start === true, ...(turnOn && { turnOn }) })
         .then(() => {
           // Audited once made: a failed or unknown change isn't recorded as one (#5089).
           void auditChanged('agent', 'agent.mcp_binding.disabled_tools', agentId as string);

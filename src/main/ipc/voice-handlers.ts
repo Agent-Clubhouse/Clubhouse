@@ -11,6 +11,8 @@
  * - Per-call data port (Azure Voice Live): allocated during voice:prepare
  *   BEFORE createOffer, bound to sender, BrowserWindow, media offer and
  *   session id, checked on every frame, and torn down on call end or page leave.
+ * - The call's words: the window that started a session is sent the latest
+ *   turns, redacted, as they are heard, for its call screen.
  * - Stop, and the end of a session: the window that started a session hears
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
@@ -42,7 +44,9 @@ import {
   type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
+import { watchLiveTranscript } from '../services/voice/voice-call-log';
 import {
   ackVoiceDataPortOutbound,
   bindVoiceDataPortSession,
@@ -200,19 +204,27 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
     if (changed.sessionId !== sessionId || sender.isDestroyed()) return;
     sender.send(IPC.VOICE.MODE_CHANGED, { sessionId: changed.sessionId, mode: changed.mode });
   });
+  // The words, to this window only. Sent on the next turn, like the end below, and so ahead of it.
+  let pageGone = false;
+  const offWords = watchLiveTranscript(sessionId, (turns) => {
+    setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
+  });
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
     if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
     off();
     offMode();
+    offWords();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
     setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
+    pageGone = true;
     offMode();
+    offWords();
     if (owner?.sessionId === sessionId) owner = null;
     if (dataPortId) closeVoiceDataPort(dataPortId, 'window_closed');
     void service.stopVoiceSession('window_closed', sessionId);
@@ -266,7 +278,10 @@ export function registerVoiceHandlers(): void {
           await backends.checkAzureVoiceSignInAgain();
         }
       }
-      return checkVoiceKeyAgain();
+      const status = await checkVoiceKeyAgain();
+      // Paired-device calls are checked against the key as it is now.
+      await recheckAnnexVoice().catch((): void => undefined);
+      return status;
     },
     IPC.VOICE.CHECK_KEY_AGAIN,
   ));
@@ -417,6 +432,7 @@ export function registerVoiceHandlers(): void {
   // unbound or stale/mismatched acceptances are refused and write nothing.
   ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
     async (_event, rawBinding?: unknown): Promise<void> => {
+      // With Voice off nothing is written: the disclosure is accepted once Voice is on.
       if (!isVoiceEnabled()) return;
       const { context } = await resolveCurrentContext();
       const disc = await voiceDisclosure();

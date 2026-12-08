@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
+import { appLog } from '../log-service';
 import { CHECKING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
 import type { VoiceDispatcherPort } from './dispatcher-port';
 import {
@@ -52,7 +53,7 @@ beforeEach(() => {
 });
 
 describe('what counts as hanging up', () => {
-  it.each(['Bye.', 'okay, bye', 'Goodbye!', 'Hang up, please.', 'that’s all, thanks', 'You can hang up.', 'End the call.', 'bye for now', 'Alright, thank you, bye.'])('"%s" is a hang-up', (text) => {
+  it.each(['Bye.', 'okay, bye', 'Goodbye!', 'Hang up, please.', "that's all, thanks, bye", 'that’s all, thanks', 'You can hang up.', 'End the call.', 'bye for now', 'Alright, thank you, bye.'])('"%s" is a hang-up', (text) => {
     expect(isHangUp(text)).toBe(true);
   });
   it.each(['', 'okay', 'thanks', 'Say bye to the helper.', 'Hang up the build job', 'Is that all?', 'Stop the tests', 'bye the way, what failed?', 'yes'])('"%s" is not', (text) => {
@@ -73,6 +74,22 @@ describe('what counts as hanging up', () => {
 });
 
 describe('hanging up by voice', () => {
+  it.each(['bye', 'goodbye', "that's all, thanks, bye", 'hang up'])('ends after a goodbye line for %s', (text) => {
+    expect(personAsks('goodbye', text)).toBe(true);
+    expect(session.answers.at(-1)?.text).toBe(GOODBYE_LINE);
+    advance(GOODBYE_GRACE_MS);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('records only decision metadata for rejected and deferred requests', () => {
+    vi.mocked(appLog).mockClear();
+    expect(personAsks('other', 'Check my private task')).toBe(false);
+    pending = 1;
+    expect(personAsks('bye', 'bye')).toBe(true);
+    expect(appLog).toHaveBeenNthCalledWith(1, 'voice:end-call', 'info', 'Voice end-call decision', { meta: { outcome: 'refused', reason: 'not_hang_up' } });
+    expect(appLog).toHaveBeenNthCalledWith(2, 'voice:end-call', 'info', 'Voice end-call decision', { meta: { outcome: 'deferred', reason: 'pending_request' } });
+  });
+
   it('intent → goodbye → one end, after the goodbye has had time', () => {
     expect(personAsks('d1', 'Okay, bye.')).toBe(true);
     expect(session.answers).toEqual([{ delegationId: 'd1', text: GOODBYE_LINE, kind: 'final' }]);
@@ -218,6 +235,7 @@ describe('inside the voice boundary', () => {
       available: vi.fn(() => true),
       displayName: vi.fn(() => 'Juniper'),
       personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
+      sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} })),
       sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),

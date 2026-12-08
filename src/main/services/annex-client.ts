@@ -361,7 +361,11 @@ import {
   remoteRemoveConnectionSourcePath,
   remoteRemoveRemoteSourcePath,
   remoteSaveConnectionGuidancePath,
+  readSetDisabledToolsReply,
   remoteSetDisabledToolsPath,
+  SET_TOOLS_UNKNOWN_MESSAGE,
+  SetDisabledToolsError,
+  type RemoteSetDisabledToolsReply,
   remoteSetInstructionsPath,
   remoteSetLocalWakePath,
   remoteSetToolsAcrossMachinesPath,
@@ -1983,6 +1987,11 @@ function handleSatelliteMessage(sat: SatelliteConnectionInternal, msg: Record<st
   const stream = sat.stream ?? directSatelliteStream(sat);
   if (!stream || !satelliteStreamCurrent(sat, stream)) return;
   const type = msg.type as string;
+  // Voice call events go only to the window that owns the call (annex-voice-remote), never to every window.
+  if (typeof type === 'string' && type.startsWith('voice.')) {
+    try { remoteVoiceFrameHandler?.(sat.fingerprint, type, msg.payload ?? msg); } catch { /* telemetry-exempt: a bad frame drops; the handler logs nothing from it */ }
+    return;
+  }
 
   switch (type) {
     case ANNEX_STREAM_SCOPE_FRAME:
@@ -4545,18 +4554,25 @@ export const remoteConnections = {
     agentId: string,
     targetId: string,
     disabledTools: string[],
-    options?: { restore?: boolean; start?: boolean },
-  ): Promise<void> => {
+    options?: { restore?: boolean; start?: boolean; turnOn?: string[] },
+  ): Promise<RemoteSetDisabledToolsReply> => {
     if (!isValidConnectionId(agentId) || !isValidConnectionAddress(targetId)) throw new Error('Invalid connection endpoint');
     if (!isValidToolNameList(disabledTools)) throw new Error('Invalid disabled tools list');
     const payload: Record<string, unknown> = { agentId, targetId, disabledTools };
     if (options !== undefined) payload.options = options;
-    await requestRemoteConnectionPost<{ ok?: boolean }>(
-      machine,
-      remoteSetDisabledToolsPath(),
-      payload,
-      'updating connection tools',
-    );
+    if (!machine || machine.length > 256 || /[\0\r\n]/.test(machine)) throw new Error('Invalid remote host');
+    const maxResponseBytes = CONNECTIONS_PARITY_LIMITS.maxResponseBytes + 1024;
+    let response: Awaited<ReturnType<typeof requestSatelliteRaw>>;
+    try {
+      response = await requestSatelliteRaw(machine, {
+        method: 'POST', path: remoteSetDisabledToolsPath(), body: JSON.stringify(payload), headers: { 'content-type': 'application/json' }, timeoutMs: 30_000, maxResponseBytes,
+      });
+    } catch {
+      // telemetry-exempt: rethrown as an unknown outcome; it may have arrived, and is not sent again
+      throw new SetDisabledToolsError(SET_TOOLS_UNKNOWN_MESSAGE, 'unknown');
+    }
+    // `waitingForHost` and `unconfirmed` mean not done: a caller must not show a tool in `disabledTools` as on.
+    return readSetDisabledToolsReply(response.status, response.body.byteLength <= maxResponseBytes ? response.body.toString('utf8') : '');
   },
   setLocalWake: async (machine: string, fromAgentId: string, toAgentId: string, on: boolean): Promise<void> => {
     if (!isValidConnectionId(fromAgentId) || !isValidConnectionId(toAgentId)) throw new Error('Invalid connection endpoint');
@@ -4652,6 +4668,45 @@ export const remoteConnections = {
     );
   },
 };
+
+/** Where voice.* frames from a paired computer go (annex-voice-remote). Nothing else sees them. */
+let remoteVoiceFrameHandler: ((machine: string, type: string, payload: unknown) => void) | null = null;
+export function setRemoteVoiceFrameHandler(handler: ((machine: string, type: string, payload: unknown) => void) | null): void {
+  remoteVoiceFrameHandler = handler;
+}
+
+/**
+ * A voice call request to a paired computer, over the same path as every other
+ * paired-host request. PUT isn't a control-link method yet, so it isn't sent.
+ */
+export async function requestRemoteVoice(
+  machine: string,
+  input: { method: 'GET' | 'POST' | 'DELETE' | 'PUT'; path: string; body?: string; headers?: Record<string, string>; timeoutMs: number; maxResponseBytes: number },
+): Promise<{ status: number; body: Buffer }> {
+  if (input.method === 'PUT') throw new Error('renegotiate_unsupported');
+  const response = await requestSatelliteRaw(machine, { ...input, method: input.method });
+  return { status: response.status, body: response.body };
+}
+
+/**
+ * A voice heartbeat to a paired computer, on the same event connection its
+ * voice.* events come on. Fire-and-forget; the frame is the broker's
+ * { type, sessionId, seq }, carried in the stream's { type, payload } envelope.
+ */
+export function sendRemoteVoiceFrame(machine: string, frame: { type: 'voice.heartbeat'; sessionId: string; seq: number }): void {
+  const sat = satelliteFor(machine);
+  if (!sat) return;
+  sendToSatelliteNow(sat.fingerprint, { type: frame.type, payload: { type: frame.type, sessionId: frame.sessionId, seq: frame.seq } });
+}
+
+/** Whether this computer is paired with `machine`, and can reach it now. */
+export function remoteVoicePeerState(machine: string): 'connected' | 'offline' | 'unpaired' {
+  const key = machine.toLowerCase();
+  const sat = satelliteFor(key);
+  const peer = annexPeers.getPeer(sat?.fingerprint ?? key);
+  if (!peer || annexPeers.peerNeedsPairing(peer) || sat?.needsPairing) return 'unpaired';
+  return sat?.state === 'connected' || reverseControllerReadReady(key) ? 'connected' : 'offline';
+}
 
 /** Dispatcher remote parity operations over Annex (#4663). */
 export const remoteDispatcherParity = {

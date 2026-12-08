@@ -172,6 +172,9 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
     try {
       await refuseDuringCall();
       const backend = chosenBackend;
+      if (!backend.info.supportsAnnounce) {
+        throw new VoiceSampleError('failed', `${backend.info.label} can't play a sample yet. You'll hear this voice when you start a call.`);
+      }
       const speaker = await (deps.speaker ?? readSpeaker)();
       // A call may have reserved voice while the speaker was being read.
       await refuseDuringCall();
@@ -179,6 +182,7 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       const voice = selectedVoice(backend.info);
       const session = await backend.create(media, { instructions: sampleInstructions(speaker), idleTimeoutS: 5, voice });
       mine.session = session;
+      if (!session.announce) throw new VoiceSampleError('failed', "This provider can't play a voice sample yet.");
       mine.startedAt = now();
       // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
       mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.backend ? deps.usage : { ...deps.usage, providerId: backend.info.id });
@@ -194,6 +198,7 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       // Attached only so main can end it at the provider; its events are never read.
       await session.attach();
       if (mine.ended) throw new VoiceSampleError('busy', 'The voice test was stopped.');
+      session.announce(sampleIntro(speaker));
       return { sampleId: mine.id, answerSdp: session.answerSdp, maxMs: VOICE_SAMPLE_MAX_MS };
     } finally {
       // A stopper may now close the session, including one returned by a cancelled create.
