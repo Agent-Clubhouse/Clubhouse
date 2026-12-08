@@ -150,7 +150,7 @@ describe('startVoiceSession', () => {
     const { instructions, idleTimeoutS } = live.create.mock.calls[0][1] as { instructions: string; idleTimeoutS: number };
     expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
     expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
-    expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(instructions).toContain('You cannot approve anything yourself.');
     // An approval question is read verbatim, ahead of the first-person and no-code/paths rules.
     expect(instructions).toContain('When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given');
     expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
@@ -173,16 +173,18 @@ describe('startVoiceSession', () => {
       'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
       'While it runs, say only "Checking." or "Hold on."',
       'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
-      'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
-      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+      'You cannot approve anything yourself. Clubhouse permissions, connections, deleting agents, access changes and other tap-only requests need a tap on the call screen\'s approval card or in Needs you. Never invite a spoken yes for those.',
+      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never answer for them. Say an approval succeeded only when Clubhouse confirms it.',
       'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
+      'Only when Clubhouse explicitly says a spoken yes works may you say so. Its microphone approval gate handles that answer; never claim you approved it unless Clubhouse confirms it.',
+      'Read waiting questions, approval notices and updates supplied by Clubhouse before continuing. If updates must wait for a delegation, say honestly that they are waiting for the next turn; never claim an update was spoken just because it appeared in chat.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
       'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
       'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
       'Avoid repeated acknowledgments.',
-      'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+      'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
       END_CALL_INSTRUCTION,
       CALL_GREETING_INSTRUCTION,
     ].join(' '));
@@ -217,6 +219,8 @@ describe('startVoiceSession', () => {
       call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
       endCall: expect.any(Function),
       consent: expect.objectContaining({ takeLine: expect.any(Function) }),
+      consentDelivery: expect.any(Object),
+      onPendingUpdates: expect.any(Function),
     });
   });
 

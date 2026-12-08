@@ -9,8 +9,8 @@ import { listGrantRequests, onGrantRequestsChanged } from './grant-requests';
  * part (members, never phones), over the pinned mTLS connection.
  */
 import {
-  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH,
-  readChangedNotice, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse,
+  GROUP_PROJECT_CHANGED_PATH, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, GROUP_PROJECT_SYNC_PATH, GROUP_PROJECT_WRITE_PATH,
+  readChangedNotice, readSyncRequest, readSyncResponse, readWriteRequest, readWriteResponse, supportsDefaultTools, supportsMemberTools,
   type ChangedNotice, type QueuedWrite, type RemoteCreateAnswer, type RemoteCreateCapabilities, type SyncRequest, type SyncResponse, type WriteResponse,
 } from '../../shared/group-project-network';
 import type { GroupProjectNetworkRefusal } from '../../shared/group-project-types';
@@ -95,6 +95,18 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       }
     }
   };
+  // Asked of the host being written to. An older one answers 404, or leaves the field out.
+  const askHost = async (machine: string, takes: (body: unknown) => boolean): Promise<boolean | null> => {
+    try {
+      const response = await start.transport.post(machine, GROUP_PROJECT_CREATE_CAPABILITIES_PATH, {});
+      if (response.status === 404) return false;
+      return response.status === 200 ? takes(response.body) : null;
+    } catch (err) {
+      // telemetry-exempt: logged; not known yet, so the change waits and is asked about again
+      logFailure('asking a host what it takes', machine, err);
+      return null;
+    }
+  };
   groupProjectHost.setNetworkLink({
     connected: (machine) => start.transport.connected(machine),
     isMember: (machine) => start.isMember(machine),
@@ -103,6 +115,8 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
       readSyncResponse(await postJson(machine, GROUP_PROJECT_SYNC_PATH, request as unknown as Record<string, unknown>), machine),
     sendWrites: async (machine, writes: QueuedWrite[]): Promise<WriteResponse> =>
       readWriteResponse(await postJson(machine, GROUP_PROJECT_WRITE_PATH, { v: 1, writes } as unknown as Record<string, unknown>)),
+    memberToolsSupport: (machine) => askHost(machine, supportsMemberTools),
+    defaultToolsSupport: (machine) => askHost(machine, supportsDefaultTools),
     notifyRefusal: (refusal: GroupProjectNetworkRefusal) => {
       if (!refusal.author.agentId || !start.notifyAgent) return;
       start.notifyAgent(refusal.author.agentId, `[Group project] Your ${refusal.op === 'post' ? 'post' : 'change'} waited for its host and was refused: ${refusal.reason}`);
@@ -128,7 +142,10 @@ export function startGroupProjectNetwork(start: StartGroupProjectNetworkOptions)
 
   // On connect: send what waited, then catch up.
   const offConnected = start.transport.onConnected((machine) => {
-    if (start.isMember(machine)) void pullFrom(machine.toLowerCase(), true);
+    if (!start.isMember(machine)) return;
+    // It may have been updated, or rolled back, while away.
+    groupProjectHost.forgetHostSupport(machine);
+    void pullFrom(machine.toLowerCase(), true);
   });
 
   // As host: tell connected computers when a network group project here changes, once per burst.

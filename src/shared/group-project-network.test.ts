@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   readRemoteCreateAnswer, readRemoteCreateRequest, supportsRemoteCreate,
-  applyMembershipPatch, isEmptyPatch, membershipPatch, qualifyQueuedPatch, readSyncResponse, readWriteRequest,
+  applyMembershipPatch, isEmptyPatch, membershipPatch, qualifyQueuedPatch, readSyncResponse, readWriteRequest, shownReason, supportsMemberTools,
 } from './group-project-network';
 import type { GroupProjectMembership } from './group-project-types';
 
@@ -81,6 +81,60 @@ describe('a queued patch from before entries were keyed by address (#3516)', () 
   it('leaves qualified keys and patches without these maps alone', () => {
     const patch = { ...empty, set: { disabledTools: { [`builder@${OTHER}`]: ['b'] }, autoJoin: true } };
     expect(qualifyQueuedPatch(patch, OTHER, held, () => true)).toEqual({ patch, unattributed: [] });
+  });
+});
+
+describe('whether a host takes per-member tool changes', () => {
+  it.each([
+    ['says version 1', '{"v":1,"memberTools":1}', false],
+    ['leaves it out', '{"v":1,"remoteCreate":1}', false],
+    ['says version 2', '{"v":1,"memberTools":2}', true],
+  ])('reads a capability answer that %s', (_name, body, takes) => {
+    expect(supportsMemberTools(JSON.parse(body))).toBe(takes);
+  });
+});
+
+describe('a refusal’s text as shown', () => {
+  const LONE_SURROGATE = /\p{Cs}/u;
+
+  it('drops direction controls and characters with no width', () => {
+    const controls = [0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0x180E, 0x200B, 0x200C, 0x200D, 0x2060, 0x2064, 0x206A, 0x206F, 0xFEFF];
+    expect(shownReason(`no${String.fromCodePoint(...controls)}pe`)).toBe('nope');
+  });
+
+  it('keeps one line', () => {
+    expect(shownReason('one\r\ntwo\u{2028}three\u{2029}four\u0085five\u0000six')).toBe('one two three four five six');
+  });
+
+  it('keeps combining marks and characters outside the first plane', () => {
+    const text = 'é å \u{1F600} \u{20000}';
+    expect(shownReason(text)).toBe(text);
+  });
+
+  it.each([
+    ['a lone high surrogate', 'a\uD800b', 'a�b'],
+    ['a lone low surrogate', 'a\uDC00b', 'a�b'],
+    ['a pair the wrong way round', '\uDE00\uD83D', '��'],
+  ])('replaces %s', (_name, text, shown) => {
+    expect(shownReason(text)).toBe(shown);
+  });
+
+  it.each([
+    ['a character outside the first plane', `${'x'.repeat(298)}\u{1F600}tail`, `${'x'.repeat(298)}…`],
+    ['one that ends just inside', `${'x'.repeat(297)}\u{1F600}tail`, `${'x'.repeat(297)}\u{1F600}…`],
+    ['a combining mark', `${'x'.repeat(298)}étail`, `${'x'.repeat(298)}e…`],
+  ])('cuts long text between code points: %s', (_name, text, shown) => {
+    expect(shownReason(text)).toBe(shown);
+    expect(shownReason(text).length).toBeLessThanOrEqual(300);
+  });
+
+  it('leaves no half pair after cutting what it reads, and is the same when applied again', () => {
+    // The 4000-unit read ends inside a pair, and the controls before it leave room to show the end.
+    const text = `${'\u{200B}'.repeat(3999)}\u{1F600}`;
+    expect(shownReason(text)).not.toMatch(LONE_SURROGATE);
+    const long = shownReason('\u{1F600}'.repeat(400));
+    expect(long).not.toMatch(LONE_SURROGATE);
+    expect(shownReason(long)).toBe(long);
   });
 });
 

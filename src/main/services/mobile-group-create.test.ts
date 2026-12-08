@@ -14,7 +14,7 @@ vi.mock('./project-store', () => ({
   list: async () => [{ id: 'project', name: 'Project', path: path.join(fx.dir, 'project') }],
   projectRegistryMutationState: () => ({ generation: fx.generation, pending: fx.pending }),
 }));
-vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release, releaseCreationMembershipBindings: fx.release }));
+vi.mock('./group-project-membership', () => ({ beginAutoJoin: fx.join, releaseMembershipBindings: fx.release, releaseCreationMembershipBindings: fx.release, setCopyToolsHold: vi.fn() }));
 vi.mock('./clubhouse-mcp/binding-manager', () => ({ bindingManager: { getAllBindings: () => [] } }));
 vi.mock('./annex-event-bus', async original => ({ ...await original<typeof import('./annex-event-bus')>(), emitGroupProjectChanged: vi.fn() }));
 vi.mock('../telemetry/persist', () => ({ persist: { timed: async (_kind: string, run: () => Promise<unknown>) => run() } }));

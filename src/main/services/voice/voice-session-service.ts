@@ -101,6 +101,7 @@ export function getVoiceUsageToday(): VoiceUsageToday {
 function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
+  current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
   current.consent.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
@@ -173,6 +174,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       endCall: (id: string, request: string): boolean => endCall.delegated(id, request),
       call: { callId: session.id, startedAt: callLog.startedAt },
       consent,
+      consentDelivery: consent,
+      onPendingUpdates: callLog.setUnspokenUpdates,
     });
     const current: Active = { session, bridge, consent, meter, callLog, ended: false, release };
     active = current;
