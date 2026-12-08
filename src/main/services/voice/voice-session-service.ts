@@ -17,7 +17,7 @@ import type { VoiceBackendInfo, VoiceEndReason, VoiceMediaOffer, VoiceSessionEnd
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoiceBackend } from './voice-backends';
+import { selectedVoice, selectedVoiceBackend } from './voice-backends';
 import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
@@ -130,6 +130,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()),
       idleTimeoutS: backend.info.standbyAfterS,
+      voice: selectedVoice(backend.info),
     });
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.

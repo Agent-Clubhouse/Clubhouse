@@ -1,0 +1,78 @@
+/**
+ * Test this voice in Dispatcher settings > Voice. A click starts a short session
+ * that main ends within its maxMs; this side plays its audio and stops at the
+ * same time. No microphone: the connection only receives audio. Nothing is
+ * recorded or kept.
+ */
+import { isVoiceSampleResult, type VoiceMediaOffer, type VoiceSampleResult } from '../../../shared/voice';
+
+export interface VoiceSampleDeps {
+  createPeer(): RTCPeerConnection;
+  playSample(media: VoiceMediaOffer): Promise<VoiceSampleResult>;
+  stopSample(sampleId: string): Promise<void>;
+  /** Plays the remote audio, or stops it with null. */
+  playRemote(stream: MediaStream | null): void;
+  setTimer(fn: () => void, ms: number): unknown;
+  clearTimer(handle: unknown): void;
+}
+
+export function browserSampleDeps(audio: HTMLAudioElement): VoiceSampleDeps {
+  return {
+    createPeer: () => new RTCPeerConnection(),
+    playSample: (media) => window.clubhouse.voice.playSample(media),
+    stopSample: (id) => window.clubhouse.voice.stopSample(id),
+    playRemote: (stream) => {
+      audio.srcObject = stream;
+      // telemetry-exempt: autoplay refused leaves the sample silent; it still ends on time.
+      if (stream) void audio.play().catch((): void => undefined);
+    },
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  };
+}
+
+export interface PlayingSample {
+  /** Resolves when the sample has ended, however it ended. */
+  done: Promise<void>;
+  stop(): void;
+}
+
+/**
+ * Start a sample. Resolves once it plays, or rejects with a message for the
+ * person. Call it only from a click: it opens a billed session.
+ */
+export async function startVoiceSample(deps: VoiceSampleDeps): Promise<PlayingSample> {
+  const peer = deps.createPeer();
+  let sampleId: string | null = null;
+  let timer: unknown = null;
+  let finished = false;
+  let resolveDone: () => void = () => undefined;
+  const done = new Promise<void>((resolve) => { resolveDone = resolve; });
+  const stop = (): void => {
+    if (finished) return;
+    finished = true;
+    deps.clearTimer(timer);
+    deps.playRemote(null);
+    try { peer.close(); } catch { /* telemetry-exempt: already closed. */ }
+    // telemetry-exempt: main ends the sample on its own timer anyway.
+    if (sampleId) void deps.stopSample(sampleId).catch((): void => undefined);
+    resolveDone();
+  };
+  try {
+    peer.addTransceiver('audio', { direction: 'recvonly' });
+    peer.ontrack = (event) => { if (!finished) deps.playRemote(event.streams[0] ?? null); };
+    await peer.setLocalDescription(await peer.createOffer());
+    const offerSdp = peer.localDescription?.sdp;
+    if (!offerSdp) throw new Error("The sample couldn't start.");
+    const result = await deps.playSample({ transport: 'webrtc', offerSdp });
+    if (!isVoiceSampleResult(result)) throw new Error("The sample couldn't start.");
+    if (result.ok === false) throw new Error(result.message);
+    sampleId = result.sampleId;
+    timer = deps.setTimer(stop, result.maxMs);
+    await peer.setRemoteDescription({ type: 'answer', sdp: result.answerSdp });
+    return { done, stop };
+  } catch (err) {
+    stop();
+    throw err instanceof Error ? err : new Error("The sample couldn't start.");
+  }
+}

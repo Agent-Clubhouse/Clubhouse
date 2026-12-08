@@ -18,9 +18,14 @@ vi.mock('./dispatcher-bridge', () => ({
   },
 }));
 // GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
+// The saved voice choice, per provider id.
+const savedVoices = vi.hoisted(() => ({} as Record<string, string>));
 vi.mock('./voice-backends', async () => {
-  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
-  return { selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }) };
+  const { GPT_LIVE_DESCRIPTOR, resolveVoice } = await import('../../../shared/voice');
+  return {
+    selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
+    selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
+  };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
@@ -35,7 +40,7 @@ import {
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -77,6 +82,7 @@ beforeEach(async () => {
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
   port.displayName.mockReturnValue('Juniper');
+  for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -180,8 +186,20 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS, voice: 'marin' },
     ]);
+  });
+
+  it('starts the call with the voice chosen for that provider, and its default for one no longer offered', async () => {
+    savedVoices['test-voice'] = 'bright';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[0][1]).toMatchObject({ voice: 'bright' });
+    await stopVoiceSession();
+    savedVoices['test-voice'] = 'retired';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[1][1]).toMatchObject({ voice: 'plain' });
   });
 
   it('refuses when the Dispatcher is off, before any request', async () => {
