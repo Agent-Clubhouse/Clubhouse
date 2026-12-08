@@ -340,7 +340,7 @@ import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingW
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
 import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
-import { isVoiceBrokerHeartbeat, isVoiceBrokerPlaybackDrained, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
+import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
 import { onPairingRetired } from './pairing-bindings';
 import { HostOperationError } from './annex-host-operations';
@@ -584,20 +584,17 @@ async function loadVoiceBroker() {
   return voiceHost.annexVoiceBroker({ authorize: (caller) => voiceAdmissions.authorize(caller), emit: emitVoiceEvent });
 }
 
-/** A caller's voice frame on an event socket: the caller is the socket's own binding. Never answered. */
-function voiceFrame(ws: WebSocket, type: 'voice.heartbeat' | 'voice.playback_drained', frame: unknown): void {
+/** A voice.heartbeat frame on an event socket: the caller is the socket's own binding. Never answered. */
+function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
   const broker = voiceHost?.existingAnnexVoiceBroker();
-  const wellFormed = type === 'voice.heartbeat' ? isVoiceBrokerHeartbeat(frame) : isVoiceBrokerPlaybackDrained(frame);
-  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !wellFormed) return;
+  if (!broker || wsAuthTypes.get(ws) !== 'mtls' || !isVoiceBrokerHeartbeat(frame)) return;
   const fingerprint = wsPeerFingerprints.get(ws);
   const admittedUnder = wsPeerIncarnations.get(ws);
   if (!fingerprint || !admittedUnder) return;
   const auth = authorize({ fingerprint, pin: wsPeerPins.get(ws), via: reverseSockets.has(ws) ? 'reverse' : 'direct' }, authorizerDeps);
   if (!auth.ok) return;
   const caller = voiceAdmissions.callerFor(auth.principal, admittedUnder);
-  if (!caller) return;
-  if (type === 'voice.heartbeat') broker.heartbeat(caller, frame);
-  else broker.playbackDrained(caller, frame);
+  if (caller) broker.heartbeat(caller, frame);
 }
 
 /** Tests only: told each time a device's voice calls are ended. */
@@ -11726,9 +11723,9 @@ function handleWsMessage(ws: WebSocket, data: string): void {
     return;
   }
 
-  // The voice broker's caller frames: the frame is the envelope's payload, the caller this socket's pairing.
-  if (type === 'voice.heartbeat' || type === 'voice.playback_drained') {
-    voiceFrame(ws, type, msg.payload);
+  // The voice broker's heartbeat: the frame is the envelope's payload, the caller this socket's pairing.
+  if (type === 'voice.heartbeat') {
+    voiceHeartbeat(ws, msg.payload);
     return;
   }
 
@@ -13782,7 +13779,6 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
-  setVoiceHost: (host: typeof voiceHost) => { voiceHost = host; },
   setVoiceDeviceEndedProbe: (probe?: (fingerprint: string) => void) => { voiceDeviceEndedProbe = probe; },
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
