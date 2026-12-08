@@ -955,15 +955,7 @@ export function ChromeSidebar() {
           onSelect={openDispatcherRow}
         />
       )}
-      {dispatcherAgentId && (
-        <DispatcherHelpersRows
-          helpers={reconciledDispatcherHelpers.ownedHelpers}
-          activeId={dispatcherShown && !selectedRemoteMachine ? activeDispatcherHelperId : null}
-          parentId={dispatcherWorkId ?? dispatcherAgentId}
-          onSelect={openDispatcherHelper}
-        />
-      )}
-      {dispatcherAgentId && dispatcherDebug && dispatcherWorkId && (
+      {dispatcherAgentId && dispatcherDebug && dispatcherWorkId ? (
         <>
           <DispatcherWorkRow
             agentId={dispatcherWorkId}
@@ -972,14 +964,23 @@ export function ChromeSidebar() {
             onSelect={openDispatcherWorkRow}
           />
           <DispatcherDebugChildRows
+            ownedHelpers={reconciledDispatcherHelpers.ownedHelpers}
+            activeOwnedId={dispatcherShown && !selectedRemoteMachine ? activeDispatcherHelperId : null}
+            onSelectOwnedHelper={openDispatcherHelper}
             helpers={reconciledDispatcherHelpers.debugOnlyHelpers}
             scribes={debugScribes}
-            ownedHelpers={reconciledDispatcherHelpers.ownedHelpers}
             activeTarget={dispatcherShown && !selectedRemoteMachine ? dispatcherDebugTarget : null}
             parentId={dispatcherWorkId}
             onSelect={openDispatcherDebugTarget}
           />
         </>
+      ) : dispatcherAgentId && (
+        <DispatcherHelpersRows
+          helpers={reconciledDispatcherHelpers.ownedHelpers}
+          activeId={dispatcherShown && !selectedRemoteMachine ? activeDispatcherHelperId : null}
+          parentId={dispatcherAgentId}
+          onSelect={openDispatcherHelper}
+        />
       )}
 
 
