@@ -19,6 +19,8 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
+    // An older preload without the notice: the call shows as active throughout.
+    onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
   };
 }
 
@@ -26,7 +28,7 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
  * A voice call that lives as long as the component. Unmounting it, or the
  * window going away, ends the call and stops the microphone.
  */
-export function useVoiceCall(deps: () => VoiceCallDeps): { state: VoiceCallState; start: () => void; stop: () => void } {
+export function useVoiceCall(deps: () => VoiceCallDeps): { state: VoiceCallState; start: () => void; stop: () => void; setMuted: (muted: boolean) => void } {
   const ref = useRef<VoiceCall | null>(null);
   if (!ref.current) ref.current = new VoiceCall(deps());
   const call = ref.current;
@@ -43,7 +45,7 @@ export function useVoiceCall(deps: () => VoiceCallDeps): { state: VoiceCallState
     };
   }, [call]);
 
-  return { state, start: () => { void call.start(); }, stop: () => call.stop() };
+  return { state, start: () => { void call.start(); }, stop: () => call.stop(), setMuted: (muted) => call.setMuted(muted) };
 }
 
 /**

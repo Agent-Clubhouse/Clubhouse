@@ -15,7 +15,7 @@ function expectAllOff(main: FakeMain, call: VoiceCall): void {
 async function liveCall(main = fakeMain()) {
   const call = new VoiceCall(main.deps);
   await call.start();
-  expect(call.getState()).toEqual({ phase: 'live', micLive: true, error: null });
+  expect(call.getState()).toEqual({ phase: 'live', micLive: true, muted: false, error: null, mode: 'active', remote: null });
   return { call, main };
 }
 
@@ -38,10 +38,53 @@ describe('starting a call', () => {
   });
 
   it('plays the Dispatcher\'s voice from the remote track', async () => {
-    const { main } = await liveCall();
+    const { call, main } = await liveCall();
     const remote = { id: 'remote' };
     main.peers[0].ontrack?.({ streams: [remote] });
     expect(main.playRemote).toHaveBeenLastCalledWith(remote);
+    // The call screen's level meter reads the same stream; it goes when the call does.
+    expect(call.getState().remote).toBe(remote);
+    call.stop();
+    expect(call.getState().remote).toBeNull();
+  });
+
+  it('mute disables the microphone track without stopping it or the session; unmute sends audio again', async () => {
+    const { call, main } = await liveCall();
+    const [track] = main.tracks();
+    call.setMuted(true);
+    expect(track.enabled).toBe(false);
+    expect(track.readyState).toBe('live');
+    expect(track.stop).not.toHaveBeenCalled();
+    expect(call.getState()).toMatchObject({ phase: 'live', micLive: true, muted: true });
+    expect(main.stopSession).not.toHaveBeenCalled();
+    expect(main.peers[0].close).not.toHaveBeenCalled();
+    call.setMuted(false);
+    expect(track.enabled).toBe(true);
+    expect(call.getState()).toMatchObject({ phase: 'live', micLive: true, muted: false });
+  });
+
+  it('an end clears mute, and mute does nothing with no call', async () => {
+    const { call, main } = await liveCall();
+    call.setMuted(true);
+    call.stop();
+    expect(call.getState().muted).toBe(false);
+    call.setMuted(true);
+    expect(call.getState().muted).toBe(false);
+    expect(main.tracks().every((t) => t.readyState === 'ended')).toBe(true);
+  });
+
+  it('follows active and standby for its own session only, and is active again after it ends', async () => {
+    const { call, main } = await liveCall();
+    main.mode({ sessionId: 'live_other', mode: 'standby' });
+    expect(call.getState().mode).toBe('active');
+    main.mode({ sessionId: 'live_1', mode: 'standby' });
+    expect(call.getState().mode).toBe('standby');
+    main.mode({ sessionId: 'live_1', mode: 'active' });
+    expect(call.getState().mode).toBe('active');
+    main.mode({ sessionId: 'live_1', mode: 'standby' });
+    call.stop();
+    expect(call.getState()).toMatchObject({ phase: 'idle', mode: 'active', remote: null });
+    expect(main.modeListeners.size).toBe(0);
   });
 
   it('does nothing on a second start while one is on', async () => {
@@ -187,7 +230,7 @@ describe('every end turns the microphone off', () => {
     call.stop();
     answer();
     await start;
-    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, error: null });
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null });
   });
 
   it('Stop while main is still preparing asks for no microphone', async () => {
@@ -210,7 +253,7 @@ describe('every end turns the microphone off', () => {
     const call = new VoiceCall(main.deps);
     await call.start();
     expect(main.getUserMedia).not.toHaveBeenCalled();
-    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, error: 'Read and accept how voice works before starting it.' });
+    expect(call.getState()).toEqual({ phase: 'idle', micLive: false, muted: false, error: 'Read and accept how voice works before starting it.', mode: 'active', remote: null });
   });
 
   it('Stop while the microphone is still being granted', async () => {

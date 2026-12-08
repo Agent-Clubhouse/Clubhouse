@@ -1064,6 +1064,7 @@ export function createBridgeMock() {
       playSample: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
       stopSample: asyncNoop,
       onSessionEnded: () => () => {},
+      onModeChanged: () => () => {},
       onFlagChanged: () => () => {},
     },
     goobers: {

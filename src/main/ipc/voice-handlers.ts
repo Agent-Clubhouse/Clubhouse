@@ -112,16 +112,23 @@ function watchPageLeave(sender: WebContents, onLeave: () => void): () => void {
 async function follow(sender: WebContents, sessionId: string): Promise<void> {
   const service = await voiceService();
   let offLeave: () => void = () => undefined;
+  // Active and standby, for this session only, to this window only, and nothing once it has ended.
+  const offMode = service.onVoiceSessionMode((changed) => {
+    if (changed.sessionId !== sessionId || sender.isDestroyed()) return;
+    sender.send(IPC.VOICE.MODE_CHANGED, { sessionId: changed.sessionId, mode: changed.mode });
+  });
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
     off();
+    offMode();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
     setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
+    offMode();
     if (owner?.sessionId === sessionId) owner = null;
     void service.stopVoiceSession('window_closed', sessionId);
   });
