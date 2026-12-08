@@ -357,14 +357,27 @@ describe('Cosmic V2 3D orbit and projection math', () => {
     expect(nearRim.length).toBeGreaterThan(20);
   });
 
-  it('has zero opacity or radius pop across every z = 0 bucket swap and holds FACE_COUNT_CAP over a full 140s yaw period', () => {
+  // A full 140s listening yaw period at 20 Hz is 2800 frames of every mote (about 7.8M pose evaluations). It runs as
+  // four contiguous quarters so no single test carries the whole period; together they check every frame pair once.
+  const YAW_FRAMES = 140 * 20;
+  const YAW_QUARTERS = [0, 1, 2, 3].map((q) => ({ q: q + 1, first: q * (YAW_FRAMES / 4) + 1, last: (q + 1) * (YAW_FRAMES / 4) }));
+
+  it('splits the 140s yaw period into contiguous quarters covering every frame once', () => {
+    expect(YAW_QUARTERS[0].first).toBe(1);
+    expect(YAW_QUARTERS[YAW_QUARTERS.length - 1].last).toBe(YAW_FRAMES);
+    for (let i = 1; i < YAW_QUARTERS.length; i++) expect(YAW_QUARTERS[i].first).toBe(YAW_QUARTERS[i - 1].last + 1);
+  });
+
+  it.each(YAW_QUARTERS)('has zero opacity or radius pop across every z = 0 bucket swap and holds FACE_COUNT_CAP over quarter $q of a full 140s yaw period', ({ first, last }) => {
     const L = layoutForV2(1160, 400)!;
     const dust = dustForV2(L, DEFAULT_SEED);
     const prev = allocatePoses(dust.length);
     const curr = allocatePoses(dust.length);
 
     const props = makeProps('listen', { level: 0 });
+    // Advance the clock exactly as the full run would (cheap), then pose the frame before this quarter.
     let clock = stepClock(createClock('listen', false), 0, props);
+    for (let f = 1; f < first; f++) clock = stepClock(clock, (f * 1000) / 20, props);
     evaluatePoses(dust, prev, L, clock, coronaAlpha(clock));
 
     let swapCount = 0;
@@ -373,9 +386,7 @@ describe('Cosmic V2 3D orbit and projection math', () => {
     let maxFrontCount = 0;
     let maxCoverage = 0;
 
-    // 140s at 20 Hz (> 1 full listening yaw period) checking every swap & every frame's face count.
-    const totalFrames = 140 * 20;
-    for (let f = 1; f <= totalFrames; f++) {
+    for (let f = first; f <= last; f++) {
       clock = stepClock(clock, (f * 1000) / 20, props);
       evaluatePoses(dust, curr, L, clock, coronaAlpha(clock));
 
@@ -399,7 +410,8 @@ describe('Cosmic V2 3D orbit and projection math', () => {
       }
     }
 
-    expect(swapCount).toBeGreaterThan(5000);
+    // A quarter of the original "more than 5000 swaps over the period" floor, so the four together keep it.
+    expect(swapCount).toBeGreaterThan(5000 / 4);
     expect(maxSwapAlphaStep).toBeLessThanOrEqual(0.03);
     expect(maxSwapRadiusRelStep).toBeLessThanOrEqual(0.03);
     expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP.L);
