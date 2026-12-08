@@ -429,6 +429,53 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it.each([false, true])('keeps remote provenance off a local pre-start turn (retained context: %s)', async (retained) => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const texts: string[] = [];
+      const turns: Array<[string, string]> = [];
+      if (retained) {
+        await withFederationInput({ ...remote, id: 'synthetic-previous-cause' }, () => runtime.sendMessage('synthetic previous input', { source: 'mcp' }));
+        driver.last.emit({ type: 'turn_started', turnId: 'synthetic-previous-turn', data: { trigger: 'prompt' } });
+        driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-previous-turn', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-previous-cause']);
+        texts.push('synthetic previous input');
+        turns.push(['turn_started', 'synthetic-previous-turn'], ['turn_ended', 'synthetic-previous-turn']);
+      }
+      const local = await runtime.sendMessage('synthetic local input', { source: 'user' });
+      const queued = await withFederationInput(remote, () => runtime.sendMessage('synthetic next remote', {
+        source: 'mcp', taskId: 'synthetic-next-task', submit: false, delivery: 'queued',
+        routed: [{ sender: { agentId: 'synthetic-sender', name: 'Synthetic sender' }, text: 'synthetic next remote' }],
+      }));
+      expect(queued.delivery).toBe('queued');
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
+      expect(driver.last.sent).toHaveLength(retained ? 2 : 1);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([queued.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      expect(driver.last.sent).toHaveLength(retained ? 3 : 2);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-next-remote-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-next-remote-turn').map((input) => input.messageId)).toEqual([queued.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-next-remote-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(transcript.filter((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queued.messageId))
+        .map((event) => event.data.transition.status)).toEqual(['queued', 'dispatching', 'delivered']);
+      texts.push('synthetic local input', 'synthetic next remote');
+      turns.push(['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+        ['turn_started', 'synthetic-next-remote-turn'], ['turn_ended', 'synthetic-next-remote-turn']);
+      expectDelivery(driver, texts, turns);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
   it('preserves active causal inputs when a steer joins their running generic turn', async () => {
     const { driver, runtime, cleanup } = await setup();
     try {
