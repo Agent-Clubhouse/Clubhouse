@@ -308,7 +308,7 @@ describe('GroupProjectWorkspace Permissions', () => {
     fireEvent.click(within(list).getByRole('button', { name: 'Tools for Analyst' }));
     fireEvent.click(await screen.findByTestId('wire-permissions-disable-all'));
     fireEvent.click(screen.getByTestId('wire-permissions-save'));
-    await waitFor(() => expect(setDisabled).toHaveBeenCalledWith('a2', GP, expect.any(Array)));
+    await waitFor(() => expect(setDisabled).toHaveBeenCalledWith('a2', GP, expect.any(Array), { turnOn: [] }));
   });
 
   it('opens a member\'s instructions for this group project', async () => {

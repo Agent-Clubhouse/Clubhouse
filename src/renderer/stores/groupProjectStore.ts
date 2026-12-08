@@ -35,7 +35,7 @@ interface GroupProjectStoreState {
   create: (name: string, options?: GroupProjectCreateOptions) => Promise<GroupProject>;
   /** #3547: create on another computer; a created group's copy joins the list. */
   createOnHost: (host: string, name: string, options?: GroupProjectCreateOptions, retryOf?: string) => Promise<RemoteCreateOutcome>;
-  update: (id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown> }) => Promise<void>;
+  update: (id: string, fields: { name?: string; description?: string; instructions?: string; metadata?: Record<string, unknown>; defaultToolsOn?: string[] }) => Promise<void>;
   scopeOptions: () => Promise<GroupProjectScopeOptions>;
   dismissRefusals: (id: string) => Promise<void>;
   dismissUnknown: (id: string, operationId: string) => Promise<void>;
