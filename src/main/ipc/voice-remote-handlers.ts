@@ -19,9 +19,9 @@ import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostValidatedArgs } from './validation';
 
 let caller: RemoteVoiceCaller | null = null;
-/** webContents by id, for the windows that own calls. */
-const owners = new Map<number, WebContents>();
-const watched = new Set<number>();
+/** A page claim stays invalid after navigation, even if its window starts again. */
+interface OwnerPage { sender: WebContents; left: boolean }
+const owners = new Map<number, OwnerPage>();
 
 function offerArg() {
   return objectArg<VoiceMediaOffer>({
@@ -59,29 +59,28 @@ async function getCaller(): Promise<RemoteVoiceCaller> {
 
 function wire(c: RemoteVoiceCaller): void {
   c.onEvent((owner, machine, event) => {
-    const sender = owners.get(owner);
-    if (!sender || sender.isDestroyed()) return;
+    const page = owners.get(owner);
+    if (!page || page.left || page.sender.isDestroyed()) return;
     const notice: RemoteVoiceEventNotice = { machine, event };
-    sender.send(IPC.VOICE_REMOTE.EVENT, notice);
+    page.sender.send(IPC.VOICE_REMOTE.EVENT, notice);
   });
 }
 
 /** Hang up everything a window owns once its page goes away. One watch per window. */
-function watchOwner(sender: WebContents, c: RemoteVoiceCaller): void {
+function watchOwner(sender: WebContents): OwnerPage {
   const id = sender.id;
-  owners.set(id, sender);
-  if (watched.has(id)) return;
-  watched.add(id);
-  let done = false;
+  const current = owners.get(id);
+  if (current) return current;
+  const page: OwnerPage = { sender, left: false };
+  owners.set(id, page);
   const leave = (): void => {
-    if (done) return;
-    done = true;
+    if (page.left) return;
+    page.left = true;
     sender.removeListener('destroyed', leave);
     sender.removeListener('render-process-gone', leave);
     sender.removeListener('did-start-navigation', onNavigate);
-    watched.delete(id);
     owners.delete(id);
-    void c.ownerGone(id);
+    void caller?.ownerGone(id);
   };
   const onNavigate = (details: unknown, _url?: unknown, legacyInPlace?: unknown, legacyMainFrame?: unknown): void => {
     const d = (details ?? {}) as { isMainFrame?: unknown; isSameDocument?: unknown };
@@ -89,10 +88,11 @@ function watchOwner(sender: WebContents, c: RemoteVoiceCaller): void {
     const sameDocument = typeof d.isSameDocument === 'boolean' ? d.isSameDocument : legacyInPlace === true;
     if (mainFrame && !sameDocument) leave();
   };
-  if (sender.isDestroyed()) { leave(); return; }
+  if (sender.isDestroyed()) { leave(); return page; }
   sender.once('destroyed', leave);
   sender.once('render-process-gone', leave);
   sender.on('did-start-navigation', onNavigate);
+  return page;
 }
 
 export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
@@ -100,12 +100,14 @@ export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
   ipcMain.handle(IPC.VOICE_REMOTE.START, withHostValidatedArgs(
     [stringArg({ maxLength: 256 }), offerArg(), stringArg({ maxLength: 128, optional: true })],
     async (event, machine, offer, resumeOf): Promise<RemoteVoiceStartResult> => {
-      const c = await getCaller();
       const sender = event.sender;
-      watchOwner(sender, c);
+      // Capture the starting page before the first await, including lazy setup.
+      const page = watchOwner(sender);
+      const c = await getCaller();
+      if (page.left) return { ok: false, code: 'cancelled' };
       const result = await c.start(sender.id, machine, offer.offerSdp, resumeOf ?? undefined);
       // Its page left while the call started: nobody owns it, so hang it up.
-      if (result.ok && (sender.isDestroyed() || !owners.has(sender.id))) {
+      if (result.ok && (page.left || sender.isDestroyed())) {
         await c.abandon(sender.id, result.sessionId);
         return { ok: false, code: 'cancelled' };
       }
@@ -136,5 +138,4 @@ export function registerVoiceRemoteHandlers(deps?: RemoteVoiceDeps): void {
 export function _resetVoiceRemoteHandlersForTesting(): void {
   caller = null;
   owners.clear();
-  watched.clear();
 }

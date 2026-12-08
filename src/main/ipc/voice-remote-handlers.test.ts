@@ -27,6 +27,7 @@ installTestHostEntryUrl();
 let requests: RemoteVoiceRequest[];
 let frames: unknown[];
 let log: ReturnType<typeof vi.fn<RemoteVoiceDeps['log']>>;
+let deps: RemoteVoiceDeps;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -36,7 +37,7 @@ beforeEach(() => {
   frames = [];
   log = vi.fn<RemoteVoiceDeps['log']>();
   _resetVoiceRemoteHandlersForTesting();
-  const deps: RemoteVoiceDeps = {
+  deps = {
     request: async (_machine, input) => {
       requests.push(input);
       const body = input.method === 'POST' ? { sessionId: SID, answerSdp: ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' } : { ended: true };
@@ -61,6 +62,42 @@ async function startCall() {
 }
 
 describe('remote voice IPC', () => {
+  it('a page leaving before caller setup finishes never sends a start', async () => {
+    const event = createMockHostEvent({ id: 41 });
+    const pending = handlers.get(IPC.VOICE_REMOTE.START)!(event, 'macmini', { transport: 'webrtc', offerSdp: OFFER });
+    (event.sender as unknown as NodeJS.EventEmitter).emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(await pending).toEqual({ ok: false, code: 'cancelled' });
+    expect(requests).toEqual([]);
+    expect(frames).toEqual([]);
+  });
+
+  it('a new page starting a call cannot claim the previous page\'s pending start', async () => {
+    let answer!: (response: { status: number; body: Buffer }) => void;
+    vi.spyOn(deps, 'request')
+      .mockImplementationOnce(async (_machine, input) => {
+        requests.push(input);
+        return new Promise((resolve) => { answer = resolve; });
+      })
+      .mockResolvedValueOnce({ status: 409, body: Buffer.from(JSON.stringify({ code: 'busy' })) });
+    const event = createMockHostEvent({ id: 41 });
+    const sender = event.sender as unknown as NodeJS.EventEmitter;
+    const start = handlers.get(IPC.VOICE_REMOTE.START)!;
+    const pending = start(event, 'macmini', { transport: 'webrtc', offerSdp: OFFER });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(await start(event, 'macmini', { transport: 'webrtc', offerSdp: OFFER })).toEqual({ ok: false, code: 'busy' });
+    answer({ status: 200, body: Buffer.from(JSON.stringify({ sessionId: SID, answerSdp: ANSWER, expiresAt: '2099-01-01T00:00:00.000Z' })) });
+    expect(await pending).toEqual({ ok: false, code: 'cancelled' });
+    expect(requests.filter((r) => r.method === 'DELETE')).toEqual([
+      expect.objectContaining({ path: `/api/v1/mobile/voice/session/${SID}`, timeoutMs: 10_000 }),
+    ]);
+    const beats = frames.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(frames).toHaveLength(beats);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it.each([
     ['the window closing', (s: NodeJS.EventEmitter) => s.emit('destroyed')],
     ['its renderer going away', (s: NodeJS.EventEmitter) => s.emit('render-process-gone', {}, { reason: 'crashed' })],
