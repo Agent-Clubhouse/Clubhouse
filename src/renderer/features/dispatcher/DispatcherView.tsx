@@ -52,10 +52,12 @@ import { VoiceCallApprovals } from './VoiceCallApprovals';
  * stays mounted while Inspect shows. With debug off there is no tab and
  * nothing is fetched.
  *
- * With experimental voice on, Talk to the Dispatcher sits above this
- * computer's running chat (VoiceControls); what is said goes into that chat.
- * During a call a call screen covers the view (VoiceCallOverlay), with the
- * chat's own approval cards under the avatar (VoiceCallApprovals).
+ * With experimental voice on, a call starts from the call button in this
+ * computer's running chat's composer (VoiceCallButton); what is said goes
+ * into that chat. The call belongs to the window (VoiceCallHost), so leaving
+ * this view never ends it. While its screen shows, it covers the view
+ * (VoiceControls, VoiceCallOverlay), with the chat's own approval cards under
+ * the avatar (VoiceCallApprovals).
  */
 export function DispatcherView() {
   const agentId = useDispatcherAgentId();
@@ -142,12 +144,10 @@ export function DispatcherView() {
 
   const popout = agentId ? findAgentPopout(agentId) : undefined;
   if (agent && popout) {
-    // Voice stays in this window, outside Inspect, with a note that its talk shows in the popped-out chat.
-    // Popping the chat out or back in renders voice in another branch, which
-    // remounts it and ends a call in progress; the person starts it again.
+    // A call already on keeps its screen in this window, outside Inspect.
     return (
       <div className="relative h-full flex flex-col bg-ctp-base" data-testid="dispatcher-view" data-agent-id={agent.id}>
-        {notRunning ? null : <VoiceControls poppedOut onScreenChange={setCallScreen} approvals={() => <VoiceCallApprovals />} />}
+        {notRunning ? null : <VoiceControls onScreenChange={setCallScreen} approvals={() => <VoiceCallApprovals />} />}
         <div className="flex-1 min-h-0" inert={callScreen} data-testid="dispatcher-behind-call">{withInspect(<PoppedOutPlaceholder type="agent" name={agent.name} agentId={agent.id} windowId={popout.windowId} />)}</div>
       </div>
     );
@@ -179,9 +179,8 @@ export function DispatcherView() {
     pane = <div className="h-full flex flex-col"><div className="flex-shrink-0 px-7"><RemoteApprovals /></div><div className="flex-1 min-h-0">{pane}</div></div>;
   }
 
-  // Experimental voice (shown only with its flag on) sits above this computer's
-  // running Dispatcher chat, outside Inspect, so the microphone indicator shows on every tab.
-  // During a call its screen covers this view; the chat's own approval cards show on it, answered only by a click.
+  // Experimental voice: during a call its screen covers this view, outside Inspect, and what is behind it is inert;
+  // the approval cards show on it, answered only by a click. The call itself belongs to the window, not this view.
   const voice = notRunning ? null : <VoiceControls onScreenChange={setCallScreen} approvals={() => <VoiceCallApprovals />} />;
   const behind = <div className="flex-1 min-h-0" inert={callScreen} data-testid="dispatcher-behind-call">{withInspect(pane)}</div>;
 

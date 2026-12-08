@@ -302,6 +302,70 @@ describe('every end turns the microphone off', () => {
   });
 });
 
+describe('mute', () => {
+  it('silences the microphone track without stopping it, and unmutes it again', async () => {
+    const { call, main } = await liveCall();
+    call.setMuted(true);
+    expect(call.getState()).toMatchObject({ muted: true, micLive: true, phase: 'live' });
+    expect(main.tracks()[0].enabled).toBe(false);
+    expect(main.tracks()[0].readyState).toBe('live');
+    call.setMuted(false);
+    expect(call.getState().muted).toBe(false);
+    expect(main.tracks()[0].enabled).toBe(true);
+    expect(main.stopSession).not.toHaveBeenCalled();
+  });
+
+  it('muted while connecting, the track starts silent', async () => {
+    const main = fakeMain();
+    const call = new VoiceCall(main.deps);
+    const started = call.start();
+    call.setMuted(true);
+    await started;
+    expect(call.getState()).toMatchObject({ phase: 'live', muted: true });
+    expect(main.tracks()[0].enabled).toBe(false);
+  });
+
+  it('does nothing with no call on, and an ended call is unmuted', async () => {
+    const { call } = await liveCall();
+    call.setMuted(true);
+    call.stop();
+    expect(call.getState().muted).toBe(false);
+    call.setMuted(true);
+    expect(call.getState().muted).toBe(false);
+  });
+});
+
+describe('graceful teardown (#5158)', () => {
+  it('a hang-up stops every track, closes the peer once, stops playing and tells main once, whatever follows', async () => {
+    const { call, main } = await liveCall();
+    call.stop();
+    call.stop();
+    call.dispose();
+    expectAllOff(main, call);
+    expect(main.peers[0].close).toHaveBeenCalledTimes(1);
+    for (const track of main.tracks()) expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(main.stopSession.mock.calls).toEqual([['live_1']]);
+    expect(main.endedListeners.size).toBe(0);
+    expect(main.modeListeners.size).toBe(0);
+  });
+
+  it('a stop with a reason ends it the same way and keeps the reason to show', async () => {
+    const { call, main } = await liveCall();
+    call.stop('Voice ended because it or the Dispatcher was turned off.');
+    expectAllOff(main, call);
+    expect(main.stopSession).toHaveBeenCalledTimes(1);
+    expect(call.getState().error).toBe('Voice ended because it or the Dispatcher was turned off.');
+  });
+
+  it('main ending it after a hang-up changes nothing and throws nothing', async () => {
+    const { call, main } = await liveCall();
+    call.stop();
+    expect(() => main.end({ sessionId: 'live_1', reason: 'stopped' })).not.toThrow();
+    expect(call.getState()).toMatchObject({ phase: 'idle', error: null });
+    expect(main.stopSession).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the indicator follows the microphone', () => {
   it('is on exactly while a track is live', async () => {
     const main = fakeMain();

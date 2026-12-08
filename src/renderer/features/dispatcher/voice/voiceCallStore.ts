@@ -1,0 +1,191 @@
+/**
+ * The window's one voice call with the Dispatcher, owned above the routed
+ * views (#5158). The app shell mounts VoiceCallHost, which attaches the call
+ * here for the window's lifetime; the Dispatcher view, the composer's call
+ * button and the call pill only read this store and call its actions.
+ * Opening another view never ends a call: only Hang up, main's notice that the
+ * session ended, a failed connection, voice being turned off, or the window
+ * going away does.
+ */
+import { create } from 'zustand';
+import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
+import type { VoiceDisclosureStore } from './VoiceDisclosure';
+
+/**
+ * Whether the call screen shows: from the start of a call until the person
+ * hides it, hangs up, or closes it after the call ended some other way.
+ */
+export type CallScreen = 'closed' | 'shown' | 'hidden' | 'ended';
+
+export const IDLE_CALL: VoiceCallState = { phase: 'idle', micLive: false, muted: false, error: null, mode: 'active', remote: null };
+
+export interface VoiceCallShellState {
+  call: VoiceCallState;
+  screen: CallScreen;
+  /** This call's transcript starts here (ms); 0 before any call. */
+  since: number;
+  /** When the call connected, for its timer; null until it does. */
+  connectedAt: number | null;
+  /** When it ended, so the timer stops there; null while it goes on. */
+  endedAt: number | null;
+  /** The disclosure is open, before the first call. */
+  asking: boolean;
+  disclosureError: string | null;
+  /** The voice flag as saved, as the host reads it; null until read. */
+  flag: boolean | null;
+  /** A host owns a call in this window (the main window's app shell). */
+  hosted: boolean;
+  /** Call screen slots showing in this window: the Dispatcher view's. */
+  views: number;
+  /** Move focus to the pill when it next shows (after Show chat). */
+  focusPill: boolean;
+}
+
+const INITIAL: VoiceCallShellState = {
+  call: IDLE_CALL, screen: 'closed', since: 0, connectedAt: null, endedAt: null,
+  asking: false, disclosureError: null, flag: null, hosted: false, views: 0, focusPill: false,
+};
+
+export const useVoiceCallStore = create<VoiceCallShellState>(() => ({ ...INITIAL }));
+
+const TURNED_OFF = 'Voice ended because it or the Dispatcher was turned off.';
+
+interface Owner {
+  call: VoiceCall;
+  disclosure: VoiceDisclosureStore;
+  off: () => void;
+}
+
+let owner: Owner | null = null;
+/** The person ended this call: no "ended" screen afterwards. */
+let hungUp = false;
+
+/**
+ * The host's call: one per window. Returns the detach, which ends a call in
+ * progress (the window or the shell is going away).
+ */
+export function attachVoiceCall(deps: VoiceCallDeps, disclosure: VoiceDisclosureStore, now: () => number = Date.now): () => void {
+  if (owner) detach(owner);
+  const call = new VoiceCall(deps);
+  let previous = call.getState().phase;
+  const off = call.subscribe(() => {
+    const state = call.getState();
+    const was = previous;
+    previous = state.phase;
+    const patch: Partial<VoiceCallShellState> = { call: state };
+    if (was === 'idle' && state.phase !== 'idle') {
+      hungUp = false;
+      // Transcript lines from this call on; a little slack for main's clock and the start itself.
+      Object.assign(patch, { since: now() - 1_000, connectedAt: null, endedAt: null, screen: 'shown' });
+    }
+    if (state.phase === 'live' && was !== 'live') patch.connectedAt = now();
+    if (was !== 'idle' && state.phase === 'idle') {
+      patch.endedAt = now();
+      // Ended by the person: the screen goes. Ended any other way while it showed: it says so until closed.
+      const screen = useVoiceCallStore.getState().screen;
+      patch.screen = !hungUp && screen !== 'closed' ? 'ended' : 'closed';
+    }
+    useVoiceCallStore.setState(patch);
+  });
+  const mine: Owner = { call, disclosure, off };
+  owner = mine;
+  useVoiceCallStore.setState({ hosted: true, call: call.getState() });
+  return () => { if (owner === mine) detach(mine); };
+}
+
+function detach(o: Owner): void {
+  hungUp = true;
+  o.call.dispose();
+  o.off();
+  owner = null;
+  hungUp = false;
+  const { flag, views } = useVoiceCallStore.getState();
+  useVoiceCallStore.setState({ ...INITIAL, flag, views });
+}
+
+const current = (o: Owner | null): o is Owner => !!o && owner === o;
+
+/** Actions for the button, the call screen and the pill. Each does nothing without a host. */
+export const voiceCall = {
+  /** Start a call: the disclosure first if it hasn't been accepted, then the microphone. */
+  begin(): void {
+    const o = owner;
+    if (!o || useVoiceCallStore.getState().call.phase !== 'idle') return;
+    useVoiceCallStore.setState({ disclosureError: null });
+    Promise.resolve()
+      .then(() => o.disclosure.isAccepted())
+      .catch(() => false)
+      .then((accepted) => {
+        if (!current(o)) return;
+        if (accepted) void o.call.start();
+        else useVoiceCallStore.setState({ asking: true });
+      });
+  },
+  accept(): void {
+    const o = owner;
+    useVoiceCallStore.setState({ asking: false });
+    if (!o) return;
+    Promise.resolve()
+      .then(() => o.disclosure.accept())
+      .then(
+        () => { if (current(o)) void o.call.start(); },
+        () => { if (current(o)) useVoiceCallStore.setState({ disclosureError: "Voice couldn't save your answer. Try again." }); },
+      );
+  },
+  cancelDisclosure(): void {
+    useVoiceCallStore.setState({ asking: false });
+  },
+  /** The person's Hang up (or Cancel while connecting). */
+  hangUp(): void {
+    if (!owner) return;
+    hungUp = true;
+    owner.call.stop();
+  },
+  setMuted(muted: boolean): void {
+    owner?.call.setMuted(muted);
+  },
+  /** Voice was turned off while a call was on: end it and say so. */
+  turnedOff(): void {
+    if (!owner || owner.call.getState().phase === 'idle') return;
+    owner.call.stop(TURNED_OFF);
+  },
+  /** Back to the chat; the call goes on, in the pill. */
+  hide(): void {
+    useVoiceCallStore.setState((s) => (s.screen === 'shown' ? { screen: 'hidden', focusPill: true } : {}));
+  },
+  /** The full call screen again. */
+  show(): void {
+    useVoiceCallStore.setState((s) => (s.call.phase !== 'idle' ? { screen: 'shown', focusPill: false } : {}));
+  },
+  /** After a call ended some other way: dismiss what says so. */
+  close(): void {
+    useVoiceCallStore.setState((s) => (s.screen === 'ended' ? { screen: 'closed' } : {}));
+  },
+  pillFocused(): void {
+    useVoiceCallStore.setState({ focusPill: false });
+  },
+  /** A call screen slot mounted in this window; returns its unmount. */
+  attachView(): () => void {
+    useVoiceCallStore.setState((s) => ({ views: s.views + 1 }));
+    return () => useVoiceCallStore.setState((s) => ({ views: Math.max(0, s.views - 1) }));
+  },
+  setFlag(flag: boolean | null): void {
+    useVoiceCallStore.setState({ flag });
+  },
+};
+
+/** Whether this window can start a voice call: voice on, and a host owns calls here. */
+export function useVoiceAvailable(): boolean {
+  return useVoiceCallStore((s) => s.hosted && s.flag === true);
+}
+
+/** The call screen shows over a Dispatcher view in this window. */
+export function callScreenShowing(s: VoiceCallShellState): boolean {
+  return s.views > 0 && (s.screen === 'shown' || s.screen === 'ended');
+}
+
+/** Tests only: forget the window's call. */
+export function resetVoiceCallStoreForTests(): void {
+  if (owner) detach(owner);
+  useVoiceCallStore.setState({ ...INITIAL });
+}

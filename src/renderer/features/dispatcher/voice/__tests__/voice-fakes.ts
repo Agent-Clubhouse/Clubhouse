@@ -9,7 +9,7 @@ export const FAKE_ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS
 export class FakeTrack extends EventTarget {
   readonly kind = 'audio';
   readyState: 'live' | 'ended' = 'live';
-  /** False while muted: the track stays live and sends silence. */
+  /** False while the call is muted. */
   enabled = true;
   stop = vi.fn(() => { this.readyState = 'ended'; });
   /** The device went away (unplugged): the browser ends the track. */

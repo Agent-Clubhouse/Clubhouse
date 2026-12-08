@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import { VOICE_DISPATCHER_FLAG } from '../../../../shared/voice';
-import { VoiceCall, type VoiceCallDeps, type VoiceCallState } from './voice-call';
+import type { VoiceCallDeps } from './voice-call';
 
 /** The browser and preload pieces a call uses. */
 export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCallDeps {
@@ -12,6 +12,8 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     playRemote: (stream) => {
       const el = audio();
       if (!el) return;
+      // Ending: stop playing before letting the stream go.
+      if (!stream) el.pause();
       el.srcObject = stream;
       // telemetry-exempt: autoplay is allowed in the app; a refused play leaves the call silent, which the person hears.
       if (stream) void Promise.resolve(el.play()).catch((): void => undefined);
@@ -22,30 +24,6 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     // An older preload without the notice: the call shows as active throughout.
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
   };
-}
-
-/**
- * A voice call that lives as long as the component. Unmounting it, or the
- * window going away, ends the call and stops the microphone.
- */
-export function useVoiceCall(deps: () => VoiceCallDeps): { state: VoiceCallState; start: () => void; stop: () => void; setMuted: (muted: boolean) => void } {
-  const ref = useRef<VoiceCall | null>(null);
-  if (!ref.current) ref.current = new VoiceCall(deps());
-  const call = ref.current;
-  const state = useSyncExternalStore(call.subscribe, call.getState);
-
-  useEffect(() => {
-    const onLeave = () => call.stop();
-    window.addEventListener('pagehide', onLeave);
-    window.addEventListener('beforeunload', onLeave);
-    return () => {
-      window.removeEventListener('pagehide', onLeave);
-      window.removeEventListener('beforeunload', onLeave);
-      call.dispose();
-    };
-  }, [call]);
-
-  return { state, start: () => { void call.start(); }, stop: () => call.stop(), setMuted: (muted) => call.setMuted(muted) };
 }
 
 /**
