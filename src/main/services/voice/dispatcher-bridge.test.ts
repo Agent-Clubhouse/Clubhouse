@@ -341,7 +341,7 @@ describe('the Dispatcher round trip', () => {
     expect(bridge.pending).toEqual([]);
     expect(timers.every((t) => t.cleared)).toBe(true);
     // What the voice model said is kept for the agent's context; nothing is posted in the chat.
-    expect(chat.addVoiceTranscript).toHaveBeenCalledWith('voice', 'Let me check.', undefined);
+    expect(chat.addVoiceTranscript).not.toHaveBeenCalled();
     expect(chat.addNotice).not.toHaveBeenCalled();
   });
 
@@ -443,7 +443,7 @@ describe('the Dispatcher round trip', () => {
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     // The delegated words are the message; only the earlier talk is kept as context.
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', undefined], ['voice', 'Hello.', undefined]]);
+    expect(chat.addVoiceTranscript).not.toHaveBeenCalled();
     expect(chat.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
     await bridge.stop();
     expect(chat.sendMessage).toHaveBeenCalledTimes(1);
@@ -458,7 +458,7 @@ describe('the Dispatcher round trip', () => {
     await bridge.stop();
     const page = callLogPage(call);
     expect(page).toMatch(/^calls\/2026-12-07-1810-live.9\.md$/);
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', page], ['voice', 'Hello.', page]]);
+    expect(chat.addVoiceTranscript).not.toHaveBeenCalled();
   });
 
   it('on stop, keeps what was heard and said, whole and in the order spoken, posts nothing in the chat, and listens no more', async () => {
@@ -467,7 +467,7 @@ describe('the Dispatcher round trip', () => {
     live.hear(long);
     live.say('Sure.');
     await bridge.stop();
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', long, undefined], ['voice', 'Sure.', undefined]]);
+    expect(chat.addVoiceTranscript).not.toHaveBeenCalled();
     expect(chat.addNotice).not.toHaveBeenCalled();
     live.hear('more');
     live.delegate('item_1');

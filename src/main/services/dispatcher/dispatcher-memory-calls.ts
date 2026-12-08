@@ -43,7 +43,7 @@ const TRANSCRIPT_CHARS_PER_PAGE = MAX_MEMORY_PAGE_CHARS - 4_000;
  */
 export const MAX_CALL_PARTS = 1_000;
 /** A summary is a pointer, not a copy: a few hundred characters. */
-export const CALL_SUMMARY_MAX_CHARS = 600;
+export const CALL_SUMMARY_MAX_CHARS = 1_500;
 /** Upkeep stops asking for a summary after this many failed tries; the transcript stays. */
 export const CALL_SUMMARY_MAX_ATTEMPTS = 5;
 export const CALL_SUMMARY_PENDING_TEXT = 'Summary pending: Clubhouse will write it at the next memory upkeep. Read the transcript below for what was said.';
