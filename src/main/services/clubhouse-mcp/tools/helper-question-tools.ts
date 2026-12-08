@@ -40,7 +40,10 @@ import type { ChatEventDataMap, ChatQuestion, ChatQuestionAnswers } from '../../
 import { McpArgError, optionalString } from './validation';
 import { flushHelperUpdates } from './helper-delivery';
 import { formatQuestionLines } from '../../agent-runtime/pending-interaction-summary';
-import { deliverToOwner, resolveFrom, resolveHelperOwner, type HelperOwner } from '../../helper-ownership/owner-delivery';
+import {
+  deliverToOwner, resolveFrom, resolveHelperOwner, setQueuedQuestionLifecycle,
+  type HelperOwner, type QueuedQuestionLifecycle,
+} from '../../helper-ownership/owner-delivery';
 import {
   deleteRoutedQuestion, getRoutedQuestion, inboxNow, listRoutedQuestions, putRoutedQuestion,
   type RoutedQuestionRecord,
@@ -206,6 +209,20 @@ function onParentAccessChanged(parentId: string): void {
   void passQuestionsUp(parentId, 'can\'t use Clubhouse tools right now');
 }
 
+/**
+ * Questions that waited for a sleeping owner join the same lifecycle as ones
+ * sent at once (owner-delivery's drain): an owner that wakes unable to answer
+ * passes them up, and one that got them is watched, so they go up if it stops.
+ */
+const queuedQuestionLifecycle: QueuedQuestionLifecycle = {
+  passUp: (ownerId, why) => passQuestionsUp(ownerId, why),
+  watch(ownerId) {
+    if (isDispatcherAgentId(ownerId)) return;
+    const runtime = getAgentRuntime(ownerId);
+    if (runtime?.isRunning()) watchParent(ownerId, runtime);
+  },
+};
+
 /** Forget questions answered elsewhere (the person, in the helper's chat). A stopped helper's stay, so its owner still hears. */
 function pruneRouted(): void {
   for (const entry of listRoutedQuestions()) {
@@ -369,6 +386,7 @@ let unwatchParentAccess: (() => void) | null = null;
 
 export function registerHelperQuestionTools(): void {
   unwatchParentAccess ??= onOrchestrationGateChange(onParentAccessChanged);
+  setQueuedQuestionLifecycle(queuedQuestionLifecycle);
   registerGlobalTool(
     'answer_helper_question',
     {
@@ -411,6 +429,7 @@ export function registerHelperQuestionTools(): void {
 export function _resetHelperQuestionsForTesting(): void {
   unwatchParentAccess?.();
   unwatchParentAccess = null;
+  setQueuedQuestionLifecycle(null);
   for (const entry of listRoutedQuestions()) deleteRoutedQuestion(entry.id);
   for (const unsubscribe of watchedParents.values()) unsubscribe();
   watchedParents.clear();

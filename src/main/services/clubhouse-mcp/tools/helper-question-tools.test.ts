@@ -304,6 +304,86 @@ describe('routeHelperQuestion', () => {
   });
 });
 
+describe('a question that waited for a sleeping owner', () => {
+  /** Route q1 while orch sleeps, optionally restart, then wake orch (orchestration on or off). */
+  async function queueThenWake(opts: { restart?: boolean; orchestrate: boolean }): Promise<FakeRuntime> {
+    runtimes.delete('orch');
+    helper.pending.add('q1');
+    expect(await routeHelperQuestion('helper', question('q1', [BRANCH]))).toEqual({ agentId: 'orch', name: 'Orch' });
+    if (opts.restart) {
+      await flushOwnerInbox();
+      _reloadOwnerInboxForTesting();
+      expect(listPending()).toEqual([expect.objectContaining({ ownerId: 'orch', kind: 'question' })]);
+    }
+    setOrchestrationEnabled('orch', opts.orchestrate);
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    return woken;
+  }
+
+  function withLead(): FakeRuntime {
+    addAgent({ id: 'lead', name: 'Lead' });
+    addAgent({ id: 'orch', name: 'Orch', parentAgentId: 'lead' });
+    return run('lead', true);
+  }
+
+  for (const restart of [false, true]) {
+    const when = restart ? ' (after a restart)' : '';
+
+    it(`goes to the owner above when the owner wakes unable to answer${when}`, async () => {
+      const lead = withLead();
+      const woken = await queueThenWake({ restart, orchestrate: false });
+      // The woken owner gets nothing it couldn't answer; the queue no longer holds it for orch.
+      expect(woken.sent).toEqual([]);
+      expect(listPending().filter((i) => i.ownerId === 'orch')).toEqual([]);
+      await flushHelperUpdates('lead');
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      expect(id).toBeDefined();
+      expect(listRoutedQuestions()).toEqual([expect.objectContaining({ id, ownerId: 'lead' })]);
+      expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'dev' })).isError).toBeFalsy();
+      expect(helper.answers).toEqual([{ requestId: 'q1', answers: { 'Which branch?': 'dev' } }]);
+      expect(helper.escalated).toEqual([]);
+    });
+
+    it(`goes to the person when the owner wakes unable to answer and nobody is above it${when}`, async () => {
+      const woken = await queueThenWake({ restart, orchestrate: false });
+      expect(woken.sent).toEqual([]);
+      expect(listPending()).toEqual([]);
+      expect(listRoutedQuestions()).toEqual([]);
+      expect(helper.escalated).toEqual([expect.objectContaining({ requestId: 'q1' })]);
+    });
+
+    it(`goes up when the owner that got it on waking stops before answering${when}`, async () => {
+      const lead = withLead();
+      const woken = await queueThenWake({ restart, orchestrate: true });
+      expect(woken.sent).toHaveLength(1);
+      expect(listPending()).toEqual([]);
+      // Watched as a question sent at once is.
+      expect(woken.exitListeners.size).toBe(1);
+      for (const listener of [...woken.exitListeners]) listener();
+      await vi.waitFor(() => expect(listRoutedQuestions()).toEqual([expect.objectContaining({ ownerId: 'lead' })]));
+      await flushHelperUpdates('lead');
+      const id = /requestId "(hq_[a-z0-9]+)"/.exec(lead.sent.at(-1) ?? '')?.[1];
+      expect((await callTool('lead', 'answer_helper_question', { requestId: id, answer: 'main' })).isError).toBeFalsy();
+      expect(helper.escalated).toEqual([]);
+    });
+  }
+
+  it('still delivers taps and reports to an owner that wakes unable to answer questions', async () => {
+    runtimes.delete('orch');
+    const { deliverToOwner } = await import('../../helper-ownership/owner-delivery');
+    expect(await deliverToOwner('orch', { kind: 'tap', text: 'tap!', helperId: 'helper' })).toBe('queued');
+    setOrchestrationEnabled('orch', false);
+    const woken = fakeRuntime('orch');
+    await drainOwner('orch');
+    await flushHelperUpdates('orch');
+    expect(woken.sent).toHaveLength(1);
+    expect(woken.sent[0]).toContain('tap!');
+    expect(listPending()).toEqual([]);
+  });
+});
+
 describe('an owner the call gate keeps closed', () => {
   afterEach(() => { access.value = 'open'; });
 

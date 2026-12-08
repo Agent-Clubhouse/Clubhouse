@@ -88,8 +88,35 @@ function isRunning(agentId: string): boolean {
 function canAnswer(owner: { id: string }, projectPath: string): boolean {
   if (isDispatcherAgentId(owner.id)) return true;
   if (!isRunning(owner.id)) return true;
-  if (mcpCallAccess(owner.id, agentRegistry.get(owner.id)?.projectPath ?? projectPath) !== 'open') return false;
-  return holdsGrant(owner.id, 'agent.message', { kind: 'agent', relations: ['my_helper'] });
+  return canAnswerNow(owner.id, projectPath);
+}
+
+/**
+ * Whether a running owner can answer its helpers' questions now: it can call
+ * Clubhouse tools and holds answer_helper_question's grant (agent.message on
+ * its helpers). A sleeping owner's queued questions are held to this on wake.
+ */
+function canAnswerNow(ownerId: string, projectPath?: string): boolean {
+  if (isDispatcherAgentId(ownerId)) return true;
+  if (mcpCallAccess(ownerId, agentRegistry.get(ownerId)?.projectPath ?? projectPath ?? projectPathOf(ownerId)) !== 'open') return false;
+  return holdsGrant(ownerId, 'agent.message', { kind: 'agent', relations: ['my_helper'] });
+}
+
+/**
+ * How queued questions join the helper-question lifecycle. helper-question-tools
+ * registers it (it imports this module, so this one can't import it back).
+ */
+export interface QueuedQuestionLifecycle {
+  /** The owner woke unable to answer: its open questions go to the next owner up, or the person. */
+  passUp(ownerId: string, why: string): Promise<void>;
+  /** The owner now holds questions: if it stops before answering, they go up. */
+  watch(ownerId: string): void;
+}
+
+let questionLifecycle: QueuedQuestionLifecycle | null = null;
+
+export function setQueuedQuestionLifecycle(next: QueuedQuestionLifecycle | null): void {
+  questionLifecycle = next;
 }
 
 async function dispatcherOwner(): Promise<HelperOwner | null> {
@@ -221,11 +248,22 @@ const draining = new Set<string>();
 /** Give a woken owner what waited for it, oldest first, as one message. */
 export async function drainOwner(ownerId: string): Promise<void> {
   if (draining.has(ownerId)) return;
-  const items = pendingForOwner(ownerId);
+  let items = pendingForOwner(ownerId);
   if (items.length === 0) return;
   if (!isDispatcherAgentId(ownerId) && !isRunning(ownerId)) return;
   draining.add(ownerId);
   try {
+    const queuedQuestions = items.filter((i) => i.kind === 'question');
+    if (queuedQuestions.length && questionLifecycle && !canAnswerNow(ownerId)) {
+      // It slept able to answer and woke unable (a grant revoked, tools off):
+      // its questions go to the next owner up rather than to it.
+      removePending(queuedQuestions.map((i) => i.id));
+      items = items.filter((i) => i.kind !== 'question');
+      appLog('core:orchestration', 'info', 'A woken helper owner can\'t answer; passing its queued questions up', {
+        meta: { ownerId, count: queuedQuestions.length },
+      });
+      await questionLifecycle.passUp(ownerId, 'can\'t answer helper questions now');
+    }
     const open = items.filter(stillOpen);
     const closed = items.filter((i) => !open.includes(i)).map((i) => i.id);
     if (closed.length) removePending(closed);
@@ -241,6 +279,8 @@ export async function drainOwner(ownerId: string): Promise<void> {
     }
     if (delivered) {
       removePending(open.map((i) => i.id));
+      // As a question sent at once: if the owner stops before answering, it goes up.
+      if (open.some((i) => i.kind === 'question')) questionLifecycle?.watch(ownerId);
       appLog('core:orchestration', 'info', 'Delivered helper items to their woken owner', { meta: { ownerId, count: open.length } });
     }
   } catch (err) {
