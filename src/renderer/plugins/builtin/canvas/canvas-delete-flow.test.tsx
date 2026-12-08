@@ -30,6 +30,18 @@ function gate() {
   return { promise, open, fail };
 }
 
+/** Keep waitFor working while making the Undo observation window advanceable. */
+function useFollowingClock(release?: () => void) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => {
+    // Unmount on the clock that owns the panel's timers, even on failure.
+    try { cleanup(); } finally {
+      release?.();
+      vi.useRealTimers();
+    }
+  });
+}
+
 async function mountWithBoard(projectId: string) {
   const storage = memoryStorage();
   const api = createMockAPI({
@@ -96,6 +108,8 @@ describe('deleting a canvas from the panel', () => {
   });
 
   it('Undo keeps the copy until the restored board is saved, and saves it at once', async () => {
+    const save = gate();
+    useFollowingClock(save.open);
     const { storage, store, reviewId } = await mountWithBoard('delete-flow-undo');
     deleteReview();
     await waitFor(() => expect(store.getState().canvases.some((c) => c.id === reviewId)).toBe(false));
@@ -105,8 +119,6 @@ describe('deleting a canvas from the panel', () => {
     // Let the deletion's own autosave finish first.
     await waitFor(() => expect((storage.files.get('canvas-instances') as { id: string }[] | undefined)?.some((c) => c.id === reviewId)).toBe(false), { timeout: 3000 });
 
-    const save = gate();
-    onTestFinished(() => { save.open(); });
     const write = storage.write.getMockImplementation()!;
     storage.write.mockImplementation(async (key, value) => {
       if (key === 'canvas-instances') await save.promise;
@@ -117,10 +129,12 @@ describe('deleting a canvas from the panel', () => {
     expect(store.getState().canvases.find((c) => c.id === reviewId)?.views).toHaveLength(1);
     // Saved now, not after the 500 ms autosave delay.
     expect(storage.write.mock.calls.length).toBeGreaterThan(writesBefore);
-    // The restored board has reached the held primary write, after its backup.
+    // The restored board has reached the held primary write.
     await waitFor(() => expect(storage.write.mock.calls.slice(writesBefore)).toContainEqual([
       'canvas-instances', expect.arrayContaining([expect.objectContaining({ id: reviewId })]),
     ]));
+    // Preserve the original 50 ms window for a wrongly scheduled deletion.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     expect(storage.delete).not.toHaveBeenCalledWith(deletedCanvasKey(reviewId));
     expect(storage.files.has(deletedCanvasKey(reviewId))).toBe(true);
 
@@ -130,6 +144,7 @@ describe('deleting a canvas from the panel', () => {
   });
 
   it('Undo keeps the copy when the restored board fails to save', async () => {
+    useFollowingClock();
     const { storage, store, reviewId } = await mountWithBoard('delete-flow-undo-fails');
     deleteReview();
     await waitFor(() => expect(store.getState().canvases.some((c) => c.id === reviewId)).toBe(false));
@@ -150,6 +165,8 @@ describe('deleting a canvas from the panel', () => {
     expect(storage.write.mock.calls.slice(writesBefore)).toContainEqual([
       'canvas-instances', expect.arrayContaining([expect.objectContaining({ id: reviewId })]),
     ]);
+    // Preserve the original 50 ms window after the failed save, too.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
     expect(store.getState().canvases.some((c) => c.id === reviewId)).toBe(true);
     expect(storage.delete).not.toHaveBeenCalledWith(deletedCanvasKey(reviewId));
     expect(storage.files.has(deletedCanvasKey(reviewId))).toBe(true);
