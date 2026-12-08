@@ -325,6 +325,8 @@ export function resolveVoice(info: Pick<VoiceBackendInfo, 'voices' | 'defaultVoi
 
 /** One voice provider this build can use, as Dispatcher settings shows it. */
 export interface VoiceProviderStatus {
+  /** Whether main can explicitly request sample speech. */
+  supportsPreview?: boolean;
   id: string;
   label: string;
   provider: string;

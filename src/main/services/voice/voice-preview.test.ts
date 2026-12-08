@@ -63,7 +63,7 @@ beforeEach(() => {
   speaker ={ name: 'Navi', personality: friendly };
   create = vi.fn(async () => { const s = new FakeVoiceSession(`test_${sessions.length + 1}`); vi.spyOn(s, 'onEvent'); sessions.push(s); return s; });
   _setVoiceSampleDepsForTesting({
-    backend: () => fakeVoiceBackend(create),
+    backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
     callActive: () => flags.call,
     enabled: () => flags.enabled,
     disclosureAccepted: () => flags.disclosure,
@@ -218,7 +218,7 @@ describe('Test this voice', () => {
   it('checks for a call again after reading the speaker, and creates nothing if one started', async () => {
     let reads = 0;
     _setVoiceSampleDepsForTesting({
-      backend: () => fakeVoiceBackend(create),
+      backend: () => ({ ...fakeVoiceBackend(create), info: { ...fakeVoiceBackend(create).info, supportsAnnounce: true } }),
       callActive: () => ++reads > 1,
       enabled: () => true,
       disclosureAccepted: () => true,
@@ -261,4 +261,15 @@ describe('Test this voice', () => {
     ]);
     expect(JSON.stringify(lines)).not.toContain('Navi');
   });
+});
+
+it('refuses a backend without unsolicited speech before creating a billed session', async () => {
+  _setVoiceSampleDepsForTesting({ enabled: () => true, disclosureAccepted: () => true, backend: () => fakeVoiceBackend(create) });
+  await expect(playVoiceSample(OFFER)).rejects.toThrow("can't play a sample yet");
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('explicitly requests the introduction after attaching', async () => {
+  await playVoiceSample(OFFER);
+  expect(sessions[0].announced).toEqual([sampleIntro(speaker)]);
 });
