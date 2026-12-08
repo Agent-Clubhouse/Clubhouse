@@ -85,6 +85,7 @@ describe('actions telemetry', () => {
     ['expired', 'delivery_expired'],
     ['cancelled', 'delivery_replaced'],
     ['cancelled', 'delivery_dropped'],
+    ['uncertain', 'delivery_uncertain'],
   ] as const)('records %s with the closed %s reason and no message text', (outcome, reasonCode) => {
     setProducingRuntime(runtime());
     recordActionObservation(run({ outcome, reasonCode, reason: SECRET_REASON }));
