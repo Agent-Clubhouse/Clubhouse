@@ -99,8 +99,16 @@ const CALLS_MAX = 256;
 const OUTSTANDING_MAX = 8;
 /** Transcripts one call remembers, so none repeats or grows after its final text. Past it the call ends. */
 const ITEMS_MAX = 4096;
-/** Finished responses remembered to drop a repeat; older ones can go (a call's own record stops its repeat). */
-const RESPONSES_KEPT = 64;
+/** Transcripts streaming at once (deltas in, final text not yet). Past it the call ends. */
+const STREAMS_MAX = 64;
+/** Event ids one streaming transcript remembers, to drop a repeated delta. Past it the call ends. */
+const STREAM_EVENTS_MAX = 4096;
+/**
+ * Finished responses one call remembers, with the calls each listed, so a
+ * retired response can't be reused for a call it never listed. Past it the
+ * call ends rather than forget one.
+ */
+const RESPONSES_MAX = 1024;
 /** How long a call's two halves (arguments, and the response that lists it) have to meet. */
 const CORRELATE_MS = 10_000;
 /** How long a matched call waits for the person's words still coming. */
@@ -298,7 +306,7 @@ type Speaker = 'person' | 'voice';
 type ResponseStatus = 'completed' | 'cancelled' | 'incomplete' | 'failed' | 'other';
 const RESPONSE_STATUSES: ReadonlySet<string> = new Set(['completed', 'cancelled', 'incomplete', 'failed']);
 
-/** A function call as `response.done` lists it in `output`. `finished` is false when the item's own status says it isn't completed. */
+/** A function call as `response.done` lists it in `output`. `finished` only when the item's own status is `completed`. */
 interface ResponseCall { callId: string; name: string; itemId?: string; finished: boolean }
 
 type Parsed =
@@ -308,7 +316,7 @@ type Parsed =
   | { type: 'expires'; at: number }
   | { type: 'speech_started'; itemId: string }
   /** `key` is speaker, item and content part: one transcript's identity. */
-  | { type: 'transcript'; speaker: Speaker; key: string; text: string; whole: boolean }
+  | { type: 'transcript'; speaker: Speaker; key: string; text: string; whole: boolean; eventId?: string }
   /** The person's transcription failed: those words will never come. */
   | { type: 'words_lost'; key: string }
   | { type: 'call_args'; callId: string; itemId: string; responseId: string; name?: string }
@@ -360,9 +368,16 @@ function parseTranscript(type: string, e: Json): Parsed {
   const whole = type.endsWith('.completed') || type.endsWith('.done');
   const value = whole ? e.transcript : e.delta;
   const part = partOf(e.content_index);
-  if (!isId(e.item_id) || part === null || typeof value !== 'string' || value.length > TEXT_MAX) return { type: 'malformed', kind: 'transcript' };
+  // event_id: optional on every server event (the SDK's ServerEvent.eventId?), absent from the
+  // reference's tables for these events. When a frame has one it must be usable; it tells a repeated
+  // delta from the same words said again.
+  if (!isId(e.item_id) || part === null || typeof value !== 'string' || value.length > TEXT_MAX
+    || (e.event_id !== undefined && !isId(e.event_id))) return { type: 'malformed', kind: 'transcript' };
   const speaker: Speaker = type.startsWith('conversation.') ? 'person' : 'voice';
-  return { type: 'transcript', speaker, key: `${speaker}:${e.item_id}:${part}`, text: value, whole };
+  return {
+    type: 'transcript', speaker, key: `${speaker}:${e.item_id}:${part}`, text: value, whole,
+    ...(e.event_id !== undefined && { eventId: e.event_id as string }),
+  };
 }
 
 function parseResponseDone(e: Json): Parsed {
@@ -379,7 +394,9 @@ function parseResponseDone(e: Json): Parsed {
     if (!isId(item.call_id) || !isName(item.name) || (item.id !== undefined && !isId(item.id))
       || (item.status !== undefined && typeof item.status !== 'string')) return { type: 'malformed', kind: 'response' };
     calls.push({
-      callId: item.call_id, name: item.name, finished: item.status === undefined || item.status === 'completed',
+      // The SDK's ResponseFunctionCallItem has a required status (ResponseItemStatus: in_progress,
+      // completed, incomplete). Missing, unknown or unfinished: not finished, so the call is withheld.
+      callId: item.call_id, name: item.name, finished: item.status === 'completed',
       ...(item.id !== undefined && { itemId: item.id as string }),
     });
   }
@@ -577,11 +594,15 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   private outstanding = 0;
   /** Matched calls waiting for words, in the order they matched. */
   private readonly gated: string[] = [];
-  /** Responses already done, newest last: a repeat is dropped. */
-  private readonly responses = new Map<string, ResponseStatus>();
+  /** Every response done in this call, with the calls it listed: kept until the end, never dropped. */
+  private readonly responses = new Map<string, { status: ResponseStatus; listed: ReadonlySet<string> }>();
   private readonly items = new Map<string, ItemState>();
   /** Person transcripts heard or streaming, not yet final. */
   private readonly unfinished = new Set<string>();
+  /** Transcripts streaming now: their words so far and the event ids already taken. Gone once final. */
+  private readonly streams = new Map<string, { text: string; events: Set<string> }>();
+  private repeatLogged = false;
+  private voiceDiffLogged = false;
   private readonly eventListeners = new Set<(event: VoiceEvent) => void>();
   private readonly closedListeners = new Set<(closed: VoiceBackendClosed) => void>();
   private closedWith: VoiceBackendClosed | null = null;
@@ -826,7 +847,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
         this.speechStarted(event.itemId);
         return;
       case 'transcript':
-        this.transcript(event.speaker, event.key, event.text, event.whole);
+        this.transcript(event.speaker, event.key, event.text, event.whole, event.eventId);
         return;
       case 'words_lost':
         this.wordsLost(event.key);
@@ -875,6 +896,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
    */
   private wordsLost(key: string): void {
     if (this.items.get(key) === 'final') return;
+    this.streams.delete(key);
     if (!this.track(key, 'final')) return;
     for (const record of this.calls.values()) {
       if (record.stage === 'correlating' || (record.stage === 'gated' && record.waitFor?.has(key))) {
@@ -884,19 +906,55 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
   }
 
-  private transcript(speaker: Speaker, key: string, words: string, whole: boolean): void {
+  /**
+   * One transcript event. Deltas are identified by event_id when the frame
+   * has one: a repeat is dropped, while the same words in a new event are
+   * kept. Without an event_id a repeated delta can't be told from words said
+   * twice, so it is passed on, and the final-text check below is what
+   * catches it.
+   */
+  private transcript(speaker: Speaker, key: string, words: string, whole: boolean, eventId: string | undefined): void {
     const was = this.items.get(key);
     // After a transcript's final text: a repeat, or a late delta. Dropped.
     if (was === 'final') return;
     if (!whole) {
+      let stream = this.streams.get(key);
+      if (!stream) {
+        if (this.streams.size >= STREAMS_MAX) { this.overflow('streaming transcripts'); return; }
+        stream = { text: '', events: new Set<string>() };
+        this.streams.set(key, stream);
+      }
+      if (eventId !== undefined) {
+        if (stream.events.has(eventId)) {
+          if (!this.repeatLogged) { this.repeatLogged = true; this.log('warn', 'Azure Voice Live repeated transcript event dropped'); }
+          return;
+        }
+        if (stream.events.size >= STREAM_EVENTS_MAX) { this.overflow('transcript events'); return; }
+        stream.events.add(eventId);
+      }
+      if (stream.text.length + words.length > TEXT_MAX) { this.overflow('transcript text'); return; }
+      stream.text += words;
       // Streaming once words have gone out; an empty delta only says words are coming.
       if (!this.track(key, words || was === 'streaming' ? 'streaming' : 'heard')) return;
       if (words) this.deliver({ type: 'transcript', speaker, delta: words });
       return;
     }
+    const streamed = this.streams.get(key)?.text ?? '';
+    this.streams.delete(key);
     if (!this.track(key, 'final')) return;
-    // Whole text only when its words never came as deltas.
-    if (was !== 'streaming' && words) this.deliver({ type: 'transcript', speaker, delta: words });
+    if (was !== 'streaming') {
+      // Whole text only when its words never came as deltas.
+      if (words) this.deliver({ type: 'transcript', speaker, delta: words });
+    } else if (streamed.trim() !== words.trim()) {
+      // The final text isn't what the deltas said: a delta was lost, repeated or revised. The
+      // person's words feed requests, so the call ends; the voice's own words are only shown.
+      if (speaker === 'person') {
+        this.log('warn', "Azure Voice Live person's final words differ from their deltas; ending the call");
+        this.end('other');
+        return;
+      }
+      if (!this.voiceDiffLogged) { this.voiceDiffLogged = true; this.log('warn', "Azure Voice Live voice's final words differ from their deltas"); }
+    }
     if (speaker === 'person') this.wordsIn(key);
   }
 
@@ -938,7 +996,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     record.stage = 'done';
   }
 
-  private refuse(record: CallRecord | null, why: 'unknown name' | 'not listed' | 'mismatch' | 'words lost'): void {
+  private refuse(record: CallRecord | null, why: 'unknown name' | 'not listed' | 'mismatch' | 'words lost' | 'response reused'): void {
     if (record) this.settle(record);
     this.log('warn', 'Azure Voice Live request refused; ending the call', { why });
     this.end('other');
@@ -956,10 +1014,16 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
   }
 
   private responseDone(responseId: string, status: ResponseStatus, calls: ResponseCall[]): void {
-    if (this.responses.has(responseId)) return; // A repeat.
-    this.responses.set(responseId, status);
-    // Older responses can go: a call's own record (never dropped) is what stops a repeat.
-    if (this.responses.size > RESPONSES_KEPT) this.responses.delete(this.responses.keys().next().value as string);
+    const retired = this.responses.get(responseId);
+    if (retired) {
+      // A repeat is dropped. A retired response that now says something else (another status, or a
+      // call it never listed) is being reused: nothing it lists can be trusted, so the call ends.
+      if (retired.status !== status || calls.some((call) => !retired.listed.has(call.callId))) this.refuse(null, 'response reused');
+      return;
+    }
+    // Never forget a response to make room: the call ends first, so none can be reused.
+    if (this.responses.size >= RESPONSES_MAX) { this.overflow('responses'); return; }
+    this.responses.set(responseId, { status, listed: new Set(calls.map((call) => call.callId)) });
     for (const call of calls) {
       if (call.name !== AZURE_DELEGATION_TOOL) { this.refuse(null, 'unknown name'); return; }
       const known = this.calls.get(call.callId);
@@ -988,10 +1052,11 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     const { args, listed } = record;
     if (!args) return;
     if (!listed) {
-      const status = this.responses.get(args.responseId);
-      if (status === undefined) return; // Its response isn't done yet.
-      if (status === 'completed') { this.refuse(record, 'not listed'); return; }
-      this.withhold(record, status);
+      const done = this.responses.get(args.responseId);
+      if (done === undefined) return; // Its response isn't done yet.
+      // Its response is retired without listing this call: a completed one is being reused.
+      if (done.status === 'completed') { this.refuse(record, 'not listed'); return; }
+      this.withhold(record, done.status);
       return;
     }
     if (listed.responseId !== args.responseId || (listed.itemId !== undefined && listed.itemId !== args.itemId)) {
@@ -1054,7 +1119,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
 
   // --- Delivery and end ------------------------------------------------------
 
-  private overflow(what: 'transcripts' | 'requests' | 'open requests' | 'held events'): void {
+  private overflow(what: 'transcripts' | 'streaming transcripts' | 'transcript events' | 'transcript text' | 'requests' | 'open requests' | 'held events' | 'responses'): void {
     this.log('warn', 'Azure Voice Live limit reached; ending the call', { what });
     this.end('other');
   }
@@ -1107,6 +1172,7 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     this.responses.clear();
     this.items.clear();
     this.unfinished.clear();
+    this.streams.clear();
     this.eventListeners.clear();
     for (const off of this.unsubscribe.splice(0)) {
       try { off(); } catch { /* telemetry-exempt: the call is over; a failed unsubscribe changes nothing. */ }

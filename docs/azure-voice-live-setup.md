@@ -47,13 +47,26 @@ Source: the WebRTC guide (https://learn.microsoft.com/en-us/azure/ai-services/sp
 
 The client frame shapes match the Voice Live API reference 2026-07-15 (updated 2026-11-30). The reference spells out `function_call_output` with `call_id` and `output`, and `pre_generated_assistant_message` as one text part with role `assistant`.
 
-The reference lists these server frame fields:
-- `response.function_call_arguments.done`: `response_id`, `item_id`, `output_index`, `call_id` and `arguments`. It doesn't list `name`, which is only in the SDK's `ServerEventResponseFunctionCallArgumentsDone` type.
-- `response.done`: `response` with `id`, `status` (`in_progress`, `completed`, `cancelled`, `incomplete` or `failed`) and `output`.
-- `input_audio_buffer.speech_started`: `item_id`, described as "The ID of the user message item created when speech stops."
-- The four transcription and transcript events: `item_id` and `content_index`.
+### Server fields, and where each was checked (read 2026-12-07)
 
-The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arguments` and `status`, but no `id`. So the item id is checked only when it is present, and the call's identity comes from `call_id`, `name` and `response_id`. The `response.done` status list and the function-call item's fields come from a part of the reference read through a summary, not verbatim. Open check 4 covers them.
+These were read verbatim in the API reference 2026-07-15 (updated 2026-11-30), in the server event tables:
+- `response.function_call_arguments.done`: `type`, `response_id`, `item_id`, `output_index`, `call_id` and `arguments`. There is no `name`.
+- `response.done`: `type` and `response` (`RealtimeResponse`, "The completed response object"), whose `output` is `RealtimeConversationResponseItem[]`.
+- `input_audio_buffer.speech_started`: `type`, `audio_start_ms` and `item_id` ("The ID of the user message item created when speech stops.").
+- `conversation.item.input_audio_transcription.delta`: `type`, `item_id`, `content_index` and `delta`.
+  - `.completed`: `type`, `item_id`, `content_index`, `transcript`, `logprobs` and `phrases`.
+  - `.failed`: `type`, `item_id`, `content_index` and `error`.
+- `response.audio_transcript.delta`: `type`, `response_id`, `item_id`, `output_index`, `content_index` and `delta`.
+  - `.done`: the same, with `transcript` in place of `delta`.
+- None of these tables lists `event_id`. The only `event_id` in the server events is inside `error`, where it names the client event that caused it.
+
+The reference's type tables for `RealtimeResponse` status and its function-call item could be read only through a summary, so they are not cited from it. These come instead from the `@azure/ai-voicelive` JS SDK pages, read verbatim:
+- `ResponseFunctionCallItem` (updated 2026-05-25) has `arguments`, `callId`, `name`, `status: string` (required) and `type: "function_call"`, and inherits `id?` and `object?` from `ResponseItem`. The `id` is optional, so it is checked only when present, and the call's identity comes from `call_id`, `name` and `response_id`.
+- `ResponseItemStatus` (updated 2026-05-25) has the known values `in_progress`, `completed` and `incomplete`.
+- `VoiceLiveResponse` (updated 2026-05-25): `status?` is "One of: `completed`, `cancelled`, `failed`, `incomplete`, or `in_progress`"; `output?: ResponseItemUnion[]`; `id?`.
+- `ServerEvent` (updated 2026-08-14): `eventId?: string` is on every server event (`ServerEventResponseDone` and both transcript delta events inherit it). It is optional.
+
+The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_id`). None of this says the two channels together carry every event, or in what order. That needs a live resource (open checks 1, 3 and 5).
 
 ### How a delegation is matched
 
@@ -61,8 +74,8 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
   - its arguments frame on the control socket;
   - `response.done` for the same `response_id` on the data channel, with status `completed` and a `function_call` listing the same `call_id`, named `ask_clubhouse`.
     - If that item has an `id`, it must equal the arguments' `item_id`.
-    - If that item has a `status`, it must be `completed`. Otherwise the call is withheld.
-    - An `id` or `status` that is present but unusable (`null` included) makes the frame malformed, which ends the call.
+    - The item's own `status` must be exactly `completed`, as well as the response's. A missing status, an unknown one, `in_progress` or `incomplete` withholds the call.
+    - An `id` or `status` that is present but unusable (`null` or not text) makes the frame malformed, which ends the call.
 
   The two may arrive in either order. A call whose arguments come alone is not delivered, because they can belong to a response that is later cancelled or cut short.
 - **Withheld quietly; the call goes on.** A call whose response ended `cancelled`, `incomplete`, `failed` or with any other status is withheld for good, even if its arguments arrive later.
@@ -78,12 +91,27 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
   - If the words don't finish within 10 s, the call ends (`other`).
   - If a person's transcription `.failed` while any call is still matching or waiting for words, the call ends (`other`, `words lost`). That call's response may have begun before the words were lost, so it would reach Clubhouse without them, whichever half arrived first. A transcript that has failed no longer holds later calls.
 - **Never twice.** Every `call_id` is remembered for the whole call, in whatever stage: matching, waiting, open, answered, withheld or refused. A repeat of either half, or the same call under another response, is dropped.
+- **No reuse of a retired response.** Every finished response is remembered for the whole call (up to 1024), with its status and the calls it listed.
+  - Arguments that name a completed response which didn't list their call are refused.
+  - A repeat of a retired response with another status, or listing a call it didn't list before, is refused. Both end the call.
+  - An identical repeat is dropped.
+- **Not proof of which words asked.** The words a call waits for are the person transcripts this adapter has seen pending: speech it saw start, and deltas it saw. That is not an authoritative link between an utterance and a tool call.
+  - **Late words aren't held for.** If no speech or delta arrived before the match, the call goes out at once, and words that arrive later (late recognition) are passed on after it as an ordinary transcript.
+  - **Late words open nothing.** They never open, answer or approve anything here.
+  - **Owner dependency.** The owner's bridge must not let a transcript that follows a delegation count as that request's words for approval or consent, nor treat any transcript as approval. This is an enablement dependency for the voice backends' owner (checklist item 6).
 - **No approval from words.** Nothing in a transcript, the arguments or any frame's text opens, answers or approves anything.
 
 ### Transcripts
 
 - **Identity.** Each transcript is identified by speaker, `item_id` and `content_index`. An absent index is read as 0.
-- **No repeats.** A delta after the final text, or a second final text, is dropped. A final text is passed on only when no words came as deltas. Empty deltas don't count as words.
+- **No repeats after the final text.** A delta after the final text, or a second final text, is dropped. A final text is passed on only when no words came as deltas. Empty deltas don't count as words.
+- **Repeats before the final text.**
+  - **With an `event_id`.** When a delta carries `event_id` (optional on every server event in the SDK; not in the reference's tables for these events), a delta repeating an id already seen for that transcript is dropped and logged once, without its words. The same words under a new id are kept: words said twice are not repeats. Text is never compared to drop a delta.
+  - **Without an `event_id`.** There is no identity, so a repeated delta can't be told from words said twice. It is passed on, and the only guarantee is the final-text check below.
+- **The final text must agree with the deltas.** When a transcript's words came as deltas, its final text must equal what the deltas said, ignoring surrounding space.
+  - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`). Their words feed requests, and a request waiting on them is never delivered.
+  - **The voice's words.** These are only shown, so a difference is logged once and the call goes on.
+  - **No words in logs.** The difference is never logged with the words.
 - **Bad frames end the call** (`other`, logged by kind):
   - a frame that isn't JSON, or is over 1 MiB;
   - a known event without the ids it needs: a transcript without `item_id`, arguments without `call_id`, `item_id` or `response_id`, or a `response.done` without `response.id`;
@@ -99,8 +127,11 @@ The reference's `RealtimeResponseFunctionCallItem` lists `call_id`, `name`, `arg
 | Call ids remembered per call | 256 |
 | Calls matching, waiting or open at once | 8 |
 | Transcripts remembered per call | 4096 |
+| Transcripts streaming at once (deltas in, no final text) | 64. A transcript's deltas and event ids are forgotten once its final text is in. |
+| Event ids per streaming transcript | 4096 |
+| Words per streaming transcript | 16 KiB |
 | Events held between create and attach | 64 |
-| Finished response ids kept to drop repeats | 64, oldest dropped first. Safe to drop: a call's own record, which is never dropped, is what stops its repeat. |
+| Finished responses remembered per call, with the calls each listed | 1024 |
 | Frame size | 1 MiB (ws `maxPayload` on the control socket; checked again on the data channel). |
 
 ### Failures
@@ -207,6 +238,9 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
      - Each of these holds on every client that can switch.
 5. **Price, standby, key source and error mapping:** see items 2 and 3 of "What it needs from its owner".
 6. **The approval boundary.** The owner should review the transcript's new route through the renderer against `test/voice-approval-boundary.test.ts`. Nothing in this adapter approves anything.
+   - **Not proof of the asking words.** The adapter's "waits for the words" holds only for words it has already seen pending. It is not authoritative utterance-to-tool correlation.
+   - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, must not authorize approval or consent, or count as that request's words for either.
+   - **Required before enabling.** The bridge and consent arbiter must enforce this before Azure is enabled.
 7. **Keep it disabled until then.** Azure stays unregistered and `create()` refuses `not_supported` without a port. The existing GPT-Live and phone work stays independent of it.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
@@ -214,13 +248,13 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
 1. Whether the data channel accepts `conversation.item.create` and `response.create`. The guide says the data channel is for client events, but names none of them.
 2. Whether `response.create` with `pre_generated_assistant_message` is accepted while a function call is still waiting for its output.
 3. **Matching a delegation.** Whether `response.done` on the data channel lists each `function_call` with `call_id` and `name`, with or without `id`, and how long after the control socket's arguments it arrives. If it doesn't list them, every delegation is refused or times out, which fails closed.
-4. **The summarised reference fields.** The `response.done` status values and the response function-call item's fields were read through a summary of the reference's tail, not verbatim. Confirm them against the page or a live frame.
+4. **The summarised reference fields.** The reference's own `RealtimeResponse` status and function-call item tables were read only through a summary. The SDK pages cited above are what this relies on. Confirm against a live frame that `response.done` items carry `status: "completed"`, and whether frames carry `event_id`.
 5. Whether every `speech_started` item gets a `.completed` or `.failed` transcription, and on which channel `.failed` arrives. A person item that gets neither, or whose `.failed` comes on the control socket, stays pending for the rest of the call. Every later delegation in that call then waits on it, and the 10 s limit ends the call.
 6. The MAI voice version. The Voice Live how-to gives `en-US-Harper:MAI-Voice-2-Flash`, but the MAI voices page lists only `2.1` models.
 7. Final answers are reworded by the model, not read as given. A line that must be read word for word relies on the instructions saying so.
 8. No hang-up call is documented. `close()` closes the control socket, and the renderer must close its peer connection (checklist item 3).
 9. An `rtc.call.error` after the start is passed on only as an `error` event. Whether Azure then closes the socket is not documented.
-10. If the deltas and the final text of one transcript differ, only the deltas are passed on.
+10. How often a person's final text differs from their deltas, beyond surrounding space (punctuation or casing rewrites, say). Each difference ends the call, so frequent rewrites would end calls. Whether frames carry `event_id` decides whether repeated deltas can be dropped before the final text.
 
 ## Sources
 
@@ -231,6 +265,7 @@ All read 2026-12-07; dates are each page's last update.
 - Voice Live API reference 2026-07-15, updated 2026-11-30: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live-api-reference-2026-07-15 (includes "Smart turn detection and WebRTC remain in preview")
 - `@azure/ai-voicelive` JS SDK reference: https://learn.microsoft.com/en-us/javascript/api/@azure/ai-voicelive/
   - `ClientEventSessionUpdate`, `ClientEventResponseCreate` and `ServerEventResponseFunctionCallArgumentsDone`, each updated 2026-05-25.
+  - `ResponseFunctionCallItem`, `ResponseItemStatus`, `VoiceLiveResponse`, `ResponseStatus` and `ServerEventResponseDone`, each updated 2026-05-25, and `ServerEvent`, updated 2026-08-14, each read verbatim 2026-12-07: …/responsefunctioncallitem, …/responseitemstatus, …/voiceliveresponse, …/responsestatus, …/servereventresponsedone and …/serverevent.
 - Voice Live overview and FAQ, updated 2026-11-30: https://learn.microsoft.com/en-us/azure/ai-services/speech-service/voice-live and …/voice-live-faq
 - MAI voices, updated 2026-10-01: https://learn.microsoft.com/azure/ai-services/speech-service/mai-voices
 - Speech pricing: https://azure.microsoft.com/pricing/details/speech/ (Voice Live tiers billed per million tokens; no figures render without the page's scripts)
