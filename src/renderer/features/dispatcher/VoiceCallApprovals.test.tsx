@@ -218,6 +218,26 @@ describe('approvals on the voice call screen', () => {
     expect(respondPermission).toHaveBeenCalledWith(CHAT, 'req_1', 'allow', undefined);
   });
 
+  it("guards an answer as the chat view does: once while it is in flight, and again only after it failed", async () => {
+    let finish: (ok: boolean) => void = () => undefined;
+    respondPermission.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = (ok) => (ok ? resolve() : reject(new Error('runtime refused')));
+    }));
+    await startCall();
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(1));
+    // A second, separate click while the first is in flight: the card is busy and nothing more is sent.
+    fireEvent.click(option('Allow'), { detail: 1 });
+    fireEvent.click(option('Deny'), { detail: 1 });
+    expect(respondPermission).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(false); });
+    // It failed and the request still waits: a new click answers it.
+    await waitFor(() => expect(option('Allow')).toBeEnabled());
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(2));
+    expectCallGoesOn();
+  });
+
   it('shows standby from main, and the card still waits for a click', async () => {
     await startCall();
     act(() => main.mode({ sessionId: 'live_1', mode: 'standby' }));
