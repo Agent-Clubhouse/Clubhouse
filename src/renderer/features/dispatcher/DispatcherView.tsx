@@ -11,9 +11,10 @@ import { useDispatcherAgentId, useDispatcherStore } from './dispatcherStore';
 import { DispatcherSetup } from './DispatcherSetup';
 import { SetupOffer } from './SetupOffer';
 import { useDispatcherDebug, useDispatcherDebugTarget, useDispatcherWorkOpen } from './dispatcherDebug';
+import { useSelectedDispatcherHelper } from './dispatcherHelpers';
 import { TabList, tabPanelProps } from '../../components/TabList';
 import { DispatcherInspector } from './inspector/DispatcherInspector';
-import { DispatcherHelperDebugView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
+import { DispatcherHelperDebugView, DispatcherHelperView, DispatcherScribeDebugView, DispatcherWorkView } from './DispatcherWorkView';
 import { usePopouts } from '../../hooks/usePopouts';
 import { PoppedOutPlaceholder } from '../popout/PoppedOutPlaceholder';
 import { useFollowedLead, useLeadStore } from './leadStore';
@@ -64,6 +65,7 @@ export function DispatcherView() {
   const setSetupOpen = useDispatcherStore((s) => s.setSetupOpen);
   const workOpen = useDispatcherWorkOpen();
   const debugTarget = useDispatcherDebugTarget();
+  const selectedHelper = useSelectedDispatcherHelper();
   const { findAgentPopout } = usePopouts();
   const followed = useFollowedLead();
   const remoteMachine = useRemoteDispatcherSelection((s) => s.machine);
@@ -113,6 +115,7 @@ export function DispatcherView() {
     return <AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} />;
   }
 
+  if (selectedHelper) return <DispatcherHelperView key={selectedHelper} agentId={selectedHelper} />;
   if (debugTarget?.kind === 'helper') return <DispatcherHelperDebugView key={debugTarget.agentId} agentId={debugTarget.agentId} />;
   if (debugTarget?.kind === 'scribe') return <DispatcherScribeDebugView key={debugTarget.scribeId} scribeId={debugTarget.scribeId} fallbackAgentId={debugTarget.agentId} />;
   if (workOpen && state?.agentId) return <DispatcherWorkView agentId={state.agentId} />;

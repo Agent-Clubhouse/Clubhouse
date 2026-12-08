@@ -16,6 +16,7 @@ import type {
   InspectorMemoryPage, InspectorScribeDetail, InspectorSkills,
 } from '../shared/dispatcher-inspector';
 import type { DispatcherRole } from '../shared/dispatcher-behavior';
+import type { DispatcherHelperSummary } from '../shared/helper-ownership';
 
 export const dispatcher = {
   dispatcher: {
@@ -106,6 +107,8 @@ export const dispatcher = {
         ipcRenderer.removeListener(IPC.DISPATCHER.AGENT_CARD_CHANGED, listener);
       };
     },
+    /** Its controller helpers for the sidebar's Helpers row: name, task, state and time in it. Not debug-gated. */
+    helperSummaries: (): Promise<DispatcherHelperSummary[]> => ipcRenderer.invoke(IPC.DISPATCHER.HELPER_SUMMARIES),
     /**
      * The Dispatcher inspector (#3912): read-only, local only. Main refuses each
      * call unless Dispatcher debug is on, so these reject with

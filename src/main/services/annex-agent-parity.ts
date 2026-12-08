@@ -42,6 +42,9 @@ import * as orchestrationPolicy from './orchestration-policy';
 import * as projectStore from './project-store';
 import { redactDurableConfigForRemote } from './remote-durable-config-redaction';
 import { redactSecretValues } from '../telemetry/diag-redaction';
+import type { HelperOwnershipStatus } from '../../shared/helper-ownership';
+import { helperOwnershipStatus } from './helper-ownership/helper-tap-watcher';
+import { agentRegistry } from './agent-registry';
 
 export interface AgentParityReply {
   status: number;
@@ -88,9 +91,12 @@ export interface AnnexAgentParityDeps {
   resetAgentGrants: (projectPath: string, agentId: string) => Promise<AgentGrantsView>;
   restoreFromBackup: (projectPath: string) => Promise<{ restoredCount: number; agents: DurableAgentConfig[] }>;
   broadcastSnapshotRefresh: () => void;
+  /** Helper ownership: a helper's state as the desktop's Helpers row shows it. */
+  helperOwnership?: (agentId: string) => HelperOwnershipStatus;
 }
 
 const DEFAULT_DEPS: AnnexAgentParityDeps = {
+  helperOwnership: (agentId) => helperOwnershipStatus(agentId, !!agentRegistry.get(agentId)),
   listProjects: () => projectStore.list(),
   dispatcherFolderProject: (id) => dispatcherFolderProject(id),
   listHelpersEverywhere: (projectPath, agentId, options) => listHelpersEverywhere(projectPath, agentId, options),
@@ -233,6 +239,7 @@ export function createAnnexAgentParityHost(deps: AnnexAgentParityDeps = DEFAULT_
       projectId: ids.get(normalizeProjectKey(e.projectPath)),
       projectPath: e.projectPath,
       config: redactDurableConfigForRemote(e.config),
+      ...(deps.helperOwnership && !isDisposedAgent(e.config) && { ownership: deps.helperOwnership(e.config.id) }),
     }));
     return { status: 200, body };
   }
