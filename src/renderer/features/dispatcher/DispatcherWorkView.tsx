@@ -4,7 +4,10 @@ import { createChatViewState } from '../../stores/chatStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
-import { CHAT_TRANSCRIPT_TAIL, useChatLoading, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
+import { PermissionCard } from '../agents/chat/ApprovalDock';
+import { useDispatcherHelpers } from './dispatcherHelpers';
+import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
 import { useDispatcherDebugHelpers, useDispatcherDebugScribes } from './dispatcherDebug';
 import { formatExpiryCountdown, formatHelperStatus, formatModelBadge, formatScribeSpend, formatScribeStatus } from './debug-format';
@@ -304,6 +307,61 @@ export function DispatcherScribeDebugView({ scribeId, fallbackAgentId }: { scrib
       ) : (
         <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-ctp-overlay1" data-testid="scribe-debug-empty-stream">
           No scribe pass has run yet.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One of the Dispatcher's controller helpers, opened from the sidebar's
+ * Helpers row (helper ownership): its state, task and transcript, and its
+ * permission prompt, which only a person answers here with a click. Nothing
+ * answers it automatically. No composer: the Dispatcher is in charge of it.
+ */
+export function DispatcherHelperView({ agentId }: { agentId: string }) {
+  const helper = useDispatcherHelpers().find((h) => h.agentId === agentId) ?? null;
+  useChatTranscript(agentId, CHAT_TRANSCRIPT_TAIL);
+  const earlier = useEarlierHistory(agentId);
+  const stored = useChatState(agentId);
+  const loading = useChatLoading(agentId);
+  const actions = useChatActions(agentId);
+  const empty = useMemo(() => createChatViewState(agentId), [agentId]);
+  const state = stored ?? empty;
+  const activeSince = activeRunSince(stored);
+  const runList = state.runs;
+  const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
+  const name = helper?.name ?? agentId;
+  const permission = state.pendingPermissions[0];
+  return (
+    <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-helper-view" data-agent-id={agentId}>
+      <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
+        <h2 className="font-medium text-ctp-subtext0">{name}</h2>
+        <p data-testid="dispatcher-helper-view-note">A helper the Dispatcher started. The Dispatcher is in charge of it; you can answer its permission prompts here.</p>
+        {helper && <p data-testid="dispatcher-helper-view-status">{helperStatusLine(helper, Date.now())}</p>}
+        {helper?.task && <p className="truncate" title={helper.task} data-testid="dispatcher-helper-view-task">{helper.task}</p>}
+      </div>
+      <div className="flex-1 min-h-0 flex flex-col">
+        <ChatStream
+          state={state}
+          agentName={name}
+          announce={false}
+          emptyMessage={loading && !stored ? 'Loading' : 'Nothing here yet.'}
+          runs={runs}
+          onShowEarlier={earlier.partial ? earlier.loadAll : undefined}
+        />
+      </div>
+      {permission && (
+        <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0" data-testid="dispatcher-helper-permission">
+          <PermissionCard
+            key={permission.requestId}
+            request={permission}
+            queueSize={state.pendingPermissions.length}
+            agentName={name}
+            extras={state.capabilities?.permissionExtras}
+            onRespond={actions.respondPermission}
+            autoFocus={false}
+          />
         </div>
       )}
     </div>

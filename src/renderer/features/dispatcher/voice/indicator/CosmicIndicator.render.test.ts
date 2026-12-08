@@ -29,12 +29,14 @@ function recorder(width: number, height: number) {
   const clips: Array<Pt | null> = [];
   let clip: Pt | null = null;
   let scale = 1;
+  // The whole transform, so a translation (or skew) that moves the drawing is seen, not just the scale (review LOW-3).
+  let transform = [1, 0, 0, 1, 0, 0];
   const sprites = new Set<unknown>();
   const ctx = {
     canvas: { width, height },
     globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
     fillStyle: '#000' as string | Grad, strokeStyle: '#000' as string | Grad,
-    setTransform(a: number) { scale = a; },
+    setTransform(a: number, b: number, c: number, d: number, e: number, f: number) { scale = a; transform = [a, b, c, d, e, f]; },
     clearRect() {}, setLineDash() {}, beginPath() { path = []; }, closePath() {},
     moveTo(x: number, y: number) { path.push({ x, y, r: 0 }); },
     lineTo(x: number, y: number) { path.push({ x, y, r: 0 }); },
@@ -72,7 +74,7 @@ function recorder(width: number, height: number) {
     push({ kind, x: NaN, y: NaN, alpha, sprite: false, pts: pts.map((p) => ({ ...p, r: p.r + pad })), gradLimit, clip } as unknown as Op);
   }
   function push(op: Op) { ops.push(op); }
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, ops, sprites, scale: () => scale };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, ops, sprites, scale: () => scale, transform: () => transform };
 }
 
 /** How far from the centre (cx, cy) an op can light pixels. */
@@ -125,16 +127,19 @@ describe.each(VIEWPORTS)('rendered frame in a %i × %i box at DPR %i', (w, h, dp
         const rec = recorder(Math.round(w * scene.scale), Math.round(h * scene.scale));
         drawFrame(rec.ctx, scene, f.clock, f.bars, p, withSprites ? spriteEntry(rec) : null, null);
         expect(rec.scale()).toBe(scene.scale);
+        // A uniform scale with no skew, so device position = scale × CSS position + translation.
+        const [a, b, c, dd, tx, ty] = rec.transform();
+        expect([a, b, c, dd]).toEqual([scene.scale, 0, 0, scene.scale]);
         const visible = rec.ops.filter((o) => o.alpha > 0);
         expect(visible.length).toBeGreaterThan(10);
         for (const o of visible) {
           const d = reach(o, L.cx, L.cy);
           expect(d, `${o.kind} reaches ${d.toFixed(2)} > ${L.outerR.toFixed(2)}`).toBeLessThanOrEqual(L.outerR + 1e-6);
-          // In device pixels, inside the canvas (B3: no overflow).
-          expect((L.cx - d) * scene.scale).toBeGreaterThanOrEqual(-1e-6);
-          expect((L.cy - d) * scene.scale).toBeGreaterThanOrEqual(-1e-6);
-          expect((L.cx + d) * scene.scale).toBeLessThanOrEqual(w * scene.scale + 1e-6);
-          expect((L.cy + d) * scene.scale).toBeLessThanOrEqual(h * scene.scale + 1e-6);
+          // In device pixels, translation included, inside the canvas (B3: no overflow).
+          expect((L.cx - d) * scene.scale + tx).toBeGreaterThanOrEqual(-1e-6);
+          expect((L.cy - d) * scene.scale + ty).toBeGreaterThanOrEqual(-1e-6);
+          expect((L.cx + d) * scene.scale + tx).toBeLessThanOrEqual(rec.ctx.canvas.width + 1e-6);
+          expect((L.cy + d) * scene.scale + ty).toBeLessThanOrEqual(rec.ctx.canvas.height + 1e-6);
         }
       }
     }

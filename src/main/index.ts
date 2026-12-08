@@ -391,6 +391,13 @@ app.on('ready', async () => {
     } catch (err) {
       appLog('core:dispatcher', 'warn', 'The Dispatcher background work did not start', { meta: { code: codeOf(err) } });
     }
+    // Helper ownership: questions and reports wait for a sleeping owner, and shoulder taps remind owners of their helpers.
+    try {
+      const { startHelperOwnership } = await import('./services/helper-ownership');
+      if (!startupLifetime.signal.aborted) startHelperOwnership();
+    } catch (err) {
+      appLog('core:orchestration', 'warn', 'Helper ownership did not start', { meta: { code: codeOf(err) } });
+    }
     // Durable-agent quota stall & near-limit alerting (#4764, Stage 1 of #4763).
     try {
       const { startQuotaStallMonitor } = await import('./services/quota-stall-monitor');

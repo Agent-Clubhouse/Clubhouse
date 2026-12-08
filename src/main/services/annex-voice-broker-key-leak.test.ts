@@ -18,7 +18,7 @@ vi.mock('./voice/voice-credentials', async (importActual) => ({
   resolveVoiceKey: () => null,
 }));
 vi.mock('./voice/dispatcher-port', () => ({ createDispatcherPort: () => { throw new Error('the real port is not used in tests'); } }));
-vi.mock('./voice/voice-backends', () => ({ selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
+vi.mock('./voice/voice-backends', () => ({ selectedVoice: () => 'marin', selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
 vi.mock('./voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => true }));
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_DISCLOSURE_VERSION } from '../../shared/voice';

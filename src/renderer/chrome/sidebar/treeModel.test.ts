@@ -25,6 +25,36 @@ describe('agentDot', () => {
 });
 
 describe('selectNeedsAttention', () => {
+  it('never lists a helper\'s own state: its owner is in charge of it (helper ownership)', () => {
+    const agents = {
+      hq: agent('hq', { parentAgentId: 'lead' }),
+      hp: agent('hp', { parentAgentId: 'lead' }),
+      ht: agent('ht', { parentAgentId: 'lead' }),
+      he: agent('he', { parentAgentId: 'lead', status: 'error', errorMessage: 'crashed' }),
+      hi: agent('hi', { parentAgentId: 'lead', kind: 'quick' }),
+      lead: agent('lead'),
+      disp: agent('disp', { projectId: DISPATCHER_PROJECT_ID }),
+    };
+    const detailed: Record<string, AgentDetailedStatus> = {
+      hq: detail('needs_permission', 'Has a question', 1),
+      hp: detail('needs_permission', 'Wants to run: npm test', 2),
+      ht: detail('tool_error', 'Bash failed', 3),
+      hi: detail('waiting_input', 'Continue?', 4),
+      lead: detail('needs_permission', 'Wants to run: rm', 5),
+      disp: detail('needs_permission', 'Has a question', 6),
+    };
+    const items = selectNeedsAttention(agents, detailed, new Set(['p1', DISPATCHER_PROJECT_ID]));
+    // Project agents and the Dispatcher are unchanged.
+    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([['lead', 'permission'], ['disp', 'question']]);
+  });
+
+  it('still lists the person\'s own gates for a helper: a dispose or permission request', () => {
+    const agents = { h: agent('h', { parentAgentId: 'lead' }), g: agent('g', { parentAgentId: 'lead' }) };
+    const items = selectNeedsAttention(agents, { h: detail('needs_permission', 'x', 1) }, new Set(['p1']),
+      { h: { message: 'Lead asked to delete h', at: 2 } }, {}, { g: { message: 'Wants agent.wake', at: 3 } });
+    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([['h', 'dispose_request'], ['g', 'grant_request']]);
+  });
+
   it('lists permission prompts, tool errors and errored agents in the given projects, oldest first', () => {
     const agents = {
       a: agent('a'),

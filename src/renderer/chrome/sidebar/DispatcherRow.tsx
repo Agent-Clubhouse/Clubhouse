@@ -13,6 +13,7 @@ import type { DispatcherDebugTarget } from '../../features/dispatcher/dispatcher
 import { DISPATCHER_CONTROLLER_NAME, DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
 import type { RemoteDispatcherPresence, RemoteDispatcherState } from '../../../shared/dispatcher-presence';
 import { AgentAvatar } from '../../features/agents/AgentAvatar';
+import { helperStatusLine, type DispatcherHelperSummary, type HelperOwnershipState } from '../../../shared/helper-ownership';
 
 /**
  * The Dispatcher's pinned row (#2538), above every project and shown with
@@ -359,7 +360,8 @@ export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSel
     return () => clearInterval(timer);
   }, [hasExpiry]);
 
-  if (helpers.length === 0 && scribes.length === 0) return null;
+  const liveHelpers = helpers.filter((helper) => !helper.disposedAt && helper.status !== 'disposed');
+  if (liveHelpers.length === 0 && scribes.length === 0) return null;
 
   return (
     <div
@@ -368,7 +370,7 @@ export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSel
       data-testid="dispatcher-debug-children"
       className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5"
     >
-      {helpers.map((helper) => (
+      {liveHelpers.map((helper) => (
         <ControllerHelperRow
           key={helper.agentId}
           helper={helper}
@@ -385,6 +387,105 @@ export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSel
           nowMs={nowMs}
           providerName={providerName}
           onSelect={() => onSelect({ kind: 'scribe', scribeId: scribe.scribeId, agentId: scribe.latestHelperAgentId })}
+        />
+      ))}
+    </div>
+  );
+}
+
+const HELPER_DOT: Record<HelperOwnershipState, AgentDot> = {
+  working: 'working',
+  waiting_permission: 'needs',
+  waiting_owner: 'needs',
+  stuck: 'needs',
+  idle: 'idle',
+  asleep: 'sleeping',
+};
+
+function HelperOwnershipRow({ helper, now, active, onSelect }: {
+  helper: DispatcherHelperSummary;
+  now: number;
+  active: boolean;
+  onSelect: () => void;
+}) {
+  const status = helperStatusLine(helper, now);
+  return (
+    <div
+      data-testid={`dispatcher-helper-${helper.agentId}`}
+      data-state={helper.status.state}
+      data-active={active}
+      aria-current={active ? 'true' : undefined}
+      onClick={onSelect}
+      className={`relative w-full min-h-[38px] py-1 flex-shrink-0 rounded-md flex items-center cursor-pointer transition-colors duration-100 ${
+        active ? 'bg-surface-0 text-ctp-text' : 'text-ctp-subtext1 hover:bg-surface-0/60 hover:text-ctp-text'
+      }`}
+    >
+      <div
+        role="treeitem"
+        tabIndex={0}
+        aria-level={CONTROLLER_CHILD_LEVEL.level}
+        aria-selected={active}
+        aria-label={`${helper.name}, ${status}`}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(); }
+        }}
+        style={{ paddingLeft: CONTROLLER_CHILD_LEVEL.indent }}
+        className="relative min-w-0 flex-1 pr-1.5 rounded-md flex flex-col gap-0.5 text-left focus-ring"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 text-[12.5px]">
+          <StatusDot dot={HELPER_DOT[helper.status.state]} />
+          <FallbackAvatar name={helper.name} />
+          <span className="truncate font-medium">{helper.name}</span>
+        </div>
+        <div className="pl-[30px] flex flex-col min-w-0 text-[11px] text-ctp-overlay1">
+          <span className="truncate" data-testid="dispatcher-helper-status">{status}</span>
+          {helper.task && <span className="truncate" title={helper.task} data-testid="dispatcher-helper-task">{helper.task}</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The Dispatcher's controller helpers in the normal sidebar (helper
+ * ownership): a Helpers row under the Dispatcher's, then each helper with its
+ * task, state and time in it, and taps waiting for the Dispatcher. Picking one
+ * opens its view, where a person can answer its permission prompt.
+ */
+export function DispatcherHelpersRows({ helpers, activeId, onSelect }: {
+  helpers: DispatcherHelperSummary[];
+  activeId: string | null;
+  onSelect: (agentId: string) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const shown = helpers.length > 0;
+  useEffect(() => {
+    if (!shown) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, [shown]);
+  if (!shown) return null;
+  const needs = helpers.filter((h) => HELPER_DOT[h.status.state] === 'needs').length;
+  const working = helpers.some((h) => h.status.state === 'working');
+  return (
+    <div role="tree" aria-label="Dispatcher helpers" data-testid="dispatcher-helpers" className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5">
+      <GroupRow
+        testId="dispatcher-helpers-row"
+        label={`Helpers, ${helpers.length}${needs ? `, ${needs} waiting` : ''}`}
+        name="Helpers"
+        level={CONTROLLER_LEVEL}
+        dot={needs ? 'needs' : working ? 'working' : 'idle'}
+        avatar={<FallbackAvatar name="Helpers" />}
+        note={String(helpers.length)}
+      />
+      {helpers.map((helper) => (
+        <HelperOwnershipRow
+          key={helper.agentId}
+          helper={helper}
+          now={now}
+          active={activeId === helper.agentId}
+          onSelect={() => onSelect(helper.agentId)}
         />
       ))}
     </div>
