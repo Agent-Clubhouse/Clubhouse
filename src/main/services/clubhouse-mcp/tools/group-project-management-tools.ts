@@ -38,8 +38,8 @@ function stringList(args: Record<string, unknown>, key: string): string[] {
   if (!Array.isArray(value) || value.some((v) => typeof v !== 'string' || !v.trim())) throw new McpArgError(`${key} must be a list of nonempty strings.`);
   return [...new Set(value as string[])];
 }
-function toolSwitches(args: Record<string, unknown>): string[] {
-  const tools = stringList(args, 'disabled_tools');
+function toolSwitches(args: Record<string, unknown>, key = 'disabled_tools'): string[] {
+  const tools = stringList(args, key);
   if (tools.some((t) => !(GROUP_PROJECT_TOOL_SUFFIXES as readonly string[]).includes(t))) throw new McpArgError('Unknown group project tool switch.');
   return tools;
 }
@@ -52,6 +52,37 @@ function retention(args: Record<string, unknown>) {
   if (![maxPerTopic, maxTotal].every((v) => Number.isSafeInteger(v) && v >= 1)) throw new McpArgError('Retention limits must be positive integers.');
   return { maxPerTopic, maxTotal };
 }
+
+/** `enable_tools` for a list of switches: named tools only, none of them in `disabled_tools`. */
+function enabledSwitches(args: Record<string, unknown>, disabled: string[] | undefined): string[] {
+  if (args.enable_tools === undefined) return [];
+  const enable = toolSwitches(args, 'enable_tools');
+  if (!disabled || enable.some((tool) => disabled.includes(tool))) throw new McpArgError('enable_tools goes with a disabled_tools list that leaves those tools out.');
+  return enable;
+}
+
+const memberBindingOf = (agentId: string, groupProjectId: string) => bindingManager.getBindingsForAgent(agentId).find((b) => b.targetId === groupProjectId && b.targetKind === 'group-project');
+
+/**
+ * A member's switches through the same path as the app's own: tools in
+ * `disabled` go off, only those in `turnOn` come on, and on a copy only once the
+ * host has accepted the change. False when the member's connection is gone by
+ * now: nothing is changed.
+ */
+async function applyMemberSwitches(agentId: string, groupProjectId: string, disabled: string[], turnOn: string[], by: ReturnType<typeof author>): Promise<boolean> {
+  const grants = await import('../../connection-grants');
+  // Checked with nothing awaited before the call: without its binding the call would edit an agent connection.
+  if (!memberBindingOf(agentId, groupProjectId)) return false;
+  await grants.applyConnectionTools(agentId, groupProjectId, disabled, { author: by, turnOn });
+  return true;
+}
+
+/** What is off now of a list a change named, for its report. */
+const switchReport = (disabled: string[], turnOn: string[], off: readonly string[]) => ({
+  requestedDisabledTools: disabled,
+  disabledTools: off,
+  stillOff: turnOn.filter((tool) => off.includes(tool)),
+});
 
 interface CreatePlan { name: string; host: string; options: GroupProjectCreateOptions }
 const reviews = new Map<string, { caller: string; plan: CreatePlan; digest: string; expires: number }>();
@@ -225,24 +256,34 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
     if (grant !== 'deliver' && grant !== 'wake' && grant !== 'actions' || mode !== 'allow' && mode !== 'off') throw new McpArgError('Choose deliver/wake/actions and allow/off.');
     return outcome(id, await (await import('../../group-project-roles')).setOwnGrant(id, grant, mode, { author: author(caller) }));
   });
-  register('set_group_project_default_tools', 'Set default switches, explicitly choosing future-only or all existing local member connections. Applying to all changes this computer’s connections; each forwarded write still needs host admin Allow.', { disabled_tools: strings, apply_to_existing: boolean }, ['disabled_tools', 'apply_to_existing'], async (caller, args, id) => {
+  register('set_group_project_default_tools', 'Set default switches, explicitly choosing future-only or all existing local member connections. Tools in disabled_tools are turned off; a default that is off comes on only when named in enable_tools, and leaving it out of disabled_tools is not enough. Applying to all does the same to this computer’s connections; each forwarded write still needs host admin Allow. The reply gives the change’s outcome in project.writeOutcome and what is off in defaults; on a copy, defaults.pending means a change still waits for the host, so neither is final. Check stillOff and operations for what was not turned on.', { disabled_tools: strings, enable_tools: strings, apply_to_existing: boolean }, ['disabled_tools', 'apply_to_existing'], async (caller, args, id) => {
     const disabled = toolSwitches(args), apply = requireBoolean(args, 'apply_to_existing');
-    const project = await groupProjectHost.get(id);
-    const copy = project && groupProjectHost.isReplica(project);
-    const result = await groupProjectHost.update(id, { metadata: { defaultDisabledTools: disabled, defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION } }, { author: author(caller) });
+    const enable = enabledSwitches(args, disabled);
+    const result = await groupProjectHost.update(id, { metadata: { defaultDisabledTools: disabled, defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION }, defaultToolsOn: enable }, { author: author(caller) });
+    const members: Array<Record<string, unknown>> = [];
     if (apply) {
       for (const b of bindingManager.getAllBindings().filter((b) => b.targetKind === 'group-project' && b.targetId === id)) {
-        await membership.recordMemberDisabledTools(id, b.agentId, disabled, { author: author(caller) });
-        if (!copy) bindingManager.setDisabledTools(b.agentId, id, disabled);
+        let error: string | undefined;
+        try { await applyMemberSwitches(b.agentId, id, disabled, enable, author(caller)); }
+        catch (err) {
+          // telemetry-exempt: returned to the caller for this member; the others are still applied
+          error = err instanceof Error ? err.message : String(err);
+        }
+        const live = memberBindingOf(b.agentId, id);
+        if (live) members.push({ agentId: b.agentId, ...switchReport(disabled, enable, live.disabledTools ?? []), ...(error && { error }) });
       }
     }
-    return outcome(id, result);
+    const recorded = getDefaultGroupProjectDisabledToolsFromMetadata((await groupProjectHost.get(id))?.metadata);
+    // A copy's record is from before a change that still waits for its host.
+    const waiting = await groupProjectHost.waitingDefaultToolsOff(id);
+    const defaults = { ...switchReport(disabled, enable, waiting ? [...new Set([...recorded, ...waiting])] : recorded), ...(waiting && { pending: true }) };
+    return outcome(id, { project: result, defaults, ...(apply && { members }) });
   });
-  register('set_group_project_member_settings', 'Set tools or saved instruction text for a current local member connection. Instructions require the revision from management and explicit replace_across_sources when its guidance review requires it. A copy cannot change host roles or other computers’ connections.', { agent: string, disabled_tools: strings, instructions: { type: 'object', additionalProperties: string }, revision: string, replace_across_sources: boolean }, ['agent'], async (caller, args, id) => {
+  register('set_group_project_member_settings', 'Set tools or saved instruction text for a current local member connection. Instructions require the revision from management and explicit replace_across_sources when its guidance review requires it. A copy cannot change host roles or other computers’ connections. Tools in disabled_tools are turned off; a tool that is off comes on only when named in enable_tools, and leaving it out of disabled_tools is not enough. Check stillOff and operations for what was not turned on.', { agent: string, disabled_tools: strings, enable_tools: strings, instructions: { type: 'object', additionalProperties: string }, revision: string, replace_across_sources: boolean }, ['agent'], async (caller, args, id) => {
     const agent = requireString(args, 'agent');
-    const binding = bindingManager.getBindingsForAgent(agent).find((b) => b.targetId === id && b.targetKind === 'group-project');
-    if (!binding) throw new McpArgError('That agent has no local membership connection.');
+    if (!memberBindingOf(agent, id)) throw new McpArgError('That agent has no local membership connection.');
     const disabled = args.disabled_tools === undefined ? undefined : toolSwitches(args);
+    const enable = enabledSwitches(args, disabled);
     if (args.instructions === undefined && disabled === undefined) throw new McpArgError('Supply disabled_tools or instructions.');
     let guidance;
     if (args.instructions !== undefined) {
@@ -250,13 +291,11 @@ export function registerGroupProjectManagementTools(legacyCreate?: (caller: stri
       if (Object.values(instructions).some((v) => typeof v !== 'string')) throw new McpArgError('instructions must map tool names to text.');
       guidance = await (await import('../../connection-guidance')).saveConnectionGuidance(agent, id, { instructions: instructions as Record<string, string>, revision: requireString(args, 'revision'), replaceAcrossSources: args.replace_across_sources === true });
     }
-    if (disabled) {
-      const project = await groupProjectHost.get(id);
-      await membership.recordMemberDisabledTools(id, agent, disabled, { author: author(caller) });
-      // A copy follows the host's confirmed membership on sync; never apply queued switches optimistically.
-      if (project && !groupProjectHost.isReplica(project)) bindingManager.setDisabledTools(agent, id, disabled);
-    }
-    return outcome(id, { guidance, requestedDisabledTools: disabled });
+    if (!disabled) return outcome(id, { guidance });
+    if (!await groupProjectHost.get(id)) throw new McpArgError('This group project no longer exists.');
+    if (!await applyMemberSwitches(agent, id, disabled, enable, author(caller))) throw new McpArgError('That agent has no local membership connection.');
+    const after = memberBindingOf(agent, id);
+    return outcome(id, { guidance, requestedDisabledTools: disabled, ...(after && switchReport(disabled, enable, after.disabledTools ?? [])) });
   });
   register('set_group_project_topic_protection', 'Protect or unprotect a board topic. Forwarded changes need lead Allow on the host; inspect queued/applied/refused operations.', { topic: string, protected: boolean }, ['topic', 'protected'], async (caller, args, id) => {
     await groupProjectHost.setTopicProtected(id, requireString(args, 'topic'), requireBoolean(args, 'protected'), { author: author(caller) });

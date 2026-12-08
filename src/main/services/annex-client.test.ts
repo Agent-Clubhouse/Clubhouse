@@ -9232,6 +9232,45 @@ describe('annex-client', () => {
         .rejects.toThrow('Invalid JSON in guidance store.');
     });
 
+    it('passes on a pending switch change as pending, and a refusal’s own words', async () => {
+      const pending = { ok: true, disabledTools: ['post_bulletin'], waitingForHost: true };
+      answers.push({ status: 200, body: pending });
+      expect(await annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [], { turnOn: ['post_bulletin'] })).toEqual(pending);
+      answers.push({ status: 409, body: { error: 'set_disabled_tools_unconfirmed', message: 'The host may have applied this change.', disabledTools: ['post_bulletin'] } });
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toThrow('The host may have applied this change.');
+    });
+
+    it('doesn’t read a code it doesn’t know as a refusal, or pass on its words', async () => {
+      answers.push({ status: 409, body: { error: 'something_newer', message: 'Refused by /Users/someone', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] } });
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toMatchObject({
+        outcome: 'unknown', message: 'It isn’t known whether the switches changed. Check them on the other computer before making a new change.',
+        details: { code: 'something_newer', operationId: 'op-2', disabledTools: ['clear_topic'], keptOff: [] },
+      });
+    });
+
+    // The same 409 means three different things; a status alone says none of them.
+    it.each([
+      ['unknown', 409, { error: 'set_disabled_tools_unconfirmed', operationId: 'op-1' }, 'set_disabled_tools_unconfirmed'],
+      ['refused', 409, { error: 'set_disabled_tools_refused', keptOff: ['clear_topic'] }, 'set_disabled_tools_refused'],
+      ['unchanged', 409, { error: 'set_disabled_tools_enable_unavailable' }, 'set_disabled_tools_enable_unavailable'],
+      ['unchanged', 403, { error: 'authorization_revoked' }, 'authorization_revoked'],
+      ['unchanged', 401, { error: 'unauthorized' }, 'unauthorized'],
+      ['unchanged', 403, {}, undefined],
+      ['unknown', 409, { error: 'connections_committed_connection_changed', committed: true }, 'connections_committed_connection_changed'],
+      ['unknown', 500, { error: 'internal' }, 'internal'],
+      ['unknown', 409, {}, undefined],
+      ['unknown', 200, { ok: false }, undefined],
+      ['unknown', 200, { ok: true, disabledTools: 'all' }, undefined],
+    ])('reads a switch change as %s from a %i answering %o', async (outcome, status, body, code) => {
+      answers.push({ status, body });
+      const sent = requests.length;
+      await expect(annexClient.remoteConnections.setDisabledTools(FP, 'a1', 'gp-1', [])).rejects.toMatchObject({
+        name: 'SetDisabledToolsError', outcome, details: code ? { code } : {},
+      });
+      // Never sent again.
+      expect(requests.length).toBe(sent + 1);
+    });
+
     it('adds card connections, makes two-way, sets disabled tools/wake and removes connection sources over Annex (#4664)', async () => {
       answers.push(
         { status: 200, body: { ok: true } },

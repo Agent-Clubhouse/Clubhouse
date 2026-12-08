@@ -76,4 +76,23 @@ describe('GroupProjectMemberToolsSection failed saves', () => {
     await save(savedOnHost(), true);
     expect(screen.getByRole('alert').textContent).toBe("Saved on the host; this copy couldn't record it. Tools you turned on stay off here for now.");
   });
+
+  it('shows main’s own words when the host didn’t take a change and tools stay off here', async () => {
+    await save(new Error("Error invoking remote method 'mcp-binding:set-disabled-tools': GroupProjectHostError: Desk didn’t take this change: Not allowed. Tools you turned off stay off on this computer only."));
+    expect(screen.getByRole('alert').textContent).toBe('Desk didn’t take this change: Not allowed. Tools you turned off stay off on this computer only.');
+    expect(window.clubhouse.groupProject.getOperations).toHaveBeenCalledWith(GP);
+  });
+});
+
+describe('GroupProjectMemberToolsSection tools off on this computer only', () => {
+  it('names them, and says the host didn’t take the change', async () => {
+    vi.mocked(window.clubhouse.groupProject.getOperations).mockResolvedValue({
+      operations: [], omittedQueued: 0, keptOff: [{ agentId: 'a1', tools: ['read_topic', 'post_bulletin'], host: 'Desk' }],
+    });
+    useGroupProjectStore.setState({ projects: [{ id: GP, name: 'Release', network: { role: 'replica' } } as never] });
+    useMcpBindingStore.setState({ bindings: [member] });
+    await act(async () => { render(<GroupProjectMemberToolsSection groupProjectId={GP} />); });
+    expect(screen.getByText('Off on this computer only: read topic, post bulletin. Desk didn’t take the change.')).toBeTruthy();
+    useGroupProjectStore.setState({ projects: [] });
+  });
 });

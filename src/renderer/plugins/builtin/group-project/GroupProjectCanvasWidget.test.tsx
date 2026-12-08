@@ -573,6 +573,8 @@ describe('GroupProjectCanvasWidget — inline editor, defaults and clear-all', (
           defaultDisabledTools: expect.any(Array),
           defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION,
         },
+        // Nothing was switched on.
+        defaultToolsOn: [],
       });
       expect(saveBtn).toBeDisabled();
     });
@@ -600,10 +602,11 @@ describe('GroupProjectCanvasWidget — inline editor, defaults and clear-all', (
           defaultDisabledTools: [],
           defaultDisabledToolsVersion: GROUP_PROJECT_DEFAULT_DISABLED_TOOLS_VERSION,
         },
+        defaultToolsOn: expect.arrayContaining(['wake_agent']),
       });
       // Applies only to bindings targeting this group project.
       expect(setDisabledToolsSpy).toHaveBeenCalledTimes(1);
-      expect(setDisabledToolsSpy).toHaveBeenCalledWith('a1', GP_ID, []);
+      expect(setDisabledToolsSpy).toHaveBeenCalledWith('a1', GP_ID, [], { turnOn: expect.arrayContaining(['wake_agent']) });
       expect(saveBtn).toBeDisabled();
     });
   });
@@ -714,6 +717,14 @@ describe('GroupProjectCanvasWidget — remote GP optimistic update', () => {
       existingFlag: true,
       defaultDisabledTools: ['wake_agent'],
     });
+
+    // The other computer's answer wins over what was sent.
+    mock.gpUpdate.mockResolvedValueOnce({ metadata: { defaultDisabledTools: ['wake_agent', 'post_bulletin'] } });
+    await act(async () => {
+      await result.current.update(namespacedId, { metadata: { defaultDisabledTools: [], defaultToolsOn: ['wake_agent'] } });
+    });
+    expect((useRemoteProjectStore.getState().remoteGroupProjects[satId] as GroupProject[])[0].metadata)
+      .toEqual({ defaultDisabledTools: ['wake_agent', 'post_bulletin'] });
   });
 });
 
