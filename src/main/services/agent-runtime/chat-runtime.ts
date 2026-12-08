@@ -203,12 +203,12 @@ interface PendingPermission {
   options: PermissionOption[];
   queueRequestId?: string;
   settled: boolean;
-  /** What the CLI asked, as it asked it. Read by listPendingPermissions; never changed after the request. */
-  request?: PendingPermissionRequest;
 }
 
 /** A pending permission request as the CLI asked it, for read-only callers (voice approvals). */
 export interface PendingPermissionRequest {
+  /** The CLI that asked (the runtime's provider id, e.g. 'claude-code', 'codex-cli'). */
+  provider: string;
   requestId: string;
   title: string;
   description?: string;
@@ -287,6 +287,12 @@ export class ChatAgentRuntime implements AgentRuntime {
     pending: Map<symbol, string>;
   }>();
   private readonly permissions = new Map<string, PendingPermission>();
+  /**
+   * What the CLI asked, recorded before the request is published (listeners
+   * may read it at once) and dropped when it settles. Read-only copies go out
+   * through listPendingPermissions.
+   */
+  private readonly permissionRequests = new Map<string, PendingPermissionRequest>();
   /** Questions awaiting an answer, so a late or duplicate answer is ignored. */
   private readonly questions = new Set<string>();
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
@@ -624,6 +630,9 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'question':
         await this.offerQuestion(draft.data);
         break;
+      case 'permission_request':
+        this.recordPermissionRequest(draft.data);
+        break;
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
           this.capabilities = { ...this.capabilities, ...draft.data.capabilities };
@@ -661,7 +670,6 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'permission_request':
         await this.setState('waiting_permission');
         this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
-        this.recordPermissionRequest(draft.data);
         break;
       case 'question':
         // With a router, offerQuestion already opened it, and an answer may
@@ -1655,15 +1663,15 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
-    return [...this.permissions.values()]
-      .filter((p) => !p.settled && p.request)
-      .map((p) => ({ ...(p.request as PendingPermissionRequest), options: [...(p.request as PendingPermissionRequest).options] }));
+    // A request is pending from when it is recorded until it settles; one not yet mirrored has no entry yet.
+    return [...this.permissionRequests.values()]
+      .filter((r) => !this.permissions.get(r.requestId)?.settled)
+      .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
   }
 
   private recordPermissionRequest(data: ChatEventDataMap['permission_request']): void {
-    const pending = this.permissions.get(data.requestId);
-    if (!pending) return;
-    pending.request = {
+    this.permissionRequests.set(data.requestId, {
+      provider: this.opts.provider,
       requestId: data.requestId,
       title: data.title,
       ...(data.description !== undefined && { description: data.description }),
@@ -1673,7 +1681,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       ...(data.subagentId !== undefined && { subagentId: data.subagentId }),
       ...(data.reason !== undefined && { reason: data.reason }),
       createdAt: this.now(),
-    };
+    });
   }
 
   getPendingPermissionOptions(requestId: string): readonly PermissionOption[] | undefined {
@@ -2007,6 +2015,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         await this.session.respondPermission(chatRequestId, option.optionId);
         this.closedInFlight.delete(chatRequestId);
         this.permissions.delete(chatRequestId);
+        this.permissionRequests.delete(chatRequestId);
         await this.emitAnswer({
           type: 'permission_resolved',
           data: { requestId: chatRequestId, optionId: option.optionId, decision: d, by: 'annex' },
@@ -2024,6 +2033,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Withdraw the mirrored queue entry after the request was answered in chat (or the session ended). */
   private settlePermission(chatRequestId: string, decision: 'allow' | 'deny' | 'ask' = 'ask', reason = 'answered in chat'): void {
+    this.permissionRequests.delete(chatRequestId);
     const pending = this.permissions.get(chatRequestId);
     if (!pending) return;
     pending.settled = true;
@@ -2038,6 +2048,7 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   private settleAllPermissions(): void {
     for (const id of [...this.permissions.keys()]) this.settlePermission(id);
+    this.permissionRequests.clear();
     this.questions.clear();
     this.routedQuestions.clear();
   }

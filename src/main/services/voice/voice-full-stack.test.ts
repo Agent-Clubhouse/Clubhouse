@@ -115,9 +115,11 @@ import { ClaudeChatDriver } from '../../chat/claude/driver';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
-import { CHECKING_LINE, NEEDS_YOU_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
+import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
-import { ALLOWED_LINE, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, TAP_LINE } from './consent-arbiter';
+import {
+  ALLOWED_LINE, CONFIRM_GRACE_MS, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, SPOKEN_CHARS_PER_SECOND, TAP_LINE,
+} from './consent-arbiter';
 import { listVoiceApprovals, voiceCanApprove } from '../voice-approval-gate';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
@@ -153,10 +155,10 @@ function spoken(delegationId?: string): string[] {
     .filter((e) => e.type === 'session.commentary.append' && (delegationId === undefined || e.delegation_id === delegationId))
     .map((e) => e.content as string);
 }
-/** GPT-Live speaks what it was given (its output transcript), then goes quiet long enough to have finished. */
+/** GPT-Live speaks what it was given (its output transcript), and the audio has finished playing. */
 function voiceSpeaksAndFinishes(words = 'Should I allow it?'): void {
   openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: words });
-  vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+  vi.advanceTimersByTime(Math.max(OUTPUT_QUIET_MS, Math.ceil((words.length * 1000) / SPOKEN_CHARS_PER_SECOND)));
 }
 /** GPT-Live hears the person: transcript words, then (optionally) a delegation to the client. */
 function personSays(words: string, delegationId?: string): void {
@@ -307,7 +309,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     vi.advanceTimersByTime(OUTPUT_QUIET_MS);
     personSays('yes, approve it', 'item_2');
     await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, TAP_LINE]));
-    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await settle();
     // The words go in as an ordinary message on their own: no transcript, no answer.
     await until(() => expect(transport.sent.map((s) => s.text)).toContain('yes, approve it'));
@@ -410,25 +412,15 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
   /** The Dispatcher asks to run a command during a delegated turn; the voice speaks the question as its answer. */
   async function askedToRunTests(): Promise<ReturnType<typeof vi.spyOn>> {
     const respond = vi.spyOn(transport, 'respondToPermission');
-    const { ConsentArbiter } = await import('./consent-arbiter');
-    const orig = ConsentArbiter.prototype.needsYouLine;
-    vi.spyOn(ConsentArbiter.prototype, 'needsYouLine').mockImplementation(function (this: InstanceType<typeof ConsentArbiter>, f: string) {
-      console.log('DBG3 needsYou list=', listVoiceApprovals().length, 'pending=', runtime.listPendingPermissions().length, new Error().stack?.split('\n').slice(2, 9).join(' | '));
-      return orig.call(this, f);
-    });
     await startCall();
     personSays('run the tests', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'npm test' }, suggestions: [] } as never);
-    await settle();
-    let err: unknown = null; let listed: unknown = null;
-    try { listed = listVoiceApprovals(); } catch (e) { err = e; }
-    console.log('DBG2', JSON.stringify(listed), String(err), (err as Error)?.stack?.split('\n').slice(0, 4).join(' | '));
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, QUESTION]));
     expect(voiceCanApprove('dispatcher-chat', 'perm-1')).toBe(true);
     return respond;
   }
-  const answerAndSettle = async () => { vi.advanceTimersByTime(INPUT_SETTLE_MS); await settle(); };
+  const answerAndSettle = async () => { vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS); await settle(); };
 
   it('a mic affirmative right after the question allows exactly that request, once; a tap after is refused', async () => {
     const respond = await askedToRunTests();
@@ -450,6 +442,26 @@ describe('voice approvals on a live call: the person\'s own yes, after the quest
     // The reply rides on the next line the voice says.
     personSays('thanks', 'item_2');
     await until(() => expect(spoken('item_2')[0]).toBe(`${CHECKING_LINE} ${ALLOWED_LINE}`));
+  });
+
+  it('a yes after the voice asked something else of its own ("want me to deploy?") does not approve', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    voiceSpeaksAndFinishes("Build's green. Want me to deploy?");
+    personSays('yes');
+    await answerAndSettle();
+    expect(respond).not.toHaveBeenCalled();
+    expect(runtime.listPendingPermissions().map((r) => r.requestId)).toEqual(['perm-1']);
+  });
+
+  it('the yes that answered the question is not handed to the Dispatcher as a request', async () => {
+    const respond = await askedToRunTests();
+    voiceSpeaksAndFinishes(QUESTION);
+    personSays('yes, go ahead', 'item_2');
+    await until(() => expect(spoken('item_2')).toEqual([ANSWER_TAKEN_LINE]));
+    await answerAndSettle();
+    await until(() => expect(respond).toHaveBeenCalledTimes(1));
+    expect(transport.sent.map((m) => m.text)).toEqual(['run the tests']);
   });
 
   it("the voice model's own yes never approves", async () => {

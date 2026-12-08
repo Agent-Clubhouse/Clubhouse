@@ -11,12 +11,19 @@
  * The voice's own words are read only for their timing (when the question
  * finished being spoken, and the echo guard).
  *
- * - Only an utterance that starts after the question finished being spoken
- *   (the voice quiet for OUTPUT_QUIET_MS after its last word since asking),
- *   and starts and ends within LISTEN_WINDOW_MS of that, counts.
- * - A fragment that arrives while the voice is speaking (within
- *   OUTPUT_QUIET_MS of its last word) is echo or overlap: it voids the
- *   utterance it begins, so dropping it can never turn "no, do it" into "do it".
+ * - Listening is bound to the line that carried the question: it starts only
+ *   once the voice's own transcript has said the question's closing words
+ *   (QUESTION_CLOSE), and anything the voice says after them ends it. A later
+ *   "want me to deploy?" from the voice can't have its yes taken for this.
+ * - An answer counts only if it starts after the line's estimated playback
+ *   end (its length at SPOKEN_CHARS_PER_SECOND from its first word, and at
+ *   least OUTPUT_QUIET_MS after its last), and within LISTEN_WINDOW_MS of it.
+ * - A fragment that arrives while the voice is speaking is echo or overlap:
+ *   it voids the utterance it begins, so dropping it can never turn
+ *   "no, do it" into "do it". Speaking over the question ends that ask.
+ * - A yes is acted on after CONFIRM_GRACE_MS with no more words from the
+ *   person; any words in that time void it. The words taken as the answer
+ *   are not passed on to the Dispatcher (takeAnsweredDelegation).
  * - The classifier (classifyConsent) is local and deterministic: every word
  *   must be part of a listed affirmative or filler, with no negation,
  *   hesitation or question. Anything else leaves the request pending.
@@ -29,7 +36,7 @@ import { appLog } from '../log-service';
 import type { VoiceBackendSession, VoiceEvent } from './backend';
 import {
   approveByVoice, listVoiceApprovals, onVoiceApprovalsChanged, openVoiceApprovalCall,
-  type VoiceApprovalCall, type VoiceApprovalItem,
+  type VoiceApprovalBinding, type VoiceApprovalCall, type VoiceApprovalEvidence, type VoiceApprovalItem,
 } from '../voice-approval-gate';
 
 const NS = 'voice:approve';
@@ -43,7 +50,14 @@ export const OUTPUT_QUIET_MS = 1_000;
 /** An answer must start and end this soon after the question finished. */
 export const LISTEN_WINDOW_MS = 20_000;
 /** The person's utterance ends after this long with no new words (or when the voice speaks or delegates). */
-export const INPUT_SETTLE_MS = 1_200;
+export const INPUT_SETTLE_MS = 2_000;
+/** A yes is acted on only after this long with no more words from the person ("Yeah… actually wait"). */
+export const CONFIRM_GRACE_MS = 1_500;
+/** The question ends with these words; listening starts only once the voice has said them. */
+export const QUESTION_CLOSE = 'should i allow it';
+/** A slow speaking rate, for when the line's audio has finished playing (transcript text can run ahead of it). */
+export const SPOKEN_CHARS_PER_SECOND = 12;
+const VOICED_MAX_CHARS = 4_000;
 /** A request is asked at most this many times per call (again only when nothing was decided). */
 const MAX_ASKS = 2;
 const UTTERANCE_MAX_CHARS = 300;
@@ -129,15 +143,27 @@ export interface ConsentArbiterOptions {
   gate?: ConsentGate;
 }
 
+/**
+ * Where an ask is. 'asked': handed to the bridge, not yet heard. 'voicing':
+ * the voice is saying the line that carries it. 'listening': its closing
+ * words were heard and nothing has been said since. 'over': answered, or
+ * ended by later voice output, a barge-in, the window or a change.
+ */
+type AskPhase = 'asked' | 'voicing' | 'listening' | 'over';
+
 interface Asking {
   item: VoiceApprovalItem;
   asks: number;
   askedAt: number;
-  /** Listening for the person's answer to the last ask. */
-  listening: boolean;
-  /** When the voice last spoke since the ask: the question finished then, once quiet. Null until it speaks. */
+  phase: AskPhase;
+  /** The voice's words since the ask, for timing only (and to find the closing words). Never read for the decision. */
+  voiced: string;
+  firstVoicedAt: number | null;
+  /** When the closing words arrived as transcript. */
   questionEndAt: number | null;
-  /** The person said no or hedged: not asked again on this call. */
+  /** The earliest an answer may start: the line's estimated playback end, and OUTPUT_QUIET_MS after its last word. */
+  answerFrom: number;
+  /** The person said no or hedged, or a yes was taken: not asked again on this call. */
   declined: boolean;
 }
 
@@ -147,6 +173,17 @@ interface Utterance {
   /** Began before the question finished, over the voice, or outside the window: never approves. */
   void: boolean;
   timer: unknown;
+}
+
+interface PendingYes {
+  binding: VoiceApprovalBinding;
+  evidence: VoiceApprovalEvidence;
+  timer: unknown;
+}
+
+/** Lower case, letters and digits only, single spaces. */
+function plain(text: string): string {
+  return text.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 export class ConsentArbiter {
@@ -162,6 +199,10 @@ export class ConsentArbiter {
   /** Requests asked on this call, by request id, with what came of it. */
   private readonly seen = new Map<string, { asks: number; declined: boolean; fingerprint: string }>();
   private utterance: Utterance | null = null;
+  /** A yes waiting out CONFIRM_GRACE_MS: more words from the person in that time void it. */
+  private pendingYes: PendingYes | null = null;
+  /** The person's last utterance was taken as the answer to the question: it is not passed on as a request. */
+  private answerTaken = false;
   private lastOutputAt = Number.NEGATIVE_INFINITY;
   private pendingLine: string | null = null;
   private stopped = false;
@@ -184,7 +225,11 @@ export class ConsentArbiter {
     return () => { this.lineListeners.delete(listener); };
   }
 
-  /** The question for the current request, or a reply, once. Null when there is nothing to say. */
+  /**
+   * The question for the current request, or a reply, once. Null when there
+   * is nothing to say. The bridge must make it the last thing in the line it
+   * speaks: anything the voice says after the question ends the listening.
+   */
   takeLine(): string | null {
     if (this.stopped) return null;
     if (this.pendingLine) {
@@ -194,13 +239,20 @@ export class ConsentArbiter {
     }
     this.refresh();
     const a = this.asking;
-    // An ask the voice never spoke, or nobody answered in time, can be asked again.
-    if (a?.listening && this.now() - (a.questionEndAt ?? a.askedAt) > LISTEN_WINDOW_MS) a.listening = false;
-    if (!a || a.listening || a.declined || a.asks >= MAX_ASKS) return null;
+    if (!a || a.declined || a.asks >= MAX_ASKS) return null;
+    // An ask the voice never finished saying in time can be asked again; one still in progress can't.
+    if (a.phase === 'asked' || a.phase === 'voicing') {
+      if (this.now() - a.askedAt <= LISTEN_WINDOW_MS) return null;
+    } else if (a.phase === 'listening') {
+      return null;
+    }
     a.asks++;
     a.askedAt = this.now();
-    a.listening = true;
+    a.phase = 'asked';
+    a.voiced = '';
+    a.firstVoicedAt = null;
     a.questionEndAt = null;
+    a.answerFrom = Number.POSITIVE_INFINITY;
     this.remember(a);
     return a.item.question;
   }
@@ -210,8 +262,22 @@ export class ConsentArbiter {
     if (this.stopped) return fallback;
     const ask = this.takeLine();
     if (ask) return ask;
-    if (this.asking?.listening) return REMIND_LINE;
+    const phase = this.asking?.phase;
+    if (phase === 'asked' || phase === 'voicing' || phase === 'listening') return REMIND_LINE;
     return TAP_LINE;
+  }
+
+  /**
+   * The voice handed the person's words over (a delegation): true when those
+   * words were the answer to the question, so the bridge doesn't pass them on
+   * as a request. Ends the person's utterance first.
+   */
+  takeAnsweredDelegation(): boolean {
+    if (this.stopped) return false;
+    this.endUtterance();
+    const taken = this.answerTaken;
+    this.answerTaken = false;
+    return taken;
   }
 
   stop(): void {
@@ -221,6 +287,7 @@ export class ConsentArbiter {
     this.lineListeners.clear();
     if (this.utterance) this.clearTimer(this.utterance.timer);
     this.utterance = null;
+    this.dropPendingYes();
     this.asking = null;
     this.pendingLine = null;
     this.call.close();
@@ -236,7 +303,7 @@ export class ConsentArbiter {
   private announceLine(): void {
     if (this.stopped) return;
     const a = this.asking;
-    if (!this.pendingLine && !(a && !a.listening && !a.declined && a.asks < MAX_ASKS)) return;
+    if (!this.pendingLine && !(a && a.phase === 'over' && !a.declined && a.asks < MAX_ASKS)) return;
     for (const listener of [...this.lineListeners]) {
       try { listener(); } catch (err) {
         // telemetry-exempt: logged by kind; the line is said at the next answer instead.
@@ -258,11 +325,13 @@ export class ConsentArbiter {
     const a = this.asking;
     if (a && first && first.requestId === a.item.requestId && first.agentId === a.item.agentId && first.fingerprint === a.item.fingerprint) return;
     if (this.utterance) { this.clearTimer(this.utterance.timer); this.utterance = null; }
+    this.dropPendingYes();
     if (!first) { this.asking = null; return; }
     const before = this.seen.get(first.requestId);
     const same = before && before.fingerprint === first.fingerprint;
     this.asking = {
-      item: first, asks: same ? before.asks : 0, askedAt: 0, listening: false, questionEndAt: null, declined: same ? before.declined : false,
+      item: first, asks: same ? before.asks : 0, askedAt: 0, phase: 'over', voiced: '', firstVoicedAt: null,
+      questionEndAt: null, answerFrom: Number.POSITIVE_INFINITY, declined: same ? before.declined : false,
     };
   }
 
@@ -275,29 +344,55 @@ export class ConsentArbiter {
     if (this.stopped) return;
     if (event.type === 'transcript') {
       if (event.speaker === 'person') this.heard(event.delta);
-      else this.voiceSpoke();
+      else this.voiceSpoke(event.delta);
     } else if (event.type === 'delegation') {
       this.endUtterance();
     }
   }
 
-  /** The voice's own words: timing only. Never read for the decision. */
-  private voiceSpoke(): void {
+  /** The voice's own words: timing, and whether the question's closing words were said. Never read for the decision. */
+  private voiceSpoke(delta: string): void {
     const at = this.now();
     this.lastOutputAt = at;
+    // The person was answering and the voice replied: their utterance is over.
+    const answering = this.utterance !== null && !this.utterance.void;
     this.endUtterance();
     const a = this.asking;
-    if (a?.listening) a.questionEndAt = at;
+    if (!a) return;
+    if (a.phase === 'asked' || a.phase === 'voicing') {
+      a.phase = 'voicing';
+      a.firstVoicedAt ??= at;
+      a.voiced = `${a.voiced}${delta}`.slice(-VOICED_MAX_CHARS);
+      if (plain(a.voiced).endsWith(QUESTION_CLOSE)) {
+        a.phase = 'listening';
+        a.questionEndAt = at;
+        const playback = a.firstVoicedAt + (a.voiced.length * 1000) / SPOKEN_CHARS_PER_SECOND;
+        a.answerFrom = Math.max(at + OUTPUT_QUIET_MS, playback);
+      }
+      return;
+    }
+    // Anything the voice says after the question (punctuation aside) means it is no longer the last thing heard.
+    if (a.phase === 'listening' && !answering && plain(delta) !== '') a.phase = 'over';
   }
 
   /** The person's microphone transcript. */
   private heard(delta: string): void {
     const at = this.now();
+    // More words while a yes waits out its grace: it was not a clear yes after all.
+    if (this.pendingYes) {
+      this.dropPendingYes();
+      this.answerTaken = false;
+    }
     let u = this.utterance;
     if (!u) {
+      this.answerTaken = false;
       const a = this.asking;
       const end = a?.questionEndAt ?? null;
-      const valid = !!a && a.listening && end !== null && at - this.lastOutputAt >= OUTPUT_QUIET_MS && at - end <= LISTEN_WINDOW_MS;
+      const valid = !!a && a.phase === 'listening' && end !== null && at >= a.answerFrom
+        && at - this.lastOutputAt >= OUTPUT_QUIET_MS && at - a.answerFrom <= LISTEN_WINDOW_MS;
+      // Speaking over the question ends it, and so does speech that doesn't count while listening (over the
+      // line's playback, echo, or late): a later "do it" can never stand for what was said before it.
+      if (a && (a.phase === 'asked' || a.phase === 'voicing' || (a.phase === 'listening' && !valid))) a.phase = 'over';
       u = { startAt: at, text: '', void: !valid, timer: null };
       this.utterance = u;
     }
@@ -313,21 +408,35 @@ export class ConsentArbiter {
     this.utterance = null;
     this.clearTimer(u.timer);
     const a = this.asking;
-    if (!a || !a.listening || u.void || a.questionEndAt === null) return;
-    if (this.now() - a.questionEndAt > LISTEN_WINDOW_MS) { a.listening = false; return; }
+    if (!a || a.phase !== 'listening' || u.void || a.questionEndAt === null) return;
+    a.phase = 'over';
+    if (this.now() - a.answerFrom > LISTEN_WINDOW_MS) return;
     const verdict = classifyConsent(u.text);
-    a.listening = false;
+    if (verdict === 'other') return;
+    this.answerTaken = true;
+    a.declined = true; // answered: never asked again on this call, whatever comes of it
+    this.remember(a);
     if (verdict === 'no') {
-      a.declined = true;
-      this.remember(a);
       this.say(LEAVE_LINE);
       return;
     }
-    if (verdict !== 'yes') return;
-    a.declined = true; // asked and answered: never asked again, whatever the gate says
-    this.remember(a);
     const binding = { agentId: a.item.agentId, requestId: a.item.requestId, fingerprint: a.item.fingerprint };
-    void this.gate.approve(this.call, binding, { utterance: u.text, askedAt: a.askedAt, questionSpokenEndAt: a.questionEndAt })
+    const evidence = { utterance: u.text, askedAt: a.askedAt, questionSpokenEndAt: a.questionEndAt };
+    this.pendingYes = { binding, evidence, timer: this.setTimer(() => this.confirmYes(), CONFIRM_GRACE_MS) };
+  }
+
+  private dropPendingYes(): void {
+    if (!this.pendingYes) return;
+    this.clearTimer(this.pendingYes.timer);
+    this.pendingYes = null;
+  }
+
+  /** The grace passed with no more words from the person: the gate checks everything again and answers. */
+  private confirmYes(): void {
+    const pending = this.pendingYes;
+    this.pendingYes = null;
+    if (!pending || this.stopped) return;
+    void this.gate.approve(this.call, pending.binding, pending.evidence)
       .then((outcome) => { if (outcome === 'approved' && !this.stopped) this.say(ALLOWED_LINE); })
       .catch((err: unknown) => {
         // telemetry-exempt: logged by kind; nothing was allowed and the tap still works.

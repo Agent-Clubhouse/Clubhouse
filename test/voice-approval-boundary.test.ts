@@ -15,6 +15,7 @@
  *
  * The files are read by ESLint's own parser (lintFiles), not by this test.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESLint, type Rule } from 'eslint';
 import { describe, expect, it } from 'vitest';
@@ -119,13 +120,14 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   // The gate: what voice approvals can do. Anything more is a new way to allow something.
   'src/main/services/voice-approval-gate.ts': [
     'VOICE_APPROVAL_UTTERANCE_MAX', 'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
-    'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
+    'VoiceApprovalKind', 'voiceApprovalKind', 'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
     'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice',
     '_resetVoiceApprovalCallsForTesting',
   ],
   // The arbiter: no export answers anything; its class has no public approve.
   [VOICE_CONSENT_ARBITER]: [
-    'LEAVE_LINE', 'ALLOWED_LINE', 'TAP_LINE', 'REMIND_LINE', 'OUTPUT_QUIET_MS', 'LISTEN_WINDOW_MS', 'INPUT_SETTLE_MS', 'ConsentVerdict',
+    'LEAVE_LINE', 'ALLOWED_LINE', 'TAP_LINE', 'REMIND_LINE', 'OUTPUT_QUIET_MS', 'LISTEN_WINDOW_MS', 'INPUT_SETTLE_MS', 'CONFIRM_GRACE_MS',
+    'QUESTION_CLOSE', 'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict',
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
   [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceDispatcherPort', 'VOICE_NOTE_CODES', 'createDispatcherPort'],
@@ -277,6 +279,31 @@ describe('voice import graph', () => {
     const results = await real.lintFiles([path.join(root, VOICE_DIR)]);
     const errors = results.flatMap((r) => r.messages.filter((m) => m.severity === 2).map((m) => `${path.relative(root, r.filePath)}:${m.line} ${m.ruleId} ${m.message}`));
     expect(errors).toEqual([]);
+  });
+});
+
+describe('the one gate exception, stated', () => {
+  it('is exactly: voice/consent-arbiter.ts imports ../voice-approval-gate', () => {
+    expect(VOICE_CONSENT_ARBITER).toBe(`${VOICE_DIR}/consent-arbiter.ts`);
+    expect(VOICE_CONSENT_GATE_SPECIFIER).toBe('../voice-approval-gate');
+    expect(resolveImport(VOICE_CONSENT_ARBITER, VOICE_CONSENT_GATE_SPECIFIER)).toBe(CONSENT_GATE);
+  });
+
+  it("only the gate answers a permission as 'voice'", () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '__tests__') walk(rel); continue; }
+        if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)) files.push(rel);
+      }
+    };
+    walk('src');
+    // A respondPermission call (not its declaration) whose arguments carry the 'voice' literal, or answeredBy set to 'voice'.
+    const call = /\.respondPermission\([^;]*['"`]voice['"`]/;
+    const assigned = /answeredBy\s*[=:]\s*['"`]voice/;
+    const found = files.filter((f) => fs.readFileSync(path.join(root, f), 'utf8').split('\n').some((line) => call.test(line) || assigned.test(line)));
+    expect(found).toEqual(['src/main/services/voice-approval-gate.ts']);
   });
 });
 

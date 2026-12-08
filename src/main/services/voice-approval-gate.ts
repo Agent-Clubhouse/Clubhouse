@@ -12,9 +12,12 @@
  * allow_once option through ChatAgentRuntime.respondPermission, the same
  * answer-once path a tap uses. Everything else is tap-only and never listed
  * here: Clubhouse grant requests, approvals owned by another computer,
- * dispose requests, PTY hook prompts, Clubhouse MCP tool prompts, plan
- * approvals, provider checks kept even in full access, and any request with
- * no allow-once option.
+ * dispose requests, PTY hook prompts, and every chat request that isn't on
+ * the allowlist (voiceApprovalKind): only a plain command run or a file edit
+ * that widens nothing, from a CLI on the list, with an allow-once option and
+ * a command short enough to say in full. MCP tools (Clubhouse's included),
+ * network or filesystem widening, sandbox overrides, plan approvals and
+ * provider checks kept in full access are all off the list.
  *
  * approveByVoice checks everything again at the moment it answers: the voice
  * flag, an open call, the same request (same fingerprint) still pending and
@@ -66,15 +69,60 @@ export interface VoiceApprovalEvidence {
 
 export type VoiceApprovalOutcome = 'approved' | 'stale' | 'off';
 
+/**
+ * The kinds voice may ask about, by CLI: a plain command run, or a file edit
+ * that widens nothing. Anything not on this list, and every CLI not on it,
+ * is tap-only.
+ */
+export type VoiceApprovalKind = 'command' | 'edit';
+const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+function inputOf(r: PendingPermissionRequest): Record<string, unknown> {
+  return r.rawInput && typeof r.rawInput === 'object' && !Array.isArray(r.rawInput) ? r.rawInput as Record<string, unknown> : {};
+}
+
+/** A command that can be said in full: a string, short and speakable. */
+function speakableCommand(value: unknown): string | null {
+  return typeof value === 'string' ? spokenDetail(value) : null;
+}
+
+/** What kind of request this is, or why it is tap-only. */
+export function voiceApprovalKind(r: PendingPermissionRequest): { kind: VoiceApprovalKind } | { tapOnly: string } {
+  if (!allowOnce(r.options)) return { tapOnly: 'no allow-once option' };
+  if (r.reason?.keptInFullAccess) return { tapOnly: 'provider check kept in full access' };
+  const input = inputOf(r);
+  const tool = r.toolName ?? '';
+  switch (r.provider) {
+    case 'claude-code':
+      if (tool === 'Bash') {
+        if (input.dangerouslyDisableSandbox !== undefined || r.reason?.type === 'sandboxOverride') return { tapOnly: 'runs outside the sandbox' };
+        return speakableCommand(input.command) ? { kind: 'command' } : { tapOnly: 'command too long or not speakable' };
+      }
+      if (CLAUDE_EDIT_TOOLS.has(tool)) {
+        const file = str(input.file_path) ?? str(input.notebook_path);
+        return file && spokenDetail(path.basename(file)) ? { kind: 'edit' } : { tapOnly: 'no speakable file' };
+      }
+      return { tapOnly: 'not a plain command run or file edit' };
+    case 'codex-cli':
+      if (tool === 'commandExecution') {
+        if (input.networkApprovalContext !== undefined && input.networkApprovalContext !== null) return { tapOnly: 'network access' };
+        if (Array.isArray(input.proposedNetworkPolicyAmendments) && input.proposedNetworkPolicyAmendments.length > 0) return { tapOnly: 'network access' };
+        if (input.kind !== undefined && input.kind !== 'command') return { tapOnly: 'not a plain command' };
+        return speakableCommand(input.command) ? { kind: 'command' } : { tapOnly: 'command too long or not speakable' };
+      }
+      // A grantRoot widens where the change may write.
+      if (tool === 'fileChange') return r.rawInput === undefined ? { kind: 'edit' } : { tapOnly: 'widens file access' };
+      return { tapOnly: 'not a plain command run or file edit' };
+    default:
+      return { tapOnly: 'CLI not on the voice list' };
+  }
+}
+
 /** Why a pending request is tap-only, or null when voice may ask about it. */
 export function voiceIneligibility(runtimeIsChat: boolean, request: PendingPermissionRequest): string | null {
   if (!runtimeIsChat) return 'not a chat runtime';
-  if (!allowOnce(request.options)) return 'no allow-once option';
-  const tool = request.toolName ?? '';
-  if (/^(mcp__clubhouse|clubhouse__)/i.test(tool)) return 'Clubhouse tool';
-  if (/^exitplanmode$/i.test(tool)) return 'plan approval';
-  if (request.reason?.keptInFullAccess) return 'provider check kept in full access';
-  return null;
+  const kind = voiceApprovalKind(request);
+  return 'tapOnly' in kind ? kind.tapOnly : null;
 }
 
 function allowOnce(options: readonly PermissionOption[]): PermissionOption | undefined {
@@ -110,29 +158,15 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-/** What will happen, in a few words: "run npm test", "edit index.ts". */
+/** What will happen, in a few words: "run npm test", "edit index.ts". Only for an eligible request. */
 function actionOf(r: PendingPermissionRequest): string {
-  const input = r.rawInput && typeof r.rawInput === 'object' ? r.rawInput as Record<string, unknown> : {};
-  const tool = (r.toolName ?? '').toLowerCase();
-  const command = str(input.command) ?? str(input.cmd);
-  if (command) {
-    const detail = spokenDetail(command);
-    return detail ? `run "${detail}"` : 'run a long command';
-  }
-  const file = str(input.file_path) ?? str(input.path) ?? str(input.notebook_path);
-  if (file) {
-    const name = spokenDetail(path.basename(file));
-    const verb = /read|view/.test(tool) ? 'read' : /write|create/.test(tool) ? 'write' : 'edit';
-    return name ? `${verb} ${name}` : `${verb} a file`;
-  }
-  const url = str(input.url);
-  if (url) {
-    try { return `fetch from ${new URL(url).hostname}`; } catch { /* telemetry-exempt: not a URL; said generically below. */ }
-  }
-  const toolName = r.toolName ? spokenDetail(r.toolName.replace(/^mcp__/, '').replace(/__/g, ' ')) : null;
-  if (toolName) return `use ${toolName}`;
-  const title = spokenDetail(r.title);
-  return title ? `do this: ${title}` : 'use a tool';
+  const input = inputOf(r);
+  const command = speakableCommand(input.command);
+  if (command) return `run "${command}"`;
+  const file = str(input.file_path) ?? str(input.notebook_path);
+  const name = file ? spokenDetail(path.basename(file)) : null;
+  if (name) return `${r.toolName === 'Write' ? 'write' : 'edit'} ${name}`;
+  return 'apply file changes';
 }
 
 function agentLabel(agentId: string): { who: string; project?: string } {

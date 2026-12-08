@@ -53,6 +53,8 @@ export const NO_ANSWER_LINE = "The Dispatcher is still working on it. You'll see
 export const UNAVAILABLE_LINE = "The Dispatcher isn't running right now.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
 export const SLASH_LINE = 'Slash commands need the keyboard.';
+/** Said when the voice hands over words that were only the answer to a voice-approval question. */
+export const ANSWER_TAKEN_LINE = 'Okay.';
 export const REVERTING_LINE = 'The Dispatcher is restoring files right now. Ask again when that is done.';
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
@@ -139,7 +141,7 @@ export interface VoiceBridgeOptions {
    * the next line, in place of NEEDS_YOU_LINE, or at once when it can be. The
    * bridge only speaks its lines; it never decides or answers anything.
    */
-  consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine'>;
+  consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine' | 'takeAnsweredDelegation'>;
   log?: typeof appLog;
 }
 
@@ -316,6 +318,13 @@ export class VoiceDispatcherBridge {
   }
 
   private delegate(delegationId: string): void {
+    // The words were the person's answer to a voice-approval question: never passed on as a request.
+    if (this.consent?.takeAnsweredDelegation()) {
+      this.heard = '';
+      this.heardComplete = false;
+      this.answerTaken(delegationId);
+      return;
+    }
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
@@ -610,6 +619,18 @@ export class VoiceDispatcherBridge {
     if (out.endsWith(NEEDS_YOU_LINE)) return `${out.slice(0, -NEEDS_YOU_LINE.length)}${this.consent.needsYouLine(NEEDS_YOU_LINE)}`;
     const line = this.consent.takeLine();
     return line ? `${out} ${line}` : out;
+  }
+
+  /** Close a delegation that carried only the answer to a voice-approval question. */
+  private answerTaken(delegationId: string): void {
+    const line = this.consent?.takeLine() ?? ANSWER_TAKEN_LINE;
+    try {
+      this.session.answer(delegationId, this.withNews(line), 'final');
+      this.spokeSinceSpeech = true;
+    } catch (err) {
+      // telemetry-exempt: the session ended or isn't attached; nothing was sent anywhere.
+      this.log(NS, 'warn', 'Voice could not speak for a delegation', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+    }
   }
 
   /** The arbiter has something to say now: announced, or said on the oldest open delegation, or else at the next line. */

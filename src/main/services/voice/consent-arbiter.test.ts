@@ -8,8 +8,8 @@ vi.mock('../voice-approval-gate', () => ({
 
 import type { VoiceApprovalItem } from '../voice-approval-gate';
 import {
-  ALLOWED_LINE, ConsentArbiter, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, REMIND_LINE, TAP_LINE,
-  classifyConsent, type ConsentGate,
+  ALLOWED_LINE, CONFIRM_GRACE_MS, ConsentArbiter, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, REMIND_LINE,
+  SPOKEN_CHARS_PER_SECOND, TAP_LINE, classifyConsent, type ConsentGate,
 } from './consent-arbiter';
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 
@@ -34,17 +34,19 @@ function gate(): ConsentGate {
 }
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
-/** The voice speaks the question, then is quiet long enough that it has finished. */
+/** How long a line takes to play, by the arbiter's estimate. */
+const playback = (line: string) => Math.max(OUTPUT_QUIET_MS, Math.ceil((line.length * 1000) / SPOKEN_CHARS_PER_SECOND));
+/** The voice speaks the question, then it has finished playing. */
 function askAndFinish(): string | null {
   const q = arbiter.takeLine();
-  session.say('Should I allow it?');
-  vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+  session.say(q ?? '');
+  vi.advanceTimersByTime(playback(q ?? ''));
   return q;
 }
-/** The person says something, then is quiet until the utterance ends. */
+/** The person says something, then is quiet until the utterance ends and any yes has waited out its grace. */
 function personSays(words: string): void {
   session.hear(words);
-  vi.advanceTimersByTime(INPUT_SETTLE_MS);
+  vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
 }
 
 beforeEach(() => {
@@ -113,7 +115,7 @@ describe('ConsentArbiter', () => {
   it('a delegation never approves', async () => {
     askAndFinish();
     session.delegate('item_yes');
-    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await flush();
     expect(approve).not.toHaveBeenCalled();
   });
@@ -123,8 +125,8 @@ describe('ConsentArbiter', () => {
     session.say('Navi wants to run');
     session.hear('yes');
     session.say('npm test. Should I allow it?');
-    vi.advanceTimersByTime(OUTPUT_QUIET_MS);
-    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS / 4);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await flush();
     expect(approve).not.toHaveBeenCalled();
   });
@@ -136,17 +138,54 @@ describe('ConsentArbiter', () => {
     expect(approve).not.toHaveBeenCalled();
   });
 
-  it('speech overlapping the voice (echo) voids the utterance it begins', async () => {
-    askAndFinish();
-    session.say('One more thing.');
-    vi.advanceTimersByTime(OUTPUT_QUIET_MS - 1);
-    // "no, don't" overlapped the voice; dropping it must not leave "do it".
-    session.hear("no, don't ");
+  it('speech before the line has finished playing (echo, overlap) voids the utterance it begins', async () => {
+    const q = arbiter.takeLine() ?? '';
+    session.say(q);
+    // The transcript arrived; the audio is still playing. "no, don't" overlaps it; dropping it must not leave "do it".
     vi.advanceTimersByTime(OUTPUT_QUIET_MS);
+    session.hear("no, don't ");
+    vi.advanceTimersByTime(playback(q));
     session.hear('do it');
-    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await flush();
     expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a yes after the voice said something else after the question does not count (listening ends)', async () => {
+    askAndFinish();
+    session.say("Build's green. Want me to deploy?");
+    vi.advanceTimersByTime(playback("Build's green. Want me to deploy?"));
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a question line the voice never said (or reworded) is never listened for', async () => {
+    arbiter.takeLine();
+    session.say('Navi has something waiting for you in Clubhouse.');
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS / 4);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('more words within the grace void the yes ("yeah… actually wait")', async () => {
+    askAndFinish();
+    session.hear('yeah');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    session.hear('actually wait');
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('the words taken as the answer are not handed over; other words are', () => {
+    askAndFinish();
+    session.hear('yes');
+    expect(arbiter.takeAnsweredDelegation()).toBe(true);
+    expect(arbiter.takeAnsweredDelegation()).toBe(false);
+    session.hear('what is the build status');
+    expect(arbiter.takeAnsweredDelegation()).toBe(false);
   });
 
   it('an affirmative after the window does not count', async () => {
@@ -161,7 +200,7 @@ describe('ConsentArbiter', () => {
     askAndFinish();
     vi.advanceTimersByTime(LISTEN_WINDOW_MS - 100);
     session.hear('okay');
-    vi.advanceTimersByTime(INPUT_SETTLE_MS);
+    vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await flush();
     expect(approve).not.toHaveBeenCalled();
   });
@@ -213,6 +252,8 @@ describe('ConsentArbiter', () => {
     expect(arbiter.needsYouLine('This needs you in Clubhouse.')).toBe(TAP_LINE);
     items = [item('perm-1'), item('perm-2', 'fp-2')];
     expect(arbiter.needsYouLine('x')).toBe(item('perm-1').question);
+    expect(arbiter.needsYouLine('x')).toBe(REMIND_LINE);
+    session.say(item('perm-1').question);
     expect(arbiter.needsYouLine('x')).toBe(REMIND_LINE);
   });
 
