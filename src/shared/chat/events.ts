@@ -113,7 +113,12 @@ export type MessageDelivery =
   | 'queued'; // held until the running turn ends
 
 export type ContentBlock =
-  | { type: 'text'; text: string }
+  | {
+      type: 'text';
+      text: string;
+      /** Model context only: never persisted or published as a chat bubble. */
+      contextOnly?: true;
+    }
   /**
    * `mediaRef`, `width` and `height` are added when a user's image is
    * echoed: the runtime stores a copy in the agent's media folder so remote

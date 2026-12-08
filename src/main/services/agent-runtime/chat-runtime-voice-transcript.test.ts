@@ -32,7 +32,7 @@ const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'p
 const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
 const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?\n${VOICE_TRANSCRIPT_END}`;
-const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK };
+const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK, contextOnly: true };
 
 let runtime: ChatAgentRuntime | undefined;
 afterEach(async () => {
@@ -68,10 +68,25 @@ describe('the voice call transcript reaches the model once, in front of a person
     const { driver, runtime: rt } = await open();
     const context = voiceTranscriptBlocks([{ speaker: 'person', text: 'A long call for reference' }], 10);
     expect(context.length).toBeGreaterThan(1);
-    expect(context.every((block) => 'contextOnly' in block && block.contextOnly === true)).toBe(true);
     await rt.sendMessage([...context, { type: 'text', text: 'What happened?' }], { source: 'user', delivery: 'prompt' });
     expect(driver.last.sent[0].content).toEqual([...context, { type: 'text', text: 'What happened?' }]);
     expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'What happened?' }]]);
+    expect(context.every((block) => block.contextOnly === true)).toBe(true);
+  });
+
+  it('a transcript-only injection starts no visible bubble, including while queued', async () => {
+    const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
+    const context = voiceTranscriptBlocks([{ speaker: 'voice', text: 'Reference from the call' }], 10);
+    await rt.sendMessage(context, { source: 'user', delivery: 'prompt' });
+    driver.last.emit(TURN_STARTED);
+    await flush();
+    await rt.sendMessage([...context, { type: 'text', text: 'Follow up' }], { source: 'voice', delivery: 'queued' });
+    expect(rt.getPendingSnapshot().queuedMessages.map((m) => m.text)).toEqual(['Follow up']);
+    expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'Follow up' }]]);
+    driver.last.emit(TURN_ENDED);
+    await flush();
+    expect(driver.last.sent.map((s) => s.content)).toEqual([context, [...context, { type: 'text', text: 'Follow up' }]]);
+    expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'Follow up' }]]);
   });
 
   it('a typed message after a call the voice answered itself carries the transcript once', async () => {

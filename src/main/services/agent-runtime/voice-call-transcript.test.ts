@@ -19,6 +19,7 @@ describe('VoiceCallTranscript', () => {
     t.add('person', '  what is   running\n now ');
     expect(voiceTranscriptBlock(t.take())).toEqual({
       type: 'text',
+      contextOnly: true,
       text: `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi there\nVoice: Hello. How can I help?\nPerson: what is running now\n${VOICE_TRANSCRIPT_END}`,
     });
   });
