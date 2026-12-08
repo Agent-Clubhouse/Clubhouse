@@ -306,6 +306,11 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that the handed-over request did not give you.');
     expect(body.session.instructions).toContain('never say you are checking with the Dispatcher, a controller or anyone else. While you wait, say only "Checking." or "Hold on."');
     expect(body.session.instructions).toContain('delegate to the client: it answers, and you speak its answer briefly as your own.');
+    // Backchannels are set by prompt only: GPT-Live has no field for them.
+    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking.');
+    expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');
+    expect(body.session.instructions).toContain('Keep listening while the person pauses to think.');
+    expect(Object.keys(body.session)).not.toContain('wake_policy');
     expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
     expect(body.session.instructions).not.toMatch(/Navi|Juniper/);
 

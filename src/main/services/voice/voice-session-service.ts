@@ -45,6 +45,12 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = 'Disp
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
+    // GPT-Live has no backchannel or turn-detection setting; its live-prompting guide
+    // (https://developers.openai.com/api/docs/guides/live-prompting, read 2026-12-07)
+    // tunes backchannels and acknowledgments by prompt only. This is its "None" option.
+    'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+    'Avoid repeated acknowledgments.',
+    'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
   ].join(' ');
 }
 
