@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  A, ALLOWED, B, BUILDER, DENIED, SWITCHED, WRITES, arrive, as, copy, down, forgetHostAge, hostAge, own, registerCopyToolsSimHooks, turnedOffFor, world,
-} from './__fixtures__/group-project-copy-tools-sim';
+  A, ALLOWED, B, BUILDER, DENIED, SWITCHED, WRITES, arrive, as, copy, down, forgetHostAge, hostAge, own, registerCopyToolsSimHooks, turnedOffFor, worldGrants,
+} from './__tests__/group-project-copy-tools-sim';
 import * as fsp from 'fs/promises';
 
 registerCopyToolsSimHooks();
@@ -240,7 +240,7 @@ describe('a switch change whose draft spells a member another way', () => {
 
 it('keeps tools off here when the host refuses the change for another reason', async () => {
   const c = await copy();
-  world.grants.set(`admin@${B.fp}`, { changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: c.id }, mode: 'off', by: 'user' }] });
+  worldGrants().set(`admin@${B.fp}`, { changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: c.id }, mode: 'off', by: 'user' }] });
   const registry = await import('./clubhouse-mcp/tool-registry');
   const result = await as(B, () => registry.callTool('admin', 'set_group_project_member_settings', { group_project: c.id, agent: 'builder', disabled_tools: SWITCHED }));
   expect(result.isError).toBe(true);

@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
   A, ALLOWED, B, BACK_ON, HOST_WORDS, UNAVAILABLE, as, broken, copy, down, forgetHostAge, hostAge, hosted, onSend, registerCopyToolsSimHooks, restartB, sendFault, sent, wholeList,
-} from './__fixtures__/group-project-copy-tools-sim';
+} from './__tests__/group-project-copy-tools-sim';
 
 registerCopyToolsSimHooks();
 

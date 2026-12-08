@@ -6,8 +6,8 @@
 import { describe, expect, it, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  A, B, BACK_ON, BUILDER, DENIED, SWITCHED, WRITES, arrive, as, copy, down, forgetHostAge, hostAge, manageB, membershipWrite, onHost, own, registerCopyToolsSimHooks, turnedOffFor, wholeList, world,
-} from './__fixtures__/group-project-copy-tools-sim';
+  A, B, BACK_ON, BUILDER, DENIED, SWITCHED, WRITES, arrive, as, copy, down, forgetHostAge, hostAge, manageB, membershipWrite, onHost, own, registerCopyToolsSimHooks, turnedOffFor, wholeList, worldGrants,
+} from './__tests__/group-project-copy-tools-sim';
 
 registerCopyToolsSimHooks();
 
@@ -15,7 +15,7 @@ describe('a write from another computer, at the host', () => {
   const setup = async () => {
     const c = await copy();
     // Grants that would allow every one of these, so only the switch decides.
-    world.grants.set(own('builder'), { changes: (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: c.id }, mode: 'allow', by: 'user' })) });
+    worldGrants().set(own('builder'), { changes: (['group_project.lead', 'group_project.admin'] as const).map((action) => ({ action, target: { kind: 'group_project', id: c.id }, mode: 'allow', by: 'user' })) });
     const messageId = (await as(A, () => A.host!.groupProjectHost.readTopic(c.id, 'work')))[0].id;
     return { ...c, messageId };
   };
@@ -38,7 +38,7 @@ describe('a write from another computer, at the host', () => {
 
   it('asks nobody about a change the switch refuses', async () => {
     const c = await setup();
-    world.grants.set(own('builder'), { changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: c.id }, mode: 'ask', by: 'user' }] });
+    worldGrants().set(own('builder'), { changes: [{ action: 'group_project.admin', target: { kind: 'group_project', id: c.id }, mode: 'ask', by: 'user' }] });
     await c.hostSets(['set_project_info']);
     expect(await arrive(c.id, { op: 'update', fields: { instructions: 'Changed' } }, BUILDER)).toMatchObject(turnedOffFor('set_project_info'));
   });
@@ -185,7 +185,7 @@ describe('default switches changed from a copy', () => {
 
   it('need the host’s admin grant', async () => {
     const c = await setup([X]);
-    world.grants.delete(own('admin'));
+    worldGrants().delete(own('admin'));
     expect((await c.set([], [X])).isError).toBe(true);
     expect(await c.defaults()).toEqual([X]);
   });

@@ -12,9 +12,11 @@ import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { seedPairedPeers } from '../../../../test/paired-peers-fixture';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
-import { readSyncResponse, readWriteRequest, readWriteResponse, readSyncRequest, supportsMemberTools } from '../../../shared/group-project-network';
+import { readSyncResponse, readWriteRequest, readWriteResponse, readSyncRequest, supportsMemberTools, type MembershipPatch } from '../../../shared/group-project-network';
+import type { CanvasStoreSnapshot } from '../canvas-store-reader';
+import type { PersistedBinding } from '../persisted-bindings';
 
-export const world = vi.hoisted(() => ({
+const world = vi.hoisted(() => ({
   als: null as unknown as AsyncLocalStorage<{ home: string; fp: string; projects?: Array<{ id: string; name: string; path: string; key: string; agents: Array<{ id: string; name: string }> }> }>,
   fallbackHome: '',
   grants: new Map<string, unknown>(),
@@ -31,7 +33,7 @@ vi.mock('../project-store', () => ({
   onProjectsChanged: vi.fn(() => () => {}),
   peekProjects: vi.fn(() => projectsHere()),
 }));
-vi.mock('../project-links-store', () => ({ projectLinksStore: () => ({ groups: () => [], onChange: () => () => {} }) }));
+vi.mock('../project-links-store', () => ({ projectLinksStore: () => ({ groups: (): Array<Array<{ machine: string; projectId: string }>> => [], onChange: () => () => {} }) }));
 vi.mock('../annex-client', () => ({
   getSatellites: () => machines.filter((m) => m.fp !== world.als?.getStore()?.fp).map((m) => ({
     fingerprint: m.fp, alias: m.name, state: down.has(m.name) ? 'disconnected' : 'connected',
@@ -40,8 +42,8 @@ vi.mock('../annex-client', () => ({
   onSatelliteSnapshot: () => () => {},
 }));
 vi.mock('../quick-agent-events', () => ({ knownQuickAgents: () => new Map() }));
-vi.mock('../canvas-store-reader', () => ({ readAllCanvasStores: async () => [] }));
-vi.mock('../canvas-wire-source', () => ({ canvasWireBindingSource: { id: 'canvas-wires', collect: async () => [], inspect: async () => [] } }));
+vi.mock('../canvas-store-reader', () => ({ readAllCanvasStores: async (): Promise<CanvasStoreSnapshot[]> => [] }));
+vi.mock('../canvas-wire-source', () => ({ canvasWireBindingSource: { id: 'canvas-wires', collect: async (): Promise<PersistedBinding[]> => [], inspect: async (): Promise<PersistedBinding[]> => [] } }));
 vi.mock('../agent-config', () => ({
   listDurable: vi.fn(async (projectPath: string) => (projectsHere().find((p) => p.path === projectPath)?.agents ?? [])
     .map((a) => ({ ...a, color: 'emerald', createdAt: '2026-01-01T00:00:00.000Z' }))),
@@ -142,6 +144,7 @@ export const onSend: { run: null | (() => void) } = { run: null };
 export const HOST_WORDS = `text the host wrote about /Users/someone/private\nand C:\\\\Users\\\\someone ${'more '.repeat(200)}`;
 
 export const stops: Array<() => void> = [];
+export const worldGrants = (): Map<string, unknown> => world.grants;
 
 export function registerCopyToolsSimHooks(): void {
   beforeEach(async () => {
@@ -198,7 +201,7 @@ export function registerCopyToolsSimHooks(): void {
 
 export const SWITCHED = ['read_topic', 'post_bulletin'];
 export const ALLOWED = { advertised: SWITCHED, results: ['allowed', 'allowed'] };
-export const DENIED = { advertised: [], results: SWITCHED.map((tool) => `${tool} is turned off on this connection.`) };
+export const DENIED: { advertised: string[]; results: string[] } = { advertised: [], results: SWITCHED.map((tool) => `${tool} is turned off on this connection.`) };
 
 /** B's tools as they are loaded now (again after a restart). */
 export const startB = async () => {
@@ -298,7 +301,8 @@ export async function copy() {
   const operations = () => as(B, () => B.host!.groupProjectHost.operations(id));
   /** The write a computer from before per-member changes sends: every member's list, as it last saw them. */
   const olderCopySends = async (map: Record<string, string[]>, author: { label: string; agentId?: string } = { label: 'membership' }) => {
-    const write = { op: 'membership', patch: { addExplicit: [], removeExplicit: [], addExcluded: [], removeExcluded: [], set: { disabledTools: map } } };
+    const patch: MembershipPatch = { addExplicit: [], removeExplicit: [], addExcluded: [], removeExcluded: [], set: { disabledTools: map } };
+    const write = { op: 'membership', patch };
     const item = { id: `older-${Math.random().toString(36).slice(2)}`, groupProjectId: id, author, queuedAt: new Date().toISOString(), write };
     const answer = await as(A, () => A.host!.groupProjectHost.applyRemoteWrites(B.fp, readWriteRequest(wire({ v: 1, writes: [item] }))));
     return answer.results[0];
@@ -334,7 +338,7 @@ export const onHost = (id: string) => as(A, async () => {
 });
 
 export const BUILDER = { agentId: 'builder', label: 'builder' };
-export const membershipWrite = (set: Record<string, unknown>) => ({ op: 'membership', patch: { addExplicit: [], removeExplicit: [], addExcluded: [], removeExcluded: [], set } });
+export const membershipWrite = (set: Record<string, unknown>): { op: 'membership'; patch: MembershipPatch } => ({ op: 'membership', patch: { addExplicit: [], removeExplicit: [], addExcluded: [], removeExcluded: [], set } });
 export const turnedOffFor = (tool: string) => ({ status: 'refused', reason: `${tool} is turned off for this member on this group project.` });
 
 export const WRITES: Array<[string, (messageId: string) => unknown, { label: string; agentId?: string }]> = [
