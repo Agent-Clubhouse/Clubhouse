@@ -78,7 +78,7 @@ import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
 import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
-import { isSlashMessage, takesVoiceTranscript, VoiceCallTranscript, voiceTranscriptBlocks, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
+import { isSlashMessage, takesVoiceTranscript, VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VoiceCallTranscript, voiceTranscriptBlocks, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -1545,9 +1545,13 @@ export class ChatAgentRuntime implements AgentRuntime {
    * the next message from a person (voice-call-transcript.ts). Sends nothing
    * and starts no turn. In memory only.
    */
-  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string): void {
+  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string, callPage?: string): void {
     if (this.ended) return;
-    this.voiceTranscript.add(speaker, text);
+    // Never cut silently: past the safety cap the context says so where it happened, and the person is told here.
+    if (this.voiceTranscript.add(speaker, text, callPage)) {
+      // telemetry-exempt: a notice that can't be written leaves the context's own line in place.
+      void this.addNotice({ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }).catch((): void => undefined);
+    }
   }
 
   /**

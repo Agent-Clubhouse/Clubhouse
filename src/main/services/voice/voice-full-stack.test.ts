@@ -311,7 +311,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     // Never the role's name or its controller: those prime the model to speak of itself in the third person.
     expect(JSON.stringify(body)).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
     // Backchannels are set by prompt only: GPT-Live has no field for them.
-    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking.');
+    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking. While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.');
     expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');
     expect(body.session.instructions).toContain('Keep listening while the person pauses to think.');
     expect(Object.keys(body.session)).not.toContain('wake_policy');
@@ -332,8 +332,12 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     socket.server({ type: 'session.output_transcript.delta', delta: "I'm Juniper. I run your agents." });
     personSays('remember I prefer short answers', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
+    // The header names the call log's page for this call: calls/<local start>-<call id>.md.
+    const [header] = transport.sent[0].text.split('\n');
+    expect(header).toMatch(/ in your memory at calls\/\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9._-]+\.md\.$/i);
+    expect(header.slice(0, header.indexOf(' Once the call ends'))).toBe(VOICE_TRANSCRIPT_LABEL.slice(0, VOICE_TRANSCRIPT_LABEL.indexOf(' Once the call ends')));
     expect(transport.sent[0].text).toBe([
-      VOICE_TRANSCRIPT_LABEL,
+      header,
       'Person: hi, who are you?',
       "Voice: I'm Juniper. I run your agents.",
       "End of voice call transcript. The person's message follows:",

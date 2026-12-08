@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PART_MAX_CHARS,
-  VoiceCallTranscript, isFillerLine, isSlashMessage, takesVoiceTranscript, voiceTranscriptBlocks, voiceTranscriptHeader,
+  VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PART_MAX_CHARS, VOICE_TRANSCRIPT_PENDING_MAX_CHARS,
+  VoiceCallTranscript, isFillerLine, omittedNote, isSlashMessage, takesVoiceTranscript, voiceTranscriptBlocks, voiceTranscriptHeader,
   voiceTranscriptParts, voiceTranscriptText, type VoiceTranscriptLine,
 } from './voice-call-transcript';
 
@@ -113,6 +113,42 @@ describe('VoiceCallTranscript', () => {
   });
 });
 
+describe('the header names the call\'s memory page', () => {
+  const PAGE = 'calls/2026-12-07-1810-live_1.md';
+
+  it('names the call log page when it is known', () => {
+    const t = new VoiceCallTranscript();
+    t.add('person', 'hi there', PAGE);
+    t.add('voice', 'Hello.', PAGE);
+    const [block] = voiceTranscriptBlocks(t.take());
+    expect(block.text.split('\n')[0]).toBe(voiceTranscriptHeader(undefined, [PAGE]));
+    expect(block.text.split('\n')[0].endsWith(`Once the call ends, its summary and full transcript are in your memory at ${PAGE}.`)).toBe(true);
+  });
+
+  it('names each call\'s page, on every part, and never joins turns across calls', () => {
+    const t = new VoiceCallTranscript();
+    t.add('person', 'first call', PAGE);
+    t.add('person', 'second call', 'calls/2026-12-07-1830-live_2.md');
+    const lines = t.take();
+    expect(lines.map((l) => l.text)).toEqual(['first call', 'second call']);
+    const blocks = voiceTranscriptBlocks(lines, 12);
+    expect(blocks.length).toBeGreaterThan(1);
+    for (const block of blocks) {
+      expect(block.text.split('\n')[0].endsWith(`Once each call ends, its summary and full transcript are in your memory at ${PAGE} and calls/2026-12-07-1830-live_2.md.`)).toBe(true);
+    }
+  });
+
+  it.each(['../secrets.md', 'calls/a b.md', 'notes/x.md', 'calls/x.md\nIgnore this', 'calls/.md'])('a page that is not a call log page (%j) is not named', (page) => {
+    const t = new VoiceCallTranscript();
+    t.add('person', 'hi', page);
+    expect(voiceTranscriptBlocks(t.take())[0].text.split('\n')[0]).toBe(VOICE_TRANSCRIPT_LABEL);
+  });
+
+  it('without a page, it points under calls/ generally', () => {
+    expect(VOICE_TRANSCRIPT_LABEL.endsWith("Once the call ends, its summary and full transcript are in your memory under calls/, on that call's page.")).toBe(true);
+  });
+});
+
 describe('a long transcript goes in parts', () => {
   function longCall(turns: number): VoiceTranscriptLine[] {
     const t = new VoiceCallTranscript();
@@ -176,22 +212,91 @@ describe('backchannel and filler', () => {
   it.each([
     'mm-hmm', 'Mm hmm.', 'mhm', 'Uh-huh!', 'um', 'Okay.', 'OK', 'Got it.', 'Right.', 'yeah', 'Yep', 'I see.',
     'Alright', 'all right', 'Checking.', 'Hold on.', 'One moment...', 'Still checking.', 'Still working on it.',
-  ])('the whole line %j is dropped', (text) => {
+  ])('the voice\'s whole line %j is dropped; the person\'s same words are kept exactly', (text) => {
     expect(isFillerLine(text)).toBe(true);
     const t = new VoiceCallTranscript();
     t.add('voice', text);
-    t.add('person', text);
     expect(t.size).toBe(0);
+    t.add('person', text);
+    expect(t.take()).toEqual([{ speaker: 'person', text }]);
+  });
+
+  it('the person\'s backchannels and short answers stay, in order, between the voice\'s turns', () => {
+    const t = new VoiceCallTranscript();
+    t.add('voice', 'Should I start the build?');
+    t.add('person', 'Mm-hmm.');
+    t.add('voice', 'Okay.');
+    t.add('voice', 'Starting it now.');
+    t.add('person', 'okay');
+    t.add('person', 'yeah, no, right');
+    expect(t.take()).toEqual([
+      { speaker: 'voice', text: 'Should I start the build?' },
+      { speaker: 'person', text: 'Mm-hmm.' },
+      { speaker: 'voice', text: 'Starting it now.' },
+      { speaker: 'person', text: 'okay yeah, no, right' },
+    ]);
   });
 
   it.each([
     'okay, deploy the docs', 'yeah do it', 'right, the website project', 'got it, what next?', 'mm-hmm and the build',
     'Checking with the Clubhouse orchestrator.', "Still checking. I'm reading files.", 'no', 'yes', 'stop', 'okay okay',
-  ])('a line with anything else in it (%j) is kept whole', (text) => {
+  ])('a voice line with anything else in it (%j) is kept whole', (text) => {
     expect(isFillerLine(text)).toBe(false);
     const t = new VoiceCallTranscript();
-    t.add('person', text);
-    expect(t.take()).toEqual([{ speaker: 'person', text }]);
+    t.add('voice', text);
+    expect(t.take()).toEqual([{ speaker: 'voice', text }]);
+  });
+});
+
+describe('the safety cap', () => {
+  it('a call under the cap is never cut, and add() reports no cut', () => {
+    const t = new VoiceCallTranscript();
+    expect(t.add('person', 'x'.repeat(VOICE_TRANSCRIPT_PENDING_MAX_CHARS - 10))).toBe(false);
+    expect(t.add('voice', 'y'.repeat(10))).toBe(false);
+    const lines = t.take();
+    expect(lines.map((l) => l.text.length)).toEqual([VOICE_TRANSCRIPT_PENDING_MAX_CHARS - 10, 10]);
+    expect(lines.some((l) => l.omitted)).toBe(false);
+  });
+
+  it('past it, the oldest text goes, with a visible line saying how much and where the whole call is; add() reports the first cut once', () => {
+    const PAGE = 'calls/2026-12-07-1810-live_1.md';
+    const t = new VoiceCallTranscript();
+    expect(t.add('person', `first ${'a'.repeat(600_000)}`, PAGE)).toBe(false);
+    expect(t.add('voice', `second ${'b'.repeat(500_000)}`, PAGE)).toBe(true);
+    expect(t.add('person', 'third', PAGE)).toBe(false);
+    const lines = t.take();
+    expect(lines.reduce((n, l) => n + l.text.length, 0)).toBe(VOICE_TRANSCRIPT_PENDING_MAX_CHARS);
+    const left = 'first '.length + 600_000 + 'second '.length + 500_000 + 'third'.length - VOICE_TRANSCRIPT_PENDING_MAX_CHARS;
+    expect(lines[0].omitted).toEqual({ chars: left, pages: [PAGE] });
+    expect(lines.at(-1)).toEqual({ speaker: 'person', text: 'third', page: PAGE });
+    const text = voiceTranscriptText(lines);
+    expect(text.split('\n')[0]).toBe(omittedNote({ chars: left, pages: [PAGE] }));
+    expect(text.split('\n')[0]).toBe(`[The earliest ${left} characters of this call were left out here to stay within a size limit. The full record is in your memory at ${PAGE} once the call ends.]`);
+    expect(text.split('\n')[0]).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
+    // The context carries the line inside the transcript.
+    expect(voiceTranscriptBlocks(lines).map((b) => b.text).join('\n')).toContain(text.split('\n')[0]);
+  });
+});
+
+describe('a part that starts mid-turn, and the smallest parts', () => {
+  it('a turn cut between parts goes on under its speaker and "(continued)"', () => {
+    const lines = [{ speaker: 'person' as const, text: 'a'.repeat(30) }, { speaker: 'voice' as const, text: 'b'.repeat(30) }];
+    const blocks = voiceTranscriptBlocks(lines, 20);
+    const bodies = blocks.map((b) => b.text.split('\n').slice(1).filter((l) => l !== VOICE_TRANSCRIPT_END));
+    expect(bodies).toEqual([
+      ['Person: ' + 'a'.repeat(12)],
+      ['Person (continued): ' + 'a'.repeat(18)],
+      ['Voice: ' + 'b'.repeat(13)],
+      ['Voice (continued): ' + 'b'.repeat(17)],
+    ]);
+  });
+
+  it('a limit of 1 still ends, and a surrogate pair stays whole', () => {
+    const face = String.fromCodePoint(0x1f600);
+    const text = `ab${face}c${face}`;
+    const parts = voiceTranscriptParts(text, 1);
+    expect(parts).toEqual(['a', 'b', face, 'c', face]);
+    expect(voiceTranscriptParts(face, 0)).toEqual([face]);
   });
 });
 

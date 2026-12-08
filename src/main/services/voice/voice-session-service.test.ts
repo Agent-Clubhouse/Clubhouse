@@ -146,6 +146,7 @@ describe('startVoiceSession', () => {
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
       'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
       'Avoid repeated acknowledgments.',
       'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
     ].join(' '));
@@ -174,7 +175,8 @@ describe('startVoiceSession', () => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
+    // And the call as its log names it, so the transcript header can point at the call's memory page.
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) } });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {

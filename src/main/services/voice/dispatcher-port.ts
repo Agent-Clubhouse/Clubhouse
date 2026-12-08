@@ -24,7 +24,14 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import { personWaitingCount } from '../person-waiting';
+
+/** A call as its log names it (voice-call-log followCall): its id and the start the log carries. */
+export interface VoiceCallRef {
+  callId: string;
+  startedAt: string;
+}
 
 export type DispatcherRole = 'chat' | 'controller';
 export type PersonWaiting = 'dispatcher' | 'elsewhere' | null;
@@ -58,7 +65,7 @@ export interface VoiceDispatcherPort {
    * sends it (typed, spoken, from Annex); they start no turn and answer
    * nothing.
    */
-  addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
+  addVoiceNote(kind: 'said' | 'heard', text: string, call?: VoiceCallRef): Promise<void>;
   /**
    * Whether anything waits on a person: 'dispatcher' when either Dispatcher
    * agent asked (its permission or question, a grant or remote approval it
@@ -131,13 +138,14 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
-    async addVoiceNote(kind, text) {
+    async addVoiceNote(kind, text, call) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       const said = kind === 'said';
       // Kept, whole, for the next message a person sends the chat, as labelled
       // context. Nothing is posted in the chat: the call screen shows the live
-      // transcript, and the call log's card follows the call.
-      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text);
+      // transcript, and the call log's card follows the call. The header names
+      // the memory page the call log keeps it on (calls/…, by its id and start).
+      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text, call ? callLogPage(call) : undefined);
     },
     waitingOnPerson() {
       const chatId = getDispatcherChatAgentId();

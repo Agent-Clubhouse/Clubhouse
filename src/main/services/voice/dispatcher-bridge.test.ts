@@ -34,6 +34,7 @@ vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.an
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
 
 import { createDispatcherPort } from './dispatcher-port';
+import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import {
   CHECKING_LINE, DELEGATION_TIMEOUT_MS, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
@@ -340,7 +341,7 @@ describe('the Dispatcher round trip', () => {
     expect(bridge.pending).toEqual([]);
     expect(timers.every((t) => t.cleared)).toBe(true);
     // What the voice model said is kept for the agent's context; nothing is posted in the chat.
-    expect(chat.addVoiceTranscript).toHaveBeenCalledWith('voice', 'Let me check.');
+    expect(chat.addVoiceTranscript).toHaveBeenCalledWith('voice', 'Let me check.', undefined);
     expect(chat.addNotice).not.toHaveBeenCalled();
   });
 
@@ -442,11 +443,22 @@ describe('the Dispatcher round trip', () => {
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     // The delegated words are the message; only the earlier talk is kept as context.
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there'], ['voice', 'Hello.']]);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', undefined], ['voice', 'Hello.', undefined]]);
     expect(chat.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
     await bridge.stop();
     expect(chat.sendMessage).toHaveBeenCalledTimes(1);
     expectNothingAnswered();
+  });
+
+  it('passes the call log\'s memory page for the call along with the talk', async () => {
+    const call = { callId: 'live_9', startedAt: new Date(2026, 11, 7, 18, 10).toISOString() };
+    const bridge = startBridge({ call });
+    live.hear('hi there');
+    live.say('Hello.');
+    await bridge.stop();
+    const page = callLogPage(call);
+    expect(page).toMatch(/^calls\/2026-12-07-1810-live.9\.md$/);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', page], ['voice', 'Hello.', page]]);
   });
 
   it('on stop, keeps what was heard and said, whole and in the order spoken, posts nothing in the chat, and listens no more', async () => {
@@ -455,7 +467,7 @@ describe('the Dispatcher round trip', () => {
     live.hear(long);
     live.say('Sure.');
     await bridge.stop();
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', long], ['voice', 'Sure.']]);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', long, undefined], ['voice', 'Sure.', undefined]]);
     expect(chat.addNotice).not.toHaveBeenCalled();
     live.hear('more');
     live.delegate('item_1');
