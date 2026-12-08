@@ -19,6 +19,8 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     startSession: (media) => window.clubhouse.voice.startSession(media),
     stopSession: (sessionId) => window.clubhouse.voice.stopSession(sessionId),
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
+    // An older preload without the notice: the call shows as active throughout.
+    onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
   };
 }
 

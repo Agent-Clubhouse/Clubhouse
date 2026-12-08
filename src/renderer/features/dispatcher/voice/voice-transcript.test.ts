@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatItem } from '../../../stores/chatStore';
+import { voiceTranscript } from './voice-transcript';
+
+const base = (id: string, ts: number) => ({ id, sessionId: 's', seq: ts, ts });
+const spoken = (id: string, ts: number, text: string) => ({ ...base(id, ts), kind: 'user_message', messageId: id, content: [], text, source: 'voice', delivery: 'auto' }) as unknown as ChatItem;
+const typed = (id: string, ts: number, text: string) => ({ ...base(id, ts), kind: 'user_message', messageId: id, content: [], text, source: 'user', delivery: 'auto' }) as unknown as ChatItem;
+const note = (id: string, ts: number, code: string, message: string) => ({ ...base(id, ts), kind: 'notice', level: 'info', code, message }) as ChatItem;
+
+describe('voiceTranscript', () => {
+  it("is this call's spoken lines from both sides, without main's note prefixes, oldest first", () => {
+    const items = [
+      spoken('old', 5, 'from an earlier call'),
+      spoken('m1', 20, 'what is running'),
+      typed('t1', 21, 'typed, not spoken'),
+      note('n1', 22, 'voice_reply', 'Voice: Two helpers are working.'),
+      note('n2', 23, 'voice_heard', 'You (spoken): never mind'),
+      note('n3', 24, 'context_compacted', 'Compacted'),
+      note('n4', 25, 'voice_reply', 'Voice:   '),
+    ];
+    expect(voiceTranscript(items, 10)).toEqual([
+      { id: 'm1', speaker: 'person', text: 'what is running' },
+      { id: 'n1', speaker: 'dispatcher', text: 'Two helpers are working.' },
+      { id: 'n2', speaker: 'person', text: 'never mind' },
+    ]);
+  });
+
+  it('keeps only the latest lines', () => {
+    const items = Array.from({ length: 5 }, (_, i) => spoken(`m${i}`, i + 1, `line ${i}`));
+    expect(voiceTranscript(items, 0, 2).map((l) => l.id)).toEqual(['m3', 'm4']);
+    expect(voiceTranscript(undefined, 0)).toEqual([]);
+  });
+});
