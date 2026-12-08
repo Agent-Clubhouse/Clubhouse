@@ -194,7 +194,11 @@ describe('the window\'s voice call', () => {
   it('Hang up turns the microphone off, closes the connection and tells main once', async () => {
     render(<App />);
     await talk();
+    // The timer runs from when the call connected, and stops where it ended.
+    expect(useVoiceCallStore.getState().connectedAt).toEqual(expect.any(Number));
+    expect(useVoiceCallStore.getState().endedAt).toBeNull();
     fireEvent.click(screen.getByTestId('voice-call-hang-up'));
+    expect(useVoiceCallStore.getState().endedAt).toEqual(expect.any(Number));
     expect(liveTracks()).toHaveLength(0);
     expect(peers[0].close).toHaveBeenCalledTimes(1);
     expect(stopSession.mock.calls).toEqual([['live_1']]);
