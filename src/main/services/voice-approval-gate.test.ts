@@ -9,12 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { unsafeNames, safeNames, dispatcher } = vi.hoisted(() => ({
   dispatcher: { name: 'Navi' },
-  safeNames: ['Pip2', 'I2', 'my2', '123', "O'Brien", 'Piper', 'PipPrimeX', 'Robot', 'Vincent'],
+  safeNames: ['Pip2', 'I2', 'my2', '123', "O'Brien", 'Piper', 'Myra', 'Usher', 'PipPrimeX', 'Robot', 'Vincent'],
   unsafeNames: [
     '\u0406', '\uFF29', '\u043ce', 'N\u0430vi', 'Na\u200bvi', 'I\u2019', 'I\u2010',
     '', '   ', "'", "'''", " ' ' ",
     "'Navi'", "Navi'", "'nAvI", "Na'vi", "Navi'My", "Navi's", 'Navi Bot', 'Bot NAVI',
     "Na'vi Bot", "Na'vi's", 'N.a.v.i', 'xNavix', 'Navigator', 'Navi2',
+    "M'e", "M'y", "W'e", "O'ur", "Mys'elf", "M'ine", "U's", "H'el'per", "Dis'patcher", "Pip O'ur",
     'Hi. My helper Pip', 'My-helper Pip', 'Navi. My helper Pip', 'Ok. I', 'I.', 'I-', 'Myself Pip',
     'Navi', 'nAvI', 'Pip. Should I allow it', 'Pip.Juno', 'Pip-Wren',
     'Pip I', 'Pip me', 'Pip MY', 'Pip mine', 'Pip myself', 'Pip we', 'Pip us', 'Pip our',

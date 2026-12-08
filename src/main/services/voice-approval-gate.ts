@@ -277,7 +277,9 @@ function spokenName(raw: unknown): string | null {
   const name = raw.replace(/\s+/g, ' ').trim();
   if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name)) return null;
   const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  if (words.length === 0 || words.some((word) => SELF_LIKE_WORDS.has(word))) return null;
+  if (words.length === 0) return null;
+  const normalizedWords = name.toLowerCase().split(/\s+/).map((word) => word.replace(/[^a-z0-9]/g, ''));
+  if ([...words, ...normalizedWords].some((word) => SELF_LIKE_WORDS.has(word))) return null;
   const dispatcherWords = dispatcherDisplayName().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   const nameKey = words.join('');
   const dispatcherKey = dispatcherWords.join('');
