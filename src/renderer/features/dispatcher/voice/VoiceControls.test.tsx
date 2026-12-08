@@ -11,6 +11,8 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
+import type { Agent } from '../../../../shared/types';
+import { useAgentStore } from '../../../stores/agentStore';
 import { useDispatcherStore } from '../dispatcherStore';
 import { useChatStore } from '../../../stores/chatStore';
 import type { ChatEvent } from '../../../../shared/chat';
@@ -64,6 +66,7 @@ function install() {
     project: { id: 'dispatcher', name: 'Dispatcher', path: '/tmp/dispatcher' } as never,
     state: { enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState,
   });
+  useAgentStore.setState({ agents: { [CHAT]: { id: CHAT, projectId: 'dispatcher', name: 'Dispatcher', kind: 'durable', status: 'running', color: 'teal' } as Agent } });
 }
 
 const tracks = () => streams.flatMap((s) => s.tracks);
@@ -219,6 +222,20 @@ describe('the window\'s voice call', () => {
     const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
     expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
     useChatStore.getState().reset(CHAT);
+  });
+
+  it.each(['sleeping', 'error'] as const)('stops when the Dispatcher chat becomes %s while the pill is showing', async (status) => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('On call');
+    act(() => useAgentStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], status } } })));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.getByTestId('voice-call-pill-ended-message')).toHaveTextContent('Voice ended because the Dispatcher stopped.');
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(flag).toBe(true);
   });
 
   it('asks for the microphone only after the call button, and sends main only the offer', async () => {
@@ -522,10 +539,10 @@ describe('the call pill (#5158)', () => {
     expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
   });
 
-  it('shows pending approvals as a count and offers nothing that answers one', async () => {
+  it('shows waiting requests as a neutral count and offers nothing that answers one', async () => {
     await away();
     const p = screen.getByTestId('voice-call-pill');
-    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 approval');
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
     const names = Array.from(p.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
     expect(names).toEqual(['Mute', 'Hang up', 'Open call screen']);
     expect(p.textContent).not.toMatch(/Allow|Deny|Approve|Review/);

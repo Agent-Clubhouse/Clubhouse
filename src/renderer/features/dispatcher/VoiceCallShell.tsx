@@ -10,12 +10,13 @@
  * anything: the pill's only buttons are Mute, Hang up and Expand (VoiceControls.test.tsx).
  */
 import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
+import { isWaitingReason } from '../../chrome/sidebar/treeModel';
 import { openDispatcher } from './dispatcherNav';
 import { VoiceCallHost } from './voice/VoiceCallHost';
 import { VoiceCallPill } from './voice/VoiceCallPill';
 
 function CallPill() {
-  const pending = useNeedsAttentionHere().items.length;
+  const pending = useNeedsAttentionHere().items.filter((item) => isWaitingReason(item.reason)).length;
   return <VoiceCallPill pending={pending} onExpand={() => openDispatcher({ local: true })} />;
 }
 
