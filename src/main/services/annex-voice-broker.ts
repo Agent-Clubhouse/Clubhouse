@@ -62,7 +62,7 @@ import {
 import type { VoiceCallLog, VoiceCallRecord } from '../../shared/voice-call-log';
 import { redactSecretValues } from '../telemetry/diag-redaction';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
-import { selectedVoiceBackend } from './voice/voice-backends';
+import { selectedVoice, selectedVoiceBackend } from './voice/voice-backends';
 import { isRemoteVoiceCallsAllowed, isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
@@ -760,6 +760,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
+        // The voice chosen in this host's settings, as desktop calls use (voice-session-service.ts).
+        voice: selectedVoice(backend.info),
       });
       call.pendingSession = session;
       stillWanted();

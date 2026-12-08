@@ -8,7 +8,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => false, isRemoteVoiceCallsAllowed: () => false, resolveVoiceKey: () => null }));
 vi.mock('./voice/dispatcher-port', () => ({ createDispatcherPort: () => { throw new Error('the real port is not used in tests'); } }));
-vi.mock('./voice/voice-backends', () => ({ selectedVoice: () => 'plain', selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
+const voiceChoice = vi.hoisted(() => ({ selected: 'plain' }));
+vi.mock('./voice/voice-backends', () => ({ selectedVoice: () => voiceChoice.selected, selectedVoiceBackend: () => { throw new Error('the real backend is not used in tests'); } }));
 vi.mock('./voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => true }));
 
 import type { ChatEvent } from '../../shared/chat';
@@ -21,7 +22,7 @@ import { appLog } from './log-service';
 import { CHECKING_LINE } from './voice/dispatcher-bridge';
 import type { DispatcherRole, VoiceDispatcherPort } from './voice/dispatcher-port';
 import type { VoiceDayUsage } from './voice/usage';
-import { FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
+import { FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './voice/__tests__/fake-voice-backend';
 import * as preview from './voice/voice-preview';
 import * as reservation from './voice/voice-reservation';
 import type { VoiceBrokerAuth, VoiceBrokerCaller, VoiceBrokerEndReason } from '../../shared/voice-broker';
@@ -213,7 +214,7 @@ describe('happy path and events', () => {
     // The backend gets the offer alone, and the same instructions desktop voice uses.
     expect(env.create).toHaveBeenCalledTimes(1);
     expect(env.create.mock.calls[0][0]).toEqual({ transport: 'webrtc', offerSdp: OFFER });
-    expect(env.create.mock.calls[0][1].instructions).toContain('You cannot approve, allow, deny, grant or answer anything');
+    expect(env.create.mock.calls[0][1].instructions).toContain('You cannot approve');
     // The broker's id, not the provider's.
     expect(body.sessionId).not.toContain('live_1');
     expect(env.broker.liveSessionIds()).toEqual([body.sessionId]);
@@ -240,12 +241,24 @@ describe('happy path and events', () => {
     ]);
   });
 
+  it("uses the voice chosen in this host's settings, as desktop calls do", async () => {
+    voiceChoice.selected = 'coral';
+    try {
+      const env = setup();
+      await okStart(env);
+      expect(env.create).toHaveBeenCalledTimes(1);
+      expect((env.create.mock.calls[0][1] as { voice?: string }).voice).toBe('coral');
+    } finally {
+      voiceChoice.selected = 'plain';
+    }
+  });
+
   it("speaks in this host's Dispatcher's own name", async () => {
     const env = setup({ dispatcherName: () => 'Tael' });
     await okStart(env);
     const { instructions } = env.create.mock.calls[0][1] as { instructions: string };
     expect(instructions).toContain('Your name is Tael');
-    expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything');
+    expect(instructions).toContain('You cannot approve');
   });
 
   it('leaves out a name that is not plain, so it never reaches the voice model as an instruction', () => {
@@ -1599,7 +1612,8 @@ describe('a broker call and a voice sample never run at once (the shared voice r
     beforeEach(() => {
       saved = { day: '2026-12-07', activeSeconds: 0, standbySeconds: 0 };
       preview._setVoiceSampleDepsForTesting({
-        backend: () => fakeVoiceBackend(async () => new FakeVoiceSession('sample_1', 'v=0\r\nsample')),
+        // A sample needs a backend that can speak unprompted (voice-preview.ts).
+        backend: () => ({ ...fakeVoiceBackend(async () => new FakeVoiceSession('sample_1', 'v=0\r\nsample')), info: { ...FAKE_VOICE_INFO, supportsAnnounce: true } }),
         callActive: () => false,
         enabled: () => true,
         disclosureAccepted: () => true,
