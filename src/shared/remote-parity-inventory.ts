@@ -771,6 +771,8 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "voice:start-session": { kind: 'host-only', reason: 'Experimental voice: this window\'s WebRTC offer goes to OpenAI with the host\'s key, and the window gets the SDP answer and a session id. Annex gets its own voice contract in a later slice.' },
   "voice:stop-session": { kind: 'host-only', reason: 'Experimental voice: the window that started this computer\'s voice session ends it, by session id when it has one.' },
   "voice:session-ended": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it ended, with the reason.' },
+  "voice:session-ending": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that a voice-initiated hang-up is playing its goodbye and waiting for output audio to drain.' },
+  "voice:playback-drained": { kind: 'host-only', reason: 'Renderer-to-main notice from the window that started a voice session that its goodbye output audio finished playing so main can end the session.' },
   "voice:mode-changed": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it moved between active and standby, for the call screen.' },
   "voice:transcript-changed": { kind: 'host-only', reason: 'Main-to-renderer words of this computer\'s live voice call, redacted, to the window that started it, for its call screen. Annex gets its own voice contract in a later slice.' },
   "voice:flag-changed": { kind: 'host-only', reason: 'Main-to-renderer notice that this computer\'s experimental voice flag was saved, on or off, so open windows show or hide voice.' },

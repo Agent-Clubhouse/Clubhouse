@@ -123,6 +123,10 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
   });
   // The words, to this window only. Sent on the next turn, like the end below, and so ahead of it.
   let pageGone = false;
+  const offEnding = service.onVoiceSessionEnding((ending) => {
+    if (ending.sessionId !== sessionId || pageGone || sender.isDestroyed()) return;
+    sender.send(IPC.VOICE.SESSION_ENDING, { sessionId: ending.sessionId });
+  });
   const offWords = watchLiveTranscript(sessionId, (turns) => {
     setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
   });
@@ -131,6 +135,7 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
     if (owner?.sessionId === sessionId) owner = null;
     off();
     offMode();
+    offEnding();
     offWords();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
@@ -140,6 +145,7 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
   offLeave = watchPageLeave(sender, () => {
     pageGone = true;
     offMode();
+    offEnding();
     offWords();
     if (owner?.sessionId === sessionId) owner = null;
     void service.stopVoiceSession('window_closed', sessionId);
@@ -237,6 +243,16 @@ export function registerVoiceHandlers(): void {
       await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
     },
     IPC.VOICE.STOP_SESSION,
+  ));
+  // Only the window that started the session can report its goodbye audio drained.
+  ipcMain.handle(IPC.VOICE.PLAYBACK_DRAINED, withHostValidatedArgs(
+    [stringArg({ maxLength: 200 })],
+    async (event, sessionId): Promise<void> => {
+      const current = owner;
+      if (!current || current.senderId !== event.sender.id || current.sessionId !== sessionId) return;
+      (await voiceService()).notifyVoicePlaybackDrained(sessionId);
+    },
+    IPC.VOICE.PLAYBACK_DRAINED,
   ));
   // The only way a window gets to ask for the microphone: voice on, its
   // disclosure accepted, then one audio-only request within 30 s (app-permissions.ts).

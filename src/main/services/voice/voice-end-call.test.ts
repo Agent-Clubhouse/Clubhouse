@@ -7,7 +7,7 @@ import { appLog } from '../log-service';
 import { CHECKING_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
 import type { VoiceDispatcherPort } from './dispatcher-port';
 import {
-  END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
+  END_CALL_CONFIRM_MS, END_CALL_INSTRUCTION, GOODBYE_CAP_MS, GOODBYE_GRACE_MS, GOODBYE_LINE, STAYING_LINE, VoiceEndCall,
   WAITING_PERSON_LINE, WAITING_REQUEST_LINE, isConfirmYes, isHangUp,
 } from './voice-end-call';
 
@@ -278,5 +278,105 @@ describe('inside the voice boundary', () => {
     advance(GOODBYE_GRACE_MS);
     expect(end).not.toHaveBeenCalled();
     await bridge.stop();
+  });
+});
+
+describe('waiting for goodbye playback to drain (#5254)', () => {
+  it('waits past GOODBYE_GRACE_MS for playbackDrained() and ends once when it arrives', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 0, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    // Premature drain before hang-up is ignored.
+    ender.playbackDrained();
+    expect(end).not.toHaveBeenCalled();
+
+    session.speechStarted();
+    session.hear('Okay, bye.');
+    expect(ender.delegated('d1', 'Okay, bye.')).toBe(true);
+    expect(session.linesFor('d1')).toEqual([GOODBYE_LINE]);
+    expect(onGoodbyeStarted).toHaveBeenCalledTimes(1);
+
+    // Still playing past the old 2.5 s grace window: must not cut off.
+    advance(GOODBYE_GRACE_MS + 1_500);
+    expect(end).not.toHaveBeenCalled();
+
+    // Playback drains: ends immediately, once.
+    ender.playbackDrained();
+    expect(end).toHaveBeenCalledTimes(1);
+
+    // Duplicate drain or safety cap firing later never ends twice.
+    ender.playbackDrained();
+    advance(GOODBYE_CAP_MS * 2);
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires the safety cap when no playbackDrained() arrives', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 0, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Bye.');
+    expect(ender.delegated('d1', 'Bye.')).toBe(true);
+    expect(onGoodbyeStarted).toHaveBeenCalledTimes(1);
+
+    advance(GOODBYE_CAP_MS - 1);
+    expect(end).not.toHaveBeenCalled();
+    advance(1);
+    expect(end).toHaveBeenCalledTimes(1);
+
+    // Late drain after the cap is a no-op.
+    ender.playbackDrained();
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('user-pressed End (session close) cancels the pending cap and ignores late drain', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 0, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Bye.');
+    expect(ender.delegated('d1', 'Bye.')).toBe(true);
+
+    // User presses End: session closes immediately.
+    session.end('requested');
+    ender.playbackDrained();
+    advance(GOODBYE_CAP_MS * 2);
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it('the "hang up anyway?" delegated confirmation path also waits for drain (or cap)', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 1, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Bye.');
+    expect(ender.delegated('d1', 'Bye.')).toBe(true);
+    expect(session.linesFor('d1')).toEqual([WAITING_REQUEST_LINE]);
+    expect(onGoodbyeStarted).not.toHaveBeenCalled();
+
+    session.speechStarted();
+    session.hear('Yes.');
+    expect(ender.delegated('d2', 'Yes.')).toBe(true);
+    expect(session.linesFor('d2')).toEqual([GOODBYE_LINE]);
+    expect(onGoodbyeStarted).toHaveBeenCalledTimes(1);
+
+    advance(GOODBYE_GRACE_MS);
+    expect(end).not.toHaveBeenCalled();
+    ender.playbackDrained();
+    expect(end).toHaveBeenCalledTimes(1);
+  });
+
+  it('the "hang up anyway?" non-delegated confirmation path also waits for drain (or cap)', () => {
+    const onGoodbyeStarted = vi.fn();
+    const ender = new VoiceEndCall(session, { pendingRequests: () => 1, waitingOnPerson: () => false, end, onGoodbyeStarted, ...timers });
+    session.speechStarted();
+    session.hear('Bye.');
+    expect(ender.delegated('d1', 'Bye.')).toBe(true);
+    session.speechStarted();
+    session.hear('Yeah.');
+    session.say('Okay, hanging up.');
+    advance(GOODBYE_GRACE_MS);
+    expect(onGoodbyeStarted).toHaveBeenCalledTimes(1);
+    expect(end).not.toHaveBeenCalled();
+    ender.playbackDrained();
+    expect(end).toHaveBeenCalledTimes(1);
+    advance(GOODBYE_CAP_MS * 2);
+    expect(end).toHaveBeenCalledTimes(1);
   });
 });

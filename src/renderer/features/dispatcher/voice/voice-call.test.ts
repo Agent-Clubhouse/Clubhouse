@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
 import { ENDED_MESSAGES, VoiceCall } from './voice-call';
+import { DRAIN_POLL_MS, DRAIN_SILENCE_MS, type PlaybackDrainDeps } from './useAudioLevel';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
@@ -436,5 +437,96 @@ describe('the indicator follows the microphone', () => {
     const { call, main } = await liveCall();
     main.tracks()[0].lose();
     expect(call.getState().micLive).toBe(false);
+  });
+});
+
+describe('goodbye playback drain (#5254)', () => {
+  function fakeDrainMeter() {
+    let now = 0;
+    let amplitude = 0;
+    let tick: (() => void) | null = null;
+    const close = vi.fn();
+    const disconnect = vi.fn();
+    const drainDeps: PlaybackDrainDeps = {
+      createContext: () => ({
+        createMediaStreamSource: () => ({ connect: vi.fn(), disconnect }),
+        createAnalyser: () => ({
+          fftSize: 16,
+          getFloatTimeDomainData: (arr: Float32Array) => { arr.fill(amplitude); },
+        }),
+        close,
+      }),
+      setInterval: (cb) => { tick = cb; return 1; },
+      clearInterval: () => { tick = null; },
+      now: () => now,
+    };
+    const step = (ms: number) => {
+      const steps = Math.ceil(ms / DRAIN_POLL_MS);
+      for (let i = 0; i < steps; i++) {
+        now += DRAIN_POLL_MS;
+        tick?.();
+      }
+    };
+    return { drainDeps, setAmplitude: (a: number) => { amplitude = a; }, step, close, disconnect };
+  }
+
+  it('waits for goodbye speech to play and stay near-silent for DRAIN_SILENCE_MS before reporting drain once', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    main.ending({ sessionId: 'live_1' });
+    // Pre-speech silence before the model starts speaking must not trigger drain.
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS * 3);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Goodbye starts playing (above SPEAKING_LEVEL).
+    meter.setAmplitude(0.2);
+    meter.step(300);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Audio goes silent, but voice transcript activity arrives mid-window: resets quiet countdown.
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+    main.words({ sessionId: 'live_1', turns: [{ seq: 1, speaker: 'voice', at: 1, text: "Okay, I'll hang up now. Goodbye." }] });
+    meter.step(DRAIN_SILENCE_MS - DRAIN_POLL_MS);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
+
+    // Once quiet holds for the full DRAIN_SILENCE_MS, playbackDrained fires once and cleans up.
+    meter.step(DRAIN_POLL_MS * 2);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+    expect(main.playbackDrained).toHaveBeenCalledWith('live_1');
+    expect(meter.disconnect).toHaveBeenCalledTimes(1);
+    expect(meter.close).toHaveBeenCalledTimes(1);
+
+    // Further ticks never fire again.
+    meter.step(DRAIN_SILENCE_MS * 2);
+    expect(main.playbackDrained).toHaveBeenCalledTimes(1);
+  });
+
+  it('user-pressed Stop during goodbye is immediate and tears down the drain meter', async () => {
+    const meter = fakeDrainMeter();
+    const main = fakeMain();
+    main.deps.drainDeps = meter.drainDeps;
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    main.peers[0].ontrack?.({ streams: [new FakeStream()] });
+
+    main.ending({ sessionId: 'live_1' });
+    meter.setAmplitude(0.2);
+    meter.step(100);
+    call.stop();
+    expect(main.stopSession).toHaveBeenCalledWith('live_1');
+    expect(call.getState().phase).toBe('idle');
+    expect(meter.disconnect).toHaveBeenCalledTimes(1);
+    expect(meter.close).toHaveBeenCalledTimes(1);
+    meter.setAmplitude(0);
+    meter.step(DRAIN_SILENCE_MS * 3);
+    expect(main.playbackDrained).not.toHaveBeenCalled();
   });
 });

@@ -1046,6 +1046,10 @@ export const IPC = {
     STOP_SESSION: 'voice:stop-session',
     /** Main → the window that started it: the session ended (VoiceSessionEnded). */
     SESSION_ENDED: 'voice:session-ended',
+    /** Main → the window that started it: a voice-initiated hang-up is playing its goodbye (VoiceSessionEnding). */
+    SESSION_ENDING: 'voice:session-ending',
+    /** Renderer → main: the goodbye audio on this window's session finished playing, so main can end it now. */
+    PLAYBACK_DRAINED: 'voice:playback-drained',
     /** Main → the window that started it: the live session moved between active and standby (VoiceModeChanged). Never after it ends. */
     MODE_CHANGED: 'voice:mode-changed',
     /** Main → the window that started it: the call's latest words, redacted (VoiceTranscriptChanged), as they are heard. */

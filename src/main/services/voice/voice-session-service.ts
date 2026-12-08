@@ -13,7 +13,7 @@
  * Voice won't start unless the Dispatcher is on and its chat agent is
  * running, since everything voice does goes through that chat.
  */
-import type { VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceUsageToday } from '../../../shared/voice';
+import type { VoiceEndReason, VoiceMediaOffer, VoiceModeChanged, VoiceSessionEnded, VoiceSessionEnding, VoiceUsageToday } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import { isVoiceEnabled } from './voice-credentials';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
@@ -55,6 +55,7 @@ export class VoiceServiceError extends Error {
 interface Active {
   session: VoiceBackendSession;
   bridge: VoiceDispatcherBridge;
+  endCall: VoiceEndCall;
   /** Voice approvals for this call: listens to the person's microphone transcript only. */
   consent: ConsentArbiter;
   meter: VoiceUsageMeter;
@@ -89,6 +90,20 @@ export function onVoiceSessionMode(listener: (changed: VoiceModeChanged) => void
   return () => { modeListeners.delete(listener); };
 }
 
+const endingListeners = new Set<(ending: VoiceSessionEnding) => void>();
+
+/** Told when a voice-initiated hang-up begins its goodbye and awaits playback drain. */
+export function onVoiceSessionEnding(listener: (ending: VoiceSessionEnding) => void): () => void {
+  endingListeners.add(listener);
+  return () => { endingListeners.delete(listener); };
+}
+
+/** Called by the owning window once goodbye playback has drained on the live session. */
+export function notifyVoicePlaybackDrained(sessionId: string): void {
+  if (!active || active.ended || active.session.id !== sessionId) return;
+  active.endCall.playbackDrained();
+}
+
 let usageDeps: VoiceUsageDeps = {};
 /** For tests: the meter's clocks, timers and store. */
 export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
@@ -104,6 +119,7 @@ function ended(current: Active, reason: VoiceEndReason): void {
   if (current.ended) return;
   current.ended = true;
   current.callLog.setUnspokenUpdates(current.bridge.pendingUpdates);
+  current.endCall.stop();
   current.consent.stop();
   current.meter.stop();
   // Stored in the background: the end never waits for the log or its summary.
@@ -173,6 +189,12 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       pendingRequests: (): number => bridge.pending.length,
       waitingOnPerson: () => port.waitingOnPerson() !== null,
       end: () => { void stopVoiceSession('stopped', session.id); },
+      onGoodbyeStarted: () => {
+        if (active?.session.id !== session.id || active.ended) return;
+        for (const listener of endingListeners) {
+          try { listener({ sessionId: session.id }); } catch { /* telemetry-exempt: drain notice only; safety cap still ends the call. */ }
+        }
+      },
     });
     const consent = new ConsentArbiter(session);
     const bridge: VoiceDispatcherBridge = new VoiceDispatcherBridge(session, port, {
@@ -184,7 +206,7 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       consentDelivery: consent,
       onPendingUpdates: callLog.setUnspokenUpdates,
     });
-    const current: Active = { session, bridge, consent, meter, callLog, ended: false, release };
+    const current: Active = { session, bridge, endCall, consent, meter, callLog, ended: false, release };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {
