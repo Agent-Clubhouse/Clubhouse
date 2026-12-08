@@ -355,7 +355,8 @@ export default tseslint.config(
     // It comes after the OpenTelemetry block and repeats its restriction: a
     // later no-restricted-imports entry replaces an earlier one for the same
     // files, so this block must be last to apply at all.
-    files: ['src/main/services/voice/**/*.ts'],
+    // The phone voice broker drives the same voice code from Annex, so the same block holds it.
+    files: ['src/main/services/voice/**/*.ts', 'src/main/services/annex-voice-broker.ts'],
     ignores: ['**/*.test.ts', VOICE_CONSENT_ARBITER],
     rules: {
       'no-restricted-imports': [
@@ -475,6 +476,38 @@ export default tseslint.config(
         {
           selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
           message: 'Voice must not use the permission or question answer channels.',
+        },
+      ],
+    },
+  },
+  {
+    // The phone voice broker keeps the voice block's import rules and, unlike the
+    // desktop call, may not import the consent arbiter either: a paired device's
+    // call never takes voice approvals. This entry replaces the voice block's
+    // no-restricted-imports for the broker, so it repeats it in full; the voice
+    // block's no-restricted-syntax rules still apply to the broker.
+    files: ['src/main/services/annex-voice-broker.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'electron', importNames: ['ipcMain', 'ipcRenderer'], message: 'Voice has no IPC of its own; it cannot reach permission or question answers.' },
+          ],
+          patterns: [
+            {
+              regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              regex: 'consent-arbiter',
+              message: 'A paired device\'s voice call never takes voice approvals: the broker does not use the consent arbiter.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
         },
       ],
     },

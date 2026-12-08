@@ -264,6 +264,17 @@ describe('annex-server', () => {
     expect(await pending.decision).toBe('deny');
   });
 
+  it('every paired-device voice route is a guarded private read, so a reverse answer is checked at the control send and never replayed', () => {
+    for (const [method, path] of [
+      ['POST', '/api/v1/mobile/voice/session'],
+      ['DELETE', '/api/v1/mobile/voice/session/vb_1'],
+      ['PUT', '/api/v1/mobile/voice/session/vb_1/offer'],
+      ['GET', '/api/v1/mobile/voice/session/vb_1/summary'],
+      ['GET', '/api/v1/mobile/voice/session/vb_1/transcript?cursor=c'],
+      ['GET', '/api/v1/mobile/voice/catalog'],
+    ] as const) expect(annexServer.resolveAnnexHttpRoute(method, path)?.handler.privateRead, `${method} ${path}`).toBe(true);
+  });
+
   describe('synthetic snapshot version encoding', () => {
     it('keeps bootstrap and refresh on the selected shape without mutating the shared build', () => {
       const built = {
@@ -4797,6 +4808,36 @@ describe('annex-server', () => {
       expect(peers.get(phone.fingerprint)?.tlsCertificateFingerprint).toBe(newCert.certFingerprint);
       expect((await call('GET', '/api/v1/identity', phone)).status).toBe(401);
       expect((await call('GET', '/api/v1/identity', newCert)).status).toBe(200);
+    });
+
+    it.each([
+      ['a new certificate its identity key signed for', true],
+      ['the same certificate', false],
+    ] as const)('pairing again with %s ends the device\'s voice calls at once (voice contract §11)', async (_name, newPin) => {
+      await startServer();
+      const phone = device();
+      expect((await pair(phone)).status).toBe(200);
+      const ended: string[] = [];
+      annexServer._testing.setVoiceDeviceEndedProbe((fingerprint) => ended.push(fingerprint));
+      try {
+        const again = newPin ? device(undefined, phone) : phone;
+        expect((await pair(again, newPin ? { certBinding: binding(phone, again.der) } : {})).status).toBe(200);
+        expect(ended).toContain(phone.fingerprint);
+      } finally {
+        annexServer._testing.setVoiceDeviceEndedProbe(undefined);
+      }
+    });
+
+    it('a first pairing ends no voice calls', async () => {
+      await startServer();
+      const ended: string[] = [];
+      annexServer._testing.setVoiceDeviceEndedProbe((fingerprint) => ended.push(fingerprint));
+      try {
+        expect((await pair(device())).status).toBe(200);
+        expect(ended).toEqual([]);
+      } finally {
+        annexServer._testing.setVoiceDeviceEndedProbe(undefined);
+      }
     });
 
     it('lists a paired device with an open socket as connected, until it is removed (#3057)', async () => {

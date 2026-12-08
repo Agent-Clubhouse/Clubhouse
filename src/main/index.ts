@@ -39,6 +39,7 @@ import { installClientCertificatePolicy } from './client-certificate-policy';
 import { generateCspNonce, getCspNonce, buildProductionCsp } from './csp-nonce';
 import { createBeforeQuitHandler } from './shutdown-guard';
 import { runAppShutdown, setShutdownBegin } from './services/app-shutdown';
+import { suspendAnnexVoice } from './services/annex-voice-lifecycle';
 import { initProtocolHandler } from './services/protocol-service';
 import { resolvePluginModulePath, pluginModuleResponseHeaders } from './plugin-protocol';
 import {
@@ -439,6 +440,13 @@ app.on('ready', async () => {
     appLog('core:agent', 'warn', 'Could not check for removed provider profiles', { meta: { code: codeOf(err) } });
   });
   buildMenu();
+
+  // A paired device's voice call can't outlive this host going to sleep (voice broker contract).
+  powerMonitor.on('suspend', () => {
+    void suspendAnnexVoice().catch((err) => {
+      appLog('core:annex', 'warn', 'Could not end paired-device voice calls on sleep', { meta: { code: codeOf(err) } });
+    });
+  });
 
   // Resume satellite connections when the machine wakes from sleep
   // and notify clipboard guard to defer reads during pasteboard warmup.

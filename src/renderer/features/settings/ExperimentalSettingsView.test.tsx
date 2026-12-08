@@ -3,6 +3,10 @@ import { EXPERIMENTAL_FEATURES, ExperimentalSettingsView } from './ExperimentalS
 import { PREVIEW_ONLY_EXPERIMENTAL_FLAGS } from '../../../shared/types';
 import { SETTING_NOT_SAVED_TEXT } from './SettingsLayout';
 import { useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
+import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG } from '../../../shared/voice';
+
+// The key status section has its own tests; here it only has to be there.
+vi.mock('./VoiceKeySection', () => ({ VoiceKeySection: () => null }));
 
 const mockGetExperimentalSettings = vi.fn();
 const mockSaveExperimentalSettings = vi.fn();
@@ -28,7 +32,21 @@ beforeEach(() => {
 describe('ExperimentalSettingsView', () => {
   it('lists only preview-only flags, so a new one has to join the gate or say why not', () => {
     const offered = EXPERIMENTAL_FEATURES.map((f) => f.id);
-    expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk').sort());
+    // "Allow calls from paired devices" is offered under voice, not in this list (below).
+    expect([...offered].sort()).toEqual(PREVIEW_ONLY_EXPERIMENTAL_FLAGS.filter((id) => id !== 'copilotSdk' && id !== VOICE_REMOTE_CALLS_FLAG).sort());
+  });
+
+  it('offers "Allow calls from paired devices" only while voice is on, off by default, and saves it', async () => {
+    const { unmount } = render(<ExperimentalSettingsView />);
+    await screen.findByText('Experimental');
+    expect(screen.queryByLabelText('Allow calls from paired devices')).toBeNull();
+    unmount();
+    mockGetExperimentalSettings.mockResolvedValue({ [VOICE_DISPATCHER_FLAG]: true });
+    render(<ExperimentalSettingsView />);
+    const toggle = await screen.findByLabelText('Allow calls from paired devices');
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(mockSaveExperimentalSettings).toHaveBeenCalledWith({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true }));
   });
 
   it('turns the Dispatcher debug view on and off at once, no restart (#3188)', async () => {

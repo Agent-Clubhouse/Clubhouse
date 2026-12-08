@@ -21,6 +21,7 @@ import {
   type VoiceSettingsState, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
 import { watchLiveTranscript } from '../services/voice/voice-call-log';
 import { appLog } from '../services/log-service';
@@ -173,7 +174,12 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.GET_KEY_STATUS,
   ));
   ipcMain.handle(IPC.VOICE.CHECK_KEY_AGAIN, withHostSender(
-    () => checkVoiceKeyAgain(),
+    async () => {
+      const status = await checkVoiceKeyAgain();
+      // Paired-device calls are checked against the key as it is now.
+      await recheckAnnexVoice().catch((): void => undefined);
+      return status;
+    },
     IPC.VOICE.CHECK_KEY_AGAIN,
   ));
   ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(

@@ -23,7 +23,7 @@ import { inspect } from 'util';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
 import { getSettings as getExperimentalSettings } from '../experimental-settings';
-import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, type VoiceKeyStatus } from '../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, VOICE_KEY_ENV_NAME, VOICE_REMOTE_CALLS_FLAG, type VoiceKeyStatus } from '../../../shared/voice';
 
 const NS = 'voice:credentials';
 const REDACTED = '[redacted]';
@@ -47,6 +47,14 @@ const _KEY_READ = 'OPENAI_API_KEY' satisfies typeof VOICE_KEY_ENV_NAME;
 
 export function isVoiceEnabled(): boolean {
   return getExperimentalSettings().voiceDispatcher === true;
+}
+
+const _REMOTE_CALLS_READ = 'voiceRemoteCalls' satisfies typeof VOICE_REMOTE_CALLS_FLAG;
+
+/** "Allow calls from paired devices": on, and voice itself on. Off unless turned on. */
+export function isRemoteVoiceCallsAllowed(): boolean {
+  const saved = getExperimentalSettings();
+  return saved.voiceDispatcher === true && saved.voiceRemoteCalls === true;
 }
 
 function keyIn(env: Record<string, string>): VoiceApiKey | null {

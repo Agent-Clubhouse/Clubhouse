@@ -25,6 +25,7 @@ import { registerMarketplaceHandlers } from './marketplace-handlers';
 import { registerSettingsHandlers } from './settings-handlers';
 import { registerGoobersHandlers } from './goobers-handlers';
 import { registerVoiceHandlers } from './voice-handlers';
+import { registerVoiceRemoteHandlers } from './voice-remote-handlers';
 import { registerTelemetrySettingsHandlers } from './telemetry-settings-handlers';
 import { registerFeedbackHandlers } from './feedback-handlers';
 import { registerDispatcherHandlers } from './dispatcher-handlers';
@@ -113,6 +114,7 @@ export function registerAllHandlers(): void {
   restorePersistedBindings();
   registerGoobersHandlers();
   registerVoiceHandlers();
+  registerVoiceRemoteHandlers();
   registerTelemetrySettingsHandlers();
   registerFeedbackHandlers();
 
