@@ -5,6 +5,7 @@ import type { ChatEvent } from '../../shared/chat';
 const state = vi.hoisted(() => ({ requests: [] as PendingPermissionRequest[], respond: vi.fn(), events: new Set<() => void>() }));
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./experimental-settings', () => ({ getSettings: () => ({ voiceDispatcher: true }) }));
+vi.mock('./voice/voice-credentials', () => ({ isVoiceEnabled: () => true, resolveVoiceKey: () => null }));
 vi.mock('./agent-runtime/chat-event-bus', () => ({ onChatEvent: (fn: () => void) => { state.events.add(fn); return () => state.events.delete(fn); } }));
 vi.mock('./agent-runtime/chat-runtime', () => ({ ChatAgentRuntime: class {
   agentId = 'requester';
@@ -34,6 +35,7 @@ import { ConsentArbiter } from './voice/consent-arbiter';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { FakeVoiceSession } from './voice/__tests__/fake-voice-backend';
 import type { VoiceDispatcherPort } from './voice/dispatcher-port';
+import { followCall, onVoiceCallLog, type VoiceCallLog } from './voice/voice-call-log';
 
 let stop: (() => void) | undefined;
 beforeEach(() => { state.requests = []; state.respond.mockReset(); _resetVoiceApprovalCallsForTesting(); _resetGrantRequestsForTesting({ keepListeners: true }); _resetDisposeRequestsForTesting(); _resetStartRequestsForTesting(); });
@@ -69,6 +71,69 @@ describe('approval speech and its independent gate', () => {
     dispatch({ ...base, type: 'agent_message', data: { messageId: turnId, text } });
     dispatch({ ...base, type: 'turn_ended', data: { stopReason: 'end_turn' } });
   }
+
+  it('retains unheard tap notices in a silent call log after a server-side connection_lost close', async () => {
+    const { session, bridge, counts } = start();
+    const log = followCall('server-close');
+    const saved: VoiceCallLog[] = [];
+    const off = onVoiceCallLog((call) => saved.push(call));
+    session.onEvent(log.onEvent);
+    // The service observes close after the arbiter and bridge, as it does in production.
+    session.onClosed((closed) => {
+      log.setUnspokenUpdates(bridge.pendingUpdates);
+      log.onEnded(closed.reason);
+    });
+    try {
+      grant(); await Promise.resolve();
+      expect(bridge.pendingUpdates).toBe(1);
+      session.end('connection_lost');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(listVoiceTapNotices()).toEqual([]); // The approval gate really did close.
+      expect(counts.at(-1)).toBe(1);
+      expect(bridge.pendingUpdates).toBe(1);
+      expect(saved).toEqual([expect.objectContaining({ endReason: 'connection_lost', turns: [], unspokenUpdates: 1 })]);
+      expect(listGrantRequests()).toHaveLength(1);
+    } finally { off(); }
+  });
+
+  it('confirms a non-Latin report only after matching output in that script', () => {
+    const { session, bridge, dispatch } = start(true);
+    report(dispatch, '构建通过。');
+    expect(bridge.pendingUpdates).toBe(1);
+    session.say('Hello.');
+    expect(bridge.pendingUpdates).toBe(1);
+    session.say('构建通过。');
+    expect(bridge.pendingUpdates).toBe(0);
+  });
+
+  it('never confirms an empty normalized target from unrelated or punctuation-only output', () => {
+    const { session, bridge, dispatch } = start(true);
+    report(dispatch, '… !!!');
+    expect(bridge.pendingUpdates).toBe(1);
+    session.say('Hello.');
+    expect(bridge.pendingUpdates).toBe(1);
+    session.say('… !!!');
+    expect(bridge.pendingUpdates).toBe(1);
+  });
+
+  it.each([true, false])('retries a tap notice held during person speech at the next voice-output boundary (announce=%s)', async (announce) => {
+    const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+    const { session } = start(announce);
+    await flush();
+    if (!announce) {
+      session.hear('status'); session.delegate('d1');
+      await flush();
+    }
+    session.speechStarted();
+    grant(); await flush();
+    const before = [...session.announced, ...session.linesFor('d1')];
+    expect(before.join(' ')).not.toContain('connect Piper');
+    session.say('I am listening.');
+    await flush();
+    const after = [...session.announced, ...session.linesFor('d1')];
+    expect(after.filter((line) => line.includes('connect Piper'))).toHaveLength(1);
+    expect(after.join(' ')).toContain('A spoken yes cannot approve it');
+  });
 
   it('queues a tell-user report with no open delegation, retains overflow, and records every unheard item at hang-up', async () => {
     const { session, bridge, counts, dispatch } = start();

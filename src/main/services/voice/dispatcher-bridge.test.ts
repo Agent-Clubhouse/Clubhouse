@@ -796,6 +796,7 @@ describe('news from turns nobody on the call started', () => {
       outside.mine = 1;
       endTurn(GRANT_REPLY);
       expect(live.announced.join(' ')).toContain(NEEDS_YOU_LINE);
+      expect(live.announced.join(' ')).not.toContain(GRANT_REPLY);
     });
 
     it.each<[string, (turn: string) => ChatEvent]>([

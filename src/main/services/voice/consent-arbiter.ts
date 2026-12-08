@@ -234,6 +234,8 @@ export class ConsentArbiter {
   private pendingLine: string | null = null;
   private readonly toldNotices = new Set<string>();
   private stopped = false;
+  /** Delivery accounting must survive the approval gate closing on a backend end. */
+  private stoppedPendingCount: number | null = null;
 
   constructor(session: Pick<VoiceBackendSession, 'id' | 'onEvent' | 'onClosed'>, options: ConsentArbiterOptions = {}) {
     this.now = options.now ?? (() => performance.now());
@@ -315,6 +317,7 @@ export class ConsentArbiter {
 
   /** Read-only accounting for the call log; nothing is taken or approved. */
   pendingCount(): number {
+    if (this.stoppedPendingCount !== null) return this.stoppedPendingCount;
     const unasked = this.gate.list().filter((item) => {
       const seen = this.seen.get(item.requestId);
       return !seen || seen.fingerprint !== item.fingerprint || seen.asks === 0;
@@ -338,6 +341,7 @@ export class ConsentArbiter {
 
   stop(): void {
     if (this.stopped) return;
+    this.stoppedPendingCount = this.pendingCount();
     this.stopped = true;
     for (const off of this.offs.splice(0)) off();
     this.lineListeners.clear();

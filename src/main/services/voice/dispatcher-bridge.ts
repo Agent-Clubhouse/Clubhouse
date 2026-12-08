@@ -232,6 +232,8 @@ export class VoiceDispatcherBridge {
   private readonly queue: Delegation[] = [];
   private readonly offs: Array<() => void> = [];
   private stopped = false;
+  /** The service can observe close after this bridge has already cleared its queues. */
+  private stoppedPendingUpdates: number | null = null;
   /** The delegation whose message is being sent right now: its user_message is the next voice one. */
   private sending: Delegation | null = null;
   /** Sends run one after another, in delegation order. */
@@ -298,6 +300,7 @@ export class VoiceDispatcherBridge {
   get pending(): string[] { return this.queue.map((d) => d.id); }
 
   get pendingUpdates(): number {
+    if (this.stoppedPendingUpdates !== null) return this.stoppedPendingUpdates;
     return this.news.length + this.questions.length + this.unconfirmed.length + this.leftInChat + (this.newsNeedsYou ? 1 : 0) + (this.consentDelivery?.pendingCount() ?? 0);
   }
 
@@ -310,6 +313,7 @@ export class VoiceDispatcherBridge {
   /** Detach. What was said and heard but not yet noted goes into the chat. */
   async stop(): Promise<void> {
     if (this.stopped) return;
+    this.stoppedPendingUpdates = this.pendingUpdates;
     this.stopped = true;
     for (const off of this.offs.splice(0)) off();
     for (const d of this.queue.splice(0)) { this.clearTimer(d.timer); this.clearTimer(d.tick); }
@@ -345,9 +349,12 @@ export class VoiceDispatcherBridge {
           this.said += event.delta;
           this.outputForDelivery = `${this.outputForDelivery}${event.delta}`.slice(-32_000);
           this.outputChars += event.delta.length;
-          const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          const plain = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
           const bufferStart = this.outputChars - this.outputForDelivery.length;
-          this.unconfirmed = this.unconfirmed.filter((item) => !plain(this.outputForDelivery.slice(Math.max(0, item.from - bufferStart))).includes(plain(item.line)));
+          this.unconfirmed = this.unconfirmed.filter((item) => {
+            const target = plain(item.line);
+            return !target || !plain(this.outputForDelivery.slice(Math.max(0, item.from - bufferStart))).includes(target);
+          });
           this.recordPending();
           this.personDone();
         }
@@ -605,6 +612,9 @@ export class VoiceDispatcherBridge {
     if (!this.personSpeaking) return;
     this.personSpeaking = false;
     for (const d of this.queue) this.scheduleTick(d);
+    // A notice held while the person spoke gets another chance without needing
+    // a second request event or a new delegation. Delegation handling may take it first.
+    queueMicrotask(() => { this.sayConsentLine(); this.recordPending(); });
   }
 
   /** A turn in which the person was asked something. A mark is kept while its turn is still open or has a reply waiting. */
