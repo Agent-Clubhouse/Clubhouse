@@ -1,5 +1,9 @@
 /**
- * Experimental voice can't reach anything that answers an approval.
+ * Experimental voice can't reach anything that answers an approval, with ONE
+ * reviewed exception: voice approvals on a live call. The consent arbiter
+ * (voice/consent-arbiter.ts), fed only by the person's microphone transcript,
+ * may import voice-approval-gate.ts, which allows exactly the bound CLI tool
+ * permission once. No other voice file may import or name the gate.
  *
  * - The import graph of src/main/services/voice: every module it imports is on
  *   a reviewed list, none matches the forbidden pattern, and only
@@ -11,10 +15,13 @@
  *
  * The files are read by ESLint's own parser (lintFiles), not by this test.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ESLint, type Rule } from 'eslint';
 import { describe, expect, it } from 'vitest';
-import { VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from '../eslint-rules/voice-approval-boundary.mjs';
+import {
+  VOICE_CONSENT_ARBITER, VOICE_CONSENT_GATE_SPECIFIER, VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX,
+} from '../eslint-rules/voice-approval-boundary.mjs';
 
 const root = path.resolve(__dirname, '..');
 const VOICE_DIR = 'src/main/services/voice';
@@ -54,6 +61,10 @@ const PORT_ONLY = new Set([
   'src/main/services/agent-runtime/chat-event-bus',
   'src/main/services/dispatcher/dispatcher-service',
 ]);
+/** The one way voice can allow anything, and the one file that may take it. */
+const CONSENT_GATE = 'src/main/services/voice-approval-gate';
+/** Names only the arbiter may use: the gate's answer and its call handle. */
+const GATE_NAMES = /^(approveByVoice|openVoiceApprovalCall|listVoiceApprovals|onVoiceApprovalsChanged|VoiceApprovalCall)$/;
 const ALLOWED_PACKAGES = new Set(['fs', 'os', 'path', 'util', 'crypto', 'ws']);
 
 /** Modules with a narrower boundary than voice as a whole. */
@@ -95,6 +106,7 @@ const namesRule: Rule.RuleModule = {
     return {
       Identifier: (node) => {
         if (forbidden(node.name)) context.report({ node, message: `name:${node.name}` });
+        if (GATE_NAMES.test(node.name)) context.report({ node, message: `gate:${node.name}` });
         if (node.name === 'require') context.report({ node, message: 'name:require' });
       },
       Literal: (node) => { if (typeof node.value === 'string' && forbidden(node.value)) context.report({ node, message: `name:${node.value}` }); },
@@ -124,6 +136,19 @@ const exportsRule: Rule.RuleModule = {
 
 /** What the port and the waiting count may export. Anything more is a new way into the Dispatcher. */
 const ALLOWED_EXPORTS: Record<string, string[]> = {
+  // The gate: what voice approvals can do. Anything more is a new way to allow something.
+  'src/main/services/voice-approval-gate.ts': [
+    'VOICE_APPROVAL_UTTERANCE_MAX', 'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
+    'VoiceApprovalKind', 'VoiceApprovalShape', 'voiceApprovalKind', 'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
+    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice',
+    '_resetVoiceApprovalCallsForTesting',
+  ],
+  // The arbiter: no export answers anything; its class has no public approve.
+  [VOICE_CONSENT_ARBITER]: [
+    'LEAVE_LINE', 'ALLOWED_LINE', 'TAP_LINE', 'REMIND_LINE', 'OUTPUT_QUIET_MS', 'LISTEN_WINDOW_MS', 'INPUT_SETTLE_MS', 'CONFIRM_GRACE_MS',
+    'SPOKEN_CHARS_PER_SECOND', 'ConsentVerdict', 'COMPANION_PHRASES', 'PURE_NO_MAX_WORDS', 'isPureNo',
+    'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
+  ],
   [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
@@ -221,8 +246,13 @@ describe('voice import graph', () => {
         const specifier = message.message.slice('import:'.length);
         const where = `${result.file}:${message.line} ${specifier}`;
         if (specifier === '<dynamic>') { problems.push(`${where}: computed import`); continue; }
-        if (forbiddenImport.test(specifier)) problems.push(`${where}: forbidden pattern`);
         const target = resolveImport(result.file, specifier);
+        if (target === CONSENT_GATE) {
+          // The one reviewed exception, from the arbiter only, by its one spelling.
+          if (result.file !== VOICE_CONSENT_ARBITER || specifier !== VOICE_CONSENT_GATE_SPECIFIER) problems.push(`${where}: only the consent arbiter may import the gate`);
+          continue;
+        }
+        if (forbiddenImport.test(specifier)) problems.push(`${where}: forbidden pattern`);
         if (!specifier.startsWith('.')) {
           if (!ALLOWED_PACKAGES.has(specifier.replace(/^node:/, ''))) problems.push(`${where}: package not on the list`);
           continue;
@@ -280,15 +310,49 @@ describe('voice import graph', () => {
 
   it('names no method that answers a permission, question, grant or held message', async () => {
     const found = (await voiceSources()).flatMap((r) => r.messages
-      .filter((m) => m.ruleId === 'voice-graph/names')
+      .filter((m) => m.ruleId === 'voice-graph/names' && m.message.startsWith('name:'))
       .map((m) => `${r.file}:${m.line} ${m.message}`));
     expect(found).toEqual([]);
+  });
+
+  it('only the consent arbiter imports the gate, and only it names the gate', async () => {
+    const sources = await voiceSources();
+    const importers = sources.filter((r) => r.messages.some((m) => m.ruleId === 'voice-graph/imports'
+      && resolveImport(r.file, m.message.slice('import:'.length)) === CONSENT_GATE)).map((r) => r.file);
+    expect(importers).toEqual([VOICE_CONSENT_ARBITER]);
+    const naming = [...new Set(sources.filter((r) => r.messages.some((m) => m.ruleId === 'voice-graph/names' && m.message.startsWith('gate:'))).map((r) => r.file))];
+    expect(naming).toEqual([VOICE_CONSENT_ARBITER]);
   });
 
   it('passes the real lint config with no boundary error', async () => {
     const results = await real.lintFiles([path.join(root, VOICE_DIR), path.join(root, BROKER)]);
     const errors = results.flatMap((r) => r.messages.filter((m) => m.severity === 2).map((m) => `${path.relative(root, r.filePath)}:${m.line} ${m.ruleId} ${m.message}`));
     expect(errors).toEqual([]);
+  });
+});
+
+describe('the one gate exception, stated', () => {
+  it('is exactly: voice/consent-arbiter.ts imports ../voice-approval-gate', () => {
+    expect(VOICE_CONSENT_ARBITER).toBe(`${VOICE_DIR}/consent-arbiter.ts`);
+    expect(VOICE_CONSENT_GATE_SPECIFIER).toBe('../voice-approval-gate');
+    expect(resolveImport(VOICE_CONSENT_ARBITER, VOICE_CONSENT_GATE_SPECIFIER)).toBe(CONSENT_GATE);
+  });
+
+  it("only the gate answers a permission as 'voice'", () => {
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+        const rel = `${dir}/${e.name}`;
+        if (e.isDirectory()) { if (e.name !== 'node_modules' && e.name !== '__tests__') walk(rel); continue; }
+        if (/\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name)) files.push(rel);
+      }
+    };
+    walk('src');
+    // A respondPermission call (not its declaration) whose arguments carry the 'voice' literal, or answeredBy set to 'voice'.
+    const call = /\.respondPermission\([^;]*['"`]voice['"`]/;
+    const assigned = /answeredBy\s*[=:]\s*['"`]voice/;
+    const found = files.filter((f) => fs.readFileSync(path.join(root, f), 'utf8').split('\n').some((line) => call.test(line) || assigned.test(line)));
+    expect(found).toEqual(['src/main/services/voice-approval-gate.ts']);
   });
 });
 
@@ -370,6 +434,31 @@ describe('the voice ESLint block, through the real flat config', () => {
   ])('holds the phone broker to the same block: rejects %s', async (code) => {
     const messages = await lint(code, BROKER);
     expect(messages.length).toBeGreaterThan(0);
+  });
+
+  it('rejects the gate from the phone broker', async () => {
+    const messages = await lint("import { approveByVoice } from './voice-approval-gate';\nexport const a = approveByVoice;", BROKER);
+    expect(messages.some((m) => m.ruleId === 'no-restricted-imports')).toBe(true);
+  });
+
+  it('lets the consent arbiter import the gate, and nothing else on the list', async () => {
+    expect(await lint("import { approveByVoice } from '../voice-approval-gate';\nexport const a = approveByVoice;", VOICE_CONSENT_ARBITER)).toEqual([]);
+    for (const code of [
+      "import { answerGrantRequest } from '../grant-request-answers';",
+      "import { x } from '../agent-runtime/permission-store';",
+      "import { x } from '../voice-approval-gate-two';",
+      "import { x } from '../../services/voice-approval-gate';",
+    ]) {
+      const messages = await lint(`${code}\nexport const y = 1;`, VOICE_CONSENT_ARBITER);
+      expect(messages.some((m) => m.ruleId === 'no-restricted-imports'), code).toBe(true);
+    }
+    const named = await lint('export function f(rt: { respondPermission(a: string): void }) { rt.respondPermission("a"); }', VOICE_CONSENT_ARBITER);
+    expect(named.some((m) => m.ruleId === 'no-restricted-syntax')).toBe(true);
+  });
+
+  it.each(['dispatcher-bridge.ts', 'voice-session-service.ts', 'dispatcher-port.ts', '__boundary_probe.ts'])('rejects the gate from %s', async (file) => {
+    const messages = await lint("import { approveByVoice } from '../voice-approval-gate';\nexport const a = approveByVoice;", `${VOICE_DIR}/${file}`);
+    expect(messages.some((m) => m.ruleId === 'no-restricted-imports')).toBe(true);
   });
 
   it('allows the voice port and ordinary code', async () => {

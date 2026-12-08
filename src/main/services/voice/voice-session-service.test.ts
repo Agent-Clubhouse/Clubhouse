@@ -31,6 +31,17 @@ vi.mock('./voice-backends', async () => {
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+// Voice approvals have their own suites (consent-arbiter, voice-full-stack); here only that a call gets one.
+vi.mock('./consent-arbiter', () => ({
+  ConsentArbiter: class {
+    stopped = 0;
+    stop(): void { this.stopped++; }
+    onLine(): () => void { return () => {}; }
+    takeLine(): null { return null; }
+    needsYouLine(fallback: string): string { return fallback; }
+    takeAnsweredDelegation(): boolean { return false; }
+  },
+}));
 const order = vi.hoisted(() => ({ calls: [] as string[] }));
 vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.calls.push('stopVoiceSample'); }) }));
 
@@ -140,6 +151,9 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
     expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
     expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    // An approval question is read verbatim, ahead of the first-person and no-code/paths rules.
+    expect(instructions).toContain('When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given');
+    expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
     expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
@@ -160,6 +174,8 @@ describe('startVoiceSession', () => {
       'While it runs, say only "Checking." or "Hold on."',
       'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
       'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+      'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
@@ -196,7 +212,12 @@ describe('startVoiceSession', () => {
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     // And the call as its log names it, so the transcript header can point at the call's memory page.
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) }, endCall: expect.any(Function) });
+    expect(bridges[0].options).toEqual({
+      supportsAnnounce, supportsCancelSpeech,
+      call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
+      endCall: expect.any(Function),
+      consent: expect.objectContaining({ takeLine: expect.any(Function) }),
+    });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {

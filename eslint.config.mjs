@@ -10,7 +10,7 @@ import { requireDisableDescription } from './eslint-rules/require-disable-descri
 import { requireUnitTestTimeoutReason, loadUnitTestTimeoutReasonBaseline } from './eslint-rules/require-unit-test-timeout-reason.mjs';
 import { stateWriteCatch } from './eslint-rules/state-write-catch.mjs';
 import { wsHandlerSafeSend } from './eslint-rules/ws-handler-safe-send.mjs';
-import { VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
+import { VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX, VOICE_CONSENT_ARBITER, VOICE_FORBIDDEN_CALLS, VOICE_FORBIDDEN_IMPORT_REGEX } from './eslint-rules/voice-approval-boundary.mjs';
 
 const builtinHostImportAllowlist = new Set([
   'src/renderer/plugins/builtin/agent-queue/main.ts',
@@ -357,7 +357,7 @@ export default tseslint.config(
     // files, so this block must be last to apply at all.
     // The phone voice broker drives the same voice code from Annex, so the same block holds it.
     files: ['src/main/services/voice/**/*.ts', 'src/main/services/annex-voice-broker.ts'],
-    ignores: ['**/*.test.ts'],
+    ignores: ['**/*.test.ts', VOICE_CONSENT_ARBITER],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -368,6 +368,70 @@ export default tseslint.config(
           patterns: [
             {
               regex: VOICE_FORBIDDEN_IMPORT_REGEX,
+              message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
+            },
+            {
+              group: ['@opentelemetry/*', '@azure/monitor-opentelemetry-exporter'],
+              message: 'Use tel/ATTR from src/main/telemetry instead of the OpenTelemetry API directly.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          // Any use of the name: a call, a method, a destructured binding or an import.
+          selector: `Identifier[name=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          // The same name as a string, e.g. runtime['respondPermission'].
+          selector: `Literal[value=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          // Or as a template, e.g. runtime[`respondPermission`].
+          selector: `TemplateElement[value.cooked=/^(${VOICE_FORBIDDEN_CALLS.join('|')})$/]`,
+          message: 'Voice must not answer a permission, question, grant or held message: only a person does.',
+        },
+        {
+          // require() would load a module the import rules never see.
+          selector: "Identifier[name='require']",
+          message: 'Voice imports with import statements only, so the boundary rules can check them.',
+        },
+        {
+          // obj[name], obj[`${a}${b}`] or obj[a + b]: a name built at runtime that the rules above can't see.
+          selector: "MemberExpression[computed=true]:not([property.type='Literal'])",
+          message: 'Voice reads members by name only: a computed key could spell an answer method the boundary rules cannot see.',
+        },
+        {
+          // The global object reaches anything loaded in the process.
+          selector: "Identifier[name=/^(globalThis|global)$/]",
+          message: 'Voice does not reach into the global object.',
+        },
+        {
+          selector: `Identifier[name=/^(RESPOND_PERMISSION|ANSWER_QUESTION|RESOLVE_PENDING_PERMISSION)$/]`,
+          message: 'Voice must not use the permission or question answer channels.',
+        },
+      ],
+    },
+  },
+  {
+    // The one reviewed exception, voice approvals on a live call: the consent
+    // arbiter may import ../voice-approval-gate (and only that). Otherwise it
+    // keeps the voice block's rules above word for word, and like it, comes
+    // after the OpenTelemetry block.
+    files: [VOICE_CONSENT_ARBITER],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'electron', importNames: ['ipcMain', 'ipcRenderer'], message: 'Voice has no IPC of its own; it cannot reach permission or question answers.' },
+          ],
+          patterns: [
+            {
+              regex: VOICE_ARBITER_FORBIDDEN_IMPORT_REGEX,
               message: 'Voice must not reach an approval, grant, permission or question-answer path: only a person answers those.',
             },
             {
