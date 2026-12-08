@@ -226,3 +226,19 @@ export function isVoiceSessionEnded(value: unknown): value is VoiceSessionEnded 
   const v = value as Record<string, unknown>;
   return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_END_REASONS as readonly unknown[]).includes(v.reason);
 }
+
+/** Whether a live call is talking or waiting quietly in the backend's cheaper standby. */
+export const VOICE_MODES = ['active', 'standby'] as const;
+export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/** Sent to the window that started a session when the backend moves it between active and standby. */
+export interface VoiceModeChanged {
+  sessionId: string;
+  mode: VoiceMode;
+}
+
+export function isVoiceModeChanged(value: unknown): value is VoiceModeChanged {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return Object.keys(v).length === 2 && isString(v.sessionId) && (VOICE_MODES as readonly unknown[]).includes(v.mode);
+}

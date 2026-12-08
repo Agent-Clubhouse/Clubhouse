@@ -769,6 +769,7 @@ export const REMOTE_PARITY_INVENTORY: Readonly<Record<string, ParityEntry>> = {
   "voice:start-session": { kind: 'host-only', reason: 'Experimental voice: this window\'s WebRTC offer goes to OpenAI with the host\'s key, and the window gets the SDP answer and a session id. Annex gets its own voice contract in a later slice.' },
   "voice:stop-session": { kind: 'host-only', reason: 'Experimental voice: the window that started this computer\'s voice session ends it, by session id when it has one.' },
   "voice:session-ended": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it ended, with the reason.' },
+  "voice:mode-changed": { kind: 'host-only', reason: 'Main-to-renderer notice to the window that started a voice session that it moved between active and standby, for the call screen.' },
   "voice:flag-changed": { kind: 'host-only', reason: 'Main-to-renderer notice that this computer\'s experimental voice flag was saved, on or off, so open windows show or hide voice.' },
   "voice:get-disclosure": { kind: 'host-only', reason: 'Experimental voice: whether this computer\'s person accepted the voice disclosure. Annex shows its own disclosure with its voice contract in a later slice.' },
   "voice:accept-disclosure": { kind: 'host-only', reason: 'Experimental voice: records that the person accepted the voice disclosure on this computer, as one boolean.' },

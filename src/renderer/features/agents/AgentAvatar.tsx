@@ -5,7 +5,7 @@ import { agentAvatarSpec, initialsTextColor } from '../../../shared/agent-avatar
 
 interface Props {
   agent: Agent;
-  size?: '2xs' | 'xs' | 'sm' | 'md' | 'lg';
+  size?: '2xs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   showRing?: boolean;
   ringColor?: string;
   /** Override icon URL (e.g. for remote agents whose icons are in a different store) */
@@ -19,6 +19,8 @@ const SIZE_CONFIG = {
   sm: { outer: 'w-8 h-8', inner: 'w-6 h-6', font: 'text-[9px]', bolt: 10 },
   md: { outer: 'w-9 h-9', inner: 'w-7 h-7', font: 'text-xs', bolt: 12 },
   lg: { outer: 'w-14 h-14', inner: 'w-12 h-12', font: 'text-base', bolt: 16 },
+  /** 96px, for the voice call screen (no ring of its own: the call draws its activity ring). */
+  xl: { outer: 'w-24 h-24', inner: 'w-24 h-24', font: 'text-3xl', bolt: 32 },
 };
 
 export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, iconUrl }: Props) {
@@ -52,7 +54,7 @@ export function AgentAvatar({ agent, size = 'md', showRing = false, ringColor, i
           className={`${innerSize} rounded-full flex items-center justify-center flex-shrink-0`}
           style={{ backgroundColor: spec.background }}
         >
-          <span className={size === '2xs' ? 'text-xs' : size === 'sm' ? 'text-sm' : 'text-base'} role="img">{spec.emoji}</span>
+          <span className={size === '2xs' ? 'text-xs' : size === 'sm' ? 'text-sm' : size === 'xl' ? 'text-5xl' : 'text-base'} role="img">{spec.emoji}</span>
         </div>
       );
     }
