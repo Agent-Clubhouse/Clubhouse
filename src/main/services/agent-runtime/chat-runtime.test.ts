@@ -2558,6 +2558,9 @@ describe('held message diagnostics (#3297)', () => {
         // The failed close keeps the live session: the item goes out once, on it.
         expect(failure).toEqual(new Error('synthetic close failed'));
         expect(runtime.isRunning()).toBe(true);
+        // Still a stopped runtime for its starter, but the kept session's run stays visible.
+        expect(runtime.wasStopped).toBe(true);
+        expect(runtime.getDisplayRunId()).toBeDefined();
         expect(old.sent.map((s) => s.content)).toEqual([[{ type: 'text', text: 'synthetic hook-raced input' }]]);
         expect(settled.mock.calls).toEqual([['delivered']]);
         expect(logs('Queued chat message dropped')).toEqual([]);
@@ -2706,10 +2709,11 @@ describe('held message diagnostics (#3297)', () => {
     });
 
   // #5187: a failed close keeps the session reachable, but never assumes it is live.
-  it('holds a session a failed close kept while a send on it is uncertain, until it shows a whole turn', async () => {
+  it('holds a receiptless session a failed close kept while a send on it is uncertain: no turn can vouch for it', async () => {
     const { runtime, driver } = await running();
     const old = driver.last;
     const settled = vi.fn();
+    const settledHeld = vi.fn();
     const scheduled = await runtime.sendMessage('synthetic uncertain input', {
       source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
     });
@@ -2723,6 +2727,7 @@ describe('held message diagnostics (#3297)', () => {
       return delivery;
     } });
     const texts = () => old.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
+    const close = old.close.bind(old);
     vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
     try {
       old.emit({ type: 'turn_ended', data: {} });
@@ -2731,34 +2736,89 @@ describe('held message diagnostics (#3297)', () => {
       await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
       await flush();
       expect(runtime.isRunning()).toBe(true);
+      expect(runtime.wasStopped).toBe(true);
       expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, sessionEndReason: 'stopped' })]);
       expect(logs('Chat session kept after a failed close; holding input')).toEqual([{ agentId: 'agent-1', pumping: true, uncertain: 1 }]);
       // Input to the kept session waits; nothing is written to it.
-      const later = await runtime.sendMessage('synthetic held input', { source: 'user' });
+      const later = await runtime.sendMessage('synthetic held input', {
+        source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-held', onSettled: settledHeld },
+      });
       expect(later.delivery).toBe('queued');
-      // A turn boundary while the uncertain send is still out is no evidence.
-      old.emit({ type: 'turn_started', turnId: 'synthetic-old-turn', data: {} });
-      old.emit({ type: 'turn_ended', turnId: 'synthetic-old-turn', data: {} });
-      await flush();
-      expect(texts()).toEqual(['synthetic uncertain input']);
       release();
       await flush();
       expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: scheduled.messageId, outcome: 'accepted' })]);
-      // An end without a start seen after the outcome is no evidence either.
-      old.emit({ type: 'turn_ended', turnId: 'synthetic-old-turn', data: {} });
+      // A receiptless acceptance names no turn, so no turn, whole or not, resolves it.
+      old.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      old.emit({ type: 'turn_ended', data: {} });
       await flush();
       expect(texts()).toEqual(['synthetic uncertain input']);
-      // A whole turn after the outcome: the session is live again, and the held input goes out once.
-      old.emit({ type: 'turn_started', turnId: 'synthetic-live-turn', data: {} });
-      old.emit({ type: 'turn_ended', turnId: 'synthetic-live-turn', data: {} });
+      // Only the session's end releases the held input: dropped once, never sent.
+      vi.spyOn(old, 'close').mockImplementationOnce(close);
+      await runtime.stop();
       await flush();
-      expect(texts()).toEqual(['synthetic uncertain input', 'synthetic held input']);
+      expect(runtime.isRunning()).toBe(false);
+      expect(settledHeld.mock.calls).toEqual([['dropped']]);
       expect(settled).not.toHaveBeenCalled();
-      expect(logs('Queued chat message dropped')).toEqual([]);
+      expect(texts()).toEqual(['synthetic uncertain input']);
       expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/synthetic (uncertain|held) input/);
     } finally {
       release();
     }
+  });
+
+  it('resumes a kept session only on the native turn its uncertain dispatch was accepted into', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver, { now: Date.now });
+    runtimes.push(runtime);
+    await runtime.start();
+    const old = driver.last;
+    old.emit({ type: 'turn_started', turnId: 'synthetic-held-turn', data: { nativeTurnId: 'native-held' } });
+    await flush();
+    const settled = vi.fn();
+    const scheduled = await runtime.sendMessage('synthetic uncertain input', {
+      source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+    });
+    let accept!: (receipt: ChatSendReceipt) => void;
+    const receipt = new Promise<ChatSendReceipt>((resolve) => { accept = resolve; });
+    let count = 0;
+    Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
+      const delivery = await old.send(...args);
+      return ++count === 1 ? receipt : { delivery, nativeTurn: { id: `native-next-${count}`, completed: false } };
+    } });
+    const texts = () => old.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
+    vi.spyOn(old, 'close').mockRejectedValueOnce(new Error('synthetic close failed'));
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-held-turn', data: {} });
+    await flush();
+    expect(texts()).toEqual(['synthetic uncertain input']);
+    await expect(runtime.stop({ throwOnFailure: true })).rejects.toThrow('synthetic close failed');
+    await flush();
+    expect(runtime.isRunning()).toBe(true);
+    expect(runtime.getDisplayRunId()).toBeDefined();
+    expect((await runtime.sendMessage('synthetic held input', { source: 'user' })).delivery).toBe('queued');
+    accept({ delivery: 'prompt', nativeTurn: { id: 'native-u', completed: false } });
+    await flush();
+    // Not its turn: a generic turn, a system turn naming it, another native turn.
+    old.emit({ type: 'turn_started', turnId: 'synthetic-generic', data: {} });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-generic', data: {} });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-system', data: { trigger: 'system', nativeTurnId: 'native-u' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-system', data: {} });
+    old.emit({ type: 'turn_started', turnId: 'synthetic-other', data: { nativeTurnId: 'native-other' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-other', data: {} });
+    await flush();
+    expect(texts()).toEqual(['synthetic uncertain input']);
+    // Its own native turn starts; an end under another turn id is not its end.
+    old.emit({ type: 'turn_started', turnId: 'synthetic-u', data: { nativeTurnId: 'native-u' } });
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-mismatch', data: {} });
+    await flush();
+    expect(texts()).toEqual(['synthetic uncertain input']);
+    // Its own turn ends: the session is live again and the held input goes out once.
+    old.emit({ type: 'turn_ended', turnId: 'synthetic-u', data: {} });
+    await flush();
+    expect(texts()).toEqual(['synthetic uncertain input', 'synthetic held input']);
+    expect(logs('Chat session input resumed after uncertain dispatches resolved')).toHaveLength(1);
+    // Diagnostic only: the uncertain item's receipt is never closed here.
+    expect(settled).not.toHaveBeenCalled();
+    expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: scheduled.messageId })]);
   });
 
   it('never takes back a session a failed close kept after its pump already exited', async () => {
@@ -2793,6 +2853,151 @@ describe('held message diagnostics (#3297)', () => {
     expect(runtime.isRunning()).toBe(false);
     expect(settled.mock.calls).toEqual([['dropped']]);
     expect(old.sent).toHaveLength(0);
+  });
+
+  // #5187: a refusal after hand-off does not prove the provider never admitted the item.
+  it.each(['refused, then the stream ends', 'the stream ends, then refused'] as const)(
+    'never drops, refuses or follows a queued send refused after hand-off (%s)', async (order) => {
+      const { runtime, driver } = await running();
+      const old = driver.last;
+      const stopTracking = startFederationTurnTracking(runtime.agentId);
+      try {
+        const settled = vi.fn();
+        const settledNext = vi.fn();
+        const remote = { id: 'synthetic-held-remote', cause: { rootId: 'synthetic-held-root', depth: 1 } } as FederatedRequest;
+        const first = await withFederationInput(remote, () => runtime.sendMessage('synthetic refused input', {
+          source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-a', onSettled: settled },
+        }));
+        const next = await runtime.sendMessage('synthetic next input', {
+          source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-b', onSettled: settledNext },
+        });
+        let refuse!: (error: Error) => void;
+        const send = old.send.bind(old);
+        Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => {
+          await send(...args);
+          return new Promise<never>((_, reject) => { refuse = reject; });
+        } });
+        old.emit({ type: 'turn_ended', data: {} });
+        await flush();
+        expect(old.sent).toHaveLength(1);
+        if (order === 'refused, then the stream ends') {
+          refuse(new Error('synthetic transport refused'));
+          await flush();
+          expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({ messageId: first.messageId, reason: 'send_failed' })]);
+          // Its causal input is not refused: ownership is unknown, so authority stays fenced.
+          expect(federationAncestryKnown(runtime.agentId)).toBe(false);
+          // The next item does not follow it, and new input waits too, through a generic turn.
+          expect((await runtime.sendMessage('synthetic user input', { source: 'user' })).delivery).toBe('queued');
+          old.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+          old.emit({ type: 'turn_ended', data: {} });
+          await flush();
+          expect(old.sent).toHaveLength(1);
+          old.exit();
+          await flush();
+        } else {
+          old.exit();
+          await flush();
+          refuse(new Error('synthetic transport refused'));
+          await flush();
+          expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({
+            messageId: first.messageId, reason: 'session_close', sessionEndReason: 'process_exit',
+          })]);
+        }
+        expect(runtime.isRunning()).toBe(false);
+        expect(settled).not.toHaveBeenCalled();
+        expect(logs('Queued chat message late outcome')).toEqual([expect.objectContaining({ messageId: first.messageId, outcome: 'failed' })]);
+        // Never sent: dropped once at the end.
+        expect(settledNext.mock.calls).toEqual([['dropped']]);
+        expect(logs('Queued chat message dropped').map((m) => m?.messageId)).toContain(next.messageId);
+        expect(logs('Queued chat message dropped').map((m) => m?.messageId)).not.toContain(first.messageId);
+        expect(old.sent).toHaveLength(1);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toMatch(/synthetic (refused|next|user) input|transport refused/);
+      } finally {
+        stopTracking();
+      }
+    });
+
+  // #5187: runAgentWork counts work; it does not serialize it.
+  it('dispatches one queued item at a time when two drains start together', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    await runtime.sendMessage('synthetic first queued', { source: 'action', delivery: 'queued' });
+    await runtime.sendMessage('synthetic second queued', { source: 'action', delivery: 'queued' });
+    const internals = runtime as unknown as { drainQueue: () => Promise<void> };
+    // The turn ends without its own drain, so two drains can start in the same tick.
+    const skipped = vi.spyOn(internals, 'drainQueue').mockResolvedValueOnce(undefined);
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    skipped.mockRestore();
+    expect(old.sent).toHaveLength(0);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const send = old.send.bind(old);
+    let calls = 0;
+    Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => {
+      const delivery = await send(...args);
+      if (++calls === 1) await held;
+      return delivery;
+    } });
+    try {
+      const drains = Promise.all([internals.drainQueue(), internals.drainQueue()]);
+      await flush();
+      expect(old.sent.map((s) => s.content)).toEqual([[{ type: 'text', text: 'synthetic first queued' }]]);
+      release();
+      await drains;
+      await flush();
+      old.emit({ type: 'turn_started', data: { trigger: 'prompt' } });
+      old.emit({ type: 'turn_ended', data: {} });
+      await flush();
+      expect(old.sent.map((s) => s.content)).toEqual(['synthetic first queued', 'synthetic second queued'].map((text) => [{ type: 'text', text }]));
+    } finally {
+      release();
+    }
+  });
+
+  // #5187: a fatal failure after hand-off ends the session even when the CLI will not close.
+  it('ends the session when a turn-end drain fails after hand-off and the close fails too', async () => {
+    const { runtime, driver } = await running();
+    const old = driver.last;
+    await runtime.sendMessage('synthetic queued input', { source: 'action', delivery: 'queued' });
+    type Internals = { emitQueueState: (ids: string[], status: string) => Promise<void> };
+    const internals = runtime as unknown as Internals;
+    const original = internals.emitQueueState.bind(runtime);
+    vi.spyOn(internals, 'emitQueueState').mockImplementation((ids, status) =>
+      status === 'delivered' ? Promise.reject(new Error('synthetic write failure')) : original(ids, status));
+    vi.spyOn(old, 'close').mockRejectedValue(new Error('synthetic close failed'));
+    old.emit({ type: 'turn_ended', data: {} });
+    await flush();
+    expect(old.sent).toHaveLength(1);
+    expect(transcript.some((e) => e.type === 'error' && e.data.code === 'driver_stream_failed')).toBe(true);
+    expect(runtime.isRunning()).toBe(false);
+    expect(runtime.getState()).toBe('sleeping');
+    expect(transcript.filter((e) => e.type === 'session_ended')).toEqual([expect.objectContaining({ data: expect.objectContaining({ reason: 'process_exit' }) })]);
+    expect(hasAgentWorkInFlight('agent-1')).toBe(false);
+  });
+
+  // #5187: a receipt that never settles must not grow its record of native turn starts without bound.
+  it('keeps a bounded record of native turn starts while a receipt never settles', async () => {
+    const driver = new FakeChatDriver('codex_app_server', 'codex-cli', STEERLESS);
+    const { runtime } = makeRuntime(driver, { now: Date.now });
+    runtimes.push(runtime);
+    await runtime.start();
+    const old = driver.last;
+    Object.assign(old, { sendWithReceipt: async (...args: Parameters<typeof old.send>) => {
+      await old.send(...args);
+      return new Promise<ChatSendReceipt>(() => {});
+    } });
+    void runtime.sendMessage('synthetic hung input', { source: 'user' }).catch((): void => undefined);
+    await flush();
+    for (let i = 0; i < 80; i++) {
+      old.emit({ type: 'turn_started', turnId: `synthetic-${i}`, data: { nativeTurnId: `native-${i}` } });
+      old.emit({ type: 'turn_ended', turnId: `synthetic-${i}`, data: {} });
+      await flush();
+    }
+    const submissions = (runtime as unknown as { nativeSubmissions: WeakMap<object, { observed: Set<string> }> }).nativeSubmissions.get(old);
+    expect(submissions?.observed.size).toBeGreaterThan(0);
+    expect(submissions?.observed.size).toBeLessThanOrEqual(64);
+    expect(submissions?.observed.has('native-79')).toBe(true);
   });
 
   it('warns at the oldest-message threshold with only active tool ids and names, never titles or inputs', async () => {
@@ -2874,14 +3079,16 @@ describe('held message diagnostics (#3297)', () => {
     expect(logs('Chat messages still held')).toMatchObject([{ inFlightTools: [] }]);
   });
 
-  it('logs a failed dispatch without leaking an error containing prompt content', async () => {
+  it('logs a refused dispatch as unknown without leaking an error containing prompt content', async () => {
     const { runtime, driver } = await running();
     await runtime.sendMessage('private message', { source: 'action', delivery: 'queued' });
     vi.spyOn(driver.last, 'send').mockRejectedValueOnce(new Error('private prompt echoed by driver'));
     await vi.advanceTimersByTimeAsync(minute);
     driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
     await flush();
-    expect(logs('Queued chat message dropped')).toMatchObject([{ source: 'action', waitedMs: minute, reason: 'send_failed' }]);
+    // A refusal after hand-off does not prove the provider never admitted it (#5187).
+    expect(logs('Queued chat message outcome unknown')).toMatchObject([{ source: 'action', waitedMs: minute, reason: 'send_failed' }]);
+    expect(logs('Queued chat message dropped')).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('private');
   });
@@ -3201,30 +3408,37 @@ describe('ChatAgentRuntime', () => {
       })));
     });
 
-    it('records failed queue dispatch without claiming delivery or requeueing', async () => {
+    it('records a refused queue dispatch without claiming delivery, failure or requeueing', async () => {
       const { driver, runtime, ids } = await queuedRuntime();
       vi.spyOn(driver.last, 'send').mockRejectedValueOnce(new Error('send failed'));
       driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
-      expect(transcript.find((e) => e.type === 'queue_state' && (e.data as { transition?: { status: string } }).transition?.status === 'failed')).toMatchObject({ data: {
-        queuedMessageIds: ids.slice(1), transition: { messageIds: [ids[0]], status: 'failed' },
-      } });
-      // The failed one isn't put back; the session stays, so the rest can still be removed (#3103).
+      // Its outcome is unknown (#5187): neither delivered nor failed.
+      const statuses = transcript.filter((e) => e.type === 'queue_state').map((e) => (e.data as { transition?: { messageIds: string[]; status: string } }).transition)
+        .filter((t) => t?.messageIds.includes(ids[0])).map((t) => t?.status);
+      expect(statuses).not.toContain('failed');
+      expect(statuses).not.toContain('delivered');
+      // It isn't put back; the session stays, so the rest can still be removed (#3103).
       expect(runtime.getQueueState().queuedMessageIds).not.toContain(ids[0]);
       expect(runtime.getQueueState().queueRemovalSupported).toBe(true);
     });
 
-    it('keeps the session when a queued message fails to send, and sends the next one (#3103)', async () => {
+    it('keeps the session when a queued send is refused, and holds the next one behind it (#3103, #5187)', async () => {
       const { driver, runtime, ids } = await queuedRuntime();
       vi.spyOn(driver.last, 'send').mockRejectedValueOnce(new Error('send failed'));
       driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
       await flush();
       expect(transcript.some((e) => e.type === 'session_ended')).toBe(false);
       expect(transcript.some((e) => e.type === 'error' && (e.data as { fatal?: boolean }).fatal)).toBe(false);
-      expect(transcript.find((e) => e.type === 'notice' && (e.data as { code: string }).code === 'queued_send_failed')).toBeDefined();
-      // The next queued message goes out in place of the failed one.
-      expect(sentTexts(driver)).toEqual(['two']);
-      expect(runtime.getQueueState().queuedMessageIds).toEqual([ids[2]]);
+      // Not reported as failed: the provider may have it. The next item does not race it.
+      expect(transcript.find((e) => e.type === 'notice' && (e.data as { code: string }).code === 'queued_send_failed')).toBeUndefined();
+      expect(sentTexts(driver)).toEqual([]);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([ids[1], ids[2]]);
+      // A generic turn proves nothing about it: the rest stays held.
+      driver.last.emit({ type: 'turn_started', data: {} });
+      driver.last.emit({ type: 'turn_ended', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(sentTexts(driver)).toEqual([]);
     });
 
     it('a message queued as a turn ends waits behind the queue, not ahead of it (#3102)', async () => {
