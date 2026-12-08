@@ -1,5 +1,6 @@
 import { canonical } from '../../shared/canonical';
 import { evaluateGrant, type GrantAction, type GrantCallTarget } from '../../shared/agent-grants';
+import { HANDOFF_BY_HAND_REFUSED_MESSAGE, type HandoffByHandStage, type HandoffOfferStage } from '../../shared/handoff-stage-diagnostics';
 import { isDisposedAgent } from '../../shared/agent-helpers';
 import type { MobileHandoffCommand } from '../../shared/mobile-control';
 import type { DurableAgentConfig } from '../../shared/types';
@@ -13,6 +14,7 @@ import type { McpToolResult } from './clubhouse-mcp/types';
 import { withHandoffControlAuthority } from './handoff-control-authority';
 import * as host from './handoff-host';
 import { createReceivingHelperByHand } from './handoff-helper-by-hand';
+import { appLog } from './log-service';
 import { captureReadOnlyProjectWitness } from './read-only-agent-target-witness';
 import { agentAccess } from './free-agent-settings';
 
@@ -55,6 +57,7 @@ async function runSavedHandoffByHand(command: MobileHandoffCommand, controller: 
     if (project && !project.current() || !registration.isCurrent() || agentAccess(config, actor.projectPath) !== access
       || revision !== getAgentGrantRevision(agentId) || approvalVersion !== callApprovalVersion(agentId)) throw new Error('Handoff actor authority changed.');
   };
+  const diagnostic: { stage: HandoffByHandStage; offerStage?: HandoffOfferStage } = { stage: 'authority' };
   try {
     return await withHandoffControlAuthority(current, async () => {
       current();
@@ -97,30 +100,46 @@ async function runSavedHandoffByHand(command: MobileHandoffCommand, controller: 
       const create: host.HandoffHelperCreation = (project, helperName) => createReceivingHelperByHand({ agentId, projectPath: actor.projectPath, caller, grants,
         intent, owner, current, approve: check }, project, helperName);
       if (type === 'handoff.cancel') {
+        diagnostic.stage = 'approval';
         if (!await check('handoff.by_hand.cancel_handoff', intent, [{ action: 'agent.read', target: { kind: 'agent', agentId, relations: ['self'] } }], 'Cancel this saved agent’s outgoing handoff before apply starts.')) return handoffByHandResult({ code: 'handoff_refused' }, true);
+        diagnostic.stage = 'respond';
         const h = host.handoffHost();
         const record = await h.coordinator.cancel(command.id, host.localHandoffAgent(agentId), command.reason);
         current();
         return handoffByHandResult({ id: record.id, state: record.state, cancellation_pending: h.commands.list().some(c => c.id === record.id) });
       }
+      diagnostic.stage = 'resolve_target';
       originalTarget = await witness.resolveTarget();
+      diagnostic.stage = 'approval';
       if (!await witness.approved(action, originalTarget)) return handoffByHandResult({ code: 'handoff_refused' }, true);
       return withHandoffAgreementCall({ agentId, name, args: intent }, async () => {
-        if (type === 'handoff.offer') return handoffByHandResult(await host.offerCallerHandoff(agentId, { reference: command.to,
-          task: { title: command.task, brief: command.brief }, mode: command.mode, manifest: command.manifest }));
+        if (type === 'handoff.offer') {
+          diagnostic.stage = 'offer';
+          return handoffByHandResult(await host.offerCallerHandoff(agentId, { reference: command.to,
+            task: { title: command.task, brief: command.brief }, mode: command.mode, manifest: command.manifest },
+            (s) => { diagnostic.offerStage = s; }));
+        }
+        diagnostic.stage = 'respond_target';
         const target = command.target_agent === 'new_helper' ? await host.prepareNewHandoffHelper(agentId, command.id, command.target_project, create)
           : command.target_agent === undefined ? command.accept ? await host.defaultHandoffReceivingAgent(agentId, command.id, create) : undefined
             : await host.resolveHandoffTarget(command.target_agent);
         if (target && 'content' in target) return target;
         if (target && (!('agentId' in target) || target.machine !== host.localHandoffAgent(agentId).machine)) return handoffByHandResult({ code: 'handoff_refused' }, true);
         current();
+        diagnostic.stage = 'respond';
         return handoffByHandResult(await host.handoffHost().coordinator.respond(command.id, host.localHandoffAgent(agentId), command.accept,
           target && 'agentId' in target ? target : undefined, command.reason));
       }, witness);
     });
   } catch (error) {
+    // telemetry-exempt: bounded refusal stage is logged to local-only diag without error text or identifiers
     controller(); // Controller loss is an opaque transport refusal.
     if (error instanceof AwaitingHuman) return error.response;
+    appLog('core:handoff', 'warn', HANDOFF_BY_HAND_REFUSED_MESSAGE, {
+      meta: diagnostic.stage === 'offer' && diagnostic.offerStage
+        ? { stage: diagnostic.stage, offerStage: diagnostic.offerStage }
+        : { stage: diagnostic.stage },
+    });
     return handoffByHandResult({ code: 'handoff_refused' }, true);
   } finally { await registration.close(); }
 }
