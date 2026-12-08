@@ -210,6 +210,28 @@ beforeEach(() => {
   nowMs = 0;
 });
 
+describe('the voice speaks as the Dispatcher, never about it', () => {
+  const lines = [CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
+  it.each(lines)('%j names no Dispatcher or controller', (line) => {
+    expect(line).not.toMatch(/dispatcher|controller/i);
+  });
+  it('the interim line is a plain "Checking."', () => {
+    expect(CHECKING_LINE).toBe('Checking.');
+    expect(PROGRESS_LINES).toEqual({
+      reading: "Still checking. I'm reading files.",
+      searching: "Still checking. I'm searching.",
+      changing: "Still working. I'm making changes.",
+      running: "Still working. I'm running a command.",
+      fetching: "Still checking. I'm looking something up.",
+      helper: 'Still working. A helper is on it.',
+      working: 'Still working on it.',
+    });
+    expect(NO_ANSWER_LINE).toBe("I'm still working on it. You'll see the result in Clubhouse.");
+    expect(UNAVAILABLE_LINE).toBe("I can't do that right now. Check Clubhouse.");
+    expect(REVERTING_LINE).toBe("I'm restoring files right now. Ask again when that is done.");
+  });
+});
+
 describe('voice never answers an approval', () => {
   it.each([
     ['a permission on the chat agent', () => { chat.pending.pendingPermissionIds = ['perm-1']; }],

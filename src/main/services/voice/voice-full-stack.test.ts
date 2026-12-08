@@ -302,8 +302,10 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { instructions: string } };
     expect(body.session.instructions).toContain('You are Wren, the Clubhouse Dispatcher');
     expect(body.session.instructions).toContain('If they ask who you are, say you are Wren, their Dispatcher in Clubhouse.');
-    expect(body.session.instructions).toContain('Answer greetings and small talk yourself. Hand everything else to the Dispatcher');
-    expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that the Dispatcher did not give you.');
+    expect(body.session.instructions).toContain('Answer greetings and small talk yourself. Hand everything else over');
+    expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that the handed-over request did not give you.');
+    expect(body.session.instructions).toContain('never say you are checking with the Dispatcher, a controller or anyone else. While you wait, say only "Checking." or "Hold on."');
+    expect(body.session.instructions).toContain('delegate to the client: it answers, and you speak its answer briefly as your own.');
     expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
     expect(body.session.instructions).not.toMatch(/Navi|Juniper/);
 

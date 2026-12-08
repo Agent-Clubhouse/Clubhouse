@@ -104,7 +104,7 @@ export const GPT_LIVE_DESCRIPTOR: VoiceBackendInfo = Object.freeze({
   standbyPerMin: 0.02,
   pricingSource: 'https://openai.com/api/pricing/ (GPT-Live, read 2026-12-07)',
   standbyAfterS: 60,
-  delegationInstruction: 'For anything about their projects, agents or work, delegate to the client: the Dispatcher answers, and you speak its answer briefly.',
+  delegationInstruction: 'For anything about their projects, agents or work, delegate to the client: it answers, and you speak its answer briefly as your own.',
   // GPT-Live documents no way to speak with no delegation open (live-delegation and
   // live-conversations guides, read 2026-12-07).
   supportsAnnounce: false,
