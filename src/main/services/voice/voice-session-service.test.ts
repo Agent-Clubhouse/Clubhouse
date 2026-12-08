@@ -167,6 +167,7 @@ describe('startVoiceSession', () => {
       'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
       'Avoid repeated acknowledgments.',
       'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+      END_CALL_INSTRUCTION,
       CALL_GREETING_INSTRUCTION,
     ].join(' '));
     // Never the live-prompting template's default.
