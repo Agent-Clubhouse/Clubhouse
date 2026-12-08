@@ -188,7 +188,7 @@ function AutoSleepHookHarness({
   targetChat?: ReturnType<typeof createChatViewState>;
   projectPath?: string;
   onValue: (value: ReturnType<typeof useAutoSleep>) => void;
-}) {
+}): null {
   const value = useAutoSleep(target, targetChat, projectPath);
   useEffect(() => { onValue(value); });
   return null;
