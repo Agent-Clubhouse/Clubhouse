@@ -19,6 +19,17 @@ export const COSMIC_CONTRACT_VERSION = 'cosmic-v1-1208';
 export const INDICATOR_STATES = ['idle', 'think', 'listen', 'speak'] as const;
 export type IndicatorState = (typeof INDICATOR_STATES)[number];
 
+/** Contract §1 picture: a caller-supplied stable key and the local image (a data: or blob: URL). */
+export interface IndicatorPicture { cacheKey: string; source: string }
+
+/** The picture's URL and its palette cache key, whichever form it came in. Null if there is none. */
+export function resolvePicture(picture: IndicatorProps['picture'], hash: (url: string) => string | null): { url: string; key: string } | null {
+  if (!picture) return null;
+  if (typeof picture === 'string') { const key = hash(picture); return key ? { url: picture, key } : null; }
+  // A caller key is kept apart from hashed ones, so the two can never collide.
+  return picture.source && picture.cacheKey ? { url: picture.source, key: `k:${picture.cacheKey}` } : null;
+}
+
 /** What the call screen gives the indicator (contract §1). */
 export interface IndicatorProps {
   state: IndicatorState;
@@ -34,8 +45,13 @@ export interface IndicatorProps {
   approvalPending?: boolean;
   reducedMotion: boolean;
   highContrast?: boolean;
-  /** The locally cached profile picture, as a data: or blob: URL, or null. Never fetched from the network. */
-  picture: string | null;
+  /**
+   * The locally cached profile picture, as a data: or blob: URL, or null.
+   * Never fetched from the network. The contract's `{ cacheKey, source }`
+   * form lets a caller give a stable key (a file hash or mtime+size), so the
+   * picture isn't hashed to key the palette cache.
+   */
+  picture: string | IndicatorPicture | null;
   /** One or two letters shown when there is no picture. */
   initials?: string;
   /** The agent's colour: an AGENT_COLORS id or a #rrggbb hex. */
