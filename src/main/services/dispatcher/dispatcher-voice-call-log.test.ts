@@ -95,7 +95,7 @@ beforeEach(() => {
   summarize = vi.fn<CallSummarizer>(async () => ({ ok: true, text: 'Asked about checkout; the cart page is done and payment is next.' }));
   context = new VoiceCallContextQueue();
   postCard = vi.fn(async (_card: VoiceCallCard) => {});
-  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard, postContext: async call => { context.add(call); } });
+  _setCallLogDepsForTesting({ enabled: () => true, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
   _setVoiceCallLogDepsForTesting({ enabled: () => true });
 });
 
@@ -107,6 +107,16 @@ afterEach(() => {
 });
 
 describe('storing a call log', () => {
+  it('upkeep with a fresh queue never replays a historical call', async () => {
+    summarize.mockResolvedValueOnce({ ok: false, reason: 'unavailable', ran: false });
+    const stored = await storeCallLog(call());
+    await stored!.summary;
+    context = new VoiceCallContextQueue(); // A new app/chat runtime after restart.
+    await retryPendingCallSummaries([stored!.page], root);
+    expect(context.take()).toEqual([]);
+    expect(postCard).toHaveBeenLastCalledWith(expect.objectContaining({ page: stored!.page, state: 'written' }));
+  });
+
   it('queues one bounded redacted reference pointing to the actual saved page', async () => {
     summarize.mockResolvedValueOnce({ ok: true, text: `${BEARER} ${'topic '.repeat(500)}` });
     const stored = await storeCallLog(call({ turns: [{ speaker: 'person', at: '2026-12-07', text: 'long '.repeat(100_000) }] }));
@@ -124,7 +134,7 @@ describe('storing a call log', () => {
     summarize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const stored = await storeCallLog(call());
     const blocks = voiceCallBlocks(context.take());
-    expect(blocks[0].text).toContain('No summary available.');
+    expect(blocks[0].text).toContain('Summary not ready yet; read the saved transcript if you need it.');
     expect(blocks[0].text).toContain(stored!.page);
     finish({ ok: true, text: 'Late summary' });
     await stored!.summary;
@@ -137,6 +147,7 @@ describe('storing a call log', () => {
     await new Promise(resolve => setImmediate(resolve));
     const blocks = voiceCallBlocks(context.take());
     expect(blocks).toHaveLength(1);
+    expect(postCard).not.toHaveBeenCalled();
     expect(blocks[0].text).toContain('No saved transcript.');
     expect(blocks[0].text).toContain('Asked about checkout');
   });
@@ -665,7 +676,7 @@ describe('every way a call ends, including a crash', () => {
     let stop = startVoiceCallLog();
     await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));
     stop();
-    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: () => root, summarize, postCard, postContext: async call => { context.add(call); } });
+    _setCallLogDepsForTesting({ enabled: () => false, memoryRoot: () => root, summarize, postCard, postContext: async (call, updateOnly) => { context.add(call, updateOnly); } });
     fs.writeFileSync(journal(), JSON.stringify({ version: 1, call: { callId: 'x', startedAt: 'a', endedAt: 'b', turns: [{ speaker: 'person', at: 'a', text: 'hi' }] } }));
     stop = startVoiceCallLog();
     await vi.waitFor(() => expect(fs.existsSync(journal())).toBe(false));

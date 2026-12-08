@@ -1581,8 +1581,8 @@ export class ChatAgentRuntime implements AgentRuntime {
    * the next message from a person (voice-call-transcript.ts). Sends nothing
    * and starts no turn. In memory only.
    */
-  addVoiceCallContext(call: VoiceCallContext): void {
-    if (!this.ended) this.voiceTranscript.add(call);
+  addVoiceCallContext(call: VoiceCallContext, updateOnly = false): void {
+    if (!this.ended) this.voiceTranscript.add(call, updateOnly);
   }
 
   /**

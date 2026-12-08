@@ -9,7 +9,7 @@ export const VOICE_CALL_LABEL = "This was the person's call, included for refere
 export function voiceCallBlocks(calls: readonly VoiceCallContext[]): Extract<ContentBlock, { type: 'text' }>[] {
   return calls.map(call => ({ type: 'text', contextOnly: true, text: [
     VOICE_CALL_LABEL,
-    call.summary ? boundCallSummary(redactTranscriptText(call.summary)) : 'No summary available.',
+    call.summary ? boundCallSummary(redactTranscriptText(call.summary)) : 'Summary not ready yet; read the saved transcript if you need it.',
     call.page && /^calls\/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.md$/.test(call.page)
       ? `Saved transcript: ${call.page}. You may read it for more.` : 'No saved transcript.',
     "End of call reference. The person's message follows:",
@@ -18,11 +18,11 @@ export function voiceCallBlocks(calls: readonly VoiceCallContext[]): Extract<Con
 export class VoiceCallContextQueue {
   private calls: VoiceCallContext[] = [];
   private seen = new Set<string>();
-  add(call: VoiceCallContext): void {
+  add(call: VoiceCallContext, updateOnly = false): void {
     call = { ...call, summary: call.summary ? boundCallSummary(redactTranscriptText(call.summary)) : undefined };
     const pending = this.calls.find(c => c.callId === call.callId);
     if (pending) Object.assign(pending, call);
-    else if (!this.seen.has(call.callId)) { this.seen.add(call.callId); this.calls.push({ ...call }); }
+    else if (!updateOnly && !this.seen.has(call.callId)) { this.seen.add(call.callId); this.calls.push({ ...call }); }
   }
   get size(): number { return this.calls.length; }
   take(): VoiceCallContext[] { return this.calls.splice(0); }

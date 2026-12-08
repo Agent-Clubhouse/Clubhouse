@@ -65,7 +65,7 @@ export interface CallLogDeps {
   summarize: CallSummarizer;
   /** Show (or replace) a call's card in the Dispatcher chat. Display only. */
   postCard(card: VoiceCallCard): Promise<void>;
-  postContext(call: { callId: string; page?: string; summary?: string }): Promise<void>;
+  postContext(call: { callId: string; page?: string; summary?: string }, updateOnly?: boolean): Promise<void>;
 }
 
 const defaultSummarize: CallSummarizer = async (request) => {
@@ -90,11 +90,11 @@ const defaultPostCard = async (card: VoiceCallCard): Promise<void> => {
   await runtime.addNotice?.({ level: 'info', code: VOICE_CALL_CARD_CODE, message: callCardMessage(card), voiceCall: card });
 };
 
-const defaultPostContext: CallLogDeps['postContext'] = async (call) => {
+const defaultPostContext: CallLogDeps['postContext'] = async (call, updateOnly) => {
   const [{ getAgentRuntime }, { getDispatcherChatAgentId }] = await Promise.all([import('../agent-runtime'), import('./dispatcher-service')]);
   const chatId = getDispatcherChatAgentId();
   const runtime = chatId ? getAgentRuntime(chatId) : undefined;
-  if (runtime?.kind === 'chat') runtime.addVoiceCallContext?.(call);
+  if (runtime?.kind === 'chat') runtime.addVoiceCallContext?.(call, updateOnly);
 };
 
 const defaultDeps: CallLogDeps = { enabled: isVoiceEnabled, memoryRoot: () => undefined, summarize: defaultSummarize, postCard: defaultPostCard, postContext: defaultPostContext };
@@ -143,11 +143,6 @@ const inFlight = new Set<string>();
 /** Post a card; a chat that can't take it never stops the call log. */
 async function postCard(card: VoiceCallCard): Promise<void> {
   try {
-    await deps.postContext({ callId: card.callId, page: card.page || undefined, summary: card.summary });
-  } catch {
-    // Context cannot prevent saving or displaying the call log.
-  }
-  try {
     await deps.postCard(card);
   } catch (err) {
     // telemetry-exempt: the card is display only; the call log is stored either way
@@ -155,7 +150,16 @@ async function postCard(card: VoiceCallCard): Promise<void> {
   }
 }
 
-async function summarizeInto(page: string, log: CallLog, root: string | undefined): Promise<void> {
+/** Insert only from the call-end path; async results can only update pending context. */
+async function postContext(call: { callId: string; page?: string; summary?: string }, updateOnly = false): Promise<void> {
+  try {
+    await deps.postContext(call, updateOnly);
+  } catch {
+    // A missing chat runtime cannot prevent storing or displaying the call.
+  }
+}
+
+async function summarizeInto(page: string, log: CallLog, root: string | undefined, updateContext = false): Promise<void> {
   if (inFlight.has(page)) return;
   inFlight.add(page);
   try {
@@ -171,6 +175,8 @@ async function summarizeInto(page: string, log: CallLog, root: string | undefine
     if (!summary) appLog(NS, 'info', 'Voice call summary left pending', { meta: { reason: outcome.ok === false ? outcome.reason.slice(0, 80) : 'empty' } });
     // A refusal (no grant, the cap, no candidate, no sandbox) isn't a try; only a helper that ran and failed is.
     const state = await recordCallSummary(page, summary, root, { countAttempt: outcome.ok === false ? outcome.ran : true });
+    // Upkeep never injects historical calls, including after a restart.
+    if (updateContext && state === 'written' && summary) await postContext({ callId: log.callId, page, summary }, true);
     // The card that said "Summary pending" is replaced once there is something new to say.
     if (state === 'written' && summary) await postCard({ callId: log.callId, page, title: callTitle(log), state, summary: boundCallSummary(summary) });
     else if (state === 'unavailable') await postCard({ callId: log.callId, page, title: callTitle(log), state });
@@ -199,17 +205,18 @@ export async function storeCallLog(
     ({ page } = await writeCallLog(redacted, null, root));
   } catch (error) {
     // Preserve the journal for recovery. Still offer a bounded call reference;
-    // an empty page explicitly means no saved transcript, never a guessed path.
-    await postCard({ callId: redacted.callId, page: '', title: callTitle(redacted), state: 'pending' });
+    // No card is shown without a real saved page for View transcript.
+    await postContext({ callId: redacted.callId });
     void deps.summarize({ callId: redacted.callId, prompt: callSummaryPrompt(redacted) })
       .then(async outcome => {
         const summary = cleanSummary(outcome);
-        if (summary) await postCard({ callId: redacted.callId, page: '', title: callTitle(redacted), state: 'written', summary });
+        if (summary) await postContext({ callId: redacted.callId, summary }, true);
       }).catch((): void => undefined);
     throw error;
   }
+  await postContext({ callId: redacted.callId, page });
   await postCard({ callId: redacted.callId, page, title: callTitle(redacted), state: 'pending' });
-  const summary = summarizeInto(page, redacted, root).catch((err: unknown) => {
+  const summary = summarizeInto(page, redacted, root, true).catch((err: unknown) => {
     appLog(NS, 'warn', 'Voice call summary failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
   });
   return { page, summary };

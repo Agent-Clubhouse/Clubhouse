@@ -290,7 +290,7 @@ export interface AgentRuntime {
    * Queue or update a bounded call-end summary and saved transcript pointer.
    * Sends nothing; context accompanies the next eligible person's message.
    */
-  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }): void;
+  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }, updateOnly?: boolean): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 

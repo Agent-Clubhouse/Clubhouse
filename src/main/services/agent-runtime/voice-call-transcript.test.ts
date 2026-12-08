@@ -13,8 +13,16 @@ describe('call-end reference', () => {
     q.restore(calls);
     expect(q.take()).toEqual(calls);
   });
+  it('an async update cannot insert into a replacement runtime queue', () => {
+    const q = new VoiceCallContextQueue();
+    q.add({ callId: 'old', summary: 'Late result' }, true);
+    expect(q.take()).toEqual([]);
+    q.add({ callId: 'new', page: 'calls/new.md' });
+    q.add({ callId: 'new', summary: 'Ready' }, true);
+    expect(q.take()[0].summary).toBe('Ready');
+  });
   it('has explicit fallbacks and rejects an invalid pointer', () => {
-    expect(voiceCallBlocks([{ callId: 'a', page: 'calls/a.md' }])[0].text).toContain('No summary available.');
+    expect(voiceCallBlocks([{ callId: 'a', page: 'calls/a.md' }])[0].text).toContain('Summary not ready yet; read the saved transcript if you need it.');
     expect(voiceCallBlocks([{ callId: 'a', summary: 'Discussed work', page: '../bad' }])[0].text).toContain('No saved transcript.');
   });
   it('redacts summary text before model delivery', () => {
