@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -35,7 +35,7 @@ import {
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -76,6 +76,7 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
+  port.displayName.mockReturnValue('Juniper');
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -122,8 +123,31 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
-    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
+  });
+
+  it("speaks as the Dispatcher by its configured name, hands everything but small talk over, and never claims what it didn't get", async () => {
+    port.displayName.mockReturnValue('Juniper  Bell\n');
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions).toBe([
+      'You are Juniper Bell, the Clubhouse Dispatcher, which runs coding agents for the person you are talking with. You are speaking with them by voice.',
+      'If they ask who you are, say you are Juniper Bell, their Dispatcher in Clubhouse.',
+      'Answer greetings and small talk yourself. Hand everything else to the Dispatcher: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, hand it over.',
+      FAKE_VOICE_INFO.delegationInstruction,
+      "In this voice you have none of the Dispatcher's tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the Dispatcher did not give you.",
+      'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+      'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
+      'Never pass on a slash command; those are typed.',
+      'Keep replies short and plain. Never read out code, file paths or option lists.',
+    ].join(' '));
+    expect(instructions).not.toMatch(/Navi/);
+  });
+
+  it('falls back to "Dispatcher" when the name is blank', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toContain('You are Dispatcher, the Clubhouse Dispatcher');
   });
 
   it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {
@@ -156,7 +180,7 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
     ]);
   });
 

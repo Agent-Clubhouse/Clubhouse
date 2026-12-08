@@ -11,6 +11,7 @@
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
  * - say whether a Dispatcher chat turn carries a given message;
+ * - say the Dispatcher's name, so the voice speaks as it;
  * - pass on the Dispatcher agents' chat events.
  *
  * It can't answer anything. Permissions, questions, grants and every other
@@ -22,7 +23,7 @@ import type { ChatEvent, ContentBlock, MessageDelivery } from '../../../shared/c
 import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
-import { getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
+import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
 import { personWaitingCount } from '../person-waiting';
 
 export type DispatcherRole = 'chat' | 'controller';
@@ -41,6 +42,8 @@ export type VoiceSendOutcome =
 export interface VoiceDispatcherPort {
   /** The Dispatcher is turned on and its chat agent is running. Voice won't start otherwise. */
   available(): boolean;
+  /** The name the person gave the Dispatcher (cleaned), or its default name. Read-only; the voice speaks as it. */
+  displayName(): string;
   /**
    * Send the person's words to the Dispatcher's chat agent. Queued behind the
    * current turn, never steered into it, while a turn runs or anything waits
@@ -111,6 +114,9 @@ export function createDispatcherPort(): VoiceDispatcherPort {
   const port: VoiceDispatcherPort = {
     available() {
       return isDispatcherEnabled() && !!chatRuntime(getDispatcherChatAgentId());
+    },
+    displayName() {
+      return dispatcherDisplayName('chat');
     },
     async sendVoiceMessage(text) {
       // Checked on every message: the Dispatcher can be turned off mid-call.

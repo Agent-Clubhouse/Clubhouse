@@ -24,6 +24,7 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => ids.chat,
   getDispatcherAgentId: () => ids.coordinator,
   isDispatcherEnabled: () => ids.enabled,
+  dispatcherDisplayName: () => 'Juniper',
 }));
 const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
@@ -1204,6 +1205,10 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+  });
+
+  it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
+    expect(createDispatcherPort().displayName()).toBe('Juniper');
   });
 });
