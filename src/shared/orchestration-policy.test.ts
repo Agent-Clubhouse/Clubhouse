@@ -5,6 +5,8 @@ import {
   accessLevelOf,
   applyOrchestrationPatch,
   checkHelperLimit,
+  effectiveHelperRequestedAccess,
+  helperRequestedAccessFor,
   launchAccessFor,
   launchAccessForChatLevel,
   providerAccessLevel,
@@ -152,6 +154,9 @@ describe('orchestration policy', () => {
       // Copilot: any Free Agent Mode is --yolo; skip-all without it is --allow-all-tools.
       expect(ACCESS_LEVELS.map((l) => providerAccessLevel('copilot-cli', launchAccessFor(l)))).toEqual(['standard', 'bypass', 'bypass']);
       expect(providerAccessLevel('copilot-cli', { freeAgentMode: false, permissionMode: 'skip-all' })).toBe('auto');
+      // Antigravity: no Auto level; FAM off is always Ask first (standard), FAM on ranks as bypass.
+      expect(ACCESS_LEVELS.map((l) => providerAccessLevel('antigravity-cli', launchAccessFor(l)))).toEqual(['standard', 'bypass', 'bypass']);
+      expect(providerAccessLevel('antigravity-cli', { freeAgentMode: false, permissionMode: 'skip-all' })).toBe('standard');
       expect(providerAccessLevel('someday-cli', launchAccessFor('auto'))).toBe('bypass');
     });
 
@@ -297,6 +302,76 @@ describe('rankHelperLaunch', () => {
   it('ranks for the provider: Copilot under an Auto ceiling gets standard', () => {
     const launch = rankHelperLaunch(resolveHelperAccess(launchAccessFor('auto'), 'same', 'copilot-cli'), undefined, 'copilot-cli');
     expect(launch).toMatchObject({ freeAgentMode: false, permissionMode: 'auto', level: 'standard' });
+  });
+
+  describe('Antigravity mapping and canonical saved access reconciliation (#5260)', () => {
+    const fullParent = { ...launchAccessFor('bypass'), access: 'full_access' as const };
+    const autoParent = { ...launchAccessFor('auto'), access: 'auto' as const };
+
+    it('encodes every five-level Access value for requestedAccess', () => {
+      expect(helperRequestedAccessFor('plan')).toBe('plan');
+      expect(helperRequestedAccessFor('ask')).toBe('standard');
+      expect(helperRequestedAccessFor('auto_edit')).toBe('auto_edit');
+      expect(helperRequestedAccessFor('auto')).toBe('auto');
+      expect(helperRequestedAccessFor('full_access')).toBe('bypass');
+    });
+
+    it('prefers explicit canonical saved access over a lower stale requestedAccess while preserving legacy and clamped boundaries', () => {
+      // Pre-#5260 helper edited in UI to Full access while requestedAccess remained auto.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: true, requestedAccess: 'auto' })).toBe('bypass');
+      // Synced post-edit records keep the saved level.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: true, requestedAccess: 'bypass' })).toBe('bypass');
+      expect(effectiveHelperRequestedAccess({ access: 'plan', freeAgentMode: false, requestedAccess: 'plan' })).toBe('plan');
+      // Legacy helper without canonical access keeps requestedAccess (#2256).
+      expect(effectiveHelperRequestedAccess({ freeAgentMode: true, requestedAccess: 'auto' })).toBe('auto');
+      // Disagreed legacy toggle (older client turned freeAgentMode off) never escalates.
+      expect(effectiveHelperRequestedAccess({ access: 'full_access', freeAgentMode: false, requestedAccess: 'auto' })).toBe('auto');
+      // Provider-clamped creation (e.g. Copilot clamped auto -> ask) keeps requestedAccess for later routing.
+      expect(effectiveHelperRequestedAccess({ access: 'ask', freeAgentMode: false, requestedAccess: 'auto' })).toBe('auto');
+    });
+
+    it('preserves Full access on Antigravity within a Full access parent ceiling, and clamps under Auto or unsupported Auto requests', () => {
+      const fullResolved = resolveHelperAccess(fullParent, 'same', 'antigravity-cli');
+      expect(rankHelperLaunch(fullResolved, 'bypass', 'antigravity-cli')).toEqual({
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+        level: 'bypass',
+        access: 'full_access',
+        clamped: false,
+      });
+      // Unsupported Auto request on Antigravity lowers safely to standard / Ask first rather than escalating.
+      expect(rankHelperLaunch(fullResolved, 'auto', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'ask',
+        clamped: true,
+      });
+      // Retained explicit lower levels stay exact under a Full access parent.
+      expect(rankHelperLaunch(fullResolved, 'auto_edit', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'auto_edit',
+        clamped: false,
+      });
+      expect(rankHelperLaunch(fullResolved, 'plan', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'plan',
+        clamped: false,
+      });
+      // Under an Auto parent, Antigravity never exceeds the parent ceiling.
+      const autoResolved = resolveHelperAccess(autoParent, 'same', 'antigravity-cli');
+      expect(rankHelperLaunch(autoResolved, 'bypass', 'antigravity-cli')).toEqual({
+        freeAgentMode: false,
+        permissionMode: 'auto',
+        level: 'standard',
+        access: 'ask',
+        clamped: true,
+      });
+    });
   });
 });
 

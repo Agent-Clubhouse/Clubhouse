@@ -33,7 +33,7 @@ import { persist } from '../telemetry/persist';
 import { normalizeIdleSleep } from '../../shared/idle-sleep';
 import { setAgentIdleSleep } from './chat-idle-settings';
 import { assertAgentGitName, validateAgentGitName } from '../../shared/agent-name';
-import { helperAccessRequest, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
+import { helperAccessRequest, helperRequestedAccessFor, type HelperRequestedAccess, type OrchestrationPolicyConfig } from '../../shared/orchestration-policy';
 import { uncommittedPorcelain } from './clubhouse-owned-files';
 import {
   MAX_SESSION_CONFIG_BYTES,
@@ -2617,6 +2617,12 @@ async function updateDurableConfigInner(
       agent.access = level;
       if (legacyFreeAgentMode(level)) agent.freeAgentMode = true;
       else delete agent.freeAgentMode;
+      // A person editing a helper's Access makes it the canonical ceiling for future
+      // wakes and Auto reroutes, replacing any stale start_helper requestedAccess (#5260).
+      if (agent.parentAgentId) {
+        writtenFields.add('requestedAccess');
+        agent.requestedAccess = helperRequestedAccessFor(level);
+      }
     }
   }
   for (const key of ['sandbox', 'approvalPolicy'] as const) {
@@ -5616,9 +5622,9 @@ export interface HelperStartFields {
 
 /**
  * Record or clear the start_helper fields of a helper (#2227): the task it
- * has yet to receive and the access start asked for. Written only by the
- * helper tools, never through updateDurableConfig. A missing agent is a
- * no-op.
+ * has yet to receive and the access start asked for. A person's explicit Access
+ * edit in updateDurableConfig also keeps requestedAccess in sync (#5260). A
+ * missing agent is a no-op.
  */
 async function setHelperStartFieldsInner(projectPath: string, agentId: string, fields: HelperStartFields): Promise<void> {
   const { agents, agentsById } = await readAgentsEntry(projectPath);

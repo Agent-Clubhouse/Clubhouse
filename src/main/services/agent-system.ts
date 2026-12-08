@@ -56,6 +56,7 @@ import { resolveHelperLaunchSettings, syncOrchestrationGate } from './orchestrat
 import { findParent } from './helper-index';
 import { isHelperSpawning } from './helper-activity';
 import {
+  effectiveHelperRequestedAccess,
   isLowerAccess,
   launchAccessFor,
   providerAccessLevel,
@@ -320,8 +321,8 @@ async function capHelperLaunch(
     const parent = await findParent(projectPath, helper);
     if (!parent) throw new Error('Orchestrator not found');
     const resolved = await resolveHelperLaunchSettings(parent.projectPath, helper.parentAgentId, { helperProvider: providerId });
-    cap = rankHelperLaunch(resolved, helper.requestedAccess, providerId);
-    // The five-level ceiling (#3000): the orchestrator's live level, lowered to what start_helper asked.
+    cap = rankHelperLaunch(resolved, effectiveHelperRequestedAccess(helper), providerId);
+    // The five-level ceiling (#3000): the orchestrator's live level, lowered to the helper's effective access ceiling (#5260).
     ceilingAccess = cap.access;
   } catch (err) {
     // telemetry-exempt: fails safe to standard and is logged; the spawn goes on.

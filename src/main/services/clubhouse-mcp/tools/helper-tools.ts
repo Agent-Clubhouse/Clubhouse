@@ -79,7 +79,11 @@ import { HELPER_DIFFICULTIES, isHelperDifficulty, type HelperAutoView, type Help
 import {
   ACCESS_LEVELS,
   CROSS_PROJECT_OFF_MESSAGE,
+  effectiveHelperRequestedAccess,
+  fiveLevelOf,
   helperAccessRequest,
+  helperRequestedAccessFor,
+  providerAccessLevel,
   rankHelperLaunch,
   type HelperRequestedAccess,
   type HelperLaunch,
@@ -496,8 +500,7 @@ async function finishHelperStart(
     // asleep gets the task on its next wake, and no wake goes above the level.
     // Saved as the policy value when there is one, so an older Clubhouse after a rollback reads it (#3000).
     const request = requestedAccess ? helperAccessRequest(requestedAccess) : undefined;
-    const asked: HelperRequestedAccess | null = !request ? null
-      : request.access === 'plan' || request.access === 'auto_edit' ? request.access : request.legacy;
+    const asked: HelperRequestedAccess | null = request ? helperRequestedAccessFor(request.access) : null;
     await agentConfig.setHelperStartFields(helperPath, helperId, { pendingTask: task, requestedAccess: asked });
     const provider = config.orchestrator ?? orchestrator.orchestrator;
     const launch = await resolveLaunchFor(homePath, orchestrator.id, provider, requestedAccess);
@@ -550,8 +553,10 @@ async function finishHelperStart(
     taskTaken = false;
     result = 'started';
     clearHelperSpawning(helperId);
+    const actualLaunch = agentRegistry.get(helperId)?.launchAccess;
+    const effectiveLevel = actualLaunch ? providerAccessLevel(finalProvider, actualLaunch) : finalLaunch.level;
     appLog('core:mcp', 'info', 'start_helper: helper started', {
-      meta: { orchestratorId: orchestrator.id, helperId, access: finalLaunch.level },
+      meta: { orchestratorId: orchestrator.id, helperId, access: effectiveLevel },
     });
     const branch = config.branch ? ` on branch ${config.branch}` : '';
     // A model or CLI changed during creation clears the level.
@@ -1393,7 +1398,7 @@ export async function rerouteAutoHelperOnWake(options: {
         const parentPolicy = agentRegistry.get(parent.id)?.launchCap;
         if (hasExecutionPolicy(latest) || (parentPolicy && hasExecutionPolicy(parentPolicy))) {
           try {
-            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, latest.requestedAccess);
+            const launch = await resolveLaunchFor(parentProjectPath, parent.id, next.provider, effectiveHelperRequestedAccess(latest));
             const effectivePolicy = helperExecutionPolicy(latest, parentPolicy, launch.access);
             assertExecutionPolicy(next.provider, 'chat', effectivePolicy);
           } catch (err) {
@@ -1543,8 +1548,9 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
         sessionId = undefined;
       }
     }
-    // Never above what start_helper asked for. The access is the orchestrator's, from its project.
-    launch = await resolveLaunchFor(caller.projectPath, agentId, provider, helper.requestedAccess);
+    const latestHelper = (await agentConfig.getDurableConfig(helperPath, helper.id, { forLaunch: true })) ?? helper;
+    // Never above the helper's canonical access or its orchestrator's live ceiling (#5260).
+    launch = await resolveLaunchFor(caller.projectPath, agentId, provider, effectiveHelperRequestedAccess(latestHelper));
     if (helper.pendingTask) {
       // Taken off first so it is delivered once; put back if the spawn fails.
       await agentConfig.setHelperStartFields(helperPath, helper.id, { pendingTask: null });
@@ -1598,9 +1604,14 @@ async function wakeHelper(agentId: string, args: Record<string, unknown>): Promi
     // A wake that keeps the helper's existing choice reuses its earlier decision.
     recordHelperReuse({ helperId: helper.id, kind: resume ? 'resume' : 'wake' });
   }
-  appLog('core:mcp', 'info', 'wake_helper: helper woken', { meta: { agentId, helperId: helper.id, resume, access: launch.level, rerouted: reroute.rerouted } });
+  const actualLaunch = agentRegistry.get(helper.id)?.launchAccess;
+  const effectiveLevel = actualLaunch ? providerAccessLevel(provider, actualLaunch) : launch.level;
+  const effectiveAccess = actualLaunch ? fiveLevelOf(actualLaunch) : launch.access;
+  appLog('core:mcp', 'info', 'wake_helper: helper woken', {
+    meta: { agentId, helperId: helper.id, resume, access: effectiveLevel, accessLevel: effectiveAccess, rerouted: reroute.rerouted },
+  });
   return jsonResult({
-    helperId: helper.id, name: helper.name, status: 'running', resumed: resume, access: launch.level,
+    helperId: helper.id, name: helper.name, status: 'running', resumed: resume, access: effectiveLevel,
     ...(helper.pendingTask && { taskDelivered: true }),
     ...(reroute.rerouted && {
       rerouted: true,

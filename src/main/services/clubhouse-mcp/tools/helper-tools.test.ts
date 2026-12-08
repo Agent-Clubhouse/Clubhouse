@@ -1838,6 +1838,132 @@ describe('start_helper cli "auto" (#2671)', () => {
     expect(agents.get('helper_h')?.routing).toBeUndefined();
     expect(reservationSummary().held).toBe(0);
   });
+
+  it('preserves canonical saved Full access across Auto reroute to Antigravity and aligns launcher with wake receipt (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Synthetic pre-#5260 diverged state: person saved Full access while requestedAccess remained auto.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string; freeAgentMode?: boolean; permissionMode?: 'auto' | 'skip-all'; access?: 'plan' | 'ask' | 'auto_edit' | 'auto' | 'full_access' }) => {
+        running.add(params.agentId);
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, {
+          freeAgentMode: params.freeAgentMode === true,
+          permissionMode: params.permissionMode,
+          access: params.access,
+        });
+      });
+
+      const woke = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Resume on Antigravity' }));
+      expect(woke).toMatchObject({
+        helperId: 'helper_h',
+        status: 'running',
+        rerouted: true,
+        provider: 'antigravity-cli',
+        access: 'bypass',
+      });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        agentId: 'helper_h',
+        orchestrator: 'antigravity-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        permissionMode: 'skip-all',
+      }));
+    } finally { agyQuota = null; }
+  });
+
+  it('reports actual launcher access in wake_helper receipt, lowers unsupported Auto on Antigravity, and refuses incompatible retained sandbox (#5260)', async () => {
+    const now = Date.now();
+    setLiveAccess({ freeAgentMode: true, permissionMode: 'skip-all' });
+    agentRegistry.setUserLaunchAccess('orch', { freeAgentMode: true, permissionMode: 'skip-all', access: 'full_access' });
+    const creation = controllableCreation();
+    try {
+      await start({ task: 'Initial', access: 'auto' });
+      creation.ready('helper_h');
+      await _settleHelperStartsForTesting();
+      running.delete('helper_h');
+      expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
+
+      // Canonical Auto (unsupported on Antigravity) lowers safely to standard / Ask first.
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      });
+      modelLists.set('antigravity-cli', live([['default', []]]));
+      agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
+      await noteProviderFailure('claude-code', 'quota');
+      await noteProviderFailure('codex-cli', 'quota');
+      mockSpawnAgent.mockClear();
+
+      const wokeAuto = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Auto reroute' }));
+      expect(wokeAuto).toMatchObject({ rerouted: true, provider: 'antigravity-cli', access: 'standard' });
+      expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
+        orchestrator: 'antigravity-cli',
+        access: 'ask',
+        freeAgentMode: false,
+        permissionMode: 'auto',
+      }));
+
+      // If spawnAgent clamps the effective launch in agentRegistry, wake_helper reports the actual launcher level.
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+      });
+      mockSpawnAgent.mockClear();
+      mockSpawnAgent.mockImplementationOnce(async (params: { agentId: string }) => {
+        running.add(params.agentId);
+        agentRegistry.register(params.agentId, { projectPath: PROJECT, orchestrator: 'antigravity-cli', runtime: 'chat' });
+        agentRegistry.setLaunchCap(params.agentId, { freeAgentMode: false, permissionMode: 'auto', access: 'ask' });
+      });
+      const wokeClamped = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Clamped at spawn' }));
+      expect(wokeClamped).toMatchObject({ status: 'running', access: 'standard' });
+
+      // Retained explicit Codex sandbox blocks Auto reroute onto Antigravity (execution_policy_incompatible).
+      running.delete('helper_h');
+      agentRegistry.untrack('helper_h');
+      agents.set('helper_h', {
+        ...agents.get('helper_h')!,
+        orchestrator: 'codex-cli',
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'bypass',
+        sandbox: 'workspace-write',
+      });
+      const outcome = await rerouteAutoHelperOnWake({
+        helperPath: PROJECT,
+        helper: structuredClone(agents.get('helper_h')!),
+        parentProjectPath: PROJECT,
+        parent: agents.get('orch')!,
+      });
+      expect(outcome).toEqual({ rerouted: false });
+      expect(agents.get('helper_h')?.orchestrator).toBe('codex-cli');
+    } finally { agyQuota = null; }
+  });
 });
 
 describe('start_helper re-checks at spawn time', () => {

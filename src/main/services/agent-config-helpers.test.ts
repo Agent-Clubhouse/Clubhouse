@@ -570,6 +570,83 @@ describe('start_helper fields (#2227)', () => {
     expect(onDisk('durable_2_help')?.requestedAccess).toBe('standard');
   });
 
+  it('keeps helper requestedAccess in sync with canonical saved access across save, readback and restart-equivalent reload (#5260)', async () => {
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposable: true,
+        access: 'auto',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+        sandbox: 'workspace-write',
+      }),
+    ]);
+
+    // Person raises helper Access to Full access (preserving retained explicit sandbox).
+    await updateDurableConfig(PROJECT_PATH, 'durable_2_help', { access: 'full_access' });
+    await flushAllAgentConfigs();
+    expect(await getDurableConfig(PROJECT_PATH, 'durable_2_help')).toMatchObject({
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+      sandbox: 'workspace-write',
+    });
+
+    // Restart-equivalent cold read from disk preserves the synced canonical state.
+    clearAgentConfigCache();
+    expect(await getDurableConfig(PROJECT_PATH, 'durable_2_help', { forLaunch: true })).toMatchObject({
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+      sandbox: 'workspace-write',
+    });
+
+    // Person lowers helper Access to Auto-accept edits, then Plan.
+    await updateDurableConfig(PROJECT_PATH, 'durable_2_help', { access: 'auto_edit' });
+    await flushAllAgentConfigs();
+    clearAgentConfigCache();
+    const afterAutoEdit = await getDurableConfig(PROJECT_PATH, 'durable_2_help', { forLaunch: true });
+    expect(afterAutoEdit).toMatchObject({ access: 'auto_edit', requestedAccess: 'auto_edit', sandbox: 'workspace-write' });
+    expect(afterAutoEdit?.freeAgentMode).toBeUndefined();
+
+    await updateDurableConfig(PROJECT_PATH, 'durable_2_help', { access: 'plan' });
+    await flushAllAgentConfigs();
+    clearAgentConfigCache();
+    const afterPlan = await getDurableConfig(PROJECT_PATH, 'durable_2_help', { forLaunch: true });
+    expect(afterPlan).toMatchObject({ access: 'plan', requestedAccess: 'plan', sandbox: 'workspace-write' });
+    expect(afterPlan?.freeAgentMode).toBeUndefined();
+
+    // Re-saving Full access on a pre-#5260 diverged record heals stale requestedAccess.
+    seed([
+      agent('durable_1_orch'),
+      agent('durable_2_help', {
+        parentAgentId: 'durable_1_orch',
+        disposable: true,
+        access: 'full_access',
+        freeAgentMode: true,
+        requestedAccess: 'auto',
+      }),
+    ]);
+    clearAgentConfigCache();
+    await updateDurableConfig(PROJECT_PATH, 'durable_2_help', { access: 'full_access' });
+    await flushAllAgentConfigs();
+    clearAgentConfigCache();
+    expect(await getDurableConfig(PROJECT_PATH, 'durable_2_help', { forLaunch: true })).toMatchObject({
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+    });
+
+    // Absence control: editing Access on a non-helper does not synthesize requestedAccess.
+    await updateDurableConfig(PROJECT_PATH, 'durable_1_orch', { access: 'full_access' });
+    await flushAllAgentConfigs();
+    clearAgentConfigCache();
+    const nonHelper = await getDurableConfig(PROJECT_PATH, 'durable_1_orch', { forLaunch: true });
+    expect(nonHelper).toMatchObject({ access: 'full_access', freeAgentMode: true });
+    expect(nonHelper).not.toHaveProperty('requestedAccess');
+  });
+
   it('clears both when the helper is released with setParentAgent', async () => {
     await setHelperStartFields(PROJECT_PATH, 'durable_2_help', { pendingTask: 'Fix it', requestedAccess: 'auto' });
     await setParentAgent(PROJECT_PATH, 'durable_2_help', null);
