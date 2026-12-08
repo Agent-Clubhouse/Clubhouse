@@ -235,7 +235,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/DispatcherConnectedAgents.tsx","sha256":"615438cf61521112cee8c74880608bbca1e08d5f6e98079cfcba604666f83e0b"},
     {"file":"src/renderer/features/settings/DispatcherLeadSection.tsx","sha256":"1e814dd902225afeca0dfac644b2995fa062697d07784d5ef1a73d70fc988540"},
     {"file":"src/renderer/features/settings/DispatcherSettingsView.tsx","sha256":"860d2d887ea2761a2c9eac1e93c8571add96b8ed558bdb0fa58a422de75130cf"},
-    {"file":"src/renderer/features/settings/DispatcherVoiceSection.tsx","sha256":"c92e10b919e68fc623f0a9c72459927adddb3a69b142346fb1fcf10c371f73c6"},
+    {"file":"src/renderer/features/settings/DispatcherVoiceSection.tsx","sha256":"45ebb8020c3266190bb8b5c2992dde751e17241c920e97349629e28815b9b5d6"},
     {"file":"src/renderer/features/settings/DisplaySettingsView.tsx","sha256":"0110984023c1d417d6fe15d5dfba33d41b331ff5a677efd5ad2ec0be0dd81188"},
     {"file":"src/renderer/features/settings/EditorSettingsView.tsx","sha256":"b1d4581e9ad0f1ddf9bcfeadb1907124ff5923cae14af49d39ebbff7983f77e8"},
     {"file":"src/renderer/features/settings/ExperimentalSettingsView.tsx","sha256":"a6ad3576ec5c4a9719fd0e459e24366e374ab9e031366d2e036d88780705c6f0"},

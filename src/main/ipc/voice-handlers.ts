@@ -273,7 +273,11 @@ export function registerVoiceHandlers(): void {
   ));
   // Takes no argument: the renderer can only say it was accepted, for the text this build shows.
   ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
-    async (): Promise<void> => { await (await import('../services/voice/disclosure')).acceptVoiceDisclosure(); },
+    async (): Promise<void> => {
+      // With Voice off nothing is written: the disclosure is accepted once Voice is on.
+      if (!isVoiceEnabled()) return;
+      await (await import('../services/voice/disclosure')).acceptVoiceDisclosure();
+    },
     IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
   ipcMain.handle(IPC.VOICE.GET_SETTINGS, withHostSender(

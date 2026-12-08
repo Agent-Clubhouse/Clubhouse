@@ -202,6 +202,19 @@ describe('DispatcherVoiceSection', () => {
     expect(useUIStore.getState().settingsSubPage).toBe('experimental');
   });
 
+  it('when the flag is off, the provider and voice cannot be changed', async () => {
+    getSettings.mockResolvedValue(ready({ enabled: false }));
+    render(<DispatcherVoiceSection name="Navi" />);
+    await screen.findByTestId('voice-unavailable');
+    expect(screen.getByRole('radio')).toBeDisabled();
+    const pearl = screen.getByRole('option', { name: /^pearl/ });
+    expect(pearl).toHaveAttribute('aria-disabled', 'true');
+    saveChoice.mockClear();
+    fireEvent.click(pearl);
+    fireEvent.keyDown(pearl, { key: 'Enter' });
+    expect(saveChoice).not.toHaveBeenCalled();
+  });
+
   it('when the key is missing, gives the setup steps and Check again re-reads', async () => {
     getSettings.mockResolvedValueOnce(ready({}, { key: 'missing' })).mockResolvedValue(ready());
     checkKeyAgain.mockResolvedValue(undefined);

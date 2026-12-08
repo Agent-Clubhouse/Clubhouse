@@ -64,6 +64,8 @@ export function voiceSettingsState(): VoiceSettingsState {
  * next session: a session's voice is fixed once it starts.
  */
 export async function saveVoiceSettingsChoice(update: VoiceChoiceUpdate): Promise<VoiceSettingsState> {
+  // With Voice off nothing is written: the choice waits until the person turns it on.
+  if (!isVoiceEnabled()) throw new Error('Voice is turned off in Experimental settings.');
   const backend = AVAILABLE.find((b) => b.info.id === update.provider);
   if (!backend) throw new Error('That voice provider is not available.');
   if (update.voice !== undefined && !backend.info.voices.some((v) => v.id === update.voice)) {
