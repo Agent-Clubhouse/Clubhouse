@@ -154,6 +154,23 @@ describe('storing a call log', () => {
     for (let i = 0; i < 400; i++) expect(all).toContain(`turn ${i} `);
   });
 
+  it('keeps every word the person said, fillers and backchannels included, in the page and the summary input', async () => {
+    const spoken = ['Mm-hmm.', 'okay', 'Uh, yeah. Um, so like, the checkout?', 'Hmm.', 'OK OK.'];
+    const recorder = new CallTranscriptRecorder('voice_session_verbatim');
+    for (const [i, words] of spoken.entries()) {
+      recorder.onEvent({ type: 'speech_started' });
+      recorder.onEvent({ type: 'transcript', speaker: 'person', delta: words });
+      recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: `Reply ${i}.` });
+    }
+    const stored = await storeCallLog(recorder.end('stopped')!);
+    await stored!.summary;
+    const page = parseCallLogPage(readPage(stored!.page))!;
+    const personLines = page.transcript.split('\n').filter((l) => l.includes('] Person: '));
+    expect(personLines.map((l) => l.slice(l.indexOf('] Person: ') + '] Person: '.length))).toEqual(spoken);
+    const prompt = summarize.mock.calls[0][0].prompt;
+    for (const words of spoken) expect(prompt).toContain(`Person: ${words}\n`);
+  });
+
   it('stores nothing for a call where nothing was said', async () => {
     expect(await storeCallLog(call({ turns: [] }))).toBeNull();
     expect(pagesUnder(root)).toEqual([]);
