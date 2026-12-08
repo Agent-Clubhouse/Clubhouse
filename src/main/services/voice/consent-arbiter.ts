@@ -12,8 +12,8 @@
  * finished being spoken, and the echo guard).
  *
  * - Listening is bound to the line that carried the question: it starts only
- *   once the voice's own transcript has said the question's closing words
- *   (QUESTION_CLOSE), and anything the voice says after them ends it. A later
+ *   once the voice's own transcript has said the whole question, word for
+ *   word (punctuation aside), and anything the voice says after it ends it. A later
  *   "want me to deploy?" from the voice can't have its yes taken for this.
  * - An answer counts only if it starts after the line's estimated playback
  *   end (its length at SPOKEN_CHARS_PER_SECOND from its first word, and at
@@ -53,8 +53,6 @@ export const LISTEN_WINDOW_MS = 20_000;
 export const INPUT_SETTLE_MS = 2_000;
 /** A yes is acted on only after this long with no more words from the person ("Yeah… actually wait"). */
 export const CONFIRM_GRACE_MS = 1_500;
-/** The question ends with these words; listening starts only once the voice has said them. */
-export const QUESTION_CLOSE = 'should i allow it';
 /** A slow speaking rate, for when the line's audio has finished playing (transcript text can run ahead of it). */
 export const SPOKEN_CHARS_PER_SECOND = 12;
 const VOICED_MAX_CHARS = 4_000;
@@ -65,12 +63,17 @@ const UTTERANCE_MAX_WORDS = 12;
 
 export type ConsentVerdict = 'yes' | 'no' | 'other';
 
-/** Clear affirmatives, as word sequences. */
+/** A yes needs one of these (word sequences). */
 export const AFFIRMATIVE_PHRASES: readonly string[] = [
-  'yes', 'yeah', 'yep', 'yup', 'yea', 'ya', 'sure', 'ok', 'okay', 'alright', 'all right', 'go ahead', 'do it',
-  'approve', 'approve it', 'approved', 'allow', 'allow it', 'sounds good', 'that sounds good', "that's fine", 'thats fine',
+  'yes', 'yeah', 'yep', 'yup', 'yes please', 'go ahead', 'allow', 'allow it', 'approve', 'approve it', 'do it', 'run it', 'proceed',
+];
+/**
+ * Words that may come with one of those, and are never consent on their own:
+ * "okay, go ahead" is a yes; "okay" or "sure" alone is not.
+ */
+export const COMPANION_PHRASES: readonly string[] = [
+  'ok', 'okay', 'alright', 'all right', 'sure', 'fine', 'correct', 'sounds good', 'that sounds good', "that's fine", 'thats fine',
   'that is fine', "that's good", 'please do', 'go for it', 'absolutely', 'definitely', 'of course', 'sure thing',
-  'yes please', "let's do it", 'lets do it', 'run it', 'fine', 'correct', 'affirmative', 'proceed',
 ];
 /** Words that may come with an affirmative and change nothing. */
 export const FILLER_WORDS: readonly string[] = ['please', 'thanks', 'thank', 'you', 'just', 'then', 'so', 'oh', 'great', 'perfect', 'cool', 'good', 'totally', 'that', 'it', 'is'];
@@ -80,6 +83,9 @@ export const NEGATION_OR_HEDGE: readonly string[] = [
   'nevermind', 'hmm', 'hm', 'hmmm', 'um', 'uh', 'er', 'maybe', 'perhaps', 'what', 'why', 'how', 'which', 'who', 'but',
   'later', 'deny', 'reject', 'unsure', 'actually', 'if', 'unless', 'instead', 'except', 'without', 'only', 'first',
 ];
+/** A no counts as only an answer (and isn't passed on) when it is this short and made only of negations and fillers. */
+export const PURE_NO_MAX_WORDS = 4;
+const NO_FILLER = new Set(['please', 'thanks', 'thank', 'you', 'just', 'thats', "that's", 'it', 'yet', 'now', 'for', 'oh', 'okay', 'ok', 'sorry']);
 
 function words(text: string): string[] {
   return text.normalize('NFKC').toLowerCase().replace(/[‘’ʼ]/g, "'")
@@ -88,6 +94,7 @@ function words(text: string): string[] {
 
 const phrases = (list: readonly string[]) => list.map((p) => p.split(' ')).sort((a, b) => b.length - a.length);
 const AFFIRM = phrases(AFFIRMATIVE_PHRASES);
+const COMPANION = phrases(COMPANION_PHRASES);
 const HEDGE = phrases(NEGATION_OR_HEDGE);
 const FILLER = new Set(FILLER_WORDS);
 
@@ -113,11 +120,29 @@ export function classifyConsent(text: string): ConsentVerdict {
   let affirmed = false;
   for (let i = 0; i < ws.length;) {
     const phrase = AFFIRM.find((p) => matchAt(ws, i, p));
-    if (phrase) { affirmed = true; i += phrase.length; continue; }
+    const companion = COMPANION.find((p) => matchAt(ws, i, p));
+    // The longer match wins, so "go for it" is a companion and "yes please" a yes.
+    if (phrase && (!companion || phrase.length >= companion.length)) { affirmed = true; i += phrase.length; continue; }
+    if (companion) { i += companion.length; continue; }
     if (FILLER.has(wordAt(ws, i) ?? '')) { i++; continue; }
     return 'other';
   }
   return affirmed ? 'yes' : 'other';
+}
+
+/** A short no made only of negations and fillers ("no", "not yet", "no thanks"): an answer and nothing else. */
+export function isPureNo(text: string): boolean {
+  if (classifyConsent(text) !== 'no') return false;
+  const ws = words(text).filter((w) => w !== '?');
+  if (ws.length === 0 || ws.length > PURE_NO_MAX_WORDS) return false;
+  for (let i = 0; i < ws.length;) {
+    const hedge = HEDGE.find((p) => matchAt(ws, i, p));
+    if (hedge) { i += hedge.length; continue; }
+    const w = wordAt(ws, i) ?? '';
+    if (NO_FILLER.has(w) || w.endsWith("n't")) { i++; continue; }
+    return false;
+  }
+  return true;
 }
 
 /** The gate, as the arbiter uses it. Tests may stand in; production uses the real one. */
@@ -363,7 +388,8 @@ export class ConsentArbiter {
       a.phase = 'voicing';
       a.firstVoicedAt ??= at;
       a.voiced = `${a.voiced}${delta}`.slice(-VOICED_MAX_CHARS);
-      if (plain(a.voiced).endsWith(QUESTION_CLOSE)) {
+      // The whole question, as Clubhouse wrote it, must have been said: its action and its closing words.
+      if (plain(a.voiced).endsWith(plain(a.item.question))) {
         a.phase = 'listening';
         a.questionEndAt = at;
         const playback = a.firstVoicedAt + (a.voiced.length * 1000) / SPOKEN_CHARS_PER_SECOND;
@@ -413,7 +439,8 @@ export class ConsentArbiter {
     if (this.now() - a.answerFrom > LISTEN_WINDOW_MS) return;
     const verdict = classifyConsent(u.text);
     if (verdict === 'other') return;
-    this.answerTaken = true;
+    // Only a short, pure answer is held back from the Dispatcher; anything more is passed on as the person said it.
+    this.answerTaken = verdict === 'yes' || isPureNo(u.text);
     a.declined = true; // answered: never asked again on this call, whatever comes of it
     this.remember(a);
     if (verdict === 'no') {

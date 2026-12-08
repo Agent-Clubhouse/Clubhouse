@@ -76,18 +76,51 @@ export type VoiceApprovalOutcome = 'approved' | 'stale' | 'off';
  */
 export type VoiceApprovalKind = 'command' | 'edit';
 const CLAUDE_EDIT_TOOLS: ReadonlySet<string> = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+/** Characters a spoken line can't carry faithfully. A command with any of them is tap-only. */
+const UNSPEAKABLE = /[`*_|<>{}[\]\r\n\\$;&]/;
+/** What a project-relative path may contain to be read out as it is. */
+const SPEAKABLE_PATH = /^[A-Za-z0-9 ._/-]+$/;
 
 function inputOf(r: PendingPermissionRequest): Record<string, unknown> {
   return r.rawInput && typeof r.rawInput === 'object' && !Array.isArray(r.rawInput) ? r.rawInput as Record<string, unknown> : {};
 }
 
-/** A command that can be said in full: a string, short and speakable. */
+/** A command that can be said in full, exactly: one short line, nothing stripped, nothing redacted. */
 function speakableCommand(value: unknown): string | null {
-  return typeof value === 'string' ? spokenDetail(value) : null;
+  if (typeof value !== 'string') return null;
+  const command = value.trim();
+  if (!command || command.length > SPOKEN_DETAIL_MAX || UNSPEAKABLE.test(command)) return null;
+  if (redactSecretValues(command) !== command) return null;
+  return command;
 }
 
-/** What kind of request this is, or why it is tap-only. */
-export function voiceApprovalKind(r: PendingPermissionRequest): { kind: VoiceApprovalKind } | { tapOnly: string } {
+/**
+ * A file inside one of the agent's roots (its working directory, worktree or
+ * project), as a project-relative path that can be read out as it is. Null
+ * when it is outside them all, a dotfile or under a dot directory (.git
+ * included), or can't be said.
+ */
+function speakableEditPath(file: string, cwd: string | undefined, roots: readonly string[]): string | null {
+  const absolute = path.resolve(cwd ?? '/', file);
+  for (const root of roots) {
+    const rel = path.relative(path.resolve(root), absolute);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const parts = rel.split(path.sep);
+    if (parts.some((part) => part.startsWith('.'))) return null;
+    const spoken = parts.join('/');
+    return spoken.length <= SPOKEN_DETAIL_MAX && SPEAKABLE_PATH.test(spoken) ? spoken : null;
+  }
+  return null;
+}
+
+export type VoiceApprovalShape = { kind: VoiceApprovalKind; spoken: string | null } | { tapOnly: string };
+
+/**
+ * What kind of request this is, with what is said about it, or why it is
+ * tap-only. `roots` are the asking agent's directories (worktree, project);
+ * the request's own working directory counts too.
+ */
+export function voiceApprovalKind(r: PendingPermissionRequest, roots: readonly string[] = []): VoiceApprovalShape {
   if (!allowOnce(r.options)) return { tapOnly: 'no allow-once option' };
   if (r.reason?.keptInFullAccess) return { tapOnly: 'provider check kept in full access' };
   const input = inputOf(r);
@@ -96,22 +129,27 @@ export function voiceApprovalKind(r: PendingPermissionRequest): { kind: VoiceApp
     case 'claude-code':
       if (tool === 'Bash') {
         if (input.dangerouslyDisableSandbox !== undefined || r.reason?.type === 'sandboxOverride') return { tapOnly: 'runs outside the sandbox' };
-        return speakableCommand(input.command) ? { kind: 'command' } : { tapOnly: 'command too long or not speakable' };
+        const command = speakableCommand(input.command);
+        return command ? { kind: 'command', spoken: command } : { tapOnly: 'command too long or not speakable' };
       }
       if (CLAUDE_EDIT_TOOLS.has(tool)) {
         const file = str(input.file_path) ?? str(input.notebook_path);
-        return file && spokenDetail(path.basename(file)) ? { kind: 'edit' } : { tapOnly: 'no speakable file' };
+        const allRoots = [...(r.cwd ? [r.cwd] : []), ...roots];
+        const spoken = file ? speakableEditPath(file, r.cwd, allRoots) : null;
+        return spoken ? { kind: 'edit', spoken } : { tapOnly: 'outside the project, a dotfile, or not speakable' };
       }
       return { tapOnly: 'not a plain command run or file edit' };
     case 'codex-cli':
       if (tool === 'commandExecution') {
         if (input.networkApprovalContext !== undefined && input.networkApprovalContext !== null) return { tapOnly: 'network access' };
         if (Array.isArray(input.proposedNetworkPolicyAmendments) && input.proposedNetworkPolicyAmendments.length > 0) return { tapOnly: 'network access' };
+        if (input.environmentId !== undefined && input.environmentId !== null) return { tapOnly: 'runs in another environment' };
         if (input.kind !== undefined && input.kind !== 'command') return { tapOnly: 'not a plain command' };
-        return speakableCommand(input.command) ? { kind: 'command' } : { tapOnly: 'command too long or not speakable' };
+        const command = speakableCommand(input.command);
+        return command ? { kind: 'command', spoken: command } : { tapOnly: 'command too long or not speakable' };
       }
       // A grantRoot widens where the change may write.
-      if (tool === 'fileChange') return r.rawInput === undefined ? { kind: 'edit' } : { tapOnly: 'widens file access' };
+      if (tool === 'fileChange') return r.rawInput === undefined ? { kind: 'edit', spoken: null } : { tapOnly: 'widens file access' };
       return { tapOnly: 'not a plain command run or file edit' };
     default:
       return { tapOnly: 'CLI not on the voice list' };
@@ -119,9 +157,9 @@ export function voiceApprovalKind(r: PendingPermissionRequest): { kind: VoiceApp
 }
 
 /** Why a pending request is tap-only, or null when voice may ask about it. */
-export function voiceIneligibility(runtimeIsChat: boolean, request: PendingPermissionRequest): string | null {
+export function voiceIneligibility(runtimeIsChat: boolean, request: PendingPermissionRequest, roots: readonly string[] = []): string | null {
   if (!runtimeIsChat) return 'not a chat runtime';
-  const kind = voiceApprovalKind(request);
+  const kind = voiceApprovalKind(request, roots);
   return 'tapOnly' in kind ? kind.tapOnly : null;
 }
 
@@ -158,15 +196,19 @@ function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-/** What will happen, in a few words: "run npm test", "edit index.ts". Only for an eligible request. */
-function actionOf(r: PendingPermissionRequest): string {
-  const input = inputOf(r);
-  const command = speakableCommand(input.command);
-  if (command) return `run "${command}"`;
-  const file = str(input.file_path) ?? str(input.notebook_path);
-  const name = file ? spokenDetail(path.basename(file)) : null;
-  if (name) return `${r.toolName === 'Write' ? 'write' : 'edit'} ${name}`;
-  return 'apply file changes';
+/** What will happen, in a few words: "run npm test", "edit src/index.ts". Only for an eligible request. */
+function actionOf(r: PendingPermissionRequest, roots: readonly string[]): string {
+  const shape = voiceApprovalKind(r, roots);
+  if ('tapOnly' in shape) return 'do something';
+  if (shape.kind === 'command') return `run ${shape.spoken ?? 'a command'}`;
+  if (!shape.spoken) return 'apply file changes';
+  return `${r.toolName === 'Write' ? 'write' : 'edit'} ${shape.spoken}`;
+}
+
+/** The asking agent's own directories: its worktree and its project. */
+function agentRoots(agentId: string): string[] {
+  const known = knownAgent(agentId);
+  return [known?.worktreePath, known?.targetProjectPath, known?.projectPath].filter((p): p is string => typeof p === 'string' && p.length > 0);
 }
 
 function agentLabel(agentId: string): { who: string; project?: string } {
@@ -189,7 +231,7 @@ function agentLabel(agentId: string): { who: string; project?: string } {
 /** The one explicit question, built by the app from the request. */
 export function voiceApprovalQuestion(agentId: string, r: PendingPermissionRequest): string {
   const { who, project } = agentLabel(agentId);
-  return `${who} wants to ${actionOf(r)}${project ? ` in ${project}` : ''}. Should I allow it?`;
+  return `${who} wants to ${actionOf(r, agentRoots(agentId))}${project ? ` in ${project}` : ''}. Should I allow it?`;
 }
 
 function voiceFlagOn(): boolean {
@@ -227,8 +269,9 @@ export function listVoiceApprovals(): VoiceApprovalItem[] {
   if (!voiceFlagOn() || openCalls.size === 0) return [];
   const items: VoiceApprovalItem[] = [];
   for (const runtime of chatRuntimes()) {
+    const roots = agentRoots(runtime.agentId);
     for (const request of runtime.listPendingPermissions()) {
-      if (voiceIneligibility(true, request) !== null) continue;
+      if (voiceIneligibility(true, request, roots) !== null) continue;
       items.push({
         agentId: runtime.agentId,
         requestId: request.requestId,

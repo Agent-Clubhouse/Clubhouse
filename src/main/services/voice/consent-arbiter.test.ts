@@ -9,7 +9,7 @@ vi.mock('../voice-approval-gate', () => ({
 import type { VoiceApprovalItem } from '../voice-approval-gate';
 import {
   ALLOWED_LINE, CONFIRM_GRACE_MS, ConsentArbiter, INPUT_SETTLE_MS, LEAVE_LINE, LISTEN_WINDOW_MS, OUTPUT_QUIET_MS, REMIND_LINE,
-  SPOKEN_CHARS_PER_SECOND, TAP_LINE, classifyConsent, type ConsentGate,
+  SPOKEN_CHARS_PER_SECOND, TAP_LINE, classifyConsent, isPureNo, type ConsentGate,
 } from './consent-arbiter';
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 
@@ -66,9 +66,18 @@ afterEach(() => {
 
 describe('classifyConsent', () => {
   it.each([
-    'yes', 'Yeah.', 'yep', 'sure', 'ok', 'Okay!', 'go ahead', 'do it', 'approve', 'allow it', 'sounds good', 'yeah that sounds good',
-    "that's fine", 'That’s fine.', 'please do', 'yes please', 'sure, go ahead', 'okay, do it, thanks', 'absolutely',
+    'yes', 'Yeah.', 'yep', 'go ahead', 'do it', 'approve', 'allow it', 'run it', 'proceed', 'yeah that sounds good',
+    'yes please', 'sure, go ahead', 'okay, do it, thanks', "yep, that's fine", 'Yep, that\u2019s fine.',
   ])('%s approves', (text) => { expect(classifyConsent(text)).toBe('yes'); });
+
+  it.each(['ok', 'Okay!', 'sure', 'alright', 'fine', 'correct', 'sounds good', "that's fine", 'That\u2019s fine.', 'please do', 'absolutely', 'go for it'])(
+    '%s alone is not consent', (text) => { expect(classifyConsent(text)).toBe('other'); },
+  );
+
+  it.each([['no', true], ['not yet', true], ['no thanks', true], ["don't", true], ['nope, not now', true],
+    ['not now, but can you check the CI status?', false], ['no, run the linter instead', false], ['yes', false]] as const)(
+    'isPureNo(%s) is %s', (text, pure) => { expect(isPureNo(text)).toBe(pure); },
+  );
 
   it.each([
     'no', 'not yet', "don't", 'do not do it', 'wait', 'hold on', 'stop', 'cancel', 'never mind', 'hmm', 'maybe', 'what', 'yes, wait',
@@ -158,6 +167,21 @@ describe('ConsentArbiter', () => {
     personSays('yes');
     await flush();
     expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a question read out without its action is never listened for', async () => {
+    arbiter.takeLine();
+    session.say("Navi's helper wants to run a command in Clubhouse. Should I allow it?");
+    vi.advanceTimersByTime(LISTEN_WINDOW_MS / 4);
+    personSays('yes');
+    await flush();
+    expect(approve).not.toHaveBeenCalled();
+  });
+
+  it('a no with a request in it is passed on', () => {
+    askAndFinish();
+    session.hear('not now, but can you check the CI status?');
+    expect(arbiter.takeAnsweredDelegation()).toBe(false);
   });
 
   it('a question line the voice never said (or reworded) is never listened for', async () => {

@@ -209,6 +209,8 @@ interface PendingPermission {
 export interface PendingPermissionRequest {
   /** The CLI that asked (the runtime's provider id, e.g. 'claude-code', 'codex-cli'). */
   provider: string;
+  /** The runtime's working directory, for resolving relative paths. */
+  cwd?: string;
   requestId: string;
   title: string;
   description?: string;
@@ -668,6 +670,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (this.state === 'idle') this.armIdleTimer();
         break;
       case 'permission_request':
+        // Answered (or the session reset) between being published and here: nothing waits any more.
+        if (!this.permissionRequests.has(draft.data.requestId)) break;
         await this.setState('waiting_permission');
         this.mirrorPermission(draft.data.requestId, draft.data.toolName ?? draft.data.title, draft.data.rawInput, draft.data.title, draft.data.options, draft.data.reason);
         break;
@@ -1663,15 +1667,17 @@ export class ChatAgentRuntime implements AgentRuntime {
 
   /** Unsettled permission requests, oldest first, as the CLI asked them. Read-only copies. */
   listPendingPermissions(): PendingPermissionRequest[] {
-    // A request is pending from when it is recorded until it settles; one not yet mirrored has no entry yet.
+    // Only a request with a live, unsettled permission entry is pending.
     return [...this.permissionRequests.values()]
-      .filter((r) => !this.permissions.get(r.requestId)?.settled)
+      .filter((r) => { const live = this.permissions.get(r.requestId); return !!live && !live.settled; })
       .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
   }
 
   private recordPermissionRequest(data: ChatEventDataMap['permission_request']): void {
+    if (!this.permissions.has(data.requestId)) this.permissions.set(data.requestId, { chatRequestId: data.requestId, options: data.options, settled: false });
     this.permissionRequests.set(data.requestId, {
       provider: this.opts.provider,
+      cwd: this.opts.cwd,
       requestId: data.requestId,
       title: data.title,
       ...(data.description !== undefined && { description: data.description }),
@@ -1984,7 +1990,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     options: PermissionOption[],
     reason?: PermissionReason,
   ): void {
-    const pending: PendingPermission = { chatRequestId, options, settled: false };
+    // The live entry is made as the request is recorded (before it is published); reuse it.
+    const pending: PendingPermission = this.permissions.get(chatRequestId) ?? { chatRequestId, options, settled: false };
+    if (pending.settled || !this.permissionRequests.has(chatRequestId)) return;
     this.permissions.set(chatRequestId, pending);
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
     const { requestId, decision } = permissionQueue.createPermission(
