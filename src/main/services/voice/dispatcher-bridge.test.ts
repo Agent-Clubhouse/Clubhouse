@@ -25,7 +25,6 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherAgentId: () => ids.coordinator,
   isDispatcherEnabled: () => ids.enabled,
   dispatcherDisplayName: () => 'Juniper',
-  getDispatcherPersonality: () => ({ preset: 'friendly', text: 'Be warm.' }),
 }));
 const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
@@ -34,7 +33,8 @@ vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: outside
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
 vi.mock('../annex-client', () => ({ answerRemoteGrantRequest: grantAnswers.answerRemoteGrantRequest }));
 
-import { createDispatcherPort, VOICE_NOTE_CODES } from './dispatcher-port';
+import { createDispatcherPort } from './dispatcher-port';
+import { callLogPage } from '../dispatcher/dispatcher-memory-calls';
 import {
   CHECKING_LINE, DELEGATION_TIMEOUT_MS, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE,
   NEWS_INTRO, NEWS_ITEM_MAX_CHARS, NEWS_MAX_ITEMS,
@@ -211,6 +211,28 @@ beforeEach(() => {
   nowMs = 0;
 });
 
+describe('the voice speaks as the Dispatcher, never about it', () => {
+  const lines = [CHECKING_LINE, ELSEWHERE_LINE, NEEDS_YOU_LINE, NO_ANSWER_LINE, REVERTING_LINE, SLASH_LINE, UNAVAILABLE_LINE, NEWS_INTRO, ...Object.values(PROGRESS_LINES)];
+  it.each(lines)('%j names no Dispatcher or controller', (line) => {
+    expect(line).not.toMatch(/dispatcher|controller/i);
+  });
+  it('the interim line is a plain "Checking."', () => {
+    expect(CHECKING_LINE).toBe('Checking.');
+    expect(PROGRESS_LINES).toEqual({
+      reading: "Still checking. I'm reading files.",
+      searching: "Still checking. I'm searching.",
+      changing: "Still working. I'm making changes.",
+      running: "Still working. I'm running a command.",
+      fetching: "Still checking. I'm looking something up.",
+      helper: 'Still working. A helper is on it.',
+      working: 'Still working on it.',
+    });
+    expect(NO_ANSWER_LINE).toBe("I'm still working on it. You'll see the result in Clubhouse.");
+    expect(UNAVAILABLE_LINE).toBe("I can't do that right now. Check Clubhouse.");
+    expect(REVERTING_LINE).toBe("I'm restoring files right now. Ask again when that is done.");
+  });
+});
+
 describe('voice never answers an approval', () => {
   it.each([
     ['a permission on the chat agent', () => { chat.pending.pendingPermissionIds = ['perm-1']; }],
@@ -318,8 +340,9 @@ describe('the Dispatcher round trip', () => {
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running: alpha and beta.']);
     expect(bridge.pending).toEqual([]);
     expect(timers.every((t) => t.cleared)).toBe(true);
-    // What the voice model said went in as a display-only note.
-    expect(chat.addNotice).toHaveBeenCalledWith({ level: 'info', code: VOICE_NOTE_CODES.said, message: 'Voice: Let me check.' });
+    // What the voice model said is kept for the agent's context; nothing is posted in the chat.
+    expect(chat.addVoiceTranscript).toHaveBeenCalledWith('voice', 'Let me check.', undefined);
+    expect(chat.addNotice).not.toHaveBeenCalled();
   });
 
   it('says it is checking before the message is even accepted', async () => {
@@ -420,22 +443,32 @@ describe('the Dispatcher round trip', () => {
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     // The delegated words are the message; only the earlier talk is kept as context.
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there'], ['voice', 'Hello.']]);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', undefined], ['voice', 'Hello.', undefined]]);
     expect(chat.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
     await bridge.stop();
     expect(chat.sendMessage).toHaveBeenCalledTimes(1);
     expectNothingAnswered();
   });
 
-  it('on stop, notes what was heard and said, in the order spoken, and listens no more', async () => {
+  it('passes the call log\'s memory page for the call along with the talk', async () => {
+    const call = { callId: 'live_9', startedAt: new Date(2026, 11, 7, 18, 10).toISOString() };
+    const bridge = startBridge({ call });
+    live.hear('hi there');
+    live.say('Hello.');
+    await bridge.stop();
+    const page = callLogPage(call);
+    expect(page).toMatch(/^calls\/2026-12-07-1810-live.9\.md$/);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', page], ['voice', 'Hello.', page]]);
+  });
+
+  it('on stop, keeps what was heard and said, whole and in the order spoken, posts nothing in the chat, and listens no more', async () => {
     const bridge = startBridge();
-    live.hear('just thinking aloud');
+    const long = `just thinking aloud ${'about the build '.repeat(400)}`.trim();
+    live.hear(long);
     live.say('Sure.');
     await bridge.stop();
-    expect(chat.addNotice.mock.calls.map((c) => (c as unknown as [{ code: string; message: string }])[0])).toEqual([
-      { level: 'info', code: VOICE_NOTE_CODES.heard, message: 'You (spoken): just thinking aloud' },
-      { level: 'info', code: VOICE_NOTE_CODES.said, message: 'Voice: Sure.' },
-    ]);
+    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', long, undefined], ['voice', 'Sure.', undefined]]);
+    expect(chat.addNotice).not.toHaveBeenCalled();
     live.hear('more');
     live.delegate('item_1');
     publish(permissionEvent('dispatcher-chat'));
@@ -500,8 +533,6 @@ describe('answers belong to the turn their own message started', () => {
   });
 
   it('two quick delegations are sent in the order they were made', async () => {
-    let noted: () => void = () => undefined;
-    chat.addNotice.mockImplementationOnce(() => new Promise<undefined>((resolve) => { noted = () => resolve(undefined); }));
     startBridge();
     live.hear('first thing');
     live.say('Okay.');
@@ -509,7 +540,6 @@ describe('answers belong to the turn their own message started', () => {
     live.hear('second thing');
     live.delegate('item_2');
     await settle();
-    noted();
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(2));
     expect(chat.sendMessage.mock.calls.map((c) => (c[0] as Array<{ text: string }>)[0].text)).toEqual(['first thing', 'second thing']);
   });
@@ -1206,14 +1236,10 @@ describe('speakable', () => {
 
 describe('the port voice holds', () => {
   it('has only the reviewed members (the interface is pinned in voice-approval-boundary.test.ts)', () => {
-    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(createDispatcherPort()).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
   });
 
   it("says the Dispatcher's configured name, read from the Dispatcher service", () => {
     expect(createDispatcherPort().displayName()).toBe('Juniper');
-  });
-
-  it("reads the Dispatcher's personality as a copy of its preset and text only", () => {
-    expect(createDispatcherPort().personality()).toEqual({ preset: 'friendly', text: 'Be warm.' });
   });
 });

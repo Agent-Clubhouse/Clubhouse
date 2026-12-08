@@ -233,6 +233,12 @@ describe('how the Dispatcher speaks and acts (#3185)', () => {
     expect(text).toMatch(/Never describe how it(?:'s| was) (?:carried out|done): not "I(?:'ve)? asked Clubhouse to", not "Clubhouse opened"/);
   });
 
+  it('chat instructions: refers to itself as "I", never "the Dispatcher" or its name, above all when its reply is spoken', () => {
+    expect(DISPATCHER_CHAT_INSTRUCTIONS).toContain(
+      '- Refer to yourself as "I", never as "the Dispatcher" or by your name: "I\'ll check", not "The Dispatcher will check". This matters most when the user talks to you by voice: your reply is read aloud as your own words.',
+    );
+  });
+
   it.each(instructions)('%s: only through Clubhouse tools, and says what it can\'t do instead of working around it', (_label, text) => {
     expect(text).toMatch(/Never drive an app's windows \(computer use, browser control, screenshots or clicks\)/);
     expect(text).toMatch(/never ask the user to click through/);

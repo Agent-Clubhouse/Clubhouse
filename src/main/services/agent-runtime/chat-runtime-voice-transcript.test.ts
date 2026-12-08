@@ -19,7 +19,9 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 import { ChatAgentRuntime } from './chat-runtime';
 import { FakeChatDriver } from './fake-chat-driver';
 import { removeAllChatEventListeners } from './chat-event-bus';
-import { VOICE_TRANSCRIPT_LABEL } from './voice-call-transcript';
+import {
+  VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PENDING_MAX_CHARS,
+} from './voice-call-transcript';
 
 async function flush(times = 10): Promise<void> {
   for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
@@ -28,7 +30,7 @@ async function flush(times = 10): Promise<void> {
 const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'prompt' } };
 const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
-const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?`;
+const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?\n${VOICE_TRANSCRIPT_END}`;
 const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK };
 
 let runtime: ChatAgentRuntime | undefined;
@@ -139,6 +141,44 @@ describe('the voice call transcript reaches the model once, in front of a person
     await flush();
     await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['first'], [BLOCK, 'typed']]);
+  });
+
+  it('past the safety cap, the person gets one chat notice and the model gets the line saying what was left out', async () => {
+    const { driver, runtime: rt } = await open();
+    rt.addVoiceTranscript('person', 'a'.repeat(VOICE_TRANSCRIPT_PENDING_MAX_CHARS));
+    rt.addVoiceTranscript('voice', 'b'.repeat(10));
+    rt.addVoiceTranscript('person', 'c'.repeat(10));
+    await flush();
+    const notices = transcript.filter((e) => e.type === 'notice').map((e) => (e as Extract<ChatEvent, { type: 'notice' }>).data);
+    expect(notices).toEqual([{ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }]);
+    expect(driver.last.sent).toEqual([]);
+    await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
+    const sent = sentTexts(driver)[0].join('\n');
+    expect(sent).toContain('[The earliest 20 characters of this call were left out here to stay within a size limit.');
+    expect(sent.endsWith(`Person: ${'c'.repeat(10)}\n${VOICE_TRANSCRIPT_END}\ntyped`)).toBe(true);
+  });
+
+  it('a new conversation (clearContext) drops the pending transcript', async () => {
+    const { driver, runtime: rt } = await open();
+    heardAndSaid(rt);
+    await rt.clearContext();
+    await flush();
+    await rt.sendMessage('fresh start', { source: 'user', delivery: 'prompt' });
+    expect(sentTexts(driver)).toEqual([['fresh start']]);
+  });
+
+  it('a new conversation also drops what a discarded queued message held', async () => {
+    const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
+    await rt.sendMessage('first', { source: 'user', delivery: 'prompt' });
+    driver.last.emit(TURN_STARTED);
+    await flush();
+    heardAndSaid(rt);
+    expect((await rt.sendMessage('queued words', { source: 'user', delivery: 'queued' })).delivery).toBe('queued');
+    await rt.clearContext();
+    await flush();
+    await rt.sendMessage('fresh start', { source: 'user', delivery: 'prompt' });
+    expect(sentTexts(driver)).toEqual([['fresh start']]);
+    expect(JSON.stringify(driver.sessions.map((s) => s.sent))).not.toContain(VOICE_TRANSCRIPT_LABEL);
   });
 
   it('a message the driver refuses gives its transcript back', async () => {

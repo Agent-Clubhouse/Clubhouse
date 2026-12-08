@@ -2,7 +2,7 @@
  * The session service over a backend that is not GPT-Live (the test voice
  * backend): it knows a backend only through the VoiceBackend interface.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
@@ -40,6 +40,7 @@ import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
   onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
+import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
@@ -143,28 +144,36 @@ describe('startVoiceSession', () => {
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
   });
 
-  it("speaks as the Dispatcher by its configured name, hands everything but small talk over, and never claims what it didn't get", async () => {
+  it("speaks as itself by its configured name, in the first person, delegates everything but small talk, and never claims what it didn't get", async () => {
     port.displayName.mockReturnValue('Juniper  Bell\n');
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
     const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
     expect(instructions).toBe([
-      'You are Juniper Bell, the Clubhouse Dispatcher, which runs coding agents for the person you are talking with. You are speaking with them by voice.',
-      'If they ask who you are, say you are Juniper Bell, their Dispatcher in Clubhouse.',
-      'Answer greetings and small talk yourself. Hand everything else to the Dispatcher: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, hand it over.',
+      'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
+      'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
       FAKE_VOICE_INFO.delegationInstruction,
-      "In this voice you have none of the Dispatcher's tools, memory or Clubhouse connections; you reach them only by handing the request over. Never claim a result, a status or a fact about their work that the Dispatcher did not give you.",
+      'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+      'While it runs, say only "Checking." or "Hold on."',
+      'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
       'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
+      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+      'Avoid repeated acknowledgments.',
+      'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
       CALL_GREETING_INSTRUCTION,
     ].join(' '));
+    // Never the live-prompting template's default.
+    expect(instructions).not.toMatch(/moderate backchannel/i);
     expect(instructions).not.toMatch(/Navi/);
   });
 
-  it('falls back to "Dispatcher" when the name is blank', () => {
-    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toContain('You are Dispatcher, the Clubhouse Dispatcher');
+  it('leaves the name out when it is blank', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toMatch(/^You run coding agents in Clubhouse for the person/);
   });
 
   it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {
@@ -183,7 +192,8 @@ describe('startVoiceSession', () => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
+    // And the call as its log names it, so the transcript header can point at the call's memory page.
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) } });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {
@@ -455,5 +465,51 @@ describe('a session that ends before start answers', () => {
     expect(ends).toEqual([{ sessionId: 'live_1', reason: 'connection_lost' }]);
     expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
     off();
+  });
+});
+
+describe('the call log at the end of a session', () => {
+  let logs: VoiceCallLog[];
+  let off: () => void;
+
+  beforeEach(() => {
+    logs = [];
+    off = onVoiceCallLog((log) => logs.push(log));
+  });
+  afterEach(() => off());
+
+  it('hands on what both sides said once the call ends, however it ends', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.speechStarted();
+    session.hear('Is the build green?');
+    session.say('Yes, it passed.');
+    await stopVoiceSession();
+    expect(isVoiceSessionActive()).toBe(false);
+    // Handed on a later tick: the end path does no work for it.
+    expect(logs).toHaveLength(0);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
+    expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
+    expect(logs[0].turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:Is the build green?', 'voice:Yes, it passed.']);
+
+    const second = fakeSession();
+    live.create.mockResolvedValue(second);
+    await startVoiceSession(OFFER);
+    second.hear('Still there?');
+    backendEnds('expired');
+    await vi.waitFor(() => expect(logs).toHaveLength(2));
+    expect(logs[1].endReason).toBe('expired');
+  });
+
+  it('hands on nothing when the voice flag is off', async () => {
+    flags.voice = false;
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.hear('Anything?');
+    await stopVoiceSession();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(logs).toEqual([]);
   });
 });
