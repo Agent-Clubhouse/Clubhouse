@@ -69,6 +69,16 @@ const ALLOWED_PACKAGES = new Set(['fs', 'os', 'path', 'util', 'crypto', 'ws']);
 
 /** Modules with a narrower boundary than voice as a whole. */
 const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: string[] }> = {
+  // Starting background has no session/events/consent access, and the arbiter
+  // cannot import the block: it continues to read microphone events alone.
+  [`${VOICE_DIR}/voice-call-context.ts`]: {
+    imports: ['crypto', './dispatcher-port', './voice-call-log'],
+    forbiddenNames: ['ConsentArbiter', 'onEvent', 'addVoiceNote'],
+  },
+  [VOICE_CONSENT_ARBITER]: {
+    imports: ['../log-service', './backend', '../voice-approval-gate'],
+    forbiddenNames: ['writeVoiceCallContext', 'requestVoiceCallContext', 'voiceContextBlock'],
+  },
   [`${VOICE_DIR}/voice-end-call.ts`]: {
     // '../log-service': constant outcome/reason metadata only, never transcript words.
     imports: ['../log-service', './backend'],
@@ -190,7 +200,7 @@ const BROKER_MEMBERS = [
 ];
 
 /** Every member the port interface declares. The port object's keys are pinned in dispatcher-bridge.test.ts. */
-const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
+const PORT_MEMBERS = ['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson'];
 
 const portMembersRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
@@ -253,7 +263,8 @@ describe('voice import graph', () => {
     expect(result!.fatalErrorCount, file).toBe(0);
     const imports = result!.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message.slice('import:'.length));
     expect(imports.sort(), file).toEqual([...boundary.imports].sort());
-    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'), file).toEqual([]);
+    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'
+      && !(file === VOICE_CONSENT_ARBITER && m.message.startsWith('gate:'))), file).toEqual([]);
   });
 
   it.each(

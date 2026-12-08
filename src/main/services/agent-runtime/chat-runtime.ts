@@ -1075,7 +1075,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       || this.state === 'running' || this.state === 'waiting_permission' || this.state === 'waiting_input';
     const caps = this.capabilities ?? session.capabilities;
     // Keep Action messages removable even when the driver normally queues natively.
-    const clientQueue = causalPending || caps.queue !== 'native' || opts.actionQueue !== undefined || federationInputs.length > 0;
+    const clientQueue = opts.clientQueue === true || causalPending || caps.queue !== 'native' || opts.actionQueue !== undefined || federationInputs.length > 0;
 
     let wanted: MessageDelivery;
     const requested = opts.delivery ?? (opts.actionQueue ? 'queued' : 'auto');

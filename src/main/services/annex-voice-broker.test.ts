@@ -74,6 +74,7 @@ function fakePort() {
     displayName: vi.fn(() => 'Dispatcher'),
     personality: vi.fn(() => ({ preset: 'friendly', text: '' })),
     sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const, messageId: 'm1' })),
+    sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
     turnCarries: vi.fn(() => false),
@@ -305,7 +306,7 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {

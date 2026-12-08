@@ -113,6 +113,42 @@ describe('over the real runtime and Claude driver', () => {
     await open(new ClaudeChatDriver('claude_agent_sdk', { createTransport: () => (transport = new ScriptedClaudeTransport()) }));
   });
 
+  it('call setup preserves pending transcript context for the next real person message and never becomes news', async () => {
+    runtime.addVoiceCallContext({ callId: 'earlier-call', summary: 'Earlier call context kept for the person', page: 'calls/earlier-call.md' });
+    const port = createDispatcherPort();
+    const request = port.sendCallContextRequest('Prepare background for this call');
+    const result = await request.sent;
+    expect(result.kind).toBe('sent');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    expect(transport.sent[0].text).toBe('Prepare background for this call');
+    transport.answer('Setup context has been written.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    await settle();
+    expect(live.spoken).toEqual([]);
+    live.ask('item_1', 'What is running?');
+    await until(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[1].text).toContain('Earlier call context kept for the person');
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE]);
+    transport.answer('The build is running.');
+    await until(() => expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is running.']));
+    request.cancel();
+  });
+
+  it('queued call setup falls back immediately and leaves no work ahead of the first spoken request', async () => {
+    await runtime.sendMessage('Already working', { source: 'user', delivery: 'prompt' });
+    await until(() => expect(runtime.getState()).toBe('running'));
+    const request = createDispatcherPort().sendCallContextRequest('Do not run after this turn');
+    expect(await request.sent).toEqual({ kind: 'unavailable' });
+    await until(() => expect(runtime.getPendingSnapshot().queuedMessages).toEqual([]));
+    transport.answer('Done with earlier work.');
+    await until(() => expect(runtime.getState()).toBe('idle'));
+    live.ask('item_1', 'First real spoken request');
+    await until(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[1].text).toBe('First real spoken request');
+    transport.answer('Here is the answer.');
+    await until(() => expect(live.linesFor('item_1').at(-1)).toBe('Here is the answer.'));
+  });
+
   it('an idle prompt is answered by its own turn', async () => {
     live.ask('item_1', 'what is running');
     await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['what is running']));

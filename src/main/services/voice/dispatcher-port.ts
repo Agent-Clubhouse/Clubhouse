@@ -1,6 +1,8 @@
 /**
- * The only way voice reaches the Dispatcher. It can do four things:
+ * The only way voice reaches the Dispatcher. Its bounded operations are:
  *
+ * - request call-start context as an app-owned system message, without
+ *   consuming pending person context, and remove only that request if queued;
  * - send what the person said to the Dispatcher's chat agent, as an ordinary
  *   chat message with source 'voice' (the same runtime.sendMessage the
  *   composer uses, never 'user');
@@ -61,6 +63,9 @@ export interface VoiceDispatcherPort {
    * on a person.
    */
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
+  /** App-generated call setup, never a person's message. Cancellation can
+   * remove only this request from its original runtime's queue. */
+  sendCallContextRequest(text: string): { sent: Promise<VoiceSendOutcome>; cancel: () => void };
   /**
    * Keep voice talk for the Dispatcher's chat agent: 'said' for what the
    * voice model said, 'heard' for words of the person's that went to nobody.
@@ -98,7 +103,8 @@ export interface VoiceDispatcherPort {
  * the person's own words back. Shoulder taps are only replayed from saved
  * queues now; new ones arrive as group project messages.
  */
-const PERSON_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission', 'shoulder_tap']);
+// System inputs are app-generated setup/control work, not call news.
+const NON_NEWS_SOURCES: ReadonlySet<string> = new Set(['user', 'voice', 'annex', 'mission', 'shoulder_tap', 'system']);
 /** Spaces and the invisible characters (zero-width and bidi marks) that could hide a leading slash. */
 const LEADING_BLANKS = /^[\s\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]+/;
 
@@ -146,6 +152,35 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       const result = await runtime.sendMessage(content, { source: 'voice', delivery: busy ? 'queued' : 'auto' });
       return { kind: 'sent', messageId: result?.messageId, delivery: result?.delivery };
     },
+    sendCallContextRequest(text) {
+      const chatId = getDispatcherChatAgentId();
+      const runtime = isDispatcherEnabled() ? chatRuntime(chatId) : undefined;
+      let cancelled = false;
+      let messageId: string | undefined;
+      const remove = () => {
+        if (runtime && messageId) {
+          // telemetry-exempt: cleanup is bounded to this generated request;
+          // failure cannot authorize anything or reopen the context deadline.
+          void runtime.removeQueued?.([messageId]).catch(() => {});
+        }
+      };
+      const sent = (async (): Promise<VoiceSendOutcome> => {
+        if (!runtime || !chatId || !runtime.removeQueued) return { kind: 'unavailable' };
+        if (await isRevertRunning(chatId)) return { kind: 'reverting' };
+        if (cancelled) return { kind: 'unavailable' };
+        if (port.waitingOnPerson() === 'dispatcher') return { kind: 'unavailable' };
+        // Always request a removable client queue: idle dispatch becomes a
+        // prompt, while a racing turn can never steer or queue at the provider.
+        const result = await runtime.sendMessage([{ type: 'text', text }], { source: 'system', delivery: 'queued', clientQueue: true });
+        messageId = result.messageId;
+        if (cancelled || result.delivery === 'queued') {
+          remove();
+          return { kind: 'unavailable' };
+        }
+        return { kind: 'sent', messageId, delivery: result.delivery };
+      })();
+      return { sent, cancel: () => { cancelled = true; remove(); } };
+    },
     async addVoiceNote() {
       // Live call talk stays with voice. The call log supplies call-end context.
     },
@@ -161,9 +196,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
       return inputs.some((input) => input.messageId === messageId);
     },
     turnIsNews(turnId) {
-      const inputs = chatRuntime(getDispatcherChatAgentId())?.getTurnInputs?.(turnId) ?? [];
-      // A message that can be the person's own (typed, spoken, from Annex, a mission or a shoulder tap) is never news.
-      return inputs.length > 0 && inputs.every((input) => !PERSON_SOURCES.has(input.source));
+      const runtime = chatRuntime(getDispatcherChatAgentId());
+      const inputs = runtime?.getTurnInputs?.(turnId) ?? [];
+      // The person's messages and app-owned system setup are never call news.
+      return inputs.length > 0 && inputs.every((input) => !NON_NEWS_SOURCES.has(input.source));
     },
     onDispatcherEvent(listener) {
       return onChatEvent((event) => {

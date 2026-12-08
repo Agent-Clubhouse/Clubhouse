@@ -43,6 +43,11 @@ describe('voiceTranscript', () => {
     ]);
   });
 
+  it('does not list the Clubhouse system request for call-start context as the person speaking', () => {
+    const request = { ...typed('context', 20, 'Prepare call background'), source: 'system' } as ChatItem;
+    expect(voiceTranscript([request], 10)).toEqual([]);
+  });
+
   it('keeps only the latest lines', () => {
     const items = Array.from({ length: 5 }, (_, i) => spoken(`m${i}`, i + 1, `line ${i}`));
     expect(voiceTranscript(items, 0, [], 2).map((l) => l.id)).toEqual(['m3', 'm4']);

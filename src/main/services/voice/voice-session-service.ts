@@ -27,6 +27,7 @@ import { stopVoiceSample } from './voice-preview';
 import { reserveVoiceCall } from './voice-reservation';
 import { followCall } from './voice-call-log';
 import { VoiceEndCall } from './voice-end-call';
+import { requestVoiceCallContext } from './voice-call-context';
 import { isOtherVoiceBusy, setDesktopVoiceBusy } from './voice-busy';
 export { THIRD_PERSON_WORDS, voiceInstructions } from './voice-instructions';
 export { isVoiceSessionBusy, setOtherVoiceBusy } from './voice-busy';
@@ -71,6 +72,7 @@ let starting = false;
 setDesktopVoiceBusy(() => active !== null || starting);
 /** Stop came while a session was starting: it ends as soon as it exists. */
 let cancelStart = false;
+let cancelContext: (() => void) | undefined;
 const endedListeners = new Set<(ended: VoiceSessionEnded) => void>();
 
 /** Told once per session when it ends, however it ends. */
@@ -139,9 +141,14 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     // A call ends any voice test first: never two billed sessions at once.
     await stopVoiceSample();
     if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
+    const context = requestVoiceCallContext(port);
+    cancelContext = context.cancel;
+    const background = await context.background;
+    cancelContext = undefined;
+    if (cancelStart) throw new VoiceServiceError('cancelled', 'Voice was stopped while it started.');
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
-      instructions: voiceInstructions(backend.info, port.displayName()),
+      instructions: voiceInstructions(backend.info, port.displayName()) + background,
       idleTimeoutS: backend.info.standbyAfterS,
       voice: selectedVoice(backend.info),
     });
@@ -201,6 +208,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
     }
     return { sessionId: session.id, answerSdp: session.answerSdp };
   } finally {
+    cancelContext?.();
+    cancelContext = undefined;
     starting = false;
     if (!active) release();
   }
@@ -214,7 +223,10 @@ export async function stopVoiceSession(reason: VoiceEndReason = 'stopped', sessi
   const current = active;
   if (!current) {
     // The renderer has no session id before start returns, so only a plain stop can cancel a start.
-    if (starting && sessionId === undefined) cancelStart = true;
+    if (starting && sessionId === undefined) {
+      cancelStart = true;
+      cancelContext?.();
+    }
     return;
   }
   if (sessionId !== undefined && current.session.id !== sessionId) return;

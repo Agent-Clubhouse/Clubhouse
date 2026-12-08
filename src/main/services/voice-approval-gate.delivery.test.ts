@@ -57,6 +57,7 @@ function start(announce = false) {
     sendVoiceMessage: async () => ({ kind: 'sent', messageId: 'm1' }), addVoiceNote: async () => {},
     waitingOnPerson: () => listGrantRequests().length ? 'dispatcher' : null,
     turnCarries: () => false, turnIsNews: () => true,
+    sendCallContextRequest: () => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel() {} }),
     onDispatcherEvent: (listener) => { dispatch = (event) => listener(event, 'chat'); return () => {}; },
   };
   const counts: number[] = [];

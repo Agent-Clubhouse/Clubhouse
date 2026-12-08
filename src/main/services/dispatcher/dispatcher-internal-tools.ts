@@ -4,7 +4,7 @@
  * (concealed-tools). Kept apart from dispatcher-service, which is heavy, so
  * the spawn path can read it without loading the service.
  */
-export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_work', 'tell_user']);
+export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_work', 'tell_user', 'voice_call_context']);
 
 /**
  * The Clubhouse MCP tools the CLI runs without its own permission check, by
@@ -18,7 +18,9 @@ export const DISPATCHER_INTERNAL_TOOLS: ReadonlySet<string> = new Set(['start_wo
  * Dispatcher with no way to act. Skipping it there widens nothing: start_work
  * only files the request with the Dispatcher's coordinator, marked as not the
  * user's approval (dispatcher-channel handOffToDispatcher). Clubhouse's own
- * group and grant check still runs on every call (tool-registry callTool),
+ * voice_call_context writes only one pending call's background, with no
+ * permission or consent operation. It is concealed with the internal handoffs.
+ * Clubhouse's group and grant check still runs on every call (tool-registry callTool),
  * and whatever the request leads to is done by agents under their own
  * access, grants and asks.
  */

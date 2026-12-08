@@ -45,6 +45,7 @@ import { registerThemeTools } from './theme-tools';
 import { registerAnnexNetworkTools } from './annex-network-tools';
 import { registerAnnexStatusTools } from './annex-status-tools';
 import { registerScribeTools } from './scribe-tools';
+import { registerVoiceContextTools } from './voice-context-tools';
 
 export function registerClubhouseMcpTools(): void {
   registerProviderUsageTools();
@@ -65,6 +66,7 @@ export function registerClubhouseMcpTools(): void {
   registerModelTools();
   registerDispatcherTools();
   registerDispatcherChatTools();
+  registerVoiceContextTools();
   registerDispatcherSearchTools();
   registerAppearanceTools();
   registerSettingsReadTools();
