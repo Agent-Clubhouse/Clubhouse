@@ -36,7 +36,7 @@ For each setting an agent runs with, the value and where it came from:
 | MCP servers | Its MCP parts | Its own MCP file. Without one, the project's legacy MCP servers (Codex: always, as launch flags) |
 | Permission rules | Its access level and Clubhouse permissions | Its own local settings file |
 | Build, test, lint commands | Its build, test, lint and validate skills | Its own, else the project's legacy commands (they fill wildcards in the legacy MCP JSON) |
-| Source control provider | Worked out from the repository | Its own, else the project's, else the app setting |
+| Source control provider | Worked out from the repository | Its own, else the project's, else the saved app-level value (no longer editable in Settings) |
 | Command prefix, launch wrapper | The project's | The project's |
 
 `read_settings` reports the environment settings with their source. It never
