@@ -78,6 +78,8 @@ export const VOICE_BROKER_REFUSAL_CODES = [
   'session_gone',
   /** The backend can't renegotiate media on an existing session; start a new one with resumeOf. */
   'renegotiate_unsupported',
+  /** That session was already resumed, or its chain has had as many resumes as it may. Start a new call. */
+  'resume_refused',
   /** Paired, but the device has no grant to use voice. */
   'not_allowed',
   /** The body was not the expected shape, or a field was out of bounds. */
@@ -101,6 +103,7 @@ export const VOICE_BROKER_REFUSAL_TEXT: Readonly<Record<VoiceBrokerRefusalCode, 
   not_paired: 'This device is not paired with this computer.',
   session_gone: 'That voice session is no longer on.',
   renegotiate_unsupported: 'This voice service cannot switch networks mid-call. Start the call again.',
+  resume_refused: 'That voice call cannot be picked up again. Start a new call.',
   not_allowed: 'This device is not allowed to use voice on this computer.',
   bad_request: 'The voice request was not valid.',
   replayed: 'That voice start was already used.',
@@ -118,6 +121,7 @@ export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode
   not_paired: 401,
   session_gone: 410,
   renegotiate_unsupported: 501,
+  resume_refused: 409,
   not_allowed: 403,
   bad_request: 400,
   replayed: 409,
@@ -125,14 +129,64 @@ export const VOICE_BROKER_REFUSAL_STATUS: Readonly<Record<VoiceBrokerRefusalCode
   failed: 502,
 });
 
+/**
+ * Why a resume was refused, for the phone's logs only, from this fixed set.
+ * Never an id, and never given when the session belongs to another device
+ * or pairing (or is unknown), so a refusal can't show that one exists.
+ */
+export const VOICE_BROKER_RESUME_REASONS = ['expired', 'already_resumed', 'chain_cap'] as const;
+export type VoiceBrokerResumeReason = (typeof VOICE_BROKER_RESUME_REASONS)[number];
+
 export interface VoiceBrokerRefusal {
   code: VoiceBrokerRefusalCode;
   message: string;
+  /** With rate_limited: whole seconds until an attempt would be counted again. */
+  retryAfter?: number;
+  /** With a resume refusal, for logs only. */
+  reason?: VoiceBrokerResumeReason;
 }
 
+/** DELETE answer. */
+export interface VoiceBrokerHangUpAnswer {
+  ended: true;
+}
+
+/** What each broker call answers: 200 and its body, or a refusal with its status. */
+export type VoiceBrokerResult<T> = { status: 200; body: T } | { status: number; body: VoiceBrokerRefusal };
+
+/**
+ * The authenticated paired caller (a phone or another computer), as the
+ * target host's Annex server maps it. Both fields come from the server's own
+ * authentication of the request (the mTLS pairing), never from anything in
+ * the request body or path.
+ */
+export interface VoiceBrokerCaller {
+  /** The paired device's stable id from its pairing record. */
+  deviceId: string;
+  /**
+   * The PAIRING incarnation: changes whenever the device is re-paired or
+   * revoked, and stays the same across reconnects (a network switch keeps it).
+   */
+  pairingIncarnation: string;
+}
+
+/** The host's answer for a caller: paired with that incarnation and allowed, or not. */
+export type VoiceBrokerAuth = 'ok' | 'not_paired' | 'not_allowed';
+
 /** A refusal with its fixed text and status: the only form one is ever sent in. */
-export function voiceBrokerRefusal(code: VoiceBrokerRefusalCode): { status: number; body: VoiceBrokerRefusal } {
-  return { status: VOICE_BROKER_REFUSAL_STATUS[code], body: { code, message: VOICE_BROKER_REFUSAL_TEXT[code] } };
+export function voiceBrokerRefusal(
+  code: VoiceBrokerRefusalCode,
+  extra: { retryAfter?: number; reason?: VoiceBrokerResumeReason } = {},
+): { status: number; body: VoiceBrokerRefusal } {
+  return {
+    status: VOICE_BROKER_REFUSAL_STATUS[code],
+    body: {
+      code,
+      message: VOICE_BROKER_REFUSAL_TEXT[code],
+      ...(extra.retryAfter !== undefined && { retryAfter: extra.retryAfter }),
+      ...(extra.reason !== undefined && { reason: extra.reason }),
+    },
+  };
 }
 
 /**

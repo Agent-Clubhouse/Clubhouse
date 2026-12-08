@@ -14,6 +14,7 @@ vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./voice/voice-credentials', async (importActual) => ({
   ...(await importActual<typeof import('./voice/voice-credentials')>()),
   isVoiceEnabled: () => true,
+  isRemoteVoiceCallsAllowed: () => true,
   resolveVoiceKey: () => null,
 }));
 vi.mock('./voice/dispatcher-port', () => ({ createDispatcherPort: () => { throw new Error('the real port is not used in tests'); } }));
@@ -87,7 +88,7 @@ function broker(events: VoiceBrokerEvent[]) {
     authorize: () => 'ok',
     emit: (_to, event) => { events.push(event); },
     backend: gptLiveOverFakes(),
-    isVoiceEnabled: () => true,
+    callsAllowed: () => true,
     hasKey: () => true,
     dispatcherPort: () => ({
       available: () => true,

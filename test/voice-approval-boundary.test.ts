@@ -113,8 +113,8 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
-    'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerAuth', 'VoiceBrokerCaller', 'VoiceBrokerLimits',
-    'VoiceBrokerResult', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
+    'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',
+    'brokerInstructions', 'createAnnexVoiceBroker', 'isBrokerOfferSdp',
   ],
 };
 

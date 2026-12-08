@@ -1,19 +1,26 @@
 /**
- * Clubhouse Go phone voice, brokered by this Mac (experimental, behind the
- * voice flag). Contract: src/shared/voice-broker.ts.
+ * Voice calls to this computer's Dispatcher from a paired device, brokered
+ * here (the TARGET host). One broker for both kinds of caller: a Clubhouse Go
+ * phone, or another computer calling this one's Dispatcher. Experimental,
+ * behind the voice flag and the host's "Allow calls from paired devices"
+ * setting (VOICE_REMOTE_CALLS_FLAG, off by default). Contract:
+ * src/shared/voice-broker.ts.
  *
- * The phone sends only its WebRTC offer SDP. The Mac makes the backend
+ * The caller sends only its WebRTC offer SDP. This host makes the backend
  * session with its own key, exactly as desktop voice does (the same
- * VoiceBackend, instructions, Dispatcher bridge and usage meter), and gives
- * back the answer SDP. The key and any provider credential never leave main;
- * audio goes between the phone and the backend, never through the Mac. The
- * Mac holds the control connection, so delegation reaches this Mac's
- * Dispatcher through the same VoiceDispatcherBridge, and voice never answers
- * an approval: when the Dispatcher asks a person, the phone is told
- * (voice.attention) and a person answers in the normal card.
+ * VoiceBackend, instructions, Dispatcher bridge and usage meter), in its own
+ * Dispatcher's name, and gives back the answer SDP. The key and any provider
+ * credential never leave main; audio goes between the caller and the
+ * backend, never through this host. The host holds the control connection,
+ * so delegation reaches this host's Dispatcher (its personality, memory and
+ * tools) through the same VoiceDispatcherBridge. Authority is exactly the
+ * caller's existing grants (authorize). Voice never answers an approval:
+ * when the Dispatcher asks a person, the caller is told (voice.attention)
+ * and a person taps the normal card, through the existing remote-approval
+ * path, under this host's rules.
  *
- * Transport-agnostic: the Annex server authenticates the phone, maps it to a
- * VoiceBrokerCaller, calls start / renegotiate / hangUp, and delivers what
+ * Transport-agnostic: the Annex server authenticates the device, maps it to
+ * a VoiceBrokerCaller, calls start / renegotiate / hangUp, and delivers what
  * this module hands to `emit`. Nothing here reads the request, the socket or
  * a header, and nothing the caller sends can pick an endpoint, a key or a
  * backend.
@@ -21,6 +28,7 @@
  * Controls, each tested in annex-voice-broker.test.ts:
  *
  * - every call authorizes the caller (pairing and voice grant) first;
+ * - the host setting off refuses as voice_off and ends a call in progress;
  * - a session is bound to the device and its pairing incarnation: a hang-up,
  *   renegotiation or resume from another device or pairing reads as
  *   session_gone, and events go only to that device and pairing;
@@ -45,33 +53,19 @@ import { VOICE_DISCLOSURE_VERSION } from '../../shared/voice';
 import {
   VOICE_BROKER_CLIENT_SESSION_ID, VOICE_BROKER_DELTA_MAX_CHARS, VOICE_BROKER_OFFER_MAX_CHARS, VOICE_BROKER_SESSION_ID,
   voiceBrokerRefusal,
-  type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerRefusal, type VoiceBrokerRefusalCode,
-  type VoiceBrokerRenegotiateAnswer, type VoiceBrokerStartAnswer,
+  type VoiceBrokerAuth, type VoiceBrokerCaller, type VoiceBrokerEndReason, type VoiceBrokerEvent, type VoiceBrokerHangUpAnswer,
+  type VoiceBrokerRefusalCode, type VoiceBrokerRenegotiateAnswer, type VoiceBrokerResult, type VoiceBrokerResumeReason,
+  type VoiceBrokerStartAnswer,
 } from '../../shared/voice-broker';
 import type { VoiceBackend, VoiceBackendSession } from './voice/backend';
 import { selectedVoiceBackend } from './voice/voice-backends';
-import { isVoiceEnabled, resolveVoiceKey } from './voice/voice-credentials';
+import { isRemoteVoiceCallsAllowed, resolveVoiceKey } from './voice/voice-credentials';
 import { createDispatcherPort, type VoiceDispatcherPort } from './voice/dispatcher-port';
 import { VoiceDispatcherBridge } from './voice/dispatcher-bridge';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './voice/usage';
 import { isVoiceSessionBusy, setOtherVoiceBusy, voiceInstructions } from './voice/voice-session-service';
 
 const NS = 'voice:broker';
-
-/**
- * The authenticated paired phone, as the Annex server maps it. Both fields
- * come from the server's own authentication of the request (the mTLS
- * pairing), never from anything in the request body or path.
- */
-export interface VoiceBrokerCaller {
-  /** The paired device's stable id from its pairing record. */
-  deviceId: string;
-  /**
-   * The pairing incarnation: a value that changes whenever this device is
-   * re-paired or revoked, and stays the same across reconnects.
-   */
-  pairingIncarnation: string;
-}
 
 /** Limits. Every one is a constant here and can be set for tests. */
 export interface VoiceBrokerLimits {
@@ -103,8 +97,6 @@ export const VOICE_BROKER_LIMITS: Readonly<VoiceBrokerLimits> = Object.freeze({
   replayMemory: 10_000,
 });
 
-export type VoiceBrokerAuth = 'ok' | 'not_paired' | 'not_allowed';
-
 export interface AnnexVoiceBrokerDeps {
   /**
    * Is this caller paired now, with this pairing incarnation, and allowed to
@@ -117,8 +109,14 @@ export interface AnnexVoiceBrokerDeps {
    */
   emit(caller: VoiceBrokerCaller, event: VoiceBrokerEvent): void;
   /** The rest are fixed in production; tests stand in. */
+  /**
+   * This host's Dispatcher's display name, which the voice uses for itself.
+   * Production: dispatcherDisplayName() from dispatcher-service.
+   */
+  dispatcherName?: () => string | null;
   backend?: VoiceBackend;
-  isVoiceEnabled?: () => boolean;
+  /** The voice flag and the host's "Allow calls from paired devices" are both on. */
+  callsAllowed?: () => boolean;
   /** Whether a key is set. Only presence: the broker never reads the key. */
   hasKey?: () => boolean;
   dispatcherPort?: () => VoiceDispatcherPort;
@@ -137,18 +135,16 @@ export interface AnnexVoiceBrokerDeps {
   log?: typeof appLog;
 }
 
-export type VoiceBrokerResult<T> = { status: 200; body: T } | { status: number; body: VoiceBrokerRefusal };
-
 export interface AnnexVoiceBroker {
   /** POST /api/v1/mobile/voice/session */
   start(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerStartAnswer>>;
   /** PUT /api/v1/mobile/voice/session/{id}/offer, with the path's id as body.sessionId. */
   renegotiate(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerRenegotiateAnswer>>;
   /** DELETE /api/v1/mobile/voice/session/{id}, with the path's id as body.sessionId. */
-  hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<{ ended: true }>>;
+  hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerHangUpAnswer>>;
   /** The device was unpaired, revoked or re-paired: its calls end and can't be resumed. */
   onDeviceRevoked(deviceId: string): Promise<void>;
-  /** The Mac is going to sleep: every call ends. */
+  /** This host is going to sleep: every call ends. */
   onSuspend(): Promise<void>;
   /** Check live calls now (after settings are saved or the key was checked again). Also runs on a timer. */
   recheck(): Promise<void>;
@@ -253,17 +249,18 @@ class RateLimit {
   private readonly times = new Map<string, number[]>();
   constructor(private readonly perMinute: number, private readonly perHour: number) {}
 
-  /** Counts the attempt when it is allowed. */
-  take(deviceId: string, now: number): boolean {
+  /** Counts the attempt when it is allowed (0). Otherwise whole seconds until one would be, at least 1. */
+  take(deviceId: string, now: number): number {
     const kept = (this.times.get(deviceId) ?? []).filter((t) => now - t < HOUR_MS);
-    const lastMinute = kept.filter((t) => now - t < MINUTE_MS).length;
-    if (kept.length >= this.perHour || lastMinute >= this.perMinute) {
-      this.times.set(deviceId, kept);
-      return false;
-    }
-    kept.push(now);
     this.times.set(deviceId, kept);
-    return true;
+    const lastMinute = kept.filter((t) => now - t < MINUTE_MS);
+    let freeAt = now;
+    // Oldest first: the attempt that must age out for there to be room.
+    if (lastMinute.length >= this.perMinute) freeAt = Math.max(freeAt, (lastMinute.at(-this.perMinute) ?? now) + MINUTE_MS);
+    if (kept.length >= this.perHour) freeAt = Math.max(freeAt, (kept.at(-this.perHour) ?? now) + HOUR_MS);
+    if (freeAt > now) return Math.max(1, Math.ceil((freeAt - now) / 1000));
+    kept.push(now);
+    return 0;
   }
 
 }
@@ -285,6 +282,19 @@ function endReasonOfBackend(reason: string): VoiceBrokerEndReason {
   return reason === 'expired' ? 'lifetime_cap' : 'provider_error';
 }
 
+/** Letters, digits, spaces and a little punctuation, at most 40: a name, never an instruction. */
+const SPOKEN_NAME = /^[\p{L}\p{N}][\p{L}\p{N} '._-]{0,39}$/u;
+
+/**
+ * The voice's instructions on this host: desktop voice's, in this host's
+ * Dispatcher's own name when it has a plain one. A name that isn't plain is
+ * left out rather than passed to the voice model.
+ */
+export function brokerInstructions(base: string, name: string | null): string {
+  const plain = typeof name === 'string' ? name.trim() : '';
+  return SPOKEN_NAME.test(plain) ? `${base} Your name is ${plain}; the person may call you that.` : base;
+}
+
 function cut(text: string, max: number): string {
   if (text.length <= max) return text;
   const high = text.charCodeAt(max - 1);
@@ -297,7 +307,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
-  const voiceOn = deps.isVoiceEnabled ?? isVoiceEnabled;
+  const callsAllowed = deps.callsAllowed ?? isRemoteVoiceCallsAllowed;
+  const dispatcherName = deps.dispatcherName ?? (() => null);
   const hasKey = deps.hasKey ?? (() => resolveVoiceKey() !== null);
   const portFor = deps.dispatcherPort ?? createDispatcherPort;
   const desktopBusy = deps.desktopVoiceBusy ?? isVoiceSessionBusy;
@@ -385,7 +396,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
 
   /** Why live calls can't go on, or null. */
   function hostRefusal(): VoiceBrokerRefusalCode | null {
-    if (!voiceOn()) return 'voice_off';
+    if (!callsAllowed()) return 'voice_off';
     if (!hasKey()) return 'key_missing';
     if (!portFor().available()) return 'dispatcher_off';
     return null;
@@ -423,17 +434,22 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     usedClientIds.set(deviceId, ids);
   }
 
-  /** The old call a resume replaces, checked against every resume guard; or the refusal. */
-  function resumable(caller: VoiceBrokerCaller, oldId: string): Call | VoiceBrokerRefusalCode {
+  /**
+   * The old call a resume replaces, checked against every resume guard; or
+   * the refusal. Unknown, another device's and another pairing's sessions
+   * share one branch and one answer (session_gone, no reason), so neither
+   * the response nor the work done shows that a session exists. Only the
+   * owner learns more.
+   */
+  function resumable(caller: VoiceBrokerCaller, oldId: string): Call | { code: VoiceBrokerRefusalCode; reason?: VoiceBrokerResumeReason } {
     const old = calls.get(oldId);
-    if (!old || old.state === 'starting' || !sameBinding(old.caller, caller)) return 'session_gone';
-    if (old.resumedBy !== null) return 'session_gone';
-    if (old.state === 'ended') {
-      // Only a call that dropped can be picked up again, and only soon after.
-      if (old.endReason !== 'provider_error' || now() - old.endedAt > limits.resumeWindowMs) return 'session_gone';
-    }
-    if (old.chainDepth >= limits.resumesPerChain) return 'session_gone';
-    if (now() >= old.deadline) return 'session_gone';
+    if (!old || old.state === 'starting' || !sameBinding(old.caller, caller)) return { code: 'session_gone' };
+    if (old.resumedBy !== null) return { code: 'resume_refused', reason: 'already_resumed' };
+    if (old.chainDepth >= limits.resumesPerChain) return { code: 'resume_refused', reason: 'chain_cap' };
+    // Past the window (or the chain's lifetime cap), it has expired. An ended call is forgotten after the window too.
+    if (now() >= old.deadline || (old.state === 'ended' && now() - old.endedAt > limits.resumeWindowMs)) return { code: 'session_gone', reason: 'expired' };
+    // Only a call that dropped can be picked up again: not one hung up, capped or revoked.
+    if (old.state === 'ended' && old.endReason !== 'provider_error') return { code: 'session_gone' };
     return old;
   }
 
@@ -451,11 +467,16 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     let old: Call | null = null;
     if (parsed.resumeOf !== null) {
       const found = resumable(caller, parsed.resumeOf);
-      if (typeof found === 'string') return voiceBrokerRefusal(found);
+      if ('code' in found) {
+        log(NS, 'info', 'Phone voice resume refused', { meta: { code: found.code, reason: found.reason } });
+        return voiceBrokerRefusal(found.code, { reason: found.reason });
+      }
       old = found;
-      if (!resumes.take(caller.deviceId, now())) return voiceBrokerRefusal('rate_limited');
-    } else if (!starts.take(caller.deviceId, now())) {
-      return voiceBrokerRefusal('rate_limited');
+      const retryAfter = resumes.take(caller.deviceId, now());
+      if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
+    } else {
+      const retryAfter = starts.take(caller.deviceId, now());
+      if (retryAfter > 0) return voiceBrokerRefusal('rate_limited', { retryAfter });
     }
     // A resume doesn't wait on the call it replaces; anything else on this Mac is busy.
     const others = active().filter((c) => c !== old);
@@ -487,7 +508,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     try {
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
-        instructions: voiceInstructions(backend.info),
+        instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
         idleTimeoutS: backend.info.standbyAfterS,
       });
       if (call.cancelled) throw new Refused(call.cancelled);
@@ -564,7 +585,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     return voiceBrokerRefusal('renegotiate_unsupported');
   }
 
-  async function hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<{ ended: true }>> {
+  async function hangUp(caller: VoiceBrokerCaller, body: unknown): Promise<VoiceBrokerResult<VoiceBrokerHangUpAnswer>> {
     forgetOld();
     const denied = authorize(caller);
     if (denied) return voiceBrokerRefusal(denied);
