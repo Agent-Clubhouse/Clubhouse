@@ -240,8 +240,12 @@ function parseStart(body: unknown): StartBody | VoiceBrokerRefusalCode {
   if (typeof v.clientSessionId !== 'string' || !VOICE_BROKER_CLIENT_SESSION_ID.test(v.clientSessionId)) return 'bad_request';
   const version = v.disclosureVersion;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 0 || version > 1_000_000) return 'bad_request';
-  if (v.resumeOf !== undefined && !isSessionId(v.resumeOf)) return 'bad_request';
-  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf: v.resumeOf ?? null };
+  let resumeOf: string | null = null;
+  if (v.resumeOf !== undefined) {
+    if (!isSessionId(v.resumeOf)) return 'bad_request';
+    resumeOf = v.resumeOf;
+  }
+  return { offerSdp: v.offerSdp, clientSessionId: v.clientSessionId, disclosureVersion: version, resumeOf };
 }
 
 /** Start attempts per device, in a sliding hour. */

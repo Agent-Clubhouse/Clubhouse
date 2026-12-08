@@ -592,7 +592,7 @@ describe('resume after a network switch', () => {
   it.each([
     ['hung up', async (env: Env, id: string) => { await env.broker.hangUp(PHONE, { sessionId: id }); }],
     ['revoked', async (env: Env) => { env.flags.key = false; await env.broker.recheck(); env.flags.key = true; }],
-    ['capped', async (env: Env) => { await advance(VOICE_BROKER_LIMITS.lifetimeMs); }],
+    ['capped', async (_env: Env) => { await advance(VOICE_BROKER_LIMITS.lifetimeMs); }],
   ])('does not resume a call that was %s', async (_label, finish) => {
     const env = setup({ limits: { startsPerMinute: 10 } });
     const { sessionId } = await okStart(env);
