@@ -7,18 +7,17 @@
  * Pending approvals only show as a count ("1 approval"): nothing here answers
  * one. Expand brings back the call screen, where the cards are.
  *
- * With Reduce Motion the ring stays still and changes weight while the
- * Dispatcher speaks.
+ * The avatar sits in the compact cosmic call indicator (#5173), which shows
+ * the muted mic at this size too and slows to its Reduce Motion cadence.
  */
 import { useEffect, useRef } from 'react';
 import { getAgentColorHex } from '../../../../shared/name-generator';
-import { agentInitials, initialsTextColor } from '../../../../shared/agent-avatar';
-import { AgentAvatar } from '../../agents/AgentAvatar';
 import { useAgentStore } from '../../../stores/agentStore';
 import { dispatcherAgentDisplayName, useDispatcherAgentId, useDispatcherStore } from '../dispatcherStore';
 import { useAudioLevel, usePrefersReducedMotion, type LevelMeterDeps } from './useAudioLevel';
 import { CALL_STATUS_TEXT, VoiceCallTimer, useVoiceCallStatus } from './VoiceCallTimer';
 import { callScreenShowing, useVoiceCallStore, voiceCall, type VoiceCallShellState } from './voiceCallStore';
+import { CallIndicator } from './indicator/CallIndicator';
 
 /** The pill shows while a call is on (or just ended some other way) and its full screen doesn't. */
 export function pillShowing(s: VoiceCallShellState): boolean {
@@ -35,7 +34,6 @@ interface Props {
   reducedMotion?: boolean;
 }
 
-const RING_GROW = 0.18;
 
 const icon = (d: string) => (
   <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -70,14 +68,10 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
 
   const systemReduce = usePrefersReducedMotion();
   const reduce = reducedMotion ?? systemReduce;
-  const reduceRef = useRef(reduce);
-  reduceRef.current = reduce;
-  const ring = useRef<HTMLDivElement>(null);
   const live = status === 'active' || status === 'standby';
-  const speaking = useAudioLevel(live ? remote : null, (level) => {
-    if (ring.current) ring.current.style.transform = reduceRef.current ? '' : `scale(${1 + level * RING_GROW})`;
-  }, levelDeps) && live;
-  useEffect(() => { if (ring.current && reduce) ring.current.style.transform = ''; }, [reduce]);
+  // The voice's level goes to the indicator each frame through a ref.
+  const level = useRef(0);
+  const speaking = useAudioLevel(live ? remote : null, (l) => { level.current = l; }, levelDeps) && live;
 
   // After Show chat, focus lands here rather than nowhere.
   const expand = useRef<HTMLButtonElement>(null);
@@ -89,8 +83,6 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
   }, [focusPill]);
 
   const ended = status === 'ended';
-  const ringWidth = reduce && speaking ? 3 : 2;
-  const ringOpacity = !live ? 0.4 : reduce && !speaking ? 0.6 : 1;
 
   return (
     <div
@@ -100,24 +92,15 @@ function Pill({ pending, onExpand, levelDeps, reducedMotion }: Props) {
       data-testid="voice-call-pill"
       data-status={status}
     >
+      {/* The cosmic indicator (#5173), compact size: 56px, above its 48px minimum. */}
       <div
-        className="relative w-10 h-10 flex-shrink-0 grid place-items-center"
+        className="w-14 h-14 flex-shrink-0"
         data-testid="voice-call-pill-ring"
         data-motion={reduce ? 'reduced' : 'full'}
         data-speaking={speaking ? 'true' : 'false'}
         data-ring-color={color}
-        aria-hidden="true"
       >
-        <div
-          ref={ring}
-          className={`absolute inset-0 rounded-full ${reduce ? '' : 'transition-transform duration-75 ease-linear'}`}
-          style={{ border: `${ringWidth}px solid ${color}`, opacity: ringOpacity }}
-        />
-        {agent ? <AgentAvatar agent={agent} size="sm" /> : (
-          <div className="w-8 h-8 rounded-full grid place-items-center text-xs font-bold" style={{ backgroundColor: color, color: initialsTextColor(color) }}>
-            {agentInitials(name)}
-          </div>
-        )}
+        <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && !ended} reducedMotion={reduce} approvalPending={!ended && pending > 0} getLevel={() => level.current} />
       </div>
 
       <div className="min-w-0 flex flex-col">
