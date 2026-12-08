@@ -309,6 +309,6 @@ export function voiceTranscriptBlocks(lines: readonly VoiceTranscriptLine[], max
     const header = voiceTranscriptHeader(parts.length > 1 ? { index: i + 1, total: parts.length } : undefined, pages);
     const body = `${continued ? `${continued} (continued): ` : ''}${part.endsWith('\n') ? part.slice(0, -1) : part}`;
     const end = i === parts.length - 1 ? `\n${VOICE_TRANSCRIPT_END}` : '';
-    return { type: 'text', text: `${header}\n${body}${end}` };
+    return { type: 'text', text: `${header}\n${body}${end}`, contextOnly: true };
   });
 }

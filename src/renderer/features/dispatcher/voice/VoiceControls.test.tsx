@@ -6,12 +6,17 @@
  * microphone is asked for only on start, every way the call ends stops it, and
  * leaving the Dispatcher view never does (#5158).
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
+import type { Agent } from '../../../../shared/types';
+import { useAgentStore } from '../../../stores/agentStore';
 import { useDispatcherStore } from '../dispatcherStore';
+import { useChatStore } from '../../../stores/chatStore';
+import type { ChatEvent } from '../../../../shared/chat';
+import { groupChatItems } from '../group-chat';
 import { VoiceControls } from './VoiceControls';
 import { VoiceCallHost } from './VoiceCallHost';
 import { VoiceCallButton } from './VoiceCallButton';
@@ -61,6 +66,7 @@ function install() {
     project: { id: 'dispatcher', name: 'Dispatcher', path: '/tmp/dispatcher' } as never,
     state: { enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState,
   });
+  useAgentStore.setState({ agents: { [CHAT]: { id: CHAT, projectId: 'dispatcher', name: 'Dispatcher', kind: 'durable', status: 'running', color: 'teal' } as Agent } });
 }
 
 const tracks = () => streams.flatMap((s) => s.tracks);
@@ -73,21 +79,35 @@ const callButton = () => screen.queryByTestId('voice-call-button');
  * `view` is on, the Dispatcher view's call screen slot. Navigating away is
  * turning `view` off: the slot unmounts, the host stays.
  */
-/** A level meter whose context the tests can see closing. */
+/** A level meter whose context the tests can see closing. Its frames run only when a test runs them, at `meterAmp`. */
 const contexts: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+let meterAmp = 0;
+const meterFrames: Array<() => void> = [];
 const meter: LevelMeterDeps = {
   createContext: () => {
     const ctx = {
       createMediaStreamSource: () => ({ connect: () => undefined, disconnect: () => undefined }),
-      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: () => undefined }),
+      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: (a: Float32Array) => { a.fill(meterAmp); } }),
       close: vi.fn(async () => undefined),
     };
     contexts.push(ctx);
     return ctx as unknown as LevelContext;
   },
-  requestFrame: () => 0,
-  cancelFrame: () => undefined,
+  requestFrame: (cb) => { meterFrames.push(cb); return meterFrames.length; },
+  cancelFrame: () => { meterFrames.length = 0; },
 };
+const runMeterFrame = () => act(() => { for (const cb of meterFrames.splice(0)) cb(); });
+
+/** The accessible status regions (not those under aria-hidden) whose text changes while `run` runs. */
+function statusChanges(run: () => void): HTMLElement[] {
+  const watched = screen.getAllByRole('status').map((el) => {
+    const o = new MutationObserver(() => undefined);
+    o.observe(el, { subtree: true, childList: true, characterData: true });
+    return { el, o };
+  });
+  run();
+  return watched.filter(({ o }) => { const n = o.takeRecords().length; o.disconnect(); return n > 0; }).map(({ el }) => el);
+}
 
 function App({ agentId = CHAT, initialView = true, pending = 0 }: { agentId?: string; initialView?: boolean; pending?: number }) {
   const [view, setView] = useState(initialView);
@@ -116,6 +136,8 @@ async function talk() {
 beforeEach(() => {
   resetVoiceCallStoreForTests();
   contexts.length = 0;
+  meterAmp = 0;
+  meterFrames.length = 0;
   streams.length = 0;
   peers.length = 0;
   ended.clear();
@@ -189,6 +211,49 @@ describe('the composer call button (#5161)', () => {
 });
 
 describe('the window\'s voice call', () => {
+  it('shows successive chat replies during a call, after switching views, and on its ended screen', async () => {
+    useChatStore.getState().reset(CHAT);
+    useChatStore.setState((s) => ({ loaded: { ...s.loaded, [CHAT]: true } }));
+    render(<App />);
+    await talk();
+    let seq = 0;
+    const emit = (type: ChatEvent['type'], data: unknown) => act(() => {
+      useChatStore.getState().applyEvent({ v: 2, agentId: CHAT, sessionId: 'call-chat', seq: ++seq, ts: Date.now() + 1, type, data } as ChatEvent);
+    });
+    emit('user_message', { messageId: 'spoken', source: 'voice', delivery: 'prompt', content: [{ type: 'text', text: 'Check the build' }] });
+    emit('agent_message', { messageId: 'first', text: 'Checking the build.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('Checking the build.');
+    emit('user_message', { messageId: 'news', source: 'mcp', delivery: 'prompt', content: [{ type: 'text', text: '[FROM:Clubhouse] News for the user. Tell them in your own words.' }] });
+    emit('agent_message_chunk', { messageId: 'second', text: 'The build ' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build');
+    emit('agent_message', { messageId: 'second', text: 'The build passed.' });
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    expect(screen.getByTestId('voice-call-transcript')).not.toHaveTextContent('News for the user');
+    fireEvent.click(screen.getByTestId('navigate'));
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
+    const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
+    expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
+    useChatStore.getState().reset(CHAT);
+  });
+
+  it.each(['sleeping', 'error'] as const)('stops when the Dispatcher chat becomes %s while the pill is showing', async (status) => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('On call');
+    act(() => useAgentStore.setState((s) => ({ agents: { ...s.agents, [CHAT]: { ...s.agents[CHAT], status } } })));
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.getByTestId('voice-call-pill-ended-message')).toHaveTextContent('Voice ended because the Dispatcher stopped.');
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(flag).toBe(true);
+  });
+
   it('asks for the microphone only after the call button, and sends main only the offer', async () => {
     render(<App />);
     await screen.findByTestId('voice-call-button');
@@ -438,6 +503,44 @@ describe('the call pill (#5158)', () => {
     expect(stopSession).not.toHaveBeenCalled();
   });
 
+  it('mounts the compact cosmic indicator (#5173) at 56px, naming the approval waiting', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(ring).toHaveClass('w-14', 'h-14');
+    const indicator = within(ring).getByTestId('cosmic-indicator');
+    expect(indicator).toHaveAttribute('data-state', 'listen');
+    // Hidden from assistive tech: the pill owns the call's announcements.
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening. Something needs you in Clubhouse.');
+  });
+
+  it('announces through the pill\'s own regions only: the indicator\'s is hidden, a mute or a speak/listen flip changes at most one', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(ring).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getAllByRole('status').filter((el) => ring.contains(el))).toEqual([]);
+    const onMute = statusChanges(() => { fireEvent.click(screen.getByRole('button', { name: 'Mute' })); });
+    expect(onMute.length).toBeLessThanOrEqual(1);
+    expect(onMute.filter((el) => ring.contains(el))).toEqual([]);
+    // The Dispatcher starts speaking: the indicator turns, and no accessible region says so.
+    act(() => { peers[0].ontrack?.({ streams: [new FakeStream()] }); });
+    const onFlip = statusChanges(() => { meterAmp = 0.3; runMeterFrame(); });
+    expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-state', 'speak');
+    expect(onFlip).toEqual([]);
+  });
+
+  it('shows the struck-through mic in the indicator at the pill size while muted', async () => {
+    await away();
+    const ring = screen.getByTestId('voice-call-pill-ring');
+    expect(within(ring).queryByTestId('cosmic-indicator-muted')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    const icon = within(ring).getByTestId('cosmic-indicator-muted');
+    // 10% of 56px is under 12px, so the 12px floor is what sizes it here.
+    expect(icon).toHaveClass('min-w-[12px]', 'min-h-[12px]');
+    expect(icon.querySelector('svg')).not.toBeNull();
+    expect(within(ring).getByTestId('cosmic-indicator')).toHaveAttribute('data-muted', 'true');
+    expect(within(ring).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: microphone muted');
+  });
+
   it('hang-up ends the call gracefully: tracks stopped, peer and audio context closed, main told once, pill gone', async () => {
     render(<App />);
     await talk();
@@ -490,10 +593,10 @@ describe('the call pill (#5158)', () => {
     expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
   });
 
-  it('shows pending approvals as a count and offers nothing that answers one', async () => {
+  it('shows waiting requests as a neutral count and offers nothing that answers one', async () => {
     await away();
     const p = screen.getByTestId('voice-call-pill');
-    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 approval');
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 waiting');
     const names = Array.from(p.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
     expect(names).toEqual(['Mute', 'Hang up', 'Open call screen']);
     expect(p.textContent).not.toMatch(/Allow|Deny|Approve|Review/);
