@@ -149,11 +149,33 @@ describe('calling another computer\'s Dispatcher', () => {
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
   });
 
-  it('a refusal shows its plain message', async () => {
-    start.mockResolvedValueOnce({ ok: false, code: 'voice_off' });
+  it('a refusal after the call screen opens shows its plain message on that screen', async () => {
+    // The host answers only after the screen is up, as it does over a real connection.
+    let answer: (r: RemoteVoiceStartResult) => void = () => undefined;
+    start.mockImplementationOnce(() => new Promise<RemoteVoiceStartResult>((r) => { answer = r; }));
     render(<RemoteDispatcherCall machine={MACHINE} />);
     fireEvent.click(await screen.findByTestId('remote-voice-call'));
-    expect(await screen.findByTestId('voice-call-ended-message')).toHaveTextContent("Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.");
+    const overlay = await screen.findByTestId('voice-call-overlay');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    expect(overlay).toHaveAttribute('data-status', 'connecting');
+    await act(async () => { answer({ ok: false, code: 'voice_off' }); });
+    expect(overlay).toHaveAttribute('data-status', 'ended');
+    expect(screen.getByTestId('voice-call-ended-message')).toHaveTextContent("Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.");
+    expect(screen.queryByTestId('remote-voice-error')).toBeNull();
+  });
+
+  it('a refusal stays beside the call button once its ended screen is closed', async () => {
+    // Same inline branch as a refusal that settles before the screen's first render (not forceable in jsdom).
+    let answer: (r: RemoteVoiceStartResult) => void = () => undefined;
+    start.mockImplementationOnce(() => new Promise<RemoteVoiceStartResult>((r) => { answer = r; }));
+    render(<RemoteDispatcherCall machine={MACHINE} />);
+    fireEvent.click(await screen.findByTestId('remote-voice-call'));
+    await screen.findByTestId('voice-call-overlay');
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    await act(async () => { answer({ ok: false, code: 'voice_off' }); });
+    fireEvent.click(screen.getByTestId('voice-call-close'));
+    expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+    expect(screen.getByTestId('remote-voice-error')).toHaveTextContent("Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.");
   });
 
   it('the host\'s ended event says why on the screen', async () => {
