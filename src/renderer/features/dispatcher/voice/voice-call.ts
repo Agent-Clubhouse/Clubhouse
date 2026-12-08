@@ -77,6 +77,7 @@ export class VoiceCall {
   private offMode: (() => void) | null = null;
   private offWords: (() => void) | null = null;
 
+  private finalWordsSessionId: string | null = null;
   private offFinalWords: (() => void) | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {}
@@ -108,7 +109,10 @@ export class VoiceCall {
     // Words can arrive before the session's id has come back, too.
     const heardEarly = new Map<string, VoiceTranscriptTurn[]>();
     this.offWords = this.deps.onTranscriptChanged?.((changed) => {
-      if (!current()) return;
+      if (!current()) {
+        if (changed.sessionId === this.finalWordsSessionId) this.set({ heard: changed.turns });
+        return;
+      }
       if (this.sessionId === null) heardEarly.set(changed.sessionId, changed.turns);
       else if (changed.sessionId === this.sessionId) this.set({ heard: changed.turns });
     }) ?? null;
@@ -200,7 +204,8 @@ export class VoiceCall {
     this.offEnded = null;
     this.offMode?.();
     this.offMode = null;
-    this.offWords?.();
+    const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
+    if (!finalWords) this.offWords?.();
     this.offWords = null;
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
@@ -218,10 +223,9 @@ export class VoiceCall {
       const sessionId = this.sessionId;
       // Main flushes pending words before acknowledging stop. Media is already
       // off, but keep this session's final words available on the ended screen.
-      const off = sessionId === null ? undefined : this.deps.onTranscriptChanged?.((changed) => {
-        if (changed.sessionId === sessionId) this.set({ heard: changed.turns });
-      });
-      this.offFinalWords = off ?? null;
+      const off = finalWords;
+      this.finalWordsSessionId = sessionId;
+      this.offFinalWords = off;
       void this.tellMainToStop(sessionId ?? undefined).then(() => {
         off?.();
         if (this.offFinalWords === off) this.offFinalWords = null;
