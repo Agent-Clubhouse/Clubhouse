@@ -85,6 +85,9 @@ export const useDispatcherDebugStore = create<DispatcherDebugState>((set, get) =
   setHelpersAndScribes: ({ helpers, scribes }) => {
     const state = get();
     if (!state.on) return;
+    // This snapshot feeds the sidebar and preview. The inspector keeps its
+    // separate history query, including disposed rows.
+    helpers = helpers.filter((helper) => !helper.disposedAt && helper.status !== 'disposed');
     if (sameJson(state.helpers, helpers) && sameJson(state.scribes, scribes)) return;
     set({ helpers, scribes });
   },

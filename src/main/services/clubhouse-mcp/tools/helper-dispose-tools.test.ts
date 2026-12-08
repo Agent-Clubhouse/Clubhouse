@@ -354,7 +354,7 @@ describe('dispose_helper', () => {
   it('answers plainly for a helper already disposed', async () => {
     mocks.agents.find((a) => a.id === 'helper')!.disposedAt = '2026-10-18T01:00:00.000Z';
     const { json } = await call('dispose_helper', { helper: 'helper' });
-    expect(json).toMatchObject({ status: 'disposed', message: expect.stringMatching(/already disposed/) });
+    expect(json).toMatchObject({ status: 'disposed', message: expect.stringMatching(/already disposed.*retained for helper history.*excluded from the live helper list/) });
     expect(mocks.disposeHelper).not.toHaveBeenCalled();
   });
 });
