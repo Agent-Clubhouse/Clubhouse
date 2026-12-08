@@ -141,13 +141,21 @@ describe('a key in the environment', () => {
 });
 
 describe('the IPC surface', () => {
-  it('has the two status channels, the session start and stop, the disclosure pair, prepare, usage and microphone status, and no other voice channel', () => {
+  it('has the two status channels, the session start and stop, the disclosure pair, prepare, usage, microphone status, the settings pair and the sample pair, and no other voice channel', () => {
     expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
       [
         IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION,
         IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.ACCEPT_DISCLOSURE, IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
+        IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.PLAY_SAMPLE, IPC.VOICE.STOP_SAMPLE,
       ].sort(),
     );
+  });
+
+  it('the settings state carries whether the key was found and the variable name, never the key', async () => {
+    h.env = { OPENAI_API_KEY: ENV_KEY };
+    const state = await call(IPC.VOICE.GET_SETTINGS);
+    expectNoKey(JSON.stringify(state), 'settings state');
+    expect(JSON.stringify(state)).toContain('"name":"OPENAI_API_KEY"');
   });
 
   it('refuses a sender that is not the app window, before reading anything', async () => {
