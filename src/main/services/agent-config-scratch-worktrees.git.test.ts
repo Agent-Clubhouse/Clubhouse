@@ -119,6 +119,30 @@ describe('disposing a helper with temporary worktrees', () => {
     expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true);
   });
 
+  it('sees untracked files when git is configured to hide them', async () => {
+    git(['config', 'status.showUntrackedFiles', 'no']);
+    const dir = scratch('hidden');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'draft\n');
+
+    expect((await disposeHelper(project, HELPER)).checks).toMatchObject({ dirty: 1, scratch: [{ path: real(dir), dirty: 1 }] });
+    expect((await disposeHelper(project, HELPER, { force: true })).ok).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'notes.txt'))).toBe(true);
+  });
+
+  it('touches nothing when the scratch folder is a link to somewhere else', async () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    const outside = path.join(elsewhere, 'review');
+    git(['worktree', 'add', '-q', '--detach', outside, 'main']);
+    fs.mkdirSync(path.dirname(agentScratchDir(HELPER)!), { recursive: true });
+    // A junction needs no privileges on Windows; the type is ignored elsewhere.
+    fs.symlinkSync(elsewhere, agentScratchDir(HELPER)!, 'junction');
+
+    expect((await disposeHelper(project, HELPER)).ok).toBe(true);
+
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(fs.lstatSync(agentScratchDir(HELPER)!).isSymbolicLink()).toBe(true);
+  });
+
   it('blocks on unpushed commits', async () => {
     const dir = scratch('unpushed');
     commit(dir, 'x.txt');

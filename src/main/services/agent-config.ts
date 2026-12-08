@@ -5932,7 +5932,9 @@ function agentGitRoot(projectPath: string, agent: DurableAgentConfig): string | 
  */
 async function listScratchWorktrees(gitRoot: string, agentId: string): Promise<ScratchWorktree[]> {
   const dir = agentScratchDir(agentId);
-  if (!dir || !(await pathExists(dir)) || !(await probeGitWorkTree(gitRoot))) return [];
+  if (!dir || !(await pathExists(dir))) return [];
+  // A link in place of the folder points somewhere else: nothing there is ours.
+  if ((await fsp.lstat(dir)).isSymbolicLink() || !(await probeGitWorkTree(gitRoot))) return [];
   const scratchRoot = await fsp.realpath(dir);
   const found: ScratchWorktree[] = [];
   const listed = await execGitFileAsync(['worktree', 'list', '--porcelain'], gitRoot);
@@ -6030,7 +6032,8 @@ async function removeScratchWorktrees(projectPath: string, agent: DurableAgentCo
       await assertDeleteReview(projectPath, agent.id);
       assertRemoteManagementAuthority();
       noteDeleteReviewEffect();
-      await execGitFileAsync(['worktree', 'remove', '--', worktree.path], gitRoot);
+      // git's own cleanliness check must see untracked files whatever the user's config says.
+      await execGitFileAsync(['-c', 'status.showUntrackedFiles=normal', 'worktree', 'remove', '--', worktree.path], gitRoot);
     } catch (err) {
       // telemetry-exempt: logged; the worktree stays on disk
       kept(worktree.path, errorText(err));
