@@ -17,7 +17,7 @@ import { VoiceCallHost } from './VoiceCallHost';
 import { VoiceCallButton } from './VoiceCallButton';
 import { VoiceCallPill } from './VoiceCallPill';
 import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
-import { resetVoiceCallStoreForTests, useVoiceCallStore } from './voiceCallStore';
+import { resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { useVoiceUsage, usageMinutes } from './useVoiceUsage';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
 
@@ -461,6 +461,33 @@ describe('the call pill (#5158)', () => {
     expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(pill()).toBeNull();
+  });
+
+  it('muted with the screen hidden, a call that ended offers no Mute, and nothing unmutes it', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
+    // Away from the Dispatcher view, so the end shows in the pill.
+    fireEvent.click(screen.getByTestId('navigate'));
+    const [track] = tracks();
+    expect(track.enabled).toBe(false);
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'connection_lost' }); });
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.queryByRole('button', { name: 'Mute' })).toBeNull();
+    expect(screen.queryByTestId('voice-call-pill-muted')).toBeNull();
+    // Even asked directly, an ended call can't be unmuted: its track stays stopped and silent.
+    act(() => { voiceCall.setMuted(false); });
+    expect(useVoiceCallStore.getState().call).toMatchObject({ phase: 'idle', muted: false, micLive: false });
+    expect(track.readyState).toBe('ended');
+    expect(track.enabled).toBe(false);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(startSession).toHaveBeenCalledTimes(1);
+    // Back on the Dispatcher view, the ended call screen offers no mute either.
+    fireEvent.click(screen.getByTestId('navigate'));
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(screen.queryByTestId('voice-call-mute')).toBeNull();
+    expect(screen.queryByRole('button', { name: /mute/i })).toBeNull();
   });
 
   it('shows pending approvals as a count and offers nothing that answers one', async () => {
