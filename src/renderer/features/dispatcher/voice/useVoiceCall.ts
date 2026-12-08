@@ -23,6 +23,18 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     onSessionEnded: (listener) => window.clubhouse.voice.onSessionEnded(listener),
     // An older preload without the notice: the call shows as active throughout.
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
+    ...(typeof window.clubhouse.voice.dataPortOpen === 'function'
+      ? {
+        dataPort: {
+          open: (portId) => window.clubhouse.voice.dataPortOpen(portId),
+          sendFrame: (portId, seq, frame) => window.clubhouse.voice.dataPortFrame(portId, seq, frame),
+          ack: (portId, seq) => window.clubhouse.voice.dataPortAck(portId, seq),
+          close: (portId) => window.clubhouse.voice.dataPortClose(portId),
+          onSend: (listener) => window.clubhouse.voice.onDataPortSend(listener),
+          onClose: (listener) => window.clubhouse.voice.onDataPortClose(listener),
+        },
+      }
+      : {}),
   };
 }
 

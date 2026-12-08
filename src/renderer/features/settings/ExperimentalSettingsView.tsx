@@ -5,7 +5,7 @@ import { Button } from '../../components/Button';
 import { DISPATCHER_DEBUG_FLAG, useDispatcherDebugStore } from '../dispatcher/dispatcherDebug';
 import { openDispatcherSettings } from '../dispatcher/dispatcherNav';
 import { ANTIGRAVITY_EXPERIMENTAL_FLAG } from '../../../shared/providers/antigravity';
-import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 
 /** Feature definitions for the experimental settings page. */
 export const EXPERIMENTAL_FEATURES: Array<{
@@ -32,6 +32,11 @@ export const EXPERIMENTAL_FEATURES: Array<{
     id: VOICE_DISPATCHER_FLAG,
     label: 'Voice with the Dispatcher',
     description: 'Experimental. Talk with the Dispatcher by voice through OpenAI, using OPENAI_API_KEY from your environment. Your audio and conversation are sent to OpenAI, and the microphone is used only during a call.',
+  },
+  {
+    id: VOICE_AZURE_FLAG,
+    label: 'Azure Voice Live',
+    description: 'Experimental. Adds Microsoft Azure Voice Live as a voice provider in Dispatcher settings when Voice with the Dispatcher is on. Uses your own Foundry resource endpoint and existing Azure CLI sign-in (no API keys). Your audio goes to Microsoft Azure. Paired-device (phone) calls are not available for Azure.',
   },
 ];
 

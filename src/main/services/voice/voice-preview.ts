@@ -20,7 +20,7 @@
 import { VOICE_SAMPLE_MAX_MS, type VoiceMediaOffer } from '../../../shared/voice';
 import { appLog } from '../log-service';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
-import { selectedVoice, selectedVoiceBackend } from './voice-backends';
+import { selectedVoice, selectedVoiceBackend, disclosureContextForBackend } from './voice-backends';
 import { isVoiceEnabled } from './voice-credentials';
 import { isVoiceDisclosureAccepted } from './disclosure';
 import { VoiceUsageMeter, type VoiceUsageDeps } from './usage';
@@ -76,7 +76,7 @@ async function readSpeaker(): Promise<VoiceSampleSpeaker> {
   return { name: port.displayName(), personality: port.personality() };
 }
 
-export type VoiceSampleRefusal = 'off' | 'disclosure' | 'busy' | 'call_active';
+export type VoiceSampleRefusal = 'off' | 'disclosure' | 'busy' | 'call_active' | 'failed';
 
 export class VoiceSampleError extends Error {
   constructor(readonly code: VoiceSampleRefusal, message: string) {
@@ -141,8 +141,15 @@ async function callIsActive(): Promise<boolean> {
  */
 export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => void): Promise<{ sampleId: string; answerSdp: string; maxMs: number }> {
   if (!(deps.enabled ?? isVoiceEnabled)()) throw new VoiceSampleError('off', 'Voice is turned off in Experimental settings.');
-  if (!(deps.disclosureAccepted ?? isVoiceDisclosureAccepted)()) {
+  const chosenBackend = (deps.backend ?? selectedVoiceBackend)();
+  const disclosureOk = deps.disclosureAccepted
+    ? deps.disclosureAccepted()
+    : isVoiceDisclosureAccepted(typeof disclosureContextForBackend === 'function' ? disclosureContextForBackend(chosenBackend.info) : undefined);
+  if (!disclosureOk) {
     throw new VoiceSampleError('disclosure', 'Read and accept how voice works before testing a voice.');
+  }
+  if (chosenBackend.info.requiresDataChannel) {
+    throw new VoiceSampleError('failed', `${chosenBackend.info.label} does not support voice samples yet.`);
   }
   if (isVoiceCallReserved()) throw new VoiceSampleError('call_active', 'Voice is in a call. Test a voice after it ends.');
   if (playing) throw new VoiceSampleError('busy', 'A voice test is already playing.');
@@ -164,7 +171,7 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
   try {
     try {
       await refuseDuringCall();
-      const backend = (deps.backend ?? selectedVoiceBackend)();
+      const backend = chosenBackend;
       const speaker = await (deps.speaker ?? readSpeaker)();
       // A call may have reserved voice while the speaker was being read.
       await refuseDuringCall();

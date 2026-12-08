@@ -24,6 +24,7 @@ export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
   delegationInstruction: 'When they ask about their work, hand the request to Clubhouse and read back what it answers.',
   supportsAnnounce: false,
   supportsCancelSpeech: false,
+  supportsVoiceApprovals: true,
 });
 
 /** The same test backend, able to speak with no delegation open. */

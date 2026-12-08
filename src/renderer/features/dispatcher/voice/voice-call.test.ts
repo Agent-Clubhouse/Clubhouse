@@ -383,3 +383,78 @@ describe('the indicator follows the microphone', () => {
     expect(call.getState().micLive).toBe(false);
   });
 });
+
+describe('per-call data-port relay (Azure Voice Live)', () => {
+  const PORT_ID = 'vdp_0123456789abcdef0123456789abcdef';
+
+  function azureHarness() {
+    const main = fakeMain();
+    const sendListeners = new Set<(p: { portId: string; seq: number; frame: string }) => void>();
+    const closeListeners = new Set<(p: { portId: string }) => void>();
+    const dataPort = {
+      open: vi.fn(async () => true),
+      sendFrame: vi.fn(async () => true),
+      ack: vi.fn(async () => true),
+      close: vi.fn(async () => true),
+      onSend: (l: (p: { portId: string; seq: number; frame: string }) => void) => { sendListeners.add(l); return () => { sendListeners.delete(l); }; },
+      onClose: (l: (p: { portId: string }) => void) => { closeListeners.add(l); return () => { closeListeners.delete(l); }; },
+    };
+    main.prepare.mockResolvedValue({ ok: true, dataChannel: { portId: PORT_ID, label: 'voice-live-events' } });
+    main.deps.dataPort = dataPort;
+    return {
+      main,
+      dataPort,
+      emitSend: (p: { portId: string; seq: number; frame: string }) => { for (const l of [...sendListeners]) l(p); },
+      emitClose: (p: { portId: string }) => { for (const l of [...closeListeners]) l(p); },
+      listenerCount: () => sendListeners.size + closeListeners.size,
+    };
+  }
+
+  it('creates the data channel BEFORE createOffer, relays ordered frames, and tears down mic, peer, and port on hang-up', async () => {
+    const { main, dataPort, emitSend, listenerCount } = azureHarness();
+    const call = new VoiceCall(main.deps);
+    await call.start();
+
+    const peer = main.peers[0];
+    expect(peer.callOrder).toEqual(['createDataChannel:voice-live-events', 'createOffer']);
+    expect(main.startSession).toHaveBeenCalledWith(expect.objectContaining({ transport: 'webrtc', dataPortId: PORT_ID }));
+
+    const dc = peer.dataChannels[0];
+    dc.fireOpen();
+    expect(dataPort.open).toHaveBeenCalledWith(PORT_ID);
+
+    dc.fireMessage('{"type":"transcript"}');
+    expect(dataPort.sendFrame).toHaveBeenCalledWith(PORT_ID, 0, '{"type":"transcript"}');
+
+    emitSend({ portId: PORT_ID, seq: 0, frame: '{"type":"response.create"}' });
+    expect(dc.sent).toEqual(['{"type":"response.create"}']);
+    expect(dataPort.ack).toHaveBeenCalledWith(PORT_ID, 0);
+
+    // Wrong portId is ignored.
+    emitSend({ portId: 'vdp_ffffffffffffffffffffffffffffffff', seq: 1, frame: '{"type":"foreign"}' });
+    expect(dc.sent).toEqual(['{"type":"response.create"}']);
+
+    // Hang up tears down data channel, mic tracks, peer connection, IPC listeners and main port.
+    call.stop();
+    expect(dc.close).toHaveBeenCalledTimes(1);
+    expect(dataPort.close).toHaveBeenCalledWith(PORT_ID);
+    expect(listenerCount()).toBe(0);
+    expectAllOff(main, call);
+  });
+
+  it('fails closed and tears down mic and peer on oversized frame or data-channel bufferedAmount backpressure', async () => {
+    const { main, dataPort, emitSend } = azureHarness();
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    const dc = main.peers[0].dataChannels[0];
+    dc.fireOpen();
+
+    // Exceed bufferedAmount backpressure bound -> tears down without sending.
+    dc.bufferedAmount = 256 * 1024;
+    emitSend({ portId: PORT_ID, seq: 0, frame: '{"over":"bound"}' });
+    expect(dc.sent).toEqual([]);
+    expect(dc.close).toHaveBeenCalledTimes(1);
+    expect(dataPort.close).toHaveBeenCalledWith(PORT_ID);
+    expectAllOff(main, call);
+  });
+});

@@ -20,7 +20,7 @@ import { appLog } from '../log-service';
 import { createSettingsStore } from '../settings-store';
 import {
   VOICE_BACKEND, VOICE_STANDBY_END_MINUTES,
-  type VoiceUsageToday,
+  type VoicePricingMode, type VoiceUsageToday,
 } from '../../../shared/voice';
 
 /** Seconds a day's voice sessions spent in each mode. */
@@ -47,6 +47,10 @@ export interface VoiceUsageDeps {
   store?: VoiceUsageStore;
   /** Minutes in standby before a call ends. */
   standbyEndMinutes?: number;
+  /** Explicit pricing mode for display. Non-per-minute modes never compute $0 or use GPT-Live rates. */
+  pricingMode?: VoicePricingMode;
+  activePerMin?: number | null;
+  standbyPerMin?: number | null;
 }
 
 /** Counts are saved at least this often while a session runs. */
@@ -63,15 +67,33 @@ function startOfLocalDay(ms: number): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
-export function costOf(activeSeconds: number, standbySeconds: number): number {
-  return (activeSeconds / 60) * VOICE_BACKEND.activePerMin + (standbySeconds / 60) * VOICE_BACKEND.standbyPerMin;
+export function costOf(
+  activeSeconds: number,
+  standbySeconds: number,
+  activePerMin: number | null = VOICE_BACKEND.activePerMin,
+  standbyPerMin: number | null = VOICE_BACKEND.standbyPerMin,
+): number {
+  const active = typeof activePerMin === 'number' && Number.isFinite(activePerMin) ? activePerMin : 0;
+  const standby = typeof standbyPerMin === 'number' && Number.isFinite(standbyPerMin) ? standbyPerMin : 0;
+  return (activeSeconds / 60) * active + (standbySeconds / 60) * standby;
 }
 
-export function usageForDisplay(usage: VoiceDayUsage): VoiceUsageToday {
-  return {
-    minutes: (usage.activeSeconds + usage.standbySeconds) / 60,
-    dollars: costOf(usage.activeSeconds, usage.standbySeconds),
-  };
+export function usageForDisplay(
+  usage: VoiceDayUsage,
+  pricing?: { pricingMode?: VoicePricingMode; activePerMin?: number | null; standbyPerMin?: number | null },
+): VoiceUsageToday {
+  const minutes = (usage.activeSeconds + usage.standbySeconds) / 60;
+  const mode = pricing?.pricingMode;
+  if (mode === 'token' || mode === 'unknown') {
+    return { minutes, dollars: null, pricingMode: mode };
+  }
+  const activeRate = pricing?.activePerMin !== undefined ? pricing.activePerMin : VOICE_BACKEND.activePerMin;
+  const standbyRate = pricing?.standbyPerMin !== undefined ? pricing.standbyPerMin : VOICE_BACKEND.standbyPerMin;
+  if (typeof activeRate !== 'number' || !Number.isFinite(activeRate) || typeof standbyRate !== 'number' || !Number.isFinite(standbyRate)) {
+    return { minutes, dollars: null, pricingMode: 'unknown' };
+  }
+  const dollars = costOf(usage.activeSeconds, usage.standbySeconds, activeRate, standbyRate);
+  return mode === 'per-minute' ? { minutes, dollars, pricingMode: 'per-minute' } : { minutes, dollars };
 }
 
 function count(value: unknown): number {
@@ -107,7 +129,10 @@ function storedDay(store: VoiceUsageStore, wallMs: number): VoiceDayUsage {
 
 /** Today's stored use, when no call is running. */
 export function readVoiceUsageToday(deps: VoiceUsageDeps = {}): VoiceUsageToday {
-  return usageForDisplay(storedDay(deps.store ?? usageStore(), (deps.now ?? Date.now)()));
+  const pricing = deps.pricingMode !== undefined || deps.activePerMin !== undefined || deps.standbyPerMin !== undefined
+    ? { pricingMode: deps.pricingMode, activePerMin: deps.activePerMin, standbyPerMin: deps.standbyPerMin }
+    : undefined;
+  return usageForDisplay(storedDay(deps.store ?? usageStore(), (deps.now ?? Date.now)()), pricing);
 }
 
 /**
@@ -122,6 +147,7 @@ export class VoiceUsageMeter {
   private readonly clearTimer: (handle: unknown) => void;
   private readonly store: VoiceUsageStore;
   private readonly standbyEndMs: number;
+  private readonly pricing?: { pricingMode?: VoicePricingMode; activePerMin?: number | null; standbyPerMin?: number | null };
   private mode: 'active' | 'standby' = 'active';
   /** Monotonic time the seconds were last counted up to. */
   private since = 0;
@@ -141,6 +167,9 @@ export class VoiceUsageMeter {
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.store = deps.store ?? usageStore();
     this.standbyEndMs = (deps.standbyEndMinutes ?? VOICE_STANDBY_END_MINUTES) * 60_000;
+    if (deps.pricingMode !== undefined || deps.activePerMin !== undefined || deps.standbyPerMin !== undefined) {
+      this.pricing = { pricingMode: deps.pricingMode, activePerMin: deps.activePerMin, standbyPerMin: deps.standbyPerMin };
+    }
   }
 
   start(): void {
@@ -175,7 +204,7 @@ export class VoiceUsageMeter {
   /** Today's use including this call so far. */
   today(): VoiceUsageToday {
     if (this.running) this.accrue();
-    return usageForDisplay(this.day);
+    return usageForDisplay(this.day, this.pricing);
   }
 
   /** Seconds in each mode so far, for tests. */

@@ -1,0 +1,455 @@
+/**
+ * MBP Azure Voice Live enablement contract tests (offline, mocked only — zero live Azure calls or `az` invocations):
+ * 1. Own experimental toggle (`voiceAzureLive`) gated behind BOTH `voiceDispatcher` and `voiceAzureLive`; off means no surface and no writes.
+ * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --resource https://cognitiveservices.azure.com` with no shell and no API keys.
+ * 3. Voices restricted strictly to default AvaNeural and MAI Harper (MAI-Voice-2-Flash).
+ * 4. Explicit pricing mode (`per-minute | token | unknown`); `unknown` and `token` never display as $0 or free and show "price unknown".
+ * 5. Provider-aware disclosure v3 with consent binding `{ provider, version, noticeHash, intendedHost, session }`:
+ *    - switch provider; switch back; notice-change invalidation; host-change invalidation; selection change while start is in flight.
+ * 6. Approval boundary: Azure never creates a ConsentArbiter; relay frames and transcripts never confer approval or consent.
+ * 7. Phone v1 start wire (`{ transport, offerSdp }` without dataPortId) fails closed with `not_supported`.
+ * 8. Negative token leak test with a fake Entra token string across IPC, files, consent records, settings, and logs.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const h = vi.hoisted(() => ({
+  disk: new Map<string, unknown>(),
+  flags: { voiceDispatcher: false, voiceAzureLive: false } as Record<string, boolean>,
+  dispatcherAvailable: true,
+  consentArbiterCreated: 0,
+  appLogCalls: [] as unknown[][],
+}));
+
+vi.mock('../log-service', () => ({
+  appLog: vi.fn((...args: unknown[]) => { h.appLogCalls.push(args); }),
+}));
+vi.mock('../settings-store', () => ({
+  createSettingsStore: <T>(file: string, defaults: T, migrate?: (raw: Record<string, unknown>) => T) => ({
+    get: () => (h.disk.has(file) ? (migrate ? migrate(h.disk.get(file) as Record<string, unknown>) : h.disk.get(file)) : defaults) as T,
+    save: async (value: T) => { h.disk.set(file, value); },
+  }),
+}));
+vi.mock('../experimental-settings', () => ({
+  getSettings: () => ({ ...h.flags }),
+}));
+vi.mock('../../util/shell', () => ({
+  getShellEnvironment: () => ({ OPENAI_API_KEY: 'sk-test-openai-mock' }),
+  readLoginShellEnvironmentUncached: async () => ({ OPENAI_API_KEY: 'sk-test-openai-mock' }),
+}));
+vi.mock('./dispatcher-port', () => ({
+  createDispatcherPort: () => ({
+    available: () => h.dispatcherAvailable,
+    displayName: () => 'Navi',
+    personality: () => ({ preset: 'friendly', text: '' }),
+    waitingOnPerson: () => null,
+    onDispatcherEvent: () => () => undefined,
+    sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
+    addVoiceNote: vi.fn(async () => undefined),
+    turnCarries: () => false,
+    turnIsNews: () => false,
+  }),
+}));
+vi.mock('./consent-arbiter', () => ({
+  ConsentArbiter: class {
+    constructor() { h.consentArbiterCreated++; }
+    stop(): void { /* noop */ }
+    onLine(): () => void { return () => undefined; }
+    takeLine(): null { return null; }
+    needsYouLine(fallback: string): string { return fallback; }
+    takeAnsweredDelegation(): boolean { return false; }
+  },
+}));
+vi.mock('./voice-call-log', () => ({
+  followCall: () => ({ startedAt: Date.now(), onEvent: () => undefined, onEnded: () => undefined }),
+}));
+vi.mock('./gpt-live-backend', async () => {
+  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
+  const { FakeVoiceSession } = await import('./__tests__/fake-voice-backend');
+  return {
+    gptLiveBackend: {
+      info: GPT_LIVE_DESCRIPTOR,
+      create: vi.fn(async () => new FakeVoiceSession('gpt_1')),
+    },
+  };
+});
+
+import {
+  AZURE_VOICE_LIVE_PROVIDER_ID,
+  AZURE_VOICE_LIVE_TOKEN_RESOURCE,
+  VOICE_AZURE_FLAG,
+  VOICE_DISCLOSURE_VERSION,
+  VOICE_DISPATCHER_FLAG,
+  formatVoiceProviderPricing,
+  formatVoiceUsage,
+  isVoiceUsageToday,
+  normalizeAzureVoiceEndpoint,
+} from '../../../shared/voice';
+import {
+  AZURE_CLI_TOKEN_ARGS,
+  _setAzureCliExecForTesting,
+  fetchAzureCliAccessToken,
+} from '../../util/azure-cli-token';
+import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
+import {
+  _resetVoiceDisclosureForTesting,
+  acceptVoiceDisclosure,
+  invalidatePendingVoiceDisclosures,
+  isVoiceDisclosureAccepted,
+  issueVoiceDisclosurePrompt,
+} from './disclosure';
+import {
+  _resetAzureSignInStatusForTesting,
+  _setDisclosureNoticeOverrideForTesting,
+  availableVoiceBackends,
+  currentVoiceDisclosureContext,
+  disclosureContextForBackend,
+  saveAzureVoiceSettingsConfig,
+  saveVoiceSettingsChoice,
+  selectedVoiceBackend,
+  voiceSettingsState,
+} from './voice-backends';
+import {
+  ENABLED_AZURE_VOICES,
+  _setAzureCredentialProviderForTesting,
+  azureVoiceLiveBackend,
+  resolveAzureEntraCredential,
+} from './azure-voice-wiring';
+import { _resetVoiceDataPortsForTesting } from './voice-data-port';
+import { VoiceUsageMeter, readVoiceUsageToday } from './usage';
+import {
+  VoiceServiceError,
+  _setVoiceBackendForTesting,
+  _setVoiceUsageDepsForTesting,
+  startVoiceSession,
+  stopVoiceSession,
+} from './voice-session-service';
+import { FakeVoiceSession } from './__tests__/fake-voice-backend';
+import { AzureVoiceLiveError } from './azure-voice-live-backend';
+
+const ENDPOINT_1 = 'https://sample-foundry-a.services.ai.azure.com';
+const ENDPOINT_2 = 'https://sample-foundry-b.cognitiveservices.azure.com';
+const OFFER_NO_PORT = { transport: 'webrtc' as const, offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
+const FAKE_TOKEN = 'eyJ0eXAiOiJKV1Qi.AZURETESTLEAKSENTINEL-88888888.c2ln';
+
+beforeEach(async () => {
+  await stopVoiceSession('stopped');
+  h.disk.clear();
+  h.flags = { [VOICE_DISPATCHER_FLAG]: false, [VOICE_AZURE_FLAG]: false };
+  h.dispatcherAvailable = true;
+  h.consentArbiterCreated = 0;
+  h.appLogCalls = [];
+  _resetVoiceSettingsForTesting();
+  _resetVoiceDisclosureForTesting();
+  _resetAzureSignInStatusForTesting();
+  _setDisclosureNoticeOverrideForTesting(undefined);
+  _setAzureCliExecForTesting(undefined);
+  _setAzureCredentialProviderForTesting(undefined);
+  _setVoiceBackendForTesting(undefined);
+  _setVoiceUsageDepsForTesting({});
+  _resetVoiceDataPortsForTesting();
+});
+
+describe('1. Own experimental toggle gating (off means no surface and no writes)', () => {
+  it.each([
+    ['both off', false, false],
+    ['voiceDispatcher on, voiceAzureLive off', true, false],
+    ['voiceDispatcher off, voiceAzureLive on', false, true],
+  ])('hides Azure everywhere and refuses writes when %s', async (_label, voiceOn, azureOn) => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: voiceOn, [VOICE_AZURE_FLAG]: azureOn };
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live']);
+    expect(selectedVoiceBackend().info.id).toBe('gpt-live');
+    const state = voiceSettingsState();
+    expect(state.providers.map((p) => p.id)).toEqual(['gpt-live']);
+    expect(JSON.stringify(state)).not.toContain(AZURE_VOICE_LIVE_PROVIDER_ID);
+
+    await expect(saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID })).rejects.toThrow();
+    await expect(saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 })).rejects.toThrow();
+    expect(h.disk.size).toBe(0);
+  });
+
+  it('exposes Azure only when both voiceDispatcher and voiceAzureLive are on', () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    expect(availableVoiceBackends().map((b) => b.info.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+    const state = voiceSettingsState();
+    expect(state.providers.map((p) => p.id)).toEqual(['gpt-live', AZURE_VOICE_LIVE_PROVIDER_ID]);
+  });
+});
+
+describe('2. Config validation and Entra-only auth (no API keys, no shell)', () => {
+  it('validates custom-subdomain https endpoints only', () => {
+    expect(normalizeAzureVoiceEndpoint('https://My-Resource.Services.AI.Azure.com/')).toBe('https://my-resource.services.ai.azure.com');
+    expect(normalizeAzureVoiceEndpoint('https://my-res.cognitiveservices.azure.com')).toBe('https://my-res.cognitiveservices.azure.com');
+    for (const bad of [
+      '',
+      'http://my-res.cognitiveservices.azure.com',
+      'https://example.com',
+      'https://my-res.cognitiveservices.azure.com/extra/path',
+      'https://my-res.cognitiveservices.azure.com:8443',
+      'https://user:pass@my-res.cognitiveservices.azure.com',
+      'https://my-res.cognitiveservices.azure.com/?api-key=secret',
+      'https://cognitiveservices.azure.com',
+    ]) {
+      expect(normalizeAzureVoiceEndpoint(bad), bad).toBeNull();
+    }
+  });
+
+  it('fetches Entra tokens via az account get-access-token with no shell and never logs token text', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    _setAzureCliExecForTesting(execSpy);
+
+    const tokenRes = await fetchAzureCliAccessToken();
+    expect(tokenRes).toEqual({ ok: true, token: FAKE_TOKEN });
+    expect(execSpy).toHaveBeenCalledWith(
+      'az',
+      ['account', 'get-access-token', '--resource', AZURE_VOICE_LIVE_TOKEN_RESOURCE, '--output', 'json'],
+      expect.objectContaining({ shell: false, windowsHide: true }),
+    );
+    expect(AZURE_CLI_TOKEN_ARGS).toEqual(['account', 'get-access-token', '--resource', 'https://cognitiveservices.azure.com', '--output', 'json']);
+
+    const cred = await resolveAzureEntraCredential();
+    expect(cred?.kind).toBe('entra');
+    expect(String(cred)).toBe('[redacted]');
+    expect(JSON.stringify(cred)).toBe('"[redacted]"');
+    expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
+
+    // Even when az fails with stdout/stderr containing a token, nothing leaks to logs.
+    _setAzureCliExecForTesting(async () => { throw new Error(`az stderr leaked ${FAKE_TOKEN}`); });
+    expect(await resolveAzureEntraCredential()).toBeNull();
+    expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
+  });
+});
+
+describe('3. Restricted Azure voice catalog', () => {
+  it('offers ONLY default AvaNeural and MAI Harper (MAI-Voice-2-Flash)', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    expect(ENABLED_AZURE_VOICES.map((v) => v.id)).toEqual([
+      'en-US-AvaNeural',
+      'en-US-Harper:MAI-Voice-2-Flash',
+    ]);
+    expect(azureVoiceLiveBackend.info.defaultVoice).toBe('en-US-AvaNeural');
+    expect(azureVoiceLiveBackend.info.voices).toEqual(ENABLED_AZURE_VOICES);
+
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID, voice: 'en-US-Harper:MAI-Voice-2-Flash' });
+    expect(readVoiceChoices().voices[AZURE_VOICE_LIVE_PROVIDER_ID]).toBe('en-US-Harper:MAI-Voice-2-Flash');
+
+    await expect(saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID, voice: 'en-US-AvaMultilingualNeural' })).rejects.toThrow();
+    await expect(saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID, voice: 'en-US-Ava:DragonHDLatestNeural' })).rejects.toThrow();
+  });
+});
+
+describe('4. Explicit pricing mode (unknown and token never display as $0 or free)', () => {
+  it('formats unknown and token pricing without $0 or free and shows "price unknown"', () => {
+    const unknownProvider = formatVoiceProviderPricing({ pricingMode: 'unknown', activePerMin: null });
+    const unknownWithZero = formatVoiceProviderPricing({ pricingMode: 'unknown', activePerMin: 0 });
+    const tokenProvider = formatVoiceProviderPricing({ pricingMode: 'token', activePerMin: null });
+    const perMinuteProvider = formatVoiceProviderPricing({ pricingMode: 'per-minute', activePerMin: 0.05 });
+
+    for (const line of [unknownProvider, unknownWithZero, tokenProvider]) {
+      expect(line.toLowerCase()).toContain('price unknown');
+      expect(line).not.toMatch(/\$0|free/i);
+    }
+    expect(perMinuteProvider).toBe('About $0.05/min while active.');
+
+    const unknownUsage = formatVoiceUsage({ minutes: 4, dollars: null, pricingMode: 'unknown' });
+    const tokenUsage = formatVoiceUsage({ minutes: 4, dollars: null, pricingMode: 'token' });
+    expect(unknownUsage).toBe('4 min, price unknown');
+    expect(tokenUsage).toBe('4 min, billed per token (price unknown)');
+    expect(unknownUsage).not.toMatch(/\$0|free/i);
+    expect(tokenUsage).not.toMatch(/\$0|free/i);
+
+    expect(isVoiceUsageToday({ minutes: 2, dollars: null, pricingMode: 'unknown' })).toBe(true);
+    expect(isVoiceUsageToday({ minutes: 2, dollars: null, pricingMode: 'token' })).toBe(true);
+    expect(isVoiceUsageToday({ minutes: 2, dollars: 0, pricingMode: 'unknown' })).toBe(false);
+
+    // Usage meter for unknown/token never computes $0.
+    const store = { data: { day: '2026-12-08', activeSeconds: 120, standbySeconds: 0 }, get() { return this.data; }, save(d: typeof this.data) { this.data = d; } };
+    const unknownRead = readVoiceUsageToday({ store, now: () => new Date(2026, 11, 8, 12).getTime(), pricingMode: 'unknown', activePerMin: null, standbyPerMin: null });
+    expect(unknownRead).toEqual({ minutes: 2, dollars: null, pricingMode: 'unknown' });
+    expect(formatVoiceUsage(unknownRead)).toBe('2 min, price unknown');
+
+    const meter = new VoiceUsageMeter(() => undefined, {
+      store,
+      now: () => new Date(2026, 11, 8, 12).getTime(),
+      elapsed: () => 0,
+      setTimer: () => null,
+      clearTimer: () => undefined,
+      pricingMode: 'token',
+      activePerMin: null,
+      standbyPerMin: null,
+    });
+    meter.start();
+    expect(meter.today()).toEqual({ minutes: 2, dollars: null, pricingMode: 'token' });
+    meter.stop();
+  });
+});
+
+describe('5. Provider-aware disclosure v3 and consent binding', () => {
+  beforeEach(async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+  });
+
+  it('names Microsoft Azure and the intended host for Azure, switches providers cleanly, and preserves A when switching back', async () => {
+    expect(VOICE_DISCLOSURE_VERSION).toBe(3);
+
+    // Start on GPT-Live: accept GPT-Live v3 disclosure.
+    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    expect(gptPrompt.provider).toBe('gpt-live');
+    expect(gptPrompt.intendedHost).toBe('api.openai.com');
+    expect(gptPrompt.bullets.join(' ')).toContain('OpenAI');
+    expect(gptPrompt.accepted).toBe(false);
+
+    const gptAccepted = await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: gptPrompt.provider,
+      version: gptPrompt.version,
+      noticeHash: gptPrompt.noticeHash,
+      intendedHost: gptPrompt.intendedHost,
+      session: gptPrompt.session,
+    });
+    expect(gptAccepted).toBe(true);
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+
+    // Switch to Azure: GPT-Live consent does NOT carry over; Azure notice names Microsoft Azure & intended host.
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const azureCtx = currentVoiceDisclosureContext();
+    expect(azureCtx.provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(azureCtx.intendedHost).toBe('sample-foundry-a.services.ai.azure.com');
+    expect(azureCtx.bullets.join(' ')).toContain('Microsoft Azure');
+    expect(azureCtx.bullets.join(' ')).toContain('sample-foundry-a.services.ai.azure.com');
+    expect(azureCtx.bullets.join(' ')).toContain('price unknown');
+    expect(isVoiceDisclosureAccepted(azureCtx)).toBe(false);
+
+    // Azure cannot start until Azure disclosure is accepted.
+    await expect(startVoiceSession(OFFER_NO_PORT)).rejects.toMatchObject({ code: 'disclosure' });
+
+    // Switch back to GPT-Live: still accepted without asking again while GPT-Live notice is unchanged.
+    await saveVoiceSettingsChoice({ provider: 'gpt-live' });
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+  });
+
+  it('invalidates saved and pending acceptance when notice text or intended host changes (only for the changed provider)', async () => {
+    // Accept both GPT-Live and Azure.
+    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: gptPrompt.provider, version: gptPrompt.version, noticeHash: gptPrompt.noticeHash,
+      intendedHost: gptPrompt.intendedHost, session: gptPrompt.session,
+    });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const azPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: azPrompt.provider, version: azPrompt.version, noticeHash: azPrompt.noticeHash,
+      intendedHost: azPrompt.intendedHost, session: azPrompt.session,
+    });
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+
+    // Issue a pending challenge, then mutate Azure's notice text.
+    const pendingBefore = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    _setDisclosureNoticeOverrideForTesting((id) => (
+      id === AZURE_VOICE_LIVE_PROVIDER_ID ? ['Updated Microsoft Azure notice v3.1'] : undefined
+    ));
+
+    // Azure's saved acceptance is now invalid, and the old pending binding is refused.
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(false);
+    expect(await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: pendingBefore.provider, version: pendingBefore.version, noticeHash: pendingBefore.noticeHash,
+      intendedHost: pendingBefore.intendedHost, session: pendingBefore.session,
+    })).toBe(false);
+
+    // GPT-Live's saved acceptance is unaffected!
+    await saveVoiceSettingsChoice({ provider: 'gpt-live' });
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+
+    // Re-accept Azure on ENDPOINT_1, then change Azure's intended host to ENDPOINT_2 -> Azure invalidated!
+    _setDisclosureNoticeOverrideForTesting(undefined);
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const azPrompt2 = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    expect(await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: azPrompt2.provider, version: azPrompt2.version, noticeHash: azPrompt2.noticeHash,
+      intendedHost: azPrompt2.intendedHost, session: azPrompt2.session,
+    })).toBe(true);
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_2 });
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(false);
+    expect(JSON.stringify(h.disk.get('voice-disclosure.json'))).not.toContain('AZURETESTLEAKSENTINEL');
+  });
+
+  it('refuses a pending acceptance if provider switches while the modal is open', async () => {
+    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    // Attempting to submit GPT-Live's pending binding after switching to Azure fails and writes nothing.
+    expect(await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: gptPrompt.provider, version: gptPrompt.version, noticeHash: gptPrompt.noticeHash,
+      intendedHost: gptPrompt.intendedHost, session: gptPrompt.session,
+    })).toBe(false);
+    expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(false);
+    invalidatePendingVoiceDisclosures();
+  });
+
+  it('freezes and revalidates consent across an async start: changing selection in flight aborts and never starts the new provider on old consent', async () => {
+    // Accept GPT-Live only (Azure is NOT accepted).
+    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: gptPrompt.provider, version: gptPrompt.version, noticeHash: gptPrompt.noticeHash,
+      intendedHost: gptPrompt.intendedHost, session: gptPrompt.session,
+    });
+
+    // Make GPT-Live's create() pause in flight so we can switch selection to Azure mid-start.
+    const { gptLiveBackend } = await import('./gpt-live-backend');
+    let releaseCreate!: (s: FakeVoiceSession) => void;
+    const pendingSession = new FakeVoiceSession('gpt_inflight');
+    vi.mocked(gptLiveBackend.create).mockImplementationOnce(() => new Promise((resolve) => { releaseCreate = resolve; }));
+
+    const starting = startVoiceSession(OFFER_NO_PORT);
+    // Wait until create() is in flight.
+    await vi.waitFor(() => expect(releaseCreate).toBeDefined());
+
+    // User switches provider to Azure while start is in flight!
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    releaseCreate(pendingSession);
+
+    const err = await starting.catch((e) => e);
+    expect(err).toBeInstanceOf(VoiceServiceError);
+    expect((err as VoiceServiceError).code).toBe('disclosure');
+    // The in-flight session was closed, and Azure was NOT started on GPT-Live's consent.
+    expect(pendingSession.closeCalls).toBe(1);
+    expect(isVoiceDisclosureAccepted(disclosureContextForBackend(azureVoiceLiveBackend.info))).toBe(false);
+  });
+});
+
+describe('6 & 7. Approval boundary and phone v1 fail-closed', () => {
+  it('disables ConsentArbiter for Azure so relay frames and transcripts can never confer approval', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const prompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
+      provider: prompt.provider, version: prompt.version, noticeHash: prompt.noticeHash,
+      intendedHost: prompt.intendedHost, session: prompt.session,
+    });
+
+    const fakeSession = new FakeVoiceSession('azvl_no_approval');
+    _setVoiceBackendForTesting({
+      info: azureVoiceLiveBackend.info,
+      create: async () => fakeSession,
+    });
+
+    expect(azureVoiceLiveBackend.info.supportsVoiceApprovals).toBe(false);
+    await startVoiceSession(OFFER_NO_PORT);
+    expect(h.consentArbiterCreated).toBe(0);
+
+    // Speaking "yes, approve it" on Azure never touches ConsentArbiter.
+    fakeSession.hear('yes, approve it');
+    expect(h.consentArbiterCreated).toBe(0);
+    await stopVoiceSession('stopped');
+  });
+
+  it('fails closed with not_supported for a phone v1 offer (no dataPortId)', async () => {
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    const err = await azureVoiceLiveBackend.create(OFFER_NO_PORT, { instructions: 'test', idleTimeoutS: 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(AzureVoiceLiveError);
+    expect((err as AzureVoiceLiveError).code).toBe('not_supported');
+  });
+});

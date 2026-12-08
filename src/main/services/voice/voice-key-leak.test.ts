@@ -37,12 +37,16 @@ import { ipcMain } from 'electron';
 import { appLog } from '../log-service';
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { IPC } from '../../../shared/ipc-channels';
-import { VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
+import { VOICE_AZURE_FLAG, VOICE_DISPATCHER_FLAG } from '../../../shared/voice';
 import { registerVoiceHandlers } from '../../ipc/voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
 import { getSettingsForRenderer, getStoredSettings, saveSettings } from '../experimental-settings';
 import { resetAllSettingsStoresForTests } from '../settings-store';
+import { _setAzureCliExecForTesting } from '../../util/azure-cli-token';
 import { _resetVoiceKeyForTesting, resolveVoiceKey } from './voice-credentials';
+import { _resetAzureSignInStatusForTesting } from './voice-backends';
+import { _resetVoiceSettingsForTesting } from './voice-settings';
+import { _resetVoiceDisclosureForTesting } from './disclosure';
 
 const MARK = 'LEAKSENTINEL';
 const ENV_KEY = `sk-test-${MARK}-environment-33333333333`;
@@ -99,6 +103,10 @@ beforeEach(async () => {
   vi.mocked(appLog).mockClear();
   resetAllSettingsStoresForTests();
   _resetVoiceKeyForTesting();
+  _resetVoiceSettingsForTesting();
+  _resetVoiceDisclosureForTesting();
+  _resetAzureSignInStatusForTesting();
+  _setAzureCliExecForTesting(undefined);
   installTestHostEntryUrl();
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
@@ -141,14 +149,41 @@ describe('a key in the environment', () => {
 });
 
 describe('the IPC surface', () => {
-  it('has the two status channels, the session start and stop, the disclosure pair, prepare, usage, microphone status, the settings pair and the sample pair, and no other voice channel', () => {
+  it('has only the reviewed voice channels and no channel taking or returning a key or token', () => {
     expect([...handlers.keys()].filter((c) => c.startsWith('voice:')).sort()).toEqual(
       [
         IPC.VOICE.CHECK_KEY_AGAIN, IPC.VOICE.GET_KEY_STATUS, IPC.VOICE.START_SESSION, IPC.VOICE.STOP_SESSION,
-        IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.ACCEPT_DISCLOSURE, IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
-        IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.PLAY_SAMPLE, IPC.VOICE.STOP_SAMPLE,
+        IPC.VOICE.GET_DISCLOSURE, IPC.VOICE.GET_DISCLOSURE_PROMPT, IPC.VOICE.ACCEPT_DISCLOSURE,
+        IPC.VOICE.PREPARE, IPC.VOICE.GET_USAGE, IPC.VOICE.MIC_STATUS,
+        IPC.VOICE.GET_SETTINGS, IPC.VOICE.SAVE_CHOICE, IPC.VOICE.SAVE_AZURE_CONFIG,
+        IPC.VOICE.DATA_PORT_OPEN, IPC.VOICE.DATA_PORT_FRAME, IPC.VOICE.DATA_PORT_ACK, IPC.VOICE.DATA_PORT_CLOSE,
+        IPC.VOICE.PLAY_SAMPLE, IPC.VOICE.STOP_SAMPLE,
       ].sort(),
     );
+  });
+
+  it('never leaks an Azure Entra token into IPC, files, consent records, settings or logs', async () => {
+    const FAKE_ENTRA_TOKEN = `eyJ0eXAiOiJKV1Qi.${MARK}-entra-bearer-5555555555.c2ln`;
+    _setAzureCliExecForTesting(async () => JSON.stringify({ accessToken: FAKE_ENTRA_TOKEN }));
+    await saveSettings({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true });
+    const configured = await call(IPC.VOICE.SAVE_AZURE_CONFIG, { endpoint: 'https://sample-foundry.cognitiveservices.azure.com' });
+    expectNoKey(configured, 'save azure config IPC answer');
+    const chosen = await call(IPC.VOICE.SAVE_CHOICE, { provider: 'azure-voice-live', voice: 'en-US-Harper:MAI-Voice-2-Flash' });
+    expectNoKey(chosen, 'save choice IPC answer');
+    const checked = await call(IPC.VOICE.CHECK_KEY_AGAIN);
+    expectNoKey(checked, 'check key again IPC answer');
+    const prompt = await call(IPC.VOICE.GET_DISCLOSURE_PROMPT) as Record<string, unknown>;
+    expectNoKey(prompt, 'disclosure prompt IPC answer');
+    await call(IPC.VOICE.ACCEPT_DISCLOSURE, {
+      provider: prompt.provider,
+      version: prompt.version,
+      noticeHash: prompt.noticeHash,
+      intendedHost: prompt.intendedHost,
+      session: prompt.session,
+    });
+    const settings = await call(IPC.VOICE.GET_SETTINGS);
+    expectNoKey(settings, 'get settings IPC answer');
+    expectNowhere();
   });
 
   it('the settings state carries whether the key was found and the variable name, never the key', async () => {

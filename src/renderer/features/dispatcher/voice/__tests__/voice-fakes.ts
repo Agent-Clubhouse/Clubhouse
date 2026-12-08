@@ -22,13 +22,40 @@ export class FakeStream {
   getAudioTracks() { return this.tracks; }
 }
 
+export class FakeDataChannel {
+  readyState: 'connecting' | 'open' | 'closed' = 'connecting';
+  bufferedAmount = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  sent: string[] = [];
+  send = vi.fn((frame: string) => { this.sent.push(frame); });
+  close = vi.fn(() => { this.readyState = 'closed'; });
+  constructor(readonly label: string) {}
+  fireOpen(): void { this.readyState = 'open'; this.onopen?.(); }
+  fireMessage(data: unknown): void { this.onmessage?.({ data }); }
+  fireClose(): void { this.readyState = 'closed'; this.onclose?.(); }
+}
+
 export class FakePeer {
   connectionState = 'new';
   localDescription: { type: string; sdp: string } | null = null;
   ontrack: ((e: { streams: unknown[] }) => void) | null = null;
   onconnectionstatechange: (() => void) | null = null;
+  dataChannels: FakeDataChannel[] = [];
+  callOrder: string[] = [];
   addTrack = vi.fn();
-  createOffer = vi.fn(async () => ({ type: 'offer', sdp: FAKE_OFFER }));
+  createDataChannel = vi.fn((label: string) => {
+    this.callOrder.push(`createDataChannel:${label}`);
+    const dc = new FakeDataChannel(label);
+    this.dataChannels.push(dc);
+    return dc as unknown as RTCDataChannel;
+  });
+  createOffer = vi.fn(async () => {
+    this.callOrder.push('createOffer');
+    return { type: 'offer', sdp: FAKE_OFFER };
+  });
   setLocalDescription = vi.fn(async (d: { type: string; sdp: string }) => { this.localDescription = d; });
   setRemoteDescription = vi.fn(async () => undefined);
   close = vi.fn(() => { this.connectionState = 'closed'; });

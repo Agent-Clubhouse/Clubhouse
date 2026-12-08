@@ -2,14 +2,24 @@
  * Dispatcher settings > Voice (experimental): whether voice can run and, if
  * not, the one thing to fix first; the voice provider; its voice; and Test
  * this voice. Main owns every value: the flag, the disclosure, whether each
- * provider's key was found (never the key), the voices and the saved
+ * provider's auth was found (never the key or token), the voices and the saved
  * choices. A new voice applies from the next call, since a call's voice is
  * fixed when it starts.
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  VOICE_SAMPLE_MAX_MS, formatVoiceUsage, isVoiceUsageToday,
-  type VoiceMicStatus, type VoiceProviderStatus, type VoiceSettingsState, type VoiceUsageToday,
+  AZURE_VOICE_LIVE_PROVIDER_ID,
+  VOICE_SAMPLE_MAX_MS,
+  formatVoiceProviderPricing,
+  formatVoiceUsage,
+  isVoiceUsageToday,
+  normalizeAzureVoiceEndpoint,
+  type VoiceDisclosureBinding,
+  type VoiceDisclosurePrompt,
+  type VoiceMicStatus,
+  type VoiceProviderStatus,
+  type VoiceSettingsState,
+  type VoiceUsageToday,
 } from '../../../shared/voice';
 import { Button } from '../../components/Button';
 import { useUIStore } from '../../stores/uiStore';
@@ -19,24 +29,26 @@ import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
 
 /** Why voice can't run, most basic first. Only the first that applies is shown. */
-export type VoiceUnavailable = 'off' | 'no_key' | 'mic' | 'disclosure';
+export type VoiceUnavailable = 'off' | 'no_config' | 'no_key' | 'mic' | 'disclosure';
 
 export function voiceUnavailable(state: VoiceSettingsState, provider: VoiceProviderStatus | undefined, mic: VoiceMicStatus | null): VoiceUnavailable | null {
   if (!state.enabled) return 'off';
+  if (provider?.needsConfig) return 'no_config';
   if (!provider || provider.key !== 'found') return 'no_key';
   if (mic && (mic.clubhouse === 'refused' || mic.system === 'denied' || mic.system === 'restricted')) return 'mic';
   if (!state.disclosureAccepted) return 'disclosure';
   return null;
 }
 
-const STATUS_LABEL: Record<VoiceUnavailable, string> = {
-  off: 'Turned off',
-  no_key: 'Needs a key',
-  mic: 'Microphone',
-  disclosure: 'Disclosure',
-};
-
-const dollars = (n: number) => `$${n.toFixed(2)}`;
+function statusLabelFor(reason: VoiceUnavailable, provider: VoiceProviderStatus | undefined): string {
+  switch (reason) {
+    case 'off': return 'Turned off';
+    case 'no_config': return 'Needs endpoint';
+    case 'no_key': return provider?.keySource.source === 'entra' ? 'Needs sign-in' : 'Needs a key';
+    case 'mic': return 'Microphone';
+    case 'disclosure': return 'Disclosure';
+  }
+}
 
 function micPath(platform: VoiceMicStatus['platform'] | undefined): string {
   return platform === 'win32' ? 'Settings > Privacy & security > Microphone' : 'System Settings > Privacy & Security > Microphone';
@@ -55,6 +67,9 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
   const [reviewing, setReviewing] = useState(false);
+  const [reviewPrompt, setReviewPrompt] = useState<VoiceDisclosurePrompt | null>(null);
+  const [azureEndpointDraft, setAzureEndpointDraft] = useState('');
+  const [azureConfigError, setAzureConfigError] = useState<string | null>(null);
   const [sample, setSample] = useState<PlayingSample | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [usage, setUsage] = useState<VoiceUsageToday | null>(null);
@@ -63,13 +78,20 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   const audio = useRef<HTMLAudioElement | null>(null);
   const live = useRef(true);
   const listId = useId();
+  const endpointId = useId();
   const platform = window.clubhouse.platform;
+
+  const syncAzureDraft = (next: VoiceSettingsState) => {
+    const azure = next.providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID);
+    if (azure) setAzureEndpointDraft(azure.azureEndpoint ?? '');
+  };
 
   const reload = async () => {
     try {
       const [next, micStatus] = await Promise.all([window.clubhouse.voice.getSettings(), window.clubhouse.voice.micStatus()]);
       if (!live.current) return;
       setState(next);
+      syncAzureDraft(next);
       setMic(micStatus);
     } catch {
       // telemetry-exempt: the section says it couldn't load; reopening settings tries again.
@@ -111,15 +133,45 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   if (error && !state) return <SettingsSection title="Voice"><p className={settingsError} role="alert">{error}</p></SettingsSection>;
   if (!state || !provider) return null;
 
+  const controlsLocked = busy || !state.enabled;
+
   const save = async (update: { provider: string; voice?: string }) => {
+    if (!state.enabled) return;
     setBusy(true);
     setError(null);
     try {
       const next = await window.clubhouse.voice.saveChoice(update);
-      if (live.current) setState(next);
+      if (live.current) {
+        setState(next);
+        syncAzureDraft(next);
+      }
     } catch {
       // telemetry-exempt: shown to the person; the saved choice stays as it was.
       if (live.current) setError('Couldn’t save that choice.');
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  };
+
+  const saveAzureEndpoint = async () => {
+    if (!state.enabled) return;
+    const trimmed = azureEndpointDraft.trim();
+    if (trimmed !== '' && !normalizeAzureVoiceEndpoint(trimmed)) {
+      setAzureConfigError('Enter a valid https Azure Foundry resource endpoint (e.g. https://<your-resource>.cognitiveservices.azure.com).');
+      return;
+    }
+    setBusy(true);
+    setAzureConfigError(null);
+    setError(null);
+    try {
+      const next = await window.clubhouse.voice.saveAzureConfig({ endpoint: trimmed });
+      if (live.current) {
+        setState(next);
+        syncAzureDraft(next);
+      }
+    } catch (err) {
+      // telemetry-exempt: fixed validation message from main, shown to the person.
+      if (live.current) setAzureConfigError(err instanceof Error ? err.message : 'Couldn’t save the Azure endpoint.');
     } finally {
       if (live.current) setBusy(false);
     }
@@ -137,13 +189,28 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     }
   };
 
+  const openDisclosureReview = async () => {
+    if (typeof window.clubhouse.voice.getDisclosurePrompt === 'function') {
+      try {
+        const prompt = await window.clubhouse.voice.getDisclosurePrompt();
+        if (live.current) setReviewPrompt(prompt);
+      } catch {
+        // telemetry-exempt: modal falls back to default prompt if fetch fails.
+        if (live.current) setReviewPrompt(null);
+      }
+    } else {
+      setReviewPrompt(null);
+    }
+    if (live.current) setReviewing(true);
+  };
+
   /**
    * Only ever called from the Test this voice button's click: a test is a billed session. A denied
    * microphone doesn't block it (it only receives audio); a save in flight does, so it plays the voice just picked.
    */
   const playSample = async () => {
     // One at a time, counted from the click: a second click while the first is still starting is ignored.
-    if (sample || starting.current || !audio.current) return;
+    if (sample || starting.current || !audio.current || provider.supportsSample === false) return;
     starting.current = true;
     setStartingShown(true);
     setSampleError(null);
@@ -162,7 +229,10 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     }
   };
 
-  const keyName = provider.keySource.name;
+  const isAzure = provider.id === AZURE_VOICE_LIVE_PROVIDER_ID;
+  const keyName = provider.keySource.source === 'env' ? provider.keySource.name : provider.keySource.command;
+  const sampleSupported = provider.supportsSample !== false;
+
   return (
     <SettingsSection title="Voice">
       <p className={`${settingsHelp} mb-2`}>Talk with {name} by voice. Calls start from the mic button in the Dispatcher.</p>
@@ -170,25 +240,56 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
         <div role="radiogroup" aria-label="Voice provider" className="flex flex-col gap-2" data-testid="voice-providers">
           {state.providers.map((p) => {
             const chosen = p.id === provider.id;
-            const status = chosen ? (reason ? STATUS_LABEL[reason] : 'Ready') : (p.key === 'found' ? 'Ready' : STATUS_LABEL.no_key);
+            const status = chosen
+              ? (reason ? statusLabelFor(reason, p) : 'Ready')
+              : (p.needsConfig ? 'Needs endpoint' : p.key === 'found' ? 'Ready' : statusLabelFor('no_key', p));
             return (
               <label key={p.id} className="flex items-start gap-2 text-xs text-ctp-text">
                 <input
                   type="radio"
                   name="voice-provider"
                   checked={chosen}
-                  disabled={busy}
+                  disabled={controlsLocked}
                   onChange={() => void save({ provider: p.id })}
                 />
                 <span className="flex flex-col gap-0.5">
                   <span>{p.label} · {p.provider} <span className="text-ctp-subtext1" data-testid={`voice-provider-status-${p.id}`}>{status}</span></span>
-                  <span className={settingsHelp}>Your audio goes to {p.provider}. About {dollars(p.activePerMin)}/min while active.</span>
+                  <span className={settingsHelp}>Your audio goes to {p.provider}. {formatVoiceProviderPricing(p)}</span>
                 </span>
               </label>
             );
           })}
         </div>
       </SettingsField>
+
+      {isAzure && (
+        <SettingsField label="Foundry resource endpoint" htmlFor={endpointId}>
+          <div className="flex flex-col gap-2" data-testid="voice-azure-config">
+            <div className="flex items-center gap-2">
+              <input
+                id={endpointId}
+                type="url"
+                className={settingsInput}
+                placeholder="https://<your-resource>.cognitiveservices.azure.com"
+                aria-label="Foundry resource endpoint"
+                disabled={controlsLocked}
+                value={azureEndpointDraft}
+                onChange={(e) => { setAzureEndpointDraft(e.target.value); setAzureConfigError(null); }}
+              />
+              <Button kind="ghost" disabled={controlsLocked} onClick={() => void saveAzureEndpoint()} data-testid="voice-azure-save-endpoint">
+                Save
+              </Button>
+            </div>
+            <p className={settingsHelp}>
+              Custom-subdomain https endpoint only. Auth uses your existing Azure CLI sign-in ({keyName}) with no API keys stored in Clubhouse.
+            </p>
+            <p className={settingsHelp} data-testid="voice-azure-phone-note">
+              Paired-device (phone) calls are not available for Azure Voice Live in this preview.
+            </p>
+            {azureConfigError && <p className={settingsError} role="alert" data-testid="voice-azure-config-error">{azureConfigError}</p>}
+          </div>
+        </SettingsField>
+      )}
 
       {reason && (
         <div className="mt-2 flex flex-col gap-2" data-testid="voice-unavailable" data-reason={reason} aria-live="polite">
@@ -198,7 +299,16 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
               <Button kind="ghost" onClick={() => useUIStore.getState().setSettingsSubPage('experimental')}>Open</Button>
             </div>
           )}
-          {reason === 'no_key' && (
+          {reason === 'no_config' && (
+            <p className={settingsHelp}>Enter your https Foundry resource endpoint above before using Azure Voice Live.</p>
+          )}
+          {reason === 'no_key' && provider.keySource.source === 'entra' && (
+            <div className="flex items-center gap-3">
+              <p className={settingsHelp}>Sign in to Azure with {keyName} in your terminal, then check again. Clubhouse never uses Azure API keys.</p>
+              <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
+            </div>
+          )}
+          {reason === 'no_key' && provider.keySource.source === 'env' && (
             <>
               <div className="flex items-center gap-3">
                 <p className={settingsHelp}>{keyName} wasn’t found in your login shell.</p>
@@ -215,7 +325,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           {reason === 'disclosure' && (
             <div className="flex items-center gap-3">
               <p className={settingsHelp}>You haven’t accepted the voice disclosure yet.</p>
-              <Button kind="ghost" onClick={() => setReviewing(true)}>Review</Button>
+              <Button kind="ghost" onClick={() => void openDisclosureReview()}>Review</Button>
             </div>
           )}
         </div>
@@ -241,11 +351,12 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
                   key={v.id}
                   role="option"
                   aria-selected={selected}
+                  aria-disabled={controlsLocked}
                   tabIndex={0}
-                  className={`flex justify-between gap-3 px-2 py-1 text-xs cursor-pointer ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1'}`}
-                  onClick={() => { if (!busy && !selected) void save({ provider: provider.id, voice: v.id }); }}
+                  className={`flex justify-between gap-3 px-2 py-1 text-xs ${controlsLocked ? 'opacity-60 cursor-default' : 'cursor-pointer'} ${selected ? 'bg-surface-1 text-ctp-text' : 'text-ctp-subtext1'}`}
+                  onClick={() => { if (!controlsLocked && !selected) void save({ provider: provider.id, voice: v.id }); }}
                   onKeyDown={(e) => {
-                    if ((e.key === 'Enter' || e.key === ' ') && !busy && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
+                    if ((e.key === 'Enter' || e.key === ' ') && !controlsLocked && !selected) { e.preventDefault(); void save({ provider: provider.id, voice: v.id }); }
                   }}
                 >
                   <span>{v.label ?? v.id}{v.id === provider.defaultVoice ? ' (default)' : ''}</span>
@@ -257,11 +368,18 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           </ul>
           <p className={settingsHelp}>Applies from your next call.</p>
           <div className="flex items-center gap-3">
-            <Button kind="ghost" disabled={(reason !== null && reason !== 'mic') || busy || sample !== null || startingShown} onClick={() => void playSample()} data-testid="voice-play-sample">
+            <Button
+              kind="ghost"
+              disabled={!sampleSupported || (reason !== null && reason !== 'mic') || busy || sample !== null || startingShown}
+              onClick={() => void playSample()}
+              data-testid="voice-play-sample"
+            >
               {sample ? 'Playing…' : startingShown ? 'Starting…' : 'Test this voice'}
             </Button>
             <p className={settingsHelp}>
-              {name} introduces itself in this voice for up to {VOICE_SAMPLE_MAX_MS / 1000} seconds. It uses the {provider.label} API and is billed to your {provider.provider} key. Nothing is kept.
+              {sampleSupported
+                ? `${name} introduces itself in this voice for up to ${VOICE_SAMPLE_MAX_MS / 1000} seconds. It uses the ${provider.label} API and is billed to your ${provider.provider} key. Nothing is kept.`
+                : `Voice samples are not available for ${provider.label} yet.`}
             </p>
           </div>
           {sampleError && <p className={settingsError} role="alert">{sampleError}</p>}
@@ -276,10 +394,25 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       {error && <p className={`${settingsError} mt-1.5`} role="alert">{error}</p>}
       <VoiceDisclosure
         open={reviewing}
-        onCancel={() => setReviewing(false)}
+        prompt={reviewPrompt}
+        onCancel={() => { setReviewing(false); setReviewPrompt(null); }}
         onAccept={() => {
+          const shown = reviewPrompt;
           setReviewing(false);
-          void window.clubhouse.voice.acceptDisclosure().then(reload, reload);
+          setReviewPrompt(null);
+          const binding: VoiceDisclosureBinding | undefined = shown
+            ? {
+              provider: shown.provider,
+              version: shown.version,
+              noticeHash: shown.noticeHash,
+              intendedHost: shown.intendedHost,
+              session: shown.session,
+            }
+            : undefined;
+          const acceptCall = binding
+            ? window.clubhouse.voice.acceptDisclosure(binding)
+            : window.clubhouse.voice.acceptDisclosure();
+          void acceptCall.then(reload, reload);
         }}
       />
     </SettingsSection>

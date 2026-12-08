@@ -35,6 +35,7 @@ const ALLOWED_APP_IMPORTS = new Set([
   'src/main/services/log-service',
   'src/main/services/experimental-settings',
   'src/main/util/shell',
+  'src/main/util/azure-cli-token',
   'src/main/telemetry/diag-redaction',
   // The JSON file store under userData, for the day's voice usage counts and the disclosure answer (caps.ts, disclosure.ts).
   'src/main/services/settings-store',

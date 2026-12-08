@@ -198,21 +198,28 @@ describe('the stored usage', () => {
 });
 
 describe('voice disclosure', () => {
-  it('is not accepted until accepted, and stores one boolean with its version', async () => {
+  it('is not accepted until accepted, and stores provider-bound v3 acceptance (no secrets)', async () => {
     expect(isVoiceDisclosureAccepted()).toBe(false);
     await acceptVoiceDisclosure();
     expect(isVoiceDisclosureAccepted()).toBe(true);
-    expect(disk.files.get('voice-disclosure.json')).toEqual({ version: VOICE_DISCLOSURE_VERSION, accepted: true });
+    const saved = disk.files.get('voice-disclosure.json') as { version: number; acceptances: Record<string, { provider: string; version: number; noticeHash: string; intendedHost: string }> };
+    expect(saved.version).toBe(VOICE_DISCLOSURE_VERSION);
+    expect(saved.acceptances['gpt-live']).toMatchObject({
+      provider: 'gpt-live',
+      version: VOICE_DISCLOSURE_VERSION,
+      intendedHost: 'api.openai.com',
+    });
+    expect(saved.acceptances['gpt-live'].noticeHash).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('asks again when the disclosure text version changes, as it did for the copy without limits', () => {
-    expect(VOICE_DISCLOSURE_VERSION).toBe(2);
-    disk.files.set('voice-disclosure.json', { version: 1, accepted: true });
+  it('asks again when the disclosure text version changes, including v2 -> v3', () => {
+    expect(VOICE_DISCLOSURE_VERSION).toBe(3);
+    disk.files.set('voice-disclosure.json', { version: 2, accepted: true });
     expect(isVoiceDisclosureAccepted()).toBe(false);
   });
 
-  it('reads anything but a true accepted as not accepted', () => {
-    disk.files.set('voice-disclosure.json', { version: VOICE_DISCLOSURE_VERSION, accepted: 'yes' });
+  it('reads malformed or non-matching acceptances as not accepted', () => {
+    disk.files.set('voice-disclosure.json', { version: VOICE_DISCLOSURE_VERSION, acceptances: { 'gpt-live': { accepted: 'yes' } } });
     expect(isVoiceDisclosureAccepted()).toBe(false);
   });
 });

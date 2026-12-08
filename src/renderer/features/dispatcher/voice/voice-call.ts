@@ -1,20 +1,33 @@
 /**
  * One voice call with the Dispatcher, in this window: the microphone, the
- * WebRTC connection to OpenAI and the session in main.
+ * WebRTC connection to the selected voice backend and the session in main.
  *
  * - The microphone is asked for only when the person starts a call, after
  *   main has let this window ask once (voice:prepare).
- * - Main gets this window's offer SDP and nothing else, and answers the SDP
- *   answer and a session id. The key never reaches the renderer.
- * - Every way a call ends goes through end(), which stops every microphone
- *   track and closes the connection: Stop, main's notice that the session
- *   ended (standby too long, OpenAI closing it, the flag or the Dispatcher turned
- *   off, the window that owns it closing), a connection that fails, an error
- *   while starting, the view unmounting and the window going away.
+ * - Main gets this window's offer SDP (and main-issued per-call dataPortId
+ *   when Azure Voice Live is selected) and answers the SDP answer and a
+ *   session id. No key or token ever reaches the renderer.
+ * - When main returns a per-call dataChannel from voice:prepare (Azure),
+ *   the renderer creates that RTCDataChannel BEFORE createOffer() and relays
+ *   frames strictly in order with size (1 MiB) and backpressure bounds.
+ * - Every way a call ends goes through end(), which tears down the data
+ *   channel, stops every microphone track and closes the peer connection.
  * - micLive is true exactly while a microphone track is live, so the
  *   indicator can't be off while the microphone is on.
  */
-import { VOICE_BACKEND, type VoiceMediaOffer, type VoiceMicStatus, type VoiceMode, type VoiceModeChanged, type VoicePrepareResult, type VoiceSessionEnded, type VoiceStartResult } from '../../../../shared/voice';
+import {
+  VOICE_BACKEND,
+  VOICE_DATA_PORT_MAX_FRAME_BYTES,
+  type VoiceDataPortClosePayload,
+  type VoiceDataPortSendPayload,
+  type VoiceMediaOffer,
+  type VoiceMicStatus,
+  type VoiceMode,
+  type VoiceModeChanged,
+  type VoicePrepareResult,
+  type VoiceSessionEnded,
+  type VoiceStartResult,
+} from '../../../../shared/voice';
 
 export type VoicePhase = 'idle' | 'starting' | 'live';
 
@@ -32,6 +45,16 @@ export interface VoiceCallState {
   remote: MediaStream | null;
 }
 
+/** Bounded per-call data-port IPC bridge (used when prepare returns a dataChannel). */
+export interface VoiceCallDataPortDeps {
+  open(portId: string): Promise<boolean>;
+  sendFrame(portId: string, seq: number, frame: string): Promise<boolean>;
+  ack(portId: string, seq: number): Promise<boolean>;
+  close(portId: string): Promise<boolean>;
+  onSend(listener: (payload: VoiceDataPortSendPayload) => void): () => void;
+  onClose(listener: (payload: VoiceDataPortClosePayload) => void): () => void;
+}
+
 export interface VoiceCallDeps {
   /** Asks main to let this window ask for the microphone once. */
   prepare(): Promise<VoicePrepareResult>;
@@ -47,9 +70,20 @@ export interface VoiceCallDeps {
   onSessionEnded(listener: (ended: VoiceSessionEnded) => void): () => void;
   /** Main's notice that this window's session moved between active and standby. Optional: without it a call shows as active. */
   onModeChanged?(listener: (changed: VoiceModeChanged) => void): () => void;
+  /** Per-call data-port IPC for backends that require a WebRTC data channel (Azure Voice Live). */
+  dataPort?: VoiceCallDataPortDeps;
 }
 
 const MIC_CONSTRAINTS: MediaStreamConstraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+
+/** Client-side backpressure bounds on the per-call WebRTC data channel relay. */
+export const VOICE_CLIENT_MAX_INFLIGHT_FRAMES = 64;
+export const VOICE_CLIENT_MAX_DC_BUFFERED_BYTES = 256 * 1024;
+
+function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).byteLength;
+  return text.length * 3;
+}
 
 /** What a person is told when main ends a call. A Stop, a closed window or an asked-for close needs no message. */
 export const ENDED_MESSAGES: Partial<Record<VoiceSessionEnded['reason'], string>> = {
@@ -65,12 +99,16 @@ export class VoiceCall {
   private readonly listeners = new Set<() => void>();
   private stream: MediaStream | null = null;
   private peer: RTCPeerConnection | null = null;
+  private dataChannel: RTCDataChannel | null = null;
+  private dataPortId: string | null = null;
   private sessionId: string | null = null;
   /** Bumped by every end, so a start that is still awaiting sees it was ended. */
   private generation = 0;
   /** Listening for main's notice that the session ended, only while a call is on. */
   private offEnded: (() => void) | null = null;
   private offMode: (() => void) | null = null;
+  private offDataPortSend: (() => void) | null = null;
+  private offDataPortClose: (() => void) | null = null;
 
   constructor(private readonly deps: VoiceCallDeps) {}
 
@@ -102,6 +140,14 @@ export class VoiceCall {
       const prepared = await this.deps.prepare();
       if (!current()) return;
       if (prepared.ok === false) { this.end({ tellMain: false, error: prepared.message }); return; }
+      const portSpec = prepared.dataChannel;
+      if (portSpec) {
+        this.dataPortId = portSpec.portId;
+        if (!this.deps.dataPort) {
+          this.end({ tellMain: false, error: "Voice couldn't open its data channel in this window." });
+          return;
+        }
+      }
       const stream = await this.deps.getUserMedia(MIC_CONSTRAINTS);
       if (!current()) { stopTracks(stream); return; }
       this.stream = stream;
@@ -121,12 +167,21 @@ export class VoiceCall {
         if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
       };
       for (const track of stream.getAudioTracks()) peer.addTrack(track, stream);
+
+      // Per-call data channel MUST be created BEFORE createOffer so the SDP negotiates it.
+      if (portSpec && this.deps.dataPort) {
+        this.attachDataChannel(peer, portSpec.portId, portSpec.label, this.deps.dataPort, current);
+      }
+
       await peer.setLocalDescription(await peer.createOffer());
       if (!current()) return;
       const offer = peer.localDescription?.sdp;
       if (!offer) throw new Error('no offer');
 
-      const result = await this.deps.startSession({ transport: 'webrtc', offerSdp: offer });
+      const media: VoiceMediaOffer = portSpec
+        ? { transport: 'webrtc', offerSdp: offer, dataPortId: portSpec.portId }
+        : { transport: 'webrtc', offerSdp: offer };
+      const result = await this.deps.startSession(media);
       if (result.ok === false) {
         if (current()) this.end({ tellMain: false, error: result.message });
         return;
@@ -153,6 +208,87 @@ export class VoiceCall {
     }
   }
 
+  private attachDataChannel(
+    peer: RTCPeerConnection,
+    portId: string,
+    label: string,
+    dataPort: VoiceCallDataPortDeps,
+    current: () => boolean,
+  ): void {
+    const dc = peer.createDataChannel(label);
+    this.dataChannel = dc;
+    let inboundSeq = 0;
+    let inboundInFlight = 0;
+
+    const failPort = () => {
+      if (!current()) return;
+      this.end({ tellMain: true, error: 'Voice lost its connection.' });
+    };
+
+    dc.onopen = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      void Promise.resolve(dataPort.open(portId)).then((ok) => {
+        if (!ok && current()) failPort();
+      }, failPort);
+    };
+
+    dc.onmessage = (event: MessageEvent) => {
+      if (!current() || this.dataPortId !== portId) return;
+      const data = event.data;
+      if (typeof data !== 'string' || utf8ByteLength(data) > VOICE_DATA_PORT_MAX_FRAME_BYTES) {
+        failPort();
+        return;
+      }
+      if (inboundInFlight >= VOICE_CLIENT_MAX_INFLIGHT_FRAMES) {
+        // Bounded relay: close fail-closed rather than dropping silently or queuing unboundedly.
+        failPort();
+        return;
+      }
+      const seq = inboundSeq++;
+      inboundInFlight++;
+      void Promise.resolve(dataPort.sendFrame(portId, seq, data)).then((ok) => {
+        inboundInFlight = Math.max(0, inboundInFlight - 1);
+        if (!ok && current()) failPort();
+      }, () => {
+        inboundInFlight = Math.max(0, inboundInFlight - 1);
+        failPort();
+      });
+    };
+
+    dc.onclose = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      failPort();
+    };
+
+    dc.onerror = () => {
+      if (!current() || this.dataPortId !== portId) return;
+      failPort();
+    };
+
+    this.offDataPortSend = dataPort.onSend((payload) => {
+      if (!current() || this.dataPortId !== portId || payload.portId !== portId) return;
+      if (dc.readyState !== 'open') { failPort(); return; }
+      const bytes = utf8ByteLength(payload.frame);
+      if (bytes > VOICE_DATA_PORT_MAX_FRAME_BYTES || dc.bufferedAmount + bytes > VOICE_CLIENT_MAX_DC_BUFFERED_BYTES) {
+        failPort();
+        return;
+      }
+      try {
+        dc.send(payload.frame);
+      } catch {
+        // telemetry-exempt: fail-closed teardown on data channel send error.
+        failPort();
+        return;
+      }
+      void Promise.resolve(dataPort.ack(portId, payload.seq)).catch((): void => undefined);
+    });
+
+    this.offDataPortClose = dataPort.onClose((payload) => {
+      if (!current() || this.dataPortId !== portId || payload.portId !== portId) return;
+      this.end({ tellMain: false, error: 'Voice lost its connection.' });
+    });
+  }
+
   /** The person's Stop, or the app ending the call with a reason to show. */
   stop(error: string | null = null): void {
     this.end({ tellMain: true, error });
@@ -176,12 +312,33 @@ export class VoiceCall {
   }
 
   private end({ tellMain, error }: { tellMain: boolean; error: string | null }): void {
-    const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null;
+    const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null || this.dataPortId !== null;
+    const portId = this.dataPortId;
     this.generation++;
     this.offEnded?.();
     this.offEnded = null;
     this.offMode?.();
     this.offMode = null;
+    this.offDataPortSend?.();
+    this.offDataPortSend = null;
+    this.offDataPortClose?.();
+    this.offDataPortClose = null;
+    this.dataPortId = null;
+    if (this.dataChannel) {
+      this.dataChannel.onopen = null;
+      this.dataChannel.onmessage = null;
+      this.dataChannel.onclose = null;
+      this.dataChannel.onerror = null;
+      try { this.dataChannel.close(); } catch { /* telemetry-exempt: already closed. */ }
+    }
+    this.dataChannel = null;
+    if (portId && this.deps.dataPort) {
+      try {
+        void Promise.resolve(this.deps.dataPort.close(portId)).catch((): void => undefined);
+      } catch {
+        // telemetry-exempt: bridge to main may already be gone with the window.
+      }
+    }
     if (this.stream) {
       for (const track of this.stream.getTracks()) track.removeEventListener('ended', this.refreshMic);
       stopTracks(this.stream);
