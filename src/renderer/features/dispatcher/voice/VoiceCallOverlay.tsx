@@ -161,10 +161,10 @@ export function VoiceCallOverlay({
         )}
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col items-center gap-5 px-7 pt-10 pb-4">
-        {/* The cosmic indicator (#5173), desktop size: up to 22rem, shrinking with the window. */}
+      <div className="flex-1 min-h-0 overflow-x-hidden overflow-y-auto flex flex-col items-center gap-4 pt-2 pb-4">
+        {/* The cosmic v2 indicator stage: full pane width, transparent over the call pane, scaling cleanly with window height. */}
         <div
-          className="w-full max-w-[22rem] flex-shrink-0"
+          className="w-full h-[clamp(13rem,42vh,25rem)] flex-shrink-0 pointer-events-none select-none"
           data-testid="voice-call-ring"
           data-motion={reduce ? 'reduced' : 'full'}
           data-speaking={speaking ? 'true' : 'false'}
@@ -175,13 +175,13 @@ export function VoiceCallOverlay({
           <CallIndicator agent={agent} name={name} status={status} speaking={speaking} muted={muted && status !== 'ended'} reducedMotion={reduce} getLevel={() => level.current} />
         </div>
 
-        {approvals && <div className="w-full max-w-md" data-testid="voice-call-approvals">{approvals}</div>}
+        {approvals && <div className="w-full max-w-md px-7" data-testid="voice-call-approvals">{approvals}</div>}
 
         {status === 'ended' && endedMessage && (
-          <p className="text-xs text-ctp-error text-center max-w-md" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
+          <p className="text-xs text-ctp-error text-center max-w-md px-7" role="alert" data-testid="voice-call-ended-message">{endedMessage}</p>
         )}
 
-        <section className="w-full max-w-xl flex-1 min-h-[6rem] flex flex-col" aria-label="Call transcript">
+        <section className="w-full max-w-xl px-7 flex-1 min-h-[6rem] flex flex-col" aria-label="Call transcript">
           {transcript.length === 0 && live && (
             <p className="text-xs text-ctp-overlay1 text-center">What you and {name} say shows here.</p>
           )}

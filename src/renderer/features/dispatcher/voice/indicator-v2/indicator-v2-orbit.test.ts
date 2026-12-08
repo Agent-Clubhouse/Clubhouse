@@ -1,0 +1,262 @@
+import { describe, expect, it } from 'vitest';
+import {
+  REDUCED_MIN_INTERVAL_S,
+  REDUCED_MOTION_AMP,
+  coronaAlpha,
+  createClock,
+  stepClock,
+  type IndicatorProps,
+  type IndicatorState,
+} from '../indicator/indicator-state';
+import {
+  DEFAULT_SEED,
+  FACE_COUNT_CAP,
+  MAX_FACE_ALPHA,
+  MAX_FACE_COVERAGE,
+  MAX_FACE_RADIUS_PX,
+  MIDDLE_THIRD_FRAC,
+  TIER_PARTICLES_V2,
+  allocatePoses,
+  dustForV2,
+  evaluatePoses,
+  faceMetrics,
+  familyCounts,
+  motePose,
+} from './indicator-v2-orbit';
+import { layoutForV2 } from './indicator-v2-state';
+
+function makeProps(state: IndicatorState, extra: Partial<IndicatorProps> = {}): IndicatorProps {
+  return {
+    state,
+    muted: false,
+    level: state === 'speak' ? 0.85 : 0.2,
+    reducedMotion: false,
+    picture: null,
+    fallbackColor: 'cyan',
+    ...extra,
+  };
+}
+
+describe('Cosmic V2 3D orbit and projection math', () => {
+  it('generates deterministic, stratified populations at every tier including crossing lanes at tier S', () => {
+    const cases: Array<[number, number, 'S' | 'M' | 'L']> = [
+      [56, 56, 'S'],
+      [260, 260, 'M'],
+      [1160, 400, 'L'],
+    ];
+    for (const [w, h, tier] of cases) {
+      const L = layoutForV2(w, h)!;
+      expect(L.tier).toBe(tier);
+      const a = dustForV2(L, DEFAULT_SEED);
+      const b = dustForV2(L, DEFAULT_SEED);
+      expect(a).toEqual(b);
+      expect(a).toHaveLength(TIER_PARTICLES_V2[tier]);
+
+      const counts = familyCounts(tier);
+      const crossing = a.filter((m) => m.crossing);
+      expect(crossing).toHaveLength(counts.crossingA + counts.crossingB);
+      // Crossing share is ~9% across all tiers, including the 56px pill.
+      expect(crossing.length / a.length).toBeGreaterThanOrEqual(0.08);
+      expect(crossing.length / a.length).toBeLessThanOrEqual(0.105);
+
+      // Every mote satisfies the z = 0 safe-swap radius floor.
+      for (const m of a) {
+        expect(m.a).toBeGreaterThanOrEqual(L.minOrbitNdc);
+      }
+    }
+  });
+
+  it('tracks one seeded crossing mote continuously through rear -> occluded -> exit -> front over the face', () => {
+    const L = layoutForV2(1160, 400)!;
+    const dust = dustForV2(L, DEFAULT_SEED);
+    const crossing = dust.filter((m) => m.crossing);
+    expect(crossing.length).toBeGreaterThan(200);
+
+    // Pick a deterministic crossing mote and step a full orbital period at 60 fps.
+    const tracked = crossing[10];
+    let clock = createClock('speak', false);
+    const props = makeProps('speak', { level: 0.7 });
+
+    let sawRearOutside = false;
+    let sawRearOccluded = false;
+    let sawFrontOutside = false;
+    let sawFrontOverFace = false;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let prevX: number | null = null;
+    let prevY: number | null = null;
+    let prevZ: number | null = null;
+    let prevR: number | null = null;
+    let maxStepPx = 0;
+
+    // One full orbit takes 2*pi / (kepler * ~1.4) seconds (~25-40s); sample 45s at 30 Hz.
+    for (let step = 0; step <= 45 * 30; step++) {
+      clock = stepClock(clock, (step * 1000) / 30, props);
+      const pose = motePose(tracked, L, clock, coronaAlpha(clock));
+      minZ = Math.min(minZ, pose.z);
+      maxZ = Math.max(maxZ, pose.z);
+
+      if (pose.z < 0 && pose.occluded) sawRearOccluded = true;
+      if (pose.z < 0 && !pose.insideDisc) sawRearOutside = true;
+      if (pose.z >= 0 && pose.overFace) sawFrontOverFace = true;
+      if (pose.z >= 0 && !pose.insideDisc) sawFrontOutside = true;
+
+      if (prevX !== null && prevY !== null && prevZ !== null && prevR !== null) {
+        const jump = Math.hypot(pose.x - prevX, pose.y - prevY);
+        maxStepPx = Math.max(maxStepPx, jump);
+        // Crossing z = 0 must not cause any discontinuity in screen position or size.
+        if ((prevZ < 0 && pose.z >= 0) || (prevZ >= 0 && pose.z < 0)) {
+          const distAtSwap = Math.hypot(pose.x - L.cx, pose.y - L.cy);
+          expect(distAtSwap - pose.r).toBeGreaterThan(L.pictureR);
+          expect(Math.abs(pose.r - prevR)).toBeLessThan(0.15);
+        }
+      }
+      prevX = pose.x;
+      prevY = pose.y;
+      prevZ = pose.z;
+      prevR = pose.r;
+    }
+
+    expect(minZ).toBeLessThan(-0.3);
+    expect(maxZ).toBeGreaterThan(0.3);
+    expect(sawRearOutside).toBe(true);
+    expect(sawRearOccluded).toBe(true);
+    expect(sawFrontOutside).toBe(true);
+    expect(sawFrontOverFace).toBe(true);
+    // Smooth continuous trajectory with no jumps.
+    expect(maxStepPx).toBeLessThan(8);
+  });
+
+  it('guarantees every mote crossing |z| ≈ 0 lies strictly outside the avatar silhouette (zero pop)', () => {
+    const viewports: Array<[number, number]> = [
+      [1160, 400],
+      [900, 260],
+      [300, 300],
+      [56, 56],
+    ];
+    for (const [w, h] of viewports) {
+      const L = layoutForV2(w, h)!;
+      const dust = dustForV2(L, DEFAULT_SEED);
+      const poses = allocatePoses(dust.length);
+      for (const state of ['listen', 'speak', 'think'] as const) {
+        let clock = createClock(state, false);
+        const props = makeProps(state, { level: 1 });
+        for (let f = 0; f <= 300; f += 5) {
+          clock = stepClock(clock, (f * 1000) / 30, props);
+          evaluatePoses(dust, poses, L, clock, coronaAlpha(clock));
+          for (let i = 0; i < poses.length; i++) {
+            const p = poses[i];
+            if (Math.abs(p.z) < 0.035) {
+              const dist = Math.hypot(p.x - L.cx, p.y - L.cy);
+              expect(dist - p.r).toBeGreaterThan(L.pictureR);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('enforces face density, alpha-weighted coverage <= 2.5%, radius <= 1.5px, alpha <= 0.5, and middle-third exclusion on actual pixel poses', () => {
+    const cases: Array<[number, number]> = [
+      [1160, 400],
+      [280, 260],
+      [56, 56],
+    ];
+    for (const [w, h] of cases) {
+      const L = layoutForV2(w, h)!;
+      const dust = dustForV2(L, DEFAULT_SEED);
+      const poses = allocatePoses(dust.length);
+      let maxFrontCount = 0;
+      let maxCoverage = 0;
+      let maxRadius = 0;
+      let maxAlpha = 0;
+      let minDistFrac = Infinity;
+      let sawOccluded = false;
+      let sawFront = false;
+
+      for (const state of ['listen', 'speak'] as const) {
+        let clock = createClock(state, false);
+        const props = makeProps(state, { level: state === 'speak' ? 1 : 0 });
+        for (let step = 0; step <= 600; step++) {
+          clock = stepClock(clock, (step * 1000) / 20, props);
+          evaluatePoses(dust, poses, L, clock, coronaAlpha(clock));
+          const m = faceMetrics(poses, L);
+          if (m.occludedCount > 0) sawOccluded = true;
+          if (m.frontCount > 0) sawFront = true;
+          maxFrontCount = Math.max(maxFrontCount, m.frontCount);
+          maxCoverage = Math.max(maxCoverage, m.alphaWeightedCoverage);
+          maxRadius = Math.max(maxRadius, m.maxFaceRadiusPx);
+          maxAlpha = Math.max(maxAlpha, m.maxFaceAlpha);
+          minDistFrac = Math.min(minDistFrac, m.minFrontDistFrac);
+        }
+      }
+
+      expect(sawOccluded).toBe(true);
+      expect(sawFront).toBe(true);
+      expect(maxFrontCount).toBeLessThanOrEqual(FACE_COUNT_CAP[L.tier]);
+      expect(maxCoverage).toBeLessThanOrEqual(MAX_FACE_COVERAGE);
+      expect(maxRadius).toBeLessThanOrEqual(MAX_FACE_RADIUS_PX + 1e-6);
+      expect(maxAlpha).toBeLessThanOrEqual(MAX_FACE_ALPHA + 1e-6);
+      // Strictly outside the middle third of the face.
+      expect(minDistFrac).toBeGreaterThan(MIDDLE_THIRD_FRAC);
+    }
+  });
+
+  it('keeps wide inclined belts librating around horizontal and fades every mote to alpha 0 before (rx, ry)', () => {
+    const L = layoutForV2(1160, 400)!;
+    const dust = dustForV2(L, DEFAULT_SEED);
+    const wideBelts = dust.filter((m) => m.a > 0.98);
+    expect(wideBelts.length).toBeGreaterThan(500);
+    // Wide belts use libration (precessRate === 0, librationAmp > 0) so they never rotate vertical and blink out.
+    for (const m of wideBelts) {
+      expect(m.librationAmp).toBeGreaterThan(0);
+      expect(m.precessRate).toBe(0);
+    }
+
+    const poses = allocatePoses(dust.length);
+    let clock = createClock('speak', false);
+    const props = makeProps('speak', { level: 1 });
+    for (let step = 0; step <= 240; step += 4) {
+      clock = stepClock(clock, (step * 1000) / 30, props);
+      evaluatePoses(dust, poses, L, clock, coronaAlpha(clock));
+      for (const p of poses) {
+        if (p.alpha > 0) {
+          expect(Math.abs(p.x - L.cx) + p.r).toBeLessThanOrEqual(L.rx + 1e-6);
+          expect(Math.abs(p.y - L.cy) + p.r).toBeLessThanOrEqual(L.ry + 1e-6);
+        }
+      }
+    }
+  });
+
+  it('Reduce Motion throttles to <= 12 fps at 0.22x visual speed while keeping smooth continuous orbits', () => {
+    const L = layoutForV2(1160, 400)!;
+    const dust = dustForV2(L, DEFAULT_SEED);
+    const tracked = dust.find((m) => m.crossing)!;
+    const props = makeProps('speak', { level: 0.9, reducedMotion: true });
+
+    let clock = createClock('speak', true);
+    clock = stepClock(clock, 0, props);
+    let drawn = 0;
+    const positions: Array<{ x: number; y: number }> = [];
+
+    for (let ms = 16; ms <= 2000; ms += 16) {
+      const next = stepClock(clock, ms, props);
+      if (next !== clock) {
+        drawn++;
+        clock = next;
+        const p = motePose(tracked, L, clock, coronaAlpha(clock));
+        positions.push({ x: p.x, y: p.y });
+      }
+    }
+
+    // <= 12 fps over 2 seconds (+ initial anchor margin).
+    expect(drawn).toBeLessThanOrEqual(25);
+    expect(drawn).toBeGreaterThanOrEqual(20);
+    expect(clock.visualTime / clock.realClock).toBeCloseTo(REDUCED_MOTION_AMP, 2);
+    expect(REDUCED_MIN_INTERVAL_S).toBeCloseTo(1 / 12, 4);
+    // Orbits still move gently and smoothly (not frozen dead, not jittering).
+    const start = positions[0];
+    const end = positions[positions.length - 1];
+    expect(Math.hypot(end.x - start.x, end.y - start.y)).toBeGreaterThan(0.2);
+  });
+});

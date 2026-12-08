@@ -18,7 +18,7 @@ import { getAgentColorHex } from '../../../../../shared/name-generator';
 import { agentInitials } from '../../../../../shared/agent-avatar';
 import { useAgentStore } from '../../../../stores/agentStore';
 import { useRemoteProjectStore } from '../../../../stores/remoteProjectStore';
-import { CosmicIndicator } from './CosmicIndicator';
+import { CosmicIndicatorV2 } from '../indicator-v2/CosmicIndicatorV2';
 import type { IndicatorState } from './indicator-state';
 
 export type CallIndicatorStatus = 'connecting' | 'active' | 'standby' | 'ended';
@@ -46,7 +46,7 @@ export function CallIndicator({ agent, name, status, speaking, muted, reducedMot
   const storeIcon = useAgentStore((s) => (agent ? s.agentIcons[agent.id] : undefined));
   const remoteIcon = useRemoteProjectStore((s) => (agent ? s.remoteAgentIcons[agent.id] : undefined));
   return (
-    <CosmicIndicator
+    <CosmicIndicatorV2
       state={callIndicatorState(status, speaking)}
       muted={muted}
       level={0}
