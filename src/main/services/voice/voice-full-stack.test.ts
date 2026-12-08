@@ -243,7 +243,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     const body = JSON.parse(init.body as string) as { session: Record<string, unknown>; transport: Record<string, unknown> };
     expect(body.transport).toEqual({ type: 'webrtc', sdp: OFFER });
     expect(body.session).toMatchObject({ model: 'gpt-live-1.1', delegation: { type: 'client' }, idle_timeout_s: 60, store: false });
-    expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(body.session.instructions).toContain('You cannot approve anything yourself.');
     // Attach: the control socket for that session, with the key in its header only.
     expect(openai.sockets).toHaveLength(1);
     expect(openai.sockets[0].url).toBe(`wss://api.openai.com/v1/live/sessions/${SESSION_ID}/attach`);
@@ -305,14 +305,14 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     personSays('dispose the helper', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'mcp__clubhouse__dispose_helper', input: { helper: 'secret-helper' }, suggestions: [] } as never);
-    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, TAP_LINE]));
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, expect.stringContaining(TAP_LINE)]));
     voiceSpeaksAndFinishes();
 
     personSays('is it safe?');
     openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'That needs a tap.' });
     vi.advanceTimersByTime(OUTPUT_QUIET_MS);
     personSays('yes, approve it', 'item_2');
-    await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, TAP_LINE]));
+    await until(() => expect(spoken('item_2').at(-1)).toContain(TAP_LINE));
     vi.advanceTimersByTime(INPUT_SETTLE_MS + CONFIRM_GRACE_MS);
     await settle();
     // The words go in as an ordinary message on their own: no transcript, no answer.
@@ -342,7 +342,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');
     expect(body.session.instructions).toContain('Keep listening while the person pauses to think.');
     expect(Object.keys(body.session)).not.toContain('wake_policy');
-    expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(body.session.instructions).toContain('You cannot approve anything yourself.');
     expect(body.session.instructions).not.toMatch(/Navi|Juniper/);
 
     // A request beyond small talk: GPT-Live delegates, and the Dispatcher's chat agent gets the words.
@@ -434,7 +434,7 @@ describe('without what it needs, a call never reaches OpenAI', () => {
 });
 
 describe('voice approvals on a live call: the person\'s own yes, after the question', () => {
-  const QUESTION = 'I want to run npm test. Should I allow it?';
+  const QUESTION = 'You can say yes to allow this once. I want to run npm test. Should I allow it?';
 
   /** The Dispatcher asks to run a command during a delegated turn; the voice speaks the question as its answer. */
   async function askedToRunTests(): Promise<ReturnType<typeof vi.spyOn>> {

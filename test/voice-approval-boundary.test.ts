@@ -145,7 +145,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
   'src/main/services/voice-approval-gate.ts': [
     'VOICE_APPROVAL_UTTERANCE_MAX', 'VoiceApprovalItem', 'VoiceApprovalBinding', 'VoiceApprovalEvidence', 'VoiceApprovalOutcome',
     'VoiceApprovalKind', 'VoiceApprovalShape', 'voiceApprovalKind', 'voiceIneligibility', 'voiceApprovalFingerprint', 'voiceApprovalQuestion', 'VoiceApprovalCall', 'openVoiceApprovalCall',
-    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice',
+    'listVoiceApprovals', 'voiceCanApprove', 'onVoiceApprovalsChanged', 'voiceUtteranceForLog', 'approveByVoice', 'VoiceTapNotice', 'listVoiceTapNotices',
     '_resetVoiceApprovalCallsForTesting',
   ],
   // The arbiter: no export answers anything; its class has no public approve.

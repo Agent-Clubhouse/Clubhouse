@@ -60,10 +60,15 @@ describe('Settings › Dispatcher › Lead (#3351)', () => {
   });
 
   it('shows why a save failed and keeps the saved choice', async () => {
+    window.clubhouse.dispatcher.getLead = vi.fn(async () => FOLLOWING);
     window.clubhouse.dispatcher.setLead = vi.fn(async () => { throw new Error('That computer isn’t in this Annex Network.'); });
     render(<LeadSection />);
-    fireEvent.change(await screen.findByTestId('dispatcher-lead'), { target: { value: 'studio' } });
-    expect((await screen.findByTestId('dispatcher-lead-error')).textContent).toContain('Couldn’t change the lead.');
+    const select = await screen.findByTestId('dispatcher-lead') as HTMLSelectElement;
+    expect(select.value).toBe('laptop');
+    fireEvent.change(select, { target: { value: 'studio' } });
+    expect((await screen.findByTestId('dispatcher-lead-error')).textContent).toBe('Couldn’t change the lead. That computer isn’t in this Annex Network.');
+    expect(window.clubhouse.dispatcher.setLead).toHaveBeenCalledWith('studio');
+    expect(select.value).toBe('laptop');
   });
 
   it('offers Follow again on a computer that took back', async () => {

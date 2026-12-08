@@ -23,7 +23,7 @@ import { appLog } from './log-service';
 import {
   AUTOMATIC_CONNECTION_DEFAULTS_MIGRATION, applyConnectionTools, connectAcrossMachines, forgetConnectionAgent, makeTwoWay,
   migrateAutomaticConnectionTools, readLocalDirectionTools, removeSourceAcrossMachines, removeUserLink, setLocalWake, setToolsAcrossMachines, startConnectionGrants,
-  _resetConnectionFileWarningForTesting,
+  _resetConnectionFileWarningForTesting, holdCopyMemberTools,
 } from './connection-grants';
 import {
   applyPersistedBinding, isBindingRemovedByUser, markBindingRemovedByUser, onBindingDrawnByUser, rebuildPersistedBindings, registerPersistedBindingSource, startingTools, _resetPersistedBindingSourcesForTesting,
@@ -36,6 +36,7 @@ import { GroupProjectHostError } from './group-project-host';
 import { freshSavedPairing } from './annex-pairing-incarnation';
 import { _resetPairingBindingsForTesting, announceEndedPairings, configurePairingBindings, retireEndedPairings } from './pairing-bindings';
 import { NEW_AGENT_WIRE_DISABLED_TOOLS } from '../../shared/wire-defaults';
+import { GROUP_PROJECT_TOOL_SUFFIXES } from '../../shared/group-project-permissions';
 
 const A = { agentId: 'a' };
 const B = { agentId: 'b' };
@@ -934,5 +935,54 @@ describe('a group project member’s switches follow the save (#5089)', () => {
     await expect(first).rejects.toThrow('EACCES');
     await second;
     expect(toolsOf('a', GP)).toEqual(['read_topic']);
+  });
+
+  describe('when what stays off can’t be read', () => {
+    const unreadable = async () => {
+      await setup();
+      bindingManager.setDisabledTools('a', GP, []);
+      const membership = await import('./group-project-membership');
+      vi.spyOn(membership, 'savedMemberDisabledTools').mockResolvedValue(['post_bulletin']);
+      vi.spyOn(membership, 'memberToolsOffHere').mockRejectedValue(new Error('unreadable'));
+      return membership;
+    };
+    const everyTool = () => expect([...toolsOf('a', GP) ?? []].sort()).toEqual([...GROUP_PROJECT_TOOL_SUFFIXES].sort());
+
+    it('a restored wire has the record’s list off, and every other tool', async () => {
+      await unreadable();
+      await applyConnectionTools('a', GP, [], { restore: true });
+      expect(toolsOf('a', GP)).toContain('post_bulletin');
+      everyTool();
+    });
+
+    it('so does a restored wire from another computer', async () => {
+      await unreadable();
+      await applyConnectionTools('a', GP, [], { restore: true, precondition: { prepare: async () => {}, check: () => {} } });
+      everyTool();
+    });
+
+    it('the record’s list goes off even though the read fails', async () => {
+      await unreadable();
+      const precondition = { prepare: async () => { throw new Error('revoked'); }, check: () => {} };
+      await expect(applyConnectionTools('a', GP, [], { restore: true, precondition })).rejects.toThrow('revoked');
+      expect(toolsOf('a', GP)).toEqual(['post_bulletin']);
+    });
+
+    it('holding a copy’s tools applies the record’s list and turns off the rest', async () => {
+      const membership = await unreadable();
+      vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['post_bulletin']);
+      holdCopyMemberTools(GP);
+      await vi.waitFor(everyTool);
+    });
+
+    it('releases only what the failed read turned off', async () => {
+      const membership = await unreadable();
+      vi.spyOn(membership, 'recordedMemberToolsOff').mockResolvedValue(['post_bulletin']);
+      holdCopyMemberTools(GP);
+      await vi.waitFor(everyTool);
+      vi.spyOn(membership, 'memberToolsOffHere').mockResolvedValue([]);
+      holdCopyMemberTools(GP);
+      await vi.waitFor(() => expect(toolsOf('a', GP)).toEqual(['post_bulletin']));
+    });
   });
 });
