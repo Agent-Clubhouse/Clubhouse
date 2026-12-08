@@ -229,6 +229,39 @@ describe('the stored usage', () => {
     });
   });
 
+  it('keeps periodic 30 s usage saves firing during continuous Azure activity (separate idle timer)', () => {
+    const { t, deps, advance, idleCount } = harness();
+    let idleFired = 0;
+    const realMeter = new VoiceUsageMeter(() => { idleFired++; }, {
+      ...deps,
+      providerId: 'azure-voice-live',
+      pricingMode: 'token',
+      activePerMin: null,
+      standbyPerMin: null,
+      inactivityEndMinutes: 5,
+    });
+    realMeter.start();
+
+    // Continuous activity every 5 s for 65 s: periodic 30 s saves MUST still fire!
+    for (let i = 0; i < 13; i++) {
+      advance(5_000);
+      realMeter.noteActivity();
+    }
+    expect(idleFired).toBe(0);
+    expect(idleCount()).toBe(0);
+    expect(t.log.length).toBeGreaterThanOrEqual(2);
+    expect(t.saved?.byProvider?.['azure-voice-live']?.activeSeconds).toBeGreaterThanOrEqual(60);
+
+    // 4 min 59 s of silence: still alive.
+    advance(4 * 60_000 + 59_000);
+    expect(idleFired).toBe(0);
+
+    // 1 more second (5 min quiet): inactivity guard fires once.
+    advance(1_000);
+    expect(idleFired).toBe(1);
+    realMeter.stop();
+  });
+
   it('logs a failed save by kind only, and the call goes on', async () => {
     disk.failSave = true;
     const real = new VoiceUsageMeter(() => undefined, { now: () => NOON, elapsed: () => 0, setTimer: () => null, clearTimer: () => undefined });

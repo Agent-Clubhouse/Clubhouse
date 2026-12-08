@@ -28,6 +28,14 @@ export function browserVoiceDisclosure(): VoiceDisclosureStore {
   };
 }
 
+/** Paired-device (caller) disclosure store: always checks and records GPT-Live v2 consent, whatever provider is selected locally. */
+export function browserPairedVoiceDisclosure(): VoiceDisclosureStore {
+  return {
+    isAccepted: () => window.clubhouse.voice.isDisclosureAccepted('gpt-live'),
+    accept: () => window.clubhouse.voice.acceptDisclosure('gpt-live'),
+  };
+}
+
 const dollars = (n: number) => `$${n.toFixed(2)}`;
 
 function defaultBullets(): readonly string[] {

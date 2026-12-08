@@ -209,8 +209,9 @@ export function isVoiceDisclosureAccepted(context?: VoiceDisclosureContext): boo
       && entry.noticeHash === ctx.noticeHash
       && entry.intendedHost === ctx.intendedHost;
   }
-  // Legacy v2 compatibility: existing `{ version: 2, accepted: true }` remains valid for GPT-Live
-  // as long as GPT-Live's notice itself has not changed. Never valid for Azure or other providers.
+  // Legacy v2 compatibility: existing `{ version: 2, accepted: true }` files store no hash, so
+  // they remain valid for GPT-Live when `saved.version === VOICE_DISCLOSURE_VERSION` and the caller's
+  // `ctx` matches `defaultVoiceDisclosureContext()` (version, noticeHash, intendedHost). Never valid for Azure.
   if (ctx.provider === GPT_LIVE_DESCRIPTOR.id) {
     const baseline = defaultVoiceDisclosureContext();
     return saved.accepted === true

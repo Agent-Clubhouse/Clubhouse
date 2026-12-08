@@ -1,7 +1,7 @@
 /**
  * MBP Azure Voice Live enablement contract tests (offline, mocked only — zero live Azure calls or `az` invocations):
  * 1. Own experimental toggle (`voiceAzureLive`) gated behind BOTH `voiceDispatcher` and `voiceAzureLive`; off means no surface and no writes.
- * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --resource https://ai.azure.com` (scope `https://ai.azure.com/.default`) with no shell and no API keys.
+ * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --scope https://ai.azure.com/.default --output json` with no shell and no API keys.
  * 3. Voices restricted strictly to default AvaNeural and MAI Harper (MAI-Voice-2-Flash).
  * 4. Explicit pricing mode (`per-minute | token | unknown`); `unknown` and `token` never display as $0 or free and show "price unknown".
  * 5. Provider-aware disclosure v3 with consent binding `{ provider, version, noticeHash, intendedHost, session }`:

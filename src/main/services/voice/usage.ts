@@ -252,6 +252,8 @@ export class VoiceUsageMeter {
   private sessionStandby = 0;
   private day: VoiceDayUsage = { day: '', activeSeconds: 0, standbySeconds: 0 };
   private timer: unknown = null;
+  /** Separate timer for Clubhouse-side inactivity end so noteActivity() never delays periodic 30 s saves. */
+  private idleTimer: unknown = null;
   private running = false;
 
   constructor(private readonly onIdle: () => void, deps: VoiceUsageDeps = {}) {
@@ -284,13 +286,14 @@ export class VoiceUsageMeter {
     this.lastSave = this.since;
     this.mode = 'active';
     this.schedule();
+    this.scheduleIdle();
   }
 
-  /** Record call activity (speech, transcript, delegation) to reset the Clubhouse-side inactivity timer. */
+  /** Record call activity (speech, transcript, delegation) to reset the Clubhouse-side inactivity timer only. */
   noteActivity(): void {
     if (!this.running) return;
     this.lastActivity = this.elapsed();
-    if (this.inactivityEndMs !== null) this.schedule();
+    this.scheduleIdle();
   }
 
   /** The backend paused (standby) or resumed (active) the session. */
@@ -309,6 +312,8 @@ export class VoiceUsageMeter {
     this.running = false;
     if (this.timer !== null) this.clearTimer(this.timer);
     this.timer = null;
+    if (this.idleTimer !== null) this.clearTimer(this.idleTimer);
+    this.idleTimer = null;
     this.store.save(cloneDay(this.day));
   }
 
@@ -387,16 +392,21 @@ export class VoiceUsageMeter {
       }
       waitMs = Math.min(waitMs, left);
     }
-    if (this.inactivityEndMs !== null) {
-      const left = this.lastActivity + this.inactivityEndMs - this.elapsed();
-      if (left <= 0) {
-        this.stop();
-        this.onIdle();
-        return;
-      }
-      waitMs = Math.min(waitMs, left);
-    }
     this.timer = this.setTimer(() => { this.timer = null; this.accrue(); this.schedule(); }, Math.max(1_000, Math.ceil(waitMs)));
+  }
+
+  /** Separate wake strictly for the Clubhouse-side inactivity end (backends without provider standby). */
+  private scheduleIdle(): void {
+    if (!this.running || this.inactivityEndMs === null) return;
+    if (this.idleTimer !== null) this.clearTimer(this.idleTimer);
+    this.idleTimer = null;
+    const left = this.lastActivity + this.inactivityEndMs - this.elapsed();
+    if (left <= 0) {
+      this.stop();
+      this.onIdle();
+      return;
+    }
+    this.idleTimer = this.setTimer(() => { this.idleTimer = null; this.scheduleIdle(); }, Math.max(1_000, Math.ceil(left)));
   }
 }
 

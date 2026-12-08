@@ -356,13 +356,14 @@ export class VoiceCall {
       try { this.dataChannel.close(); } catch { /* telemetry-exempt: already closed. */ }
     }
     this.dataChannel = null;
-    if (portId && this.deps.dataPort) {
+    const closePort = () => {
+      if (!portId || !this.deps.dataPort) return;
       try {
         void Promise.resolve(this.deps.dataPort.close(portId)).catch((): void => undefined);
       } catch {
         // telemetry-exempt: bridge to main may already be gone with the window.
       }
-    }
+    };
     const finalWords = tellMain && wasActive && this.sessionId !== null ? this.offWords : null;
     if (!finalWords) this.offWords?.();
     this.offWords = null;
@@ -380,15 +381,18 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) {
       const sessionId = this.sessionId;
-      // Main flushes pending words before acknowledging stop. Media is already
-      // off, but keep this session's final words available on the ended screen.
+      // Main flushes pending words and records the stop reason BEFORE closing the data port.
+      // Closing the port first would make Azure record connection_lost and drop pending words.
       const off = finalWords;
       this.finalWordsSessionId = sessionId;
       this.offFinalWords = off;
-      void this.tellMainToStop(sessionId ?? undefined).then(() => {
+      void this.tellMainToStop(sessionId ?? undefined).finally(() => {
+        closePort();
         off?.();
         if (this.offFinalWords === off) this.offFinalWords = null;
       });
+    } else {
+      closePort();
     }
     this.sessionId = null;
     this.set({ phase: 'idle', micLive: false, muted: false, error, mode: 'active', remote: null });

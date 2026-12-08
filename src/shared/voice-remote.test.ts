@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   REMOTE_VOICE_END_REASONS, REMOTE_VOICE_LOCAL_CODES, REMOTE_VOICE_REFUSAL_CODES, isRemoteVoiceStartRequest, isRemoteVoiceStartResult,
-  parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath,
+  parseRemoteVoiceEvent, remoteVoiceEndedMessage, remoteVoiceErrorMessage, remoteVoiceSessionPath, remoteVoiceWhyNot,
 } from './voice-remote';
 
 const PEER = { name: 'Tael', computer: 'Mac Mini' };
@@ -21,6 +21,38 @@ describe('remote voice messages', () => {
 
   it.each(REMOTE_VOICE_END_REASONS)('words the end %s plainly', (reason) => {
     expect(remoteVoiceEndedMessage(reason, PEER)).not.toMatch(/undefined|_/);
+  });
+
+  it('distinguishes calls_from_devices_off when paired calls are allowed but the host provider cannot take them (Azure D1)', () => {
+    const azureHost = {
+      dispatcherId: 'disp',
+      voice: {
+        enabled: false,
+        provider: 'Azure Voice Live',
+        providerAvailable: false,
+        allowPairedCalls: true,
+        disclosureVersion: 2,
+        reasons: ['calls_from_devices_off' as const],
+      },
+    };
+    expect(remoteVoiceWhyNot(azureHost, PEER, 2)).toEqual([
+      "Mac Mini's voice provider can't take calls from paired devices.",
+    ]);
+    // When allowPairedCalls itself is false, it still instructs turning the setting on.
+    const settingOffHost = {
+      dispatcherId: 'disp',
+      voice: {
+        enabled: false,
+        provider: 'GPT-Live',
+        providerAvailable: true,
+        allowPairedCalls: false,
+        disclosureVersion: 2,
+        reasons: ['calls_from_devices_off' as const],
+      },
+    };
+    expect(remoteVoiceWhyNot(settingOffHost, PEER, 2)).toEqual([
+      "Tael's computer doesn't allow calls from paired devices. Turn it on in that computer's settings.",
+    ]);
   });
 });
 

@@ -32,6 +32,20 @@ vi.mock('../../util/shell', () => ({
   getShellEnvironment: vi.fn(() => h.env),
   readLoginShellEnvironmentUncached: vi.fn(async () => h.fresh),
 }));
+vi.mock('./dispatcher-port', () => ({
+  createDispatcherPort: () => ({
+    available: () => true,
+    displayName: () => 'Navi',
+    personality: () => ({ preset: 'friendly', text: '' }),
+    waitingOnPerson: () => null,
+    onDispatcherEvent: () => () => undefined,
+    sendVoiceMessage: vi.fn(async () => ({ kind: 'sent', messageId: 'm1' })),
+    sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
+    addVoiceNote: vi.fn(async () => undefined),
+    turnCarries: () => false,
+    turnIsNews: () => false,
+  }),
+}));
 
 import { ipcMain } from 'electron';
 import { appLog } from '../log-service';
@@ -203,7 +217,8 @@ describe('the IPC surface', () => {
     expectNoKey(failedCheck, 'failed check key again IPC answer');
     expect(failingExec).toHaveBeenCalledTimes(1);
 
-    // Call start path with failing az (prepares per-call data port, runs az during create(), fails closed without leaking).
+    // Call start path with failing az (prepares per-call data port, reaches Azure credential step, runs az once, fails closed without leaking).
+    failingExec.mockClear();
     const prepared = await call(IPC.VOICE.PREPARE) as { ok: boolean; dataChannel?: { portId: string } };
     expect(prepared.ok).toBe(true);
     expect(prepared.dataChannel?.portId).toBeDefined();
@@ -212,8 +227,9 @@ describe('the IPC surface', () => {
       offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n',
       dataPortId: prepared.dataChannel!.portId,
     });
+    expect(failingExec).toHaveBeenCalledTimes(1);
     expectNoKey(startResult, 'start session IPC answer');
-    expect(startResult).toMatchObject({ ok: false });
+    expect(startResult).toMatchObject({ ok: false, code: 'no_key' });
     expectNowhere();
   });
 

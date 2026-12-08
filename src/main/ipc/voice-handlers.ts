@@ -55,6 +55,7 @@ import {
   closeVoiceDataPortFromRenderer,
   closeVoiceDataPortsForSender,
   createVoiceDataPort,
+  markVoiceDataPortSessionEnded,
   notifyVoiceDataPortOpen,
   relayVoiceDataPortFrame,
   type VoiceDataPortCaller,
@@ -150,7 +151,10 @@ function revokeTokenOnLeave(sender: WebContents): void {
     tokenWatch.delete(id);
     revokeMicToken(id);
     preparedConsent.delete(id);
-    closeVoiceDataPortsForSender(id, 'page_left');
+    // Do not preempt an active/starting session's data port here: follow() / START_SESSION's
+    // leave handler stops the session first (recording 'window_closed' and flushing words), then closes its port.
+    const livePortId = owner?.senderId === id ? owner.dataPortId : null;
+    closeVoiceDataPortsForSender(id, 'page_left', livePortId);
   });
 }
 
@@ -212,13 +216,18 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
-    if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
+    // Mark the port ended first so backend teardown never races DATA_PORT_CLOSE ahead of SESSION_ENDED.
+    if (dataPortId) markVoiceDataPortSessionEnded(dataPortId);
     off();
     offMode();
     offWords();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
-    setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
+    // Close the port after SESSION_ENDED is dispatched so the renderer always receives the real end reason.
+    setImmediate(() => {
+      if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended);
+      if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
+    });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
@@ -226,8 +235,10 @@ async function follow(sender: WebContents, sessionId: string, dataPortId: string
     offMode();
     offWords();
     if (owner?.sessionId === sessionId) owner = null;
-    if (dataPortId) closeVoiceDataPort(dataPortId, 'window_closed');
-    void service.stopVoiceSession('window_closed', sessionId);
+    // Stop the session first so 'window_closed' is recorded and final words flush, then close the port.
+    void service.stopVoiceSession('window_closed', sessionId).finally(() => {
+      if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
+    });
   });
 }
 
@@ -326,8 +337,9 @@ export function registerVoiceHandlers(): void {
         ? watchPageLeave(event.sender, () => {
           pageLeft = true;
           if (owner === claim) owner = null;
-          if (dataPortId) closeVoiceDataPort(dataPortId, 'window_closed');
-          void voiceService().then((s) => s.stopVoiceSession('window_closed'));
+          void voiceService()
+            .then((s) => s.stopVoiceSession('window_closed'))
+            .finally(() => { if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended'); });
         })
         : (): void => undefined;
       try {
@@ -336,9 +348,12 @@ export function registerVoiceHandlers(): void {
         const started = await service.startVoiceSession(media);
         offLeave();
         if (pageLeft) {
-          // It finished starting anyway: end it, since no page owns it.
-          if (dataPortId) closeVoiceDataPort(dataPortId, 'window_closed');
-          await service.stopVoiceSession('window_closed', started.sessionId);
+          // It finished starting anyway: end it first (recording window_closed), then close its port.
+          try {
+            await service.stopVoiceSession('window_closed', started.sessionId);
+          } finally {
+            if (dataPortId) closeVoiceDataPort(dataPortId, 'session_ended');
+          }
           return { ok: false, code: 'cancelled', message: 'Voice was stopped while it started.' };
         }
         if (dataPortId) bindVoiceDataPortSession(dataPortId, started.sessionId);
@@ -364,8 +379,15 @@ export function registerVoiceHandlers(): void {
       const current = owner;
       if (!current || current.senderId !== event.sender.id) return;
       if (sessionId !== undefined && current.sessionId !== null && sessionId !== current.sessionId) return;
-      if (current.dataPortId) closeVoiceDataPort(current.dataPortId, 'stopped');
-      await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
+      const portId = current.dataPortId;
+      // Stop the session first so 'stopped' is recorded and final words flush, then close the port.
+      try {
+        await (await voiceService()).stopVoiceSession('stopped', sessionId ?? current.sessionId ?? undefined);
+        // Let final TRANSCRIPT_CHANGED frames queued via setImmediate in follow() dispatch before STOP_SESSION resolves.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } finally {
+        if (portId) closeVoiceDataPort(portId, 'session_ended');
+      }
     },
     IPC.VOICE.STOP_SESSION,
   ));
@@ -414,9 +436,14 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.GET_USAGE,
   ));
   ipcMain.handle(IPC.VOICE.GET_DISCLOSURE, withHostSender(
-    async (): Promise<boolean> => {
+    async (_event, rawProvider?: unknown): Promise<boolean> => {
+      const disc = await voiceDisclosure();
+      // Paired-device (caller) path explicitly checks GPT-Live v2 consent regardless of the local provider.
+      if (rawProvider === 'gpt-live') {
+        return disc.isVoiceDisclosureAccepted();
+      }
       const { context } = await resolveCurrentContext();
-      return (await voiceDisclosure()).isVoiceDisclosureAccepted(context);
+      return disc.isVoiceDisclosureAccepted(context);
     },
     IPC.VOICE.GET_DISCLOSURE,
   ));
@@ -427,15 +454,21 @@ export function registerVoiceHandlers(): void {
     },
     IPC.VOICE.GET_DISCLOSURE_PROMPT,
   ));
-  // Accepts optional consent binding { provider, version, noticeHash, intendedHost, session }.
-  // No-op when Voice is turned off (#5222). Non-GPT-Live providers REQUIRE a valid matching binding;
+  // Accepts optional consent binding { provider, version, noticeHash, intendedHost, session },
+  // or `'gpt-live'` for the paired-device (caller) path (which always uses GPT-Live v2 consent).
+  // No-op when Voice is turned off (#5222). Non-GPT-Live local providers REQUIRE a valid matching binding;
   // unbound or stale/mismatched acceptances are refused and write nothing.
   ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
     async (_event, rawBinding?: unknown): Promise<void> => {
       // With Voice off nothing is written: the disclosure is accepted once Voice is on.
       if (!isVoiceEnabled()) return;
-      const { context } = await resolveCurrentContext();
       const disc = await voiceDisclosure();
+      // Paired-device caller explicitly records GPT-Live v2 consent only (never touches Azure consent).
+      if (rawBinding === 'gpt-live') {
+        await disc.acceptVoiceDisclosure();
+        return;
+      }
+      const { context } = await resolveCurrentContext();
       if (context && context.provider !== 'gpt-live' && rawBinding === undefined) {
         throw new Error('Voice disclosure binding is required for this provider.');
       }

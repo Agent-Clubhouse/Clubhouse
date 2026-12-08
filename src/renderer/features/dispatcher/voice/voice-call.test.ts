@@ -490,10 +490,24 @@ describe('per-call data-port relay (Azure Voice Live)', () => {
     emitSend({ portId: 'vdp_ffffffffffffffffffffffffffffffff', seq: 1, frame: '{"type":"foreign"}' });
     expect(dc.sent).toEqual(['{"type":"response.create"}']);
 
-    // Hang up tears down data channel, mic tracks, peer connection, IPC listeners and main port.
+    // Hang up tears down mic/peer/channel, tells main to stop FIRST (so final words flush and 'stopped' is recorded), then closes main port.
+    const order: string[] = [];
+    let releaseStop!: () => void;
+    main.stopSession.mockImplementationOnce(() => {
+      order.push('stopSession');
+      return new Promise<void>((resolve) => { releaseStop = resolve; });
+    });
+    dataPort.close.mockImplementationOnce(async () => { order.push('dataPort.close'); return true; });
+
     call.stop();
     expect(dc.close).toHaveBeenCalledTimes(1);
-    expect(dataPort.close).toHaveBeenCalledWith(PORT_ID);
+    expect(order).toEqual(['stopSession']);
+    // Final words arriving while main finishes stopping are preserved.
+    main.words({ sessionId: 'live_1', turns: [{ seq: 0, speaker: 'person', at: 1, text: 'last words' }] });
+    expect(call.getState().heard).toEqual([{ seq: 0, speaker: 'person', at: 1, text: 'last words' }]);
+    releaseStop();
+    await vi.waitFor(() => expect(dataPort.close).toHaveBeenCalledWith(PORT_ID));
+    expect(order).toEqual(['stopSession', 'dataPort.close']);
     expect(listenerCount()).toBe(0);
     expectAllOff(main, call);
   });
@@ -510,7 +524,7 @@ describe('per-call data-port relay (Azure Voice Live)', () => {
     emitSend({ portId: PORT_ID, seq: 0, frame: '{"over":"bound"}' });
     expect(dc.sent).toEqual([]);
     expect(dc.close).toHaveBeenCalledTimes(1);
-    expect(dataPort.close).toHaveBeenCalledWith(PORT_ID);
+    await vi.waitFor(() => expect(dataPort.close).toHaveBeenCalledWith(PORT_ID));
     expectAllOff(main, call);
   });
 });

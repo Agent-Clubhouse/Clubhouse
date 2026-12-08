@@ -47,22 +47,26 @@ export const voice = {
     /** Ends the session this window started: that one only, when its id is given. */
     stopSession: (sessionId?: string): Promise<void> =>
       sessionId === undefined ? ipcRenderer.invoke(IPC.VOICE.STOP_SESSION) : ipcRenderer.invoke(IPC.VOICE.STOP_SESSION, String(sessionId)),
-    isDisclosureAccepted: (): Promise<boolean> =>
-      ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
+    isDisclosureAccepted: (provider?: 'gpt-live'): Promise<boolean> =>
+      provider === 'gpt-live'
+        ? ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE, 'gpt-live')
+        : ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE),
     /** Current provider-aware disclosure prompt and per-session consent binding challenge. */
     getDisclosurePrompt: (): Promise<VoiceDisclosurePrompt> =>
       ipcRenderer.invoke(IPC.VOICE.GET_DISCLOSURE_PROMPT),
-    /** Records acceptance bound to `{ provider, version, noticeHash, intendedHost, session }`. */
-    acceptDisclosure: (binding?: VoiceDisclosureBinding): Promise<void> =>
+    /** Records acceptance bound to `{ provider, version, noticeHash, intendedHost, session }`, or `'gpt-live'` for paired-device calls. */
+    acceptDisclosure: (binding?: VoiceDisclosureBinding | 'gpt-live'): Promise<void> =>
       binding === undefined
         ? ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE)
-        : ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE, {
-          provider: String(binding.provider),
-          version: Number(binding.version),
-          noticeHash: String(binding.noticeHash),
-          intendedHost: String(binding.intendedHost),
-          session: String(binding.session),
-        }),
+        : binding === 'gpt-live'
+          ? ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE, 'gpt-live')
+          : ipcRenderer.invoke(IPC.VOICE.ACCEPT_DISCLOSURE, {
+            provider: String(binding.provider),
+            version: Number(binding.version),
+            noticeHash: String(binding.noticeHash),
+            intendedHost: String(binding.intendedHost),
+            session: String(binding.session),
+          }),
     /** Just before asking for the microphone: lets this window ask once, if voice is on and its disclosure accepted. */
     prepare: (): Promise<VoicePrepareResult> =>
       ipcRenderer.invoke(IPC.VOICE.PREPARE),

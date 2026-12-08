@@ -289,6 +289,7 @@ class ManagedDataPort {
   close(reason: string): void {
     if (this.closed) return;
     this.closed = true;
+    const boundSession = this.sessionId !== null;
     if (this.unclaimedTimer) {
       clearTimeout(this.unclaimedTimer);
       this.unclaimedTimer = null;
@@ -300,11 +301,22 @@ class ManagedDataPort {
     this.openListeners.clear();
     this.frameListeners.clear();
     this.onDispose();
-    if (reason !== 'renderer_close' && !this.sender.isDestroyed()) {
-      try {
-        this.sender.sendClose({ portId: this.id });
-      } catch {
-        // telemetry-exempt: renderer may already be closing.
+    if (reason !== 'renderer_close' && reason !== 'session_ended' && !endedSessionPorts.has(this.id) && !this.sender.isDestroyed()) {
+      const notify = () => {
+        if (endedSessionPorts.has(this.id) || this.sender.isDestroyed()) return;
+        try {
+          this.sender.sendClose({ portId: this.id });
+        } catch {
+          // telemetry-exempt: renderer may already be closing.
+        }
+      };
+      // When a live session's backend tears down its channel (e.g. expired / idle / stopped / turned_off),
+      // defer DATA_PORT_CLOSE to the next turn so main's SESSION_ENDED (and markVoiceDataPortSessionEnded)
+      // always runs first and a known end reason is never preempted by "Voice lost its connection.".
+      if (boundSession && reason === 'backend_close') {
+        setImmediate(notify);
+      } else {
+        notify();
       }
     }
     const listeners = [...this.closedListeners];
@@ -317,6 +329,19 @@ class ManagedDataPort {
 
 const portsById = new Map<string, ManagedDataPort>();
 const activePortBySender = new Map<number, string>();
+/** Live session ports whose SESSION_ENDED has already fired, so backend/teardown closes never surface as connection_lost. */
+const endedSessionPorts = new Set<string>();
+const MAX_ENDED_PORT_IDS = 128;
+
+/** Mark a port's session as ended so teardown closes do not race ahead of SESSION_ENDED with a bogus connection_lost. */
+export function markVoiceDataPortSessionEnded(portId: string): void {
+  if (!isVoiceDataPortId(portId)) return;
+  if (endedSessionPorts.size >= MAX_ENDED_PORT_IDS) {
+    const oldest = endedSessionPorts.values().next().value;
+    if (oldest !== undefined) endedSessionPorts.delete(oldest);
+  }
+  endedSessionPorts.add(portId);
+}
 
 /** Allocate a fresh per-call data port for a host window before createOffer. */
 export function createVoiceDataPort(
@@ -385,10 +410,10 @@ export function closeVoiceDataPort(portId: string, reason = 'closed'): void {
   portsById.get(portId)?.close(reason);
 }
 
-/** Close any port held by a sender (e.g. window closed, reloaded, navigated, or crashed). */
-export function closeVoiceDataPortsForSender(senderId: number, reason = 'page_left'): void {
+/** Close any port held by a sender (e.g. window closed, reloaded, navigated, or crashed), optionally excluding the live owner's port. */
+export function closeVoiceDataPortsForSender(senderId: number, reason = 'page_left', excludePortId?: string | null): void {
   const portId = activePortBySender.get(senderId);
-  if (portId) portsById.get(portId)?.close(reason);
+  if (portId && portId !== excludePortId) portsById.get(portId)?.close(reason);
 }
 
 /** Read-only status for tests and diagnostics (no secrets). */
@@ -401,4 +426,5 @@ export function _resetVoiceDataPortsForTesting(): void {
   for (const port of [...portsById.values()]) port.close('test_reset');
   portsById.clear();
   activePortBySender.clear();
+  endedSessionPorts.clear();
 }

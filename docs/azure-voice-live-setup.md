@@ -183,7 +183,7 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
 4. **Provider-aware disclosure & D1/D2 defaults (`disclosure.ts`, `voice-session-service.ts`, `annex-voice-broker.ts`).**
    - `VOICE_DISCLOSURE_VERSION` stays `2` so the paired-device (phone) v1 wire and existing GPT-Live acceptances remain unchanged.
    - Azure versions its own disclosure separately (`AZURE_VOICE_DISCLOSURE_VERSION = 1`), bound to `{ provider, version, noticeHash, intendedHost, session }`, requiring an explicit binding on accept, invalidating on notice or host change, and freezing/revalidating across async start (including across the call-context wait).
-   - **D1(a):** Paired-device (phone) calls decline cleanly while Azure is selected (`availability.voice.enabled: false` using an existing wire reason, `start()` fails closed before any credential request).
+   - **D1(a):** Paired-device (phone) calls decline cleanly while Azure is selected (`availability.voice.enabled: false`, `providerAvailable: false`, reusing `calls_from_devices_off` with no new wire reason; `POST /session` returns `failed` (502) from the broker before any credential request, and the adapter's `create()` independently refuses with `not_supported` when called without a data port).
    - **D2(a):** Dispatcher call context is sent on Azure calls just like GPT-Live and is explicitly covered by Azure's disclosure notice.
 
 ## Setup steps for the person
@@ -229,7 +229,7 @@ The adapter itself stays narrowly scoped (`test/azure-voice-backend-boundary.tes
    - Utterance-to-delegation correlation remains a provider protocol limitation (no causal user-input `item_id` on Azure function calls); no heuristic correlation is added.
 7. **Feature gating & paired-device calls — implemented.**
    - Gated behind its own `voiceAzureLive` experimental flag (requires `voiceDispatcher` too); off means Azure appears nowhere and nothing is written.
-   - Paired-device (phone) calls remain unavailable for Azure and fail closed with `not_supported` before any credential request.
+   - Paired-device (phone) calls remain unavailable for Azure: the broker reports `availability.voice.enabled: false` (reusing `calls_from_devices_off`, no wire change) and declines `POST /session` with `failed` (502) before any credential request, while the adapter itself independently fails closed with `not_supported` when called without a data port.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
 
