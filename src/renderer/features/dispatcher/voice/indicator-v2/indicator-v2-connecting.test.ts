@@ -12,15 +12,21 @@ describe('connecting arrival', () => {
       let clock = stepClock(createClock('connecting'), 0, props);
       for (let frame = 1; frame <= wait * 60; frame++) clock = stepClock(clock, frame * 1000 / 60, props);
       let before = dust.map(m => motePose(m, L, clock));
+      // One assertion per hand-off: an expect() for every mote on every frame times out on CI.
+      // Math.max keeps a NaN, so an unusable pose still fails.
+      let move = 0;
+      let fade = 0;
       for (let frame = 1; frame <= 240; frame++) {
         clock = stepClock(clock, wait * 1000 + frame * 1000 / 60, { ...props, state: 'listen' });
         const after = dust.map(m => motePose(m, L, clock));
         for (let i = 0; i < after.length; i++) {
-          expect(Math.hypot(after[i].x - before[i].x, after[i].y - before[i].y)).toBeLessThan(5);
-          expect(Math.abs(after[i].alpha - before[i].alpha)).toBeLessThan(0.09);
+          move = Math.max(move, Math.hypot(after[i].x - before[i].x, after[i].y - before[i].y));
+          fade = Math.max(fade, Math.abs(after[i].alpha - before[i].alpha));
         }
         before = after;
       }
+      expect(move, `largest step after waiting ${wait}s`).toBeLessThan(5);
+      expect(fade, `largest alpha change after waiting ${wait}s`).toBeLessThan(0.09);
     }
   });
   it('gathers inward at independent phases, without a shared radial pulse', () => {
