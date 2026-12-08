@@ -51,7 +51,7 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
     info.delegationInstruction,
     'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
-    'While it runs, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+    'While it runs, say only "Checking." or "Hold on."',
     'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',

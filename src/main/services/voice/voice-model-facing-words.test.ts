@@ -57,6 +57,24 @@ describe('no model-facing string speaks of the voice in the third person', () =>
     expect(instructions).toContain('You are Juniper.');
     expect(instructions).toContain('Speak every answer as yourself, in the first person');
     expect(instructions).toContain('While it runs, say only "Checking." or "Hold on."');
+    expect(instructions).not.toMatch(/orchestrator/i);
+  });
+
+  it('pins every canned line', () => {
+    expect({
+      checking: bridge.CHECKING_LINE, needsYou: bridge.NEEDS_YOU_LINE, elsewhere: bridge.ELSEWHERE_LINE, noAnswer: bridge.NO_ANSWER_LINE,
+      unavailable: bridge.UNAVAILABLE_LINE, notHeard: bridge.NOT_HEARD_LINE, slash: bridge.SLASH_LINE, reverting: bridge.REVERTING_LINE, news: bridge.NEWS_INTRO,
+    }).toEqual({
+      checking: 'Checking.',
+      needsYou: 'This needs you in Clubhouse.',
+      elsewhere: 'Something else needs you in Clubhouse.',
+      noAnswer: "I'm still working on it. You'll see the result in Clubhouse.",
+      unavailable: "I can't do that right now. Check Clubhouse.",
+      notHeard: "I didn't catch that. Could you say it again?",
+      slash: 'Slash commands need the keyboard.',
+      reverting: "I'm restoring files right now. Ask again when that is done.",
+      news: 'Since we last spoke:',
+    });
   });
 
   it('leaves out a name that is the role itself', () => {
