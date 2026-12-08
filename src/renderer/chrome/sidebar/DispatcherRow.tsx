@@ -360,7 +360,8 @@ export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSel
     return () => clearInterval(timer);
   }, [hasExpiry]);
 
-  if (helpers.length === 0 && scribes.length === 0) return null;
+  const liveHelpers = helpers.filter((helper) => !helper.disposedAt && helper.status !== 'disposed');
+  if (liveHelpers.length === 0 && scribes.length === 0) return null;
 
   return (
     <div
@@ -369,7 +370,7 @@ export function DispatcherDebugChildRows({ helpers, scribes, activeTarget, onSel
       data-testid="dispatcher-debug-children"
       className="flex-shrink-0 px-1.5 pb-1 flex flex-col gap-0.5"
     >
-      {helpers.map((helper) => (
+      {liveHelpers.map((helper) => (
         <ControllerHelperRow
           key={helper.agentId}
           helper={helper}

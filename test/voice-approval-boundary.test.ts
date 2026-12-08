@@ -64,7 +64,8 @@ const ALLOWED_PACKAGES = new Set(['fs', 'os', 'path', 'util', 'crypto', 'ws']);
 /** Modules with a narrower boundary than voice as a whole. */
 const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: string[] }> = {
   [`${VOICE_DIR}/voice-end-call.ts`]: {
-    imports: ['./backend'],
+    // '../log-service': constant outcome/reason metadata only, never transcript words.
+    imports: ['../log-service', './backend'],
     forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
   },
 };
