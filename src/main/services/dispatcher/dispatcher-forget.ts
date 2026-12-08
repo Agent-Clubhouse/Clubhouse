@@ -7,7 +7,8 @@
  * - the old `notes/` folder, if it was never sorted into memory, and every
  *   `notes-archive` the sorting left (#3038): both are memory from before;
  * - news held for the next check-in (dispatcher-news), so a check-in can't
- *   bring back what was forgotten.
+ *   bring back what was forgotten;
+ * - the live voice call journal, so crash recovery can't bring it back either.
  *
  * What stays: the Dispatcher's agents and their ids, connections and links,
  * permissions, Actions and subscriptions, Behavior, and its conversation.
@@ -26,6 +27,7 @@ import { ensureMemoryLayout, memoryAccessPath } from './dispatcher-memory';
 import { listNotesArchives } from './dispatcher-memory-migration';
 import { clearHeldNews, heldNews } from './dispatcher-news';
 import { refreshDispatcherInstructions } from './dispatcher-service';
+import { callJournalPath, forgetCallJournal } from './dispatcher-voice-call-log';
 import type { ForgetEverythingResult } from '../../../shared/dispatcher-settings-page';
 
 export interface ForgetDeps {
@@ -58,13 +60,13 @@ export function getForgetGeneration(): number {
 
 /**
  * Everything Forget everything removes from disk, in the order it removes it:
- * memory, its access record, the old notes and every notes archive. The
- * erase and a phone's confirmation both read this one list, so what a
+ * memory, its access record, the live call journal, the old notes and every
+ * notes archive. The erase and a phone's confirmation both read this one list, so what a
  * confirmation is bound to can't drift from what it erases (#4663).
  */
 async function forgetTargets(deps: ForgetDeps): Promise<{ memory: string; targets: string[] }> {
   const memory = (deps.memoryPath ?? getDispatcherMemoryPath)();
-  return { memory, targets: [memory, memoryAccessPath(memory), (deps.notesPath ?? getDispatcherNotesPath)(), ...(await (deps.listArchives ?? listNotesArchives)())] };
+  return { memory, targets: [memory, memoryAccessPath(memory), callJournalPath(memory), (deps.notesPath ?? getDispatcherNotesPath)(), ...(await (deps.listArchives ?? listNotesArchives)())] };
 }
 
 /**
@@ -109,6 +111,7 @@ export async function forgetEverything(deps: ForgetDeps = {}): Promise<ForgetEve
   // Before anything goes, so a second request confirmed for the same memory can't run it again.
   forgetGeneration++;
   const { memory, targets } = await forgetTargets(deps);
+  await forgetCallJournal(callJournalPath(memory));
 
   let removed = 0;
   for (const target of targets) {
