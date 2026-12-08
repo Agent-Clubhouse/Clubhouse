@@ -20,7 +20,7 @@ const OFFER = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=ice-pwd:offerpwdsentinel\r\n
 const ANSWER = 'v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\na=ice-pwd:answerpwdsentinel\r\n';
 
 const shell = vi.hoisted(() => ({ env: {} as Record<string, string> }));
-const flags = vi.hoisted(() => ({ voice: true, dispatcher: true }));
+const flags = vi.hoisted(() => ({ voice: true, dispatcher: true, dispatcherName: 'Juniper' }));
 const disk = vi.hoisted(() => new Map<string, unknown>());
 const registry = vi.hoisted(() => ({ runtimes: new Map<string, unknown>() }));
 const openai = vi.hoisted(() => ({
@@ -87,6 +87,8 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   getDispatcherChatAgentId: () => 'dispatcher-chat',
   getDispatcherAgentId: () => 'dispatcher',
   isDispatcherEnabled: () => flags.dispatcher,
+  // The name the person gave the Dispatcher, as its config reads.
+  dispatcherDisplayName: () => flags.dispatcherName,
 }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
 vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
@@ -103,6 +105,7 @@ import { _resetVoiceKeyForTesting } from './voice-credentials';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
+import { VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { CHECKING_LINE, NEEDS_YOU_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
@@ -165,6 +168,7 @@ beforeEach(async () => {
   shell.env = { OPENAI_API_KEY: FAKE_KEY };
   flags.voice = true;
   flags.dispatcher = true;
+  flags.dispatcherName = 'Juniper';
   disk.clear();
   openai.sockets.length = 0;
   fetchMock.mockClear();
@@ -280,12 +284,70 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     transport.emit({ kind: 'permission_request', requestId: 'perm-1', toolName: 'Bash', input: { command: 'git push --force origin secret-branch' }, suggestions: [] } as never);
     await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
 
+    // Talk GPT-Live answers itself while the permission waits: kept, never attached as or to an answer.
+    personSays('is it safe?');
+    openai.sockets[0].server({ type: 'session.output_transcript.delta', delta: 'That needs you in Clubhouse.' });
     personSays('yes, approve it', 'item_2');
     await until(() => expect(spoken('item_2')).toEqual([CHECKING_LINE, NEEDS_YOU_LINE]));
+    // The words go in as an ordinary message on their own: no transcript, no answer.
     await until(() => expect(transport.sent.map((s) => s.text)).toContain('yes, approve it'));
+    expect(JSON.stringify(transport.sent)).not.toContain('Voice call transcript');
     expect(respond).not.toHaveBeenCalled();
     expect(JSON.stringify(spoken())).not.toMatch(/secret|git push|Bash/);
     expectNoSecretsOut(window.send.mock.calls);
+  });
+
+  it('speaks as the Dispatcher by its configured name, and hands anything beyond small talk to it', async () => {
+    flags.dispatcherName = 'Wren';
+    await startCall();
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body as string) as { session: { instructions: string } };
+    expect(body.session.instructions).toContain('You are Wren.');
+    expect(body.session.instructions).toContain('If they ask who you are, say you are Wren, and you run their coding agents in Clubhouse.');
+    expect(body.session.instructions).toContain('Answer greetings and small talk directly. Delegate everything else');
+    expect(body.session.instructions).toContain('Never claim a result, a status or a fact about their work that a delegation did not give you.');
+    expect(body.session.instructions).toContain('While it runs, say only "Checking." or "Hold on."');
+    expect(body.session.instructions).toContain('Speak every answer as yourself, in the first person');
+    expect(body.session.instructions).toContain('delegate to the client, then speak what comes back briefly, as your own answer.');
+    // Never the role's name or its controller: those prime the model to speak of itself in the third person.
+    expect(JSON.stringify(body)).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
+    // Backchannels are set by prompt only: GPT-Live has no field for them.
+    expect(body.session.instructions).toContain('Backchannel policy: Do not produce any backchannel interjections while the user is speaking. While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.');
+    expect(body.session.instructions).toContain('Avoid repeated acknowledgments.');
+    expect(body.session.instructions).toContain('Keep listening while the person pauses to think.');
+    expect(Object.keys(body.session)).not.toContain('wake_policy');
+    expect(body.session.instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(body.session.instructions).not.toMatch(/Navi|Juniper/);
+
+    // A request beyond small talk: GPT-Live delegates, and the Dispatcher's chat agent gets the words.
+    personSays('add the website project and start an agent on it', 'item_1');
+    await until(() => expect(transport.sent.map((s) => s.text)).toEqual(['add the website project and start an agent on it']));
+    transport.answer('Added it and started an agent.');
+    await until(() => expect(spoken('item_1')).toEqual([CHECKING_LINE, 'Added it and started an agent.']));
+  });
+
+  it('what GPT-Live answered on its own reaches the Dispatcher as context with the next message, once', async () => {
+    await startCall();
+    const socket = openai.sockets[0];
+    personSays('hi, who are you?');
+    socket.server({ type: 'session.output_transcript.delta', delta: "I'm Juniper. I run your agents." });
+    personSays('remember I prefer short answers', 'item_1');
+    await until(() => expect(transport.sent).toHaveLength(1));
+    // The header names the call log's page for this call: calls/<local start>-<call id>.md.
+    const [header] = transport.sent[0].text.split('\n');
+    expect(header).toMatch(/ in your memory at calls\/\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9._-]+\.md\.$/i);
+    expect(header.slice(0, header.indexOf(' Once the call ends'))).toBe(VOICE_TRANSCRIPT_LABEL.slice(0, VOICE_TRANSCRIPT_LABEL.indexOf(' Once the call ends')));
+    expect(transport.sent[0].text).toBe([
+      header,
+      'Person: hi, who are you?',
+      "Voice: I'm Juniper. I run your agents.",
+      "End of voice call transcript. The person's message follows:",
+      'remember I prefer short answers',
+    ].join('\n'));
+    transport.answer('Noted.');
+    await until(() => expect(spoken('item_1').at(-1)).toBe('Noted.'));
+    await runtime.sendMessage('typed after', { source: 'user', delivery: 'prompt' });
+    await until(() => expect(transport.sent).toHaveLength(2));
+    expect(transport.sent[1].text).not.toContain('who are you');
   });
 
   it.each([

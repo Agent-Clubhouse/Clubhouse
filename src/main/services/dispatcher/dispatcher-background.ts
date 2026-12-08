@@ -41,6 +41,7 @@ import { getDispatcherAgentId, getDispatcherState, onDispatcherChanged } from '.
 import { listMemoryPages, measureMemoryHealth, runMemoryUpkeep, type MemoryPage, type UpkeepReport } from './dispatcher-upkeep';
 import { dispatcherTelemetryActive, recordMemoryHealth, recordMemoryUpkeep } from '../../telemetry/dispatcher-telemetry';
 import { startDispatcherUsage } from './dispatcher-usage';
+import { startVoiceCallLog } from './dispatcher-voice-call-log';
 
 const NS = 'core:dispatcher';
 
@@ -65,6 +66,13 @@ export interface BackgroundDeps {
   memoryRoot(): string | undefined;
   stateFile(): string;
   now(): number;
+  /**
+   * Ask again for voice call summaries still pending after upkeep. Runs in
+   * the background and never holds upkeep up; it does nothing while voice is off.
+   */
+  retryCallSummaries(root: string | undefined, pages: string[]): void;
+  /** Keep each finished voice call in memory (dispatcher-voice-call-log.ts). Returns a stop function. */
+  startVoiceCallLog(): () => void;
 }
 
 const defaultDeps: BackgroundDeps = {
@@ -85,6 +93,15 @@ const defaultDeps: BackgroundDeps = {
   memoryRoot: () => undefined,
   stateFile: () => path.join(getBaseDirPath(), 'dispatcher-upkeep.json'),
   now: () => Date.now(),
+  startVoiceCallLog,
+  retryCallSummaries: (root, pages) => {
+    // Loaded on demand: voice is experimental and most upkeep runs have no call to summarize.
+    void import('./dispatcher-voice-call-log')
+      .then(({ retryPendingCallSummaries }) => retryPendingCallSummaries(pages, root))
+      .catch((err: unknown) => {
+        appLog(NS, 'warn', 'Voice call summary retry failed', { meta: { kind: err instanceof Error ? err.name : typeof err } });
+      });
+  },
 };
 
 let deps: BackgroundDeps = defaultDeps;
@@ -165,6 +182,7 @@ export function upkeepReviewText(changed: MemoryPage[], report: UpkeepReport): s
   if (report.rolledUp.days.length || report.rolledUp.weeks.length) done.push('rolled the timeline up');
   if (report.linksFixed.length) done.push(`fixed ${report.linksFixed.length === 1 ? 'a link' : `${report.linksFixed.length} links`}`);
   if (report.archived.length) done.push(`moved ${report.archived.length === 1 ? 'an unconfirmed topic' : `${report.archived.length} unconfirmed topics`} nothing used into memory/archive/`);
+  if (report.retiredCalls?.length) done.push(`moved ${report.retiredCalls.length === 1 ? 'a retired call log page' : `${report.retiredCalls.length} retired call log pages`} into memory/archive/calls/`);
   const parts = ['Memory upkeep.'];
   if (done.length) parts.push(`Clubhouse ${done.join(', ')}.`);
   const order = [...changed].sort((a, b) => Number(b.status === 'unconfirmed') - Number(a.status === 'unconfirmed') || (b.updatedAt ?? b.mtimeMs) - (a.updatedAt ?? a.mtimeMs));
@@ -242,6 +260,7 @@ export function runDispatcherUpkeep(): Promise<{ send: string } | { skip: string
         toCheck: changed.length,
       },
     });
+    if (report.pendingCallSummaries?.length) deps.retryCallSummaries(root, report.pendingCallSummaries);
     const text = upkeepReviewText(changed, report);
     await recordUpkeepTelemetry(root, now, report, changed.length, text !== null);
     return text ? { send: text } : { skip: 'Memory is up to date; nothing needed checking.' };
@@ -282,7 +301,7 @@ export function startDispatcherBackground(): () => void {
     syncDispatcherBackground();
   };
   resyncIfMoved();
-  const unsubs = [deps.onBehaviorChanged(() => { syncDispatcherBackground(); }), deps.onDispatcherChanged(resyncIfMoved)];
+  const unsubs = [deps.onBehaviorChanged(() => { syncDispatcherBackground(); }), deps.onDispatcherChanged(resyncIfMoved), deps.startVoiceCallLog()];
   stop = () => {
     for (const u of unsubs) u();
     for (const name of BACKGROUND_ACTION_NAMES) deps.setGate(name, null);

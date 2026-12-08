@@ -78,6 +78,7 @@ import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
 import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
+import { isSlashMessage, takesVoiceTranscript, VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VoiceCallTranscript, voiceTranscriptBlocks, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -189,6 +190,8 @@ interface QueuedMessage {
   parts: ContentBlock[][];
   /** The system prompt, for a driver that can't pass it natively, sent ahead of the first message. */
   preamble: ContentBlock[];
+  /** Voice call transcript lines sent as context ahead of this message (voice-call-transcript.ts). Never displayed. */
+  voiceContext?: VoiceTranscriptLine[];
   actionQueue?: RuntimeActionQueue;
   expiresAt?: number;
 }
@@ -272,6 +275,8 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly questions = new Set<string>();
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
   private readonly routedQuestions = new Map<string, ChatEventDataMap['question']>();
+  /** Voice call talk the agent never received, for the next person's message. In memory only. */
+  private readonly voiceTranscript = new VoiceCallTranscript();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private lastActivityAt: number | null = null;
   private sleptAfterMs: number | undefined;
@@ -1052,6 +1057,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       wanted = requested;
     }
     if (causalPending) wanted = 'queued';
+    // The voice call talk the agent never received goes in front of the person's message, once.
+    const voiceContext = this.takeVoiceContext(opts.source, blocks);
 
     const traceContext = captureChatTrace(currentRequestTraceparent());
     const messageId = this.newId();
@@ -1083,6 +1090,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       const item: QueuedMessage = {
         ...(federationInputs.length && { federationInputs: [...federationInputs] }),
         messageId, source: opts.source, queuedAt: this.now(), parts: [blocks], preamble, trace: traceContext,
+        ...(voiceContext.length > 0 && { voiceContext }),
         ...(opts.actionQueue && { actionQueue: { ...opts.actionQueue } }),
         ...(opts.actionQueue?.maxWaitMs !== undefined && { expiresAt: this.now() + opts.actionQueue.maxWaitMs }),
       };
@@ -1101,7 +1109,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       return { delivery: 'queued', messageId };
     }
 
-    const outgoing = this.withSystemPrompt(blocks, caps);
+    // The transcript reaches only the model; the chat shows and saves the person's own words.
+    const outgoing = this.withSystemPrompt(voiceContext.length ? [...voiceTranscriptBlocks(voiceContext), ...blocks] : blocks, caps);
 
     this.clearIdleTimer();
     if (wanted === 'prompt') await this.runBeforePrompt();
@@ -1116,10 +1125,18 @@ export class ChatAgentRuntime implements AgentRuntime {
     let delivered: MessageDelivery;
     const pending = wanted === 'prompt' || wanted === 'queued' ? this.reserveTurn(session, owner) : undefined;
     if (pending) this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
-    const rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
+    let rollbackAssignment: () => Promise<void>;
+    try {
+      rollbackAssignment = wanted === 'queued' ? async () => {} : await activateLocalCausalInput(this.agentId, wanted === 'steer' ? [...federationTurnInputs(this.agentId), ...federationInputs] : federationInputs);
+    } catch (error) {
+      this.voiceTranscript.restore(voiceContext);
+      throw error;
+    }
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
     try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
     catch (error) {
+      // Not sent: the transcript waits for the next message.
+      this.voiceTranscript.restore(voiceContext);
       for (const context of federation) context?.refused();
       await rollbackAssignment();
       if (pending) this.pendingTurns.delete(pending);
@@ -1177,6 +1194,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!removed.includes(item.messageId)) removed.unshift(item.messageId);
       this.logQueueChange('dropped', item, reason);
       this.settleQueued(item, reason === 'expired' ? 'expired' : reason === 'latest_only' ? 'replaced' : 'dropped');
+    }
+    // A message taken out never sent its voice call transcript: it waits for the next one, oldest first.
+    for (const item of [...dropped].sort((a, b) => b.queuedAt - a.queuedAt)) {
+      if (item.voiceContext) this.voiceTranscript.restore(item.voiceContext);
     }
     const preamble = dropped.flatMap((item) => item.preamble);
     if (preamble.length) {
@@ -1392,7 +1413,8 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
-        const delivered = await this.submit(session, [...next.preamble, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
+        const voiceContext = next.voiceContext?.length ? voiceTranscriptBlocks(next.voiceContext) : [];
+        const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
         for (const context of federation) context?.accepted(delivered);
         this.settleQueued(next, 'delivered');
         const deliveredAt = this.now();
@@ -1421,6 +1443,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       // telemetry-exempt: the user sees the notice; logged locally with the reason.
       this.logQueueChange('dropped', next, 'send_failed');
       this.settleQueued(next, 'dropped');
+      if (next.voiceContext) this.voiceTranscript.restore(next.voiceContext);
       // telemetry-exempt: shown to the user as a notice below.
       await this.emitQueueState([next.messageId], 'failed');
       const reason = err instanceof Error ? err.message : String(err);
@@ -1517,6 +1540,32 @@ export class ChatAgentRuntime implements AgentRuntime {
     await this.emit({ type: 'notice', data: notice });
   }
 
+  /**
+   * Keep a line of voice call talk the agent never received as a message, for
+   * the next message from a person (voice-call-transcript.ts). Sends nothing
+   * and starts no turn. In memory only.
+   */
+  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string, callPage?: string): void {
+    if (this.ended) return;
+    // Never cut silently: past the safety cap the context says so where it happened, and the person is told here.
+    if (this.voiceTranscript.add(speaker, text, callPage)) {
+      // telemetry-exempt: a notice that can't be written leaves the context's own line in place.
+      void this.addNotice({ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }).catch((): void => undefined);
+    }
+  }
+
+  /**
+   * The pending voice call transcript for this message, now taken, or nothing:
+   * only a person's message carries it, never a slash command (the driver
+   * reads the command from the start of the text), and never while the agent
+   * waits on a permission or question, so it can't be read as their answer.
+   */
+  private takeVoiceContext(messageSource: MessageSource, blocks: readonly ContentBlock[]): VoiceTranscriptLine[] {
+    if (!this.voiceTranscript.size || !takesVoiceTranscript(messageSource) || isSlashMessage(blocks)) return [];
+    if (this.questions.size > 0 || [...this.permissions.values()].some((p) => !p.settled)) return [];
+    return this.voiceTranscript.take();
+  }
+
   /** Starts a new conversation: new Clubhouse session id, fresh native session. */
   async clearContext(assertAuthorized?: () => void): Promise<void> {
     if (!assertAuthorized) return runAgentWork(this.agentId, () => this.replaceContext());
@@ -1546,6 +1595,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       this.settleAllPermissions();
       this.discardQueue('clearContext');
+      // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
+      this.voiceTranscript.clear();
       this.pendingTrace = undefined;
       this.pendingTraceAssigned = false;
       this.submissionOwner = Symbol();

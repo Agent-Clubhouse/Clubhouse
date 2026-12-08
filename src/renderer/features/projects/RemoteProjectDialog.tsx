@@ -46,7 +46,10 @@ export function RemoteProjectDialog({ mode, computers, initialMachine, projectId
     };
     setSubmitted(command); setBusy(true);
     try { const value = await window.clubhouse.annexClient.projectManagement(machine, command.operation, command.input); setResult(value); if (value.status === 'refused') setOperationId(crypto.randomUUID()); }
-    catch { setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Refresh its projects before retrying.` }); }
+    catch {
+      // telemetry-exempt: add, update and close share this catch, which cannot tell whether the host applied the request; the dialog shows "No confirmed result".
+      setResult({ status: 'indeterminate', computer, message: `No confirmed result from ${computer}. Refresh its projects before retrying.` });
+    }
     finally { setBusy(false); }
   };
   const field = 'w-full rounded bg-surface-0 border border-surface-1 p-2 text-ctp-text';
