@@ -266,13 +266,26 @@ export class ChatAgentRuntime implements AgentRuntime {
   private readonly queued: QueuedMessage[] = [];
   /** Shifted out of the queue, but still waiting for the pre-prompt hook. */
   private pendingDispatch: QueuedMessage | undefined;
+  /** Its send has started and not yet settled, so the provider may or may not have it. */
+  private dispatchInFlight: QueuedMessage | undefined;
+  /** In-flight items whose session ended or was replaced before their send settled (#5187). */
+  private readonly orphanedDispatches = new WeakSet<QueuedMessage>();
   private heldWarningTimer: ReturnType<typeof setTimeout> | undefined;
   private queueExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   private lastHeldWarningAt: number | undefined;
   private readonly inFlightTools = new Map<string, string | undefined>();
   private publishedQueueState = { queuedMessageIds: [] as string[], queueStateSeq: 0 };
-  /** drainQueue is sending the next queued item: the turn it starts hasn't begun yet. */
-  private draining = false;
+  /** The session whose drainQueue is sending the next queued item: the turn it starts hasn't begun yet. */
+  private drainingSession: ChatDriverSession | undefined;
+  /**
+   * A drain stops counting once another session is current. A replaced
+   * session's send can stay unsettled; it must not hold the replacement's
+   * input behind it (#5187). While no session is attached (closing, or a
+   * close that may restore it), it still counts, as before.
+   */
+  private get draining(): boolean {
+    return this.drainingSession !== undefined && (this.session === undefined || this.drainingSession === this.session);
+  }
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
   private pendingTraceOwner: symbol | undefined;
@@ -1483,6 +1496,24 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.logQueueChange('dropped', item, reason);
       this.settleQueued(item, 'dropped');
     }
+    const inFlight = this.dispatchInFlight;
+    if (inFlight && !this.orphanedDispatches.has(inFlight)) {
+      // Its send already started, so the provider may have it: neither dropped nor
+      // resent here. Its own settlement still accounts for it exactly once (#5187).
+      this.orphanedDispatches.add(inFlight);
+      this.dispatchInFlight = undefined;
+      appLog('core:chat', 'warn', 'Queued chat message outcome unknown', {
+        meta: {
+          ...this.heldTurnContext(),
+          messageId: inFlight.messageId,
+          source: inFlight.source,
+          messageCount: inFlight.parts.length,
+          waitedMs: Math.max(0, this.now() - inFlight.queuedAt),
+          reason,
+          ...(sessionEndReason && { sessionEndReason }),
+        },
+      });
+    }
     this.armHeldWarning();
     this.armQueueExpiry();
   }
@@ -1568,7 +1599,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const pending = Symbol();
     let federation: ReturnType<typeof prepareFederationInput>[] = [];
     let rollbackAssignment: (() => Promise<void>) | undefined;
-    this.draining = true;
+    this.drainingSession = session;
     try {
       this.clearIdleTimer();
       await this.emitQueueState([next.messageId], 'dispatching');
@@ -1618,6 +1649,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? [], 'prompt', submissionSessionId);
         const voiceContext = next.voiceContext?.length ? voiceCallBlocks(next.voiceContext) : [];
         this.pendingDispatch = undefined;
+        this.dispatchInFlight = next;
         this.armQueueExpiry();
         this.logQueueChange('dispatched', next);
         const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending, undefined, () => { dispatchAttempted = true; });
@@ -1651,6 +1683,13 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTurns.delete(pending);
       this.forgetReserved(pending);
       if (this.pendingTraceOwner === pending) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; this.pendingTraceOwner = undefined; }
+      if (this.orphanedDispatches.has(next)) {
+        // Its session ended or was replaced while the send was out, and the send then
+        // failed: account for it once as a failed send, and never resend it elsewhere.
+        this.logQueueChange('dropped', next, 'send_failed');
+        this.settleQueued(next, 'dropped');
+        return;
+      }
       if (this.session !== session) return;
       // Like a failed plain send, this one message fails and the session stays (#3103).
       // telemetry-exempt: the user sees the notice; logged locally with the reason.
@@ -1664,7 +1703,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       failed = true;
     } finally {
       if (this.pendingDispatch === next) this.pendingDispatch = undefined;
-      this.draining = false;
+      if (this.dispatchInFlight === next) this.dispatchInFlight = undefined;
+      if (this.drainingSession === session) this.drainingSession = undefined;
       this.armQueueExpiry();
       if (accepted || preparationDeferred) this.resumeSubmissionQueue(session);
     }

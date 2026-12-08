@@ -2412,6 +2412,70 @@ describe('held message diagnostics (#3297)', () => {
     expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('private');
   });
 
+  // #5187: the session goes while the item the turn end drained is still being sent.
+  it.each((['stop', 'abandon', 'clearContext'] as const).flatMap((how) => (['resolve', 'reject'] as const).map((late) => ({ how, late }))))(
+    'accounts once for a turn-end send that outlives its session, never resending it (%o)', async ({ how, late }) => {
+      const { runtime, driver } = await running();
+      const old = driver.last;
+      const settled = vi.fn();
+      const scheduled = await runtime.sendMessage('synthetic scheduled input', {
+        source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action', onSettled: settled },
+      });
+      expect(scheduled.delivery).toBe('queued');
+      let release!: () => void;
+      let refuse!: (error: Error) => void;
+      const held = new Promise<void>((resolve, reject) => { release = resolve; refuse = reject; });
+      const send = old.send.bind(old);
+      Object.assign(old, { send: async (...args: Parameters<typeof old.send>) => {
+        const delivery = await send(...args);
+        await held;
+        return delivery;
+      } });
+      const sentText = (session: typeof old) => session.sent.flatMap((s) => s.content.map((b) => (b.type === 'text' ? b.text : '')));
+      try {
+        old.emit({ type: 'turn_ended', data: {} });
+        await flush();
+        expect(sentText(old)).toEqual(['synthetic scheduled input']);
+        expect(logs('Queued chat message dispatched')).toEqual([expect.objectContaining({ messageId: scheduled.messageId })]);
+
+        await runtime[how]();
+        await flush();
+        // The send may have reached the provider: neither dropped nor settled yet, and said so once.
+        expect(logs('Queued chat message outcome unknown')).toEqual([expect.objectContaining({
+          messageId: scheduled.messageId, source: 'action', messageCount: 1,
+          reason: how === 'clearContext' ? 'clearContext' : 'session_close',
+          ...(how === 'stop' && { sessionEndReason: 'stopped' }),
+          ...(how === 'abandon' && { sessionEndReason: 'fallback' }),
+        })]);
+        expect(logs('Queued chat message dropped')).toEqual([]);
+        expect(settled).not.toHaveBeenCalled();
+        if (how === 'clearContext') {
+          // The replaced session's unsettled send does not hold the new conversation's input.
+          expect(driver.last).not.toBe(old);
+          expect(runtime.hasPendingWork()).toBe(false);
+          expect((await runtime.sendMessage('synthetic later input', { source: 'user' })).delivery).toBe('prompt');
+          expect(sentText(driver.last)).toEqual(['synthetic later input']);
+        } else {
+          expect(runtime.isRunning()).toBe(false);
+        }
+
+        if (late === 'resolve') release();
+        else refuse(new Error('synthetic transport closed'));
+        await flush();
+        expect(settled.mock.calls).toEqual([[late === 'resolve' ? 'delivered' : 'dropped']]);
+        expect(logs('Queued chat message dropped')).toEqual(late === 'resolve' ? [] : [
+          expect.objectContaining({ messageId: scheduled.messageId, source: 'action', reason: 'send_failed' }),
+        ]);
+        expect(logs('Queued chat message outcome unknown')).toHaveLength(1);
+        // Exactly one write of the item, to the session it was drained in.
+        expect(sentText(old)).toEqual(['synthetic scheduled input']);
+        expect(driver.sessions.flatMap((session) => sentText(session)).filter((text) => text === 'synthetic scheduled input')).toHaveLength(1);
+        expect(JSON.stringify(vi.mocked(appLog).mock.calls)).not.toContain('synthetic scheduled input');
+      } finally {
+        release();
+      }
+    });
+
   it('warns at the oldest-message threshold with only active tool ids and names, never titles or inputs', async () => {
     const { runtime, driver } = await running({ systemPrompt: 'private system prompt' });
     driver.last.emit({ type: 'tool_call', data: {
