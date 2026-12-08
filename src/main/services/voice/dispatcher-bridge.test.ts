@@ -26,11 +26,10 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
   isDispatcherEnabled: () => ids.enabled,
   dispatcherDisplayName: () => 'Juniper',
 }));
-const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false, hostLabel: undefined as string | undefined, items: undefined as readonly import('../person-waiting').PersonWaitingItem[] | undefined }));
+const outside = vi.hoisted(() => ({ mine: 0, others: 0, reverting: false, items: undefined as readonly import('../person-waiting').PersonWaitingItem[] | undefined }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => outside.reverting }));
 vi.mock('../person-waiting', () => ({
   personWaitingCount: () => ({ mine: outside.mine, others: outside.others, ...(outside.items ? { items: outside.items } : {}) }),
-  spokenHostAlias: () => outside.hostLabel,
 }));
 // Not imported by voice (the boundary test holds that); mocked so a call through any path would show.
 vi.mock('../grant-request-answers', () => ({ answerGrantRequest: grantAnswers.answerGrantRequest }));
@@ -1275,7 +1274,6 @@ describe('speakable', () => {
   it('still answers when only another agent waits on the person, and names an identifiable item once instead of a generic count line', async () => {
     const now = Date.now();
     outside.others = 1;
-    outside.hostLabel = 'Mini';
     outside.items = [{
       id: 'perm:req-build-1',
       host: 'masons-mini.corp.example.com',
@@ -1292,11 +1290,10 @@ describe('speakable', () => {
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
     expect(chat.sendMessage.mock.calls[0][1]).toEqual({ source: 'voice', delivery: 'auto' });
     endTurn('The build is green.');
-    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green. Agent on Mini: Review permission in Clubhouse.']);
+    expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'The build is green. Agent on this computer: Review permission in Clubhouse.']);
     expect(live.linesFor('item_1')[1]).not.toContain('masons-mini');
     expectNothingAnswered();
     outside.items = undefined;
-    outside.hostLabel = undefined;
   });
 });
 

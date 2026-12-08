@@ -103,7 +103,7 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => false }));
 // A grant, remote approval or dispose request waiting (only ever counted, never answerable here).
 const waitingElsewhere = vi.hoisted(() => ({ mine: 0, others: 0 }));
-vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ ...waitingElsewhere }), spokenHostAlias: () => undefined }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ ...waitingElsewhere }) }));
 
 import { ipcMain } from 'electron';
 import { IPC } from '../../../shared/ipc-channels';

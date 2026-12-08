@@ -25,7 +25,7 @@ import { getAgentRuntime } from '../agent-runtime';
 import { onChatEvent } from '../agent-runtime/chat-event-bus';
 import { isRevertRunning } from '../agent-runtime/checkpoint-tracker';
 import { dispatcherDisplayName, getDispatcherPersonality, getDispatcherAgentId, getDispatcherChatAgentId, isDispatcherEnabled } from '../dispatcher/dispatcher-service';
-import { personWaitingCount, spokenHostAlias, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
+import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
 
 export type { PersonWaitingItem, PersonWaitingSnapshot };
 
@@ -204,12 +204,10 @@ export function createDispatcherPort(): VoiceDispatcherPort {
         const coordinatorId = getDispatcherAgentId();
         const count = personWaitingCount([chatId, coordinatorId].filter((id): id is string => !!id));
         if (!Array.isArray(count.items)) return { status: 'unknown' };
-        const hostLabel = spokenHostAlias();
         return {
           status: 'fresh',
           capturedAt: performance.now(),
           items: count.items,
-          ...(hostLabel ? { hostLabel } : {}),
         };
       } catch {
         // telemetry-exempt: unavailable snapshot must fail closed to 'unknown' without fallback speech.

@@ -21,7 +21,7 @@ vi.mock('../dispatcher/dispatcher-service', () => ({
 }));
 const revert = vi.hoisted(() => ({ running: false }));
 vi.mock('../agent-runtime/checkpoint-tracker', () => ({ isRevertRunning: async () => revert.running }));
-vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }), spokenHostAlias: () => undefined }));
+vi.mock('../person-waiting', () => ({ personWaitingCount: () => ({ mine: 0, others: 0 }) }));
 
 import { spawn } from 'child_process';
 import { ClaudeChatDriver } from '../../chat/claude/driver';

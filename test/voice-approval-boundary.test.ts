@@ -186,7 +186,7 @@ const ALLOWED_EXPORTS: Record<string, string[]> = {
     'AFFIRMATIVE_PHRASES', 'FILLER_WORDS', 'NEGATION_OR_HEDGE', 'classifyConsent', 'ConsentGate', 'ConsentArbiterOptions', 'ConsentArbiter',
   ],
   [`${VOICE_DIR}/dispatcher-port.ts`]: ['DispatcherRole', 'PersonWaiting', 'PersonWaitingItem', 'PersonWaitingSnapshot', 'VoiceSendOutcome', 'VoiceCallRef', 'VoiceDispatcherPort', 'createDispatcherPort'],
-  'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount', 'spokenHostAlias'],
+  'src/main/services/person-waiting.ts': ['PersonWaitingCount', 'PersonWaitingItem', 'PersonWaitingOptions', 'PersonWaitingSnapshot', 'personWaitingCount'],
   // Start, renegotiate, hang up and the ends: no export answers anything.
   [BROKER]: [
     'AnnexVoiceBroker', 'AnnexVoiceBrokerDeps', 'VOICE_BROKER_LIMITS', 'VoiceBrokerLimits',

@@ -68,29 +68,19 @@ export function waitingItemKey(item: Pick<PersonWaitingItem, 'host' | 'id'>): st
   return `${item.host.trim().toLowerCase()}\0${item.id.trim()}`;
 }
 
-/** Neutral fallback spoken when no person-set computer alias is available. */
+/** Neutral host phrase spoken to the voice provider (computer names are never spoken). */
 const DEFAULT_NEUTRAL_HOST_LABEL = 'this computer';
-
-function sanitizeSpokenHostLabel(label: string | undefined): string {
-  const trimmed = label?.trim() ?? '';
-  if (!trimmed) return '';
-  const withoutLocal = trimmed.replace(/\.local$/i, '');
-  const stripped = withoutLocal.includes(' ')
-    ? withoutLocal.trim()
-    : withoutLocal.replace(/(\.[a-z0-9-]+)+$/i, '').trim();
-  return speakable(stripped);
-}
 
 /**
  * Format fresh, identifiable waiting items as one concise spoken notice.
  *
- * Uses `hostLabel` (person-set alias) when present, otherwise `neutralHostLabel`
- * ("this computer" locally, "your other computer" on a paired call). Never speaks
- * `item.host` (raw hostname/FQDN) or opaque `item.id`.
+ * Always uses `neutralHostLabel` ("this computer" locally, "your other computer"
+ * on a paired call). Computer names (hostnames, FQDNs, aliases, deviceNames)
+ * and opaque `item.id` values are never spoken to the voice provider; `item.host`
+ * is strictly internal `(host, id)` identity.
  */
 export function formatWaitingNotice(
   items: readonly PersonWaitingItem[],
-  hostLabel?: string,
   neutralHostLabel: string = DEFAULT_NEUTRAL_HOST_LABEL,
 ): string | null {
   if (items.length === 0) return null;
@@ -99,7 +89,7 @@ export function formatWaitingNotice(
   // third-person role words can never be spoken even if called directly.
   if (first.requester === 'Dispatcher') return null;
   const requester = speakable(first.requester);
-  const host = sanitizeSpokenHostLabel(hostLabel) || speakable(neutralHostLabel) || DEFAULT_NEUTRAL_HOST_LABEL;
+  const host = speakable(neutralHostLabel) || DEFAULT_NEUTRAL_HOST_LABEL;
   const action = speakable(first.action);
   if (!requester || !host || !action) return null;
   if (items.length === 1) {
@@ -725,7 +715,7 @@ export class VoiceDispatcherBridge {
     const unannounced = fresh.filter((item) => !this.announcedWaitingKeys.has(waitingItemKey(item)));
     if (unannounced.length === 0) return null;
     for (const item of unannounced) this.announcedWaitingKeys.add(waitingItemKey(item));
-    return formatWaitingNotice(unannounced, snapshot.hostLabel, this.neutralHostLabel);
+    return formatWaitingNotice(unannounced, this.neutralHostLabel);
   }
 
   private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
