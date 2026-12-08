@@ -326,11 +326,12 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
       }
     });
 
+    let peer!: FakePeer;
     const call = new VoiceCall({
       prepare: () => handlers.get(IPC.VOICE.PREPARE)!(host.event) as Promise<never>,
       micStatus: async () => ({ clubhouse: 'granted', system: 'granted', platform: 'darwin' }),
       getUserMedia: async () => new FakeStream() as unknown as MediaStream,
-      createPeer: () => new FakePeer() as unknown as RTCPeerConnection,
+      createPeer: () => { peer = new FakePeer(); return peer as unknown as RTCPeerConnection; },
       playRemote: () => undefined,
       startSession: (media) => handlers.get(IPC.VOICE.START_SESSION)!(host.event, media) as Promise<never>,
       stopSession: (id) => handlers.get(IPC.VOICE.STOP_SESSION)!(host.event, id) as Promise<void>,
@@ -348,7 +349,7 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
 
     await call.start();
     expect(call.getState().phase).toBe('live');
-    return { host, call, liveSession };
+    return { host, call, liveSession, peer };
   }
 
   it('1. person hang-up records "stopped", flushes final words, and never shows connection_lost', async () => {
@@ -424,5 +425,25 @@ describe('MEDIUM: Azure call end reasons and final word flushing across all 6 en
     expect(call.getState().phase).toBe('idle');
     expect(call.getState().error).toBe(ENDED_MESSAGES.expired);
     expect(host.sent.some((m) => m.channel === IPC.VOICE.DATA_PORT_CLOSE)).toBe(false);
+  });
+
+  it('7. window-detected connection loss (peer failed & data channel closed) closes port first so Azure logs "connection_lost", not "stopped" (#5274)', async () => {
+    const first = await startWiredAzureCall('azvl_peer_loss');
+    first.liveSession.hear('mid sentence');
+    first.peer.fail();
+    await flushImmediate();
+    expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_peer_loss', reason: 'connection_lost', flushedWords: ['mid sentence'] }]);
+    expect(first.call.getState().phase).toBe('idle');
+    expect(first.call.getState().error).toBe('Voice lost its connection.');
+
+    h.callLogEnds.length = 0;
+    const second = await startWiredAzureCall('azvl_dc_loss');
+    second.peer.dataChannels[0].fireOpen();
+    second.liveSession.hear('channel dropped');
+    second.peer.dataChannels[0].fireClose();
+    await flushImmediate();
+    expect(h.callLogEnds).toEqual([{ sessionId: 'azvl_dc_loss', reason: 'connection_lost', flushedWords: ['channel dropped'] }]);
+    expect(second.call.getState().phase).toBe('idle');
+    expect(second.call.getState().error).toBe('Voice lost its connection.');
   });
 });

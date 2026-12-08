@@ -587,14 +587,21 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     await Promise.all(active().filter(which).map((call) => end(call, reason, cancelCode)));
   }
 
-  /** Why live calls can't go on, or null. */
-  function hostRefusal(): VoiceBrokerRefusalCode | null {
+  /**
+   * Why calls can't go on, or null.
+   * `checkProvider` is enabled only for new/in-flight starts (start() and stillWanted()),
+   * NOT in recheck(), so switching the host's settings to Azure mid-call never revokes an
+   * already-live paired GPT-Live call (#5273).
+   */
+  function hostRefusal({ checkProvider = false }: { checkProvider?: boolean } = {}): VoiceBrokerRefusalCode | null {
     if (!callsAllowed()) return 'voice_off';
-    // D1(a): desktop-only data-channel backends (Azure Voice Live) fail closed before key or credential checks.
-    // If selecting the backend throws, let start()'s failStart path handle and log it cleanly.
-    let backend: VoiceBackend | null = null;
-    try { backend = deps.backend ?? selectedVoiceBackend(); } catch { /* telemetry-exempt: handled in start() failStart. */ }
-    if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return 'failed';
+    if (checkProvider) {
+      // D1(a): desktop-only data-channel backends (Azure Voice Live) fail closed before key or credential checks.
+      // If selecting the backend throws, let start()'s failStart path handle and log it cleanly.
+      let backend: VoiceBackend | null = null;
+      try { backend = deps.backend ?? selectedVoiceBackend(); } catch { /* telemetry-exempt: handled in start() failStart. */ }
+      if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return 'failed';
+    }
     if (!hasKey()) return 'key_missing';
     if (!portFor().available()) return 'dispatcher_off';
     return null;
@@ -687,7 +694,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const parsed = parseStart(body);
     if (typeof parsed === 'string') return voiceBrokerRefusal(parsed);
     if (parsed.disclosureVersion !== VOICE_DISCLOSURE_VERSION) return voiceBrokerRefusal('disclosure_required');
-    const host = hostRefusal();
+    const host = hostRefusal({ checkProvider: true });
     if (host) return voiceBrokerRefusal(host);
     if (usedClientIds.get(caller.deviceId)?.has(parsed.clientSessionId)) return voiceBrokerRefusal('replayed');
 
@@ -794,7 +801,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
       if (call.cancelled) throw new Refused(call.cancelled);
       const denied = authorize(call.caller);
       if (denied) throw new Refused(denied);
-      const host = hostRefusal();
+      const host = hostRefusal({ checkProvider: true });
       if (host) throw new Refused(host);
     };
     try {
