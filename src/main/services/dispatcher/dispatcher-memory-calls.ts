@@ -43,7 +43,7 @@ const TRANSCRIPT_CHARS_PER_PAGE = MAX_MEMORY_PAGE_CHARS - 4_000;
  */
 export const MAX_CALL_PARTS = 1_000;
 /** A summary is a pointer, not a copy: a few hundred characters. */
-export const CALL_SUMMARY_MAX_CHARS = 600;
+export const CALL_SUMMARY_MAX_CHARS = 1_500;
 /** Upkeep stops asking for a summary after this many failed tries; the transcript stays. */
 export const CALL_SUMMARY_MAX_ATTEMPTS = 5;
 export const CALL_SUMMARY_PENDING_TEXT = 'Summary pending: Clubhouse will write it at the next memory upkeep. Read the transcript below for what was said.';
@@ -68,6 +68,7 @@ export interface CallLog {
   endedAt: string;
   endReason: string;
   turns: CallTurn[];
+  unspokenUpdates?: number;
 }
 
 export interface CallLogHeader {
@@ -280,7 +281,7 @@ export async function writeCallLog(log: CallLog, summary: string | null, root?: 
       retain: 'keep',
       parts: chunks.length,
     },
-    extraHeaders: [],
+    extraHeaders: log.unspokenUpdates ? [`Updates not spoken: ${log.unspokenUpdates}; still in chat or Needs you`] : [],
     summaryText: bounded ?? CALL_SUMMARY_PENDING_TEXT,
     transcript: `${chunks[0].join('\n') || '_Nothing was said._'}${more}`,
   });

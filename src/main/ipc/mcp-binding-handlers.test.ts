@@ -262,6 +262,41 @@ function getHandler(channel: string): HandlerFn {
 // ── Registration ──────────────────────────────────────────────────────
 
 describe('mcp-binding-handlers registration', () => {
+  it('looks up an approval alert name in the requesting project and preserves its routing identity', async () => {
+    const lookup = vi.spyOn(agentConfig, 'getDurableConfig').mockResolvedValue({ id: 'durable_alert', name: 'Renamed builder' } as Awaited<ReturnType<typeof agentConfig.getDurableConfig>>);
+    try {
+      const result = recordGrantRequest('display-name-alert', {
+        kind: 'call', agentId: 'durable_alert', agentName: 'durable_alert', projectPath: '/synthetic/dispatcher',
+        actions: ['browser.act'], where: 'browser', toolName: 'browser.evaluate',
+      });
+      if (!result.ok) throw new Error('Request not recorded');
+      await vi.waitFor(() => expect(broadcastToAllWindows).toHaveBeenCalledWith(
+        IPC.APP.AGENT_ATTENTION, 'durable_alert', expect.objectContaining({
+          requestId: result.request.requestId, title: 'Renamed builder needs you',
+        }),
+      ));
+      expect(lookup).toHaveBeenCalledWith('/synthetic/dispatcher', 'durable_alert');
+      expect(result.request.agentId).toBe('durable_alert');
+    } finally { lookup.mockRestore(); }
+  });
+
+  it('labels another computer\'s approval alert with this computer\'s name for it', async () => {
+    const alias = vi.spyOn(annexClient, 'machineAlias').mockReturnValue('Studio');
+    try {
+      const result = recordGrantRequest('remote-caller-alert', {
+        kind: 'call', agentId: 'durable_recipient', agentName: 'agent@ab:cd', projectPath: '/synthetic/project',
+        actions: ['agent.message'], where: '/synthetic/project', toolName: 'send_message', remoteCaller: { machine: 'ab:cd' },
+      });
+      if (!result.ok) throw new Error('Request not recorded');
+      await vi.waitFor(() => expect(broadcastToAllWindows).toHaveBeenCalledWith(
+        IPC.APP.AGENT_ATTENTION, 'durable_recipient', expect.objectContaining({
+          requestId: result.request.requestId, title: 'Another computer (Studio) needs you',
+        }),
+      ));
+      expect(alias).toHaveBeenCalledWith('ab:cd');
+    } finally { alias.mockRestore(); }
+  });
+
   it.each(['Dispatcher', 'Rosie'])('wires display-only remote sender names for chat named %s without inventing agent availability', async (name) => {
     dispatcherIdentity.name = name;
     vi.spyOn(projectStore, 'peekProjects').mockResolvedValue([{ id: 'p', name: 'Atlas', path: '/atlas' }]);
@@ -576,6 +611,16 @@ describe('SEC-06: MCP binding IPC authorization', () => {
       const handler = getHandler('mcp-binding:set-disabled-tools');
       expect(() => handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'])).not.toThrow();
       expect(bindingManager.setDisabledTools).toHaveBeenCalledWith('agent-4', 'target-1', ['tool-a']);
+    });
+
+    it('passes on what the person turned on, as strings only', async () => {
+      const { applyConnectionTools } = await import('../services/connection-grants');
+      vi.mocked(applyConnectionTools).mockClear();
+      const handler = getHandler('mcp-binding:set-disabled-tools');
+      await handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'], { turnOn: ['tool-b', 7] });
+      expect(applyConnectionTools).toHaveBeenLastCalledWith('agent-4', 'target-1', ['tool-a'], { restore: false, start: false, turnOn: ['tool-b'] });
+      await handler(fakeEvent, 'agent-4', 'target-1', ['tool-a'], { turnOn: 'tool-b' });
+      expect(applyConnectionTools).toHaveBeenLastCalledWith('agent-4', 'target-1', ['tool-a'], { restore: false, start: false });
     });
 
     it('rejects setDisabledTools from non-app-window sender', () => {

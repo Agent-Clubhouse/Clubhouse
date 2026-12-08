@@ -513,6 +513,8 @@ export function registerAppHandlers(): void {
       await followUp('dispatcher', async () => (await import('../services/dispatcher/dispatcher-service')).onExperimentalSettingsChanged());
       // Voice ends if its flag or the Dispatcher was turned off, and open windows show or hide it.
       await followUp('voice', async () => (await import('../services/voice/voice-session-service')).onVoiceSettingsChanged());
+      // Paired-device calls are checked now too: "Allow calls from paired devices" may have been turned off.
+      await followUp('voice-paired', async () => (await import('../services/annex-voice-lifecycle')).recheckAnnexVoice());
       await followUp('voice-flag', () => broadcastToAllWindows(IPC.VOICE.FLAG_CHANGED, experimentalSettings.getSettings()[VOICE_DISPATCHER_FLAG] === true));
     }, IPC.APP.SAVE_EXPERIMENTAL_SETTINGS,
   ));

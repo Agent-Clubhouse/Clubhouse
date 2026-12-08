@@ -31,10 +31,14 @@ export const hostStatePath = (id: string): string => path.join(groupProjectDir(i
 export const replicaStatePath = (id: string): string => path.join(groupProjectDir(id), 'replica.json');
 /** Writes made here for other computers' group projects, waiting for their hosts. */
 export const networkOutboxPath = (): string => path.join(groupProjectsDir(), 'network-outbox.json');
+/** Tool switches turned off by changes a host applied, until the copy here has caught up with them. */
+export const networkAcceptedPath = (): string => path.join(groupProjectsDir(), 'network-accepted-tools.json');
 /** Copies this computer dropped, so a late answer from their host can't bring them back (#3363). */
 export const replicaTombstonesPath = (): string => path.join(groupProjectsDir(), 'replica-tombstones.json');
 /** What this computer, as host, answered other computers' writes: a replayed write gets the same answer. */
 export const networkAppliedPath = (): string => path.join(groupProjectsDir(), 'network-applied.json');
+/** As a copy: tools kept off on this computer only, because the host didn't take the change. */
+export const networkKeptToolsPath = (): string => path.join(groupProjectsDir(), 'network-kept-tools.json');
 /** Writes a host refused, for their authors. */
 export const networkRefusalsPath = (): string => path.join(groupProjectsDir(), 'network-refusals.json');
 /** As the asking computer: recently applied or refused changes, kept so their status can be shown (#3550). */

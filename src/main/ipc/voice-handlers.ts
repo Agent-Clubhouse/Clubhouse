@@ -7,6 +7,8 @@
  *   offerSdp }), the only thing taken from it. Which backend, where it
  *   connects and with which key are main's own (voice-session-service). The
  *   answer is the SDP answer and session id, or a code and a scrubbed message.
+ * - The call's words: the window that started a session is sent the latest
+ *   turns, redacted, as they are heard, for its call screen.
  * - Stop, and the end of a session: the window that started a session hears
  *   when it ends, however it ends. Its page going away (the window closing,
  *   reloading or navigating, or its renderer dying) ends it.
@@ -19,7 +21,9 @@ import {
   type VoiceSettingsState, type VoiceStartErrorCode, type VoiceStartResult, type VoiceUsageToday,
 } from '../../shared/voice';
 import { checkVoiceKeyAgain, getVoiceKeyStatus, isVoiceEnabled } from '../services/voice/voice-credentials';
+import { recheckAnnexVoice } from '../services/annex-voice-lifecycle';
 import { grantMicToken, lastMicDecision, revokeMicToken } from '../services/voice/mic-token';
+import { watchLiveTranscript } from '../services/voice/voice-call-log';
 import { appLog } from '../services/log-service';
 import { objectArg, stringArg, withHostSender, withHostValidatedArgs } from './validation';
 
@@ -117,18 +121,26 @@ async function follow(sender: WebContents, sessionId: string): Promise<void> {
     if (changed.sessionId !== sessionId || sender.isDestroyed()) return;
     sender.send(IPC.VOICE.MODE_CHANGED, { sessionId: changed.sessionId, mode: changed.mode });
   });
+  // The words, to this window only. Sent on the next turn, like the end below, and so ahead of it.
+  let pageGone = false;
+  const offWords = watchLiveTranscript(sessionId, (turns) => {
+    setImmediate(() => { if (!pageGone && !sender.isDestroyed()) sender.send(IPC.VOICE.TRANSCRIPT_CHANGED, { sessionId, turns }); });
+  });
   const off = service.onVoiceSessionEnded((ended) => {
     if (ended.sessionId !== sessionId) return;
     if (owner?.sessionId === sessionId) owner = null;
     off();
     offMode();
+    offWords();
     offLeave();
     // Sent on the next turn: an end can come from inside a navigation event of this same window.
     setImmediate(() => { if (!sender.isDestroyed()) sender.send(IPC.VOICE.SESSION_ENDED, ended); });
   });
   // The page can already be gone if it left while main was still starting the session.
   offLeave = watchPageLeave(sender, () => {
+    pageGone = true;
     offMode();
+    offWords();
     if (owner?.sessionId === sessionId) owner = null;
     void service.stopVoiceSession('window_closed', sessionId);
   });
@@ -162,7 +174,12 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.GET_KEY_STATUS,
   ));
   ipcMain.handle(IPC.VOICE.CHECK_KEY_AGAIN, withHostSender(
-    () => checkVoiceKeyAgain(),
+    async () => {
+      const status = await checkVoiceKeyAgain();
+      // Paired-device calls are checked against the key as it is now.
+      await recheckAnnexVoice().catch((): void => undefined);
+      return status;
+    },
     IPC.VOICE.CHECK_KEY_AGAIN,
   ));
   ipcMain.handle(IPC.VOICE.START_SESSION, withHostValidatedArgs(
@@ -256,7 +273,11 @@ export function registerVoiceHandlers(): void {
   ));
   // Takes no argument: the renderer can only say it was accepted, for the text this build shows.
   ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
-    async (): Promise<void> => { await (await import('../services/voice/disclosure')).acceptVoiceDisclosure(); },
+    async (): Promise<void> => {
+      // With Voice off nothing is written: the disclosure is accepted once Voice is on.
+      if (!isVoiceEnabled()) return;
+      await (await import('../services/voice/disclosure')).acceptVoiceDisclosure();
+    },
     IPC.VOICE.ACCEPT_DISCLOSURE,
   ));
   ipcMain.handle(IPC.VOICE.GET_SETTINGS, withHostSender(

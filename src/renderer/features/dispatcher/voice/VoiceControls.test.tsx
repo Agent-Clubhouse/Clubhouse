@@ -9,7 +9,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded } from '../../../../shared/voice';
+import { VOICE_DISPATCHER_FLAG, type VoiceMediaOffer, type VoicePrepareResult, type VoiceSessionEnded, type VoiceTranscriptChanged } from '../../../../shared/voice';
 import type { DispatcherState } from '../../../../shared/dispatcher-types';
 import type { Agent } from '../../../../shared/types';
 import { useAgentStore } from '../../../stores/agentStore';
@@ -34,6 +34,7 @@ const startSession = vi.fn(async (_media: VoiceMediaOffer) => ({ ok: true as con
 const stopSession = vi.fn(async () => undefined);
 const ended = new Set<(e: VoiceSessionEnded) => void>();
 const flagListeners = new Set<(enabled: boolean) => void>();
+const wordsListeners = new Set<(changed: VoiceTranscriptChanged) => void>();
 let flag = true;
 let disclosureAccepted = true;
 const isDisclosureAccepted = vi.fn(async () => disclosureAccepted);
@@ -60,6 +61,7 @@ function install() {
       getKeyStatus: vi.fn(), checkKeyAgain: vi.fn(), startSession, stopSession, isDisclosureAccepted, acceptDisclosure, prepare, getUsage,
       onSessionEnded: (l: (e: VoiceSessionEnded) => void) => { ended.add(l); return () => { ended.delete(l); }; },
       onFlagChanged: (l: (enabled: boolean) => void) => { flagListeners.add(l); return () => { flagListeners.delete(l); }; },
+      onTranscriptChanged: (l: (changed: VoiceTranscriptChanged) => void) => { wordsListeners.add(l); return () => { wordsListeners.delete(l); }; },
     },
   };
   useDispatcherStore.setState({
@@ -142,6 +144,7 @@ beforeEach(() => {
   peers.length = 0;
   ended.clear();
   flagListeners.clear();
+  wordsListeners.clear();
   getUserMedia.mockClear();
   startSession.mockClear();
   stopSession.mockClear();
@@ -237,6 +240,32 @@ describe('the window\'s voice call', () => {
     expect(screen.getByTestId('voice-call-transcript')).toHaveTextContent('The build passed.');
     const shown = groupChatItems(useChatStore.getState().agents[CHAT].items, { ownAgentIds: new Set([CHAT]) });
     expect(shown.filter((i) => i.kind === 'agent_message').map((i) => i.text)).toEqual(['Checking the build.', 'The build passed.']);
+    useChatStore.getState().reset(CHAT);
+  });
+
+  it('keeps showing what is said on the call while none of it reaches the chat', async () => {
+    useChatStore.getState().reset(CHAT);
+    useChatStore.setState((s) => ({ loaded: { ...s.loaded, [CHAT]: true } }));
+    render(<App />);
+    await talk();
+    act(() => {
+      useChatStore.getState().applyEvent({ v: 2, agentId: CHAT, sessionId: 'call-chat', seq: 1, ts: Date.now(), type: 'agent_message', data: { messageId: 'r', text: 'I need an approval.' } } as ChatEvent);
+    });
+    const at = Date.now() + 1;
+    const hear = (...texts: string[]) => act(() => {
+      const turns = texts.map((text, seq) => ({ seq, speaker: seq % 2 ? 'voice' as const : 'person' as const, at: at + seq, text }));
+      for (const l of [...wordsListeners]) l({ sessionId: 'live_1', turns });
+    });
+    const lines = () => [...screen.getByTestId('voice-call-transcript').querySelectorAll(':scope > li')].map((li) => li.textContent?.trim());
+    hear('Can you approve that?', 'It needs you in');
+    expect(lines()).toEqual(['DispatcherI need an approval.', 'YouCan you approve that?', 'DispatcherIt needs you in']);
+    hear('Can you approve that?', 'It needs you in Clubhouse.', 'Okay.');
+    expect(lines().slice(2)).toEqual(['DispatcherIt needs you in Clubhouse.', 'YouOkay.']);
+    // Still there once the call ends on its own.
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'provider_ended' }); });
+    expect(overlay()).toHaveAttribute('data-status', 'ended');
+    expect(lines()).toHaveLength(4);
+    expect(wordsListeners.size).toBe(0);
     useChatStore.getState().reset(CHAT);
   });
 

@@ -95,8 +95,11 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'update:session-resume',
   'voice:approve',
   'voice:bridge',
+  'voice:broker',
   'voice:credentials',
+  'voice:end-call',
   'voice:live',
+  'voice:remote',
 ];
 
 /** Known namespaces plus any seen this run, sorted and de-duplicated. */

@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper'), waitingOnPerson: vi.fn(() => null), sendCallContextRequest: vi.fn() }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -49,12 +49,15 @@ import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } 
 import { localDay, type VoiceDayUsage } from './usage';
 import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
-  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
-  onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
+  VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, isVoiceSessionBusy, onVoiceSessionEnded,
+  onVoiceSessionMode, onVoiceSettingsChanged, setOtherVoiceBusy, startVoiceSession, stopVoiceSession,
 } from './voice-session-service';
+import { voiceInstructions } from './voice-instructions';
 import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { END_CALL_INSTRUCTION, GOODBYE_GRACE_MS, GOODBYE_LINE } from './voice-end-call';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
+
+import { VOICE_CONTEXT_WAIT_MS, writeVoiceCallContext, voiceContextBlock } from './voice-call-context';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
 const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
@@ -98,6 +101,7 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
+  port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'unavailable' }), cancel: vi.fn() });
   port.displayName.mockReturnValue('Juniper');
   for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
@@ -150,7 +154,7 @@ describe('startVoiceSession', () => {
     const { instructions, idleTimeoutS } = live.create.mock.calls[0][1] as { instructions: string; idleTimeoutS: number };
     expect(instructions).toContain(FAKE_VOICE_INFO.delegationInstruction);
     expect(instructions).not.toContain(GPT_LIVE_DESCRIPTOR.delegationInstruction);
-    expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
+    expect(instructions).toContain('You cannot approve anything yourself.');
     // An approval question is read verbatim, ahead of the first-person and no-code/paths rules.
     expect(instructions).toContain('When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given');
     expect(instructions).toContain('That overrides the first-person rule and the rule against reading out code or paths');
@@ -167,28 +171,40 @@ describe('startVoiceSession', () => {
     const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
     expect(instructions).toBe([
       'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed—stay silent until it is your turn to respond.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+      'Avoid repeated acknowledgments.',
+      'Keep listening while the person pauses to think. Never interrupt the person, including with acknowledgments or backchannels. Wait until they have clearly finished before speaking.',
       'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
       'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
       FAKE_VOICE_INFO.delegationInstruction,
       'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
       'While it runs, say only "Checking." or "Hold on."',
       'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
-      'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
-      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never say you allowed or approved anything, and never answer for them.',
+      'You cannot approve anything yourself. Clubhouse permissions, connections, deleting agents, access changes and other tap-only requests need a tap on the call screen\'s approval card or in Needs you. Never invite a spoken yes for those.',
+      'Clubhouse may ask them itself whether to allow something, and it hears their own answer. Never answer for them. Say an approval succeeded only when Clubhouse confirms it.',
       'When Clubhouse gives you a question that ends "Should I allow it?", read it out word for word, exactly as given, then stop and wait. That overrides the first-person rule and the rule against reading out code or paths: keep its names, command and file path exactly as written.',
+      'Only when Clubhouse explicitly says a spoken yes works may you say so. Its microphone approval gate handles that answer; never claim you approved it unless Clubhouse confirms it.',
+      'Read waiting questions, approval notices and updates supplied by Clubhouse before continuing. If updates must wait for a delegation, say honestly that they are waiting for the next turn; never claim an update was spoken just because it appeared in chat.',
       'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
       'Never pass on a slash command; those are typed.',
       'Keep replies short and plain. Never read out code, file paths or option lists.',
-      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
-      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
-      'Avoid repeated acknowledgments.',
-      'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
       END_CALL_INSTRUCTION,
       CALL_GREETING_INSTRUCTION,
     ].join(' '));
     // Never the live-prompting template's default.
     expect(instructions).not.toMatch(/moderate backchannel/i);
     expect(instructions).not.toMatch(/Navi/);
+  });
+
+  it('puts the strict no-backchannel policy before delegation, keeping pauses silent', () => {
+    const instructions = voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper');
+    const policy = instructions.indexOf('Backchannel policy:');
+    expect(policy).toBeGreaterThan(0);
+    expect(policy).toBeLessThan(instructions.indexOf('Delegate everything else:'));
+    expect(instructions).toContain('Backchanneling is entirely disallowed—stay silent until it is your turn to respond.');
+    expect(instructions).toContain('While the person is talking or pausing, stay silent:');
+    expect(instructions).toContain('Never interrupt the person, including with acknowledgments or backchannels.');
   });
 
   it('leaves the name out when it is blank', () => {
@@ -217,6 +233,8 @@ describe('startVoiceSession', () => {
       call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) },
       endCall: expect.any(Function),
       consent: expect.objectContaining({ takeLine: expect.any(Function) }),
+      consentDelivery: expect.any(Object),
+      onPendingUpdates: expect.any(Function),
     });
   });
 
@@ -261,6 +279,23 @@ describe('startVoiceSession', () => {
     const err = await startVoiceSession(OFFER).catch((e) => e);
     expect((err as VoiceServiceError).code).toBe('busy');
     expect(live.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('is busy while the phone voice broker has a call, and says when it has one itself', async () => {
+    let phoneCall = true;
+    setOtherVoiceBusy(() => phoneCall);
+    try {
+      const err = await startVoiceSession(OFFER).catch((e) => e);
+      expect((err as VoiceServiceError).code).toBe('busy');
+      expect(live.create).not.toHaveBeenCalled();
+      phoneCall = false;
+      live.create.mockResolvedValue(fakeSession());
+      expect(isVoiceSessionBusy()).toBe(false);
+      await startVoiceSession(OFFER);
+      expect(isVoiceSessionBusy()).toBe(true);
+    } finally {
+      setOtherVoiceBusy(null);
+    }
   });
 
   it('closes the session when attach fails and starts no bridge', async () => {
@@ -603,5 +638,87 @@ describe('the call log at the end of a session', () => {
     await stopVoiceSession();
     await new Promise((resolve) => setImmediate(resolve));
     expect(logs).toEqual([]);
+  });
+});
+
+
+describe('desktop call-start background', () => {
+  const sentId = () => (port.sendCallContextRequest.mock.calls[0][0] as string).match(/Call id: ([^.]+)\./)![1];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'sent' }), cancel: vi.fn() });
+    live.create.mockResolvedValue(fakeSession());
+  });
+  afterEach(async () => { await stopVoiceSession(); vi.useRealTimers(); });
+
+  it('requests once, creates no provider session while connecting, and adds only accepted background after the rules', async () => {
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(port.sendCallContextRequest).toHaveBeenCalledTimes(1);
+    expect(live.create).not.toHaveBeenCalled();
+    expect(isVoiceSessionActive()).toBe(false);
+    const id = sentId();
+    expect(writeVoiceCallContext('wrong-call', 'wrong')).toBe(false);
+    expect(live.create).not.toHaveBeenCalled();
+    expect(writeVoiceCallContext(id, 'Current topic: release tests.')).toBe(true);
+    expect(writeVoiceCallContext(id, 'duplicate')).toBe(false);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, {
+      ...CREATE_OPTIONS, instructions: CREATE_OPTIONS.instructions + voiceContextBlock('Current topic: release tests.'),
+    });
+    expect(writeVoiceCallContext(id, 'late')).toBe(false);
+  });
+
+  it('times out at the budget with standard instructions only and refuses the late write', async () => {
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS - 1);
+    const id = sentId();
+    expect(live.create).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(writeVoiceCallContext(id, 'late')).toBe(false);
+  });
+
+  it('falls back immediately on queued delivery and cancels only that setup request', async () => {
+    const cancel = vi.fn();
+    port.sendCallContextRequest.mockReturnValue({ sent: Promise.resolve({ kind: 'sent', messageId: 'context', delivery: 'queued' }), cancel });
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('falls back immediately on a send error without logging or propagating its text', async () => {
+    port.sendCallContextRequest.mockImplementation(() => ({ sent: Promise.reject(new Error('upstream private detail')), cancel: vi.fn() }));
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+    expect(writeVoiceCallContext(sentId(), 'late')).toBe(false);
+  });
+
+  it('bounds even a send that never resolves', async () => {
+    port.sendCallContextRequest.mockReturnValue({ sent: new Promise(() => {}), cancel: vi.fn() });
+    const started = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(VOICE_CONTEXT_WAIT_MS);
+    await started;
+    expect(live.create).toHaveBeenCalledExactlyOnceWith(OFFER, CREATE_OPTIONS);
+  });
+
+  it('hang-up cancels the wait immediately, creates nothing, refuses old ids on a new call', async () => {
+    const started = startVoiceSession(OFFER).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    const oldId = sentId();
+    await stopVoiceSession();
+    expect(await started).toMatchObject({ code: 'cancelled' });
+    expect(writeVoiceCallContext(oldId, 'stale')).toBe(false);
+    expect(live.create).not.toHaveBeenCalled();
+    port.sendCallContextRequest.mockClear();
+    const next = startVoiceSession(OFFER);
+    await vi.advanceTimersByTimeAsync(0);
+    const nextId = sentId();
+    expect(nextId).not.toBe(oldId);
+    expect(writeVoiceCallContext(oldId, 'stale')).toBe(false);
+    expect(writeVoiceCallContext(nextId, 'new topic')).toBe(true);
+    await next;
   });
 });

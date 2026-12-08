@@ -1,7 +1,7 @@
 import { ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC } from '../shared/ipc-channels';
 import {
-  isVoiceModeChanged, type VoiceChoiceUpdate, type VoiceKeyStatus, type VoiceMediaOffer, type VoiceMicStatus, type VoiceModeChanged,
+  isVoiceModeChanged, isVoiceTranscriptChanged, type VoiceTranscriptChanged, type VoiceChoiceUpdate, type VoiceKeyStatus, type VoiceMediaOffer, type VoiceMicStatus, type VoiceModeChanged,
   type VoicePrepareResult, type VoiceSampleResult, type VoiceSessionEnded, type VoiceSettingsState, type VoiceStartResult, type VoiceUsageToday,
 } from '../shared/voice';
 
@@ -59,6 +59,14 @@ export const voice = {
       };
       ipcRenderer.on(IPC.VOICE.MODE_CHANGED, listener);
       return () => { ipcRenderer.removeListener(IPC.VOICE.MODE_CHANGED, listener); };
+    },
+    /** This window's live call's latest words, as they are heard. Anything malformed is dropped. */
+    onTranscriptChanged: (callback: (changed: VoiceTranscriptChanged) => void): (() => void) => {
+      const listener = (_event: IpcRendererEvent, changed: unknown) => {
+        if (isVoiceTranscriptChanged(changed)) callback({ sessionId: changed.sessionId, turns: changed.turns });
+      };
+      ipcRenderer.on(IPC.VOICE.TRANSCRIPT_CHANGED, listener);
+      return () => { ipcRenderer.removeListener(IPC.VOICE.TRANSCRIPT_CHANGED, listener); };
     },
     /** The voice flag was saved, in any window. */
     onFlagChanged: (callback: (enabled: boolean) => void): (() => void) => {

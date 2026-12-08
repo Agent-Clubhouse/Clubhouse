@@ -707,6 +707,7 @@ describe('a copy of a group project hosted on another machine (#3363)', () => {
     groupProjectHost.setNetworkLink({
       connected: () => true, isMember: () => true, machineName: () => 'Desk',
       sync: async () => ({ v: 1, projects: [], unchanged: ['gp_remote'], tombstones: [] }),
+      memberToolsSupport: async () => true,
       sendWrites: async (_machine, writes) => {
         sent.push(...writes);
         return { v: 1, results: writes.map((w) => ({ id: w.id, status: 'applied' as const, seq: 2 })) };
@@ -1417,6 +1418,7 @@ describe('members on another computer added under a pairing that has since ended
       addCardConnection: async () => undefined,
       makeTwoWay: async () => undefined,
       applyConnectionTools: async (_a, _t, tools) => tools,
+      copyMemberToolState: async () => undefined,
       setLocalWake: async () => undefined,
       removeConnectionSource: async () => ({ ok: false, error: 'unused' }),
       setToolsAcrossMachines: async () => undefined,

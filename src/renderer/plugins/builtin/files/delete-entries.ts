@@ -95,7 +95,7 @@ async function deletePermanently(api: PluginAPI, entries: DeleteEntry[], total: 
   for (const entry of entries) {
     try {
       await api.files.delete(entry.rel);
-    } catch { // telemetry-exempt: the main handler counts delete errors; the count is shown to the user below
+    } catch { // telemetry-exempt: main's fileOp handler counts local delete errors only; a remote (Annex) delete has no such count. A failed reply is counted as "could not be deleted" and shown below, but the item may already be gone (a reply can be lost after a committed delete).
       failed += 1;
     }
   }

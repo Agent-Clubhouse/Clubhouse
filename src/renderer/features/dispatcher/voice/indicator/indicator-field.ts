@@ -107,8 +107,11 @@ function interleave(counts: Record<DustLayer, number>): DustLayer[] {
  * - two slow spiral arms that gather motes into bands while thinking;
  * - a turn: listening and speaking spin the cloud with the level.
  */
-export function swarmAt(x: number, y: number, clock: IndicatorClock): { dx: number; dy: number; turn: number } {
-  const [, wListen, wThink, wSpeak] = clock.weights;
+export interface Swarm { dx: number; dy: number; turn: number }
+
+/** Pass `out` to fill a reused object instead of allocating one (the per-mote path). */
+export function swarmAt(x: number, y: number, clock: IndicatorClock, out: Swarm = { dx: 0, dy: 0, turn: 0 }): Swarm {
+  const wListen = clock.weights[1]; const wThink = clock.weights[2]; const wSpeak = clock.weights[3];
   const r = Math.hypot(x, y) || 1e-6;
   const theta = Math.atan2(y, x);
   // Speaking rings travel out, listening ones in; blended by weight so a turn change never jumps.
@@ -117,11 +120,10 @@ export function swarmAt(x: number, y: number, clock: IndicatorClock): { dx: numb
   const radial = (pulse + arms * 0.4) * clock.motionAmp;
   const tangential = arms * clock.motionAmp;
   const ux = x / r; const uy = y / r;
-  return {
-    dx: ux * radial - uy * tangential,
-    dy: uy * radial + ux * tangential,
-    turn: 0.08 * clock.envSlow * (wSpeak + wListen) * clock.motionAmp,
-  };
+  out.dx = ux * radial - uy * tangential;
+  out.dy = uy * radial + ux * tangential;
+  out.turn = 0.08 * clock.envSlow * (wSpeak + wListen) * clock.motionAmp;
+  return out;
 }
 
 /**
@@ -133,10 +135,14 @@ export function streamFn(x: number, y: number, t: number): number {
   return Math.sin(1.7 * x + 0.6 * t) * Math.cos(1.3 * y - 0.4 * t) + 0.5 * Math.sin(2.9 * y + 1.1 * x + 0.3 * t);
 }
 
-export function curl(x: number, y: number, t: number, h = 1e-3): { vx: number; vy: number } {
+export interface Flow { vx: number; vy: number }
+
+/** Pass `out` to fill a reused object instead of allocating one (the per-mote path). */
+export function curl(x: number, y: number, t: number, h = 1e-3, out: Flow = { vx: 0, vy: 0 }): Flow {
   const dy = (streamFn(x, y + h, t) - streamFn(x, y - h, t)) / (2 * h);
   const dx = (streamFn(x + h, y, t) - streamFn(x - h, y, t)) / (2 * h);
-  return { vx: dy, vy: -dx };
+  out.vx = dy; out.vy = -dx;
+  return out;
 }
 
 /**
@@ -152,23 +158,32 @@ export function radialFade(d: number, edge: number, band: number): number {
 
 export interface MoteFrame { x: number; y: number; r: number; alpha: number }
 
-/** Where a mote is this frame, in CSS pixels. Its alpha is 0 if any part of it would reach past r = 0.88. */
-export function moteAt(m: DustMote, L: IndicatorLayout, clock: IndicatorClock, corona = 1): MoteFrame {
+// Scratch for the per-mote path: the draw loop runs one mote at a time, so these are reused, not allocated ~290k times a second.
+const swarmScratch: Swarm = { dx: 0, dy: 0, turn: 0 };
+const flowScratch: Flow = { vx: 0, vy: 0 };
+
+/**
+ * Where a mote is this frame, in CSS pixels. Its alpha is 0 if any part of
+ * it would reach past r = 0.88. Pass `out` to fill a reused object (the draw
+ * loop does); the result is only valid until the next call that fills it.
+ */
+export function moteAt(m: DustMote, L: IndicatorLayout, clock: IndicatorClock, corona = 1, out: MoteFrame = { x: 0, y: 0, r: 0, alpha: 0 }): MoteFrame {
   const depth = LAYER_DEPTH[m.layer];
   const theta0 = m.theta0 + m.kepler * clock.orbitPhase + clock.yawPhase * (0.3 + 0.7 * depth);
   const rr = m.r * cloudScale(clock);
-  const sw = swarmAt(Math.cos(theta0) * rr, Math.sin(theta0) * rr, clock);
+  const sw = swarmAt(Math.cos(theta0) * rr, Math.sin(theta0) * rr, clock, swarmScratch);
   // Inner motes turn further than outer ones, so the turn reads as a swirl.
   const theta = theta0 + sw.turn * (1 - m.r);
   const bx = Math.cos(theta) * rr + sw.dx; const by = Math.sin(theta) * rr + sw.dy;
-  const flow = curl(bx, by, clock.fluidPhase);
+  const flow = curl(bx, by, clock.fluidPhase, 1e-3, flowScratch);
   const push = 0.035 * depth * clock.motionAmp;
   const x = bx + flow.vx * push; const y = by + flow.vy * push;
   const spriteR = m.size * L.half * (0.6 + 0.4 * depth);
   const d = Math.hypot(x, y) * L.half;
   const fade = radialFade(d, L.outerR - spriteR, L.half * 0.14);
   const outer = m.r > 0.55 ? corona : 1;
-  return { x: L.cx + x * L.half, y: L.cy + y * L.half, r: spriteR, alpha: (0.22 + 0.6 * depth) * fade * outer };
+  out.x = L.cx + x * L.half; out.y = L.cy + y * L.half; out.r = spriteR; out.alpha = (0.22 + 0.6 * depth) * fade * outer;
+  return out;
 }
 
 /** The identity profile: a symmetric, seeded multiplier per bar, so the same agent has the same waveform shape. */
@@ -219,6 +234,7 @@ export function stepBars(prev: Bars, targets: number[], realDt: number, flat: bo
 
 /** How ripples look per state, so states differ by shape and direction, not colour. */
 export const RIPPLE_STYLE: Readonly<Record<IndicatorState, { count: number; dash: number[]; dir: -1 | 1 } | null>> = Object.freeze({
+  connecting: null,
   idle: null,
   think: null,
   // Listening: dashed reception rings drawing in.

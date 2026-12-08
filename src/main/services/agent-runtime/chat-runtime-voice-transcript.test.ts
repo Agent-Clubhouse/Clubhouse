@@ -19,10 +19,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 import { ChatAgentRuntime } from './chat-runtime';
 import { FakeChatDriver } from './fake-chat-driver';
 import { removeAllChatEventListeners } from './chat-event-bus';
-import {
-  VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_PENDING_MAX_CHARS, VOICE_TRANSCRIPT_PART_MAX_CHARS,
-  voiceTranscriptBlocks,
-} from './voice-call-transcript';
+import { VOICE_CALL_LABEL, voiceCallBlocks } from './voice-call-transcript';
 
 async function flush(times = 10): Promise<void> {
   for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
@@ -31,7 +28,7 @@ async function flush(times = 10): Promise<void> {
 const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'prompt' } };
 const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
-const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?\n${VOICE_TRANSCRIPT_END}`;
+const BLOCK = voiceCallBlocks([{ callId: 'call', summary: 'Discussed a greeting.', page: 'calls/test.md' }])[0].text;
 const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK, contextOnly: true };
 
 let runtime: ChatAgentRuntime | undefined;
@@ -56,24 +53,21 @@ async function open(driver = new FakeChatDriver()): Promise<{ driver: FakeChatDr
 }
 
 function heardAndSaid(rt: ChatAgentRuntime): void {
-  rt.addVoiceTranscript('person', 'hi, how are you');
-  rt.addVoiceTranscript('voice', 'Doing well. What can I do?');
+  rt.addVoiceCallContext({ callId: 'call', summary: 'Discussed a greeting.', page: 'calls/test.md' });
 }
 
 const sentTexts = (driver: FakeChatDriver) => driver.last.sent.map((s) => s.content.map((b) => (b.type === 'text' ? b.text : `[${b.type}]`)));
 const userMessages = () => transcript.filter((e): e is Extract<ChatEvent, { type: 'user_message' }> => e.type === 'user_message');
 
 describe('the voice call transcript reaches the model once, in front of a person\'s message', () => {
-  it('structurally marked transcript parts reach the model but never become user bubbles', async () => {
+  it('a long summary yields one bounded context block', async () => {
     const { driver, runtime: rt } = await open();
-    const text = 'a'.repeat(VOICE_TRANSCRIPT_PART_MAX_CHARS + 10);
-    rt.addVoiceTranscript('person', text);
-    const context = voiceTranscriptBlocks([{ speaker: 'person', text }]);
-    expect(context.length).toBeGreaterThan(1);
+    rt.addVoiceCallContext({ callId: 'long', summary: 'a'.repeat(100_000), page: 'calls/long.md' });
     await rt.sendMessage('What happened?', { source: 'user', delivery: 'prompt' });
-    expect(driver.last.sent[0].content).toEqual([...context, { type: 'text', text: 'What happened?' }]);
-    expect(userMessages().map((e) => e.data.content)).toEqual([[{ type: 'text', text: 'What happened?' }]]);
-    expect(context.every((block) => block.contextOnly === true)).toBe(true);
+    expect(driver.last.sent[0].content).toHaveLength(2);
+    const block = driver.last.sent[0].content[0];
+    expect(block.type === 'text' && block.text.length).toBeLessThan(2000);
+    expect(userMessages()[0].data.content).toEqual([{ type: 'text', text: 'What happened?' }]);
   });
 
   it('ignores a caller\'s contextOnly flag and shows its text as normal bubbles, including while queued', async () => {
@@ -172,21 +166,6 @@ describe('the voice call transcript reaches the model once, in front of a person
     expect(sentTexts(driver)).toEqual([['first'], [BLOCK, 'typed']]);
   });
 
-  it('past the safety cap, the person gets one chat notice and the model gets the line saying what was left out', async () => {
-    const { driver, runtime: rt } = await open();
-    rt.addVoiceTranscript('person', 'a'.repeat(VOICE_TRANSCRIPT_PENDING_MAX_CHARS));
-    rt.addVoiceTranscript('voice', 'b'.repeat(10));
-    rt.addVoiceTranscript('person', 'c'.repeat(10));
-    await flush();
-    const notices = transcript.filter((e) => e.type === 'notice').map((e) => (e as Extract<ChatEvent, { type: 'notice' }>).data);
-    expect(notices).toEqual([{ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }]);
-    expect(driver.last.sent).toEqual([]);
-    await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
-    const sent = sentTexts(driver)[0].join('\n');
-    expect(sent).toContain('[The earliest 20 characters of this call were left out here to stay within a size limit.');
-    expect(sent.endsWith(`Person: ${'c'.repeat(10)}\n${VOICE_TRANSCRIPT_END}\ntyped`)).toBe(true);
-  });
-
   it('a new conversation (clearContext) drops the pending transcript', async () => {
     const { driver, runtime: rt } = await open();
     heardAndSaid(rt);
@@ -207,7 +186,7 @@ describe('the voice call transcript reaches the model once, in front of a person
     await flush();
     await rt.sendMessage('fresh start', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['fresh start']]);
-    expect(JSON.stringify(driver.sessions.map((s) => s.sent))).not.toContain(VOICE_TRANSCRIPT_LABEL);
+    expect(JSON.stringify(driver.sessions.map((s) => s.sent))).not.toContain(VOICE_CALL_LABEL);
   });
 
   it('a message the driver refuses gives its transcript back', async () => {
@@ -256,7 +235,7 @@ describe('the transcript is never an answer', () => {
     await rt.sendMessage('spoken meanwhile', { source: 'voice', delivery: 'queued' });
     await rt.answerQuestion('q', { q: 'main' });
     expect(driver.last.answers).toEqual([{ requestId: 'q', answers: { q: 'main' } }]);
-    expect(JSON.stringify(driver.last.sent)).not.toContain(VOICE_TRANSCRIPT_LABEL);
+    expect(JSON.stringify(driver.last.sent)).not.toContain(VOICE_CALL_LABEL);
     driver.last.emit(TURN_ENDED);
     await flush();
     driver.last.emit(TURN_STARTED);

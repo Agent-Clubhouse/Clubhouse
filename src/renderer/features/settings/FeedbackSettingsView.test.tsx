@@ -4,6 +4,7 @@ import { FEEDBACK_NOTICE_TEXT, resetFeedbackStore, useFeedbackStore } from '../.
 import { clearResultText, releaseResultText } from './FeedbackHeldReports';
 import { connectFailedMessage, FeedbackSettingsView } from './FeedbackSettingsView';
 import { feedbackStatus, setFeedback } from '../feedback/feedback-test-utils';
+import type { TelemetryStatus } from '../../../shared/telemetry/settings-types';
 
 const withHeld = (
   held: number,
@@ -697,6 +698,61 @@ describe('FeedbackSettingsView telemetry prompt', () => {
     await renderSettled(<FeedbackSettingsView />);
     await act(async () => {});
     expect(screen.queryByTestId('developer-telemetry')).toBeNull();
+  });
+
+  it('keeps the developer section hidden after its initial status GET rejects', async () => {
+    const failure = new Error('synthetic telemetry status unavailable');
+    let rejectStatus!: (reason: Error) => void;
+    const read = new Promise<TelemetryStatus>((_resolve, reject) => { rejectStatus = reject; });
+    const getStatus = vi.mocked(window.clubhouse.telemetrySettings.getStatus).mockReturnValueOnce(read);
+    setFeedback(true);
+    await renderSettled(<FeedbackSettingsView />);
+    expect(getStatus).toHaveBeenCalledOnce();
+    expect(getStatus.mock.results[0].value).toBe(read);
+
+    // Settle the exact promise awaited by the mounted effect, then flush its
+    // catch and React updates before checking the initially absent section.
+    await act(async () => { rejectStatus(failure); await expect(read).rejects.toBe(failure); });
+    expect(screen.queryByTestId('developer-telemetry')).toBeNull();
+    expect(screen.queryByLabelText('Send telemetry to the Clubhouse developer')).toBeNull();
+    expect(getStatus).toHaveBeenCalledOnce();
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(window.clubhouse.telemetrySettings.setFilter).not.toHaveBeenCalled();
+    expect(window.clubhouse.telemetrySettings.sendTest).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.connect).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.releaseHeld).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.clearHeld).not.toHaveBeenCalled();
+  });
+
+  it('hides a previously visible developer section after its refreshed status GET rejects', async () => {
+    setFeedback(true);
+    await renderSettled(<FeedbackSettingsView />);
+    const section = screen.getByTestId('developer-telemetry');
+    expect(section).toBeVisible();
+    expect(screen.getByLabelText('Send telemetry to the Clubhouse developer')).toBeVisible();
+
+    const failure = new Error('synthetic telemetry refresh unavailable');
+    let rejectStatus!: (reason: Error) => void;
+    const read = new Promise<TelemetryStatus>((_resolve, reject) => { rejectStatus = reject; });
+    const getStatus = vi.mocked(window.clubhouse.telemetrySettings.getStatus).mockReturnValueOnce(read);
+    // Only the synthetic store changes: no connection or consent action.
+    await act(async () => { useFeedbackStore.setState({ status: disconnected }); });
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(getStatus.mock.results[1].value).toBe(read);
+    expect(screen.getByTestId('developer-telemetry')).toBe(section);
+    expect(section).toBeVisible();
+
+    await act(async () => { rejectStatus(failure); await expect(read).rejects.toBe(failure); });
+    expect(screen.queryByTestId('developer-telemetry')).toBeNull();
+    expect(screen.queryByLabelText('Send telemetry to the Clubhouse developer')).toBeNull();
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(setEnabled).not.toHaveBeenCalled();
+    expect(window.clubhouse.telemetrySettings.setFilter).not.toHaveBeenCalled();
+    expect(window.clubhouse.telemetrySettings.sendTest).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.connect).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.disconnect).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.releaseHeld).not.toHaveBeenCalled();
+    expect(window.clubhouse.feedback.clearHeld).not.toHaveBeenCalled();
   });
 });
 
