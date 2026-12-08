@@ -388,8 +388,16 @@ function cut(text: string, max: number): string {
  * A paired device's call bridge: what the backend can do, and nothing else. It has no consent
  * arbiter, so a call from a paired device never takes voice approvals or answers a Needs-you item.
  */
-export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): { supportsAnnounce: boolean; supportsCancelSpeech: boolean } {
-  return { supportsAnnounce: backend.info.supportsAnnounce, supportsCancelSpeech: backend.info.supportsCancelSpeech };
+export function brokerBridgeOptions(backend: Pick<VoiceBackend, 'info'>): {
+  supportsAnnounce: boolean;
+  supportsCancelSpeech: boolean;
+  neutralHostLabel: string;
+} {
+  return {
+    supportsAnnounce: backend.info.supportsAnnounce,
+    supportsCancelSpeech: backend.info.supportsCancelSpeech,
+    neutralHostLabel: 'your other computer',
+  };
 }
 
 export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBroker {

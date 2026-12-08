@@ -68,13 +68,38 @@ export function waitingItemKey(item: Pick<PersonWaitingItem, 'host' | 'id'>): st
   return `${item.host.trim().toLowerCase()}\0${item.id.trim()}`;
 }
 
-/** Format fresh, identifiable waiting items as one concise spoken notice (never generic, never speaks opaque ids). */
-export function formatWaitingNotice(items: readonly PersonWaitingItem[]): string | null {
+/** Neutral fallback spoken when no person-set computer alias is available. */
+const DEFAULT_NEUTRAL_HOST_LABEL = 'this computer';
+
+function sanitizeSpokenHostLabel(label: string | undefined): string {
+  const trimmed = label?.trim() ?? '';
+  if (!trimmed) return '';
+  const withoutLocal = trimmed.replace(/\.local$/i, '');
+  const stripped = withoutLocal.includes(' ')
+    ? withoutLocal.trim()
+    : withoutLocal.replace(/(\.[a-z0-9-]+)+$/i, '').trim();
+  return speakable(stripped);
+}
+
+/**
+ * Format fresh, identifiable waiting items as one concise spoken notice.
+ *
+ * Uses `hostLabel` (person-set alias) when present, otherwise `neutralHostLabel`
+ * ("this computer" locally, "your other computer" on a paired call). Never speaks
+ * `item.host` (raw hostname/FQDN) or opaque `item.id`.
+ */
+export function formatWaitingNotice(
+  items: readonly PersonWaitingItem[],
+  hostLabel?: string,
+  neutralHostLabel: string = DEFAULT_NEUTRAL_HOST_LABEL,
+): string | null {
   if (items.length === 0) return null;
   const first = items[0];
-  const rawRequester = first.requester === 'Dispatcher' ? 'I' : first.requester;
-  const requester = speakable(rawRequester);
-  const host = speakable(first.host);
+  // `scope === 'elsewhere'` items never have `requester: 'Dispatcher'`; guard here so
+  // third-person role words can never be spoken even if called directly.
+  if (first.requester === 'Dispatcher') return null;
+  const requester = speakable(first.requester);
+  const host = sanitizeSpokenHostLabel(hostLabel) || speakable(neutralHostLabel) || DEFAULT_NEUTRAL_HOST_LABEL;
   const action = speakable(first.action);
   if (!requester || !host || !action) return null;
   if (items.length === 1) {
@@ -181,6 +206,8 @@ export interface VoiceBridgeOptions {
   wallNow?: () => number;
   /** Maximum local receipt age in milliseconds for snapshot freshness (default MAX_WAITING_SNAPSHOT_AGE_MS). */
   maxSnapshotAgeMs?: number;
+  /** Neutral spoken host phrase when no person-set alias is available (default "this computer"). */
+  neutralHostLabel?: string;
 }
 
 interface Delegation {
@@ -306,6 +333,7 @@ export class VoiceDispatcherBridge {
   private readonly waitingItems?: () => PersonWaitingSnapshot;
   private readonly wallNow: () => number;
   private readonly maxSnapshotAgeMs: number;
+  private readonly neutralHostLabel: string;
   /** Authoritative `(host, id)` keys already spoken while still pending; pruned whenever an item clears. */
   private readonly announcedWaitingKeys = new Set<string>();
 
@@ -325,6 +353,7 @@ export class VoiceDispatcherBridge {
     this.waitingItems = options.waitingItems;
     this.wallNow = options.wallNow ?? (() => Date.now());
     this.maxSnapshotAgeMs = options.maxSnapshotAgeMs ?? MAX_WAITING_SNAPSHOT_AGE_MS;
+    this.neutralHostLabel = options.neutralHostLabel ?? DEFAULT_NEUTRAL_HOST_LABEL;
     if (this.consent) this.offs.push(this.consent.onLine(() => { this.sayConsentLine(); this.recordPending(); }));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -696,7 +725,7 @@ export class VoiceDispatcherBridge {
     const unannounced = fresh.filter((item) => !this.announcedWaitingKeys.has(waitingItemKey(item)));
     if (unannounced.length === 0) return null;
     for (const item of unannounced) this.announcedWaitingKeys.add(waitingItemKey(item));
-    return formatWaitingNotice(unannounced);
+    return formatWaitingNotice(unannounced, snapshot.hostLabel, this.neutralHostLabel);
   }
 
   private otherTurnEnded(turnId: string | undefined, asked: boolean): void {

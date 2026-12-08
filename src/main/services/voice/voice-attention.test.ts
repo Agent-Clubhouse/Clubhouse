@@ -23,7 +23,7 @@ import {
   reset as clearPermissions,
   resolvePermission,
 } from '../annex-permission-queue';
-import { personWaitingCount, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
+import { personWaitingCount, spokenHostAlias, type PersonWaitingItem, type PersonWaitingSnapshot } from '../person-waiting';
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
 import {
   CHECKING_LINE,
@@ -91,10 +91,11 @@ describe('voice attention truthfulness (#5270)', () => {
     for (const l of listeners) l(event, 'chat');
   }
 
-  function startBridge(): VoiceDispatcherBridge {
+  function startBridge(extra: { neutralHostLabel?: string } = {}): VoiceDispatcherBridge {
     return new VoiceDispatcherBridge(live, port, {
       now: () => monotonicNow,
       wallNow: () => wallClockMs,
+      ...extra,
     });
   }
 
@@ -133,53 +134,97 @@ describe('voice attention truthfulness (#5270)', () => {
     expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'All quiet.']);
   });
 
-  it('names one real request once with host, requester, and action, never speaks opaque ids, and does not repeat on unchanged turns', async () => {
+  it('names one real request once with person-set alias, requester, and action, never speaks raw hostname or opaque ids, and does not repeat on unchanged turns', async () => {
     waitingState = 'elsewhere';
     const item = makeItem({
       id: 'perm:secret-opaque-uuid-999',
-      host: 'Mac-Mini',
+      host: 'Masons-Mac-Mini.corp.example.com',
       requester: 'Agent',
       action: 'Review permission',
     });
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item], hostLabel: 'Studio' };
     startBridge();
 
     await runDelegatedTurn('d1', 'Status?', 'Build one is green.');
     monotonicNow += 5_000;
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item], hostLabel: 'Studio' };
     await runDelegatedTurn('d2', 'Anything else?', 'Build two is green.');
 
-    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Build one is green. Agent on Mac-Mini: Review permission in Clubhouse.']);
+    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Build one is green. Agent on Studio: Review permission in Clubhouse.']);
     expect(live.linesFor('d1')[1]).not.toContain('secret-opaque-uuid-999');
+    expect(live.linesFor('d1')[1]).not.toContain('Masons-Mac-Mini');
+    expect(live.linesFor('d1')[1]).not.toContain('corp.example.com');
     expect(live.linesFor('d2')).toEqual([CHECKING_LINE, 'Build two is green.']);
+  });
+
+  it('speaks a neutral phrase on default settings ("this computer" locally, "your other computer" when paired) and never leaks raw hostname or FQDN', async () => {
+    waitingState = 'elsewhere';
+    const rawHost = 'Masons-MacBook-Pro.corp.example.com';
+    const defaultLabel = spokenHostAlias({
+      alias: rawHost,
+      deviceName: `Clubhouse on ${rawHost}`,
+      hostname: rawHost,
+    });
+    expect(defaultLabel).toBeUndefined();
+
+    const item = makeItem({
+      id: 'grant:req-default-1',
+      host: rawHost,
+      requester: 'Clubhouse',
+      action: 'Review app request',
+    });
+
+    // Local call -> "this computer"
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item], hostLabel: defaultLabel };
+    startBridge();
+    await runDelegatedTurn('d-local', 'Check local.', 'Local checked.');
+    expect(live.linesFor('d-local')).toEqual([CHECKING_LINE, 'Local checked. Clubhouse on this computer: Review app request in Clubhouse.']);
+    expect(live.linesFor('d-local')[1]).not.toMatch(/Masons-MacBook-Pro|corp\.example\.com|Clubhouse on Masons/i);
+
+    // Paired call -> "your other computer"
+    live = new FakeVoiceSession();
+    listeners.clear();
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [item], hostLabel: defaultLabel };
+    startBridge({ neutralHostLabel: 'your other computer' });
+    await runDelegatedTurn('d-paired', 'Check paired.', 'Paired checked.');
+    expect(live.linesFor('d-paired')).toEqual([CHECKING_LINE, 'Paired checked. Clubhouse on your other computer: Review app request in Clubhouse.']);
+    expect(live.linesFor('d-paired')[1]).not.toMatch(/Masons-MacBook-Pro|corp\.example\.com|Clubhouse on Masons/i);
+  });
+
+  it('spokenHostAlias returns person-set alias stripped of domain/.local and rejects every form of raw hostname', () => {
+    expect(spokenHostAlias({ alias: 'Masons-MacBook-Pro.local', deviceName: 'Clubhouse on Masons-MacBook-Pro.local', hostname: 'Masons-MacBook-Pro.local' })).toBeUndefined();
+    expect(spokenHostAlias({ alias: 'Masons-MacBook-Pro', deviceName: 'Clubhouse on Masons-MacBook-Pro', hostname: 'Masons-MacBook-Pro.local' })).toBeUndefined();
+    expect(spokenHostAlias({ alias: 'alice.corp.example.com', deviceName: 'Clubhouse on alice.corp.example.com', hostname: 'alice.corp.example.com' })).toBeUndefined();
+    expect(spokenHostAlias({ alias: 'Studio.local', deviceName: 'Clubhouse on Masons-MacBook-Pro.local', hostname: 'Masons-MacBook-Pro.local' })).toBe('Studio');
+    expect(spokenHostAlias({ alias: 'Lab Box', deviceName: 'Clubhouse on Masons-MacBook-Pro.local', hostname: 'Masons-MacBook-Pro.local' })).toBe('Lab Box');
   });
 
   it('dedupes strictly by (host, id) together: the same id on two different hosts is spoken for each host', async () => {
     waitingState = 'elsewhere';
-    const mini = makeItem({ id: 'grant:shared-id', host: 'Mac-Mini', requester: 'Clubhouse', action: 'Review app request' });
-    const studio = makeItem({ id: 'grant:shared-id', host: 'Mac-Studio', requester: 'Clubhouse', action: 'Review app request' });
+    const mini = makeItem({ id: 'grant:shared-id', host: 'host-a.local', requester: 'Clubhouse', action: 'Review app request' });
+    const studio = makeItem({ id: 'grant:shared-id', host: 'host-b.local', requester: 'Clubhouse', action: 'Review app request' });
     expect(waitingItemKey(mini)).not.toBe(waitingItemKey(studio));
 
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [mini] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [mini], hostLabel: 'Mini' };
     startBridge();
     await runDelegatedTurn('d1', 'Turn one.', 'Done one.');
 
     monotonicNow += 1_000;
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [mini, studio] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [mini, studio], hostLabel: 'Studio' };
     await runDelegatedTurn('d2', 'Turn two.', 'Done two.');
 
-    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Done one. Clubhouse on Mac-Mini: Review app request in Clubhouse.']);
-    expect(live.linesFor('d2')).toEqual([CHECKING_LINE, 'Done two. Clubhouse on Mac-Studio: Review app request in Clubhouse.']);
+    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Done one. Clubhouse on Mini: Review app request in Clubhouse.']);
+    expect(live.linesFor('d2')).toEqual([CHECKING_LINE, 'Done two. Clubhouse on Studio: Review app request in Clubhouse.']);
   });
 
   it('clears announced state on resolve/cancel/stop (fresh empty snapshot) and speaks a new request cleanly', async () => {
     waitingState = 'elsewhere';
-    const req1 = makeItem({ id: 'perm:req-1', host: 'Mac-Mini' });
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [req1] };
+    const req1 = makeItem({ id: 'perm:req-1', host: 'host-a.local' });
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [req1], hostLabel: 'Mini' };
     startBridge();
 
     await runDelegatedTurn('d1', 'First.', 'First done.');
-    expect(live.linesFor('d1')[1]).toContain('Agent on Mac-Mini: Review permission in Clubhouse.');
+    expect(live.linesFor('d1')[1]).toContain('Agent on Mini: Review permission in Clubhouse.');
 
     // Resolved / cancelled / stopped -> fresh empty snapshot clears announced keys.
     monotonicNow += 2_000;
@@ -191,9 +236,9 @@ describe('voice attention truthfulness (#5270)', () => {
     // A later request (even if an id were ever reused after clearing) is announced fresh.
     monotonicNow += 2_000;
     waitingState = 'elsewhere';
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [req1] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [req1], hostLabel: 'Mini' };
     await runDelegatedTurn('d3', 'Third.', 'Third done.');
-    expect(live.linesFor('d3')[1]).toContain('Agent on Mac-Mini: Review permission in Clubhouse.');
+    expect(live.linesFor('d3')[1]).toContain('Agent on Mini: Review permission in Clubhouse.');
   });
 
   it('stops speaking an item the moment its expiresAt passes between two turns', async () => {
@@ -225,11 +270,11 @@ describe('voice attention truthfulness (#5270)', () => {
       snapshotAt: EPOCH_MS - 300_000,
       expiresAt: EPOCH_MS + 120_000,
     });
-    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [skewedItem] };
+    snapshot = { status: 'fresh', capturedAt: monotonicNow, items: [skewedItem], hostLabel: 'Mini' };
     startBridge();
 
     await runDelegatedTurn('d1', 'Skewed clock check.', 'Checked.');
-    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Checked. Clubhouse on Mac-Mini: Review app request in Clubhouse.']);
+    expect(live.linesFor('d1')).toEqual([CHECKING_LINE, 'Checked. Clubhouse on Mini: Review app request in Clubhouse.']);
 
     // Now local monotonic clock advances past MAX_WAITING_SNAPSHOT_AGE_MS without a fresh capture -> stale, not spoken!
     const secondItem = makeItem({ id: 'grant:stale-capture', host: 'Mac-Mini', requester: 'Clubhouse', action: 'Review app request' });
@@ -242,9 +287,7 @@ describe('voice attention truthfulness (#5270)', () => {
   });
 
   it('never speaks forbidden third-person role words from formatWaitingNotice', () => {
-    const notice = formatWaitingNotice([makeItem({ requester: 'Dispatcher', action: 'Review permission' })]);
-    expect(notice).not.toBeNull();
-    expect(notice!).not.toMatch(/\bdispatcher\b|\bcontroller\b/i);
+    expect(formatWaitingNotice([makeItem({ requester: 'Dispatcher', action: 'Review permission' })], 'Studio')).toBeNull();
   });
 });
 

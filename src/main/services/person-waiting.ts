@@ -7,6 +7,7 @@
  * command, input, path, or request text is ever included.
  */
 import * as os from 'os';
+import { getSettings as getAnnexSettings } from './annex-settings';
 import { listGrantRequests } from './grant-requests';
 import { listPending } from './annex-permission-queue';
 
@@ -44,6 +45,12 @@ export type PersonWaitingSnapshot =
       /** Local monotonic/receipt timestamp in milliseconds. */
       readonly capturedAt: number;
       readonly items: readonly PersonWaitingItem[];
+      /**
+       * Safe, person-set computer name to speak (stripped of any domain or
+       * `.local` suffix), or undefined when no custom alias was set. Never
+       * carries raw `os.hostname()`, FQDN, or the default `Clubhouse on <host>`.
+       */
+      readonly hostLabel?: string;
     }
   | { readonly status: 'unknown' };
 
@@ -68,6 +75,72 @@ function localHostId(override?: string): string {
   if (trimmed) return trimmed;
   const host = os.hostname().trim();
   return host || 'this-computer';
+}
+
+function stripDomainSuffix(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  // Strip `.local` unconditionally, and strip DNS-style domain suffixes on single-token hostnames.
+  const withoutLocal = trimmed.replace(/\.local$/i, '');
+  if (!withoutLocal.includes(' ')) {
+    return withoutLocal.replace(/(\.[a-z0-9-]+)+$/i, '').trim();
+  }
+  return withoutLocal.trim();
+}
+
+function containsRawHostname(candidate: string, hostname: string, firstLabel: string): boolean {
+  const lower = candidate.toLowerCase();
+  const hostLower = hostname.toLowerCase();
+  const labelLower = firstLabel.toLowerCase();
+  if (hostLower && (lower === hostLower || lower.includes(hostLower))) return true;
+  if (labelLower && (lower === labelLower || lower.includes(labelLower))) return true;
+  if (hostLower && lower === `clubhouse on ${hostLower}`) return true;
+  if (labelLower && lower === `clubhouse on ${labelLower}`) return true;
+  return false;
+}
+
+/**
+ * Return the person-set computer alias safe to speak to a voice provider, or
+ * `undefined` when the machine is still on default settings.
+ *
+ * Default Annex settings set `alias = os.hostname()` and
+ * `deviceName = "Clubhouse on <hostname>"`, which can expose the owner's name
+ * or a corporate FQDN. Only a custom name that differs from every form of the
+ * raw hostname (full, first label, FQDN, default deviceName) is ever returned,
+ * with any `.local` or DNS domain suffix stripped.
+ */
+export function spokenHostAlias(options?: {
+  alias?: string;
+  deviceName?: string;
+  hostname?: string;
+}): string | undefined {
+  const hostname = (options?.hostname ?? os.hostname()).trim();
+  const firstLabel = stripDomainSuffix(hostname);
+
+  let alias = options?.alias;
+  let deviceName = options?.deviceName;
+  if (alias === undefined && deviceName === undefined) {
+    try {
+      const settings = getAnnexSettings();
+      alias = settings.alias;
+      deviceName = settings.deviceName;
+    } catch {
+      // telemetry-exempt: unreadable settings fall back to neutral phrasing, never raw hostname.
+      return undefined;
+    }
+  }
+
+  for (const raw of [alias, deviceName]) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (containsRawHostname(trimmed, hostname, firstLabel)) continue;
+    const stripped = stripDomainSuffix(trimmed);
+    if (!stripped) continue;
+    if (containsRawHostname(stripped, hostname, firstLabel)) continue;
+    return stripped;
+  }
+  return undefined;
 }
 
 export function personWaitingCount(
