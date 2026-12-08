@@ -10,7 +10,10 @@ import type {
 } from '../backend';
 
 export const FAKE_VOICE_INFO: VoiceBackendInfo = Object.freeze({
+  id: 'test-voice',
   label: 'Test Voice',
+  voices: Object.freeze([{ id: 'plain' }, { id: 'bright', detail: 'Test · bright' }]),
+  defaultVoice: 'plain',
   provider: 'Test Voice Co',
   audioRecipient: 'Test Voice Co',
   keySource: Object.freeze({ source: 'env' as const, name: 'TEST_VOICE_KEY' }),
