@@ -4,7 +4,7 @@
  * contract's input.
  *
  * State: the Dispatcher's voice heard → speak; a live call otherwise →
- * listen (standby included: it is listening for the person); connecting or
+ * listen (standby included: it is listening for the person); connecting → gathering;
  * ended → idle. Nothing on a call surface says "thinking" yet, so think is
  * not used here. The level is the Dispatcher's voice, read per frame; the
  * person's microphone level isn't metered on these surfaces, so listening
@@ -25,7 +25,8 @@ import type { IndicatorState } from './indicator-state';
 export type CallIndicatorStatus = 'connecting' | 'active' | 'standby' | 'ended';
 
 export function callIndicatorState(status: CallIndicatorStatus, speaking: boolean): IndicatorState {
-  if (status === 'connecting' || status === 'ended') return 'idle';
+  if (status === 'connecting') return 'connecting';
+  if (status === 'ended') return 'idle';
   return speaking ? 'speak' : 'listen';
 }
 

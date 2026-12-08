@@ -371,6 +371,20 @@ export function dustForV2(layout: IndicatorV2Layout, seed: number = DEFAULT_SEED
   return motes;
 }
 
+/** Independent, smooth arrival streams. Return to scatter happens in darkness;
+ * phases vary by identity, never by radius (no travelling radial pulse).
+ * Frozen on hand-off while its weight decays, preserving the exact arrival pose.
+ */
+export function connectingGather(index: number, time: number): { offset: number; alpha: number } {
+  const phase = ((time / 9 + index * 0.61803398875) % 1 + 1) % 1;
+  const inward = smoothstep(0.08, 0.84, phase);
+  const reset = smoothstep(0.9, 1, phase);
+  return {
+    offset: (1 - inward) * (1 - reset) + reset,
+    alpha: smoothstep(0, 0.08, phase) * (1 - smoothstep(0.84, 0.9, phase)),
+  };
+}
+
 const flowScratch: Flow = { vx: 0, vy: 0 };
 
 /**
@@ -389,6 +403,9 @@ export function motePose(
 ): MotePose {
   const [wI, wL, wT, wS] = clock.weights;
   const amp = clock.motionAmp;
+  const reduced = amp < 0.3;
+  const gather = connectingGather(m.index, clock.connectingTime);
+  const gatherWeight = clock.connectingWeight;
 
   // Integrated orbital angle (Keplerian rate * orbitPhase; never wall time * rate).
   const theta = m.theta0 + m.dir * m.kepler * clock.orbitPhase;
@@ -412,7 +429,7 @@ export function motePose(
   // speak/listen transitions (normal or Reduce Motion), while still keeping z = 0 outside pictureR.
   const breathOffset = (cloudScale(clock) - 1) * Math.min(m.a, 0.38) * amp;
   const minSafeR = L.pictureNdc + L.maxInnerSpriteNdc + MAX_PLANE_PUSH_NDC * 1.25 + 0.01;
-  const rEff = Math.max(minSafeR, m.a + breathOffset + radialPulse);
+  const rEff = Math.max(minSafeR, m.a + breathOffset + radialPulse + (reduced || m.crossing ? 0 : gatherWeight * gather.offset * 0.65));
 
   // Orbit-plane coordinates before in-plane curl advection.
   const cosT = Math.cos(theta);
@@ -482,13 +499,15 @@ export function motePose(
   const speakGlow = wS * (0.12 + 0.34 * clock.envFast) * (0.5 + 0.5 * speakWave - 0.32);
   const listenGlow = wL * 0.12 * (0.5 + 0.5 * listenWave - 0.45);
   const thinkGlow = wT * 0.14 * thinkArms;
-  const idleBreath = wI * 0.07 * Math.sin(clock.thinkPhase);
+  const idleBreath = wI * (1 - gatherWeight) * 0.07 * Math.sin(clock.thinkPhase);
   const waveGain = Math.max(0.45, 1 + (speakGlow + listenGlow + thinkGlow + idleBreath) * amp);
 
   // Under Reduce Motion, soften per-frame mute corona step so single drawn frames stay gentle (<= 0.10 opacity step).
   const effectiveCorona = 1 - (1 - corona) * (0.3 + 0.7 * amp);
   const outerCorona = m.a > L.minOrbitNdc * 1.2 ? effectiveCorona : 1;
-  let alpha = m.brightness * (alphaDepth + frontEmit) * waveGain * edgeFade * outerCorona;
+  const arrivalAlpha = reduced ? clock.connectingFade : gather.alpha;
+  const arrivalGain = 1 + gatherWeight * (arrivalAlpha - 1);
+  let alpha = arrivalGain * m.brightness * (alphaDepth + frontEmit) * waveGain * edgeFade * outerCorona;
 
   // 7) Avatar disc relationship & continuous face-readability attenuation (no threshold pop).
   const dist = Math.hypot(sx - L.cx, sy - L.cy);
