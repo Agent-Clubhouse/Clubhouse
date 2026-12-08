@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ChatNonAdmissionError } from '../../shared/chat/runtime';
 import type { GroupProjectRosterView } from '../../shared/group-project-roster';
 import type {
   AutoJoinPreview,
@@ -353,6 +354,33 @@ describe('annex-group-parity (PR 2: guarded write routes)', () => {
       })),
     });
     expect(await chatHost.injectMessage({ agentId: 'a2', message: 'blocked chat' }, () => chatOk)).toEqual({
+      status: 403,
+      body: { error: 'authorization_revoked' },
+    });
+    expect(chatSent).toEqual([]);
+
+    // Drivers wrap beforeInput throws in ChatNonAdmissionError with the revocation error in cause.
+    let wrappedOk = true;
+    const { host: wrappedChatHost } = makeDeps({
+      getAgentRuntime: vi.fn(async () => ({
+        kind: 'structured',
+        sendMessage: vi.fn(async (msg: string, opts?: { beforeInput?: () => void }) => {
+          wrappedOk = false;
+          try {
+            opts?.beforeInput?.();
+          } catch (err) {
+            throw new ChatNonAdmissionError(err instanceof Error ? err.message : String(err), {
+              stage: 'before_write',
+              code: 'before_input_refused',
+              attemptId: 'att-revoked',
+              cause: err,
+            });
+          }
+          chatSent.push(msg);
+        }),
+      })),
+    });
+    expect(await wrappedChatHost.injectMessage({ agentId: 'a2', message: 'wrapped revoked chat' }, () => wrappedOk)).toEqual({
       status: 403,
       body: { error: 'authorization_revoked' },
     });

@@ -20,7 +20,7 @@ import {
   type ChatSendReceipt,
 } from '../../../shared/chat/runtime';
 import { AsyncQueue } from './async-queue';
-import { CodexAppServerClient } from './codex-app-server-client';
+import { CodexAppServerClient, NoActiveCodexTurnError } from './codex-app-server-client';
 import { CodexChatEventMapper, toCodexInput, toCodexMcpServers } from './codex-chat-events';
 import {
   type JsonValue,
@@ -516,7 +516,7 @@ class CodexChatSession implements ChatDriverSession {
         classify(err: unknown, steer = false): unknown {
           if (!handoffEntered) {
             if (beforeWriteThrew) return toCodexPreWriteError(err, 'before_input_refused', attemptId);
-            if (steer && err instanceof Error && err.message.startsWith('No active Codex turn to steer')) {
+            if (steer && err instanceof NoActiveCodexTurnError) {
               return toCodexPreWriteError(err, 'no_active_turn', attemptId);
             }
             return toCodexPreWriteError(err, 'transport_not_writable', attemptId);

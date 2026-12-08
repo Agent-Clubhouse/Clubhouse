@@ -543,7 +543,7 @@ class ScriptedTransport implements ClaudeTransport {
     this.queue.push({ ...body, sessionId: this.sessionId, turnId: 0, seq: ++this.seq } as ClaudeChatEvent);
   }
   async start(): Promise<void> { this.emit({ kind: 'initialized', commands: [], models: this.models, raw: { claude_code_version: '2.1.300' } }); }
-  send(input: ClaudeUserInput): void { this.sent.push(input); }
+  send(input: ClaudeUserInput, onBeforeWrite?: () => void): void { onBeforeWrite?.(); this.sent.push(input); }
   respondToPermission(requestId: string, decision: ClaudePermissionDecision): void { this.answers.push([requestId, decision]); }
   async interrupt(): Promise<void> {}
   async setPermissionMode(): Promise<void> {}
@@ -1612,7 +1612,7 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
     expect(handoff).toHaveBeenCalledTimes(1);
 
     // Closed session throws session_not_open before handoff.
-    transport.emit({ kind: 'session_ended', code: 0, signal: null });
+    transport.emit({ kind: 'session_ended', exitCode: 0, signal: null });
     await drafts.waitFor('session_ended');
     await expectNonAdmission(
       session.send([{ type: 'text', text: 'after end' }], 'prompt', undefined, { attemptId: 'att-closed', onHandoffEntered: handoff }),
@@ -1625,7 +1625,7 @@ describe('Claude pre-write NonAdmission contract (#5187)', () => {
   it('keeps errors thrown after onHandoffEntered ambiguous (not ChatNonAdmissionError)', async () => {
     const { session, transport } = await openSession();
     const handoff = vi.fn();
-    transport.send = (_input, onBeforeWrite) => {
+    transport.send = (_input: ClaudeUserInput, onBeforeWrite?: () => void) => {
       onBeforeWrite?.();
       throw new Error('EPIPE mid-write');
     };
