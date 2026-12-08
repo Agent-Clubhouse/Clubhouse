@@ -1905,6 +1905,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
       await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
       mockSpawnAgent.mockClear();
       mockSpawnAgent.mockImplementationOnce(async (params: {
         agentId: string;
@@ -1969,6 +1970,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
       await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
       mockSpawnAgent.mockClear();
 
       const wokeDowngraded = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Downgraded helper' }));
@@ -2047,6 +2049,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
       await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
       let enteredProbe!: () => void;
       const probeEntered = new Promise<void>((resolve) => { enteredProbe = resolve; });
       let releaseProbe!: () => void;
@@ -2148,6 +2151,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
       await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
       mockSpawnAgent.mockClear();
 
       const wokeAuto = parse(await callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Auto reroute' }));
@@ -2284,6 +2288,7 @@ describe('start_helper cli "auto" (#2671)', () => {
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
       await noteProviderFailure('codex-cli', 'quota');
+      await noteProviderFailure('copilot-cli', 'quota');
 
       // 1. Mid-probe edit to sandbox + approvalPolicy aborts stale reroute and preserves edited execution policy.
       let enteredProbe!: () => void;

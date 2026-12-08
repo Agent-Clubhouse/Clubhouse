@@ -527,14 +527,14 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
   // Why a requested resume became a new session, for the caller (#4619).
   let freshReason: FreshStartReason | undefined;
   const reportOutcome = (runtime: SpawnOutcome['runtime'], extra: { resumed?: boolean; terminalFallback?: string; notStarted?: SpawnOutcome['notStarted']; failure?: string } = {}) => {
+    const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
+      ? {
+          freeAgentMode: params.freeAgentMode,
+          ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
+          ...(params.access !== undefined && { access: params.access }),
+        }
+      : undefined;
     try {
-      const launchAccess: LaunchAccess | undefined = runtime !== 'not_started' && params.freeAgentMode !== undefined
-        ? {
-            freeAgentMode: params.freeAgentMode,
-            ...(params.permissionMode !== undefined && { permissionMode: params.permissionMode }),
-            ...(params.access !== undefined && { access: params.access }),
-          }
-        : undefined;
       inParams.onOutcome?.({
         runtime,
         resumed: runtime === 'not_started' ? false : extra.resumed ?? !!params.resume,
@@ -543,8 +543,12 @@ async function spawnAgentInner(inParams: SpawnAgentParams, facts: SpawnFacts, qu
         ...(extra.notStarted && { notStarted: extra.notStarted }),
         ...(extra.failure && { failure: extra.failure }),
       });
-      if (launchAccess) inParams.onLaunchAccess?.(launchAccess);
     } catch { /* telemetry-exempt: a report callback never affects the started runtime. */ }
+    if (launchAccess) {
+      try {
+        inParams.onLaunchAccess?.(launchAccess);
+      } catch { /* telemetry-exempt: a launch-access callback never affects the started runtime. */ }
+    }
   };
   assertDispatcherCanStart(params);
   // An agent still being created has no worktree yet, and a failed one never

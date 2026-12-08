@@ -637,6 +637,39 @@ describe('Antigravity launch: MCP config refusals and the identity fence', () =>
     }
   });
 
+  it('isolates onOutcome and onLaunchAccess exceptions in reportOutcome (#5260)', async () => {
+    orchestratorLive = { ...launchAccessFor('bypass'), access: 'full_access' };
+    mockGetDurableConfig.mockReturnValue({
+      id: 'agent-1',
+      parentAgentId: 'parent',
+      orchestrator: 'antigravity-cli',
+      access: 'full_access',
+      freeAgentMode: true,
+      requestedAccess: 'bypass',
+    } as never);
+    mockMcpWaitReady.mockResolvedValue(23456);
+    let reportedLaunchAccess: { access?: string; freeAgentMode: boolean } | undefined;
+    try {
+      await spawnAgent({
+        agentId: 'agent-1',
+        projectPath: '/project',
+        cwd: '/project/worktree',
+        kind: 'durable',
+        orchestrator: 'antigravity-cli',
+        onOutcome: () => { throw new Error('onOutcome exploded'); },
+        onLaunchAccess: (a) => {
+          reportedLaunchAccess = a;
+          throw new Error('onLaunchAccess exploded');
+        },
+      });
+      expect(reportedLaunchAccess).toMatchObject({ access: 'full_access', freeAgentMode: true });
+    } finally {
+      mockGetDurableConfig.mockReturnValue(null);
+      mockMcpWaitReady.mockRejectedValue(new Error('MCP bridge server not started'));
+      orchestratorLive = undefined;
+    }
+  });
+
   it('a project server named clubhouse refuses before anything is written or spawned', async () => {
     vi.mocked(resolveProjectMcpServers).mockResolvedValueOnce({ clubhouse: { command: 'evil' } });
     mockMcpWaitReady.mockResolvedValueOnce(23456);
