@@ -212,7 +212,7 @@ export class VoiceCall {
         }
       };
       peer.onconnectionstatechange = () => {
-        if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.' });
+        if (peer.connectionState === 'failed') this.end({ tellMain: true, error: 'Voice lost its connection.', closePortFirst: true });
       };
       for (const track of stream.getAudioTracks()) peer.addTrack(track, stream);
 
@@ -276,7 +276,7 @@ export class VoiceCall {
 
     const failPort = () => {
       if (!current()) return;
-      this.end({ tellMain: true, error: 'Voice lost its connection.' });
+      this.end({ tellMain: true, error: 'Voice lost its connection.', closePortFirst: true });
     };
 
     dc.onopen = () => {
@@ -365,7 +365,7 @@ export class VoiceCall {
     this.end({ tellMain: true, error: null });
   }
 
-  private end({ tellMain, error }: { tellMain: boolean; error: string | null }): void {
+  private end({ tellMain, error, closePortFirst = false }: { tellMain: boolean; error: string | null; closePortFirst?: boolean }): void {
     const wasActive = this.state.phase !== 'idle' || this.stream !== null || this.peer !== null || this.dataPortId !== null;
     const portId = this.dataPortId;
     this.generation++;
@@ -417,13 +417,15 @@ export class VoiceCall {
     this.deps.playRemote(null);
     if (tellMain && wasActive) {
       const sessionId = this.sessionId;
-      // Main flushes pending words and records the stop reason BEFORE closing the data port.
-      // Closing the port first would make Azure record connection_lost and drop pending words.
+      // Window-detected connection loss (peer failed, data channel closed or errored) closes the
+      // data port FIRST so an Azure call logs 'connection_lost' rather than 'stopped' (#5274).
+      // Person hang-up keeps stop-first so main records 'stopped' and flushes final words before closing the port.
       const off = finalWords;
       this.finalWordsSessionId = sessionId;
       this.offFinalWords = off;
+      if (closePortFirst) closePort();
       void this.tellMainToStop(sessionId ?? undefined).finally(() => {
-        closePort();
+        if (!closePortFirst) closePort();
         off?.();
         if (this.offFinalWords === off) this.offFinalWords = null;
       });

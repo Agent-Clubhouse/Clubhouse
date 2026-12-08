@@ -4,7 +4,7 @@
  * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --scope https://ai.azure.com/.default --output json` with no shell and no API keys.
  * 3. Voices restricted strictly to default AvaNeural and MAI Harper (MAI-Voice-2-Flash).
  * 4. Explicit pricing mode (`per-minute | token | unknown`); `unknown` and `token` never display as $0 or free and show "price unknown".
- * 5. Provider-aware disclosure v3 with consent binding `{ provider, version, noticeHash, intendedHost, session }`:
+ * 5. Provider-aware disclosure (GPT-Live stays at v2; Azure versions separately at v1) with consent binding `{ provider, version, noticeHash, intendedHost, session }`:
  *    - switch provider; switch back; notice-change invalidation; host-change invalidation; selection change while start is in flight.
  * 6. Approval boundary: Azure never creates a ConsentArbiter; relay frames and transcripts never confer approval or consent.
  * 7. Phone v1 start wire (`{ transport, offerSdp }` without dataPortId) fails closed with `not_supported`.
@@ -383,7 +383,7 @@ describe('4. Explicit pricing mode (unknown and token never display as $0 or fre
   });
 });
 
-describe('5. Provider-aware disclosure v3 and consent binding', () => {
+describe('5. Provider-aware disclosure and consent binding', () => {
   beforeEach(async () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
     await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
