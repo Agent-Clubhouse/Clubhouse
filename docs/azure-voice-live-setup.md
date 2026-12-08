@@ -247,7 +247,7 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
    - **Not proof of the asking words.** The adapter's "waits for the words" holds only for words it has already seen pending. It is not authoritative utterance-to-tool correlation.
    - **No spoken approval or consent for Azure.** No transcript authorizes an approval or consent: not a delta, not a final text, and not their agreement.
      - Approvals and consent are tap-only, on the existing trusted UI, and each is bound to the specific request, provider and context it was shown for.
-     - Voice approvals (the consent arbiter's spoken yes) must be off for this backend.
+     - Voice approvals (the consent arbiter's spoken yes) must be off for this backend. There is no way to switch them off today: `src/main/services/voice/voice-session-service.ts` creates a `ConsentArbiter` for every session (`new ConsentArbiter(session)`), whatever the backend, and `VoiceBackendInfo` has no per-backend setting. The owner needs to add a per-backend switch, with Azure off, before enabling it.
      - Transcript consistency (above) supports text integrity only.
    - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, can't authorize anything, and must not count as that request's words.
    - **Deltas can't be recalled.** The adapter passes person deltas on as they stream. When the final text disagrees, it can only end the call, and by then a listener may already have shown or used the deltas. Showing them is fine; acting on them for approval or consent is never allowed.
