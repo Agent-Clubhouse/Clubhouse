@@ -344,7 +344,7 @@ it('reports refused audio playback and stops the sample', async () => {
     ...browserSampleDeps(audio), createPeer: () => peer as unknown as RTCPeerConnection,
     playSample: async () => ({ ok: true, sampleId: 'test', answerSdp: 'answer', maxMs: 5000 }), stopSample,
   });
-  peer.ontrack?.({ streams: [{}] } as RTCTrackEvent);
+  peer.ontrack?.({ streams: [{}] } as unknown as RTCTrackEvent);
   await expect(playing.done).rejects.toThrow("couldn't play audio");
   expect(peer.close).toHaveBeenCalled();
   expect(stopSample).toHaveBeenCalledWith('test');
