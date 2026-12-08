@@ -3,6 +3,7 @@ import { DEFAULT_DISPATCHER_BEHAVIOR_STATE, type DispatcherBehaviorState } from 
 import { DEFAULT_DISPATCHER_MODELS_STATE, type DispatcherModelsState } from './dispatcher-models';
 import { DEFAULT_DISPATCHER_PERSONALITY, type DispatcherPersonality } from './dispatcher-personality';
 import { NO_DISPATCHER_SETUP, type DispatcherSetupState } from './dispatcher-setup';
+import type { ControllerRecoveryStatus } from './controller-recovery';
 
 export { DEFAULT_DISPATCHER_NAME } from './dispatcher-name';
 
@@ -118,6 +119,11 @@ export interface DispatcherState {
    * running session, so it applies when that job restarts. Missing means none.
    */
   providerPending?: DispatcherProviderPending;
+  /**
+   * Bounded status of hidden own-controller recovery (#5187), present when
+   * recovery is pending, recovering, or failed. Absent while healthy/idle.
+   */
+  controllerRecovery?: ControllerRecoveryStatus;
 }
 
 /** The provider each job's running session is still on, while its saved provider differs. */

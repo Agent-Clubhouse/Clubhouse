@@ -112,6 +112,24 @@ describe('dispatcher handlers', () => {
     expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
   });
 
+  it('a controller recovery status transition broadcasts without rebuilding bindings (#5187)', () => {
+    h.listener!(ON);
+    h.listener!({
+      ...ON,
+      controllerRecovery: { version: 1, phase: 'pending', reason: 'unsafe_pending_approvals', updatedAt: 1_700_000_000_000 },
+    });
+    h.listener!({
+      ...ON,
+      controllerRecovery: { version: 1, phase: 'recovering', reason: 'repeated_failures', updatedAt: 1_700_000_001_000 },
+    });
+    h.listener!({
+      ...ON,
+      controllerRecovery: { version: 1, phase: 'failed', reason: 'unsafe_no_durable_fence', updatedAt: 1_700_000_002_000 },
+    });
+    expect(broadcastToAllWindows).toHaveBeenCalledTimes(4);
+    expect(restorePersistedBindings).toHaveBeenCalledTimes(1);
+  });
+
   it('broadcasts changes and rebuilds its wires only while enabled', () => {
     h.listener!(ON);
     expect(broadcastToAllWindows).toHaveBeenCalledWith(IPC.DISPATCHER.CHANGED, ON);

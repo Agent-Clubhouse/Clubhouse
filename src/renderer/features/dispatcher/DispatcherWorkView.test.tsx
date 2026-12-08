@@ -9,6 +9,8 @@ import { useDispatcherHelpersStore } from './dispatcherHelpers';
 import { fireEvent } from '@testing-library/react';
 import { useDispatcherDebugStore } from './dispatcherDebug';
 import { activeRunFailing, activeRunSince } from './work-conversation';
+import { useDispatcherStore } from './dispatcherStore';
+import { DISPATCHER_OFF } from '../../../shared/dispatcher-types';
 
 const capabilities = { usage: 'none' };
 let seq = 0;
@@ -40,6 +42,7 @@ function seed(events: ChatEvent[]): void {
 beforeEach(() => {
   seq = 0;
   useChatStore.setState({ agents: {}, loading: {}, partial: {}, loaded: {} });
+  useDispatcherStore.setState({ state: null });
 });
 
 describe('Dispatcher controller view boundaries (#3242)', () => {
@@ -93,6 +96,99 @@ describe('Dispatcher controller view boundaries (#3242)', () => {
     expect(screen.getByTestId('dispatcher-work-started-fresh').textContent).toMatch(/^Started fresh /);
     expect(screen.getByText(/failed every turn, so Clubhouse stopped resuming it/)).toBeTruthy();
     expect(screen.queryByTestId('chat-error')).toBeNull();
+  });
+
+  it('shows truthful controller recovery status for pending, recovering, and failed phases (#5187)', () => {
+    seed(resumedAfterFailure());
+    const { rerender } = render(<DispatcherWorkView agentId="work" />);
+    expect(screen.queryByTestId('dispatcher-work-recovery')).toBeNull();
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'work',
+        controllerRecovery: {
+          version: 1,
+          phase: 'pending',
+          trigger: 'no_progress',
+          reason: 'unsafe_pending_approvals',
+          updatedAt: 5_000,
+          stalled: true,
+          stalledSince: 4_000,
+          blockedBy: {
+            pendingApprovals: 2,
+            pendingQuestions: 0,
+            inFlightTools: 0,
+            unknownOutcomes: 1,
+            queuedMessages: 0,
+            existingPreservedQueue: false,
+          },
+        },
+      },
+    });
+    rerender(<DispatcherWorkView agentId="work" />);
+    const pendingEl = screen.getByTestId('dispatcher-work-recovery');
+    expect(pendingEl.getAttribute('data-phase')).toBe('pending');
+    expect(pendingEl.getAttribute('data-stalled')).toBe('true');
+    expect(pendingEl.getAttribute('role')).toBe('status');
+    expect(pendingEl.textContent).toContain('Recovery pending');
+    expect(pendingEl.textContent).toContain('2 pending approvals');
+    expect(pendingEl.textContent).toContain('1 unknown outcome');
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'work',
+        controllerRecovery: {
+          version: 1,
+          phase: 'recovering',
+          trigger: 'self_request',
+          reason: 'self_requested',
+          attemptId: 'rec_1',
+          updatedAt: 6_000,
+        },
+      },
+    });
+    rerender(<DispatcherWorkView agentId="work" />);
+    const recoveringEl = screen.getByTestId('dispatcher-work-recovery');
+    expect(recoveringEl.getAttribute('data-phase')).toBe('recovering');
+    expect(recoveringEl.getAttribute('role')).toBe('status');
+    expect(recoveringEl.textContent).toContain('Recovering controller');
+
+    useDispatcherStore.setState({
+      state: {
+        ...DISPATCHER_OFF,
+        enabled: true,
+        agentId: 'work',
+        controllerRecovery: {
+          version: 1,
+          phase: 'failed',
+          trigger: 'no_progress',
+          reason: 'unsafe_no_durable_fence',
+          updatedAt: 7_000,
+          nextRetryAt: 22_000,
+          stalled: true,
+          stalledSince: 4_000,
+          blockedBy: {
+            pendingApprovals: 0,
+            pendingQuestions: 0,
+            inFlightTools: 0,
+            unknownOutcomes: 0,
+            queuedMessages: 3,
+            existingPreservedQueue: false,
+          },
+        },
+      },
+    });
+    rerender(<DispatcherWorkView agentId="work" />);
+    const failedEl = screen.getByTestId('dispatcher-work-recovery');
+    expect(failedEl.getAttribute('data-phase')).toBe('failed');
+    expect(failedEl.getAttribute('role')).toBe('alert');
+    expect(failedEl.textContent).toContain('Recovery failed');
+    expect(failedEl.textContent).toContain('3 queued messages');
+    expect(failedEl.textContent).toContain('Next retry');
   });
 });
 
