@@ -134,7 +134,7 @@ interface SentIpc {
 }
 
 function makeHostSender(id = 7) {
-  const base = createMockHostEvent({ id }) as { sender: Record<string, unknown>; senderFrame: unknown };
+  const base = createMockHostEvent({ id }) as unknown as { sender: Record<string, unknown>; senderFrame: unknown };
   const emitter = new EventEmitter();
   const sent: SentIpc[] = [];
   let destroyed = false;
