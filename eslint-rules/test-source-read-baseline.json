@@ -8,12 +8,6 @@
         "src/main/index.ts": 1
       }
     },
-    "src/main/services/voice/voice-end-call.test.ts": {
-      "reason": "Dev-build only: import-boundary check for the voice hang-up module, pending its move into the voice boundary inventory (#5169).",
-      "targets": {
-        "src/main/services/voice/voice-end-call.ts": 1
-      }
-    },
     "src/main/browser-session-guard.test.ts": {
       "reason": "Existing static source-contract assertions; bounded exception tracked in #4530/#4524.",
       "targets": {

@@ -1,6 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 
 vi.mock('../log-service', () => ({ appLog: vi.fn() }));
 
@@ -219,10 +217,5 @@ describe('inside the voice boundary', () => {
     await bridge.stop();
   });
 
-  it('imports nothing but the backend interface: no port, no runtime, no approval path', () => {
-    const source = fs.readFileSync(path.join(__dirname, 'voice-end-call.ts'), 'utf-8');
-    const imports = [...source.matchAll(/^import[^;]*from '([^']+)';/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['./backend']);
-    expect(source).not.toMatch(/sendVoiceMessage|addVoiceNote|getAgentRuntime|dispatcher-port|require\(|import\(/);
-  });
+  // Dev build 10 only: the source-reading import check is left out here; #5169 moves it into the voice boundary inventory.
 });
