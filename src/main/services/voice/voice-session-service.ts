@@ -22,6 +22,7 @@ import { createDispatcherPort } from './dispatcher-port';
 import { VoiceDispatcherBridge } from './dispatcher-bridge';
 import { VoiceUsageMeter, readVoiceUsageToday, type VoiceUsageDeps } from './usage';
 import { isVoiceDisclosureAccepted } from './disclosure';
+import { stopVoiceSample } from './voice-preview';
 
 const NS = 'voice:bridge';
 
@@ -126,6 +127,8 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
   cancelStart = false;
   const backend = backendOverride ?? selectedVoiceBackend();
   try {
+    // A call ends any voice test first: never two billed sessions at once.
+    await stopVoiceSample();
     // Nothing but the offer from the caller: the backend's endpoint, transport and key resolution are main's own.
     const session = await backend.create(media as VoiceMediaOffer, {
       instructions: voiceInstructions(backend.info, port.displayName()),

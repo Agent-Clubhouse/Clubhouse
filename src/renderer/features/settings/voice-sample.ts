@@ -54,9 +54,10 @@ export async function startVoiceSample(deps: VoiceSampleDeps): Promise<PlayingSa
     deps.clearTimer(timer);
     deps.playRemote(null);
     try { peer.close(); } catch { /* telemetry-exempt: already closed. */ }
+    // Done once main has heard the stop, so a read of today's usage after it includes this test.
     // telemetry-exempt: main ends the sample on its own timer anyway.
-    if (sampleId) void deps.stopSample(sampleId).catch((): void => undefined);
-    resolveDone();
+    if (sampleId) void deps.stopSample(sampleId).catch((): void => undefined).finally(resolveDone);
+    else resolveDone();
   };
   try {
     peer.addTransceiver('audio', { direction: 'recvonly' });

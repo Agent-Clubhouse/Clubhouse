@@ -30,6 +30,8 @@ vi.mock('./voice-backends', async () => {
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+const order = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.calls.push('stopVoiceSample'); }) }));
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
@@ -109,6 +111,13 @@ describe('startVoiceSession', () => {
     expect(startVoiceSession.length).toBe(1);
     expect(live.create).toHaveBeenCalledTimes(1);
     expect(live.create.mock.calls[0]).toEqual([OFFER, CREATE_OPTIONS]);
+  });
+
+  it('stops any voice test before it creates the call session', async () => {
+    order.calls.length = 0;
+    live.create.mockImplementationOnce(async () => { order.calls.push('create'); return fakeSession(); });
+    await startVoiceSession(OFFER);
+    expect(order.calls).toEqual(['stopVoiceSample', 'create']);
   });
 
   it('passes a renderer object through as an invalid offer, never as settings', async () => {

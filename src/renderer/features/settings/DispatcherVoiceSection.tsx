@@ -137,7 +137,10 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
     }
   };
 
-  /** Only ever called from the Test this voice button's click: a test is a billed session. */
+  /**
+   * Only ever called from the Test this voice button's click: a test is a billed session. A denied
+   * microphone doesn't block it (it only receives audio); a save in flight does, so it plays the voice just picked.
+   */
   const playSample = async () => {
     // One at a time, counted from the click: a second click while the first is still starting is ignored.
     if (sample || starting.current || !audio.current) return;
@@ -148,8 +151,10 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
       const playing = await startVoiceSample(sampleDeps(audio.current));
       if (!live.current) { playing.stop(); return; }
       setSample(playing);
-      void playing.done.then(() => { if (live.current) setSample(null); });
+      // A test is billed and counted, so Usage today is read again once it ends.
+      void playing.done.then(() => { if (live.current) { setSample(null); readUsage(); } });
     } catch (err) {
+      // telemetry-exempt: main's refusal or a connection failure, shown to the person; main logs billed tests.
       if (live.current) setSampleError(err instanceof Error ? err.message : 'The voice test couldn’t play.');
     } finally {
       starting.current = false;
@@ -252,7 +257,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
           </ul>
           <p className={settingsHelp}>Applies from your next call.</p>
           <div className="flex items-center gap-3">
-            <Button kind="ghost" disabled={reason !== null || sample !== null || startingShown} onClick={() => void playSample()} data-testid="voice-play-sample">
+            <Button kind="ghost" disabled={(reason !== null && reason !== 'mic') || busy || sample !== null || startingShown} onClick={() => void playSample()} data-testid="voice-play-sample">
               {sample ? 'Playing…' : startingShown ? 'Starting…' : 'Test this voice'}
             </Button>
             <p className={settingsHelp}>

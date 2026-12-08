@@ -23,13 +23,27 @@ import { PERSONALITY_PRESET_TEXT, type DispatcherPersonality } from '../../../sh
 import type { VoiceBackendSession, VoiceSessionSettings } from './backend';
 import { FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 import {
-  _setVoiceSampleDepsForTesting, isVoiceSamplePlaying, playVoiceSample, sampleInstructions, sampleIntro, stopVoiceSample,
+  VOICE_SAMPLE_MIN_GAP_MS, _setVoiceSampleDepsForTesting, isVoiceSamplePlaying, playVoiceSample, sampleInstructions, sampleIntro, stopVoiceSample,
   type VoiceSampleSpeaker,
 } from './voice-preview';
+import { appLog } from '../log-service';
+import type { VoiceDayUsage, VoiceUsageDeps } from './usage';
 
 const OFFER = { transport: 'webrtc' as const, offerSdp: 'v=0\r\nsample-offer' };
 const friendly: DispatcherPersonality = { preset: 'friendly', text: PERSONALITY_PRESET_TEXT.friendly };
 let speaker: VoiceSampleSpeaker;
+const clock = { now: 1_000_000 };
+/** Today's voice usage, in memory: what the meter saved last. */
+let savedUsage: VoiceDayUsage | null = null;
+function usageDeps(): VoiceUsageDeps {
+  return {
+    elapsed: () => clock.now,
+    now: () => clock.now,
+    setTimer: () => null,
+    clearTimer: () => undefined,
+    store: { get: () => savedUsage ?? { day: '', activeSeconds: 0, standbySeconds: 0 }, save: (u) => { savedUsage = { ...u }; } },
+  };
+}
 
 let timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
 let sessions: FakeVoiceSession[];
@@ -43,7 +57,10 @@ beforeEach(() => {
   flags.disclosure = true;
   flags.call = false;
   chosen.voice = 'bright';
-  speaker = { name: 'Navi', personality: friendly };
+  clock.now = 1_000_000;
+  savedUsage = null;
+  vi.mocked(appLog).mockClear();
+  speaker ={ name: 'Navi', personality: friendly };
   create = vi.fn(async () => { const s = new FakeVoiceSession(`test_${sessions.length + 1}`); vi.spyOn(s, 'onEvent'); sessions.push(s); return s; });
   _setVoiceSampleDepsForTesting({
     backend: () => fakeVoiceBackend(create),
@@ -51,6 +68,8 @@ beforeEach(() => {
     enabled: () => flags.enabled,
     disclosureAccepted: () => flags.disclosure,
     speaker: () => speaker,
+    now: () => clock.now,
+    usage: usageDeps(),
     setTimer: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
     clearTimer: (h) => { if (h) (h as { cleared: boolean }).cleared = true; },
   });
@@ -105,6 +124,7 @@ describe('Test this voice', () => {
     await playVoiceSample(OFFER);
     await stopVoiceSample();
     speaker = { name: 'Rosie', personality: { preset: 'concise', text: PERSONALITY_PRESET_TEXT.concise } };
+    clock.now += VOICE_SAMPLE_MIN_GAP_MS;
     await playVoiceSample(OFFER);
     expect(create.mock.calls[1][1].instructions).toContain("Hi, I'm Rosie.");
   });
@@ -127,6 +147,7 @@ describe('Test this voice', () => {
     await expect(playVoiceSample(OFFER)).rejects.toMatchObject({ code: 'busy' });
     expect(create).toHaveBeenCalledTimes(1);
     await stopVoiceSample();
+    clock.now += VOICE_SAMPLE_MIN_GAP_MS;
     await playVoiceSample(OFFER);
     expect(create).toHaveBeenCalledTimes(2);
   });
@@ -154,6 +175,7 @@ describe('Test this voice', () => {
     sessions[0].end('connection_lost');
     await vi.waitFor(() => expect(isVoiceSamplePlaying()).toBe(false));
     expect(timers[0].cleared).toBe(true);
+    clock.now += VOICE_SAMPLE_MIN_GAP_MS;
     await playVoiceSample(OFFER);
     await stopVoiceSample(started.sampleId);
     expect(isVoiceSamplePlaying()).toBe(true);
@@ -171,5 +193,71 @@ describe('Test this voice', () => {
     await expect(playVoiceSample(OFFER)).rejects.toThrow('attach failed');
     expect(sessions.at(-1)?.closeCalls).toBe(1);
     expect(isVoiceSamplePlaying()).toBe(false);
+  });
+
+  it('waits at least 3 seconds after a test ends before another can start', async () => {
+    expect(VOICE_SAMPLE_MIN_GAP_MS).toBeGreaterThanOrEqual(3_000);
+    await playVoiceSample(OFFER);
+    await stopVoiceSample();
+    clock.now += VOICE_SAMPLE_MIN_GAP_MS - 1;
+    await expect(playVoiceSample(OFFER)).rejects.toMatchObject({ code: 'busy' });
+    expect(create).toHaveBeenCalledTimes(1);
+    clock.now += 1;
+    await playVoiceSample(OFFER);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('a refusal before any session does not hold off the next test', async () => {
+    flags.call = true;
+    await expect(playVoiceSample(OFFER)).rejects.toMatchObject({ code: 'call_active' });
+    flags.call = false;
+    await playVoiceSample(OFFER);
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks for a call again after reading the speaker, and creates nothing if one started', async () => {
+    let reads = 0;
+    _setVoiceSampleDepsForTesting({
+      backend: () => fakeVoiceBackend(create),
+      callActive: () => ++reads > 1,
+      enabled: () => true,
+      disclosureAccepted: () => true,
+      speaker: () => speaker,
+      now: () => clock.now,
+    });
+    await expect(playVoiceSample(OFFER)).rejects.toMatchObject({ code: 'call_active' });
+    expect(reads).toBe(2);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("counts each test into today's voice usage, saved as soon as it ends", async () => {
+    await playVoiceSample(OFFER);
+    clock.now += 4_000;
+    // Main's own cap ends it: nothing awaited before the save.
+    void stopVoiceSample();
+    expect(savedUsage).toMatchObject({ activeSeconds: 4, standbySeconds: 0 });
+    clock.now += VOICE_SAMPLE_MIN_GAP_MS;
+    await playVoiceSample(OFFER);
+    clock.now += 2_500;
+    await stopVoiceSample();
+    expect(savedUsage).toMatchObject({ activeSeconds: 6.5, standbySeconds: 0 });
+  });
+
+  it('counts nothing for a test refused before any session', async () => {
+    flags.call = true;
+    await expect(playVoiceSample(OFFER)).rejects.toMatchObject({ code: 'call_active' });
+    expect(savedUsage).toBeNull();
+  });
+
+  it('logs each billed test: provider and voice at start, length at end, and no instructions or name', async () => {
+    await playVoiceSample(OFFER);
+    clock.now += 4_200;
+    await stopVoiceSample();
+    const lines = vi.mocked(appLog).mock.calls.filter(([, , msg]) => String(msg).startsWith('Voice test'));
+    expect(lines.map(([, level, msg, opts]) => [level, msg, opts])).toEqual([
+      ['info', 'Voice test started', { meta: { provider: 'test-voice', voice: 'bright' } }],
+      ['info', 'Voice test ended', { meta: { seconds: 4.2 } }],
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('Navi');
   });
 });

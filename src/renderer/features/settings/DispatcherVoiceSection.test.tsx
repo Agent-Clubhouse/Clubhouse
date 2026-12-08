@@ -43,7 +43,7 @@ function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
 
 /** A sample player that records what it was asked to do and plays nothing. */
 function fakeSampleDeps() {
-  const calls = { createPeer: 0, playSample: 0, stopSample: [] as string[] };
+  const calls = { createPeer: 0, playSample: 0, stopSample: [] as string[], endTimer: null as (() => void) | null };
   let resolvePlay: (v: unknown) => void = () => undefined;
   const deps = (): VoiceSampleDeps => ({
     createPeer: () => {
@@ -59,7 +59,7 @@ function fakeSampleDeps() {
     playSample: () => { calls.playSample++; return new Promise((r) => { resolvePlay = r as never; }) as never; },
     stopSample: async (id) => { calls.stopSample.push(id); },
     playRemote: () => undefined,
-    setTimer: () => 1,
+    setTimer: (fn) => { calls.endTimer = fn; return 1; },
     clearTimer: () => undefined,
   });
   return { calls, deps, answer: (v: unknown) => resolvePlay(v) };
@@ -91,6 +91,19 @@ describe('Usage today', () => {
     getUsage.mockResolvedValue(u);
     render(<DispatcherVoiceSection name="Navi" />);
     expect(await screen.findByTestId('voice-usage-today')).toHaveTextContent(text);
+  });
+
+  it('reads again once a voice test ends, after main has heard the stop', async () => {
+    const sample = fakeSampleDeps();
+    render(<DispatcherVoiceSection name="Navi" sampleDeps={sample.deps} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Test this voice' }));
+    await waitFor(() => expect(sample.calls.playSample).toBe(1));
+    sample.answer({ ok: true, sampleId: 'sample_1', answerSdp: 'v=0\r\nanswer', maxMs: 5_000 });
+    await screen.findByRole('button', { name: 'Playing…' });
+    getUsage.mockResolvedValue({ minutes: 0.08, dollars: 0.02 });
+    sample.calls.endTimer?.();
+    await waitFor(() => expect(screen.getByTestId('voice-usage-today')).toHaveTextContent('<1 min, about $0.02'));
+    expect(sample.calls.stopSample).toEqual(['sample_1']);
   });
 
   it('reads again when a call ends', async () => {
@@ -263,6 +276,23 @@ describe('DispatcherVoiceSection', () => {
     getSettings.mockResolvedValue(state);
     render(<DispatcherVoiceSection name="Navi" sampleDeps={fakeSampleDeps().deps} />);
     expect(await screen.findByRole('button', { name: 'Test this voice' })).toBeDisabled();
+  });
+
+  it('can be clicked with the microphone denied: a test only receives audio', async () => {
+    micStatus.mockResolvedValue({ clubhouse: 'refused', system: 'denied', platform: 'darwin' });
+    render(<DispatcherVoiceSection name="Navi" sampleDeps={fakeSampleDeps().deps} />);
+    await screen.findByTestId('voice-unavailable');
+    expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
+  });
+
+  it('cannot be clicked while a voice choice is saving', async () => {
+    let finish: (s: VoiceSettingsState) => void = () => undefined;
+    saveChoice.mockImplementation(() => new Promise((r) => { finish = r; }));
+    render(<DispatcherVoiceSection name="Navi" sampleDeps={fakeSampleDeps().deps} />);
+    fireEvent.click(await screen.findByRole('option', { name: /^pearl/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Test this voice' })).toBeDisabled());
+    finish(ready({}, { voice: 'pearl' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled());
   });
 
   it('shows main\'s refusal and stays clickable', async () => {
