@@ -500,7 +500,9 @@ describe('remote full Details host evidence', () => {
     await waitFor(() => expect(screen.getByTestId('details-setting-cli')).toHaveTextContent('Host CLI'));
     const count = read.mock.calls.length;
     view.rerender(<AgentDetails agent={agent} chat={{ ...chat, turnId: 'new-turn' }} />);
-    await vi.advanceTimersByTimeAsync(180);
+    // Settle hydration still in flight first, so any timer it leads to starts inside the window.
+    await act(async () => {});
+    await act(async () => { await vi.advanceTimersByTimeAsync(180); });
     expect(read).toHaveBeenCalledTimes(count);
     read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     act(() => { satellite(); satellite(); satellite(); });
