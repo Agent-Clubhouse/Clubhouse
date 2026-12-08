@@ -250,7 +250,7 @@ export const SETTINGS_CAPABILITY_INVENTORY = {
     {"file":"src/renderer/features/settings/HandoffSecretSettingsSection.tsx","sha256":"a1d190c70a4c50ce2c1413058027131781a84240c8c41d19cda2b0ffea615b0d"},
     {"file":"src/renderer/features/settings/HandoffTransferSettingsSection.tsx","sha256":"7baf0727f79a88e1a0ef4685a8d893a9894a419b37c0133904abddcd445fe40b"},
     {"file":"src/renderer/features/settings/HelperPresetsSection.tsx","sha256":"c96eb3bc15d9c1aa198b47d80f96203d8d6d977f26c85ce41a36a819afca9a2c"},
-    {"file":"src/renderer/features/settings/HelpersSettingsView.tsx","sha256":"a01440e902ac9c6a9265b08bf7de13f2b55b56238a2eae8ede8a9478e0b11e06"},
+    {"file":"src/renderer/features/settings/HelpersSettingsView.tsx","sha256":"ba986355486a5dbcaa1f6045a6a0509f1796335dcb11e7b83cf1a186c14c9e0c"},
     {"file":"src/renderer/features/settings/KeyboardShortcutsSettingsView.tsx","sha256":"470db432cfbd811e033e2324d95ea64f7a8380c228426b9a5d200c55040a0893"},
     {"file":"src/renderer/features/settings/LegacyDefaultsSection.tsx","sha256":"e603c27798bf26f0147160f6ae7edfa18f74eb44982a5ac61b0f2c38f913984d"},
     {"file":"src/renderer/features/settings/LinkedProjectsSection.tsx","sha256":"da23818b3f8f43fcc705c7b6ee536dd6467d7d71bede7473155e9cb09c1f6324"},
