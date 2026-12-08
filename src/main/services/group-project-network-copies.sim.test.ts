@@ -6,8 +6,9 @@
 import { describe, expect, it, vi } from 'vitest';
 // Keep first: registers the shared mocks before any other import loads.
 import {
-  A, B, as, down, linkFor, readSyncResponse, readWriteRequest, refusals, registerNetworkSimHooks, sharedProject, wire, type Machine,
+  A, B, as, down, linkFor, refusals, registerNetworkSimHooks, sharedProject, wire, type Machine,
 } from './__tests__/group-project-network-sim';
+import { readSyncResponse, readWriteRequest } from '../../shared/group-project-network';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
 import * as path from 'path';
