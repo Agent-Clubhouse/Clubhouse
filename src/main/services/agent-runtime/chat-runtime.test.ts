@@ -136,7 +136,8 @@ describe('generic coalesced submission ownership (#5187)', () => {
       assertLive();
       registerChatRuntime(runtime);
     } catch (error) {
-      try { await cleanup(); } finally { throw error; }
+      await cleanup();
+      throw error;
     }
     function gate() {
       let resolve!: () => void;
@@ -180,8 +181,8 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(driver.last.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: 'synthetic remote message' }], [{ type: 'text', text: notice }],
       ]);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: {} });
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.getState()).toBe('idle');
       // Stale generic debt by itself does not force causalPending or block this send.
@@ -223,7 +224,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       modes.push({ text, requested, actual });
       if (!nativeRunning) {
         nativeRunning = true;
-        driver.last.emit({ type: 'turn_started', turnId: `synthetic-native-${++nativeTurn}`, data: {} });
+        driver.last.emit({ type: 'turn_started', turnId: `synthetic-native-${++nativeTurn}`, data: { trigger: 'prompt' } });
       }
       const result = await send(content, actual);
       assertLive();
@@ -252,7 +253,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       restoreOnCleanup(() => drainSpy.mockRestore());
       activation.mockImplementationOnce(async () => { entered(); await held.wait(); return async () => {}; });
       nativeRunning = false;
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-1', data: {} });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-1', data: { stopReason: 'end_turn' } });
       await requireEntry(entry, drainSettlement, 'Queued remote drain', assertLive, cancelled);
       expect(runtime.getState()).toBe('idle');
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
@@ -269,7 +270,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       ]);
       expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
       nativeRunning = false;
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-2', data: {} });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-native-2', data: { stopReason: 'end_turn' } });
       await flush();
       const later = await withFederationInput({ ...remote, id: 'synthetic-later-remote' }, () => runtime.sendMessage('synthetic later input', {
         source: 'mcp', taskId: 'synthetic-later-task', submit: false, delivery: 'queued',
@@ -304,7 +305,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       assertLive();
       // Claude's send begins the idle turn itself, before returning. Its
       // later prompt write can join that turn without another start event.
-      if (driver.last.sent.length === 1) driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: {} });
+      if (driver.last.sent.length === 1) driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
       return actual;
     });
     restoreOnCleanup(() => sendSpy.mockRestore());
@@ -324,7 +325,7 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(driver.last.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: notice }], [{ type: 'text', text: 'synthetic remote message' }],
       ]);
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: {} });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.getState()).toBe('idle');
       // No intervening provider turn or unrelated turn-end wakes this input.
@@ -359,14 +360,14 @@ describe('generic coalesced submission ownership (#5187)', () => {
       await runtime.sendMessage('synthetic remote message', { source: 'mcp' });
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
       expect(driver.last.sent).toHaveLength(2);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: {} });
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-shared', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-shared', data: { stopReason: 'end_turn' } });
       await flush();
       // A real causal input, not a fabricated empty turn-end used to unstick the queue.
       await withFederationInput(remote, () => runtime.sendMessage('synthetic causal work', { source: 'mcp' }));
       expect(driver.last.sent).toHaveLength(3);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-causal', data: {} });
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-causal', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-causal', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-causal', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.getState()).toBe('idle');
       const result = await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } });
@@ -397,14 +398,14 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
       expect(driver.last.sent).toHaveLength(1);
       expect(runtime.getQueueState().queuedMessageIds).toHaveLength(1);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: {} });
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-remote-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-remote-turn', data: { stopReason: 'end_turn' } });
       await flush();
       expect(driver.last.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: 'synthetic tracked remote' }], [{ type: 'text', text: notice }],
       ]);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice-turn', data: {} });
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-notice-turn', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-notice-turn', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.hasPendingWork()).toBe(false);
       expect(await runtime.sendMessage('synthetic later input', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-action' } })).toMatchObject({ delivery: 'prompt' });
@@ -422,18 +423,18 @@ describe('generic coalesced submission ownership (#5187)', () => {
     try {
       await runtime.sendMessage('synthetic remote message', { source: 'mcp' });
       expect(await deliverHelperUpdate(runtime.agentId, notice)).toBe('delivered');
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-first', data: { trigger: 'prompt' } });
       await flush();
       expect(runtime.getTurnInputs('synthetic-first')).toHaveLength(1);
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first', data: {} });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-first', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.hasPendingWork()).toBe(true);
       expect(driver.last.sent).toHaveLength(2);
-      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-second', data: {} });
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-second', data: { trigger: 'prompt' } });
       await flush();
       expect(runtime.getTurnInputs('synthetic-second')).toHaveLength(1);
       expect(runtime.getTurnInputs('synthetic-second')[0].messageId).not.toBe(runtime.getTurnInputs('synthetic-first')[0].messageId);
-      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-second', data: {} });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-second', data: { stopReason: 'end_turn' } });
       await flush();
       expect(runtime.hasPendingWork()).toBe(false);
       expect(driver.last.sent.map((item) => item.content)).toEqual([
