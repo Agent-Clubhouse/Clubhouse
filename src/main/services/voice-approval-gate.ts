@@ -32,7 +32,7 @@ import { getAgentRuntime, listChatRuntimes } from './agent-runtime';
 import { ChatAgentRuntime, type PendingPermissionRequest } from './agent-runtime/chat-runtime';
 import { onChatEvent } from './agent-runtime/chat-event-bus';
 import { knownAgent } from './app-event-sources';
-import { getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
+import { dispatcherDisplayName, getDispatcherAgentId, getDispatcherChatAgentId } from './dispatcher/dispatcher-service';
 import { getSettings as getExperimentalSettings } from './experimental-settings';
 import { appLog } from './log-service';
 import { redactLiveText } from './voice/live-redaction';
@@ -265,17 +265,19 @@ function agentRoots(agentId: string): string[] {
   return [known?.worktreePath, known?.targetProjectPath, known?.projectPath].filter((p): p is string => typeof p === 'string' && p.length > 0);
 }
 
-/** Letters, digits, spaces and . ' - only: anything else in a name is not said. */
-const SPOKEN_NAME = /^[A-Za-z0-9 .'-]+$/;
+/** Letters, digits, spaces and apostrophes only: anything else in a name is not said. */
+const SPOKEN_NAME = /^[A-Za-z0-9 ']+$/;
 const SPOKEN_NAME_MAX = 32;
-/** Names that would read as the voice speaking of itself. */
-const SELF_LIKE_NAME = /^(i|me|my|mine|myself)$|^(i|my|me)[ ']/i;
+/** Words that would confuse an agent's name with the speaker or an agent role. */
+const SELF_LIKE_WORDS: ReadonlySet<string> = new Set(['i', 'me', 'my', 'mine', 'myself', 'we', 'us', 'our', 'helper', 'dispatcher']);
 
 /** An agent's name as it can be said; null when it can't be said as it is or reads like the voice itself. */
 function spokenName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const name = raw.replace(/\s+/g, ' ').trim();
-  if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name) || SELF_LIKE_NAME.test(name)) return null;
+  if (!name || name.length > SPOKEN_NAME_MAX || !SPOKEN_NAME.test(name)) return null;
+  const lowerName = name.toLowerCase();
+  if (lowerName === dispatcherDisplayName().toLowerCase() || lowerName.split(/[^A-Za-z0-9]+/).some((word) => SELF_LIKE_WORDS.has(word))) return null;
   if (redactSecretValues(name) !== name) return null;
   return name;
 }

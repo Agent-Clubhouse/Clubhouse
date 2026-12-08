@@ -7,6 +7,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const { unsafeNames } = vi.hoisted(() => ({
+  unsafeNames: [
+    'Hi. My helper Pip', 'My-helper Pip', 'Navi. My helper Pip', 'Ok. I', 'I.', 'I-', 'Myself Pip',
+    'Navi', 'nAvI', 'Pip. Should I allow it', 'Pip.Juno', 'Pip-Wren',
+    'Pip I', 'Pip me', 'Pip MY', 'Pip mine', 'Pip myself', 'Pip we', 'Pip us', 'Pip our',
+    'Pip helper', 'Pip dispatcher', "Pip'My",
+  ],
+}));
+
 vi.mock('./log-service', () => ({ appLog: vi.fn() }));
 vi.mock('./agent-runtime', () => ({ getAgentRuntime: () => undefined, listChatRuntimes: () => [] }));
 vi.mock('./app-event-sources', () => ({
@@ -23,6 +32,11 @@ vi.mock('./app-event-sources', () => ({
     'juno-helper': { name: 'Wren', parentAgentId: 'plain' },
     'injected-parent-helper': { name: 'Wren', parentAgentId: 'injected' },
     'injected-dispatcher-helper': { name: 'I', parentAgentId: 'controller' },
+    ...Object.fromEntries(unsafeNames.flatMap((name, index) => [
+      [`unsafe-${index}`, { name }],
+      [`unsafe-helper-${index}`, { name, parentAgentId: 'plain' }],
+      [`unsafe-parent-helper-${index}`, { name: 'Wren', parentAgentId: `unsafe-${index}` }],
+    ])),
   } as Record<string, { name: string; parentAgentId?: string; projectPath?: string }>)[id],
 }));
 vi.mock('./dispatcher/dispatcher-service', () => ({
@@ -202,6 +216,13 @@ describe('the question', () => {
     expect(ask('plain')).toBe('Juno wants to run npm test. Should I allow it?');
     expect(ask('juno-helper')).toBe("Juno's helper Wren wants to run npm test. Should I allow it?");
     expect(ask('injected-parent-helper')).toBe('Wren wants to run npm test. Should I allow it?');
+  });
+
+  it.each(unsafeNames.map((name, index) => [name, index] as const))('does not say the name %s', (_name, index) => {
+    const ask = (id: string): string => voiceApprovalQuestion(id, req('claude-code', 'Bash', { command: 'npm test' }));
+    expect(ask(`unsafe-${index}`)).toBe('An agent wants to run npm test. Should I allow it?');
+    expect(ask(`unsafe-helper-${index}`)).toBe('A helper of Juno wants to run npm test. Should I allow it?');
+    expect(ask(`unsafe-parent-helper-${index}`)).toBe('Wren wants to run npm test. Should I allow it?');
   });
 });
 
