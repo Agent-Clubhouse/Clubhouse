@@ -4,7 +4,9 @@
  * - send what the person said to the Dispatcher's chat agent, as an ordinary
  *   chat message with source 'voice' (the same runtime.sendMessage the
  *   composer uses, never 'user');
- * - write what the voice model said into that chat as a display-only notice;
+ * - write what the voice model said, and the person's words that went to
+ *   nobody, into that chat as display-only notices, and keep them as context
+ *   for the next message a person sends the chat (it sends nothing itself);
  * - say whether anything is waiting on a person (a permission or question in
  *   either Dispatcher agent, a grant request, a remote approval), and whether
  *   the Dispatcher asked it, without reading it;
@@ -47,8 +49,11 @@ export interface VoiceDispatcherPort {
   sendVoiceMessage(text: string): Promise<VoiceSendOutcome>;
   /**
    * Show voice talk in the Dispatcher chat: 'said' for what the voice model
-   * said, 'heard' for words of the person's that went to nobody. Display
-   * only: the agent never receives it.
+   * said, 'heard' for words of the person's that went to nobody. The notice
+   * is display only. The same words are kept, bounded and in memory, and go
+   * to the agent once as labelled context in front of the next message a
+   * person sends it (typed, spoken, from Annex); they start no turn and
+   * answer nothing.
    */
   addVoiceNote(kind: 'said' | 'heard', text: string): Promise<void>;
   /**
@@ -126,6 +131,8 @@ export function createDispatcherPort(): VoiceDispatcherPort {
     async addVoiceNote(kind, text) {
       const runtime = chatRuntime(getDispatcherChatAgentId());
       const said = kind === 'said';
+      // Kept for the next message a person sends the chat, as labelled context: a notice never reaches the agent.
+      runtime?.addVoiceTranscript?.(said ? 'voice' : 'person', text.slice(0, NOTE_MAX_CHARS));
       await runtime?.addNotice?.({
         level: 'info',
         code: said ? VOICE_NOTE_CODES.said : VOICE_NOTE_CODES.heard,

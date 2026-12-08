@@ -33,7 +33,10 @@
  * no call that answers anything.
  *
  * Both sides of the talk land in the Dispatcher chat: the person's delegated
- * words as their voice message, the rest as display-only notes.
+ * words as their voice message, the rest as display-only notes. The port
+ * also keeps those notes, bounded and in memory, as a labelled transcript the
+ * Dispatcher's agent gets once in front of the next message a person sends
+ * it (a delegation's words included), so it knows what was said on the call.
  */
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
@@ -267,6 +270,8 @@ export class VoiceDispatcherBridge {
     this.openTurns.clear();
     this.askedTurns.clear();
     this.coordinatorAsking = false;
+    // In the order spoken: the person's words came before the model's reply when heardComplete.
+    if (this.heardComplete) await this.flushHeard();
     await this.flushSaid();
     await this.flushHeard();
   }
@@ -277,9 +282,10 @@ export class VoiceDispatcherBridge {
       case 'transcript':
         if (event.speaker === 'person') {
           // The person starts again after the voice model spoke: earlier words
-          // that went to nobody are noted, and what the model said is noted.
-          if (this.said) void this.flushSaid();
+          // that went to nobody are noted, then what the model said, in the
+          // order they were spoken (the words came first when heardComplete).
           if (this.heardComplete) void this.flushHeard();
+          if (this.said) void this.flushSaid();
           this.heard += event.delta;
         } else {
           if (this.heard) this.heardComplete = true;
