@@ -1059,7 +1059,12 @@ export function createBridgeMock() {
       prepare: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
       getUsage: async () => ({ minutes: 0, dollars: 0 }),
       micStatus: async () => ({ clubhouse: 'none' as const, system: 'unknown' as const, platform: 'other' as const }),
+      getSettings: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
+      saveChoice: async () => ({ enabled: false, disclosureAccepted: false, provider: 'gpt-live', providers: [] }),
+      playSample: async () => ({ ok: false as const, code: 'off' as const, message: 'Voice is turned off in Experimental settings.' }),
+      stopSample: asyncNoop,
       onSessionEnded: () => () => {},
+      onModeChanged: () => () => {},
       onFlagChanged: () => () => {},
     },
     goobers: {

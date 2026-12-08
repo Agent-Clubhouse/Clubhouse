@@ -2,9 +2,9 @@
  * The session service over a backend that is not GPT-Live (the test voice
  * backend): it knows a backend only through the VoiceBackend interface.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const port = vi.hoisted(() => ({ available: vi.fn(() => true) }));
+const port = vi.hoisted(() => ({ available: vi.fn(() => true), displayName: vi.fn(() => 'Juniper') }));
 const live = vi.hoisted(() => ({ create: vi.fn() }));
 const bridges = vi.hoisted(() => [] as Array<{ stop: ReturnType<typeof vi.fn>; session: unknown; options: unknown }>);
 const gptLive = vi.hoisted(() => ({ create: vi.fn() }));
@@ -18,24 +18,33 @@ vi.mock('./dispatcher-bridge', () => ({
   },
 }));
 // GPT-Live is the build's backend; here it is only a spy, so nothing reaches it unless a test asks.
+// The saved voice choice, per provider id.
+const savedVoices = vi.hoisted(() => ({} as Record<string, string>));
 vi.mock('./voice-backends', async () => {
-  const { GPT_LIVE_DESCRIPTOR } = await import('../../../shared/voice');
-  return { selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }) };
+  const { GPT_LIVE_DESCRIPTOR, resolveVoice } = await import('../../../shared/voice');
+  return {
+    selectedVoiceBackend: () => ({ info: GPT_LIVE_DESCRIPTOR, create: gptLive.create }),
+    selectedVoice: (info: { id: string; voices: Array<{ id: string }>; defaultVoice: string }) => resolveVoice(info, savedVoices[info.id]),
+  };
 });
 const flags = vi.hoisted(() => ({ voice: true, disclosure: true }));
 vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => flags.voice }));
 vi.mock('./disclosure', () => ({ isVoiceDisclosureAccepted: () => flags.disclosure }));
+const order = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('./voice-preview', () => ({ stopVoiceSample: vi.fn(async () => { order.calls.push('stopVoiceSample'); }) }));
 
 import { GPT_LIVE_DESCRIPTOR, VOICE_STANDBY_END_MINUTES, type VoiceBackendEnd } from '../../../shared/voice';
 import { localDay, type VoiceDayUsage } from './usage';
+import { CALL_GREETING_INSTRUCTION } from './voice-greeting';
 import {
   VoiceServiceError, _setVoiceBackendForTesting, _setVoiceUsageDepsForTesting, getVoiceUsageToday, isVoiceSessionActive, onVoiceSessionEnded,
-  onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
+  onVoiceSessionMode, onVoiceSettingsChanged, startVoiceSession, stopVoiceSession, voiceInstructions,
 } from './voice-session-service';
+import { onVoiceCallLog, type VoiceCallLog } from './voice-call-log';
 import { FAKE_ANNOUNCING_VOICE_INFO, FAKE_CANCELLING_VOICE_INFO, FAKE_VOICE_INFO, FakeVoiceSession, fakeVoiceBackend } from './__tests__/fake-voice-backend';
 
 const OFFER = { transport: 'webrtc', offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n' };
-const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS };
+const CREATE_OPTIONS = { instructions: voiceInstructions(FAKE_VOICE_INFO, 'Juniper'), idleTimeoutS: FAKE_VOICE_INFO.standbyAfterS, voice: FAKE_VOICE_INFO.defaultVoice };
 const START_MS = new Date(2026, 11, 7, 12, 0, 0).getTime();
 
 /** A clock, timers and an in-memory usage store for the meter. */
@@ -76,6 +85,8 @@ beforeEach(async () => {
   await stopVoiceSession();
   _setVoiceBackendForTesting(fakeVoiceBackend(live.create));
   port.available.mockReturnValue(true);
+  port.displayName.mockReturnValue('Juniper');
+  for (const id of Object.keys(savedVoices)) delete savedVoices[id];
   flags.voice = true;
   flags.disclosure = true;
   live.create.mockReset();
@@ -104,6 +115,13 @@ describe('startVoiceSession', () => {
     expect(live.create.mock.calls[0]).toEqual([OFFER, CREATE_OPTIONS]);
   });
 
+  it('stops any voice test before it creates the call session', async () => {
+    order.calls.length = 0;
+    live.create.mockImplementationOnce(async () => { order.calls.push('create'); return fakeSession(); });
+    await startVoiceSession(OFFER);
+    expect(order.calls).toEqual(['stopVoiceSample', 'create']);
+  });
+
   it('passes a renderer object through as an invalid offer, never as settings', async () => {
     live.create.mockResolvedValue(fakeSession());
     const smuggled = { sdp: OFFER, baseUrl: 'http://127.0.0.1:1', deps: { baseUrl: 'http://evil' } };
@@ -122,8 +140,40 @@ describe('startVoiceSession', () => {
     expect(instructions).toContain('You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person.');
     expect(idleTimeoutS).toBe(FAKE_VOICE_INFO.standbyAfterS);
     // The rules are the same for every backend: only the delegation wording differs.
-    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR).replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
+    expect(voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper').replace(GPT_LIVE_DESCRIPTOR.delegationInstruction, ''))
       .toBe(instructions.replace(FAKE_VOICE_INFO.delegationInstruction, ''));
+  });
+
+  it("speaks as itself by its configured name, in the first person, delegates everything but small talk, and never claims what it didn't get", async () => {
+    port.displayName.mockReturnValue('Juniper  Bell\n');
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions).toBe([
+      'You are Juniper Bell. You run coding agents in Clubhouse for the person you are talking with, and you are speaking with them by voice.',
+      'If they ask who you are, say you are Juniper Bell, and you run their coding agents in Clubhouse.',
+      'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
+      FAKE_VOICE_INFO.delegationInstruction,
+      'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
+      'While it runs, say only "Checking." or "Hold on."',
+      'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
+      'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
+      'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
+      'Never pass on a slash command; those are typed.',
+      'Keep replies short and plain. Never read out code, file paths or option lists.',
+      'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+      'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
+      'Avoid repeated acknowledgments.',
+      'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
+      CALL_GREETING_INSTRUCTION,
+    ].join(' '));
+    // Never the live-prompting template's default.
+    expect(instructions).not.toMatch(/moderate backchannel/i);
+    expect(instructions).not.toMatch(/Navi/);
+  });
+
+  it('leaves the name out when it is blank', () => {
+    expect(voiceInstructions(FAKE_VOICE_INFO, '  ')).toMatch(/^You run coding agents in Clubhouse for the person/);
   });
 
   it('hands the bridge the backend session itself, and never calls GPT-Live while another backend is set', async () => {
@@ -142,7 +192,8 @@ describe('startVoiceSession', () => {
     _setVoiceBackendForTesting({ info, create: live.create });
     live.create.mockResolvedValue(fakeSession());
     await startVoiceSession(OFFER);
-    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech });
+    // And the call as its log names it, so the transcript header can point at the call's memory page.
+    expect(bridges[0].options).toEqual({ supportsAnnounce, supportsCancelSpeech, call: { callId: 'live_1', startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) } });
   });
 
   it('GPT-Live can neither announce nor stop speech from main', () => {
@@ -156,8 +207,20 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     expect(live.create).not.toHaveBeenCalled();
     expect(gptLive.create.mock.calls[0]).toEqual([
-      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS },
+      OFFER, { instructions: voiceInstructions(GPT_LIVE_DESCRIPTOR, 'Juniper'), idleTimeoutS: GPT_LIVE_DESCRIPTOR.standbyAfterS, voice: 'marin' },
     ]);
+  });
+
+  it('starts the call with the voice chosen for that provider, and its default for one no longer offered', async () => {
+    savedVoices['test-voice'] = 'bright';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[0][1]).toMatchObject({ voice: 'bright' });
+    await stopVoiceSession();
+    savedVoices['test-voice'] = 'retired';
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create.mock.calls[1][1]).toMatchObject({ voice: 'plain' });
   });
 
   it('refuses when the Dispatcher is off, before any request', async () => {
@@ -199,6 +262,39 @@ describe('startVoiceSession', () => {
     await startVoiceSession(OFFER);
     backendEnds('expired');
     expect(isVoiceSessionActive()).toBe(false);
+  });
+});
+
+describe('active and standby, for the call screen', () => {
+  it('tells listeners each mode with the session id, and nothing once the session has ended', async () => {
+    const heard: unknown[] = [];
+    const off = onVoiceSessionMode((changed) => heard.push(changed));
+    try {
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      setMode('standby');
+      setMode('active');
+      expect(heard).toEqual([{ sessionId: 'live_1', mode: 'standby' }, { sessionId: 'live_1', mode: 'active' }]);
+      backendEnds('expired');
+      setMode('standby');
+      expect(heard).toHaveLength(2);
+    } finally { off(); }
+  });
+
+  it('says nothing after Stop either, and a listener that throws leaves the call going', async () => {
+    const heard: unknown[] = [];
+    const offBad = onVoiceSessionMode(() => { throw new Error('boom'); });
+    const off = onVoiceSessionMode((changed) => heard.push(changed));
+    try {
+      live.create.mockResolvedValue(fakeSession());
+      await startVoiceSession(OFFER);
+      setMode('standby');
+      expect(heard).toEqual([{ sessionId: 'live_1', mode: 'standby' }]);
+      expect(isVoiceSessionActive()).toBe(true);
+      await stopVoiceSession();
+      setMode('active');
+      expect(heard).toHaveLength(1);
+    } finally { offBad(); off(); }
   });
 });
 
@@ -317,6 +413,23 @@ describe('disclosure and limits', () => {
     off();
   });
 
+  it('asks for the greeting once per call: in the instructions it is created with, and not again on resume from standby', async () => {
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    const { instructions } = live.create.mock.calls[0][1] as { instructions: string };
+    expect(instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+    expect(instructions.endsWith(CALL_GREETING_INSTRUCTION)).toBe(true);
+    setMode('standby');
+    advance(5_000);
+    setMode('active');
+    expect(live.create).toHaveBeenCalledTimes(1);
+    await stopVoiceSession();
+    live.create.mockResolvedValue(fakeSession());
+    await startVoiceSession(OFFER);
+    expect(live.create).toHaveBeenCalledTimes(2);
+    expect((live.create.mock.calls[1][1] as { instructions: string }).instructions.split(CALL_GREETING_INSTRUCTION)).toHaveLength(2);
+  });
+
   it('counts standby at its own rate and ends a call left in standby with idle', async () => {
     const standbyEndMs = VOICE_STANDBY_END_MINUTES * 60_000;
     live.create.mockResolvedValue(fakeSession());
@@ -385,5 +498,51 @@ describe('a session that ends before start answers', () => {
     expect(ends).toEqual([{ sessionId: 'live_1', reason: 'connection_lost' }]);
     expect(clock.timers.filter((t) => t.live)).toHaveLength(0);
     off();
+  });
+});
+
+describe('the call log at the end of a session', () => {
+  let logs: VoiceCallLog[];
+  let off: () => void;
+
+  beforeEach(() => {
+    logs = [];
+    off = onVoiceCallLog((log) => logs.push(log));
+  });
+  afterEach(() => off());
+
+  it('hands on what both sides said once the call ends, however it ends', async () => {
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.speechStarted();
+    session.hear('Is the build green?');
+    session.say('Yes, it passed.');
+    await stopVoiceSession();
+    expect(isVoiceSessionActive()).toBe(false);
+    // Handed on a later tick: the end path does no work for it.
+    expect(logs).toHaveLength(0);
+    await vi.waitFor(() => expect(logs).toHaveLength(1));
+    expect(logs[0]).toMatchObject({ callId: 'live_1', endReason: 'stopped' });
+    expect(logs[0].turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:Is the build green?', 'voice:Yes, it passed.']);
+
+    const second = fakeSession();
+    live.create.mockResolvedValue(second);
+    await startVoiceSession(OFFER);
+    second.hear('Still there?');
+    backendEnds('expired');
+    await vi.waitFor(() => expect(logs).toHaveLength(2));
+    expect(logs[1].endReason).toBe('expired');
+  });
+
+  it('hands on nothing when the voice flag is off', async () => {
+    flags.voice = false;
+    const session = fakeSession();
+    live.create.mockResolvedValue(session);
+    await startVoiceSession(OFFER);
+    session.hear('Anything?');
+    await stopVoiceSession();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(logs).toEqual([]);
   });
 });

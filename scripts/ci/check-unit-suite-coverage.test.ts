@@ -247,12 +247,15 @@ describe('Windows unit shard selection and inventory fixture (#4526)', () => {
     expect(producerKeys).toContain('io:src/main/services/handoff-git-receive.git.test.ts');
   });
 
-  it('classifies exactly the twelve reviewed real-socket suites into io once each and keeps them in the Windows pool (#4526)', () => {
+  it('classifies exactly the fifteen reviewed real-socket suites into io once each and keeps them in the Windows pool (#4526)', () => {
     const reviewed = [
+      'src/main/services/annex-server-agent-display.test.ts',
       'src/main/services/annex-server-controller-terminals.test.ts',
       'src/main/services/annex-server-group-project.test.ts',
+      'src/main/services/annex-server-host-operations.test.ts',
       'src/main/services/annex-server-management-parity-routes.test.ts',
       'src/main/services/annex-server-parity-routes.test.ts',
+      'src/main/services/annex-server-snapshot-content.test.ts',
       'src/main/services/annex-server-snapshot-frames.test.ts',
       'src/main/services/cli-endpoint.test.ts',
       'src/main/services/clubhouse-mcp/bridge-env-auth.test.ts',
