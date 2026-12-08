@@ -1901,6 +1901,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         freeAgentMode: true,
         requestedAccess: 'auto',
       });
+      _resetProviderQuotaForTesting();
       modelLists.set('antigravity-cli', live([['default', []]]));
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
@@ -1966,6 +1967,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         freeAgentMode: false,
         requestedAccess: 'bypass',
       });
+      _resetProviderQuotaForTesting();
       modelLists.set('antigravity-cli', live([['default', []]]));
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
@@ -2045,6 +2047,8 @@ describe('start_helper cli "auto" (#2671)', () => {
         freeAgentMode: true,
         requestedAccess: 'auto',
       });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
       modelLists.set('antigravity-cli', live([['default', []]]));
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
@@ -2060,6 +2064,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         return policy;
       });
       mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
       const wakePromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Concurrent edit' });
       await probeEntered;
       agents.set('helper_h', {
@@ -2071,6 +2076,14 @@ describe('start_helper cli "auto" (#2671)', () => {
       releaseProbe();
       const wokeConcurrent = parse(await wakePromise);
       expect(wokeConcurrent.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
       expect(wokeConcurrent).toMatchObject({ access: 'standard', accessLevel: 'plan', accessProvenance: 'launched' });
       expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({ access: 'plan', freeAgentMode: false }));
 
@@ -2147,6 +2160,8 @@ describe('start_helper cli "auto" (#2671)', () => {
         freeAgentMode: true,
         requestedAccess: 'auto',
       });
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
       modelLists.set('antigravity-cli', live([['default', []]]));
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
@@ -2199,6 +2214,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         requestedAccess: 'bypass',
         sandbox: 'workspace-write',
       });
+      vi.mocked(appLog).mockClear();
       const outcome = await rerouteAutoHelperOnWake({
         helperPath: PROJECT,
         helper: structuredClone(agents.get('helper_h')!),
@@ -2206,6 +2222,14 @@ describe('start_helper cli "auto" (#2671)', () => {
         parent: agents.get('orch')!,
       });
       expect(outcome).toEqual({ rerouted: false });
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'execution_policy_incompatible' }),
+        }),
+      );
       expect(agents.get('helper_h')?.orchestrator).toBe('codex-cli');
     } finally { agyQuota = null; }
   });
@@ -2284,6 +2308,8 @@ describe('start_helper cli "auto" (#2671)', () => {
       await _settleHelperStartsForTesting();
       running.delete('helper_h');
 
+      const { appLog } = await import('../../log-service');
+      _resetProviderQuotaForTesting();
       modelLists.set('antigravity-cli', live([['default', []]]));
       agyQuota = { kind: 'windows', windows: [{ name: 'agy_bucket', group: 'Models', bucket: 'Weekly', window: 'weekly', usedPercent: 10, resetsAt: now + 86400_000, asOf: now }] };
       await noteProviderFailure('claude-code', 'quota');
@@ -2301,6 +2327,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         return policy;
       });
       mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
       const wakePolicyPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Policy race' });
       await probeEntered;
       agents.set('helper_h', {
@@ -2311,6 +2338,14 @@ describe('start_helper cli "auto" (#2671)', () => {
       releaseProbe();
       const wokePolicy = parse(await wakePolicyPromise);
       expect(wokePolicy.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
       expect(agents.get('helper_h')).toMatchObject({
         orchestrator: 'claude-code',
         sandbox: 'workspace-write',
@@ -2332,6 +2367,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         return policy;
       });
       mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
       const wakeModelPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Model race' });
       await probeEntered;
       agents.set('helper_h', {
@@ -2342,6 +2378,14 @@ describe('start_helper cli "auto" (#2671)', () => {
       releaseProbe();
       const wokeModel = parse(await wakeModelPromise);
       expect(wokeModel.rerouted).toBeUndefined();
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
       expect(mockSpawnAgent).toHaveBeenCalledWith(expect.objectContaining({
         orchestrator: 'claude-code',
         model: 'haiku',
@@ -2382,6 +2426,7 @@ describe('start_helper cli "auto" (#2671)', () => {
         return policy;
       });
       mockSpawnAgent.mockClear();
+      vi.mocked(appLog).mockClear();
       const wakeReparentPromise = callTool('orch', 'wake_helper', { helper: 'helper_h', message: 'Reparent race' });
       await probeEntered;
       agents.set('helper_h', {
@@ -2392,6 +2437,14 @@ describe('start_helper cli "auto" (#2671)', () => {
       const wokeReparent = await wakeReparentPromise;
       expect(wokeReparent.isError).toBe(true);
       expect(wokeReparent.content[0].text).toContain('no longer your helper');
+      expect(vi.mocked(appLog)).toHaveBeenCalledWith(
+        'core:mcp',
+        'warn',
+        'Auto helper wake re-routing failed; falling back to saved choice',
+        expect.objectContaining({
+          meta: expect.objectContaining({ helperId: 'helper_h', reason: 'stale_helper_state' }),
+        }),
+      );
       expect(mockSpawnAgent).not.toHaveBeenCalled();
       expect(agents.get('helper_h')?.orchestrator).toBe('claude-code');
     } finally { agyQuota = null; }
