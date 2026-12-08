@@ -107,9 +107,12 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
 - **No repeats after the final text.** A delta after the final text, or a second final text, is dropped. A final text is passed on only when no words came as deltas. Empty deltas don't count as words.
 - **Repeats before the final text.**
   - **With an `event_id`.** When a delta carries `event_id` (optional on every server event in the SDK; not in the reference's tables for these events), a delta repeating an id already seen for that transcript is dropped and logged once, without its words. The same words under a new id are kept: words said twice are not repeats. Text is never compared to drop a delta.
-  - **Without an `event_id`.** There is no identity, so a repeated delta can't be told from words said twice. It is passed on, and the only guarantee is the final-text check below.
+  - **Without an `event_id`.** There is no identity, so a repeated delta can't be told from words said twice. It is passed on. The final-text check below is the only protection the adapter offers, and it acts only after the fact.
 - **The final text must agree with the deltas.** When a transcript's words came as deltas, its final text must equal what the deltas said, ignoring surrounding space.
-  - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`). Their words feed requests, and a request waiting on them is never delivered.
+  - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`), and a request waiting on them is never delivered.
+    - **Deltas already sent are not recalled.** Every person delta is passed on as it arrives, before the final text, and the adapter can't take one back.
+    - **The end is the only signal.** When the final text disagrees, the call ending is the only signal. It may come after a listener has already acted on the deltas.
+    - **What this guarantees.** Only that no request goes out on words the final text contradicts. It doesn't guarantee that anyone reading the transcript saw words the final text agrees with (checklist item 6).
   - **The voice's words.** These are only shown, so a difference is logged once and the call goes on.
   - **No words in logs.** The difference is never logged with the words.
 - **Bad frames end the call** (`other`, logged by kind):
@@ -129,9 +132,9 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
 | Transcripts remembered per call | 4096 |
 | Transcripts streaming at once (deltas in, no final text) | 64. A transcript's deltas and event ids are forgotten once its final text is in. |
 | Event ids per streaming transcript | 4096 |
-| Words per streaming transcript | 16 KiB |
+| Words per streaming transcript | 16 KiB. At most, the streaming tables hold 64 × 4096 event ids of up to 128 characters (about 33 MB), plus 64 × 16 KiB of words. They are emptied as each transcript's final text arrives. |
 | Events held between create and attach | 64 |
-| Finished responses remembered per call, with the calls each listed | 1024 |
+| Finished responses remembered per call, with the calls each listed | 1024. The lists reuse the call records' own id strings, so they hold at most 256 distinct ids (one per call record), however many responses list them. |
 | Frame size | 1 MiB (ws `maxPayload` on the control socket; checked again on the data channel). |
 
 ### Failures
@@ -241,6 +244,9 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
    - **Not proof of the asking words.** The adapter's "waits for the words" holds only for words it has already seen pending. It is not authoritative utterance-to-tool correlation.
    - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, must not authorize approval or consent, or count as that request's words for either.
    - **Required before enabling.** The bridge and consent arbiter must enforce this before Azure is enabled.
+   - **Final text before any yes.** The consent arbiter must not confirm a spoken yes until that transcript's final text has arrived and agrees with the deltas it heard, and it must drop any pending yes when the session ends.
+     - **Why.** The adapter passes person deltas on as they stream and can't recall them. When the final text disagrees it can only end the call, which may come after the arbiter's confirmation grace.
+     - **The alternative.** Hold person deltas in the adapter until the final text, so only agreed words are ever passed on. That is the owner's choice: it gives up streaming the person's words.
 7. **Keep it disabled until then.** Azure stays unregistered and `create()` refuses `not_supported` without a port. The existing GPT-Live and phone work stays independent of it.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)

@@ -1023,15 +1023,20 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
     // Never forget a response to make room: the call ends first, so none can be reused.
     if (this.responses.size >= RESPONSES_MAX) { this.overflow('responses'); return; }
-    this.responses.set(responseId, { status, listed: new Set(calls.map((call) => call.callId)) });
+    // Each listed id is the call record's own string, so all responses together hold at most
+    // CALLS_MAX distinct ids, however many list them.
+    const listed = new Set<string>();
+    this.responses.set(responseId, { status, listed });
     for (const call of calls) {
       if (call.name !== AZURE_DELEGATION_TOOL) { this.refuse(null, 'unknown name'); return; }
       const known = this.calls.get(call.callId);
+      if (known) listed.add(known.id);
       if (known && (known.listed || known.stage !== 'correlating')) continue;
       // A call in a response that didn't complete, or listed as not itself completed, is withheld for
       // good, even if its arguments come later.
       const record = known ?? this.admit(call.callId, status === 'completed' && call.finished ? 'correlating' : 'done');
       if (!record) return;
+      listed.add(record.id);
       if (record.stage === 'done') continue;
       // A call the response lists as not itself completed is withheld like an unfinished response.
       const callStatus: ResponseStatus = status === 'completed' && !call.finished ? 'incomplete' : status;
