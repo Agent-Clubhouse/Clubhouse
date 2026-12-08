@@ -77,8 +77,8 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     // Hidden from assistive tech: the screen owns the call's announcements.
     expect(ring()).toHaveAttribute('aria-hidden', 'true');
     expect(within(ring()).getByRole('status', { hidden: true })).toHaveTextContent('Voice call: listening');
-    // Desktop size: it may grow to 22rem and shrinks with the window.
-    expect(ring()).toHaveClass('w-full', 'max-w-[22rem]');
+    // Desktop stage: full call-pane width, transparent, height clamped to the viewport.
+    expect(ring()).toHaveClass('w-full', 'h-[clamp(13rem,42vh,25rem)]');
   });
 
   it('follows the remote voice, read only through an analyser connected to nothing else', () => {
@@ -115,9 +115,9 @@ describe('the ring (the cosmic indicator, #5173)', () => {
     expect(indicator()).toHaveAttribute('data-muted', 'true');
   });
 
-  it('is idle while connecting', () => {
+  it('gathers dust while connecting', () => {
     show({ status: 'connecting' });
-    expect(indicator()).toHaveAttribute('data-state', 'idle');
+    expect(indicator()).toHaveAttribute('data-state', 'connecting');
   });
 
   it('shows no mute after the call ended', () => {

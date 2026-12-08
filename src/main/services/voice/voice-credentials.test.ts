@@ -16,8 +16,10 @@ vi.mock('../experimental-settings', () => ({ getSettings: vi.fn(() => h.flags) }
 
 import { getShellEnvironment, readLoginShellEnvironmentUncached } from '../../util/shell';
 import { appLog } from '../log-service';
-import { VOICE_DISPATCHER_FLAG, isVoiceKeyStatus } from '../../../shared/voice';
-import { VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyStatus, resolveVoiceKey } from './voice-credentials';
+import { VOICE_DISPATCHER_FLAG, VOICE_REMOTE_CALLS_FLAG, isVoiceKeyStatus } from '../../../shared/voice';
+import {
+  VoiceApiKey, _resetVoiceKeyForTesting, checkVoiceKeyAgain, getVoiceKeyStatus, isRemoteVoiceCallsAllowed, resolveVoiceKey,
+} from './voice-credentials';
 
 // Fake values only. Nothing here is, or looks up, a real key.
 const ENV_KEY = 'sk-test-ENVSENTINEL-000000000000000000';
@@ -42,6 +44,16 @@ describe('with the flag off', () => {
     expect(resolveVoiceKey()).toBeNull();
     expect(getShellEnvironment).not.toHaveBeenCalled();
     expect(readLoginShellEnvironmentUncached).not.toHaveBeenCalled();
+  });
+});
+
+describe('"Allow calls from paired devices"', () => {
+  it('is off unless turned on, and counts only with voice on', () => {
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
+    h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_REMOTE_CALLS_FLAG]: true };
+    expect(isRemoteVoiceCallsAllowed()).toBe(true);
+    h.flags = { [VOICE_REMOTE_CALLS_FLAG]: true };
+    expect(isRemoteVoiceCallsAllowed()).toBe(false);
   });
 });
 

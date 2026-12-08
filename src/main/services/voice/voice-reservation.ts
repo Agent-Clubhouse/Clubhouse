@@ -6,6 +6,11 @@ export function isVoiceCallReserved(): boolean {
   return call !== null;
 }
 
+/** A voice sample is playing, starting or still draining. */
+export function isVoiceSampleReserved(): boolean {
+  return sample !== null;
+}
+
 /** Calls take priority over an existing sample, which the caller must drain. */
 export function reserveVoiceCall(): (() => void) | null {
   if (call) return null;

@@ -78,7 +78,7 @@ import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
 import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
-import { isSlashMessage, takesVoiceTranscript, VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VoiceCallTranscript, voiceTranscriptBlocks, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
+import { isSlashMessage, takesVoiceTranscript, VoiceCallContextQueue, voiceCallBlocks, type VoiceCallContext } from './voice-call-transcript';
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -191,7 +191,7 @@ interface QueuedMessage {
   /** The system prompt, for a driver that can't pass it natively, sent ahead of the first message. */
   preamble: ContentBlock[];
   /** Voice call transcript lines sent as context ahead of this message (voice-call-transcript.ts). Never displayed. */
-  voiceContext?: VoiceTranscriptLine[];
+  voiceContext?: VoiceCallContext[];
   actionQueue?: RuntimeActionQueue;
   expiresAt?: number;
 }
@@ -300,7 +300,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   /** Open questions that went to the parent orchestrator rather than the user, as asked. */
   private readonly routedQuestions = new Map<string, ChatEventDataMap['question']>();
   /** Voice call talk the agent never received, for the next person's message. In memory only. */
-  private readonly voiceTranscript = new VoiceCallTranscript();
+  private readonly voiceTranscript = new VoiceCallContextQueue();
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private lastActivityAt: number | null = null;
   private sleptAfterMs: number | undefined;
@@ -1146,7 +1146,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
 
     // The transcript reaches only the model; the chat shows and saves the person's own words.
-    const outgoing = this.withSystemPrompt(voiceContext.length ? [...voiceTranscriptBlocks(voiceContext), ...blocks] : blocks, caps);
+    const outgoing = this.withSystemPrompt(voiceContext.length ? [...voiceCallBlocks(voiceContext), ...blocks] : blocks, caps);
 
     this.clearIdleTimer();
     if (wanted === 'prompt') await this.runBeforePrompt();
@@ -1449,7 +1449,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
-        const voiceContext = next.voiceContext?.length ? voiceTranscriptBlocks(next.voiceContext) : [];
+        const voiceContext = next.voiceContext?.length ? voiceCallBlocks(next.voiceContext) : [];
         const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
         for (const context of federation) context?.accepted(delivered);
         this.settleQueued(next, 'delivered');
@@ -1577,26 +1577,21 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   /**
-   * Keep a line of voice call talk the agent never received as a message, for
+   * Keep a call-end summary and transcript pointer for
    * the next message from a person (voice-call-transcript.ts). Sends nothing
    * and starts no turn. In memory only.
    */
-  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string, callPage?: string): void {
-    if (this.ended) return;
-    // Never cut silently: past the safety cap the context says so where it happened, and the person is told here.
-    if (this.voiceTranscript.add(speaker, text, callPage)) {
-      // telemetry-exempt: a notice that can't be written leaves the context's own line in place.
-      void this.addNotice({ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }).catch((): void => undefined);
-    }
+  addVoiceCallContext(call: VoiceCallContext, updateOnly = false): void {
+    if (!this.ended) this.voiceTranscript.add(call, updateOnly);
   }
 
   /**
-   * The pending voice call transcript for this message, now taken, or nothing:
+   * The pending voice call references for this message, now taken, or nothing:
    * only a person's message carries it, never a slash command (the driver
    * reads the command from the start of the text), and never while the agent
    * waits on a permission or question, so it can't be read as their answer.
    */
-  private takeVoiceContext(messageSource: MessageSource, blocks: readonly ContentBlock[]): VoiceTranscriptLine[] {
+  private takeVoiceContext(messageSource: MessageSource, blocks: readonly ContentBlock[]): VoiceCallContext[] {
     if (!this.voiceTranscript.size || !takesVoiceTranscript(messageSource) || isSlashMessage(blocks)) return [];
     if (this.questions.size > 0 || [...this.permissions.values()].some((p) => !p.settled)) return [];
     return this.voiceTranscript.take();

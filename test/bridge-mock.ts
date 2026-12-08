@@ -1068,6 +1068,13 @@ export function createBridgeMock() {
       onTranscriptChanged: () => () => {},
       onFlagChanged: () => () => {},
     },
+    voiceRemote: {
+      start: async () => ({ ok: false as const, code: 'off' as const }),
+      availability: async () => ({ ok: false as const, code: 'off' as const }),
+      stop: asyncNoop,
+      restart: async () => ({ ok: false as const, code: 'session_gone' as const }),
+      onEvent: () => () => {},
+    },
     goobers: {
       getState: async () => null,
       validateRoot: async () => ({ ok: false }),
