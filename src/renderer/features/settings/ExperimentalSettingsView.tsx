@@ -31,7 +31,7 @@ export const EXPERIMENTAL_FEATURES: Array<{
   {
     id: VOICE_DISPATCHER_FLAG,
     label: 'Voice with the Dispatcher',
-    description: 'Early groundwork for talking with the Dispatcher by voice through OpenAI. For now it only shows whether OPENAI_API_KEY is set in your environment; nothing listens or sends audio yet.',
+    description: 'Experimental. Talk with the Dispatcher by voice through OpenAI, using OPENAI_API_KEY from your environment. Your audio and conversation are sent to OpenAI, and the microphone is used only during a call.',
   },
 ];
 
