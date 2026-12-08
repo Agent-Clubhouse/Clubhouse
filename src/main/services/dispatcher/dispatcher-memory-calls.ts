@@ -1,0 +1,398 @@
+/**
+ * Voice call logs: a memory kind for what was said on a voice call with the
+ * Dispatcher. One page per call under `memory/calls/`:
+ *
+ *   Kind: voice call log
+ *   Call: <session id>
+ *   Started / Ended: ISO 8601
+ *   End reason: <why it ended>
+ *   Summary: written | pending | unavailable
+ *   Summary attempts: <n>
+ *   Retain: keep | retire
+ *   Parts: <n>
+ *
+ *   ## Summary      a few hundred characters that name the call; the index entry
+ *   ## Transcript   both speakers, timestamped, already redacted; text only
+ *
+ * A long transcript continues on `calls/<stem>-part<N>.md` pages so every page
+ * stays readable through read_memory. The timeline gets one line per call with
+ * the summary and a link to the page, so the summary works as the pointer and
+ * the page as the raw log.
+ *
+ * Retention is the controller's, like the rest of memory: there is no timer.
+ * Upkeep lists call pages nobody read among the neglected pages; the
+ * controller keeps, merges or retires them, and a page set to
+ * `Retain: retire` is moved into `memory/archive/calls/` by upkeep.
+ *
+ * Nothing here holds audio: every field is text.
+ */
+import * as fsp from 'fs/promises';
+import * as path from 'path';
+import { memoryPaths, memorySlug, memoryWrite, readIfExists, relativeMemoryPage, ensureMemoryLayout } from './dispatcher-memory';
+import { appendTimeline } from './dispatcher-memory-timeline';
+import { MAX_MEMORY_PAGE_CHARS } from './dispatcher-memory-reader';
+
+export const CALLS_DIR = 'calls';
+export const CALL_LOG_KIND = 'voice call log';
+const CALL_PART_KIND = 'voice call log part';
+/** Room left on each page for its header and headings. */
+const TRANSCRIPT_CHARS_PER_PAGE = MAX_MEMORY_PAGE_CHARS - 4_000;
+/** A summary is a pointer, not a copy: a few hundred characters. */
+export const CALL_SUMMARY_MAX_CHARS = 600;
+/** Upkeep stops asking for a summary after this many failed tries; the transcript stays. */
+export const CALL_SUMMARY_MAX_ATTEMPTS = 5;
+export const CALL_SUMMARY_PENDING_TEXT = 'Summary pending: Clubhouse will write it at the next memory upkeep. Read the transcript below for what was said.';
+export const CALL_SUMMARY_UNAVAILABLE_TEXT = 'No summary could be written. Read the transcript below for what was said.';
+/** Marks a timeline line whose summary is still to come. */
+export const CALL_TIMELINE_PENDING = '(summary pending)';
+
+export type CallSpeaker = 'person' | 'voice';
+export type CallSummaryState = 'written' | 'pending' | 'unavailable';
+
+export interface CallTurn {
+  speaker: CallSpeaker;
+  /** ISO 8601. */
+  at: string;
+  text: string;
+}
+
+/** A finished call, already redacted. Text only. */
+export interface CallLog {
+  callId: string;
+  startedAt: string;
+  endedAt: string;
+  endReason: string;
+  turns: CallTurn[];
+}
+
+export interface CallLogHeader {
+  callId: string;
+  startedAt: string;
+  endedAt: string;
+  endReason: string;
+  summary: CallSummaryState;
+  attempts: number;
+  retain: 'keep' | 'retire';
+  parts: number;
+}
+
+export interface CallLogPage {
+  header: CallLogHeader;
+  /** Unknown header lines, kept as written. */
+  extraHeaders: string[];
+  summaryText: string;
+  /** Everything after `## Transcript`, as written. */
+  transcript: string;
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** `calls/<YYYY-MM-DD-HHMM>-<call>.md`, by the call's local start time. */
+export function callLogPage(log: Pick<CallLog, 'callId' | 'startedAt'>): string {
+  const at = new Date(log.startedAt);
+  const stamp = Number.isFinite(at.getTime())
+    ? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}`
+    : 'undated';
+  return `${CALLS_DIR}/${memorySlug(`${stamp}-${log.callId}`)}.md`;
+}
+
+function partPage(page: string, part: number): string {
+  return `${page.slice(0, -3)}-part${part}.md`;
+}
+
+function speakerLabel(speaker: CallSpeaker): string {
+  return speaker === 'person' ? 'Person' : 'Voice';
+}
+
+/** One line per turn, its breaks folded so a turn can't open a heading. */
+export function renderTranscriptLines(turns: CallTurn[]): string[] {
+  return turns
+    .map((t) => ({ ...t, text: t.text.replace(/\s*\n\s*/g, ' ').trim() }))
+    .filter((t) => t.text)
+    .map((t) => `- [${t.at}] ${speakerLabel(t.speaker)}: ${t.text}`);
+}
+
+/** Lines split into page-sized chunks; a single overlong line is cut into pieces. */
+function chunkLines(lines: string[], budget: number): string[][] {
+  const chunks: string[][] = [[]];
+  let used = 0;
+  for (const whole of lines) {
+    const pieces: string[] = [];
+    for (let i = 0; i < whole.length; i += budget) pieces.push(whole.slice(i, i + budget));
+    for (const line of pieces.length ? pieces : ['']) {
+      if (used + line.length + 1 > budget && chunks[chunks.length - 1].length) {
+        chunks.push([]);
+        used = 0;
+      }
+      chunks[chunks.length - 1].push(line);
+      used += line.length + 1;
+    }
+  }
+  return chunks;
+}
+
+function durationText(log: Pick<CallLog, 'startedAt' | 'endedAt'>): string {
+  const ms = Date.parse(log.endedAt) - Date.parse(log.startedAt);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const min = Math.round(ms / 60_000);
+  return min < 1 ? 'under a minute' : `${min} min`;
+}
+
+export function callTitle(log: Pick<CallLog, 'startedAt' | 'endedAt'>): string {
+  const at = new Date(log.startedAt);
+  const when = Number.isFinite(at.getTime())
+    ? `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`
+    : 'undated';
+  const length = durationText(log);
+  return `Voice call ${when}${length ? ` (${length})` : ''}`;
+}
+
+/** A single header value can't break the header. */
+function headerValue(value: string): string {
+  return value.replace(/\s*\n\s*/g, ' ').trim();
+}
+
+export function renderCallLogPage(title: string, page: CallLogPage): string {
+  const h = page.header;
+  const lines = [
+    `Kind: ${CALL_LOG_KIND}`,
+    `Call: ${headerValue(h.callId)}`,
+    `Started: ${headerValue(h.startedAt)}`,
+    `Ended: ${headerValue(h.endedAt)}`,
+    `End reason: ${headerValue(h.endReason)}`,
+    `Summary: ${h.summary}`,
+    `Summary attempts: ${h.attempts}`,
+    `Retain: ${h.retain}`,
+    `Parts: ${h.parts}`,
+    ...page.extraHeaders,
+  ];
+  return `${lines.join('\n')}\n\n# ${title}\n\n## Summary\n\n${page.summaryText.trim()}\n\n## Transcript\n\n${page.transcript.trim()}\n`;
+}
+
+const KNOWN_HEADERS = ['Kind', 'Call', 'Started', 'Ended', 'End reason', 'Summary', 'Summary attempts', 'Retain', 'Parts'];
+
+/** A call page, or null when the text isn't one. Hand edits to the body are kept. */
+export function parseCallLogPage(text: string): (CallLogPage & { title: string }) | null {
+  const at = text.indexOf('\n\n');
+  if (at < 0) return null;
+  const headers = new Map<string, string>();
+  const extraHeaders: string[] = [];
+  for (const line of text.slice(0, at).split('\n')) {
+    const match = /^([^:]+):[ \t]*(.*)$/.exec(line);
+    if (match && KNOWN_HEADERS.includes(match[1])) headers.set(match[1], match[2].trim());
+    else extraHeaders.push(line);
+  }
+  if (headers.get('Kind') !== CALL_LOG_KIND) return null;
+  const body = text.slice(at + 2);
+  const title = /^# (.*)$/m.exec(body)?.[1]?.trim() ?? 'Voice call';
+  const summaryAt = body.search(/^## Summary[ \t]*$/m);
+  const transcriptAt = body.search(/^## Transcript[ \t]*$/m);
+  const summaryText = summaryAt >= 0
+    ? body.slice(summaryAt, transcriptAt > summaryAt ? transcriptAt : undefined).replace(/^## Summary[ \t]*\n?/, '').trim()
+    : '';
+  const transcript = transcriptAt >= 0 ? body.slice(transcriptAt).replace(/^## Transcript[ \t]*\n?/, '').trim() : '';
+  const state = headers.get('Summary');
+  const attempts = Number(headers.get('Summary attempts') ?? '0');
+  const parts = Number(headers.get('Parts') ?? '1');
+  return {
+    title,
+    header: {
+      callId: headers.get('Call') ?? '',
+      startedAt: headers.get('Started') ?? '',
+      endedAt: headers.get('Ended') ?? '',
+      endReason: headers.get('End reason') ?? '',
+      summary: state === 'written' || state === 'unavailable' ? state : 'pending',
+      attempts: Number.isInteger(attempts) && attempts >= 0 ? attempts : 0,
+      retain: headers.get('Retain')?.toLowerCase() === 'retire' ? 'retire' : 'keep',
+      parts: Number.isInteger(parts) && parts >= 1 ? parts : 1,
+    },
+    extraHeaders,
+    summaryText,
+    transcript,
+  };
+}
+
+/** A summary as it is kept: one paragraph, at most CALL_SUMMARY_MAX_CHARS. */
+export function boundCallSummary(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > CALL_SUMMARY_MAX_CHARS ? `${flat.slice(0, CALL_SUMMARY_MAX_CHARS - 1).trimEnd()}…` : flat;
+}
+
+function timelineText(title: string, summary: string | null): string {
+  return summary ? `${title}: ${summary}` : `${title} ${CALL_TIMELINE_PENDING}`;
+}
+
+export interface WriteCallLogResult {
+  page: string;
+  parts: string[];
+}
+
+/**
+ * Store a finished call: its page (and parts), then its timeline line. A
+ * summary given here is written at once; without one the page says the
+ * summary is pending and upkeep asks again.
+ */
+export async function writeCallLog(log: CallLog, summary: string | null, root?: string): Promise<WriteCallLogResult> {
+  const paths = await ensureMemoryLayout(root);
+  const page = callLogPage(log);
+  const chunks = chunkLines(renderTranscriptLines(log.turns), TRANSCRIPT_CHARS_PER_PAGE);
+  const title = callTitle(log);
+  const parts: string[] = [];
+  for (let i = 1; i < chunks.length; i++) {
+    const part = partPage(page, i + 1);
+    parts.push(part);
+    const text = [
+      `Kind: ${CALL_PART_KIND}`,
+      `Call: ${headerValue(log.callId)}`,
+      `Part: ${i + 1} of ${chunks.length}`,
+      '',
+      `# ${title}, part ${i + 1}`,
+      '',
+      `Summary and part 1: [${path.posix.basename(page)}](${path.posix.basename(page)})`,
+      '',
+      '## Transcript',
+      '',
+      chunks[i].join('\n'),
+      '',
+    ].join('\n');
+    await memoryWrite(part, text, 'voice call log', paths.root);
+  }
+  const more = parts.length
+    ? `\n\nThe transcript continues on ${parts.map((p) => `[${path.posix.basename(p)}](${path.posix.basename(p)})`).join(', ')}.`
+    : '';
+  const bounded = summary ? boundCallSummary(summary) : null;
+  const text = renderCallLogPage(title, {
+    header: {
+      callId: log.callId,
+      startedAt: log.startedAt,
+      endedAt: log.endedAt,
+      endReason: log.endReason,
+      summary: bounded ? 'written' : 'pending',
+      // Counted when a try's outcome is recorded (recordCallSummary).
+      attempts: 0,
+      retain: 'keep',
+      parts: chunks.length,
+    },
+    extraHeaders: [],
+    summaryText: bounded ?? CALL_SUMMARY_PENDING_TEXT,
+    transcript: `${chunks[0].join('\n') || '_Nothing was said._'}${more}`,
+  });
+  await memoryWrite(page, text, 'voice call log', paths.root);
+  const ended = new Date(log.endedAt);
+  await appendTimeline({
+    at: Number.isFinite(ended.getTime()) ? ended : new Date(),
+    text: timelineText(title, bounded),
+    transcript: `../${page}`,
+  }, paths.root);
+  return { page, parts };
+}
+
+/** A call page's whole transcript, its parts included, for a summary retry. */
+export async function readCallTranscript(page: string, root?: string): Promise<{ log: CallLogPage & { title: string }; transcript: string } | null> {
+  const base = memoryPaths(root).root;
+  const text = await readIfExists(path.join(base, page));
+  const log = text === null ? null : parseCallLogPage(text);
+  if (!log) return null;
+  const pieces = [log.transcript.replace(/\n\nThe transcript continues on [^\n]*$/, '')];
+  for (let part = 2; part <= log.header.parts; part++) {
+    const partText = await readIfExists(path.join(base, partPage(page, part)));
+    const at = partText?.search(/^## Transcript[ \t]*$/m) ?? -1;
+    if (partText && at >= 0) pieces.push(partText.slice(at).replace(/^## Transcript[ \t]*\n?/, '').trim());
+  }
+  return { log, transcript: pieces.join('\n') };
+}
+
+/** Call pages in memory (not archived), parts excluded. */
+export async function listCallLogPages(root?: string): Promise<string[]> {
+  const dir = path.join(memoryPaths(root).root, CALLS_DIR);
+  let names: string[];
+  try {
+    names = await fsp.readdir(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  }
+  return names.filter((n) => n.endsWith('.md') && !/-part\d+\.md$/.test(n)).sort().map((n) => `${CALLS_DIR}/${n}`);
+}
+
+/** Call pages whose summary is still pending, oldest first. */
+export async function pendingCallSummaries(root?: string): Promise<string[]> {
+  const base = memoryPaths(root).root;
+  const out: string[] = [];
+  for (const page of await listCallLogPages(root)) {
+    const log = parseCallLogPage((await readIfExists(path.join(base, page))) ?? '');
+    if (log?.header.summary === 'pending' && log.header.retain === 'keep') out.push(page);
+  }
+  return out;
+}
+
+/** Call pages the controller set to `Retain: retire`, with their parts. */
+export async function retiredCallLogs(root?: string): Promise<Array<{ page: string; parts: string[] }>> {
+  const base = memoryPaths(root).root;
+  const out: Array<{ page: string; parts: string[] }> = [];
+  for (const page of await listCallLogPages(root)) {
+    const log = parseCallLogPage((await readIfExists(path.join(base, page))) ?? '');
+    if (log?.header.retain !== 'retire') continue;
+    const parts: string[] = [];
+    for (let part = 2; part <= log.header.parts; part++) {
+      const candidate = partPage(page, part);
+      if ((await readIfExists(path.join(base, candidate))) !== null) parts.push(candidate);
+    }
+    out.push({ page, parts });
+  }
+  return out;
+}
+
+/**
+ * Record the outcome of a summary try on a pending page: the summary, or one
+ * more failed attempt (unavailable after CALL_SUMMARY_MAX_ATTEMPTS). Returns
+ * the new state, or null when the page is gone or no longer pending.
+ */
+export async function recordCallSummary(page: string, summary: string | null, root?: string): Promise<CallSummaryState | null> {
+  const base = memoryPaths(root).root;
+  // Set inside the write callback; cast so the later checks aren't narrowed to null.
+  let state = null as CallSummaryState | null;
+  let title = '';
+  const bounded = summary ? boundCallSummary(summary) : null;
+  // Retired or forgotten while the helper ran: never bring the page back.
+  if ((await readIfExists(path.join(base, page))) === null) return null;
+  await memoryWrite(page, (previous) => {
+    const log = previous === null ? null : parseCallLogPage(previous);
+    if (!log || log.header.summary !== 'pending') return previous ?? '';
+    title = log.title;
+    const attempts = log.header.attempts + 1;
+    state = bounded ? 'written' : attempts >= CALL_SUMMARY_MAX_ATTEMPTS ? 'unavailable' : 'pending';
+    return renderCallLogPage(log.title, {
+      ...log,
+      header: { ...log.header, summary: state, attempts },
+      summaryText: bounded ?? (state === 'unavailable' ? CALL_SUMMARY_UNAVAILABLE_TEXT : log.summaryText),
+    });
+  }, 'voice call summary', base);
+  if (state === 'written' && bounded) await updateTimelineSummary(page, title, bounded, base);
+  return state;
+}
+
+/** Replace a pending timeline line for the call with its summary, wherever the line has rolled to. */
+async function updateTimelineSummary(page: string, title: string, summary: string, root: string): Promise<void> {
+  const dir = memoryPaths(root).timeline;
+  let names: string[];
+  try {
+    names = await fsp.readdir(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
+  const link = `](../${page})`;
+  const pending = timelineText(title, null);
+  for (const name of names.filter((n) => n.endsWith('.md'))) {
+    const file = path.join(dir, name);
+    const text = await readIfExists(file);
+    if (!text?.includes(link) || !text.includes(pending)) continue;
+    await memoryWrite(relativeMemoryPage(file, root), (current) => (current ?? '')
+      .split('\n')
+      .map((line) => (line.includes(link) && line.includes(pending) ? line.replace(pending, timelineText(title, summary)) : line))
+      .join('\n'), 'voice call summary', root);
+  }
+}

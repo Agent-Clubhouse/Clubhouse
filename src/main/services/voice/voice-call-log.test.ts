@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../log-service', () => ({ appLog: vi.fn() }));
+vi.mock('./voice-credentials', () => ({ isVoiceEnabled: () => false }));
+
+import {
+  CallTranscriptRecorder,
+  _setVoiceCallLogDepsForTesting,
+  followCall,
+  onVoiceCallLog,
+  type VoiceCallLog,
+} from './voice-call-log';
+import type { VoiceEvent } from './backend';
+
+const FAKE_KEY = 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefgh';
+
+let got: VoiceCallLog[];
+let off: () => void;
+
+beforeEach(() => {
+  got = [];
+  off = onVoiceCallLog((log) => got.push(log));
+  _setVoiceCallLogDepsForTesting({ enabled: () => true, now: () => new Date('2026-12-07T14:00:00Z') });
+});
+afterEach(() => {
+  off();
+  _setVoiceCallLogDepsForTesting(null);
+});
+
+describe('the recorder', () => {
+  it('groups deltas into turns by speaker and starts a new turn when the person speaks again', () => {
+    const recorder = new CallTranscriptRecorder('c');
+    recorder.onEvent({ type: 'speech_started' });
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Hel' });
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'lo.' });
+    recorder.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Hi.' });
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'One.' });
+    recorder.onEvent({ type: 'speech_started' });
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Two.' });
+    recorder.onEvent({ type: 'mode', mode: 'standby' });
+    recorder.onEvent({ type: 'delegation', id: 'd1' });
+    const log = recorder.end('idle')!;
+    expect(log.turns.map((t) => `${t.speaker}:${t.text}`)).toEqual(['person:Hello.', 'voice:Hi.', 'person:One.', 'person:Two.']);
+    expect(log).toMatchObject({ callId: 'c', startedAt: '2026-12-07T14:00:00.000Z', endedAt: '2026-12-07T14:00:00.000Z', endReason: 'idle' });
+    expect(recorder.end('stopped')).toBeNull();
+  });
+
+  it('keeps text only: audio-like fields on events are dropped', () => {
+    const recorder = new CallTranscriptRecorder('c');
+    const audio = Buffer.from('AUDIO-BYTES');
+    recorder.onEvent({ type: 'transcript', speaker: 'person', delta: 'Hello.', audio } as unknown as VoiceEvent);
+    recorder.onEvent({ type: 'audio', data: audio } as unknown as VoiceEvent);
+    const log = recorder.end('stopped')!;
+    expect(JSON.stringify(log)).not.toContain('AUDIO');
+    for (const turn of log.turns) expect(Object.keys(turn).sort()).toEqual(['at', 'speaker', 'text']);
+  });
+});
+
+describe('followCall', () => {
+  it('hands the listeners the call once it ends, redacted, with a key split across deltas caught', () => {
+    const follow = followCall('voice_1');
+    follow.onEvent({ type: 'transcript', speaker: 'person', delta: `key ${FAKE_KEY.slice(0, 20)}` });
+    follow.onEvent({ type: 'transcript', speaker: 'person', delta: `${FAKE_KEY.slice(20)} and Authorization: Bearer abc123secretvalue456` });
+    follow.onEvent({ type: 'transcript', speaker: 'voice', delta: 'Noted.' });
+    follow.onEnded('stopped');
+    follow.onEnded('stopped');
+    expect(got).toHaveLength(1);
+    const text = JSON.stringify(got[0]);
+    expect(text).not.toContain(FAKE_KEY);
+    expect(text).not.toContain('abc123secretvalue456');
+    expect(got[0].turns.map((t) => t.speaker)).toEqual(['person', 'voice']);
+    expect(got[0].endReason).toBe('stopped');
+  });
+
+  it('hands on nothing while the flag is off, or when it went off during the call', () => {
+    _setVoiceCallLogDepsForTesting({ enabled: () => false });
+    const offAtStart = followCall('voice_off');
+    offAtStart.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
+    offAtStart.onEnded('stopped');
+
+    let on = true;
+    _setVoiceCallLogDepsForTesting({ enabled: () => on });
+    const offDuring = followCall('voice_off_during');
+    offDuring.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
+    on = false;
+    offDuring.onEnded('turned_off');
+    expect(got).toEqual([]);
+  });
+
+  it('hands on nothing for a call where nothing was said', () => {
+    const follow = followCall('voice_silent');
+    follow.onEnded('stopped');
+    expect(got).toEqual([]);
+  });
+
+  it('a failing listener never reaches the caller', () => {
+    const offBad = onVoiceCallLog(() => { throw new Error('boom'); });
+    const follow = followCall('voice_2');
+    follow.onEvent({ type: 'transcript', speaker: 'person', delta: 'hi' });
+    expect(() => follow.onEnded('stopped')).not.toThrow();
+    expect(got).toHaveLength(1);
+    offBad();
+  });
+});
