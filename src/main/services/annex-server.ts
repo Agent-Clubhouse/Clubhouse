@@ -626,8 +626,16 @@ function sendVoiceAnswer(res: http.ServerResponse, answer: VoiceHttpAnswer): voi
  */
 function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
   const handler = async (ctx: AnnexRouteContext, match: RegExpMatchArray): Promise<void> => {
+    // A refused start is logged by its code and status only: no device, body or session.
+    const startRefused = (status: number, code: unknown): void => {
+      if (kind === 'start') appLog('core:annex', 'info', 'Voice start refused', { meta: { status, code: typeof code === 'string' ? code : 'unknown' } });
+    };
+    const refusedWith = (answer: VoiceHttpAnswer): VoiceHttpAnswer => {
+      startRefused(answer.status, (answer.body as { code?: unknown } | null)?.code);
+      return answer;
+    };
     const caller = voiceAdmissions.callerFor(ctx.principal, pairingIncarnationNow(ctx.principal.fingerprint));
-    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
+    if (!caller) { ctx.req.resume(); sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
     const admitted = voiceAdmissions.fence(caller, () => !isRefusal(ctx.reauthorize()));
     // The answer is published only while this admission holds, and over a reverse connection only while
     // its publication witness does too: both are checked in the writer, with nothing awaited before the write.
@@ -638,25 +646,29 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
       let raw: string;
       try { raw = (await readCappedBody(ctx.req, VOICE_BODY_MAX_BYTES)).toString(); } catch (err) {
         if (isBodyTooLarge(err)) {
+          startRefused(413, 'too_large');
           if (!ctx.res.headersSent && !ctx.res.destroyed && !ctx.res.writableEnded) sendJsonAndDrain(ctx.req, ctx.res, 413, { error: 'too_large', maxBytes: VOICE_BODY_MAX_BYTES });
           return;
         }
-        sendVoiceAnswer(ctx.res, badRequestAnswer()); return;
+        sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return;
       }
       const recheck = ctx.reauthorize();
-      if (isRefusal(recheck)) { sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
-      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, badRequestAnswer()); return; }
+      if (isRefusal(recheck)) { startRefused(recheck.status, recheck.error); sendJson(ctx.res, recheck.status, { error: recheck.error, message: recheck.message }); return; }
+      try { body = JSON.parse(raw); } catch { sendVoiceAnswer(ctx.res, refusedWith(badRequestAnswer())); return; }
     } else {
       ctx.req.resume();
     }
     const broker = await loadVoiceBroker();
     // The body and the first load can take a while: the admission is checked again before the broker is asked,
     // and once more before its answer goes out.
-    if (!admitted()) { sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
+    if (!admitted()) { sendVoiceAnswer(ctx.res, refusedWith(notPairedAnswer())); return; }
     const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
+    if (answer.status !== 200) refusedWith(answer);
     // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
-    // ended) is hung up here: the caller never got its id.
-    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind);
+    // ended) is hung up here: the caller never got its id. A 200 answer replaced by a refusal at the
+    // write (the admission or publication witness ended) is logged as that refusal, once.
+    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind,
+      answer.status === 200 ? startRefused : undefined);
     if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
   };
   // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the

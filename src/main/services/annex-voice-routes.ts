@@ -66,7 +66,13 @@ interface VoiceAnswerResponse {
  * publication witness) is checked once more immediately before the body is written; if it fails, the
  * body is withheld and 403 authorization_revoked goes out. Returns whether the answer was written.
  */
-export function writeVoiceAnswer(res: VoiceAnswerResponse, answer: VoiceHttpAnswer, assertCurrent: () => void): boolean {
+export function writeVoiceAnswer(
+  res: VoiceAnswerResponse,
+  answer: VoiceHttpAnswer,
+  assertCurrent: () => void,
+  /** Told the status and code when a refusal goes out instead of the answer (for a log line; never the body). */
+  onRefused?: (status: number, code: string) => void,
+): boolean {
   if (res.writableEnded || res.destroyed) return false;
   let current = true;
   try { assertCurrent(); } catch { current = false; }
@@ -79,12 +85,13 @@ export function writeVoiceAnswer(res: VoiceAnswerResponse, answer: VoiceHttpAnsw
     res.setHeader('Content-Type', 'application/json');
     if (out.retryAfter !== undefined) res.setHeader('Retry-After', String(out.retryAfter));
   }
-  if (!current) { res.end(serialized); return false; }
+  if (!current) { res.end(serialized); onRefused?.(out.status, 'not_paired'); return false; }
   try { assertCurrent(); } catch {
     // telemetry-exempt: a retired admission or publication witness; never log the body or the raw failure.
     if (res.destroyed) return false;
     res.statusCode = 403;
     res.end('{"error":"authorization_revoked"}');
+    onRefused?.(403, 'authorization_revoked');
     return false;
   }
   if (res.destroyed) return false;
@@ -105,8 +112,9 @@ export async function publishVoiceAnswer(
   broker: () => AnnexVoiceBroker,
   caller: VoiceBrokerCaller,
   kind: VoiceRouteKind,
+  onRefused?: (status: number, code: string) => void,
 ): Promise<{ written: boolean; abandoned: boolean }> {
-  if (writeVoiceAnswer(res, answer, assertCurrent)) return { written: true, abandoned: false };
+  if (writeVoiceAnswer(res, answer, assertCurrent, onRefused)) return { written: true, abandoned: false };
   return { written: false, abandoned: await abandonUnpublishedStart(broker, caller, kind, answer) };
 }
 
