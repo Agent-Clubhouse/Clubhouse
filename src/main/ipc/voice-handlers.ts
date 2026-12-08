@@ -362,6 +362,9 @@ export function registerVoiceHandlers(): void {
     async (event): Promise<VoicePrepareResult> => {
       if (!isVoiceEnabled()) return { ok: false, code: 'off', message: 'Voice is turned off in Experimental settings.' };
       const { context, requiresDataChannel } = await resolveCurrentContext();
+      if (context && !context.intendedHost) {
+        return { ok: false, code: 'off', message: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting Azure Voice Live.' };
+      }
       const { isVoiceDisclosureAccepted } = await voiceDisclosure();
       if (!isVoiceDisclosureAccepted(context)) {
         return { ok: false, code: 'disclosure', message: 'Read and accept how voice works before starting it.' };
@@ -410,12 +413,16 @@ export function registerVoiceHandlers(): void {
     IPC.VOICE.GET_DISCLOSURE_PROMPT,
   ));
   // Accepts optional consent binding { provider, version, noticeHash, intendedHost, session }.
-  // No-op when Voice is turned off (#5222). Refuses stale/mismatched bindings without writing.
+  // No-op when Voice is turned off (#5222). Non-GPT-Live providers REQUIRE a valid matching binding;
+  // unbound or stale/mismatched acceptances are refused and write nothing.
   ipcMain.handle(IPC.VOICE.ACCEPT_DISCLOSURE, withHostSender(
     async (_event, rawBinding?: unknown): Promise<void> => {
       if (!isVoiceEnabled()) return;
       const { context } = await resolveCurrentContext();
       const disc = await voiceDisclosure();
+      if (context && context.provider !== 'gpt-live' && rawBinding === undefined) {
+        throw new Error('Voice disclosure binding is required for this provider.');
+      }
       if (rawBinding !== undefined) {
         if (!isVoiceDisclosureBinding(rawBinding)) {
           throw new Error('Voice disclosure binding was invalid.');

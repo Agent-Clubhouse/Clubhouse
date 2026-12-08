@@ -1,8 +1,8 @@
-# Azure Voice Live voice backend (experimental, not wired, fails closed)
+# Azure Voice Live voice backend (experimental, behind `voiceAzureLive`)
 
-`src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
+`src/main/services/voice/azure-voice-live-backend.ts` adds Azure Voice Live as a `VoiceBackend` (#5080, originally #5194). It is for people whose accounts are Microsoft or Copilot only. The Dispatcher keeps running on its CLI, and the voice comes from the person's own Azure subscription, billed by Azure. Azure Voice Live is a cloud service, so it works the same on macOS, Windows and Linux.
 
-This module is **not registered or wired**, and it **fails closed**. `create()` refuses with `not_supported` until the owner of the voice backends supplies the renderer's data channel. The section "What it needs from its owner" below describes that channel. The `not_supported` refusal comes before any credential is fetched or any connection is opened. Without the data channel, a call would get no transcripts and could send no answers, so the adapter never starts one.
+`src/main/services/voice/azure-voice-wiring.ts` wires this backend behind its own preview-only experimental flag (`voiceAzureLive`, off by default, requiring `voiceDispatcher` too) and `src/main/services/voice/voice-data-port.ts` supplies the per-call desktop WebRTC data channel. The adapter itself still **fails closed**: `create()` refuses with `not_supported` before any credential is fetched or any connection is opened whenever no per-call data port is supplied (including paired-device / phone v1 calls, which remain unavailable in this preview). The wiring exposes only two voices from the adapter's catalog: `en-US-AvaNeural` (default) and `en-US-Harper:MAI-Voice-2-Flash`.
 
 ## Microsoft's catalog vs. what this adapter supports
 
@@ -202,14 +202,19 @@ Each of these is owned outside this adapter, so none is changed here.
    - `src/main/ipc/voice-handlers.ts` passes on only `LiveSessionError` and `VoiceServiceError` codes. An `AzureVoiceLiveError` would reach the renderer as `failed`.
    - `not_supported`, `not_attached` and `bad_delegation` are not in `VOICE_START_ERROR_CODES`, so the owner needs to map them.
 
-## Setup steps for the person, once wired
+## Setup steps for the person
 
-1. **Create a resource.** Create a Microsoft Foundry resource (kind `AIServices`) and note its endpoint, `https://<name>.services.ai.azure.com/`. Voice Live needs no deployment: the model is chosen with `model=`. Check that your region offers Voice Live ([regions](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=voice-live)).
-2. **Choose a model.** Use one from the overview's table, for example `gpt-realtime` or `gpt-realtime-mini`. The model sets the price tier.
-   - Don't use `azure-realtime`. It speaks only in its own `azure-realtime-native` voices.
-3. **Sign in or use a key.** Choose one:
-   - **Microsoft Entra.** Assign yourself **Cognitive Services User** and **Foundry User** on the resource, then run `az login`. The token's scope is `https://ai.azure.com/.default`.
-   - **Resource key.** Use the resource's key.
+1. **Create a resource.** Create a Microsoft Foundry resource (kind `AIServices`) and note its custom-subdomain `https://` endpoint, `https://<your-resource>.services.ai.azure.com/`. Voice Live needs no deployment: Clubhouse uses `model=gpt-realtime` at `/voice-live/realtime/calls?api-version=2026-07-15&model=gpt-realtime`. Check that your region offers Voice Live ([regions](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions?tabs=voice-live)).
+2. **Assign role & sign in with Microsoft Entra (no API keys).**
+   - Assign yourself **Cognitive Services User** (and **Foundry User** if required by your resource RBAC) on the resource.
+   - Install the Azure CLI (`az`) and run `az login` in your terminal.
+   - Clubhouse acquires a bearer token strictly in main via CLI v2:
+     `az account get-access-token --scope https://ai.azure.com/.default --output json`
+     (single fixed scope `https://ai.azure.com/.default`, resolved through Clubhouse's CLI PATH/login-shell helpers, with no API-key fallback anywhere).
+3. **Enable and configure in Clubhouse.**
+   - In **Settings > Experimental**, turn on both **Voice with the Dispatcher** (`voiceDispatcher`) and **Azure Voice Live** (`voiceAzureLive`).
+   - In **Settings > Dispatcher > Voice**, choose **Azure Voice Live**, enter your `https://<your-resource>.services.ai.azure.com` Foundry resource endpoint, save it, and review/accept the Azure Voice Live disclosure.
+   - Paired-device (phone) calls are not available for Azure Voice Live in this preview.
 
 ## How it handles the credential
 
@@ -219,46 +224,28 @@ Each of these is owned outside this adapter, so none is changed here.
 - **Nothing leaks.** No credential, provider error text, SDP or audio reaches an event, a log line or an error.
 - **No other access.** The module reads no environment, runs no `az`, makes no fetch, and imports no approval, consent or Dispatcher module.
 
-## Owner checklist before this backend is registered
+## Owner checklist (status in Clubhouse enablement)
 
-Every item below belongs to the owner of the voice backends, the renderer and IPC. None can be done in this adapter's four files, and the adapter stays unregistered and failing closed until each is in place and reviewed.
-
-1. **One call per port, bound to its sender.**
-   - Bind each port to the window and webContents that made the offer, a per-call id, and a session generation that changes whenever a call starts.
-   - Bind it to the media of the offer it was made for. A port must never be reused for another call or window.
-   - Ignore any frame or callback carrying a stale generation, or coming from another sender or a reloaded window. Never pass it on.
-2. **Ingress limits and backpressure.** These are the flow-control points under item 1 of "What it needs from its owner": a frame cap before IPC, bounded in-flight frames that close rather than drop, `send()` that throws on backpressure, in-order delivery, and nothing after close.
-3. **Real teardown.** When the call ends (`close()` on the port, a closed window, a reload or a crash), the renderer must:
-   - stop every microphone track;
-   - close the peer connection and the data channel;
-   - release the port.
-
-   Verify this on the devices, not only in mocks. The adapter's `close()` stops relaying and closes the control socket; it can't stop the microphone.
-4. **A provider-aware notice.** The current v2 disclosure (`VOICE_DISCLOSURE_VERSION = 2`, `src/shared/voice.ts:222`; `src/renderer/features/dispatcher/voice/VoiceDisclosure.tsx`) names OpenAI, its host key and its per-minute rates. Azure needs its own notice, naming Microsoft Azure, the person's subscription, per-token billing with no estimate, and Entra or key sign-in.
-   - **The acceptance names what was accepted.** It records the provider and that notice's identity: a provider id plus a notice version, or a hash of the notice's content. Bumping one shared version is not enough. When a client can switch providers, a shared version would carry acceptance from one provider to the other.
-   - **A start is refused** unless the selected provider's current notice was accepted.
-   - **The notice is built from the selected provider,** never from a fixed one.
-   - **Every client enforces it per provider:** desktop, Annex and phone.
-   - **A change during consent.** If the provider or its context (endpoint, model, sign-in kind, notice content) changes while a start is waiting for consent, that consent doesn't apply. The start is refused or asks again for the notice now in force. Only a notice actually shown and accepted for the current provider and context counts.
-   - **No key material** in the binding, the acceptance record or any log.
-   - **Evidence cases:**
-     - Switching from provider A to B shows B's notice, and B can't start until it is accepted.
-     - Switching back to A doesn't ask again while A's notice is unchanged.
-     - Changing one provider's notice content asks again for that provider only.
-     - Changing the provider or context while a start awaits consent doesn't start with the old consent.
-     - Each of these holds on every client that can switch.
-5. **Price, standby, key source and error mapping:** see items 2 and 3 of "What it needs from its owner".
-6. **The approval boundary.** The owner should review the transcript's new route through the renderer against `test/voice-approval-boundary.test.ts`. Nothing in this adapter approves anything.
-   - **Not proof of the asking words.** The adapter's "waits for the words" holds only for words it has already seen pending. It is not authoritative utterance-to-tool correlation.
-   - **No spoken approval or consent for Azure.** No transcript authorizes an approval or consent: not a delta, not a final text, and not their agreement.
-     - Approvals and consent are tap-only, on the existing trusted UI, and each is bound to the specific request, provider and context it was shown for.
-     - Voice approvals (the consent arbiter's spoken yes) must be off for this backend. There is no way to switch them off today: `src/main/services/voice/voice-session-service.ts` creates a `ConsentArbiter` for every session (`new ConsentArbiter(session)`), whatever the backend, and `VoiceBackendInfo` has no per-backend setting. The owner needs to add a per-backend switch, with Azure off, before enabling it.
-     - Transcript consistency (above) supports text integrity only.
-   - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, can't authorize anything, and must not count as that request's words.
-   - **Deltas can't be recalled.** The adapter passes person deltas on as they stream. When the final text disagrees, it can only end the call, and by then a listener may already have shown or used the deltas. Showing them is fine; acting on them for approval or consent is never allowed.
-     - **The alternative, for text integrity.** The adapter could hold person deltas until the final text, so only agreed words are ever shown. That is the owner's choice: it gives up streaming the person's words, and it still authorizes nothing.
-   - **Required before enabling.** The bridge and the consent arbiter must enforce all of this before Azure is enabled.
-7. **Keep it disabled until then.** Azure stays unregistered and `create()` refuses `not_supported` without a port. The existing GPT-Live and phone work stays independent of it.
+1. **One call per port, bound to its sender — implemented (`src/main/services/voice/voice-data-port.ts`, `voice-handlers.ts`, `voice-call.ts`).**
+   - Each port is allocated during `voice:prepare` before `createOffer()`, bound to `{ senderId, windowId, generation, mediaDigest, sessionId }`, single-use, and checked on every `open`, `frame`, `ack`, and `close`.
+2. **Ingress limits and backpressure — implemented.**
+   - 1 MiB frame size cap checked in renderer before IPC and again in main; strict sequence ordering; bounded inbound queue (closes fail-closed rather than dropping); outbound in-flight frame/byte backpressure (`send()` throws synchronously when full; renderer enforces `dc.bufferedAmount`); nothing delivered after close.
+3. **Real teardown — implemented in `voice-call.ts` (live device verification still required).**
+   - Every end path stops every microphone track, closes the data channel and `RTCPeerConnection`, removes IPC listeners, and closes main's port. Verify on real hardware during live testing.
+4. **Provider-aware notice and consent binding — implemented (`src/shared/voice.ts`, `disclosure.ts`, `VoiceDisclosure.tsx`, `voiceCallStore.ts`, `DispatcherVoiceSection.tsx`).**
+   - `VOICE_DISCLOSURE_VERSION` stays `2` so the paired-device (phone) v1 wire and existing GPT-Live acceptances remain untouched.
+   - Azure versions its own notice separately (`AZURE_VOICE_DISCLOSURE_VERSION = 1`), bound to `{ provider, version, noticeHash, intendedHost, session }`, requiring an explicit binding on accept, invalidating on notice or host change, and freezing/revalidating across async start. No secrets appear in consent keys, disk files, IPC, or logs.
+5. **Explicit pricing, per-provider usage, Entra-only auth, error mapping, and `voice:azure` log namespace — implemented.**
+   - Explicit `pricingMode: 'per-minute' | 'token' | 'unknown'`; Azure stays `"price unknown"` (never `$0` or free).
+   - `usage.ts` tracks seconds per provider (`byProvider`), reading legacy entries as `'gpt-live'`.
+   - Entra-only via `az account get-access-token --scope https://ai.azure.com/.default --output json` with distinct `"Azure CLI not found"` vs `"Needs sign-in"` UI states; no API keys anywhere.
+   - Note: Azure Voice Live still documents no standby mode, so Clubhouse's 5-minute standby idle-end does not fire automatically on Azure calls.
+6. **The approval boundary — implemented.**
+   - `supportsVoiceApprovals: false` on Azure; `voice-session-service.ts` fails closed and never creates `ConsentArbiter` for Azure. Relay frames and transcripts can never confer approval or consent.
+   - Utterance-to-delegation correlation remains a provider protocol limitation (no causal user-input `item_id` on Azure function calls); no heuristic correlation is added.
+7. **Feature gating & paired-device calls — implemented.**
+   - Gated behind its own `voiceAzureLive` experimental flag (requires `voiceDispatcher` too); off means Azure appears nowhere and nothing is written.
+   - Paired-device (phone) calls remain unavailable for Azure and fail closed with `not_supported` before any credential request.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
 

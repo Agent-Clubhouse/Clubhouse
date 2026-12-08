@@ -5,18 +5,22 @@
  * - Gating: config returns null unless both voiceDispatcher and voiceAzureLive are on.
  * - Voices: exposes ONLY the default AvaNeural and MAI Harper (MAI-Voice-2-Flash),
  *   verbatim from AZURE_VOICE_LIVE_VOICES.
- * - Auth: injected Entra credential only via Azure CLI (no shell, no API keys anywhere).
- *   Tokens stay strictly in main memory, wrapped in AzureVoiceCredential.entraToken,
- *   never logged, stored, or sent over IPC.
+ * - Auth: injected Entra credential only via Azure CLI v2
+ *   (`az account get-access-token --scope https://ai.azure.com/.default --output json`)
+ *   with binary resolution through Clubhouse's existing PATH/shell helpers.
+ *   NO API keys anywhere; tokens stay strictly in main memory, wrapped in
+ *   AzureVoiceCredential.entraToken, never logged, stored, or sent over IPC.
  * - Pricing: explicit pricingMode `'token'` with null per-minute rates (never $0 or free).
  * - Approvals: `supportsVoiceApprovals: false` (spoken approvals disabled).
  * - Data channel: per-call port from voice-data-port.ts bound to sender, window, session
- *   and media offer; fails closed (`not_supported`) without a desktop port (including phone v1 offers).
+ *   and media offer; fails closed (`not_supported`) without a desktop port (including
+ *   phone v1 offers) BEFORE any credential is requested.
  */
 import {
   AZURE_VOICE_LIVE_DEFAULT_MODEL,
   normalizeAzureVoiceEndpoint,
   resolveVoice,
+  type VoiceAzureAuthStatus,
   type VoiceBackendInfo,
   type VoiceMediaOffer,
   type VoiceOption,
@@ -69,12 +73,23 @@ export function readAzureVoiceConfig(): AzureVoiceLiveConfig | null {
   return { endpoint, model: AZURE_VOICE_LIVE_DEFAULT_MODEL };
 }
 
-/** Injectable credential provider for tests; production uses Azure CLI with no shell. */
+/** Injectable credential provider for tests; production uses Azure CLI. */
 type CredentialProvider = () => Promise<AzureVoiceCredential | null>;
 let credentialOverride: CredentialProvider | undefined;
 
+/** Last observed non-secret Azure CLI / Entra auth state. Never holds a token. */
+let observedAuthStatus: VoiceAzureAuthStatus | undefined;
+
 export function _setAzureCredentialProviderForTesting(provider?: CredentialProvider): void {
   credentialOverride = provider;
+}
+
+export function _resetAzureObservedAuthStatusForTesting(): void {
+  observedAuthStatus = undefined;
+}
+
+export function getObservedAzureAuthStatus(): VoiceAzureAuthStatus | undefined {
+  return observedAuthStatus;
 }
 
 /**
@@ -83,26 +98,35 @@ export function _setAzureCredentialProviderForTesting(provider?: CredentialProvi
  */
 export async function resolveAzureEntraCredential(): Promise<AzureVoiceCredential | null> {
   if (!isVoiceAzureEnabled()) return null;
-  if (credentialOverride) return credentialOverride();
+  if (credentialOverride) {
+    const cred = await credentialOverride();
+    observedAuthStatus = cred ? 'ready' : 'sign_in_required';
+    return cred;
+  }
   const result = await fetchAzureCliAccessToken();
   if (result.ok === false) {
+    observedAuthStatus = result.code === 'not_found' ? 'cli_missing' : 'sign_in_required';
     appLog(NS, 'warn', 'Azure Entra token unavailable', { meta: { code: result.code } });
     return null;
   }
   try {
-    return AzureVoiceCredential.entraToken(result.token);
+    const cred = AzureVoiceCredential.entraToken(result.token);
+    observedAuthStatus = 'ready';
+    return cred;
   } catch {
     // telemetry-exempt: fixed message only; token text is never logged.
+    observedAuthStatus = 'sign_in_required';
     appLog(NS, 'warn', 'Azure Entra token rejected as unusable');
     return null;
   }
 }
 
 /** Explicit sign-in check (triggered only on user action): discards the token immediately. */
-export async function checkAzureEntraSignIn(): Promise<'found' | 'missing'> {
-  if (!isVoiceAzureEnabled()) return 'missing';
+export async function checkAzureEntraSignIn(): Promise<VoiceAzureAuthStatus> {
+  if (!isVoiceAzureEnabled()) return 'sign_in_required';
   const cred = await resolveAzureEntraCredential();
-  return cred ? 'found' : 'missing';
+  if (cred) return 'ready';
+  return observedAuthStatus ?? 'sign_in_required';
 }
 
 function resolveDataChannel(media: VoiceMediaOffer): AzureVoiceLiveDataChannel | null {

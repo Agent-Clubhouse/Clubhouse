@@ -1,7 +1,7 @@
 /**
  * MBP Azure Voice Live enablement contract tests (offline, mocked only — zero live Azure calls or `az` invocations):
  * 1. Own experimental toggle (`voiceAzureLive`) gated behind BOTH `voiceDispatcher` and `voiceAzureLive`; off means no surface and no writes.
- * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --resource https://cognitiveservices.azure.com` with no shell and no API keys.
+ * 2. Foundry endpoint validation (custom-subdomain https only) and Entra-only auth via `az account get-access-token --resource https://ai.azure.com` (scope `https://ai.azure.com/.default`) with no shell and no API keys.
  * 3. Voices restricted strictly to default AvaNeural and MAI Harper (MAI-Voice-2-Flash).
  * 4. Explicit pricing mode (`per-minute | token | unknown`); `unknown` and `token` never display as $0 or free and show "price unknown".
  * 5. Provider-aware disclosure v3 with consent binding `{ provider, version, noticeHash, intendedHost, session }`:
@@ -74,8 +74,9 @@ vi.mock('./gpt-live-backend', async () => {
 });
 
 import {
+  AZURE_VOICE_DISCLOSURE_VERSION,
   AZURE_VOICE_LIVE_PROVIDER_ID,
-  AZURE_VOICE_LIVE_TOKEN_RESOURCE,
+  AZURE_VOICE_LIVE_TOKEN_SCOPE,
   VOICE_AZURE_FLAG,
   VOICE_DISCLOSURE_VERSION,
   VOICE_DISPATCHER_FLAG,
@@ -86,7 +87,10 @@ import {
 } from '../../../shared/voice';
 import {
   AZURE_CLI_TOKEN_ARGS,
+  _setAzureCliEnvForTesting,
   _setAzureCliExecForTesting,
+  _setAzureCliResolverForTesting,
+  azureCliExtraPaths,
   fetchAzureCliAccessToken,
 } from '../../util/azure-cli-token';
 import { _resetVoiceSettingsForTesting, readVoiceChoices } from './voice-settings';
@@ -101,6 +105,7 @@ import {
   _resetAzureSignInStatusForTesting,
   _setDisclosureNoticeOverrideForTesting,
   availableVoiceBackends,
+  checkAzureVoiceSignInAgain,
   currentVoiceDisclosureContext,
   disclosureContextForBackend,
   saveAzureVoiceSettingsConfig,
@@ -112,6 +117,7 @@ import {
   ENABLED_AZURE_VOICES,
   _setAzureCredentialProviderForTesting,
   azureVoiceLiveBackend,
+  readAzureVoiceConfig,
   resolveAzureEntraCredential,
 } from './azure-voice-wiring';
 import { _resetVoiceDataPortsForTesting } from './voice-data-port';
@@ -124,7 +130,7 @@ import {
   stopVoiceSession,
 } from './voice-session-service';
 import { FakeVoiceSession } from './__tests__/fake-voice-backend';
-import { AzureVoiceLiveError } from './azure-voice-live-backend';
+import { AzureVoiceLiveError, azureVoiceLiveCallsUrl } from './azure-voice-live-backend';
 
 const ENDPOINT_1 = 'https://sample-foundry-a.services.ai.azure.com';
 const ENDPOINT_2 = 'https://sample-foundry-b.cognitiveservices.azure.com';
@@ -143,6 +149,8 @@ beforeEach(async () => {
   _resetAzureSignInStatusForTesting();
   _setDisclosureNoticeOverrideForTesting(undefined);
   _setAzureCliExecForTesting(undefined);
+  _setAzureCliResolverForTesting(undefined);
+  _setAzureCliEnvForTesting(undefined);
   _setAzureCredentialProviderForTesting(undefined);
   _setVoiceBackendForTesting(undefined);
   _setVoiceUsageDepsForTesting({});
@@ -193,19 +201,53 @@ describe('2. Config validation and Entra-only auth (no API keys, no shell)', () 
     }
   });
 
-  it('fetches Entra tokens via az account get-access-token with no shell and never logs token text', async () => {
+  it('fetches Entra tokens via az CLI v2 --scope https://ai.azure.com/.default with resolved binary, login-shell env, no shell, no dual-audience retry, and never logs token text', async () => {
     h.flags = { [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true };
+    await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
+    const cfg = readAzureVoiceConfig();
+    expect(cfg).toEqual({ endpoint: ENDPOINT_1, model: 'gpt-realtime' });
+    expect(azureVoiceLiveCallsUrl(cfg!)).toBe(
+      'wss://sample-foundry-a.services.ai.azure.com/voice-live/realtime/calls?api-version=2026-07-15&model=gpt-realtime',
+    );
+
+    // Pinned exact CLI v2 argument array.
+    expect(AZURE_VOICE_LIVE_TOKEN_SCOPE).toBe('https://ai.azure.com/.default');
+    expect(AZURE_CLI_TOKEN_ARGS).toEqual([
+      'account',
+      'get-access-token',
+      '--scope',
+      'https://ai.azure.com/.default',
+      '--output',
+      'json',
+    ]);
+
+    // Well-known install paths include Homebrew on POSIX and Azure CLI2 az.cmd on Windows.
+    expect(azureCliExtraPaths('darwin')).toContain('/opt/homebrew/bin/az');
+    expect(azureCliExtraPaths('win32', { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' })).toEqual([
+      'C:\\Program Files\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd',
+      'C:\\Program Files (x86)\\Microsoft SDKs\\Azure\\CLI2\\wbin\\az.cmd',
+    ]);
+
+    // Resolved binary (e.g. Homebrew on Finder-launched macOS) + login-shell env are passed to execFile with shell: false.
+    const resolveSpy = vi.fn(() => '/opt/homebrew/bin/az');
     const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_TOKEN }));
+    _setAzureCliResolverForTesting(resolveSpy);
+    _setAzureCliEnvForTesting(() => ({ PATH: '/opt/homebrew/bin:/usr/bin', HOME: '/Users/example' }));
     _setAzureCliExecForTesting(execSpy);
 
     const tokenRes = await fetchAzureCliAccessToken();
     expect(tokenRes).toEqual({ ok: true, token: FAKE_TOKEN });
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(execSpy).toHaveBeenCalledTimes(1);
     expect(execSpy).toHaveBeenCalledWith(
-      'az',
-      ['account', 'get-access-token', '--resource', AZURE_VOICE_LIVE_TOKEN_RESOURCE, '--output', 'json'],
-      expect.objectContaining({ shell: false, windowsHide: true }),
+      '/opt/homebrew/bin/az',
+      ['account', 'get-access-token', '--scope', 'https://ai.azure.com/.default', '--output', 'json'],
+      expect.objectContaining({
+        shell: false,
+        windowsHide: true,
+        env: expect.objectContaining({ PATH: '/opt/homebrew/bin:/usr/bin' }),
+      }),
     );
-    expect(AZURE_CLI_TOKEN_ARGS).toEqual(['account', 'get-access-token', '--resource', 'https://cognitiveservices.azure.com', '--output', 'json']);
 
     const cred = await resolveAzureEntraCredential();
     expect(cred?.kind).toBe('entra');
@@ -213,9 +255,17 @@ describe('2. Config validation and Entra-only auth (no API keys, no shell)', () 
     expect(JSON.stringify(cred)).toBe('"[redacted]"');
     expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
 
-    // Even when az fails with stdout/stderr containing a token, nothing leaks to logs.
-    _setAzureCliExecForTesting(async () => { throw new Error(`az stderr leaked ${FAKE_TOKEN}`); });
-    expect(await resolveAzureEntraCredential()).toBeNull();
+    // Distinct cli_missing state when az is not found vs sign_in_required when az fails (not signed in).
+    _setAzureCliResolverForTesting(() => { throw new Error('Could not find any of [az] on PATH.'); });
+    expect(await checkAzureVoiceSignInAgain()).toBe('cli_missing');
+    expect(voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureAuthStatus).toBe('cli_missing');
+
+    const failSpy = vi.fn(async () => { throw new Error(`az stderr leaked ${FAKE_TOKEN}`); });
+    _setAzureCliResolverForTesting(() => '/opt/homebrew/bin/az');
+    _setAzureCliExecForTesting(failSpy);
+    expect(await checkAzureVoiceSignInAgain()).toBe('sign_in_required');
+    expect(failSpy).toHaveBeenCalledTimes(1); // No dual-audience retry!
+    expect(voiceSettingsState().providers.find((p) => p.id === AZURE_VOICE_LIVE_PROVIDER_ID)?.azureAuthStatus).toBe('sign_in_required');
     expect(JSON.stringify(h.appLogCalls)).not.toContain('AZURETESTLEAKSENTINEL');
   });
 });
@@ -290,42 +340,43 @@ describe('5. Provider-aware disclosure v3 and consent binding', () => {
     await saveAzureVoiceSettingsConfig({ endpoint: ENDPOINT_1 });
   });
 
-  it('names Microsoft Azure and the intended host for Azure, switches providers cleanly, and preserves A when switching back', async () => {
-    expect(VOICE_DISCLOSURE_VERSION).toBe(3);
+  it('keeps VOICE_DISCLOSURE_VERSION=2 for GPT-Live compatibility, versions Azure separately, switches cleanly, and preserves A when switching back', async () => {
+    expect(VOICE_DISCLOSURE_VERSION).toBe(2);
+    expect(AZURE_VOICE_DISCLOSURE_VERSION).toBe(1);
 
-    // Start on GPT-Live: accept GPT-Live v3 disclosure.
-    const gptPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
-    expect(gptPrompt.provider).toBe('gpt-live');
-    expect(gptPrompt.intendedHost).toBe('api.openai.com');
-    expect(gptPrompt.bullets.join(' ')).toContain('OpenAI');
-    expect(gptPrompt.accepted).toBe(false);
-
-    const gptAccepted = await acceptVoiceDisclosure(currentVoiceDisclosureContext(), {
-      provider: gptPrompt.provider,
-      version: gptPrompt.version,
-      noticeHash: gptPrompt.noticeHash,
-      intendedHost: gptPrompt.intendedHost,
-      session: gptPrompt.session,
-    });
-    expect(gptAccepted).toBe(true);
+    // Existing saved v2 GPT-Live acceptance stays valid for GPT-Live, NEVER valid for Azure!
+    h.disk.set('voice-disclosure.json', { version: 2, accepted: true });
     expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
 
-    // Switch to Azure: GPT-Live consent does NOT carry over; Azure notice names Microsoft Azure & intended host.
+    // Switch to Azure: GPT-Live v2 consent does NOT carry over; Azure notice names Microsoft Azure & intended host.
     await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
     const azureCtx = currentVoiceDisclosureContext();
     expect(azureCtx.provider).toBe(AZURE_VOICE_LIVE_PROVIDER_ID);
+    expect(azureCtx.version).toBe(AZURE_VOICE_DISCLOSURE_VERSION);
     expect(azureCtx.intendedHost).toBe('sample-foundry-a.services.ai.azure.com');
     expect(azureCtx.bullets.join(' ')).toContain('Microsoft Azure');
     expect(azureCtx.bullets.join(' ')).toContain('sample-foundry-a.services.ai.azure.com');
     expect(azureCtx.bullets.join(' ')).toContain('price unknown');
     expect(isVoiceDisclosureAccepted(azureCtx)).toBe(false);
 
-    // Azure cannot start until Azure disclosure is accepted.
+    // Unbound acceptance for Azure is REFUSED and writes nothing (MEDIUM 3).
+    expect(await acceptVoiceDisclosure(azureCtx)).toBe(false);
+    expect(isVoiceDisclosureAccepted(azureCtx)).toBe(false);
+
+    // Azure cannot start until bound Azure disclosure is accepted.
     await expect(startVoiceSession(OFFER_NO_PORT)).rejects.toMatchObject({ code: 'disclosure' });
 
     // Switch back to GPT-Live: still accepted without asking again while GPT-Live notice is unchanged.
     await saveVoiceSettingsChoice({ provider: 'gpt-live' });
     expect(isVoiceDisclosureAccepted(currentVoiceDisclosureContext())).toBe(true);
+
+    // Azure selected with no endpoint sets needsConfig=true before showing any disclosure dialog (LOW 5).
+    await saveAzureVoiceSettingsConfig({ endpoint: '' });
+    await saveVoiceSettingsChoice({ provider: AZURE_VOICE_LIVE_PROVIDER_ID });
+    const unconfiguredPrompt = issueVoiceDisclosurePrompt(currentVoiceDisclosureContext());
+    expect(unconfiguredPrompt.needsConfig).toBe(true);
+    expect(unconfiguredPrompt.intendedHost).toBe('');
+    expect(unconfiguredPrompt.accepted).toBe(false);
   });
 
   it('invalidates saved and pending acceptance when notice text or intended host changes (only for the changed provider)', async () => {

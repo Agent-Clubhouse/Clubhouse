@@ -1,21 +1,26 @@
 /**
- * Provider-aware voice disclosure v3 with consent binding:
- * acceptance binds to `{ provider, version, noticeHash, intendedHost, session }`,
- * not to a version number alone.
+ * Provider-aware voice disclosure with consent binding:
  *
- * - Saved acceptance (in voice-disclosure.json, under userData) is keyed per
- *   provider and stores only `{ provider, version, noticeHash, intendedHost }`.
- *   No secrets, tokens or keys ever appear in consent keys, disk files or logs.
+ * - GPT-Live keeps VOICE_DISCLOSURE_VERSION = 2 so the paired-device (phone)
+ *   v1 wire and existing saved `{ version: 2, accepted: true }` files remain
+ *   valid without forcing GPT-Live users to re-accept.
+ * - Azure Voice Live (and any non-GPT-Live provider) versions its notice
+ *   separately (AZURE_VOICE_DISCLOSURE_VERSION = 1), bound to
+ *   `{ provider, version, noticeHash, intendedHost, session }`.
+ * - Non-GPT-Live providers REQUIRE an explicit matching consent binding when
+ *   accepting; unbound acceptance is refused and writes nothing.
+ * - Saved acceptance (voice-disclosure.json under userData) stores only
+ *   non-secret metadata (`provider`, `version`, `noticeHash`, `intendedHost`,
+ *   plus GPT-Live's legacy v2 boolean). No secrets, keys or tokens ever appear.
  * - Switching provider A -> B requires accepting B's notice; switching back
  *   B -> A keeps A's acceptance while A's notice and host are unchanged.
  * - Changing a provider's notice text/version or intended host invalidates
  *   that provider's saved acceptance and all pending consent challenges.
- * - Pending UI consent challenges carry an opaque `session` token; changing
- *   provider or host while a prompt is open invalidates the pending acceptance
- *   so stale consent is refused and writes nothing.
  */
 import { createHash, randomUUID } from 'crypto';
 import {
+  AZURE_VOICE_DISCLOSURE_VERSION,
+  AZURE_VOICE_LIVE_PROVIDER_ID,
   GPT_LIVE_DESCRIPTOR,
   VOICE_DISCLOSURE_VERSION,
   buildVoiceDisclosureBullets,
@@ -44,8 +49,11 @@ interface SavedAcceptance {
 }
 
 interface DisclosureFile {
+  /** Legacy GPT-Live v2 compatibility fields (kept intact for phone v1 wire & existing GPT-Live users). */
   version: number;
-  acceptances: Record<string, SavedAcceptance>;
+  accepted: boolean;
+  /** Per-provider consent-bound acceptances (no secrets). */
+  acceptances?: Record<string, SavedAcceptance>;
 }
 
 const PROVIDER_ID_RE = /^[a-z0-9_-]{1,64}$/;
@@ -53,6 +61,12 @@ const HASH_RE = /^[a-f0-9]{16,128}$/;
 const HOST_RE = /^[a-z0-9.-]{1,253}$/;
 const MAX_PROVIDERS = 16;
 const MAX_PENDING_CHALLENGES = 32;
+
+/** Disclosure version per provider: GPT-Live stays at v2; Azure versions independently. */
+export function disclosureVersionForProvider(providerId: string): number {
+  if (providerId === AZURE_VOICE_LIVE_PROVIDER_ID) return AZURE_VOICE_DISCLOSURE_VERSION;
+  return VOICE_DISCLOSURE_VERSION;
+}
 
 /** Compute a deterministic SHA-256 hash of a provider's disclosure notice. No secrets. */
 export function hashVoiceDisclosureNotice(params: {
@@ -75,9 +89,10 @@ export function buildVoiceDisclosureContext(
   input: VoiceDisclosureNoticeInput,
   bulletsOverride?: readonly string[],
 ): VoiceDisclosureContext {
+  const version = disclosureVersionForProvider(input.provider);
   const bullets = Object.freeze([...(bulletsOverride ?? buildVoiceDisclosureBullets(input))]);
   const noticeHash = hashVoiceDisclosureNotice({
-    version: VOICE_DISCLOSURE_VERSION,
+    version,
     provider: input.provider,
     intendedHost: input.intendedHost,
     bullets,
@@ -86,7 +101,7 @@ export function buildVoiceDisclosureContext(
     provider: input.provider,
     providerLabel: input.label,
     audioRecipient: input.audioRecipient,
-    version: VOICE_DISCLOSURE_VERSION,
+    version,
     intendedHost: input.intendedHost,
     noticeHash,
     bullets,
@@ -121,9 +136,10 @@ export function sameVoiceDisclosureContext(a: VoiceDisclosureContext, b: VoiceDi
 function cleanAcceptance(key: string, raw: unknown): SavedAcceptance | null {
   if (!PROVIDER_ID_RE.test(key) || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
+  const expectedVersion = disclosureVersionForProvider(key);
   if (
     r.provider !== key
-    || typeof r.version !== 'number' || !Number.isInteger(r.version) || r.version !== VOICE_DISCLOSURE_VERSION
+    || typeof r.version !== 'number' || !Number.isInteger(r.version) || r.version !== expectedVersion
     || typeof r.noticeHash !== 'string' || !HASH_RE.test(r.noticeHash)
     || typeof r.intendedHost !== 'string' || !HOST_RE.test(r.intendedHost)
   ) {
@@ -139,23 +155,26 @@ function cleanAcceptance(key: string, raw: unknown): SavedAcceptance | null {
 
 function cleanFile(raw: Record<string, unknown>): DisclosureFile {
   const version = typeof raw.version === 'number' && Number.isInteger(raw.version) ? raw.version : 0;
-  // v2 and earlier files have no provider-bound acceptances: force re-acceptance under v3.
-  if (version !== VOICE_DISCLOSURE_VERSION || !raw.acceptances || typeof raw.acceptances !== 'object' || Array.isArray(raw.acceptances)) {
-    return { version: 0, acceptances: {} };
-  }
+  const accepted = raw.accepted === true;
   const kept: Array<[string, SavedAcceptance]> = [];
-  for (const [id, entry] of Object.entries(raw.acceptances as Record<string, unknown>).slice(0, MAX_PROVIDERS)) {
-    const cleaned = cleanAcceptance(id, entry);
-    if (cleaned) kept.push([id, cleaned]);
+  if (raw.acceptances && typeof raw.acceptances === 'object' && !Array.isArray(raw.acceptances)) {
+    for (const [id, entry] of Object.entries(raw.acceptances as Record<string, unknown>).slice(0, MAX_PROVIDERS)) {
+      const cleaned = cleanAcceptance(id, entry);
+      if (cleaned) kept.push([id, cleaned]);
+    }
   }
-  return { version: VOICE_DISCLOSURE_VERSION, acceptances: Object.fromEntries(kept) };
+  return {
+    version,
+    accepted,
+    ...(kept.length > 0 ? { acceptances: Object.fromEntries(kept) } : {}),
+  };
 }
 
 let store: ReturnType<typeof createSettingsStore<DisclosureFile>> | undefined;
 function disk() {
   return store ??= createSettingsStore<DisclosureFile>(
     'voice-disclosure.json',
-    { version: 0, acceptances: {} },
+    { version: 0, accepted: false },
     cleanFile,
   );
 }
@@ -169,32 +188,46 @@ export function invalidatePendingVoiceDisclosures(): void {
 }
 
 function savedForProvider(file: DisclosureFile, provider: string): SavedAcceptance | undefined {
+  if (!file.acceptances) return undefined;
   const found = Object.entries(file.acceptances).find(([id]) => id === provider);
   return found ? found[1] : undefined;
 }
 
 /**
  * Accepted for the given provider, notice hash, version and intended host.
- * Defaults to GPT-Live's context when called with no argument.
+ * Defaults to GPT-Live's context when called with no argument (so phone/remote
+ * callers checking GPT-Live v2 stay backwards-compatible).
  */
 export function isVoiceDisclosureAccepted(context?: VoiceDisclosureContext): boolean {
   const ctx = context ?? defaultVoiceDisclosureContext();
   if (!ctx.intendedHost || !HOST_RE.test(ctx.intendedHost)) return false;
   const saved = disk().get();
-  if (saved.version !== VOICE_DISCLOSURE_VERSION) return false;
   const entry = savedForProvider(saved, ctx.provider);
-  if (!entry) return false;
-  return entry.provider === ctx.provider
-    && entry.version === ctx.version
-    && entry.noticeHash === ctx.noticeHash
-    && entry.intendedHost === ctx.intendedHost;
+  if (entry) {
+    return entry.provider === ctx.provider
+      && entry.version === ctx.version
+      && entry.noticeHash === ctx.noticeHash
+      && entry.intendedHost === ctx.intendedHost;
+  }
+  // Legacy v2 compatibility: existing `{ version: 2, accepted: true }` remains valid for GPT-Live
+  // as long as GPT-Live's notice itself has not changed. Never valid for Azure or other providers.
+  if (ctx.provider === GPT_LIVE_DESCRIPTOR.id) {
+    const baseline = defaultVoiceDisclosureContext();
+    return saved.accepted === true
+      && saved.version === VOICE_DISCLOSURE_VERSION
+      && ctx.version === VOICE_DISCLOSURE_VERSION
+      && ctx.noticeHash === baseline.noticeHash
+      && ctx.intendedHost === baseline.intendedHost;
+  }
+  return false;
 }
 
 /** Issue a fresh consent challenge bound to the provider's current notice and intended host. */
 export function issueVoiceDisclosurePrompt(context?: VoiceDisclosureContext): VoiceDisclosurePrompt {
   const ctx = context ?? defaultVoiceDisclosureContext();
+  const hasHost = Boolean(ctx.intendedHost && HOST_RE.test(ctx.intendedHost));
   const session = `vdc_${randomUUID().replace(/-/g, '')}`;
-  if (ctx.intendedHost && HOST_RE.test(ctx.intendedHost)) {
+  if (hasHost) {
     if (pendingChallenges.size >= MAX_PENDING_CHALLENGES) {
       const oldest = pendingChallenges.keys().next().value;
       if (oldest !== undefined) pendingChallenges.delete(oldest);
@@ -208,7 +241,7 @@ export function issueVoiceDisclosurePrompt(context?: VoiceDisclosureContext): Vo
     }));
   }
   return {
-    accepted: isVoiceDisclosureAccepted(ctx),
+    accepted: hasHost ? isVoiceDisclosureAccepted(ctx) : false,
     provider: ctx.provider,
     providerLabel: ctx.providerLabel,
     audioRecipient: ctx.audioRecipient,
@@ -217,13 +250,16 @@ export function issueVoiceDisclosurePrompt(context?: VoiceDisclosureContext): Vo
     intendedHost: ctx.intendedHost,
     session,
     bullets: ctx.bullets,
+    ...(!hasHost ? { needsConfig: true } : {}),
   };
 }
 
 /**
  * Record acceptance bound to `{ provider, version, noticeHash, intendedHost, session }`.
- * When `binding` is supplied, every field must match both the issued challenge and the
- * live `context`; otherwise acceptance is refused (returns false) and nothing is written.
+ * - Non-GPT-Live providers (including Azure) REQUIRE an explicit matching `binding`;
+ *   unbound calls are refused (returns false) and write nothing.
+ * - When `binding` is supplied, every field must match both the issued challenge and the
+ *   live `context`; otherwise acceptance is refused (returns false) and nothing is written.
  */
 export async function acceptVoiceDisclosure(
   context?: VoiceDisclosureContext,
@@ -231,6 +267,9 @@ export async function acceptVoiceDisclosure(
 ): Promise<boolean> {
   const ctx = context ?? defaultVoiceDisclosureContext();
   if (!ctx.intendedHost || !HOST_RE.test(ctx.intendedHost)) return false;
+  if (ctx.provider !== GPT_LIVE_DESCRIPTOR.id && binding === undefined) {
+    return false;
+  }
   if (binding !== undefined) {
     if (!isVoiceDisclosureBinding(binding)) return false;
     const issued = pendingChallenges.get(binding.session);
@@ -242,23 +281,27 @@ export async function acceptVoiceDisclosure(
       && issued.intendedHost === binding.intendedHost;
     const matchesCurrent = binding.provider === ctx.provider
       && binding.version === ctx.version
-      && binding.version === VOICE_DISCLOSURE_VERSION
+      && binding.version === disclosureVersionForProvider(ctx.provider)
       && binding.noticeHash === ctx.noticeHash
       && binding.intendedHost === ctx.intendedHost;
     if (!matchesIssued || !matchesCurrent) return false;
   }
   const current = disk().get();
-  const others = Object.entries(current.acceptances).filter(([id]) => id !== ctx.provider);
+  const existingEntries = current.acceptances ? Object.entries(current.acceptances) : [];
+  const others = existingEntries.filter(([id]) => id !== ctx.provider);
   const entry: SavedAcceptance = {
     provider: ctx.provider,
     version: ctx.version,
     noticeHash: ctx.noticeHash,
     intendedHost: ctx.intendedHost,
   };
-  await disk().save({
-    version: VOICE_DISCLOSURE_VERSION,
+  const isGpt = ctx.provider === GPT_LIVE_DESCRIPTOR.id;
+  const next: DisclosureFile = {
+    version: isGpt ? VOICE_DISCLOSURE_VERSION : current.version,
+    accepted: isGpt ? true : current.accepted,
     acceptances: Object.fromEntries([...others, [ctx.provider, entry]]),
-  });
+  };
+  await disk().save(next);
   return true;
 }
 

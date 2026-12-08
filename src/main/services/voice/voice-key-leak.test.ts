@@ -42,11 +42,13 @@ import { registerVoiceHandlers } from '../../ipc/voice-handlers';
 import { createMockHostEvent, installTestHostEntryUrl } from '../../ipc/__test-utils__/mock-host-event';
 import { getSettingsForRenderer, getStoredSettings, saveSettings } from '../experimental-settings';
 import { resetAllSettingsStoresForTests } from '../settings-store';
-import { _setAzureCliExecForTesting } from '../../util/azure-cli-token';
+import { _setAzureCliEnvForTesting, _setAzureCliExecForTesting, _setAzureCliResolverForTesting } from '../../util/azure-cli-token';
 import { _resetVoiceKeyForTesting, resolveVoiceKey } from './voice-credentials';
 import { _resetAzureSignInStatusForTesting } from './voice-backends';
 import { _resetVoiceSettingsForTesting } from './voice-settings';
 import { _resetVoiceDisclosureForTesting } from './disclosure';
+import { _resetVoiceDataPortsForTesting } from './voice-data-port';
+import { _resetVoiceOwnerForTesting } from '../../ipc/voice-handlers';
 
 const MARK = 'LEAKSENTINEL';
 const ENV_KEY = `sk-test-${MARK}-environment-33333333333`;
@@ -106,7 +108,11 @@ beforeEach(async () => {
   _resetVoiceSettingsForTesting();
   _resetVoiceDisclosureForTesting();
   _resetAzureSignInStatusForTesting();
+  _resetVoiceDataPortsForTesting();
+  _resetVoiceOwnerForTesting();
   _setAzureCliExecForTesting(undefined);
+  _setAzureCliResolverForTesting(undefined);
+  _setAzureCliEnvForTesting(undefined);
   installTestHostEntryUrl();
   handlers.clear();
   vi.mocked(ipcMain.handle).mockImplementation(((channel: string, handler: Handler) => { handlers.set(channel, handler); }) as never);
@@ -162,16 +168,20 @@ describe('the IPC surface', () => {
     );
   });
 
-  it('never leaks an Azure Entra token into IPC, files, consent records, settings or logs', async () => {
+  it('never leaks an Azure Entra token into IPC, files, consent records, settings or logs (including failing az stderr and call start)', async () => {
     const FAKE_ENTRA_TOKEN = `eyJ0eXAiOiJKV1Qi.${MARK}-entra-bearer-5555555555.c2ln`;
-    _setAzureCliExecForTesting(async () => JSON.stringify({ accessToken: FAKE_ENTRA_TOKEN }));
+    const execSpy = vi.fn(async () => JSON.stringify({ accessToken: FAKE_ENTRA_TOKEN }));
+    _setAzureCliExecForTesting(execSpy);
     await saveSettings({ [VOICE_DISPATCHER_FLAG]: true, [VOICE_AZURE_FLAG]: true });
-    const configured = await call(IPC.VOICE.SAVE_AZURE_CONFIG, { endpoint: 'https://sample-foundry.cognitiveservices.azure.com' });
+    const configured = await call(IPC.VOICE.SAVE_AZURE_CONFIG, { endpoint: 'https://sample-foundry.services.ai.azure.com' });
     expectNoKey(configured, 'save azure config IPC answer');
     const chosen = await call(IPC.VOICE.SAVE_CHOICE, { provider: 'azure-voice-live', voice: 'en-US-Harper:MAI-Voice-2-Flash' });
     expectNoKey(chosen, 'save choice IPC answer');
     const checked = await call(IPC.VOICE.CHECK_KEY_AGAIN);
     expectNoKey(checked, 'check key again IPC answer');
+    // Assert the fake az runner ACTUALLY executed!
+    expect(execSpy).toHaveBeenCalledTimes(1);
+
     const prompt = await call(IPC.VOICE.GET_DISCLOSURE_PROMPT) as Record<string, unknown>;
     expectNoKey(prompt, 'disclosure prompt IPC answer');
     await call(IPC.VOICE.ACCEPT_DISCLOSURE, {
@@ -183,6 +193,27 @@ describe('the IPC surface', () => {
     });
     const settings = await call(IPC.VOICE.GET_SETTINGS);
     expectNoKey(settings, 'get settings IPC answer');
+
+    // Failing az with stderr carrying the token sentinel must also leak nothing (during check AND during call start).
+    const failingExec = vi.fn(async () => {
+      throw Object.assign(new Error(`az failed: ${FAKE_ENTRA_TOKEN}`), { stderr: `ERROR: bearer ${FAKE_ENTRA_TOKEN}` });
+    });
+    _setAzureCliExecForTesting(failingExec);
+    const failedCheck = await call(IPC.VOICE.CHECK_KEY_AGAIN);
+    expectNoKey(failedCheck, 'failed check key again IPC answer');
+    expect(failingExec).toHaveBeenCalledTimes(1);
+
+    // Call start path with failing az (prepares per-call data port, runs az during create(), fails closed without leaking).
+    const prepared = await call(IPC.VOICE.PREPARE) as { ok: boolean; dataChannel?: { portId: string } };
+    expect(prepared.ok).toBe(true);
+    expect(prepared.dataChannel?.portId).toBeDefined();
+    const startResult = await call(IPC.VOICE.START_SESSION, {
+      transport: 'webrtc',
+      offerSdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n',
+      dataPortId: prepared.dataChannel!.portId,
+    });
+    expectNoKey(startResult, 'start session IPC answer');
+    expect(startResult).toMatchObject({ ok: false });
     expectNowhere();
   });
 

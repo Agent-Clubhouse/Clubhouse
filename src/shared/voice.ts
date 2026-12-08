@@ -25,8 +25,8 @@ export const AZURE_VOICE_LIVE_DATA_CHANNEL_LABEL = 'voice-live-events';
 /** Default Voice Live model paired with a user's Foundry resource endpoint. */
 export const AZURE_VOICE_LIVE_DEFAULT_MODEL = 'gpt-realtime';
 
-/** Entra resource audience requested via Azure CLI for Cognitive Services / Foundry Voice Live. */
-export const AZURE_VOICE_LIVE_TOKEN_RESOURCE = 'https://cognitiveservices.azure.com';
+/** Entra OAuth2 scope requested via Azure CLI v2 (`--scope`) for Foundry Voice Live. */
+export const AZURE_VOICE_LIVE_TOKEN_SCOPE = 'https://ai.azure.com/.default';
 
 /** GPT-Live's key variable, read from the login shell's environment. Only its name lives in code. */
 export const VOICE_KEY_ENV_NAME = 'OPENAI_API_KEY';
@@ -298,10 +298,15 @@ export function isVoiceUsageToday(value: unknown): value is VoiceUsageToday {
 }
 
 /**
- * Raise this when the disclosure's text changes in substance: everyone sees
- * it again before their next start. v3 is provider-aware and consent-bound.
+ * Raise this when the GPT-Live / phone v1 disclosure text changes in substance.
+ * Kept at 2 so the paired-device (phone) v1 wire and existing GPT-Live
+ * acceptances stay valid. Non-GPT-Live providers version their own notices
+ * separately (e.g. AZURE_VOICE_DISCLOSURE_VERSION).
  */
-export const VOICE_DISCLOSURE_VERSION = 3;
+export const VOICE_DISCLOSURE_VERSION = 2;
+
+/** Separate disclosure version for Azure Voice Live, bound to its own notice hash and intended host. */
+export const AZURE_VOICE_DISCLOSURE_VERSION = 1;
 
 /** Custom-subdomain Azure Foundry / Cognitive Services host, https only. */
 const AZURE_VOICE_RESOURCE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.(?:services\.ai\.azure\.com|cognitiveservices\.azure\.com)$/;
@@ -348,6 +353,8 @@ export interface VoiceDisclosurePrompt extends VoiceDisclosureBinding {
   providerLabel: string;
   audioRecipient: string;
   bullets: readonly string[];
+  /** True when the selected provider still needs non-secret configuration (e.g. Azure endpoint) before consent. */
+  needsConfig?: boolean;
 }
 
 const DISCLOSURE_HASH_RE = /^[a-f0-9]{16,128}$/;
@@ -567,6 +574,9 @@ export function resolveVoice(info: Pick<VoiceBackendInfo, 'voices' | 'defaultVoi
   return chosen && info.voices.some((v) => v.id === chosen) ? chosen : info.defaultVoice;
 }
 
+/** Azure Entra CLI auth state for Settings UI (never carries token text). */
+export type VoiceAzureAuthStatus = 'ready' | 'sign_in_required' | 'cli_missing';
+
 /** One voice provider this build can use, as Dispatcher settings shows it. */
 export interface VoiceProviderStatus {
   id: string;
@@ -583,6 +593,8 @@ export interface VoiceProviderStatus {
   voice: string;
   /** Non-secret configured Foundry endpoint (Azure Voice Live only). */
   azureEndpoint?: string;
+  /** Distinct Azure CLI / Entra sign-in status (Azure Voice Live only). */
+  azureAuthStatus?: VoiceAzureAuthStatus;
   /** Whether the Azure endpoint is missing or invalid (Azure Voice Live only). */
   needsConfig?: boolean;
   /** Whether this provider supports Test this voice. */

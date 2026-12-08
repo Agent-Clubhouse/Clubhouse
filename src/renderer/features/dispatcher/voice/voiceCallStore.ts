@@ -121,12 +121,25 @@ export const voiceCall = {
         .then(() => o.disclosure.getPrompt!())
         .then((prompt) => {
           if (!current(o)) return;
+          if (prompt.needsConfig || !prompt.intendedHost) {
+            useVoiceCallStore.setState({
+              asking: false,
+              disclosurePrompt: null,
+              disclosureError: 'Set your Azure resource endpoint in Dispatcher settings > Voice before starting voice.',
+            });
+            return;
+          }
           if (prompt.accepted) void o.call.start();
           else useVoiceCallStore.setState({ asking: true, disclosurePrompt: prompt });
         })
         .catch(() => {
           if (!current(o)) return;
-          useVoiceCallStore.setState({ asking: true, disclosurePrompt: null });
+          // Never fall back to showing a default provider's notice when the prompt could not load.
+          useVoiceCallStore.setState({
+            asking: false,
+            disclosurePrompt: null,
+            disclosureError: "Voice couldn't load the disclosure for this provider. Try again.",
+          });
         });
       return;
     }

@@ -181,7 +181,7 @@ export async function playVoiceSample(media: VoiceMediaOffer, onEnded?: () => vo
       mine.session = session;
       mine.startedAt = now();
       // Billed, so it counts in today's voice usage like a call (at the active rate), and is in the log.
-      mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.usage);
+      mine.meter = new VoiceUsageMeter(() => { void stopVoiceSample(mine.id); }, deps.backend ? deps.usage : { ...deps.usage, providerId: backend.info.id });
       mine.meter.start();
       appLog(NS, 'info', 'Voice test started', { meta: { provider: backend.info.id, voice } });
       if (mine.ended) {

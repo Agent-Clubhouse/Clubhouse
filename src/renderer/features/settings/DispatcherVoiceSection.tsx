@@ -29,11 +29,12 @@ import { SetupSteps } from './VoiceKeySection';
 import { browserSampleDeps, startVoiceSample, type PlayingSample, type VoiceSampleDeps } from './voice-sample';
 
 /** Why voice can't run, most basic first. Only the first that applies is shown. */
-export type VoiceUnavailable = 'off' | 'no_config' | 'no_key' | 'mic' | 'disclosure';
+export type VoiceUnavailable = 'off' | 'no_config' | 'cli_missing' | 'no_key' | 'mic' | 'disclosure';
 
 export function voiceUnavailable(state: VoiceSettingsState, provider: VoiceProviderStatus | undefined, mic: VoiceMicStatus | null): VoiceUnavailable | null {
   if (!state.enabled) return 'off';
   if (provider?.needsConfig) return 'no_config';
+  if (provider?.azureAuthStatus === 'cli_missing') return 'cli_missing';
   if (!provider || provider.key !== 'found') return 'no_key';
   if (mic && (mic.clubhouse === 'refused' || mic.system === 'denied' || mic.system === 'restricted')) return 'mic';
   if (!state.disclosureAccepted) return 'disclosure';
@@ -44,6 +45,7 @@ function statusLabelFor(reason: VoiceUnavailable, provider: VoiceProviderStatus 
   switch (reason) {
     case 'off': return 'Turned off';
     case 'no_config': return 'Needs endpoint';
+    case 'cli_missing': return 'Azure CLI not found';
     case 'no_key': return provider?.keySource.source === 'entra' ? 'Needs sign-in' : 'Needs a key';
     case 'mic': return 'Microphone';
     case 'disclosure': return 'Disclosure';
@@ -190,18 +192,31 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
   };
 
   const openDisclosureReview = async () => {
+    setError(null);
     if (typeof window.clubhouse.voice.getDisclosurePrompt === 'function') {
       try {
         const prompt = await window.clubhouse.voice.getDisclosurePrompt();
-        if (live.current) setReviewPrompt(prompt);
+        if (!live.current) return;
+        if (prompt.needsConfig || !prompt.intendedHost) {
+          setReviewPrompt(null);
+          setReviewing(false);
+          setError('Set your Azure resource endpoint above before reviewing the disclosure.');
+          return;
+        }
+        setReviewPrompt(prompt);
+        setReviewing(true);
       } catch {
-        // telemetry-exempt: modal falls back to default prompt if fetch fails.
-        if (live.current) setReviewPrompt(null);
+        // telemetry-exempt: never fall back to showing a default notice when the provider's prompt failed to load.
+        if (live.current) {
+          setReviewPrompt(null);
+          setReviewing(false);
+          setError('Couldn’t load the voice disclosure for this provider.');
+        }
       }
-    } else {
-      setReviewPrompt(null);
+      return;
     }
-    if (live.current) setReviewing(true);
+    setReviewPrompt(null);
+    setReviewing(true);
   };
 
   /**
@@ -242,7 +257,7 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
             const chosen = p.id === provider.id;
             const status = chosen
               ? (reason ? statusLabelFor(reason, p) : 'Ready')
-              : (p.needsConfig ? 'Needs endpoint' : p.key === 'found' ? 'Ready' : statusLabelFor('no_key', p));
+              : (p.needsConfig ? 'Needs endpoint' : p.azureAuthStatus === 'cli_missing' ? 'Azure CLI not found' : p.key === 'found' ? 'Ready' : statusLabelFor('no_key', p));
             return (
               <label key={p.id} className="flex items-start gap-2 text-xs text-ctp-text">
                 <input
@@ -300,7 +315,13 @@ export function DispatcherVoiceSection({ name, sampleDeps = browserSampleDeps }:
             </div>
           )}
           {reason === 'no_config' && (
-            <p className={settingsHelp}>Enter your https Foundry resource endpoint above before using Azure Voice Live.</p>
+            <p className={settingsHelp}>Set your https Azure resource endpoint above before using Azure Voice Live.</p>
+          )}
+          {reason === 'cli_missing' && (
+            <div className="flex items-center gap-3">
+              <p className={settingsHelp}>Azure CLI (az) was not found on this computer. Install the Azure CLI, sign in with {keyName}, then check again.</p>
+              <Button kind="ghost" disabled={busy} onClick={() => void checkAgain()}>{busy ? 'Checking…' : 'Check again'}</Button>
+            </div>
           )}
           {reason === 'no_key' && provider.keySource.source === 'entra' && (
             <div className="flex items-center gap-3">

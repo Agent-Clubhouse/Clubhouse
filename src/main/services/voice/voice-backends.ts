@@ -14,6 +14,7 @@ import {
   azureVoiceEndpointHost,
   resolveVoice,
   resolveVoicePricingMode,
+  type VoiceAzureAuthStatus,
   type VoiceAzureConfigUpdate,
   type VoiceBackendInfo,
   type VoiceChoiceUpdate,
@@ -21,7 +22,12 @@ import {
 } from '../../../shared/voice';
 import type { VoiceBackend } from './backend';
 import { gptLiveBackend } from './gpt-live-backend';
-import { azureVoiceLiveBackend, checkAzureEntraSignIn } from './azure-voice-wiring';
+import {
+  _resetAzureObservedAuthStatusForTesting,
+  azureVoiceLiveBackend,
+  checkAzureEntraSignIn,
+  getObservedAzureAuthStatus,
+} from './azure-voice-wiring';
 import { readVoiceChoices, saveAzureVoiceEndpoint, savedVoiceFor, saveVoiceChoice } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceAzureEnabled, isVoiceEnabled } from './voice-credentials';
 import {
@@ -34,8 +40,8 @@ import {
 const GPT_ONLY: readonly VoiceBackend[] = Object.freeze([gptLiveBackend]);
 const WITH_AZURE: readonly VoiceBackend[] = Object.freeze([gptLiveBackend, azureVoiceLiveBackend]);
 
-/** Cached outcome of an explicit Azure Entra sign-in check ('found' | 'missing'). Never holds a token. */
-let lastAzureSignInCheck: 'found' | 'missing' | undefined;
+/** Cached outcome of an explicit Azure Entra sign-in check ('ready' | 'sign_in_required' | 'cli_missing'). Never holds a token. */
+let lastAzureSignInCheck: VoiceAzureAuthStatus | undefined;
 
 /** Optional test-only notice-text override per provider id, to test notice-change invalidation. */
 let noticeOverrideForTesting: ((providerId: string) => readonly string[] | undefined) | undefined;
@@ -47,6 +53,7 @@ export function _setDisclosureNoticeOverrideForTesting(fn?: (providerId: string)
 
 export function _resetAzureSignInStatusForTesting(): void {
   lastAzureSignInCheck = undefined;
+  _resetAzureObservedAuthStatusForTesting();
 }
 
 /** The backends this build can use right now, in the order settings lists them. */
@@ -101,8 +108,8 @@ export function currentVoiceDisclosureContext(): VoiceDisclosureContext {
 }
 
 /** Explicit Azure Entra sign-in check, triggered only by user action when Azure is enabled. Never stores or returns a token. */
-export async function checkAzureVoiceSignInAgain(): Promise<'found' | 'missing'> {
-  if (!isVoiceAzureEnabled()) return 'missing';
+export async function checkAzureVoiceSignInAgain(): Promise<VoiceAzureAuthStatus> {
+  if (!isVoiceAzureEnabled()) return 'sign_in_required';
   lastAzureSignInCheck = await checkAzureEntraSignIn();
   return lastAzureSignInCheck;
 }
@@ -123,6 +130,7 @@ export function voiceSettingsState(): VoiceSettingsState {
     providers: available.map(({ info }) => {
       const pricingMode = resolveVoicePricingMode(info);
       if (info.id === AZURE_VOICE_LIVE_PROVIDER_ID) {
+        const authStatus: VoiceAzureAuthStatus = lastAzureSignInCheck ?? getObservedAzureAuthStatus() ?? 'ready';
         return {
           id: info.id,
           label: info.label,
@@ -131,11 +139,12 @@ export function voiceSettingsState(): VoiceSettingsState {
           activePerMin: info.activePerMin,
           keySource: { ...info.keySource },
           // Entra auth is verified at call start (or on explicit check); endpoint must be valid first.
-          key: azureHostValid && lastAzureSignInCheck !== 'missing' ? 'found' : 'missing',
+          key: azureHostValid && authStatus === 'ready' ? 'found' : 'missing',
           voices: info.voices,
           defaultVoice: info.defaultVoice,
           voice: selectedVoice(info),
           azureEndpoint,
+          azureAuthStatus: authStatus,
           needsConfig: !azureHostValid,
           supportsSample: false,
           pairedDevicesUnavailable: true,

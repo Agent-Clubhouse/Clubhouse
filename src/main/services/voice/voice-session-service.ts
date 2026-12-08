@@ -142,15 +142,20 @@ export function _setVoiceUsageDepsForTesting(deps: VoiceUsageDeps): void {
   usageDeps = deps;
 }
 
-/** Today's voice use on this computer, including a call in progress. For display only. */
+/** Today's voice use on this computer for the active/selected provider. For display only. */
 export function getVoiceUsageToday(): VoiceUsageToday {
   if (active) return active.meter.today();
-  // When a non-per-minute backend (e.g. Azure token-billed or unknown) is selected, never display $0.00.
   try {
     const info = (backendOverride ?? selectedVoiceBackend()).info;
     const mode = resolveVoicePricingMode(info);
-    if (mode !== 'per-minute') {
-      return readVoiceUsageToday({ ...usageDeps, pricingMode: mode, activePerMin: info.activePerMin, standbyPerMin: info.standbyPerMin });
+    if (!backendOverride || info.id === AZURE_VOICE_LIVE_PROVIDER_ID || mode !== 'per-minute') {
+      return readVoiceUsageToday({
+        ...usageDeps,
+        providerId: info.id,
+        pricingMode: mode,
+        activePerMin: info.activePerMin,
+        standbyPerMin: info.standbyPerMin,
+      });
     }
   } catch {
     // telemetry-exempt: test mocks without a backend fall back to default usage read.
@@ -248,8 +253,14 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       voice: selectedVoice(backend.info),
     });
     const pricingMode = resolveVoicePricingMode(backend.info);
-    const meterDeps: VoiceUsageDeps = pricingMode !== 'per-minute'
-      ? { ...usageDeps, pricingMode, activePerMin: backend.info.activePerMin, standbyPerMin: backend.info.standbyPerMin }
+    const meterDeps: VoiceUsageDeps = (!backendOverride || backend.info.id === AZURE_VOICE_LIVE_PROVIDER_ID || pricingMode !== 'per-minute')
+      ? {
+        ...usageDeps,
+        providerId: backend.info.id,
+        pricingMode,
+        activePerMin: backend.info.activePerMin,
+        standbyPerMin: backend.info.standbyPerMin,
+      }
       : usageDeps;
     // Billing starts when the session is created, so the meter does too. A call
     // left in standby ends the way Stop does, with its own reason.

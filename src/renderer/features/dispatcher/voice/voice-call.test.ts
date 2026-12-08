@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
 import { ENDED_MESSAGES, VoiceCall } from './voice-call';
+import { attachVoiceCall, resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
@@ -456,5 +457,51 @@ describe('per-call data-port relay (Azure Voice Live)', () => {
     expect(dc.close).toHaveBeenCalledTimes(1);
     expect(dataPort.close).toHaveBeenCalledWith(PORT_ID);
     expectAllOff(main, call);
+  });
+});
+
+describe('voiceCallStore disclosure error and unconfigured Azure state', () => {
+  it('shows an error and never opens the default notice when getPrompt rejects', async () => {
+    resetVoiceCallStoreForTests();
+    const main = fakeMain();
+    const accept = vi.fn(async () => undefined);
+    const detach = attachVoiceCall(main.deps, {
+      isAccepted: async () => false,
+      getPrompt: async () => { throw new Error('ipc down'); },
+      accept,
+    });
+    voiceCall.begin();
+    await vi.waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toMatch(/couldn't load the disclosure/i));
+    expect(useVoiceCallStore.getState().asking).toBe(false);
+    expect(useVoiceCallStore.getState().disclosurePrompt).toBeNull();
+    expect(accept).not.toHaveBeenCalled();
+    detach();
+    resetVoiceCallStoreForTests();
+  });
+
+  it('shows a clear endpoint-required error before opening any disclosure dialog when Azure has no endpoint', async () => {
+    resetVoiceCallStoreForTests();
+    const main = fakeMain();
+    const detach = attachVoiceCall(main.deps, {
+      isAccepted: async () => false,
+      getPrompt: async () => ({
+        accepted: false,
+        provider: 'azure-voice-live',
+        providerLabel: 'Azure Voice Live',
+        audioRecipient: 'Microsoft Azure',
+        version: 1,
+        noticeHash: '0'.repeat(64),
+        intendedHost: '',
+        session: 'vdc_unconfigured',
+        bullets: [],
+        needsConfig: true,
+      }),
+      accept: async () => undefined,
+    });
+    voiceCall.begin();
+    await vi.waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toMatch(/Set your Azure resource endpoint/i));
+    expect(useVoiceCallStore.getState().asking).toBe(false);
+    detach();
+    resetVoiceCallStoreForTests();
   });
 });
