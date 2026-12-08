@@ -3,12 +3,13 @@
  * anything is removed, and Undo keeps that copy until the restored board is saved.
  */
 import React from 'react';
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, cleanup } from '@testing-library/react';
 import * as canvasModule from './main';
 import { createMockAPI } from '../../testing';
 import { useToastStore } from '../../../stores/toastStore';
 import { deletedCanvasKey } from './canvas-deleted-copies';
+import * as logger from '../../renderer-logger';
 
 function memoryStorage() {
   const files = new Map<string, unknown>();
@@ -105,6 +106,7 @@ describe('deleting a canvas from the panel', () => {
     await waitFor(() => expect((storage.files.get('canvas-instances') as { id: string }[] | undefined)?.some((c) => c.id === reviewId)).toBe(false), { timeout: 3000 });
 
     const save = gate();
+    onTestFinished(() => { save.open(); });
     const write = storage.write.getMockImplementation()!;
     storage.write.mockImplementation(async (key, value) => {
       if (key === 'canvas-instances') await save.promise;
@@ -115,7 +117,10 @@ describe('deleting a canvas from the panel', () => {
     expect(store.getState().canvases.find((c) => c.id === reviewId)?.views).toHaveLength(1);
     // Saved now, not after the 500 ms autosave delay.
     expect(storage.write.mock.calls.length).toBeGreaterThan(writesBefore);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The restored board has reached the held primary write, after its backup.
+    await waitFor(() => expect(storage.write.mock.calls.slice(writesBefore)).toContainEqual([
+      'canvas-instances', expect.arrayContaining([expect.objectContaining({ id: reviewId })]),
+    ]));
     expect(storage.delete).not.toHaveBeenCalledWith(deletedCanvasKey(reviewId));
     expect(storage.files.has(deletedCanvasKey(reviewId))).toBe(true);
 
@@ -134,9 +139,17 @@ describe('deleting a canvas from the panel', () => {
       if (key === 'canvas-instances') throw new Error('disk full');
       return write(key, value);
     });
+    const writesBefore = storage.write.mock.calls.length;
+    const log = vi.spyOn(logger, 'rendererLog');
     const toast = useToastStore.getState().toasts.find((t) => t.action?.label === 'Undo');
     await act(async () => { toast!.action!.onClick(); });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Observe Undo's failure handler, not just the write starting to reject.
+    await waitFor(() => expect(log).toHaveBeenCalledWith('canvas', 'warn', 'Restored canvas not saved yet; its deleted copy is kept', {
+      meta: { error: 'disk full' },
+    }));
+    expect(storage.write.mock.calls.slice(writesBefore)).toContainEqual([
+      'canvas-instances', expect.arrayContaining([expect.objectContaining({ id: reviewId })]),
+    ]);
     expect(store.getState().canvases.some((c) => c.id === reviewId)).toBe(true);
     expect(storage.delete).not.toHaveBeenCalledWith(deletedCanvasKey(reviewId));
     expect(storage.files.has(deletedCanvasKey(reviewId))).toBe(true);
