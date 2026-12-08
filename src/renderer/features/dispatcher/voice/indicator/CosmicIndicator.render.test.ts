@@ -14,7 +14,7 @@ import { makeSprites, type PaletteEntry, type SpriteCanvas } from './indicator-r
 
 interface Grad { kind: 'grad'; x: number; y: number; r1: number; stops: Array<{ at: number; alpha: number }> }
 interface Pt { x: number; y: number; r: number }
-interface Op { kind: string; x: number; y: number; extent: number; alpha: number; sprite: boolean }
+interface Op { kind: string; x: number; y: number; r?: number; alpha: number; sprite: boolean }
 
 const alphaOf = (style: string | Grad): number => {
   if (typeof style !== 'string') return Math.max(...style.stops.map((s) => s.alpha));
@@ -69,7 +69,7 @@ function recorder(width: number, height: number) {
     // A gradient that ends at alpha 0 paints nothing past its end radius.
     const gradLimit = typeof style !== 'string' && style.stops.at(-1)?.alpha === 0 ? { x: style.x, y: style.y, r: style.r1 } : null;
     if (alpha <= 0) alpha = 0;
-    push({ kind, x: NaN, y: NaN, extent: 0, alpha, sprite: false, pts: pts.map((p) => ({ ...p, r: p.r + pad })), gradLimit, clip } as unknown as Op);
+    push({ kind, x: NaN, y: NaN, alpha, sprite: false, pts: pts.map((p) => ({ ...p, r: p.r + pad })), gradLimit, clip } as unknown as Op);
   }
   function push(op: Op) { ops.push(op); }
   return { ctx: ctx as unknown as CanvasRenderingContext2D, ops, sprites, scale: () => scale };
