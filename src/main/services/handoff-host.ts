@@ -661,6 +661,7 @@ export async function offerCallerHandoff(agentId: string, input: {
   const producer = new HandoffProducerOwner(active, agentId);
   active.producers.add(producer);
   try {
+    onStage?.('start');
     await active.ready;
     producer.check();
     onStage?.('source');

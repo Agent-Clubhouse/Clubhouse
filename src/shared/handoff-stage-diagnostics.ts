@@ -1,6 +1,7 @@
-/** Closed diagnostic stage enums for saved-actor handoff-by-hand refusals.
+/** Closed diagnostic stage enums for handoff refusal logging.
  * Never carry error text, paths, ids, task text, or identity. */
 export const HANDOFF_BY_HAND_REFUSED_MESSAGE = 'Handoff by hand refused' as const;
+export const HANDOFF_OFFER_REFUSED_MESSAGE = 'Handoff offer refused' as const;
 
 export const HANDOFF_BY_HAND_STAGES = [
   'authority',
@@ -13,6 +14,7 @@ export const HANDOFF_BY_HAND_STAGES = [
 export type HandoffByHandStage = (typeof HANDOFF_BY_HAND_STAGES)[number];
 
 export const HANDOFF_OFFER_STAGES = [
+  'start',
   'source',
   'target',
   'verify',

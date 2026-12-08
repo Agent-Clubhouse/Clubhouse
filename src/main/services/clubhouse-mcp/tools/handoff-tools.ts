@@ -1,4 +1,6 @@
 import { HANDOFF_STATES, type HandoffManifestSummary } from '../../../../shared/handoffs';
+import { HANDOFF_OFFER_REFUSED_MESSAGE, type HandoffOfferStage } from '../../../../shared/handoff-stage-diagnostics';
+import { appLog } from '../../log-service';
 import { setHandoffGrantTargetResolver } from '../arg-targets';
 import { HANDOFF_ACCEPT_GRANT, HANDOFF_OFFER_GRANT, withHandoffAgreementCall } from '../handoff-permissions';
 import { describeCallsForAsk } from '../ask-first';
@@ -77,13 +79,14 @@ export function registerHandoffTools(): void {
       || typeof args.task !== 'string' || !args.task.trim() || args.task.length > 256 || typeof args.brief !== 'string' || !args.brief.trim() || args.brief.length > 16_000
       || !['branch', 'worktree'].includes(String(args.mode))) return text('Give to, task (1–256 characters), brief (1–16000), mode (branch/worktree), and an optional manifest summary.', true);
     const originalArgs = structuredClone(args);
+    const diagnostic: { offerStage: HandoffOfferStage } = { offerStage: 'start' };
     try {
       const record = await withHandoffAgreementCall({ agentId, name: 'offer_handoff', args: originalArgs }, async () => {
         const host = await import('../../handoff-host');
         return host.offerCallerHandoff(agentId, {
           reference: originalArgs.to as string, task: { title: originalArgs.task as string, brief: originalArgs.brief as string },
           mode: originalArgs.mode as 'branch' | 'worktree', manifest: originalArgs.manifest as HandoffManifestSummary | undefined,
-        });
+        }, (s) => { diagnostic.offerStage = s; });
       });
       return text(record);
     } catch (error) {
@@ -92,6 +95,7 @@ export function registerHandoffTools(): void {
       if (error instanceof HandoffSnapshotError) return text({ ready: false, reason: error.code, findings: error.findings ?? [], ...error.boundsReport,
         ...(error.instruction && { instruction: error.instruction }) });
       // telemetry-exempt: never reflect task text, secret values or store paths
+      appLog('core:handoff', 'warn', HANDOFF_OFFER_REFUSED_MESSAGE, { meta: { offerStage: diagnostic.offerStage } });
       return text('Handoff offer was refused or could not be persisted. Check the target, connection, permissions and secret-free metadata.', true);
     }
   }, { group: 'handoffs', grant: HANDOFF_OFFER_GRANT });

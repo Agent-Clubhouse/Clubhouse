@@ -1,10 +1,10 @@
 /**
- * Failure-only, rebuilt app-log filter for saved-actor handoff-by-hand refusals.
+ * Failure-only, rebuilt app-log filter for handoff refusal diagnostics.
  *
  * Reads `<userDataDir>/.clubhouse/logs/telemetry-*.jsonl`, keeps only main-process
- * `diag` entries whose `msg` is exactly `'Handoff by hand refused'` and whose
- * `meta` contains only closed-enum `stage` (and optional `offerStage` when
- * `stage === 'offer'`). Returns freshly constructed `{ message, stage, offerStage? }`
+ * `diag` entries under `core:handoff` whose `msg` is exactly `'Handoff by hand refused'`
+ * or `'Handoff offer refused'` and whose `meta` contains only closed-enum stage fields.
+ * Returns freshly constructed `{ message, stage, offerStage? }` or `{ message, offerStage }`
  * objects — never raw lines, prefixes, timestamps, trace ids, or extra fields.
  *
  * Kept free of Playwright imports so it can be unit-tested under vitest.
@@ -15,16 +15,22 @@ import * as path from 'node:path';
 import {
   HANDOFF_BY_HAND_REFUSED_MESSAGE,
   HANDOFF_BY_HAND_STAGES,
+  HANDOFF_OFFER_REFUSED_MESSAGE,
   HANDOFF_OFFER_STAGES,
   type HandoffByHandStage,
   type HandoffOfferStage,
 } from '../src/shared/handoff-stage-diagnostics';
 
-export interface HandoffByHandRefusalDiagnostic {
-  message: typeof HANDOFF_BY_HAND_REFUSED_MESSAGE;
-  stage: HandoffByHandStage;
-  offerStage?: HandoffOfferStage;
-}
+export type HandoffByHandRefusalDiagnostic =
+  | {
+    message: typeof HANDOFF_BY_HAND_REFUSED_MESSAGE;
+    stage: HandoffByHandStage;
+    offerStage?: HandoffOfferStage;
+  }
+  | {
+    message: typeof HANDOFF_OFFER_REFUSED_MESSAGE;
+    offerStage: HandoffOfferStage;
+  };
 
 export interface FailureAttachmentTarget {
   readonly status?: string;
@@ -42,7 +48,7 @@ const MAX_LOG_BYTES = 32 * 1024 * 1024;
 const MAX_REFUSAL_ENTRIES = 256;
 const LOG_FILE_PATTERN = /^telemetry-.*\.jsonl$/;
 const ALLOWED_TOP_KEYS = new Set(['t', 'ts', 'ns', 'level', 'msg', 'meta', 'traceId', 'spanId']);
-const ALLOWED_META_KEYS = new Set(['stage', 'offerStage']);
+const ALLOWED_BY_HAND_META_KEYS = new Set(['stage', 'offerStage']);
 const hasOwn = Object.prototype.hasOwnProperty;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -70,7 +76,6 @@ export function parseHandoffRefusalLine(line: string): HandoffByHandRefusalDiagn
     || typeof parsed.ts !== 'string'
     || parsed.ns !== 'core:handoff'
     || parsed.level !== 'warn'
-    || parsed.msg !== HANDOFF_BY_HAND_REFUSED_MESSAGE
   ) {
     return null;
   }
@@ -80,20 +85,30 @@ export function parseHandoffRefusalLine(line: string): HandoffByHandRefusalDiagn
   const meta = parsed.meta;
   if (!isPlainObject(meta)) return null;
   const metaKeys = Object.keys(meta);
-  if (metaKeys.length === 0 || metaKeys.some((key) => !ALLOWED_META_KEYS.has(key))) return null;
 
-  const stage = HANDOFF_BY_HAND_STAGES.find((allowed) => allowed === meta.stage);
-  if (!stage) return null;
-
-  if (hasOwn.call(meta, 'offerStage')) {
-    const offerStage = HANDOFF_OFFER_STAGES.find((allowed) => allowed === meta.offerStage);
-    if (!offerStage || stage !== 'offer') return null;
-    return { message: HANDOFF_BY_HAND_REFUSED_MESSAGE, stage, offerStage };
+  if (parsed.msg === HANDOFF_BY_HAND_REFUSED_MESSAGE) {
+    if (metaKeys.length === 0 || metaKeys.some((key) => !ALLOWED_BY_HAND_META_KEYS.has(key))) return null;
+    const stage = HANDOFF_BY_HAND_STAGES.find((allowed) => allowed === meta.stage);
+    if (!stage) return null;
+    if (hasOwn.call(meta, 'offerStage')) {
+      const offerStage = HANDOFF_OFFER_STAGES.find((allowed) => allowed === meta.offerStage);
+      if (!offerStage || stage !== 'offer') return null;
+      return { message: HANDOFF_BY_HAND_REFUSED_MESSAGE, stage, offerStage };
+    }
+    return { message: HANDOFF_BY_HAND_REFUSED_MESSAGE, stage };
   }
-  return { message: HANDOFF_BY_HAND_REFUSED_MESSAGE, stage };
+
+  if (parsed.msg === HANDOFF_OFFER_REFUSED_MESSAGE) {
+    if (metaKeys.length !== 1 || metaKeys[0] !== 'offerStage') return null;
+    const offerStage = HANDOFF_OFFER_STAGES.find((allowed) => allowed === meta.offerStage);
+    if (!offerStage) return null;
+    return { message: HANDOFF_OFFER_REFUSED_MESSAGE, offerStage };
+  }
+
+  return null;
 }
 
-/** Extract all valid rebuilt handoff-by-hand refusal entries from raw log text. */
+/** Extract all valid rebuilt handoff refusal entries from raw log text. */
 export function extractHandoffRefusalsFromLogText(text: string): HandoffByHandRefusalDiagnostic[] {
   const entries: HandoffByHandRefusalDiagnostic[] = [];
   for (const line of text.split(/\r?\n/)) {
@@ -104,7 +119,7 @@ export function extractHandoffRefusalsFromLogText(text: string): HandoffByHandRe
   return entries;
 }
 
-/** Collect rebuilt handoff-by-hand refusal entries from `<userDataDir>/.clubhouse/logs`. */
+/** Collect rebuilt handoff refusal entries from `<userDataDir>/.clubhouse/logs`. */
 export function collectHandoffRefusalsFromProfile(userDataDir: string): HandoffByHandRefusalDiagnostic[] {
   const folder = path.join(userDataDir, '.clubhouse', 'logs');
   let names: string[];
@@ -137,7 +152,7 @@ export function collectHandoffRefusalsFromProfile(userDataDir: string): HandoffB
 }
 
 /**
- * Attach rebuilt handoff-by-hand refusal diagnostics for each profile ONLY when
+ * Attach rebuilt handoff refusal diagnostics for each profile ONLY when
  * the Playwright test failed. Never throws or masks the underlying test failure.
  */
 export async function attachHandoffRefusalsOnFailure(

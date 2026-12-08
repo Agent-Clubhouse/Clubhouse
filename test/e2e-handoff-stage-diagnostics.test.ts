@@ -35,8 +35,8 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) removeTestTempDirSync(dir);
 });
 
-describe('handoff-by-hand E2E log filter', () => {
-  it('rebuilds valid stage and offerStage entries without timestamps, prefixes, trace ids, or raw fields', () => {
+describe('handoff refusal E2E log filter', () => {
+  it('rebuilds valid by-hand and MCP offer refusal entries without timestamps, prefixes, trace ids, or raw fields', () => {
     for (const stage of HANDOFF_BY_HAND_STAGES) {
       const parsed = parseHandoffRefusalLine(diagLine({
         meta: { stage },
@@ -48,11 +48,19 @@ describe('handoff-by-hand E2E log filter', () => {
     }
 
     for (const offerStage of HANDOFF_OFFER_STAGES) {
-      const parsed = parseHandoffRefusalLine(diagLine({
+      const byHand = parseHandoffRefusalLine(diagLine({
         meta: { stage: 'offer', offerStage },
       }));
-      expect(parsed).toEqual({ message: 'Handoff by hand refused', stage: 'offer', offerStage });
-      expect(Object.keys(parsed!)).toEqual(['message', 'stage', 'offerStage']);
+      expect(byHand).toEqual({ message: 'Handoff by hand refused', stage: 'offer', offerStage });
+      expect(Object.keys(byHand!)).toEqual(['message', 'stage', 'offerStage']);
+
+      const mcpOffer = parseHandoffRefusalLine(diagLine({
+        msg: 'Handoff offer refused',
+        meta: { offerStage },
+        traceId: 'trace-789',
+      }));
+      expect(mcpOffer).toEqual({ message: 'Handoff offer refused', offerStage });
+      expect(Object.keys(mcpOffer!)).toEqual(['message', 'offerStage']);
     }
   });
 
@@ -63,6 +71,12 @@ describe('handoff-by-hand E2E log filter', () => {
       diagLine({ msg: 'Handoff by hand refused ' }),
       diagLine({ msg: 'handoff by hand refused' }),
       diagLine({ msg: 'Handoff by hand refused\n{"stage":"offer"}' }),
+      diagLine({ msg: 'Handoff offer refused: /Users/alice/secret', meta: { offerStage: 'start' } }),
+      diagLine({ msg: ' Handoff offer refused', meta: { offerStage: 'start' } }),
+      diagLine({ msg: 'Handoff offer refused ', meta: { offerStage: 'start' } }),
+      diagLine({ msg: 'handoff offer refused', meta: { offerStage: 'start' } }),
+      diagLine({ msg: 'Handoff offer refused', ns: 'plugin:evil', meta: { offerStage: 'start' } }),
+      diagLine({ msg: 'Handoff offer refused', window: 'main', meta: { offerStage: 'start' } }),
       diagLine({ ns: 'plugin:evil' }),
       diagLine({ ns: 'core:annex' }),
       diagLine({ level: 'error' }),
@@ -75,15 +89,21 @@ describe('handoff-by-hand E2E log filter', () => {
     }
   });
 
-  it('drops unknown stage or offerStage values and mismatched offerStage pairings', () => {
+  it('drops unknown stage or offerStage values and mismatched pairings', () => {
     const invalidStages = [
       diagLine({ meta: { stage: 'unknown_stage' } }),
       diagLine({ meta: { stage: 'offer', offerStage: 'unknown_substage' } }),
       diagLine({ meta: { stage: 'authority', offerStage: 'source' } }),
+      diagLine({ meta: { stage: 'authority', offerStage: 'start' } }),
       diagLine({ meta: { stage: 42 } }),
       diagLine({ meta: { stage: 'offer', offerStage: null } }),
       diagLine({ meta: {} }),
       diagLine({ meta: null }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 'unknown_substage' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { stage: 'offer', offerStage: 'start' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { stage: 'offer' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: {} }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 42 } }),
     ];
     for (const line of invalidStages) {
       expect(parseHandoffRefusalLine(line)).toBeNull();
@@ -96,6 +116,9 @@ describe('handoff-by-hand E2E log filter', () => {
       diagLine({ meta: { stage: 'offer', offerStage: 'verify', path: '/Users/alice/.ssh/id_ed25519' } }),
       diagLine({ meta: { stage: 'respond', error: 'Bearer eyJhbGciOi.payload.sig' } }),
       diagLine({ meta: { stage: 'approval', extra: true } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 'start', token: 'sk-live-secret1234567890abcdef' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 'persist', path: '/Users/alice/.env' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 'verify' }, secret: 'top-level-secret' }),
       diagLine({ context: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' }),
       diagLine({ secret: 'top-level-secret' }),
       diagLine({ detail: { stage: 'offer' } }),
@@ -142,12 +165,14 @@ describe('handoff-by-hand E2E log filter', () => {
     fs.writeFileSync(path.join(logsDir, 'telemetry-2026-12-08T15-01-00.000.jsonl'), [
       'truncated-line{',
       diagLine({ meta: { stage: 'offer', offerStage: 'verify' } }),
+      diagLine({ msg: 'Handoff offer refused', meta: { offerStage: 'start' } }),
     ].join('\n'));
     fs.writeFileSync(path.join(logsDir, 'other.log'), diagLine({ meta: { stage: 'respond' } }));
 
     expect(collectHandoffRefusalsFromProfile(profile)).toEqual([
       { message: 'Handoff by hand refused', stage: 'authority' },
       { message: 'Handoff by hand refused', stage: 'offer', offerStage: 'verify' },
+      { message: 'Handoff offer refused', offerStage: 'start' },
     ]);
   });
 

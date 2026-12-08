@@ -14,6 +14,12 @@ const state = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({ app: { getPath: () => state.dir } }));
 vi.mock('../telemetry/persist', () => ({ persist: { recovery: vi.fn(), timed: (_area: string, work: () => Promise<void>) => work() } }));
+vi.mock('./handoff-control-authority', () => ({
+  assertHandoffControlAuthority: () => {
+    if (state.failAt === 'start') throw new Error('start failed');
+  },
+  handoffControlPrecondition: () => undefined,
+}));
 vi.mock('./handoff-worker', async (original) => ({
   ...await original<typeof import('./handoff-worker')>(),
   HandoffWorker: class { async run() {} async flush() {} stop() {} },
@@ -116,19 +122,20 @@ afterEach(async () => {
 });
 
 describe('offerCallerHandoff onStage observer', () => {
-  it('emits source, target, verify, prepare, persist in order on success', async () => {
+  it('emits start, source, target, verify, prepare, persist in order on success', async () => {
     const stages: HandoffOfferStage[] = [];
     const record = await offerCallerHandoff('sender', input, (stage) => stages.push(stage));
     expect(record.state).toBe('offered');
-    expect(stages).toEqual(['source', 'target', 'verify', 'prepare', 'persist']);
+    expect(stages).toEqual(['start', 'source', 'target', 'verify', 'prepare', 'persist']);
   });
 
   it.each([
-    ['source', ['source']],
-    ['target', ['source', 'target']],
-    ['verify', ['source', 'target', 'verify']],
-    ['prepare', ['source', 'target', 'verify', 'prepare']],
-    ['persist', ['source', 'target', 'verify', 'prepare', 'persist']],
+    ['start', ['start']],
+    ['source', ['start', 'source']],
+    ['target', ['start', 'source', 'target']],
+    ['verify', ['start', 'source', 'target', 'verify']],
+    ['prepare', ['start', 'source', 'target', 'verify', 'prepare']],
+    ['persist', ['start', 'source', 'target', 'verify', 'prepare', 'persist']],
   ] as const)('records %s as the last stage when that step fails', async (failing, expected) => {
     state.failAt = failing;
     const stages: HandoffOfferStage[] = [];
