@@ -316,7 +316,7 @@ export const forgetHostAge = () => B.host!.groupProjectHost.forgetHostSupport(A.
 /** The copy’s own files made unreadable, and put back. */
 export async function broken(file: (paths: typeof import('../group-project-paths')) => string, content = 'not json') {
   const target = await as(B, async () => file(await import('../group-project-paths')));
-  const before = await fsp.readFile(target, 'utf-8').catch(() => undefined);
+  const before = await fsp.readFile(target, 'utf-8').catch((): undefined => undefined);
   await fsp.writeFile(target, content);
   return () => before === undefined ? fsp.rm(target) : fsp.writeFile(target, before);
 }
