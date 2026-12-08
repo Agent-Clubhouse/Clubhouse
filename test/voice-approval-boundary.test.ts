@@ -56,6 +56,14 @@ const PORT_ONLY = new Set([
 ]);
 const ALLOWED_PACKAGES = new Set(['fs', 'os', 'path', 'util', 'crypto', 'ws']);
 
+/** Modules with a narrower boundary than voice as a whole. */
+const MODULE_BOUNDARIES: Record<string, { imports: string[]; forbiddenNames: string[] }> = {
+  [`${VOICE_DIR}/voice-end-call.ts`]: {
+    imports: ['./backend'],
+    forbiddenNames: ['sendVoiceMessage', 'addVoiceNote', 'getAgentRuntime'],
+  },
+};
+
 /** Reports every module specifier: import, import type, export … from, import(), require(). */
 const importsRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
@@ -82,13 +90,15 @@ const importsRule: Rule.RuleModule = {
 const namesRule: Rule.RuleModule = {
   meta: { type: 'problem', schema: [] },
   create(context) {
+    const file = path.relative(root, context.filename).split(path.sep).join('/');
+    const forbidden = (name: string) => forbiddenName.test(name) || !!MODULE_BOUNDARIES[file]?.forbiddenNames.includes(name);
     return {
       Identifier: (node) => {
-        if (forbiddenName.test(node.name)) context.report({ node, message: `name:${node.name}` });
+        if (forbidden(node.name)) context.report({ node, message: `name:${node.name}` });
         if (node.name === 'require') context.report({ node, message: 'name:require' });
       },
-      Literal: (node) => { if (typeof node.value === 'string' && forbiddenName.test(node.value)) context.report({ node, message: `name:${node.value}` }); },
-      TemplateElement: (node) => { if (forbiddenName.test(node.value.cooked ?? '')) context.report({ node, message: `name:${node.value.cooked}` }); },
+      Literal: (node) => { if (typeof node.value === 'string' && forbidden(node.value)) context.report({ node, message: `name:${node.value}` }); },
+      TemplateElement: (node) => { if (forbidden(node.value.cooked ?? '')) context.report({ node, message: `name:${node.value.cooked}` }); },
     };
   },
 };
@@ -182,7 +192,25 @@ describe('voice import graph', () => {
     const files = (await voiceSources()).map((r) => r.file);
     expect(files).toEqual(expect.arrayContaining([
       `${VOICE_DIR}/dispatcher-bridge.ts`, `${VOICE_DIR}/dispatcher-port.ts`, `${VOICE_DIR}/live-session.ts`, `${VOICE_DIR}/voice-credentials.ts`, BROKER,
+      ...Object.keys(MODULE_BOUNDARIES),
     ]));
+  });
+
+  it.each(Object.entries(MODULE_BOUNDARIES))('keeps %s on only its reviewed imports, with no forbidden methods', async (file, boundary) => {
+    const result = (await voiceSources()).find((r) => r.file === file);
+    expect(result, file).toBeDefined();
+    expect(result!.fatalErrorCount, file).toBe(0);
+    const imports = result!.messages.filter((m) => m.ruleId === 'voice-graph/imports').map((m) => m.message.slice('import:'.length));
+    expect(imports.sort(), file).toEqual([...boundary.imports].sort());
+    expect(result!.messages.filter((m) => m.ruleId === 'voice-graph/names'), file).toEqual([]);
+  });
+
+  it.each(
+    Object.entries(MODULE_BOUNDARIES).flatMap(([file, boundary]) => boundary.forbiddenNames.map((name) => [file, name] as const)),
+  )('detects %s naming %s', async (file, name) => {
+    const [result] = await graph.lintText(`export const forbidden = port.${name};`, { filePath: path.join(root, file) });
+    expect(result.fatalErrorCount).toBe(0);
+    expect(result.messages.filter((m) => m.ruleId === 'voice-graph/names').map((m) => m.message)).toContain(`name:${name}`);
   });
 
   it('imports only reviewed modules, none on an approval path, and only the port reaches the Dispatcher', async () => {
