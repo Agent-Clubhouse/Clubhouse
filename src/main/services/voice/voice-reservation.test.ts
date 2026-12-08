@@ -39,7 +39,7 @@ beforeEach(() => {
     store: { get: () => saved, save: (value) => { saved = { ...value }; } },
   };
   _setVoiceSampleDepsForTesting({
-    backend: () => fakeVoiceBackend(sampleCreate),
+    backend: () => ({ ...fakeVoiceBackend(sampleCreate), info: { ...fakeVoiceBackend(sampleCreate).info, supportsAnnounce: true } }),
     speaker: () => ({ name: 'Test', personality: { preset: 'friendly', text: '' } }),
     now: () => at, usage, setTimer: () => null, clearTimer() {},
   });
