@@ -851,7 +851,14 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   async sendMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
-    return withLocalCausalInput(this.agentId, opts.taskId, content, () => runAgentWork(this.agentId, () => this.deliverMessage(content, opts)));
+    // Only the runtime may attach hidden context. A caller's text always
+    // remains visible, even if it supplied the internal contextOnly marker.
+    const submitted = typeof content === 'string' ? content : content.map((block) => {
+      if (block.type !== 'text') return block;
+      const { contextOnly: _contextOnly, ...text } = block;
+      return text;
+    });
+    return withLocalCausalInput(this.agentId, opts.taskId, submitted, () => runAgentWork(this.agentId, () => this.deliverMessage(submitted, opts)));
   }
 
   hasPendingWork(options: { heldQueue?: boolean } = {}): boolean {
