@@ -26,6 +26,7 @@ import { RemoteDispatcherDetails } from './RemoteDispatcherDetails';
 import { RemoteControllerChatView } from './RemoteControllerChatView';
 import { RemoteApprovals } from './RemoteApprovals';
 import { VoiceControls } from './voice/VoiceControls';
+import { RemoteDispatcherCall } from './RemoteDispatcherCall';
 import { VoiceCallApprovals } from './VoiceCallApprovals';
 
 /**
@@ -113,7 +114,13 @@ export function DispatcherView() {
       const target = resolveRemoteDispatcherTarget(pick.machine!, useAnnexClientStore.getState().satellites, useLeadStore.getState().state?.lead?.machine);
       return target.kind === 'chat' && target.chat.id === shown.id;
     }} />;
-    return <AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} />;
+    // Experimental voice: Call sits above the other computer's chat; its call screen covers the view.
+    return (
+      <div className="relative h-full flex flex-col bg-ctp-base" data-testid="remote-dispatcher-view">
+        <RemoteDispatcherCall machine={remoteMachine} agent={shown} />
+        <div className="flex-1 min-h-0"><AgentRuntimePane key={remoteChat.id} agent={{ ...shown, executionMode: 'chat' }} terminal={null} canSwitch={false} /></div>
+      </div>
+    );
   }
 
   if (debugTarget?.kind === 'helper') return <DispatcherHelperDebugView key={debugTarget.agentId} agentId={debugTarget.agentId} />;

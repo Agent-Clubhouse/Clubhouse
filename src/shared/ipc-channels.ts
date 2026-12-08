@@ -1061,6 +1061,20 @@ export const IPC = {
     /** After a refused microphone: which gate refused it (VoiceMicStatus). Takes nothing. */
     MIC_STATUS: 'voice:mic-status',
   },
+  /**
+   * Experimental voice calls to another paired computer's Dispatcher. Only the
+   * offer SDP goes to that computer; the key stays on it.
+   */
+  VOICE_REMOTE: {
+    /** Renderer → main: (machine, { transport: 'webrtc', offerSdp }, resumeOf?). Answers a RemoteVoiceStartResult. */
+    START: 'voice-remote:start',
+    /** Renderer → main: (sessionId). Hangs up this window's call on its host. */
+    STOP: 'voice-remote:stop',
+    /** Renderer → main: (sessionId, { transport: 'webrtc', offerSdp }). An ICE restart; answers a RemoteVoiceRestartResult. */
+    RESTART: 'voice-remote:restart',
+    /** Main → the window that owns a call: a RemoteVoiceEventNotice. */
+    EVENT: 'voice-remote:event',
+  },
   GOOBERS: {
     GET_STATE: 'goobers:get-state',
     VALIDATE_ROOT: 'goobers:validate-root',

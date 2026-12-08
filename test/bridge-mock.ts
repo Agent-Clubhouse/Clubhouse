@@ -1060,7 +1060,14 @@ export function createBridgeMock() {
       getUsage: async () => ({ minutes: 0, dollars: 0 }),
       micStatus: async () => ({ clubhouse: 'none' as const, system: 'unknown' as const, platform: 'other' as const }),
       onSessionEnded: () => () => {},
+      onModeChanged: () => () => {},
       onFlagChanged: () => () => {},
+    },
+    voiceRemote: {
+      start: async () => ({ ok: false as const, code: 'off' as const }),
+      stop: asyncNoop,
+      restart: async () => ({ ok: false as const, code: 'session_gone' as const }),
+      onEvent: () => () => {},
     },
     goobers: {
       getState: async () => null,

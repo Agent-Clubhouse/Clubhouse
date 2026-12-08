@@ -1,0 +1,246 @@
+/**
+ * The caller's side of a voice call to another paired computer's Dispatcher
+ * (experimental, behind the voiceDispatcher flag). See shared/voice-remote.ts
+ * for the contract.
+ *
+ * - Only the offer SDP leaves this computer, over the paired Annex
+ *   connection; the host answers the answer SDP. Media then flows between this
+ *   computer and OpenAI. The host's key never reaches here.
+ * - Nothing logged names an SDP, a key, a token or what anyone said: log
+ *   lines carry the machine, a code, an HTTP status and nothing else.
+ * - Each session belongs to the window that started it. Only that window can
+ *   hang it up or resume it, and only it hears the session's events. Its page
+ *   going away hangs up.
+ * - A dropped call is resumed (resumeOf) only by the window that owned it, on
+ *   the same computer, while the host hasn't ended it, before its lifetime
+ *   ends, and at most REMOTE_VOICE_RESUME_MAX times.
+ */
+import { randomUUID } from 'crypto';
+import {
+  REMOTE_VOICE_RESUME_MAX, REMOTE_VOICE_SESSION_PATH, isRemoteVoiceRefusalCode, isRemoteVoiceRestartResponse,
+  isRemoteVoiceStartResponse, isSafeRemoteVoiceId, parseRemoteVoiceEvent, remoteVoiceOfferPath, remoteVoiceSessionPath,
+  type RemoteVoiceErrorCode, type RemoteVoiceEvent, type RemoteVoiceRestartResult, type RemoteVoiceStartRequest,
+  type RemoteVoiceStartResult,
+} from '../../shared/voice-remote';
+import { VOICE_DISCLOSURE_VERSION, VOICE_OFFER_MAX_CHARS } from '../../shared/voice';
+
+export interface RemoteVoiceRequest {
+  method: 'POST' | 'DELETE' | 'PUT';
+  path: string;
+  body?: string;
+  headers?: Record<string, string>;
+  timeoutMs: number;
+  maxResponseBytes: number;
+}
+
+/** The paired-host request path (annex-client's requestSatelliteRaw). */
+export type RemoteVoiceTransport = (machine: string, input: RemoteVoiceRequest) => Promise<{ status: number; body: Buffer }>;
+
+export interface RemoteVoiceDeps {
+  request: RemoteVoiceTransport;
+  /** Whether this computer is paired with `machine`, and connected to it now. */
+  peerState(machine: string): 'connected' | 'offline' | 'unpaired';
+  isVoiceEnabled(): boolean;
+  isDisclosureAccepted(): boolean;
+  /** The paired connection carries PUT. Without it, an ICE restart is renegotiate_unsupported and the caller resumes. */
+  supportsPut: boolean;
+  log(level: 'info' | 'warn', msg: string, meta: Record<string, string | number | boolean>): void;
+  newId?: () => string;
+  now?: () => number;
+}
+
+/** A window that owns sessions: its webContents id. */
+export type RemoteVoiceOwner = number;
+
+const START_TIMEOUT_MS = 20_000;
+const STOP_TIMEOUT_MS = 10_000;
+/** The answer is at most an SDP plus a little JSON. */
+const MAX_RESPONSE = VOICE_OFFER_MAX_CHARS + 4_096;
+
+interface Session {
+  machine: string;
+  owner: RemoteVoiceOwner;
+  expiresAt: number;
+  /** How many times this call has been resumed so far. */
+  resumes: number;
+  /** The host ended it: it can't be resumed. */
+  ended: boolean;
+}
+
+type Listener = (owner: RemoteVoiceOwner, machine: string, event: RemoteVoiceEvent) => void;
+
+export class RemoteVoiceCaller {
+  private readonly sessions = new Map<string, Session>();
+  private readonly listeners = new Set<Listener>();
+  private readonly newId: () => string;
+  private readonly now: () => number;
+
+  constructor(private readonly deps: RemoteVoiceDeps) {
+    this.newId = deps.newId ?? randomUUID;
+    this.now = deps.now ?? Date.now;
+  }
+
+  onEvent(listener: Listener): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  /** Starts a call, or resumes the owner's dropped one when resumeOf names it. */
+  async start(owner: RemoteVoiceOwner, machine: string, offerSdp: string, resumeOf?: string): Promise<RemoteVoiceStartResult> {
+    const machineKey = machine.toLowerCase();
+    if (!this.deps.isVoiceEnabled()) return this.refuse(machineKey, 'off');
+    if (!this.deps.isDisclosureAccepted()) return this.refuse(machineKey, 'disclosure');
+    const peer = this.deps.peerState(machineKey);
+    if (peer === 'unpaired') return this.refuse(machineKey, 'not_paired');
+    if (peer === 'offline') return this.refuse(machineKey, 'unreachable');
+    if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > VOICE_OFFER_MAX_CHARS) return this.refuse(machineKey, 'failed');
+
+    let resumes = 0;
+    if (resumeOf !== undefined) {
+      const previous = isSafeRemoteVoiceId(resumeOf) ? this.sessions.get(resumeOf) : undefined;
+      if (!previous || previous.owner !== owner || previous.machine !== machineKey || previous.ended
+        || previous.resumes >= REMOTE_VOICE_RESUME_MAX || previous.expiresAt <= this.now()) {
+        return this.refuse(machineKey, 'resume_refused', { local: true });
+      }
+      resumes = previous.resumes + 1;
+    }
+
+    const body: RemoteVoiceStartRequest = {
+      offerSdp,
+      clientSessionId: this.newId(),
+      disclosureVersion: VOICE_DISCLOSURE_VERSION,
+      ...(resumeOf !== undefined && { resumeOf }),
+    };
+    let response: { status: number; body: Buffer };
+    try {
+      response = await this.deps.request(machineKey, {
+        method: 'POST', path: REMOTE_VOICE_SESSION_PATH, body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json' }, timeoutMs: START_TIMEOUT_MS, maxResponseBytes: MAX_RESPONSE,
+      });
+    } catch (err) {
+      // telemetry-exempt: answered as 'unreachable'; the error's text isn't logged, only its kind.
+      return this.refuse(machineKey, 'unreachable', { kind: errorKind(err) });
+    }
+    if (response.status < 200 || response.status >= 300) return this.refuse(machineKey, refusalCode(response), { status: response.status });
+    const parsed = parseJson(response.body);
+    if (!isRemoteVoiceStartResponse(parsed)) return this.refuse(machineKey, 'bad_answer', { status: response.status });
+
+    if (resumeOf !== undefined) this.sessions.delete(resumeOf);
+    this.sessions.set(parsed.sessionId, { machine: machineKey, owner, expiresAt: Date.parse(parsed.expiresAt), resumes, ended: false });
+    this.deps.log('info', resumeOf !== undefined ? 'Remote voice call resumed' : 'Remote voice call started', { machine: machineKey, resumes });
+    return { ok: true, sessionId: parsed.sessionId, answerSdp: parsed.answerSdp, expiresAt: parsed.expiresAt };
+  }
+
+  /** Hangs up: DELETE on the host. Only the owner's own session. Never throws. */
+  async stop(owner: RemoteVoiceOwner, sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner) return;
+    this.sessions.delete(sessionId);
+    if (session.ended) return;
+    await this.hangUp(session.machine, sessionId);
+  }
+
+  /** ICE restart: a new offer for the same session. */
+  async restart(owner: RemoteVoiceOwner, sessionId: string, offerSdp: string): Promise<RemoteVoiceRestartResult> {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.owner !== owner || session.ended) return { ok: false, code: 'session_gone' };
+    if (typeof offerSdp !== 'string' || !offerSdp.startsWith('v=0') || offerSdp.length > VOICE_OFFER_MAX_CHARS) return { ok: false, code: 'failed' };
+    if (!this.deps.supportsPut) return { ok: false, code: 'renegotiate_unsupported' };
+    let response: { status: number; body: Buffer };
+    try {
+      response = await this.deps.request(session.machine, {
+        method: 'PUT', path: remoteVoiceOfferPath(sessionId), body: JSON.stringify({ offerSdp }),
+        headers: { 'content-type': 'application/json' }, timeoutMs: START_TIMEOUT_MS, maxResponseBytes: MAX_RESPONSE,
+      });
+    } catch (err) {
+      // telemetry-exempt: answered as 'unreachable'; only the error's kind is logged.
+      this.deps.log('warn', 'Remote voice restart failed', { machine: session.machine, kind: errorKind(err) });
+      return { ok: false, code: 'unreachable' };
+    }
+    if (response.status < 200 || response.status >= 300) {
+      const code = refusalCode(response);
+      this.deps.log('info', 'Remote voice restart refused', { machine: session.machine, code, status: response.status });
+      return { ok: false, code };
+    }
+    const parsed = parseJson(response.body);
+    return isRemoteVoiceRestartResponse(parsed) ? { ok: true, answerSdp: parsed.answerSdp } : { ok: false, code: 'bad_answer' };
+  }
+
+  /** The window's page went away: hang up everything it owns. */
+  async ownerGone(owner: RemoteVoiceOwner): Promise<void> {
+    const mine = [...this.sessions].filter(([, s]) => s.owner === owner);
+    await Promise.all(mine.map(([id]) => this.stop(owner, id)));
+  }
+
+  /** A start that came back after its window left: hang it up, owned by nobody. */
+  async abandon(owner: RemoteVoiceOwner, sessionId: string): Promise<void> {
+    await this.stop(owner, sessionId);
+  }
+
+  /**
+   * A frame from a paired computer's event stream. True when it was a voice
+   * event (handled here, never broadcast); events for a session that computer
+   * doesn't hold for this computer are dropped.
+   */
+  receive(machine: string, type: string, payload: unknown): boolean {
+    if (!type.startsWith('voice.')) return false;
+    const event = parseRemoteVoiceEvent(type, payload);
+    if (!event) return true;
+    const machineKey = machine.toLowerCase();
+    const session = this.sessions.get(event.sessionId);
+    if (!session || session.machine !== machineKey) return true;
+    if (event.type === 'voice.ended') {
+      session.ended = true;
+      this.deps.log('info', 'Remote voice call ended by its host', { machine: machineKey, reason: event.reason });
+    }
+    for (const listener of [...this.listeners]) {
+      try { listener(session.owner, machineKey, event); } catch { /* telemetry-exempt: one listener failing must not stop the others */ }
+    }
+    if (event.type === 'voice.ended') this.sessions.delete(event.sessionId);
+    return true;
+  }
+
+  private async hangUp(machine: string, sessionId: string): Promise<void> {
+    try {
+      const response = await this.deps.request(machine, {
+        method: 'DELETE', path: remoteVoiceSessionPath(sessionId), timeoutMs: STOP_TIMEOUT_MS, maxResponseBytes: 4_096,
+      });
+      this.deps.log('info', 'Remote voice call hung up', { machine, status: response.status });
+    } catch (err) {
+      // telemetry-exempt: the host ends the call by its lifetime cap or when the media drops.
+      this.deps.log('warn', 'Remote voice hang-up did not reach the host', { machine, kind: errorKind(err) });
+    }
+  }
+
+  private refuse(machine: string, code: RemoteVoiceErrorCode, extra: Record<string, string | number | boolean> = {}): RemoteVoiceStartResult {
+    this.deps.log('info', 'Remote voice call refused', { machine, code, ...extra });
+    return { ok: false, code };
+  }
+
+  /** For tests. */
+  _sessionCount(): number {
+    return this.sessions.size;
+  }
+}
+
+function parseJson(body: Buffer): unknown {
+  try { return JSON.parse(body.toString('utf8')); } catch { return null; }
+}
+
+/** The host's refusal code from its JSON body, or the closest general one. */
+function refusalCode(response: { status: number; body: Buffer }): RemoteVoiceErrorCode {
+  const parsed = response.body.byteLength <= 4_096 ? parseJson(response.body) : null;
+  // The host's { code, message, retryAfter?, reason? }: only the code is read; its message is never shown or logged.
+  const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { code?: unknown }).code : undefined;
+  if (isRemoteVoiceRefusalCode(raw)) return raw;
+  if (response.status === 404 || response.status === 410) return 'session_gone';
+  if (response.status === 429) return 'rate_limited';
+  if (response.status === 401 || response.status === 403) return 'not_paired';
+  return 'failed';
+}
+
+function errorKind(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === 'string' && /^[a-z_]{1,40}$/.test(code)) return code;
+  return err instanceof Error ? err.name : typeof err;
+}

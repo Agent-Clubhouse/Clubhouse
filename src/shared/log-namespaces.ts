@@ -96,6 +96,7 @@ export const KNOWN_LOG_NAMESPACES: readonly string[] = [
   'voice:bridge',
   'voice:credentials',
   'voice:live',
+  'voice:remote',
 ];
 
 /** Known namespaces plus any seen this run, sorted and de-duplicated. */
