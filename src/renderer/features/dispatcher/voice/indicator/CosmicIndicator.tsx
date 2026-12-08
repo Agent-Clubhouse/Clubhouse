@@ -67,6 +67,8 @@ export interface CosmicIndicatorProps extends IndicatorProps {
   identity?: string;
   /** uint32 PRNG seed for the dust (contract default 1208). */
   seed?: number;
+  /** Read each frame instead of `level`, so a meter can feed the indicator without re-rendering it. */
+  getLevel?: () => number;
   className?: string;
 }
 
@@ -142,7 +144,7 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
       if (scene && bars.heights.length !== scene.layout.bars) bars = emptyBars(scene.layout.bars);
     };
     const tick = (now: number) => {
-      const p = latest.current;
+      const p = latest.current.getLevel ? { ...latest.current, level: latest.current.getLevel() } : latest.current;
       const next = stepClock(clock, now, p);
       // A frame Reduce Motion skips: nothing moves and nothing is drawn.
       if (next !== clock) {
@@ -181,6 +183,7 @@ export function CosmicIndicator(props: CosmicIndicatorProps) {
       data-testid="cosmic-indicator"
       data-state={state}
       data-muted={muted ? 'true' : 'false'}
+      data-reduced-motion={props.reducedMotion ? 'true' : 'false'}
       className={`relative w-full max-w-full aspect-square min-w-0 min-h-0 overflow-hidden ${className ?? ''}`}
     >
       <canvas ref={canvas} className="absolute inset-0 w-full h-full" aria-hidden="true" />

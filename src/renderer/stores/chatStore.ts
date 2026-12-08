@@ -23,6 +23,7 @@ import { onRemoteChatEvent, onSatelliteSnapshot, useAnnexClientStore } from './a
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { COMPACTION_SETTLED, COMPACTION_STARTED, MINIMAL_CHAT_CAPABILITIES, coalesceUpdateContent, parseRoutedText } from '../../shared/chat';
+import { VOICE_CALL_CARD_CODE } from '../../shared/chat/events';
 import type {
   AvailableCommand,
   ChatCapabilities,
@@ -128,6 +129,8 @@ export interface NoticeItem extends ChatItemBase {
   code: string;
   message: string;
   actionSummary?: ChatEventDataMap['notice']['actionSummary'];
+  /** A voice call's card (VOICE_CALL_CARD_CODE). */
+  voiceCall?: ChatEventDataMap['notice']['voiceCall'];
   /** Still in progress (a context compaction that hasn't finished). */
   running?: boolean;
 }
@@ -1110,7 +1113,20 @@ export function reduceChatEvent(prev: ChatViewState | undefined, event: ChatEven
     case 'notice': {
       const d = event.data;
       if (d.code === 'untested_cli_version') return { ...state, untestedCliNote: d.message };
-      const item: NoticeItem = { ...itemBase(event, `notice:${sid}:${event.seq}`), kind: 'notice', level: d.level, code: d.code, message: d.message, ...(d.actionSummary && { actionSummary: d.actionSummary }) };
+      const item: NoticeItem = {
+        ...itemBase(event, `notice:${sid}:${event.seq}`), kind: 'notice', level: d.level, code: d.code, message: d.message,
+        ...(d.actionSummary && { actionSummary: d.actionSummary }), ...(d.voiceCall && { voiceCall: d.voiceCall }),
+      };
+      if (d.code === VOICE_CALL_CARD_CODE && d.voiceCall) {
+        // One card per call: its summary replaces the "Summary pending" card where it stands.
+        const callId = d.voiceCall.callId;
+        let at = -1;
+        for (let i = state.items.length - 1; i >= 0; i--) {
+          const existing = state.items[i];
+          if (existing.kind === 'notice' && existing.voiceCall?.callId === callId) { at = i; break; }
+        }
+        if (at >= 0) return { ...state, items: setItem(state.items, at, { ...item, id: state.items[at].id }) };
+      }
       if (d.code === COMPACTION_STARTED) {
         // One running row per compaction, however often the provider repeats it.
         if (state.compactionItemId !== null) return state;

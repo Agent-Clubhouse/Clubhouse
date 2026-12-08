@@ -880,7 +880,14 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   async sendMessage(content: string | ContentBlock[], opts: RuntimeSendOptions): Promise<RuntimeSendResult> {
-    return withLocalCausalInput(this.agentId, opts.taskId, content, () => runAgentWork(this.agentId, () => this.deliverMessage(content, opts)));
+    // Only the runtime may attach hidden context. A caller's text always
+    // remains visible, even if it supplied the internal contextOnly marker.
+    const submitted = typeof content === 'string' ? content : content.map((block) => {
+      if (block.type !== 'text') return block;
+      const { contextOnly: _contextOnly, ...text } = block;
+      return text;
+    });
+    return withLocalCausalInput(this.agentId, opts.taskId, submitted, () => runAgentWork(this.agentId, () => this.deliverMessage(submitted, opts)));
   }
 
   hasPendingWork(options: { heldQueue?: boolean } = {}): boolean {
@@ -906,7 +913,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       source: item.source,
       queuedAt: item.queuedAt,
       text: item.parts
-        .flatMap((blocks) => blocks.map((b) => (b.type === 'text' ? b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
+        .flatMap((blocks) => blocks.map((b) => (b.type === 'text' ? b.contextOnly ? '' : b.text : b.type === 'file' ? `[file: ${b.name || b.path}]` : '')))
         .filter(Boolean)
         .join('\n')
         .slice(0, 1000),
@@ -1870,6 +1877,13 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private emit(draft: ChatEventDraft): Promise<void> {
+    if (draft.type === 'user_message') {
+      // Model-only transcript parts must stay out of live events, persisted
+      // history and queued bubbles, even when supplied by an injection caller.
+      const content = draft.data.content.filter((b) => b.type !== 'text' || !b.contextOnly);
+      if (draft.data.content.length > 0 && content.length === 0) return this.emitChain;
+      if (content.length !== draft.data.content.length) draft = { ...draft, data: { ...draft.data, content } };
+    }
     this.noteActivity(this.now());
     // Plumbing between agents that share an identity (#3036): never in the transcript, a window or a phone.
     if (draft.type === 'tool_call' && isConcealedTool(this.agentId, draft.data.toolName)) {

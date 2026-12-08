@@ -149,6 +149,8 @@ export interface VoiceBridgeOptions {
    */
   consent?: Pick<ConsentArbiter, 'onLine' | 'takeLine' | 'needsYouLine' | 'takeAnsweredDelegation'>;
   log?: typeof appLog;
+  /** Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on. */
+  endCall?: (delegationId: string, request: string) => boolean;
 }
 
 interface Delegation {
@@ -255,6 +257,7 @@ export class VoiceDispatcherBridge {
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
+  private readonly endCall?: (delegationId: string, request: string) => boolean;
   private readonly call: VoiceCallRef | undefined;
   private readonly consent: VoiceBridgeOptions['consent'];
 
@@ -266,6 +269,7 @@ export class VoiceDispatcherBridge {
     this.supportsAnnounce = options.supportsAnnounce === true;
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
+    this.endCall = options.endCall;
     this.call = options.call;
     this.consent = options.consent;
     if (this.consent) this.offs.push(this.consent.onLine(() => this.sayConsentLine()));
@@ -336,6 +340,8 @@ export class VoiceDispatcherBridge {
     const request = this.heard.trim();
     this.heard = '';
     this.heardComplete = false;
+    // Hanging up by voice: a consumed delegation is dropped here; nothing is sent, queued or answered for it.
+    if (this.endCall?.(delegationId, request)) return;
     const d: Delegation = {
       id: delegationId, request, messageId: null, turnId: null, answer: null, timer: null,
       progress: 0, nextProgressAt: this.now() + PROGRESS_FIRST_MS, work: null, tick: null,

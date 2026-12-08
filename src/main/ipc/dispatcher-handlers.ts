@@ -28,6 +28,8 @@ import { humanRoleWindow } from '../services/human-role-window';
 import { dismissLocalNews, localNewsLatest, localNewsState, onLocalNewsChanged } from '../services/dispatcher-follower-news';
 import { LEAD_OUTBOX_MAX, type DispatcherLeadState, type LeadNoticeShown } from '../../shared/dispatcher-lead';
 import type { AppUpdateMode } from '../../shared/app-update';
+import { readCallLogForPerson } from '../services/dispatcher/dispatcher-voice-call-log';
+import type { CallLogRead } from '../../shared/chat/events';
 
 /** A machine id, or null for "no lead". */
 const nullableMachineArg = (value: unknown, argName: string): string | null => {
@@ -79,6 +81,12 @@ export function registerDispatcherHandlers(): void {
   ipcMain.handle(IPC.DISPATCHER.SET_ENABLED, withHostValidatedArgs(
     [booleanArg()],
     async (_event, on): Promise<DispatcherState> => dispatcher.setDispatcherEnabled(on), IPC.DISPATCHER.SET_ENABLED,
+  ));
+  // A voice call card's View transcript: one page under calls/ (or archive/calls/), read-only.
+  ipcMain.handle(IPC.DISPATCHER.READ_CALL_LOG, withHostValidatedArgs(
+    [stringArg({ maxLength: 300 })],
+    async (_event, page): Promise<CallLogRead> => readCallLogForPerson(page),
+    IPC.DISPATCHER.READ_CALL_LOG,
   ));
   ipcMain.handle(IPC.DISPATCHER.SET_BEHAVIOR, withHostValidatedArgs(
     [stringArg()],

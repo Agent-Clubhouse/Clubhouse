@@ -1,0 +1,200 @@
+/**
+ * Hanging up by voice: the person says they want to end the call, and the
+ * call ends the same way the red button ends it (stopVoiceSession), so the
+ * transcript, its summary and the call card always follow.
+ *
+ * GPT-Live gives a client no tools, only delegations, so the request comes
+ * as a delegation: the bridge offers each one here first (its endCall
+ * option), and a hang-up is consumed instead of going on. This can only
+ * drop a delegation and speak on it. It has no port: it can't send anything
+ * to an agent, and it can't approve, allow or answer anything Clubhouse asks.
+ *
+ * - Nothing waiting: a short goodbye, then the end, once.
+ * - A request still waiting on its answer, or something waiting on the
+ *   person: it says so and asks whether to hang up anyway. Only the
+ *   person's own next words, read from the microphone transcript (never
+ *   the delegation), can confirm. A plain yes ends the call; anything else,
+ *   or END_CALL_CONFIRM_MS of nothing, lets the question lapse.
+ */
+import type { VoiceBackendSession, VoiceEvent } from './backend';
+
+/** What the voice model is told; appended to the voice instructions. */
+export const END_CALL_INSTRUCTION =
+  'If the person clearly wants to end the call (they say goodbye, or ask you to hang up), hand it on like any request; it is handled for you. Never end the call or say a final goodbye on your own.';
+
+export const GOODBYE_LINE = "Okay, I'll hang up now. Goodbye.";
+export const WAITING_REQUEST_LINE = "I'm still waiting on the answer to your last request. Should I hang up anyway?";
+export const WAITING_PERSON_LINE = 'Something in Clubhouse is still waiting on you. Should I hang up anyway?';
+export const STAYING_LINE = "Okay, I'm still here.";
+/** How long "hang up anyway?" stays open. */
+export const END_CALL_CONFIRM_MS = 10_000;
+/** Time for the goodbye to be heard before the call ends: Live sends no "done speaking" event. */
+export const GOODBYE_GRACE_MS = 2_500;
+
+/** Lower case words, without punctuation. */
+function words(text: string): string {
+  return text.toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Longest first, so "for now" goes before "now" could leave "for". */
+const POLITE = ['ok', 'okay', 'alright', 'all right', 'right', 'great', 'cool', 'thanks', 'thank you', 'please', 'so', 'well', 'now', 'then', 'for now']
+  .sort((a, b) => b.length - a.length);
+const HANG_UP = new Set([
+  'bye', 'bye bye', 'goodbye', 'good bye', 'bye now',
+  'hang up', 'you can hang up', 'end the call', 'end this call', 'end call', 'stop the call',
+  "that's all", 'that is all', "that's it", 'talk to you later', 'talk later',
+]);
+const YES = new Set(['yes', 'yeah', 'yep', 'yup', 'sure', 'do it', 'hang up', 'hang up anyway', 'yes hang up', 'yes hang up anyway', 'end it', 'yes end it', 'yes end the call', 'go ahead']);
+
+/** The utterance without polite words at either end. */
+function core(text: string): string {
+  let w = words(text);
+  for (let changed = true; changed && w;) {
+    changed = false;
+    for (const p of POLITE) {
+      if (w === p) return '';
+      if (w.startsWith(`${p} `)) { w = w.slice(p.length + 1); changed = true; }
+      if (w.endsWith(` ${p}`)) { w = w.slice(0, -p.length - 1); changed = true; }
+    }
+  }
+  return w;
+}
+
+/** The whole utterance is a hang-up: "okay, bye", "hang up please", "that's all, thanks". */
+export function isHangUp(text: string): boolean {
+  const c = core(text);
+  return !!c && HANG_UP.has(c);
+}
+
+/** The whole utterance is a plain yes to "hang up anyway?". */
+export function isConfirmYes(text: string): boolean {
+  const c = core(text);
+  return !!c && YES.has(c);
+}
+
+export interface VoiceEndCallDeps {
+  /** Requests still waiting on their answer. */
+  pendingRequests(): number;
+  /** Whether anything waits on the person in Clubhouse. */
+  waitingOnPerson(): boolean;
+  /** The red button's own end: stopVoiceSession('stopped', this session's id). */
+  end(): void;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+}
+
+export class VoiceEndCall {
+  private ending = false;
+  private confirm: { timer: unknown } | null = null;
+  /** The person's words since they last started speaking, from the microphone transcript. */
+  private heard = '';
+  private confirmInputTimer: unknown = null;
+  private endTimer: unknown = null;
+  private readonly offs: Array<() => void> = [];
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
+
+  constructor(private readonly session: Pick<VoiceBackendSession, 'answer' | 'onEvent' | 'onClosed'>, private readonly deps: VoiceEndCallDeps) {
+    this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    this.offs.push(session.onEvent((event) => this.onEvent(event)));
+    this.offs.push(session.onClosed(() => this.stop()));
+  }
+
+  /** True once the call is ending by voice. */
+  get isEnding(): boolean { return this.ending; }
+
+  /**
+   * The bridge's endCall option: offered every delegation first. True means
+   * it is consumed here (never sent on); false leaves it to the bridge.
+   */
+  delegated(delegationId: string, request: string): boolean {
+    if (this.ending) return true;
+    if (this.confirm) {
+      // The answer to "hang up anyway?" is read from the microphone, not from the request.
+      const yes = isConfirmYes(this.heard);
+      this.lapse();
+      if (yes) { this.goodbye(delegationId); return true; }
+      // Any other request: the question lapses. A "no" is only acknowledged; anything else goes on as usual.
+      if (isNo(this.heard)) { this.say(delegationId, STAYING_LINE); return true; }
+      return false;
+    }
+    if (!isHangUp(request)) return false;
+    const waitingRequest = this.deps.pendingRequests() > 0;
+    if (waitingRequest || this.deps.waitingOnPerson()) {
+      this.heard = '';
+      this.confirm = { timer: this.setTimer(() => this.lapse(), END_CALL_CONFIRM_MS) };
+      this.say(delegationId, waitingRequest ? WAITING_REQUEST_LINE : WAITING_PERSON_LINE);
+      return true;
+    }
+    this.goodbye(delegationId);
+    return true;
+  }
+
+  stop(): void {
+    for (const off of this.offs.splice(0)) off();
+    this.lapse();
+    if (this.endTimer !== null) { this.clearTimer(this.endTimer); this.endTimer = null; }
+  }
+
+  private onEvent(event: VoiceEvent): void {
+    if (event.type === 'speech_started') { this.clearConfirmInput(); this.heard = ''; return; }
+    if (event.type !== 'transcript' || event.speaker !== 'person') return;
+    this.heard += event.delta;
+    if (!this.confirm || !this.heard.trim()) return;
+    // There is no utterance-finished event. A delegation resolves it immediately;
+    // otherwise collect input fragments for a quiet grace interval. Voice output
+    // (including our own confirmation question) never confirms or lapses anything.
+    this.clearConfirmInput();
+    this.confirmInputTimer = this.setTimer(() => {
+      this.confirmInputTimer = null;
+      if (!this.confirm) return;
+      const yes = isConfirmYes(this.heard);
+      this.lapse();
+      if (yes && !this.ending) { this.ending = true; this.deps.end(); }
+    }, GOODBYE_GRACE_MS);
+  }
+
+  private clearConfirmInput(): void {
+    if (this.confirmInputTimer === null) return;
+    this.clearTimer(this.confirmInputTimer);
+    this.confirmInputTimer = null;
+  }
+
+  private lapse(): void {
+    this.clearConfirmInput();
+    if (!this.confirm) return;
+    this.clearTimer(this.confirm.timer);
+    this.confirm = null;
+  }
+
+  private goodbye(delegationId: string): void {
+    if (this.ending) return;
+    this.say(delegationId, GOODBYE_LINE);
+    this.endAfterGrace();
+  }
+
+  /** The one end: once, after the goodbye has had time to be heard. */
+  private endAfterGrace(): void {
+    if (this.ending) return;
+    this.ending = true;
+    this.endTimer = this.setTimer(() => {
+      this.endTimer = null;
+      this.deps.end();
+    }, GOODBYE_GRACE_MS);
+  }
+
+  private say(delegationId: string, line: string): void {
+    try {
+      this.session.answer(delegationId, line, 'final');
+    } catch {
+      // telemetry-exempt: the session ended or isn't attached; the end (if any) still runs.
+    }
+  }
+}
+
+const NO = new Set(['no', 'nope', 'no thanks', 'wait', 'not yet', "don't", 'dont', 'no wait', 'never mind', 'keep going', 'stay']);
+function isNo(text: string): boolean {
+  const c = core(text);
+  return !!c && NO.has(c);
+}

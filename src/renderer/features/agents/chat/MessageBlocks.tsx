@@ -32,6 +32,8 @@ import { formatCost, formatDuration, formatTokens } from './view-model';
 import { rendererLog } from '../../../plugins/renderer-logger';
 import { formatAgo } from '../states/format';
 import { ActionSummaryCard } from '../../actions/ActionSummaryCard';
+import { VoiceCallCard } from './VoiceCallCard';
+import { VOICE_CALL_CARD_CODE } from '../../../../shared/chat/events';
 
 /** Markdown re-renders at most this often while a message streams. */
 const STREAMING_RENDER_MS = 80;
@@ -312,6 +314,7 @@ export function PlanDocumentCard({ item, error }: { item: PlanDocumentItem; erro
 
 export function NoticeRow({ item }: { item: NoticeItem }) {
   if (item.code === 'action_changed' && item.actionSummary) return <ActionSummaryCard summary={item.actionSummary} />;
+  if (item.code === VOICE_CALL_CARD_CODE && item.voiceCall) return <VoiceCallCard card={item.voiceCall} />;
   if (item.running) {
     // In progress (a context compaction): the tool rows' spinner, then the notice it settles into.
     return (
