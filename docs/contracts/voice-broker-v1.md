@@ -110,8 +110,14 @@ incarnation, on its paired event stream, as flat objects
   most 4,000 UTF-16 units. Consecutive deltas from the same speaker
   continue one line.
 - `voice.mode {mode: 'active' | 'standby'}`.
-- `voice.attention {kind: 'approval', agentId}`. It carries the agent's id
-  only, never the question or its options.
+- `voice.attention {kind: 'approval' | 'cleared', agentId}`. It carries the
+  agent's id only, never the question or its options. Spoken attention notices
+  never include computer names (hostnames, FQDNs, aliases, or device names).
+  - A receiver that does not recognize `kind` ignores the event.
+  - `cleared` means nothing of the Dispatcher's is waiting any more, so the
+    receiver drops the whole attention banner (not just that `agentId`; only
+    the last-resolved agent may receive one).
+  - Older hosts only send `approval` and never send `cleared`.
 - `voice.ended {reason}`, where `reason` is exactly one of `hangup`,
   `lifetime_cap`, `revoked`, `provider_error` or `replaced`:
   - `hangup`: DELETE, or the caller went silent ([§7](#heartbeat)).
@@ -358,6 +364,16 @@ Then the broker sends `voice.summary_ready {sessionId, messageId?}`.
     - `voice_off` on `POST /session` covers both the flag and the host
       setting. The catalog splits the setting out as
       `calls_from_devices_off`, so a caller can say which one is off.
+      When the host has selected a desktop-only provider that cannot take
+      paired-device calls (such as Azure Voice Live, which requires a
+      renderer WebRTC data channel), the catalog reuses
+      `calls_from_devices_off` with `providerAvailable: false` (and omits
+      `key_missing`, so no new reason enum value is added to the wire) and
+      `POST /session` fails closed with `failed` (502) before any
+      credential lookup. Callers seeing `calls_from_devices_off` with
+      `allowPairedCalls: true` and `providerAvailable: false` explain that
+      the host's voice provider cannot take paired-device calls rather than
+      asking to turn the setting on.
     - `dispatcher_off` and `not_allowed` are the same codes as their POST
       refusals.
     - Callers show these reasons as they are and never infer them locally.

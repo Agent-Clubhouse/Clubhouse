@@ -25,6 +25,18 @@ export function browserVoiceDeps(audio: () => HTMLAudioElement | null): VoiceCal
     onModeChanged: (listener) => window.clubhouse.voice.onModeChanged?.(listener) ?? (() => undefined),
     // Without it the call screen shows only what reaches the Dispatcher chat.
     onTranscriptChanged: (listener) => window.clubhouse.voice.onTranscriptChanged?.(listener) ?? (() => undefined),
+    ...(typeof window.clubhouse.voice.dataPortOpen === 'function'
+      ? {
+        dataPort: {
+          open: (portId) => window.clubhouse.voice.dataPortOpen(portId),
+          sendFrame: (portId, seq, frame) => window.clubhouse.voice.dataPortFrame(portId, seq, frame),
+          ack: (portId, seq) => window.clubhouse.voice.dataPortAck(portId, seq),
+          close: (portId) => window.clubhouse.voice.dataPortClose(portId),
+          onSend: (listener) => window.clubhouse.voice.onDataPortSend(listener),
+          onClose: (listener) => window.clubhouse.voice.onDataPortClose(listener),
+        },
+      }
+      : {}),
   };
 }
 

@@ -21,6 +21,7 @@ function ready(over: Partial<VoiceSettingsState> = {}, provider: Partial<VoicePr
 
 const getSettings = vi.fn<() => Promise<VoiceSettingsState>>();
 const saveChoice = vi.fn<(u: { provider: string; voice?: string }) => Promise<VoiceSettingsState>>();
+const saveAzureConfig = vi.fn<(u: { endpoint: string }) => Promise<VoiceSettingsState>>();
 const micStatus = vi.fn<() => Promise<VoiceMicStatus>>();
 const checkKeyAgain = vi.fn();
 const acceptDisclosure = vi.fn<() => Promise<void>>();
@@ -34,7 +35,7 @@ function setPlatform(platform: 'darwin' | 'win32' | 'linux') {
     platform,
     voice: {
       ...(w.clubhouse?.voice as object),
-      getSettings, saveChoice, micStatus, checkKeyAgain, acceptDisclosure, getUsage,
+      getSettings, saveChoice, saveAzureConfig, micStatus, checkKeyAgain, acceptDisclosure, getUsage,
       onFlagChanged: () => () => undefined,
       onSessionEnded: (cb: () => void) => { sessionEnded = cb; return () => { sessionEnded = null; }; },
     },
@@ -316,6 +317,130 @@ describe('DispatcherVoiceSection', () => {
     sample.answer({ ok: false, code: 'call_active', message: 'Voice is in a call. Test a voice after it ends.' });
     expect(await screen.findByRole('alert')).toHaveTextContent('Voice is in a call. Test a voice after it ends.');
     expect(screen.getByRole('button', { name: 'Test this voice' })).not.toBeDisabled();
+  });
+
+  it('locks provider radios and voice options when Voice is off and saves nothing', async () => {
+    getSettings.mockResolvedValue(ready({ enabled: false }));
+    render(<DispatcherVoiceSection name="Navi" />);
+    const group = await screen.findByRole('radiogroup', { name: 'Voice provider' });
+    expect(within(group).getByRole('radio')).toBeDisabled();
+    const pearl = screen.getByRole('option', { name: /^pearl/ });
+    expect(pearl).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(pearl);
+    expect(saveChoice).not.toHaveBeenCalled();
+  });
+
+  it('renders Azure Voice Live with endpoint config, token/unknown pricing never $0, and phone-unavailable note', async () => {
+    const azureProvider: VoiceProviderStatus = {
+      id: 'azure-voice-live',
+      label: 'Azure Voice Live',
+      provider: 'Microsoft Azure (your subscription)',
+      pricingMode: 'token',
+      activePerMin: null,
+      keySource: { source: 'entra', command: 'az login' },
+      key: 'missing',
+      voices: [
+        { id: 'en-US-AvaNeural', label: 'Ava', detail: 'English · U.S. · Azure neural voice' },
+        { id: 'en-US-Harper:MAI-Voice-2-Flash', label: 'Harper (MAI)', detail: 'English · U.S. · MAI-Voice-2-Flash, preview' },
+      ],
+      defaultVoice: 'en-US-AvaNeural',
+      voice: 'en-US-AvaNeural',
+      azureEndpoint: '',
+      needsConfig: true,
+      supportsSample: false,
+      pairedDevicesUnavailable: true,
+    };
+    const azureState: VoiceSettingsState = {
+      enabled: true,
+      disclosureAccepted: false,
+      provider: 'azure-voice-live',
+      providers: [gptLive(), azureProvider],
+    };
+    getSettings.mockResolvedValue(azureState);
+    getUsage.mockResolvedValue({ minutes: 5, dollars: null, pricingMode: 'unknown' });
+    saveAzureConfig.mockResolvedValue({
+      ...azureState,
+      providers: [gptLive(), { ...azureProvider, azureEndpoint: 'https://sample-res.cognitiveservices.azure.com', needsConfig: false, key: 'found' }],
+    });
+
+    render(<DispatcherVoiceSection name="Navi" />);
+    const group = await screen.findByRole('radiogroup', { name: 'Voice provider' });
+    expect(group).toHaveTextContent('Billed per token (price unknown).');
+    expect(group).not.toHaveTextContent(/\$0\.00|free/i);
+    expect(screen.getByTestId('voice-usage-today')).toHaveTextContent('5 min, price unknown');
+    expect(screen.getByTestId('voice-usage-today').textContent).not.toMatch(/\$0|free/i);
+    expect(screen.getByTestId('voice-azure-phone-note')).toHaveTextContent(/Paired-device \(phone\) calls are not available/);
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Test this voice' })).toBeDisabled();
+
+    // Invalid http endpoint is refused locally before IPC.
+    fireEvent.change(screen.getByLabelText('Foundry resource endpoint'), { target: { value: 'http://bad.example.com' } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    expect(await screen.findByTestId('voice-azure-config-error')).toHaveTextContent(/valid https/i);
+    expect(saveAzureConfig).not.toHaveBeenCalled();
+
+    // Valid custom-subdomain https endpoint saves through IPC.
+    fireEvent.change(screen.getByLabelText('Foundry resource endpoint'), { target: { value: 'https://sample-res.cognitiveservices.azure.com' } });
+    fireEvent.click(screen.getByTestId('voice-azure-save-endpoint'));
+    await waitFor(() => expect(saveAzureConfig).toHaveBeenCalledWith({ endpoint: 'https://sample-res.cognitiveservices.azure.com' }));
+  });
+
+  it('shows distinct Azure CLI not found state vs sign in with az login', async () => {
+    const baseAzure: VoiceProviderStatus = {
+      id: 'azure-voice-live',
+      label: 'Azure Voice Live',
+      provider: 'Microsoft Azure (your subscription)',
+      pricingMode: 'token',
+      activePerMin: null,
+      keySource: { source: 'entra', command: 'az login' },
+      key: 'missing',
+      voices: [{ id: 'en-US-AvaNeural', label: 'Ava' }],
+      defaultVoice: 'en-US-AvaNeural',
+      voice: 'en-US-AvaNeural',
+      azureEndpoint: 'https://sample-res.services.ai.azure.com',
+      azureAuthStatus: 'cli_missing',
+      needsConfig: false,
+      supportsSample: false,
+      pairedDevicesUnavailable: true,
+    };
+    getSettings.mockResolvedValueOnce({
+      enabled: true,
+      disclosureAccepted: false,
+      provider: 'azure-voice-live',
+      providers: [gptLive(), baseAzure],
+    });
+    const { unmount } = render(<DispatcherVoiceSection name="Navi" />);
+    const whyCli = await screen.findByTestId('voice-unavailable');
+    expect(whyCli).toHaveAttribute('data-reason', 'cli_missing');
+    expect(screen.getByTestId('voice-provider-status-azure-voice-live')).toHaveTextContent('Azure CLI not found');
+    expect(whyCli).toHaveTextContent(/Azure CLI \(az\) was not found/);
+    unmount();
+
+    getSettings.mockResolvedValueOnce({
+      enabled: true,
+      disclosureAccepted: false,
+      provider: 'azure-voice-live',
+      providers: [gptLive(), { ...baseAzure, azureAuthStatus: 'sign_in_required' }],
+    });
+    render(<DispatcherVoiceSection name="Navi" />);
+    const whySignIn = await screen.findByTestId('voice-unavailable');
+    expect(whySignIn).toHaveAttribute('data-reason', 'no_key');
+    expect(screen.getByTestId('voice-provider-status-azure-voice-live')).toHaveTextContent('Needs sign-in');
+    expect(whySignIn).toHaveTextContent(/Sign in to Azure with az login/);
+  });
+
+  it('shows an error and never opens the default OpenAI notice if getDisclosurePrompt rejects', async () => {
+    const getDisclosurePrompt = vi.fn(async () => { throw new Error('ipc failed'); });
+    const w = window as unknown as { clubhouse: { voice: Record<string, unknown> } };
+    w.clubhouse.voice.getDisclosurePrompt = getDisclosurePrompt;
+    getSettings.mockResolvedValue(ready({ disclosureAccepted: false }));
+    render(<DispatcherVoiceSection name="Navi" />);
+    const why = await screen.findByTestId('voice-unavailable');
+    fireEvent.click(within(why).getByRole('button', { name: 'Review' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn’t load the voice disclosure/);
+    expect(screen.queryByTestId('voice-disclosure')).toBeNull();
+    expect(acceptDisclosure).not.toHaveBeenCalled();
+    delete w.clubhouse.voice.getDisclosurePrompt;
   });
 });
 

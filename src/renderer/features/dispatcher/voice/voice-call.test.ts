@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { VOICE_BACKEND, VOICE_END_REASONS } from '../../../../shared/voice';
 import { ENDED_MESSAGES, VoiceCall } from './voice-call';
+import { attachVoiceCall, resetVoiceCallStoreForTests, useVoiceCallStore, voiceCall } from './voiceCallStore';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream, fakeMain, type FakeMain } from './__tests__/voice-fakes';
 
 /** The microphone is off: every track stopped, the indicator off, the connection closed and nothing playing. */
@@ -436,5 +437,140 @@ describe('the indicator follows the microphone', () => {
     const { call, main } = await liveCall();
     main.tracks()[0].lose();
     expect(call.getState().micLive).toBe(false);
+  });
+});
+
+describe('per-call data-port relay (Azure Voice Live)', () => {
+  const PORT_ID = 'vdp_0123456789abcdef0123456789abcdef';
+
+  function azureHarness() {
+    const main = fakeMain();
+    const sendListeners = new Set<(p: { portId: string; seq: number; frame: string }) => void>();
+    const closeListeners = new Set<(p: { portId: string }) => void>();
+    const dataPort = {
+      open: vi.fn(async () => true),
+      sendFrame: vi.fn(async () => true),
+      ack: vi.fn(async () => true),
+      close: vi.fn(async () => true),
+      onSend: (l: (p: { portId: string; seq: number; frame: string }) => void) => { sendListeners.add(l); return () => { sendListeners.delete(l); }; },
+      onClose: (l: (p: { portId: string }) => void) => { closeListeners.add(l); return () => { closeListeners.delete(l); }; },
+    };
+    main.prepare.mockResolvedValue({ ok: true, dataChannel: { portId: PORT_ID, label: 'voice-live-events' } });
+    main.deps.dataPort = dataPort;
+    return {
+      main,
+      dataPort,
+      emitSend: (p: { portId: string; seq: number; frame: string }) => { for (const l of [...sendListeners]) l(p); },
+      emitClose: (p: { portId: string }) => { for (const l of [...closeListeners]) l(p); },
+      listenerCount: () => sendListeners.size + closeListeners.size,
+    };
+  }
+
+  it('creates the data channel BEFORE createOffer, relays ordered frames, and tears down mic, peer, and port on hang-up', async () => {
+    const { main, dataPort, emitSend, listenerCount } = azureHarness();
+    const call = new VoiceCall(main.deps);
+    await call.start();
+
+    const peer = main.peers[0];
+    expect(peer.callOrder).toEqual(['createDataChannel:voice-live-events', 'createOffer']);
+    expect(main.startSession).toHaveBeenCalledWith(expect.objectContaining({ transport: 'webrtc', dataPortId: PORT_ID }));
+
+    const dc = peer.dataChannels[0];
+    dc.fireOpen();
+    expect(dataPort.open).toHaveBeenCalledWith(PORT_ID);
+
+    dc.fireMessage('{"type":"transcript"}');
+    expect(dataPort.sendFrame).toHaveBeenCalledWith(PORT_ID, 0, '{"type":"transcript"}');
+
+    emitSend({ portId: PORT_ID, seq: 0, frame: '{"type":"response.create"}' });
+    expect(dc.sent).toEqual(['{"type":"response.create"}']);
+    expect(dataPort.ack).toHaveBeenCalledWith(PORT_ID, 0);
+
+    // Wrong portId is ignored.
+    emitSend({ portId: 'vdp_ffffffffffffffffffffffffffffffff', seq: 1, frame: '{"type":"foreign"}' });
+    expect(dc.sent).toEqual(['{"type":"response.create"}']);
+
+    // Hang up tears down mic/peer/channel, tells main to stop FIRST (so final words flush and 'stopped' is recorded), then closes main port.
+    const order: string[] = [];
+    let releaseStop!: () => void;
+    main.stopSession.mockImplementationOnce(() => {
+      order.push('stopSession');
+      return new Promise<void>((resolve) => { releaseStop = resolve; });
+    });
+    dataPort.close.mockImplementationOnce(async () => { order.push('dataPort.close'); return true; });
+
+    call.stop();
+    expect(dc.close).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['stopSession']);
+    // Final words arriving while main finishes stopping are preserved.
+    main.words({ sessionId: 'live_1', turns: [{ seq: 0, speaker: 'person', at: 1, text: 'last words' }] });
+    expect(call.getState().heard).toEqual([{ seq: 0, speaker: 'person', at: 1, text: 'last words' }]);
+    releaseStop();
+    await vi.waitFor(() => expect(dataPort.close).toHaveBeenCalledWith(PORT_ID));
+    expect(order).toEqual(['stopSession', 'dataPort.close']);
+    expect(listenerCount()).toBe(0);
+    expectAllOff(main, call);
+  });
+
+  it('fails closed and tears down mic and peer on oversized frame or data-channel bufferedAmount backpressure', async () => {
+    const { main, dataPort, emitSend } = azureHarness();
+    const call = new VoiceCall(main.deps);
+    await call.start();
+    const dc = main.peers[0].dataChannels[0];
+    dc.fireOpen();
+
+    // Exceed bufferedAmount backpressure bound -> tears down without sending.
+    dc.bufferedAmount = 256 * 1024;
+    emitSend({ portId: PORT_ID, seq: 0, frame: '{"over":"bound"}' });
+    expect(dc.sent).toEqual([]);
+    expect(dc.close).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(dataPort.close).toHaveBeenCalledWith(PORT_ID));
+    expectAllOff(main, call);
+  });
+});
+
+describe('voiceCallStore disclosure error and unconfigured Azure state', () => {
+  it('shows an error and never opens the default notice when getPrompt rejects', async () => {
+    resetVoiceCallStoreForTests();
+    const main = fakeMain();
+    const accept = vi.fn(async () => undefined);
+    const detach = attachVoiceCall(main.deps, {
+      isAccepted: async () => false,
+      getPrompt: async () => { throw new Error('ipc down'); },
+      accept,
+    });
+    voiceCall.begin();
+    await vi.waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toMatch(/couldn't load the disclosure/i));
+    expect(useVoiceCallStore.getState().asking).toBe(false);
+    expect(useVoiceCallStore.getState().disclosurePrompt).toBeNull();
+    expect(accept).not.toHaveBeenCalled();
+    detach();
+    resetVoiceCallStoreForTests();
+  });
+
+  it('shows a clear endpoint-required error before opening any disclosure dialog when Azure has no endpoint', async () => {
+    resetVoiceCallStoreForTests();
+    const main = fakeMain();
+    const detach = attachVoiceCall(main.deps, {
+      isAccepted: async () => false,
+      getPrompt: async () => ({
+        accepted: false,
+        provider: 'azure-voice-live',
+        providerLabel: 'Azure Voice Live',
+        audioRecipient: 'Microsoft Azure',
+        version: 1,
+        noticeHash: '0'.repeat(64),
+        intendedHost: '',
+        session: 'vdc_unconfigured',
+        bullets: [],
+        needsConfig: true,
+      }),
+      accept: async () => undefined,
+    });
+    voiceCall.begin();
+    await vi.waitFor(() => expect(useVoiceCallStore.getState().disclosureError).toMatch(/Set your Azure resource endpoint/i));
+    expect(useVoiceCallStore.getState().asking).toBe(false);
+    detach();
+    resetVoiceCallStoreForTests();
   });
 });

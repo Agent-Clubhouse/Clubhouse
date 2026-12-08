@@ -77,6 +77,7 @@ function fakePort() {
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
+    waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
     turnCarries: vi.fn(() => false),
     turnIsNews: vi.fn(() => false),
     onDispatcherEvent: vi.fn((l: (event: ChatEvent, role: DispatcherRole) => void) => { listeners.add(l); return () => { listeners.delete(l); }; }),
@@ -306,7 +307,48 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+  });
+
+  it('clears the caller attention banner on resolve, cancel, and stop when Dispatcher is no longer waiting (#5270)', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const attentionEvents = () => env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
+
+    // 1. Resolve a permission request -> clears banner once port.waitingOnPerson() is no longer 'dispatcher'.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p1', toolName: 'Bash' } as unknown as ChatEvent);
+    // Still waiting on another request: does not clear yet.
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p1' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+    ]);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p2' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
+
+    // 2. Cancel a question -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'question', agentId: 'disp-ctl', questionId: 'q1', question: 'Proceed?' } as unknown as ChatEvent, 'controller');
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'question_resolved', agentId: 'disp-ctl', questionId: 'q1', cancelled: true } as unknown as ChatEvent, 'controller');
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-ctl' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-ctl' },
+    ]);
+
+    // 3. Stop (session_ended or session_state: 'sleeping') -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p3', toolName: 'Edit' } as unknown as ChatEvent);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'session_ended', agentId: 'disp-chat', data: { reason: 'stopped' } } as unknown as ChatEvent);
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {
@@ -1682,6 +1724,59 @@ describe('a broker call and a voice sample never run at once (the shared voice r
         expect(saved.activeSeconds).toBe(4);
       } finally {
         await cleanUp(env);
+      }
+    });
+  });
+
+  describe('desktop-only data-channel backends (Azure Voice Live)', () => {
+    it('fails closed on availability and start without calling backend.create or requesting credentials', async () => {
+      const createSpy = vi.fn(async () => { throw new Error('must not be called for data-channel backend'); });
+      const azureLikeBackend = {
+        info: {
+          ...FAKE_VOICE_INFO,
+          id: 'azure-voice-live',
+          label: 'Azure Voice Live',
+          requiresDataChannel: true,
+        },
+        create: createSpy,
+      };
+      const env = setup({ backend: azureLikeBackend, voiceEnabled: () => true });
+      try {
+        const avail = env.broker.availability(PHONE);
+        expect(avail.status).toBe(200);
+        if (avail.status === 200 && 'voice' in avail.body) {
+          expect(avail.body.voice.enabled).toBe(false);
+          expect(avail.body.voice.providerAvailable).toBe(false);
+          expect(avail.body.voice.allowPairedCalls).toBe(true);
+          expect(avail.body.voice.disclosureVersion).toBe(VOICE_DISCLOSURE_VERSION);
+          expect(avail.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+
+        const started = await env.broker.start(PHONE, startBody());
+        expect(started.status).toBe(502);
+        expect(codeOf(started)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(env.broker.liveSessionIds()).toHaveLength(0);
+
+        // Even when the Azure host has no OPENAI_API_KEY, availability omits key_missing and start still fails closed as failed.
+        env.flags.key = false;
+        const availNoOpenAi = env.broker.availability(PHONE);
+        expect(availNoOpenAi.status).toBe(200);
+        if (availNoOpenAi.status === 200 && 'voice' in availNoOpenAi.body) {
+          expect(availNoOpenAi.body.voice.enabled).toBe(false);
+          expect(availNoOpenAi.body.voice.providerAvailable).toBe(false);
+          expect(availNoOpenAi.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+        const startedNoOpenAi = await env.broker.start(PHONE, startBody());
+        expect(startedNoOpenAi.status).toBe(502);
+        expect(codeOf(startedNoOpenAi)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+      } finally {
+        await env.broker.dispose();
       }
     });
   });

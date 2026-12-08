@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { useAnnexClientStore } from '../../../stores/annexClientStore';
 import { useVoiceFlag } from '../voice/useVoiceCall';
-import { VoiceDisclosure, browserVoiceDisclosure, type VoiceDisclosureStore } from '../voice/VoiceDisclosure';
+import { VoiceDisclosure, browserPairedVoiceDisclosure, type VoiceDisclosureStore } from '../voice/VoiceDisclosure';
 import type { RemoteVoiceCallDeps } from './remote-voice-call';
 import { browserRemoteVoiceDeps } from './useRemoteVoiceCall';
 import { attachRemoteVoiceHost, remoteVoiceCall, useRemoteVoiceCallStore } from './remoteVoiceCallStore';
@@ -33,6 +33,7 @@ export function RemoteVoiceCallHost({ deps, disclosure, fallback = false, childr
   const activeMachine = useRemoteVoiceCallStore((s) => s.machine);
   const phase = useRemoteVoiceCallStore((s) => s.call.phase);
   const asking = useRemoteVoiceCallStore((s) => s.asking);
+  const appHosted = useRemoteVoiceCallStore((s) => s.appHosted);
   const satellites = useAnnexClientStore((s) => s.satellites);
 
   useEffect(() => { remoteVoiceCall.setFlag(on); }, [on]);
@@ -51,7 +52,7 @@ export function RemoteVoiceCallHost({ deps, disclosure, fallback = false, childr
     const el = audio.current;
     const detach = attachRemoteVoiceHost(
       () => depsRef.current?.() ?? browserRemoteVoiceDeps(() => audio.current ?? el),
-      disclosureRef.current ?? browserVoiceDisclosure(),
+      disclosureRef.current ?? browserPairedVoiceDisclosure(),
       Date.now,
       { fallback },
     );
@@ -69,12 +70,14 @@ export function RemoteVoiceCallHost({ deps, disclosure, fallback = false, childr
   return (
     <>
       <audio ref={audio} autoPlay hidden data-testid="remote-voice-audio" />
-      <VoiceDisclosure
-        open={!!asking}
-        host={asking?.peer}
-        onAccept={remoteVoiceCall.accept}
-        onCancel={remoteVoiceCall.cancelDisclosure}
-      />
+      {(!fallback || !appHosted) && (
+        <VoiceDisclosure
+          open={!!asking}
+          host={asking?.peer}
+          onAccept={remoteVoiceCall.accept}
+          onCancel={remoteVoiceCall.cancelDisclosure}
+        />
+      )}
       {on && children}
     </>
   );

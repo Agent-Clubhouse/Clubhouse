@@ -218,7 +218,7 @@ export type VoiceBrokerEvent =
    * The phone says it needs a tap and shows the normal card; voice never
    * answers it. Only the agent's id: never the question or its options.
    */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval'; agentId: string }
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string }
   | { type: 'voice.ended'; sessionId: string; reason: VoiceBrokerEndReason }
   /**
    * The host's cleanup finished: the summary is written, or marked
