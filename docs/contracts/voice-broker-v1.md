@@ -358,6 +358,16 @@ Then the broker sends `voice.summary_ready {sessionId, messageId?}`.
     - `voice_off` on `POST /session` covers both the flag and the host
       setting. The catalog splits the setting out as
       `calls_from_devices_off`, so a caller can say which one is off.
+      When the host has selected a desktop-only provider that cannot take
+      paired-device calls (such as Azure Voice Live, which requires a
+      renderer WebRTC data channel), the catalog reuses
+      `calls_from_devices_off` with `providerAvailable: false` (and omits
+      `key_missing`, so no new reason enum value is added to the wire) and
+      `POST /session` fails closed with `failed` (502) before any
+      credential lookup. Callers seeing `calls_from_devices_off` with
+      `allowPairedCalls: true` and `providerAvailable: false` explain that
+      the host's voice provider cannot take paired-device calls rather than
+      asking to turn the setting on.
     - `dispatcher_off` and `not_allowed` are the same codes as their POST
       refusals.
     - Callers show these reasons as they are and never infer them locally.

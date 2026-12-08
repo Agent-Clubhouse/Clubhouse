@@ -276,7 +276,11 @@ export function remoteVoiceWhyNot(availability: VoiceBrokerAvailability, peer: R
   const lines = availability.voice.reasons.map((reason) => {
     switch (reason) {
       case 'voice_off': return `Voice is off on ${computer}. Turn it on in that computer's Experimental settings.`;
-      case 'calls_from_devices_off': return remoteVoiceErrorMessage('voice_off', peer);
+      case 'calls_from_devices_off':
+        if (availability.voice.allowPairedCalls && !availability.voice.providerAvailable) {
+          return `${computer}'s voice provider can't take calls from paired devices.`;
+        }
+        return remoteVoiceErrorMessage('voice_off', peer);
       case 'key_missing': return remoteVoiceErrorMessage('key_missing', peer);
       case 'dispatcher_off': return remoteVoiceErrorMessage('dispatcher_off', peer);
       case 'not_allowed': return remoteVoiceErrorMessage('not_allowed', peer);

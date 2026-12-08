@@ -73,6 +73,15 @@ import { isVoiceCallReserved, isVoiceSampleReserved, reserveVoiceCall } from './
 
 const NS = 'voice:broker';
 
+/**
+ * D1(a): decline paired-device (phone) calls cleanly while a desktop-only
+ * data-channel backend (e.g. Azure Voice Live) is selected — availability
+ * reports enabled: false using an existing wire reason, and start() fails
+ * closed before any credential or backend call. Flip this constant (+ tests)
+ * if paired-device policy changes later.
+ */
+const ALLOW_PAIRED_DATA_CHANNEL_BACKENDS = false;
+
 /** Limits. Every one is a constant here and can be set for tests. */
 export interface VoiceBrokerLimits {
   startsPerMinute: number;
@@ -553,6 +562,11 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
   /** Why live calls can't go on, or null. */
   function hostRefusal(): VoiceBrokerRefusalCode | null {
     if (!callsAllowed()) return 'voice_off';
+    // D1(a): desktop-only data-channel backends (Azure Voice Live) fail closed before key or credential checks.
+    // If selecting the backend throws, let start()'s failStart path handle and log it cleanly.
+    let backend: VoiceBackend | null = null;
+    try { backend = deps.backend ?? selectedVoiceBackend(); } catch { /* telemetry-exempt: handled in start() failStart. */ }
+    if (backend && !ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) return 'failed';
     if (!hasKey()) return 'key_missing';
     if (!portFor().available()) return 'dispatcher_off';
     return null;
@@ -756,6 +770,8 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     };
     try {
       backend = deps.backend ?? selectedVoiceBackend();
+      // D1(a): fail closed before create() so no Azure credential or network call is ever attempted.
+      if (!ALLOW_PAIRED_DATA_CHANNEL_BACKENDS && backend.info.requiresDataChannel) throw new Refused('failed');
       // Only the offer comes from the phone. The endpoint, transport and key are main's own.
       session = await backend.create({ transport: 'webrtc', offerSdp: parsed.offerSdp }, {
         instructions: brokerInstructions(voiceInstructions(backend.info), dispatcherName()),
@@ -967,13 +983,17 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
     const voiceOn = voiceEnabled();
     const pairedCalls = callsAllowed();
     const keyFound = hasKey();
+    const backend = deps.backend ?? selectedVoiceBackend();
+    // D1(a): desktop-only data-channel backends are declined with no new wire reason enum value.
+    const pairedSupported = ALLOW_PAIRED_DATA_CHANNEL_BACKENDS || !backend.info.requiresDataChannel;
     const reasons: VoiceBrokerUnavailableReason[] = [];
     if (!voiceOn) reasons.push('voice_off');
-    else if (!pairedCalls) reasons.push('calls_from_devices_off');
-    if (!keyFound) reasons.push('key_missing');
+    else if (!pairedCalls || !pairedSupported) reasons.push('calls_from_devices_off');
+    // Only report key_missing when the selected provider supports paired calls (an Azure host without OPENAI_API_KEY
+    // is unavailable because of its provider, not a missing OpenAI key).
+    if (pairedSupported && !keyFound) reasons.push('key_missing');
     if (!portFor().available()) reasons.push('dispatcher_off');
     if (!allowed) reasons.push('not_allowed');
-    const backend = deps.backend ?? selectedVoiceBackend();
     return {
       status: 200,
       body: {
@@ -981,7 +1001,7 @@ export function createAnnexVoiceBroker(deps: AnnexVoiceBrokerDeps): AnnexVoiceBr
         voice: {
           enabled: reasons.length === 0,
           provider: backend.info.label,
-          providerAvailable: keyFound,
+          providerAvailable: keyFound && pairedSupported,
           allowPairedCalls: pairedCalls,
           disclosureVersion: VOICE_DISCLOSURE_VERSION,
           reasons,

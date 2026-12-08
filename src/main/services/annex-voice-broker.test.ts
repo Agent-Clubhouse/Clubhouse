@@ -1685,4 +1685,57 @@ describe('a broker call and a voice sample never run at once (the shared voice r
       }
     });
   });
+
+  describe('desktop-only data-channel backends (Azure Voice Live)', () => {
+    it('fails closed on availability and start without calling backend.create or requesting credentials', async () => {
+      const createSpy = vi.fn(async () => { throw new Error('must not be called for data-channel backend'); });
+      const azureLikeBackend = {
+        info: {
+          ...FAKE_VOICE_INFO,
+          id: 'azure-voice-live',
+          label: 'Azure Voice Live',
+          requiresDataChannel: true,
+        },
+        create: createSpy,
+      };
+      const env = setup({ backend: azureLikeBackend, voiceEnabled: () => true });
+      try {
+        const avail = env.broker.availability(PHONE);
+        expect(avail.status).toBe(200);
+        if (avail.status === 200 && 'voice' in avail.body) {
+          expect(avail.body.voice.enabled).toBe(false);
+          expect(avail.body.voice.providerAvailable).toBe(false);
+          expect(avail.body.voice.allowPairedCalls).toBe(true);
+          expect(avail.body.voice.disclosureVersion).toBe(VOICE_DISCLOSURE_VERSION);
+          expect(avail.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+
+        const started = await env.broker.start(PHONE, startBody());
+        expect(started.status).toBe(502);
+        expect(codeOf(started)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+        expect(env.broker.liveSessionIds()).toHaveLength(0);
+
+        // Even when the Azure host has no OPENAI_API_KEY, availability omits key_missing and start still fails closed as failed.
+        env.flags.key = false;
+        const availNoOpenAi = env.broker.availability(PHONE);
+        expect(availNoOpenAi.status).toBe(200);
+        if (availNoOpenAi.status === 200 && 'voice' in availNoOpenAi.body) {
+          expect(availNoOpenAi.body.voice.enabled).toBe(false);
+          expect(availNoOpenAi.body.voice.providerAvailable).toBe(false);
+          expect(availNoOpenAi.body.voice.reasons).toEqual(['calls_from_devices_off']);
+        } else {
+          throw new Error('expected 200 availability response');
+        }
+        const startedNoOpenAi = await env.broker.start(PHONE, startBody());
+        expect(startedNoOpenAi.status).toBe(502);
+        expect(codeOf(startedNoOpenAi)).toBe('failed');
+        expect(createSpy).not.toHaveBeenCalled();
+      } finally {
+        await env.broker.dispose();
+      }
+    });
+  });
 });

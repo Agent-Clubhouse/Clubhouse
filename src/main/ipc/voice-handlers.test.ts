@@ -22,7 +22,7 @@ vi.mock('electron', () => ({
   systemPreferences: { getMediaAccessStatus: os.getMediaAccessStatus },
 }));
 vi.mock('../services/log-service', () => ({ appLog: vi.fn() }));
-vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice }));
+vi.mock('../services/voice/voice-credentials', () => ({ getVoiceKeyStatus: vi.fn(), checkVoiceKeyAgain: vi.fn(), isVoiceEnabled: () => gates.voice, isVoiceAzureEnabled: () => false }));
 vi.mock('../services/voice/disclosure', () => ({ isVoiceDisclosureAccepted: () => gates.disclosure, acceptVoiceDisclosure: vi.fn() }));
 vi.mock('../services/voice/voice-session-service', () => ({
   startVoiceSession: svc.start,
