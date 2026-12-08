@@ -32,6 +32,7 @@ import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRe
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
 import { Button } from '../../components/Button';
 import { AgentAvatar } from '../agents/AgentAvatar';
+import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
 import { useChatActions, useChatState, type ChatActions } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
@@ -66,6 +67,7 @@ export function VoiceCallApprovals() {
       data-agent-id={shown.agent.id}
       data-request-id={shown.requestId}
       data-chat-request-id={shown.chatRequestId}
+      data-request-source={shown.requestSource}
     >
       <div className="flex items-center gap-2 min-w-0">
         <AgentAvatar agent={shown.agent} size="xs" />
@@ -102,6 +104,16 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
   );
   switch (reason) {
     case 'permission':
+      if (item.requestSource === 'queue' && !item.chatRequestId && item.requestId) {
+        return (
+          <QueuePermission
+            agent={agent}
+            requestId={item.requestId}
+            unlinkedChatContext={item.unlinkedQueueSource}
+            fallback={note(`Answer it in ${agent.name}'s terminal.`)}
+          />
+        );
+      }
       return (
         <ChatPermission
           agent={agent}
@@ -175,6 +187,31 @@ function useGuardedAnswer(
   };
 }
 
+/** An unlinked queue-backed permission request, answered exclusively through pendingPermissionStore (#5261). */
+function QueuePermission({
+  agent,
+  requestId,
+  unlinkedChatContext,
+  fallback,
+}: {
+  agent: Agent;
+  requestId: string;
+  unlinkedChatContext?: boolean;
+  fallback: ReactNode;
+}) {
+  const entry = usePendingPermissionStore((s) => s.byRequestId[requestId]);
+  if (!entry || entry.agentId !== agent.id) return fallback;
+  return (
+    <QueuePermissionCard
+      key={requestId}
+      agentId={agent.id}
+      agentName={agent.name}
+      requestId={requestId}
+      unlinkedChatContext={unlinkedChatContext}
+    />
+  );
+}
+
 /** A chat agent's requested permission, matched by authoritative request identity (#5261). */
 function ChatPermission({
   agent,
@@ -188,11 +225,13 @@ function ChatPermission({
   fallback: ReactNode;
 }) {
   const state = useChatState(agent.id);
-  const targetId = chatRequestId ?? requestId;
-  // Select the requested permission directly; never fall back to pendingPermissions[0] when a specific request is gone.
-  const permission = targetId
-    ? state?.pendingPermissions.find((p) => p.requestId === targetId)
-    : state?.pendingPermissions[0];
+  // Match only an explicit chatRequestId (or [0] for status-only items that carry no requestId).
+  // Never probe chat pendingPermissions with an unlinked queue UUID (#5261).
+  const permission = chatRequestId
+    ? state?.pendingPermissions.find((p) => p.requestId === chatRequestId)
+    : !requestId
+      ? state?.pendingPermissions[0]
+      : undefined;
   const queueRequestId = requestId && permission && requestId !== permission.requestId ? requestId : undefined;
   const guarded = useGuardedAnswer(
     agent.id,
@@ -210,7 +249,7 @@ function ChatPermission({
       autoFocus={false}
       compact
       request={permission}
-      queueSize={targetId ? 1 : state.pendingPermissions.length}
+      queueSize={chatRequestId ? 1 : state.pendingPermissions.length}
       agentName={agent.name}
       extras={state.capabilities?.permissionExtras}
       plan={planForRequest(state.items, permission)}

@@ -40,7 +40,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
       </div>
       <div className="flex flex-col gap-px px-1.5">
         {items.map((item) => {
-          const { agent, reason, message, hostLabel, requestId, chatRequestId } = item;
+          const { agent, reason, message, hostLabel, requestId, chatRequestId, requestSource, unlinkedQueueSource } = item;
           const active = agent.id === activeAgentId;
           const waiting = isWaitingReason(reason);
           return (
@@ -52,6 +52,8 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelec
               data-reason={reason}
               data-request-id={requestId}
               data-chat-request-id={chatRequestId}
+              data-request-source={requestSource}
+              data-unlinked-queue={unlinkedQueueSource ? 'true' : undefined}
               onClick={() => {
                 const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }

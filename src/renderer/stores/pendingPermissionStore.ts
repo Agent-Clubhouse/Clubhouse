@@ -15,8 +15,10 @@ import { isRemoteAgentId, parseNamespacedId, satellitePrefix } from './remotePro
 /** Targeted permission selection when navigating from Needs you (#5261). */
 export interface PermissionSelectionTarget {
   agentId: string;
+  source?: 'queue' | 'chat';
   requestId?: string;
   chatRequestId?: string;
+  unlinkedQueueSource?: boolean;
   nonce: number;
 }
 

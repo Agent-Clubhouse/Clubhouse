@@ -36,7 +36,8 @@ import { contextSummary, pendingContextChoice } from '../ContextWindowField';
 import { useDurableConfig } from '../details/useDurableConfig';
 import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
-import { usePendingPermissionStore } from '../../../stores/pendingPermissionStore';
+import { usePendingPermissionStore, selectPendingForAgent } from '../../../stores/pendingPermissionStore';
+import { QueuePermissionCard } from '../QueuePermissionCard';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
@@ -212,14 +213,30 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     return a.request.ts - b.request.ts || order(a.request.requestId) - order(b.request.requestId);
   }), [state.pendingPermissions, state.pendingQuestions, state.items]);
   const [selectedRequest, selectRequest] = useState<string | null>(null);
+  const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
+  const unlinkedQueue = useMemo(
+    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agent.id).filter((p) => !p.chatRequestId),
+    [pendingQueueById, agent.id],
+  );
   useEffect(() => {
     if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id) return;
-    const targetId = selectedPermissionTarget.chatRequestId ?? selectedPermissionTarget.requestId;
-    if (targetId && state.pendingPermissions.some((p) => p.requestId === targetId)) {
-      selectRequest(targetId);
+    if (selectedPermissionTarget.chatRequestId) {
+      setSelectedQueueRequest(null);
+      if (state.pendingPermissions.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
+        selectRequest(selectedPermissionTarget.chatRequestId);
+      }
+      return;
+    }
+    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId) {
+      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
+      // never probe chat pendingPermissions with a queue UUID (#5261).
+      setSelectedQueueRequest(selectedPermissionTarget.requestId);
     }
   }, [selectedPermissionTarget, agent.id, state.pendingPermissions]);
+  const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
+  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.request.requestId === selectedRequest));
   const selected = pending[selectedIndex];
   const permission = selected?.kind === 'permission' ? selected.request : undefined;
@@ -236,6 +253,7 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
+    setSelectedQueueRequest(null);
     setQuestionDrafts({});
     setQuestionFocus(null);
   }, [agent.id, state.sessionId]);
@@ -586,6 +604,24 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
               {/* Managed agents (#2896): the setup changed after this session started. Main pane only, like the helper header. */}
               {context === 'main' && <SetupChangedBar agent={agent} variant="dock" />}
               {dispatcher && <PendingApprovals agentId={agent.id} />}
+              {activeQueuePermission && (
+                <div className="flex flex-col gap-1" data-testid="chat-pinned-queue-approval">
+                  {unlinkedQueue.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2 py-0.5 text-[12px] text-ctp-subtext0">
+                      <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
+                      <button type="button" disabled={selectedQueueIndex === 0} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
+                      <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                    </div>
+                  )}
+                  <QueuePermissionCard
+                    key={activeQueuePermission.requestId}
+                    agentId={agent.id}
+                    agentName={agent.name}
+                    requestId={activeQueuePermission.requestId}
+                    unlinkedChatContext={state.pendingPermissions.length > 0}
+                  />
+                </div>
+              )}
               {selected && (
                 // A permission card keeps its answers at the bottom and scrolls its request inside itself, which is capped to the same height
                 // as a question, plus the card's footer; the dock may take more of the column then, so the chat shrinks before the request text does (#3606).

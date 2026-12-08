@@ -798,4 +798,95 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     expect(resolveLocalSpy).not.toHaveBeenCalled();
     expect(resolveRemoteSpy).not.toHaveBeenCalled();
   });
+
+  it('routes mixed modern, unlinked legacy queue and uncovered chat requests without hiding cards or crossing sources (#5261)', async () => {
+    const helperAgent = makeAgent('helper-mix', 'proj-l', { name: 'Mixed Helper', parentAgentId: 'lead-l' });
+    const leadAgent = makeAgent('lead-l', 'proj-l', { name: 'Lead L' });
+    const respondSpy = vi.fn(async () => {});
+    const resolveLocalSpy = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+
+    const chatState = foldChatEvents(undefined, 'helper-mix', [
+      { id: 'm1', agentId: 'helper-mix', sessionId: 's1', seq: 1, ts: NOW, type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } } as unknown as ChatEvent,
+      { id: 'm2', agentId: 'helper-mix', sessionId: 's1', seq: 2, ts: NOW + 10, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-m', toolName: 'tool_m', title: 'Modern mirrored', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+      { id: 'm3', agentId: 'helper-mix', sessionId: 's1', seq: 3, ts: NOW + 30, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-2', toolName: 'tool_c', title: 'Uncovered chat', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+    ]);
+
+    useProjectStore.setState({ projects: [LOCAL_PROJECT], activeProjectId: 'proj-l' });
+    useAgentStore.setState({
+      agents: { 'lead-l': leadAgent, 'helper-mix': helperAgent },
+      agentDetailedStatus: {},
+      activeAgentId: 'lead-l',
+    });
+    useChatStore.setState({
+      agents: { 'helper-mix': chatState },
+      live: { 'helper-mix': true },
+      loaded: { 'helper-mix': true },
+      loading: {},
+      partial: {},
+      respondPermission: respondSpy as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    usePendingPermissionStore.setState({
+      byRequestId: {
+        'queue-m': { requestId: 'queue-m', chatRequestId: 'chat-m', agentId: 'helper-mix', toolName: 'tool_m', message: 'Modern mirrored', createdAt: NOW + 10, timeoutMs: 60_000 },
+        'queue-legacy': { requestId: 'queue-legacy', agentId: 'helper-mix', toolName: 'tool_h', message: 'Legacy hook', createdAt: NOW + 20, timeoutMs: 60_000 },
+      },
+      selectedTarget: null,
+    });
+
+    await act(async () => { render(<ChromeSidebar />); });
+    const rows = within(screen.getByTestId('needs-you')).getAllByTestId('needs-you-row-helper-mix');
+    expect(rows).toHaveLength(3);
+    expect(rows.map((r) => [r.getAttribute('data-request-id'), r.getAttribute('data-chat-request-id'), r.getAttribute('data-request-source'), r.getAttribute('data-unlinked-queue')])).toEqual([
+      ['queue-m', 'chat-m', 'chat', null],
+      ['queue-legacy', null, 'queue', 'true'],
+      ['chat-2', 'chat-2', 'chat', null],
+    ]);
+
+    // Selecting the unlinked queue row records source: 'queue' without inventing a chatRequestId.
+    await act(async () => { fireEvent.click(rows[1]); });
+    expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({
+      agentId: 'helper-mix',
+      requestId: 'queue-legacy',
+      chatRequestId: undefined,
+      source: 'queue',
+      unlinkedQueueSource: true,
+    });
+
+    // ChatView renders QueuePermissionCard with unlinked note AND keeps chat PermissionCard intact.
+    cleanup();
+    await act(async () => { render(<ChatView agent={helperAgent} />); });
+    expect(screen.getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-legacy');
+    expect(screen.getByTestId('unlinked-permission-note')).toBeInTheDocument();
+    expect(within(screen.getByTestId('chat-pinned-approval')).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-m');
+
+    // Stale tap on retired queue-legacy sends 0 replies to remaining live queue or chat prompts.
+    const staleQueueApprove = screen.getByTestId('queue-permission-approve');
+    act(() => {
+      usePendingPermissionStore.getState().addPending({
+        requestId: 'queue-legacy-b', agentId: 'helper-mix', toolName: 'tool_h2', message: 'Legacy hook B', createdAt: NOW + 25, timeoutMs: 60_000,
+      });
+      usePendingPermissionStore.getState().removePending('queue-legacy');
+    });
+    fireEvent.click(staleQueueApprove);
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+    expect(respondSpy).not.toHaveBeenCalled();
+
+    // DispatcherHelperView routes queue-legacy-b to QueuePermissionCard (pendingPermissionStore.resolve ONLY) while preserving chat-2.
+    cleanup();
+    useDispatcherHelpersStore.setState({
+      helpers: [{ agentId: 'helper-mix', name: 'Mixed Helper', task: 'Synthetic task', status: { state: 'waiting_permission', since: NOW, taps: 0, pendingTaps: 0 } }],
+    });
+    usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-mix', requestId: 'queue-legacy-b', source: 'queue', unlinkedQueueSource: true });
+    render(<DispatcherHelperView agentId="helper-mix" />);
+    const helperDock = screen.getByTestId('dispatcher-helper-permission');
+    expect(within(helperDock).getByTestId('queue-permission-card')).toHaveAttribute('data-request-id', 'queue-legacy-b');
+    expect(within(helperDock).getByTestId('unlinked-permission-note')).toBeInTheDocument();
+    expect(within(helperDock).getByTestId('chat-permission')).toBeInTheDocument();
+
+    fireEvent.click(within(helperDock).getByTestId('queue-permission-approve'));
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLocalSpy).toHaveBeenCalledWith('helper-mix', 'queue-legacy-b', 'allow');
+    expect(respondSpy).not.toHaveBeenCalled();
+  });
 });

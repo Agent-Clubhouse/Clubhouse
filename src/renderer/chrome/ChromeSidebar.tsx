@@ -7,8 +7,9 @@ import { useUIStore } from '../stores/uiStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useQuickAgentStore } from '../stores/quickAgentStore';
 import { useAnnexClientStore, type SatelliteConnection } from '../stores/annexClientStore';
-import { useRemoteProjectStore, satellitePrefix, parseNamespacedId, isRemoteAgentId } from '../stores/remoteProjectStore';
+import { useRemoteProjectStore, namespacedAgentId, satellitePrefix, parseNamespacedId, isRemoteAgentId } from '../stores/remoteProjectStore';
 import { usePendingPermissionStore } from '../stores/pendingPermissionStore';
+import { useLiveChatPendingPermissions } from '../stores/chatStore';
 import { useCommandPaletteStore } from '../stores/commandPaletteStore';
 import { usePluginStore } from '../plugins/plugin-store';
 import { useOrderedShallow } from '../hooks/useOrderedShallow';
@@ -29,7 +30,7 @@ import { HelpNav } from './sidebar/HelpNav';
 import { SidebarBreadcrumb } from './sidebar/SidebarBreadcrumb';
 import { useSidebarMode } from './listTabs';
 import { SCOPE_FOLLOWING_TABS } from './scope';
-import { selectRemoteNeedsAttention, mergeNeedsAttention, type NeedsAttentionItem } from './sidebar/treeModel';
+import { mergeQueueAndChatPermissions, selectRemoteNeedsAttention, mergeNeedsAttention, type NeedsAttentionItem } from './sidebar/treeModel';
 import { useLocalNeedsAttention } from './sidebar/useNeedsAttention';
 import { useHelperDisposeRequestStore } from '../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore } from '../stores/helperStartRequestStore';
@@ -601,10 +602,18 @@ export function ChromeSidebar() {
   const ordered = useSidebarOrder(treeProjects, agentsByProject, network.members);
 
   const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
-  const remotePendingPermissions = useMemo(
-    () => Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId)),
-    [pendingPermissionsById],
-  );
+  const liveChatPending = useLiveChatPendingPermissions();
+  const remotePendingPermissions = useMemo(() => {
+    const remoteQueue = Object.values(pendingPermissionsById).filter((p) => isRemoteAgentId(p.agentId));
+    const remoteChat: typeof liveChatPending = {};
+    for (const [agentId, list] of Object.entries(liveChatPending)) {
+      if (isRemoteAgentId(agentId)) remoteChat[agentId] = list;
+    }
+    return mergeQueueAndChatPermissions(remoteQueue, remoteChat, (nsAgentId, chatId) => {
+      const parsed = parseNamespacedId(nsAgentId);
+      return parsed ? namespacedAgentId(parsed.satelliteId, chatId) : chatId;
+    });
+  }, [pendingPermissionsById, liveChatPending]);
   // This computer's queue: agents' prompts plus dispose (#2229), start (#2234) and Clubhouse
   // permission (#2970) requests. The voice call screen reads the same hook (useNeedsAttention).
   const localNeeds = useLocalNeedsAttention(agents, detailed, localProjectIds, dispatcherAgentId);
@@ -734,7 +743,7 @@ export function ChromeSidebar() {
   }, [openAgent]);
 
   const selectNeedsYou = useCallback((item: NeedsAttentionItem) => {
-    const { agent, reason, requestId, chatRequestId, controllerHelper } = item;
+    const { agent, reason, requestId, chatRequestId, requestSource, unlinkedQueueSource, controllerHelper } = item;
     // Route only the chosen dialog/card for this specific Needs you item (#5261).
     if (reason === 'grant_request') {
       const asking = grantRequestsByAgent(
@@ -769,7 +778,13 @@ export function ChromeSidebar() {
       return;
     }
     if (reason === 'permission' && (requestId || chatRequestId)) {
-      usePendingPermissionStore.getState().selectTarget({ agentId: agent.id, requestId, chatRequestId });
+      usePendingPermissionStore.getState().selectTarget({
+        agentId: agent.id,
+        source: requestSource ?? (chatRequestId ? 'chat' : 'queue'),
+        requestId,
+        chatRequestId,
+        unlinkedQueueSource,
+      });
     }
     if (controllerHelper || (agent.projectId === DISPATCHER_PROJECT_ID && dispatcherHelpers.some((h) => h.agentId === agent.id))) {
       openDispatcher({ helper: agent.id });

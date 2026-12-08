@@ -671,4 +671,77 @@ describe('approvals on the voice call screen', () => {
     expect(useChatStore.getState().agents[ownedHelper.id].pendingPermissions.map((p) => p.requestId)).toEqual(['chat-s3-b']);
     expectCallGoesOn();
   });
+
+  it('surfaces mixed modern, unlinked legacy queue and uncovered chat prompts distinctly and answers each through its authoritative source (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_mixed', name: 'bright-wren', parentAgentId: 'orch_1' } as Agent;
+    const resolvePending = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-1'), title: 'Modern chat 1', ts: 100 },
+        { ...permission('chat-2'), title: 'Uncovered chat 2', ts: 300 },
+      ], ownedHelper.id);
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-1': { requestId: 'queue-1', chatRequestId: 'chat-1', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Modern chat 1', createdAt: 100, timeoutMs: 60_000 },
+          'queue-legacy': { requestId: 'queue-legacy', agentId: ownedHelper.id, toolName: 'synthetic_hook', message: 'Unlinked legacy hook', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    // All 3 distinct prompts surface (legacy queue entry NEVER hides live chat prompts).
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 3');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-1');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-source', 'chat');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-1');
+
+    // Step Next -> unlinked legacy queue entry routes to QueuePermissionCard with unlinked note (never probes chat).
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 3');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-legacy');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-source', 'queue');
+    const queueCard = screen.getByTestId('queue-permission-card');
+    expect(queueCard).toHaveAttribute('data-request-id', 'queue-legacy');
+    expect(screen.getByTestId('unlinked-permission-note')).toBeInTheDocument();
+
+    // Capture a stale button before answering, retire queue-legacy, then verify stale tap sends 0 replies anywhere.
+    const staleLegacyApprove = screen.getByTestId('queue-permission-approve');
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-legacy');
+    });
+    fireEvent.click(staleLegacyApprove, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(resolvePending).not.toHaveBeenCalled();
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Re-add a fresh unlinked legacy queue item and approve it -> goes ONLY to pendingPermissionStore.resolve (0 chat calls).
+    act(() => {
+      usePendingPermissionStore.getState().addPending({
+        requestId: 'queue-legacy-2', agentId: ownedHelper.id, toolName: 'synthetic_hook', message: 'Unlinked legacy hook 2', createdAt: 250, timeoutMs: 60_000,
+      });
+    });
+    // Step until queue-legacy-2 is shown.
+    for (let i = 0; i < 4 && screen.getByTestId('voice-call-approval').getAttribute('data-request-id') !== 'queue-legacy-2'; i++) {
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-legacy-2');
+    fireEvent.click(screen.getByTestId('queue-permission-approve'), { detail: 1 });
+    await waitFor(() => expect(resolvePending).toHaveBeenCalledWith(ownedHelper.id, 'queue-legacy-2', 'allow'));
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Uncovered chat-2 remains live and answers ONLY via chatStore.respondPermission.
+    for (let i = 0; i < 4 && screen.getByTestId('voice-call-approval').getAttribute('data-chat-request-id') !== 'chat-2'; i++) {
+      fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    }
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-2');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-2');
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledWith(ownedHelper.id, 'chat-2', 'allow', undefined));
+    expect(resolvePending).toHaveBeenCalledTimes(1);
+    expectCallGoesOn();
+  });
 });

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
 import { createChatViewState, useAnswering } from '../../stores/chatStore';
-import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { usePendingPermissionStore, selectPendingForAgent } from '../../stores/pendingPermissionStore';
+import { QueuePermissionCard } from '../agents/QueuePermissionCard';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
@@ -338,7 +339,13 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
 
   const pending = state.pendingPermissions;
   const [selectedRequest, selectRequest] = useState<string | null>(null);
+  const [selectedQueueRequest, setSelectedQueueRequest] = useState<string | null>(null);
   const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const pendingQueueById = usePendingPermissionStore((s) => s.byRequestId);
+  const unlinkedQueue = useMemo(
+    () => selectPendingForAgent({ byRequestId: pendingQueueById }, agentId).filter((p) => !p.chatRequestId),
+    [pendingQueueById, agentId],
+  );
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const answerLocks = useRef(new Map<string, symbol>());
   const currentSession = useRef({ agentId, sessionId: state.sessionId });
@@ -350,13 +357,22 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
     answerLocks.current.clear();
     setAnswered(new Set());
     selectRequest(null);
+    setSelectedQueueRequest(null);
   }, [agentId, state.sessionId]);
 
   useEffect(() => {
     if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId) return;
-    const targetId = selectedPermissionTarget.chatRequestId ?? selectedPermissionTarget.requestId;
-    if (targetId && pending.some((p) => p.requestId === targetId)) {
-      selectRequest(targetId);
+    if (selectedPermissionTarget.chatRequestId) {
+      setSelectedQueueRequest(null);
+      if (pending.some((p) => p.requestId === selectedPermissionTarget.chatRequestId)) {
+        selectRequest(selectedPermissionTarget.chatRequestId);
+      }
+      return;
+    }
+    if (selectedPermissionTarget.source === 'queue' && selectedPermissionTarget.requestId) {
+      // Queue-only / legacy entry without chatRequestId: route to QueuePermissionCard,
+      // never probe chat pendingPermissions with a queue UUID (#5261).
+      setSelectedQueueRequest(selectedPermissionTarget.requestId);
     }
   }, [selectedPermissionTarget, agentId, pending]);
 
@@ -367,6 +383,8 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
       ? new Set([...previous].filter((id) => ids.has(id))) : previous));
   }, [pending]);
 
+  const selectedQueueIndex = Math.max(0, unlinkedQueue.findIndex((p) => p.requestId === selectedQueueRequest));
+  const activeQueuePermission = unlinkedQueue[selectedQueueIndex];
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequest));
   const permission = pending[selectedIndex];
   const permissionBusy = useAnswering(agentId, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
@@ -433,28 +451,50 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
         </InlineApprovalContext.Provider>
         </ApprovalAgentContext.Provider>
       </div>
-      {permission && (
+      {(permission || activeQueuePermission) && (
         <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0 flex flex-col gap-1.5" data-testid="dispatcher-helper-permission">
-          {pending.length > 1 && (
-            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-permission-nav">
-              <span role="status">{pending.length} pending; showing {selectedIndex + 1} of {pending.length}</span>
-              <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].requestId)}>Previous request</button>
-              <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].requestId)}>Next request</button>
-            </div>
+          {activeQueuePermission && (
+            <>
+              {unlinkedQueue.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-queue-permission-nav">
+                  <span role="status">{unlinkedQueue.length} queue pending; showing {selectedQueueIndex + 1} of {unlinkedQueue.length}</span>
+                  <button type="button" disabled={selectedQueueIndex === 0} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex - 1].requestId)}>Previous queue request</button>
+                  <button type="button" disabled={selectedQueueIndex === unlinkedQueue.length - 1} onClick={() => setSelectedQueueRequest(unlinkedQueue[selectedQueueIndex + 1].requestId)}>Next queue request</button>
+                </div>
+              )}
+              <QueuePermissionCard
+                key={activeQueuePermission.requestId}
+                agentId={agentId}
+                agentName={name}
+                requestId={activeQueuePermission.requestId}
+                unlinkedChatContext={pending.length > 0}
+              />
+            </>
           )}
-          <PermissionCard
-            key={permission.requestId}
-            request={permission}
-            queueSize={1}
-            agentName={name}
-            extras={state.capabilities?.permissionExtras}
-            plan={planForRequest(state.items, permission)}
-            diffs={diffsForRequest(state.items, permission)}
-            command={commandForRequest(state.items, permission)}
-            busy={permissionBusy}
-            onRespond={respondPermission}
-            autoFocus={false}
-          />
+          {permission && (
+            <>
+              {pending.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-permission-nav">
+                  <span role="status">{pending.length} pending; showing {selectedIndex + 1} of {pending.length}</span>
+                  <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].requestId)}>Previous request</button>
+                  <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].requestId)}>Next request</button>
+                </div>
+              )}
+              <PermissionCard
+                key={permission.requestId}
+                request={permission}
+                queueSize={1}
+                agentName={name}
+                extras={state.capabilities?.permissionExtras}
+                plan={planForRequest(state.items, permission)}
+                diffs={diffsForRequest(state.items, permission)}
+                command={commandForRequest(state.items, permission)}
+                busy={permissionBusy}
+                onRespond={respondPermission}
+                autoFocus={false}
+              />
+            </>
+          )}
         </div>
       )}
     </div>

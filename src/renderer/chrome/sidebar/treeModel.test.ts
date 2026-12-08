@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Agent, AgentDetailedStatus } from '../../../shared/types';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
-import { agentDot, buildAgentForest, buildProjectTree, descendants, forestSiblingGroups, filterTree, groupProjectAgents, helperRollup, siblingGroups, moveProject, moveWithinGroup, orderProjects, sortByRecent, holdOrder, sortProjectsByRecent, projectRollup, selectNeedsAttention, selectRemoteNeedsAttention, mergeNeedsAttention } from './treeModel';
+import { agentDot, buildAgentForest, buildProjectTree, descendants, forestSiblingGroups, filterTree, groupProjectAgents, helperRollup, siblingGroups, moveProject, moveWithinGroup, orderProjects, sortByRecent, holdOrder, sortProjectsByRecent, projectRollup, selectNeedsAttention, selectRemoteNeedsAttention, mergeNeedsAttention, mergeQueueAndChatPermissions, needsAttentionKey } from './treeModel';
 
 const agent = (id: string, over: Partial<Agent> = {}): Agent => ({
   id, projectId: 'p1', name: id, kind: 'durable', status: 'running', color: 'blue', ...over,
@@ -158,6 +158,66 @@ describe('selectNeedsAttention', () => {
       ['p', 'permission', 'Wants to run: ls'],
       ['a', 'grant_request', 'Asks for a permission'],
     ]);
+  });
+
+  it('excludes sleeping non-owned agents with stale needs_permission or question status while preserving sleeping grants, dispose requests and errors (#5261)', () => {
+    const agents = {
+      sleepPerm: agent('sleepPerm', { status: 'sleeping' }),
+      sleepQ: agent('sleepQ', { status: 'sleeping' }),
+      sleepGrant: agent('sleepGrant', { status: 'sleeping' }),
+      sleepDispose: agent('sleepDispose', { status: 'sleeping' }),
+      errAgent: agent('errAgent', { status: 'error', errorMessage: 'crashed' }),
+      runningPerm: agent('runningPerm', { status: 'running' }),
+    };
+    const detailed: Record<string, AgentDetailedStatus> = {
+      sleepPerm: detail('needs_permission', 'Stale permission after sleep', 1),
+      sleepQ: detail('needs_permission', 'Has a question', 2),
+      runningPerm: detail('needs_permission', 'Live permission', 3),
+    };
+    const items = selectNeedsAttention(
+      agents,
+      detailed,
+      new Set(['p1']),
+      { sleepDispose: { message: 'Dispose sleeping agent', at: 4 } },
+      {},
+      { sleepGrant: { message: 'Grant for sleeping agent', at: 5 } },
+    );
+    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([
+      ['errAgent', 'error'],
+      ['runningPerm', 'permission'],
+      ['sleepDispose', 'dispose_request'],
+      ['sleepGrant', 'grant_request'],
+    ]);
+  });
+
+  it('merges mixed modern, unlinked hook/legacy and uncovered chat permissions without hiding chat prompts or colliding keys (#5261)', () => {
+    const merged = mergeQueueAndChatPermissions(
+      [
+        { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10 },
+        { requestId: 'queue-legacy', agentId: 'a1', toolName: 'tool_h', message: 'Legacy hook', createdAt: 20 },
+      ],
+      [
+        { requestId: 'chat-1', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10 },
+        { requestId: 'chat-2', chatRequestId: 'chat-2', agentId: 'a1', toolName: 'tool_c', message: 'Uncovered chat', createdAt: 30 },
+      ],
+    );
+    expect(merged).toEqual([
+      { requestId: 'queue-modern', chatRequestId: 'chat-1', agentId: 'a1', toolName: 'tool_m', message: 'Modern mirrored', createdAt: 10, source: 'chat' },
+      { requestId: 'queue-legacy', agentId: 'a1', toolName: 'tool_h', message: 'Legacy hook', createdAt: 20, source: 'queue', unlinkedQueueSource: true },
+      { requestId: 'chat-2', chatRequestId: 'chat-2', agentId: 'a1', toolName: 'tool_c', message: 'Uncovered chat', createdAt: 30, source: 'chat' },
+    ]);
+
+    const items = selectNeedsAttention({ a1: agent('a1', { parentAgentId: 'lead' }) }, {}, new Set(['p1']), {}, {}, {}, merged);
+    expect(items.map((i) => [i.requestId, i.chatRequestId, i.requestSource, i.unlinkedQueueSource])).toEqual([
+      ['queue-modern', 'chat-1', 'chat', undefined],
+      ['queue-legacy', undefined, 'queue', true],
+      ['chat-2', 'chat-2', 'chat', undefined],
+    ]);
+    const keys = items.map((i) => needsAttentionKey(i));
+    expect(new Set(keys).size).toBe(3);
+    expect(keys[0]).toContain('::chat::chat-1');
+    expect(keys[1]).toContain('::queue::queue-legacy');
+    expect(keys[2]).toContain('::chat::chat-2');
   });
 });
 

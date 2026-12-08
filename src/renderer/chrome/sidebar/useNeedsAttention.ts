@@ -26,7 +26,7 @@ import { dispatcherNeedsYouLine } from '../../features/dispatcher/RemoteApproval
 import { useFollowerApprovals } from '../../features/dispatcher/leadStore';
 import { useAgentStatuses } from '../../features/agents/agent-status-store';
 import { useOrderedShallow } from '../../hooks/useOrderedShallow';
-import { permissionRequestMessage, selectNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
+import { mergeQueueAndChatPermissions, permissionRequestMessage, selectNeedsAttention, type NeedsAttentionItem, type PendingPermissionAttention } from './treeModel';
 
 type Pending = Record<string, { message: string; at: number }>;
 
@@ -72,37 +72,12 @@ export function useLocalNeedsAttention(
   const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
   const liveChatPending = useLiveChatPendingPermissions();
   const localPendingPermissions = useMemo<PendingPermissionAttention[]>(() => {
-    const out: PendingPermissionAttention[] = [];
-    const coveredChatIds = new Map<string, Set<string>>();
-    const hasUncorrelatedQueue = new Set<string>();
-    for (const p of Object.values(pendingPermissionsById)) {
-      if (isRemoteAgentId(p.agentId)) continue;
-      out.push(p);
-      if (p.chatRequestId) {
-        let set = coveredChatIds.get(p.agentId);
-        if (!set) { set = new Set(); coveredChatIds.set(p.agentId, set); }
-        set.add(p.chatRequestId);
-      } else {
-        hasUncorrelatedQueue.add(p.agentId);
-      }
-    }
-    // Correlate live chatStore pending permissions without double-counting mirrored queue entries (#5261).
+    const localQueue = Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId));
+    const localChat: typeof liveChatPending = {};
     for (const [agentId, list] of Object.entries(liveChatPending)) {
-      if (isRemoteAgentId(agentId) || hasUncorrelatedQueue.has(agentId)) continue;
-      const covered = coveredChatIds.get(agentId);
-      for (const perm of list) {
-        if (!perm.requestId || covered?.has(perm.requestId)) continue;
-        out.push({
-          requestId: perm.requestId,
-          chatRequestId: perm.requestId,
-          agentId,
-          toolName: perm.toolName ?? perm.title,
-          message: perm.title,
-          createdAt: perm.ts,
-        });
-      }
+      if (!isRemoteAgentId(agentId)) localChat[agentId] = list;
     }
-    return out;
+    return mergeQueueAndChatPermissions(localQueue, localChat);
   }, [pendingPermissionsById, liveChatPending]);
   const dispatcherHelpers = useDispatcherHelpers();
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
@@ -156,6 +131,8 @@ export function useLocalNeedsAttention(
           reason: 'permission',
           requestId: perm.requestId,
           ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
+          requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
+          ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
           controllerHelper: true,
           message: permissionRequestMessage(perm),
         });

@@ -3493,4 +3493,248 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       await rtReplaced.stop();
     }
   });
+
+  it('rechecks drain eligibility inside runAgentWork so concurrent drains and an accepted send awaiting turn_started do not dispatch a second queued item', async () => {
+    // 1. Accepted send awaiting turn_started blocks a racing post-permission drain from dispatching the queued item.
+    const driverRace = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtRace } = makeRuntime(driverRace);
+    await rtRace.start();
+    try {
+      driverRace.last.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-race', title: 'Race prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      driverRace.last.emit({ type: 'turn_started', turnId: 'turn-1', data: { trigger: 'prompt' } });
+      await flush();
+      const queuedMsg = await rtRace.sendMessage('queued-after-direct', { source: 'user', delivery: 'queued' });
+      driverRace.last.emit({ type: 'turn_ended', turnId: 'turn-1', data: { stopReason: 'end_turn' } });
+      await flush();
+
+      let sentDirect = false;
+      rtRace.onStateChange((state) => {
+        if (state === 'idle' && !sentDirect) {
+          sentDirect = true;
+          void rtRace.sendMessage('direct-awaiting-start', { source: 'user', delivery: 'prompt' });
+        }
+      });
+
+      await rtRace.respondPermission('p-race', 'allow');
+      await flush();
+
+      // Only the accepted direct send was dispatched; the queued message stays held until turn-2 finishes.
+      expect(driverRace.last.sent).toHaveLength(1);
+      expect(driverRace.last.sent[0].content).toEqual([{ type: 'text', text: 'direct-awaiting-start' }]);
+      expect(rtRace.getQueueState().queuedMessageIds).toEqual([queuedMsg.messageId]);
+
+      driverRace.last.emit({ type: 'turn_started', turnId: 'turn-2', data: { trigger: 'prompt' } });
+      driverRace.last.emit({ type: 'turn_ended', turnId: 'turn-2', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverRace.last.sent).toHaveLength(2);
+      expect(driverRace.last.sent[1].content).toEqual([{ type: 'text', text: 'queued-after-direct' }]);
+    } finally {
+      await rtRace.stop();
+    }
+
+    // 2. Concurrent drains (deferred reopenLaunches + freezeQueue release) with two queued messages dispatch only the first until its turn completes.
+    const driverConcurrent = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtConcurrent } = makeRuntime(driverConcurrent);
+    await rtConcurrent.start();
+    try {
+      driverConcurrent.last.emit({ type: 'turn_started', turnId: 't-init', data: { trigger: 'prompt' } });
+      await flush();
+      await rtConcurrent.sendMessage('queued-first', { source: 'user', delivery: 'queued' });
+      const second = await rtConcurrent.sendMessage('queued-second', { source: 'user', delivery: 'queued' });
+
+      // Pause work across turn_ended so drainQueue registers a whenAgentWorkOpen waiter, then also freeze/release on reopen.
+      closeAgentWork();
+      driverConcurrent.last.emit({ type: 'turn_ended', turnId: 't-init', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverConcurrent.last.sent).toHaveLength(0);
+
+      const freeze = rtConcurrent.freezeQueue();
+      reopenLaunches();
+      freeze.release();
+      await flush();
+
+      // Exactly one queued item was dispatched; the second stays queued while the first awaits turn_started.
+      expect(driverConcurrent.last.sent).toHaveLength(1);
+      expect(driverConcurrent.last.sent[0].content).toEqual([{ type: 'text', text: 'queued-first' }]);
+      expect(rtConcurrent.getQueueState().queuedMessageIds).toEqual([second.messageId]);
+
+      driverConcurrent.last.emit({ type: 'turn_started', turnId: 't-first', data: { trigger: 'prompt' } });
+      driverConcurrent.last.emit({ type: 'turn_ended', turnId: 't-first', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driverConcurrent.last.sent).toHaveLength(2);
+      expect(driverConcurrent.last.sent[1].content).toEqual([{ type: 'text', text: 'queued-second' }]);
+    } finally {
+      reopenLaunches();
+      await rtConcurrent.stop();
+    }
+  });
+
+  it('preserves waiting_input for open unrouted questions across turn_ended and permission clearance, and rechecks eligibility after awaits before arming idle timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // 1. Open unrouted question survives turn_ended + permission clearance -> stays waiting_input, sends 0 queued items, does not arm idle timer.
+      const driverQ = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQ, onEnded: onEndedQ } = makeRuntime(driverQ, { idleTimeoutMs: 60_000 });
+      await rtQ.start();
+      try {
+        driverQ.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p-with-q', title: 'Unrelated P', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+        driverQ.last.emit({ type: 'turn_started', turnId: 't-q', data: { trigger: 'prompt' } });
+        driverQ.last.emit({
+          type: 'question',
+          data: { requestId: 'q-unrouted', questions: [{ id: 'a', prompt: 'Pick one?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
+        await rtQ.sendMessage('held-until-question-answered', { source: 'user', delivery: 'queued' });
+        driverQ.last.emit({ type: 'turn_ended', turnId: 't-q', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtQ.getState()).toBe('waiting_permission');
+
+        await rtQ.respondPermission('p-with-q', 'allow');
+        await flush();
+        expect(rtQ.getState()).toBe('waiting_input');
+        expect(driverQ.last.sent).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQ).not.toHaveBeenCalled();
+
+        // Answering the unrouted question now publishes idle and dispatches the held message once without arming idle sleep.
+        await rtQ.answerQuestion('q-unrouted', { a: 'choice' });
+        await flush();
+        expect(rtQ.getState()).toBe('idle');
+        expect(driverQ.last.sent).toHaveLength(1);
+        expect(driverQ.last.sent[0].content).toEqual([{ type: 'text', text: 'held-until-question-answered' }]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQ).not.toHaveBeenCalled();
+      } finally {
+        await rtQ.stop();
+      }
+
+      // 2. turn_ended with only an open unrouted question preserves waiting_input and does not drain or sleep.
+      const driverQOnly = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQOnly, onEnded: onEndedQOnly } = makeRuntime(driverQOnly, { idleTimeoutMs: 60_000 });
+      await rtQOnly.start();
+      try {
+        driverQOnly.last.emit({ type: 'turn_started', turnId: 't-qo', data: { trigger: 'prompt' } });
+        driverQOnly.last.emit({
+          type: 'question',
+          data: { requestId: 'q-only', questions: [{ id: 'a', prompt: 'Continue?', multiSelect: false, allowFreeText: true }] },
+        });
+        await flush();
+        await rtQOnly.sendMessage('held-by-q-only', { source: 'user', delivery: 'queued' });
+        driverQOnly.last.emit({ type: 'turn_ended', turnId: 't-qo', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtQOnly.getState()).toBe('waiting_input');
+        expect(driverQOnly.last.sent).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQOnly).not.toHaveBeenCalled();
+      } finally {
+        await rtQOnly.stop();
+      }
+
+      // 3. A late direct send arriving during turn_ended's idle transition reserves a turn -> idle timer must NOT be armed after awaits.
+      const driverLate = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtLate, onEnded: onEndedLate } = makeRuntime(driverLate, { idleTimeoutMs: 60_000 });
+      await rtLate.start();
+      try {
+        driverLate.last.emit({ type: 'turn_started', turnId: 't-late', data: { trigger: 'prompt' } });
+        await flush();
+        let sentLate = false;
+        rtLate.onStateChange((state) => {
+          if (state === 'idle' && !sentLate) {
+            sentLate = true;
+            void rtLate.sendMessage('late-direct-send', { source: 'user', delivery: 'prompt' });
+          }
+        });
+        driverLate.last.emit({ type: 'turn_ended', turnId: 't-late', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(driverLate.last.sent).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedLate).not.toHaveBeenCalled();
+      } finally {
+        await rtLate.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fences session replacement before touching closedInFlight or answeredHere even when the replacement session reuses the same driver requestId', async () => {
+    for (const oldOutcome of ['resolve', 'reject'] as const) {
+      const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      try {
+        const session1 = driver.last;
+        let finishS1!: (err?: Error) => void;
+        session1.respondPermission = vi.fn(
+          () => new Promise<void>((resolve, reject) => { finishS1 = (err) => (err ? reject(err) : resolve()); }),
+        );
+        session1.emit({
+          type: 'permission_request',
+          data: { requestId: 'req-same', title: 'Session 1 prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+
+        const s1Call = runtime.respondPermission('req-same', 'allow');
+
+        // Replace session1 with session2, which reuses the exact same driver requestId ('req-same').
+        await runtime.clearContext();
+        const session2 = driver.last;
+        expect(session2).not.toBe(session1);
+
+        let rejectS2!: (err: Error) => void;
+        session2.respondPermission = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectS2 = reject; }));
+        session2.emit({
+          type: 'permission_request',
+          data: { requestId: 'req-same', title: 'Session 2 prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+
+        const s2Call = runtime.respondPermission('req-same', 'allow');
+        // Provider closes session2's 'req-same' while session2's respondPermission is in flight -> stored in closedInFlight.
+        session2.emit({
+          type: 'permission_resolved',
+          data: { requestId: 'req-same', optionId: 'deny', decision: 'deny', by: 'user' },
+        });
+        await flush();
+
+        // Now session1's old in-flight call settles (resolve or reject) — MUST NOT delete session2's closedInFlight entry!
+        if (oldOutcome === 'resolve') {
+          finishS1();
+          await s1Call;
+        } else {
+          finishS1(new Error('stale session1 failure'));
+          await expect(s1Call).rejects.toThrow('stale session1 failure');
+        }
+        await flush();
+
+        // Now session2's respondPermission fails because the provider already closed 'req-same':
+        // settleClosedInFlight must still find session2's preserved closure and settle cleanly instead of reopening.
+        const eventsBeforeS2Reject = transcript.length;
+        rejectS2(new Error('provider already closed'));
+        await expect(s2Call).rejects.toThrow('provider already closed');
+        await flush();
+
+        expect(runtime.listPendingPermissions()).toEqual([]);
+        expect(runtime.getState()).toBe('idle');
+        const resolved = transcript.slice(eventsBeforeS2Reject).filter((e) => e.type === 'permission_resolved');
+        expect(resolved).toHaveLength(1);
+        expect(resolved[0].type === 'permission_resolved' && resolved[0].data.decision).toBe('deny');
+      } finally {
+        await runtime.stop();
+      }
+    }
+  });
 });

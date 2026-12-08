@@ -548,10 +548,12 @@ export class ChatAgentRuntime implements AgentRuntime {
    * told, so the driver's echo is dropped whichever arrives first. Returns the
    * undo, for when the driver call fails and nothing was answered.
    */
-  private answerHere(kind: 'p' | 'q', requestId: string): () => void {
+  private answerHere(kind: 'p' | 'q', requestId: string, session?: ChatDriverSession): () => void {
     const key = `${kind}:${requestId}`;
     this.answeredHere.add(key);
-    return () => { this.answeredHere.delete(key); };
+    return () => {
+      if (!session || this.isSameLiveSession(session)) this.answeredHere.delete(key);
+    };
   }
 
   /**
@@ -560,10 +562,10 @@ export class ChatAgentRuntime implements AgentRuntime {
    * held back as an echo, and close the request instead of reopening it.
    */
   private async settleClosedInFlight(requestId: string, session?: ChatDriverSession): Promise<boolean> {
+    if (session && !this.isSameLiveSession(session)) return true;
     const closed = this.closedInFlight.get(requestId);
     this.closedInFlight.delete(requestId);
     if (!closed) return false;
-    if (session && !this.isSameLiveSession(session)) return true;
     await this.emitAnswer(closed);
     await this.settleProviderClosure(closed.data, session ?? this.session);
     return true;
@@ -577,9 +579,44 @@ export class ChatAgentRuntime implements AgentRuntime {
     return false;
   }
 
+  /** Whether any open question still awaits a user answer (not routed to a parent). */
+  private hasUnroutedQuestions(): boolean {
+    for (const id of this.questions) {
+      if (!this.routedQuestions.has(id)) return true;
+    }
+    return false;
+  }
+
   /** Whether the runtime is still attached to the exact live `session`. */
   private isSameLiveSession(session: ChatDriverSession | undefined): session is ChatDriverSession {
     return !!session && !this.ended && !this.stopRequested && !this.swapping && this.session === session;
+  }
+
+  /** Whether the runtime may dequeue and dispatch the next held message on `session` (#5261). */
+  private canDrainQueue(session: ChatDriverSession | undefined = this.session): session is ChatDriverSession {
+    return this.isSameLiveSession(session)
+      && !session.isClosed?.()
+      && this.state === 'idle'
+      && this.queueFreezeCount === 0
+      && !this.draining
+      && this.turnId === undefined
+      && this.pendingTurns.size === 0
+      && this.pendingDispatch === undefined
+      && !this.hasUnsettledPermissions()
+      && !this.hasUnroutedQuestions();
+  }
+
+  /** Whether `session` is currently idle with no open turn, reservation, held queue, or pending prompt (#5261). */
+  private isEligibleForIdleTimer(session: ChatDriverSession | undefined = this.session): boolean {
+    return this.isSameLiveSession(session)
+      && this.state === 'idle'
+      && this.turnId === undefined
+      && !this.draining
+      && this.pendingTurns.size === 0
+      && this.pendingDispatch === undefined
+      && this.queued.length === 0
+      && !this.hasUnsettledPermissions()
+      && !this.hasUnroutedQuestions();
   }
 
   /**
@@ -587,27 +624,14 @@ export class ChatAgentRuntime implements AgentRuntime {
    * one queued message and arm the idle timer only when still idle and eligible (#5261).
    */
   private async resumeIdleQueueOnce(session: ChatDriverSession): Promise<void> {
-    if (this.resumingQueue || !this.isSameLiveSession(session)) return;
-    if (this.state !== 'idle' || this.turnId !== undefined || this.hasUnsettledPermissions()) return;
-    if (this.draining || this.pendingTurns.size > 0 || this.pendingDispatch || this.queueFreezeCount > 0) return;
+    if (this.resumingQueue || !this.canDrainQueue(session)) return;
     this.resumingQueue = true;
     try {
       if (this.queued.length > 0) await this.drainQueue();
     } finally {
       this.resumingQueue = false;
     }
-    if (!this.isSameLiveSession(session)) return;
-    if (
-      this.state === 'idle'
-      && this.turnId === undefined
-      && !this.draining
-      && this.pendingTurns.size === 0
-      && !this.pendingDispatch
-      && this.queued.length === 0
-      && !this.hasUnsettledPermissions()
-    ) {
-      this.armIdleTimer();
-    }
+    if (this.isEligibleForIdleTimer(session)) this.armIdleTimer();
   }
 
   /**
@@ -617,6 +641,10 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async resumeAfterPermissionCleared(session: ChatDriverSession | undefined): Promise<void> {
     if (!this.isSameLiveSession(session)) return;
     if (this.state !== 'waiting_permission' || this.hasUnsettledPermissions()) return;
+    if (this.hasUnroutedQuestions()) {
+      await this.setState('waiting_input');
+      return;
+    }
     if (this.turnId !== undefined) {
       await this.setState('running');
       return;
@@ -714,9 +742,10 @@ export class ChatAgentRuntime implements AgentRuntime {
       case 'turn_started':
         await this.setState('running');
         break;
-      case 'turn_ended':
-        if (this.session?.sendWithReceipt) {
-          const submissions = this.submissionsFor(this.session);
+      case 'turn_ended': {
+        const session = this.session;
+        if (session?.sendWithReceipt) {
+          const submissions = this.submissionsFor(session);
           submissions.active = undefined;
           if (!submissions.inFlight) submissions.observed.clear();
         }
@@ -733,15 +762,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.turnStartedAt = null;
         this.inFlightTools.clear();
         this.armHeldWarning();
-        const hasPendingPermission = this.hasUnsettledPermissions();
-        await this.setState(hasPendingPermission ? 'waiting_permission' : 'idle');
-        if (!hasPendingPermission) {
+        const nextState: ChatSessionState = this.hasUnsettledPermissions()
+          ? 'waiting_permission'
+          : this.hasUnroutedQuestions()
+            ? 'waiting_input'
+            : 'idle';
+        await this.setState(nextState);
+        if (nextState === 'idle') {
           await this.drainQueue();
-          if (this.state === 'idle' && !this.draining && this.pendingTurns.size === 0 && !this.pendingDispatch && this.queued.length === 0) {
-            this.armIdleTimer();
-          }
+          if (this.isEligibleForIdleTimer(session)) this.armIdleTimer();
         }
         break;
+      }
       case 'permission_request':
         // Answered (or the session reset) between being published and here: nothing waits any more.
         if (!this.permissionRequests.has(draft.data.requestId)) break;
@@ -757,10 +789,22 @@ export class ChatAgentRuntime implements AgentRuntime {
           await this.setState('waiting_input');
         }
         break;
-      case 'question_resolved':
+      case 'question_resolved': {
+        const session = this.session;
         this.questions.delete(draft.data.requestId);
         this.routedQuestions.delete(draft.data.requestId);
+        if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
+          if (this.hasUnsettledPermissions()) {
+            await this.setState('waiting_permission');
+          } else if (this.turnId !== undefined) {
+            await this.setState('running');
+          } else {
+            await this.setState('idle');
+            if (this.isSameLiveSession(session)) await this.resumeIdleQueueOnce(session);
+          }
+        }
         break;
+      }
       case 'permission_resolved':
         // Echoes of the runtime's own answers never get here: this is the provider closing it.
         if (!this.permissions.get(draft.data.requestId)?.settled) await this.settleProviderClosure(draft.data);
@@ -1476,13 +1520,15 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
     // A transport that is ending (a driver closing its turn on exit) takes nothing more;
     // the session's end drops what is still held, never sent.
-    if (!this.session || this.ended || this.stopRequested || this.swapping || this.session.isClosed?.() || this.queueFreezeCount > 0 || this.draining || this.turnId !== undefined || this.hasUnsettledPermissions()) return;
+    if (!this.canDrainQueue(this.session)) return;
     await runAgentWork(this.agentId, () => this.deliverQueuedMessage());
   }
 
   private async deliverQueuedMessage(): Promise<void> {
     const session = this.session;
-    if (!session || this.queueFreezeCount > 0) return;
+    // Recheck drain eligibility inside runAgentWork before dequeue so concurrent drains
+    // or an accepted send awaiting turn_started cannot dispatch a second item (#5261).
+    if (!this.canDrainQueue(session)) return;
     const owner = this.submissionOwner;
     const next = this.queued.shift();
     if (!next) return;
@@ -1502,7 +1548,18 @@ export class ChatAgentRuntime implements AgentRuntime {
         if (this.pendingDispatch === next) this.logQueueChange('dropped', next, this.stopRequested ? 'session_close' : 'replace');
         return;
       }
-      if (this.queueFreezeCount > 0) {
+      if (
+        this.queueFreezeCount > 0
+        || this.ended
+        || this.stopRequested
+        || this.swapping
+        || session.isClosed?.()
+        || this.state !== 'idle'
+        || this.turnId !== undefined
+        || this.pendingTurns.size > 0
+        || this.hasUnsettledPermissions()
+        || this.hasUnroutedQuestions()
+      ) {
         if (this.pendingDispatch === next) {
           this.queued.unshift(next);
           this.pendingDispatch = undefined;
@@ -1595,6 +1652,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.inFlightTools.clear();
     this.clearIdleTimer();
     this.settleAllPermissions();
+    this.answeredHere.clear();
+    this.closedInFlight.clear();
     const session = this.session;
     this.session = undefined;
     if (session) {
@@ -1698,6 +1757,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.swapping = true;
     try {
       this.settleAllPermissions();
+      this.answeredHere.clear();
+      this.closedInFlight.clear();
       this.discardQueue('clearContext');
       // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
       this.voiceTranscript.clear();
@@ -1795,21 +1856,25 @@ export class ChatAgentRuntime implements AgentRuntime {
     const release = pending.queueRequestId ? permissionQueue.claimPermission(pending.queueRequestId, this.agentId) : undefined;
     if (pending.queueRequestId && !release) throw new PendingChatRequestError();
     pending.settled = true;
-    const undo = this.answerHere('p', requestId);
+    const undo = this.answerHere('p', requestId, session);
     try {
       await session.respondPermission(requestId, optionId, extras);
     } catch (err) {
+      if (!this.isSameLiveSession(session)) {
+        if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
+        throw err;
+      }
       undo();
       release?.();
       // Reopen for another answer, unless the provider closed it meanwhile or the session was retired/replaced.
       if (!(await this.settleClosedInFlight(requestId, session)) && this.isSameLiveSession(session)) pending.settled = false;
       throw err;
     }
-    this.closedInFlight.delete(requestId);
     if (!this.isSameLiveSession(session)) {
       if (this.permissions.get(requestId) === pending) this.settlePermission(requestId, 'ask', 'session changed');
       return;
     }
+    this.closedInFlight.delete(requestId);
     const option = pending?.options.find((o) => o.optionId === optionId);
     const decision = decisionFor(option);
     this.settlePermission(requestId, decision === 'allow' ? 'allow' : 'deny');
@@ -1825,17 +1890,30 @@ export class ChatAgentRuntime implements AgentRuntime {
     const session = this.requireSession();
     // A competing answer must be reported as refused.
     if (!this.questions.delete(requestId)) throw new PendingChatRequestError();
-    const undo = this.answerHere('q', requestId);
+    const undo = this.answerHere('q', requestId, session);
     try {
       await session.answerQuestion(requestId, answers);
     } catch (err) {
-      this.questions.add(requestId);
-      undo();
+      if (this.isSameLiveSession(session)) {
+        this.questions.add(requestId);
+        undo();
+      }
       throw err;
     }
+    if (!this.isSameLiveSession(session)) return;
     this.routedQuestions.delete(requestId);
     await this.emitAnswer({ type: 'question_resolved', data: { requestId, answers } });
-    if (this.state === 'waiting_input') await this.setState('running');
+    if (!this.isSameLiveSession(session)) return;
+    if (this.state === 'waiting_input' && !this.hasUnroutedQuestions()) {
+      if (this.hasUnsettledPermissions()) {
+        await this.setState('waiting_permission');
+      } else if (this.turnId !== undefined) {
+        await this.setState('running');
+      } else {
+        await this.setState('idle');
+        await this.resumeIdleQueueOnce(session);
+      }
+    }
   }
 
   hasPendingQuestion(requestId: string): boolean {
@@ -1935,11 +2013,12 @@ export class ChatAgentRuntime implements AgentRuntime {
    * stays as it is, so input still queues behind the turn.
    */
   private async applyDriverState(state: ChatSessionState): Promise<void> {
-    if (state === 'idle' && this.turnId !== undefined) return;
+    const session = this.session;
+    if (state === 'idle' && (this.turnId !== undefined || this.hasUnsettledPermissions() || this.hasUnroutedQuestions())) return;
     const changed = this.state !== state;
     await this.setState(state);
     // Idle outside a turn (recovered from an error, say): count from now.
-    if (changed && this.state === 'idle') this.armIdleTimer();
+    if (changed && this.isEligibleForIdleTimer(session)) this.armIdleTimer();
   }
 
   private async setState(state: ChatSessionState): Promise<void> {
@@ -2039,7 +2118,7 @@ export class ChatAgentRuntime implements AgentRuntime {
    * applies now, counting from the change rather than sleeping at once.
    */
   idleTimeoutChanged(): void {
-    if (this.state !== 'idle' || this.ended || !this.session) return;
+    if (!this.isEligibleForIdleTimer(this.session)) return;
     this.armIdleTimer();
   }
 
@@ -2054,7 +2133,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   }
 
   private async sleepForIdle(idleFor: number): Promise<void> {
-    if (this.state !== 'idle' || this.ended) return;
+    if (!this.isEligibleForIdleTimer(this.session)) return;
     // Read the setting again: Never, or a longer timeout, chosen since the
     // timer armed applies to this idle period too.
     const ms = this.idleTimeout();
@@ -2118,7 +2197,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (!option) return;
       pending.settled = true;
       broadcastToAllWindows(IPC.AGENT.PERMISSION_SETTLED, this.agentId, { requestId, agentId: this.agentId, decision: d });
-      const undo = this.answerHere('p', chatRequestId);
+      const undo = this.answerHere('p', chatRequestId, originSession);
       try {
         await originSession.respondPermission(chatRequestId, option.optionId);
         if (!this.isSameLiveSession(originSession)) return;
@@ -2133,8 +2212,10 @@ export class ChatAgentRuntime implements AgentRuntime {
         });
         await this.resumeAfterPermissionCleared(originSession);
       } catch (err) {
-        undo();
-        await this.settleClosedInFlight(chatRequestId, originSession);
+        if (this.isSameLiveSession(originSession)) {
+          undo();
+          await this.settleClosedInFlight(chatRequestId, originSession);
+        }
         appLog('core:chat', 'warn', 'Applying queued permission decision failed', {
           meta: { agentId: this.agentId, requestId: chatRequestId, error: err instanceof Error ? err.message : String(err) },
         });

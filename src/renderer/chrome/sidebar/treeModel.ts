@@ -12,6 +12,9 @@ import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 /** What the status dot on a row shows; shared with every status surface (#2018). */
 export { agentDot, type AgentDot } from '../../features/agents/agent-status';
 
+/** Which authoritative store owns answering a concrete permission request (#5261). */
+export type PermissionRequestSource = 'queue' | 'chat';
+
 export interface NeedsAttentionItem {
   agent: Agent;
   /**
@@ -25,8 +28,12 @@ export interface NeedsAttentionItem {
   at: number;
   /** Authoritative request id when backed by a concrete CLI permission request (#5261). */
   requestId?: string;
-  /** Linked chat permission_request id when mirrored from a chat runtime (#5261). */
+  /** Linked chat permission_request id when backed by a chat runtime (#5261). */
   chatRequestId?: string;
+  /** Which authoritative source owns answering this permission request (#5261). */
+  requestSource?: PermissionRequestSource;
+  /** True when an unlinked queue entry coexists with open chat permissions and correspondence cannot be proven (#5261). */
+  unlinkedQueueSource?: boolean;
   /** True when the item represents a local Dispatcher controller helper (routes to DispatcherHelperView). */
   controllerHelper?: boolean;
   /** The satellite the agent runs on; absent for the local host. */
@@ -34,11 +41,15 @@ export interface NeedsAttentionItem {
   hostLabel?: string;
 }
 
-/** Concrete live CLI permission record used to key Needs you entries by `(host, agentId, requestId)` (#5261). */
+/** Concrete live CLI permission record used to key Needs you entries by `(host, agentId, source, requestId)` (#5261). */
 export interface PendingPermissionAttention {
   requestId: string;
   /** Linked chat permission_request id when mirrored from a chat runtime (#5261). */
   chatRequestId?: string;
+  /** Which authoritative source owns answering this record ('chat' when chatRequestId is authoritative, else 'queue'). */
+  source?: PermissionRequestSource;
+  /** True when this unlinked queue entry coexists with live chat permissions on the same agent (#5261). */
+  unlinkedQueueSource?: boolean;
   agentId: string;
   toolName: string;
   message?: string;
@@ -46,15 +57,75 @@ export interface PendingPermissionAttention {
 }
 
 /**
- * Canonical identity key for a Needs you item: `(host, agentId, chatRequestId ?? requestId)`
- * when backed by a concrete permission request, else `(host, agentId, reason)`.
+ * Canonical identity key for a Needs you item:
+ * - `(host, agentId, 'chat', chatRequestId)` when explicitly linked to a chat permission;
+ * - `(host, agentId, source, requestId)` when backed by a concrete queue-only request;
+ * - `(host, agentId, reason)` otherwise.
  */
-export function needsAttentionKey(item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId' | 'chatRequestId'>): string {
+export function needsAttentionKey(
+  item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId' | 'chatRequestId' | 'requestSource'>,
+): string {
   const host = item.hostId ?? 'local';
-  const canonicalReq = item.chatRequestId ?? item.requestId;
-  return canonicalReq
-    ? `${host}::${item.agent.id}::req::${canonicalReq}`
-    : `${host}::${item.agent.id}::${item.reason}`;
+  if (item.chatRequestId) return `${host}::${item.agent.id}::chat::${item.chatRequestId}`;
+  if (item.requestId) return `${host}::${item.agent.id}::${item.requestSource ?? 'queue'}::${item.requestId}`;
+  return `${host}::${item.agent.id}::${item.reason}`;
+}
+
+/**
+ * Merge concrete queue permissions with live chat permissions without ever
+ * inferring correspondence by name/order/content or hiding distinct requests (#5261).
+ *
+ * - A queue entry carrying an explicit `chatRequestId` authoritatively covers
+ *   that exact chat request (emitting one `'chat'` entry with both IDs).
+ * - A queue entry without `chatRequestId` stays a `'queue'`-source entry; when
+ *   the same agent also has live chat permissions, it is flagged
+ *   `unlinkedQueueSource: true` so the UI surfaces the limitation rather than
+ *   hiding chat prompts or forwarding an ambiguous tap.
+ * - Every live chat permission not explicitly covered by a `chatRequestId`
+ *   surfaces as its own `'chat'`-source entry.
+ */
+export function mergeQueueAndChatPermissions(
+  queuePermissions: readonly PendingPermissionAttention[],
+  liveChatPermissions: Readonly<Record<string, ReadonlyArray<{ requestId: string; toolName?: string; title: string; ts: number }>>>,
+  formatChatRequestId: (agentId: string, chatRequestId: string) => string = (_agentId, chatRequestId) => chatRequestId,
+): PendingPermissionAttention[] {
+  const out: PendingPermissionAttention[] = [];
+  const coveredChatIds = new Map<string, Set<string>>();
+
+  for (const p of queuePermissions) {
+    if (!p.requestId || !p.agentId) continue;
+    if (p.chatRequestId) {
+      let set = coveredChatIds.get(p.agentId);
+      if (!set) { set = new Set(); coveredChatIds.set(p.agentId, set); }
+      set.add(p.chatRequestId);
+      out.push({ ...p, source: 'chat' });
+    } else {
+      const hasLiveChat = (liveChatPermissions[p.agentId]?.length ?? 0) > 0;
+      out.push({
+        ...p,
+        source: 'queue',
+        ...(hasLiveChat && { unlinkedQueueSource: true }),
+      });
+    }
+  }
+
+  for (const [agentId, list] of Object.entries(liveChatPermissions)) {
+    const covered = coveredChatIds.get(agentId);
+    for (const perm of list) {
+      if (!perm.requestId || covered?.has(perm.requestId)) continue;
+      out.push({
+        requestId: formatChatRequestId(agentId, perm.requestId),
+        chatRequestId: perm.requestId,
+        source: 'chat',
+        agentId,
+        toolName: perm.toolName ?? perm.title,
+        message: perm.title,
+        createdAt: perm.ts,
+      });
+    }
+  }
+
+  return out;
 }
 
 /** A tool's own name, without an MCP server prefix (`mcp__clubhouse__message_parent` → `message_parent`). */
@@ -119,8 +190,9 @@ export function selectNeedsAttention(
       seenChat = new Set();
       seenChatRequestIds.set(p.agentId, seenChat);
     }
-    if (seen.has(p.requestId) || (p.chatRequestId && seenChat.has(p.chatRequestId))) continue;
-    seen.add(p.requestId);
+    const sourceKey = `${p.source ?? (p.chatRequestId ? 'chat' : 'queue')}::${p.requestId}`;
+    if (seen.has(sourceKey) || (p.chatRequestId && seenChat.has(p.chatRequestId))) continue;
+    seen.add(sourceKey);
     if (p.chatRequestId) seenChat.add(p.chatRequestId);
     let list = permsByAgent.get(p.agentId);
     if (!list) {
@@ -141,7 +213,7 @@ export function selectNeedsAttention(
     // authoritative request record (never status-only ghosts) (#5261).
     const owned = !!agent.parentAgentId;
     const agentPerms = agent.status === 'running' ? (permsByAgent.get(agent.id) ?? []) : [];
-    if (!owned && isQuestionStatus(d)) {
+    if (!owned && isQuestionStatus(d) && agent.status === 'running') {
       items.push({ agent, at, reason: 'question', message: 'Has a question for you' });
     } else if (!owned && d?.state === 'waiting_input' && agent.status === 'running') {
       items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
@@ -153,10 +225,12 @@ export function selectNeedsAttention(
           reason: 'permission',
           requestId: perm.requestId,
           ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
+          requestSource: perm.source ?? (perm.chatRequestId ? 'chat' : 'queue'),
+          ...(perm.unlinkedQueueSource && { unlinkedQueueSource: true }),
           message: permissionRequestMessage(perm),
         });
       }
-    } else if (!owned && d?.state === 'needs_permission') {
+    } else if (!owned && d?.state === 'needs_permission' && agent.status === 'running') {
       items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
     } else if (!owned && d?.state === 'tool_error') {
       // Named as a failure, never just the tool, so it isn't read as a permission prompt.
