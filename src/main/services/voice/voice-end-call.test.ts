@@ -239,6 +239,7 @@ describe('inside the voice boundary', () => {
       sendVoiceMessage: vi.fn(async () => ({ kind: 'sent' as const })),
       addVoiceNote: vi.fn(async () => undefined),
       waitingOnPerson: vi.fn(() => null),
+      waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
       turnCarries: vi.fn(() => false),
       turnIsNews: vi.fn(() => false),
       onDispatcherEvent: vi.fn(() => (): void => undefined),

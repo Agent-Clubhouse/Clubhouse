@@ -115,6 +115,15 @@ describe('a remote voice call', () => {
     expect(host.live()).toHaveLength(0);
   });
 
+  it('clears the caller attention banner on voice.attention kind: cleared while the call stays live (#5270)', async () => {
+    const host = fakeHost();
+    await connected(host);
+    host.emit({ type: 'voice.attention', sessionId: 'vs_1', kind: 'approval', agentId: 'disp-chat' });
+    expect(host.call.getState().attention).toEqual({ agentId: 'disp-chat' });
+    host.emit({ type: 'voice.attention', sessionId: 'vs_1', kind: 'cleared', agentId: 'disp-chat' });
+    expect(host.call.getState()).toMatchObject({ phase: 'live', attention: null });
+  });
+
   it('a dropped connection that can\'t be restarted resumes with resumeOf, on the same microphone', async () => {
     const host = fakeHost();
     await connected(host);

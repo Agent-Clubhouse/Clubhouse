@@ -77,6 +77,7 @@ function fakePort() {
     sendCallContextRequest: vi.fn(() => ({ sent: Promise.resolve({ kind: 'unavailable' as const }), cancel: vi.fn() })),
     addVoiceNote: vi.fn(async () => undefined),
     waitingOnPerson: vi.fn(() => null),
+    waitingItems: vi.fn(() => ({ status: 'fresh' as const, capturedAt: 0, items: [] })),
     turnCarries: vi.fn(() => false),
     turnIsNews: vi.fn(() => false),
     onDispatcherEvent: vi.fn((l: (event: ChatEvent, role: DispatcherRole) => void) => { listeners.add(l); return () => { listeners.delete(l); }; }),
@@ -306,7 +307,48 @@ describe('approvals: voice tells, a person answers', () => {
     expect(all).not.toContain('Ship it?');
     // Nothing was spoken for it, and the port the broker holds has no member that answers.
     expect(s.answers).toEqual([]);
-    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingOnPerson']);
+    expect(Object.keys(env.port.port).sort()).toEqual(['addVoiceNote', 'available', 'displayName', 'onDispatcherEvent', 'personality', 'sendCallContextRequest', 'sendVoiceMessage', 'turnCarries', 'turnIsNews', 'waitingItems', 'waitingOnPerson']);
+  });
+
+  it('clears the caller attention banner on resolve, cancel, and stop when Dispatcher is no longer waiting (#5270)', async () => {
+    const env = setup({}, true);
+    const { sessionId } = await okStart(env);
+    const attentionEvents = () => env.events.filter((e) => e.event.type === 'voice.attention').map((e) => e.event);
+
+    // 1. Resolve a permission request -> clears banner once port.waitingOnPerson() is no longer 'dispatcher'.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p1', toolName: 'Bash' } as unknown as ChatEvent);
+    // Still waiting on another request: does not clear yet.
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p1' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+    ]);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'permission_resolved', agentId: 'disp-chat', requestId: 'p2' } as unknown as ChatEvent);
+    expect(attentionEvents()).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
+
+    // 2. Cancel a question -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'question', agentId: 'disp-ctl', questionId: 'q1', question: 'Proceed?' } as unknown as ChatEvent, 'controller');
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'question_resolved', agentId: 'disp-ctl', questionId: 'q1', cancelled: true } as unknown as ChatEvent, 'controller');
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-ctl' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-ctl' },
+    ]);
+
+    // 3. Stop (session_ended or session_state: 'sleeping') -> clears banner.
+    env.port.port.waitingOnPerson.mockReturnValue('dispatcher');
+    env.port.dispatch({ type: 'permission_request', agentId: 'disp-chat', requestId: 'p3', toolName: 'Edit' } as unknown as ChatEvent);
+    env.port.port.waitingOnPerson.mockReturnValue(null);
+    env.port.dispatch({ type: 'session_ended', agentId: 'disp-chat', data: { reason: 'stopped' } } as unknown as ChatEvent);
+    expect(attentionEvents().slice(-2)).toEqual([
+      { type: 'voice.attention', sessionId, kind: 'approval', agentId: 'disp-chat' },
+      { type: 'voice.attention', sessionId, kind: 'cleared', agentId: 'disp-chat' },
+    ]);
   });
 
   it('stops listening to the Dispatcher when the call ends', async () => {

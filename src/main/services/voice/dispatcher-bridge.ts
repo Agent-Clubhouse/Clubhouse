@@ -26,8 +26,9 @@
  * Safety: the bridge never answers an approval or a Needs-you item. It
  * speaks the arbiter's app-written summaries and eligible approval questions;
  * raw tap-only request text, options and button labels stay on screen.
- * When only other agents wait on the person, the answer is spoken and
- * ELSEWHERE_LINE follows it.
+ * When only other agents or app approvals wait on the person, the bridge
+ * names only fresh, identifiable (host, id) items once and never repeats a
+ * generic fallback line on unchanged turns (#5270).
  * Words spoken while something waits on a person go in as a queued chat
  * message, not as an answer. The bridge holds a VoiceDispatcherPort, which has
  * no call that answers anything.
@@ -39,7 +40,7 @@
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
-import type { DispatcherRole, VoiceCallRef, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
+import type { DispatcherRole, PersonWaitingItem, PersonWaitingSnapshot, VoiceCallRef, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 import type { ConsentArbiter } from './consent-arbiter';
 
 const NS = 'voice:bridge';
@@ -50,7 +51,6 @@ const NS = 'voice:bridge';
  */
 export const CHECKING_LINE = 'Checking.';
 export const NEEDS_YOU_LINE = 'This needs you in Clubhouse.';
-export const ELSEWHERE_LINE = 'Something else needs you in Clubhouse.';
 export const NO_ANSWER_LINE = "I'm still working on it. You'll see the result in Clubhouse.";
 export const UNAVAILABLE_LINE = "I can't do that right now. Check Clubhouse.";
 export const NOT_HEARD_LINE = "I didn't catch that. Could you say it again?";
@@ -60,6 +60,28 @@ export const ANSWER_TAKEN_LINE = 'Okay.';
 export const REVERTING_LINE = "I'm restoring files right now. Ask again when that is done.";
 /** A delegation with no answer by then is ended with NO_ANSWER_LINE. */
 export const DELEGATION_TIMEOUT_MS = 120_000;
+/** Maximum local receipt age (monotonic ms) for a waiting-items snapshot to be treated as fresh (#5270). */
+export const MAX_WAITING_SNAPSHOT_AGE_MS = 60_000;
+
+/** Authoritative identity key for dedupe and clearing: `(host, id)` together. */
+export function waitingItemKey(item: Pick<PersonWaitingItem, 'host' | 'id'>): string {
+  return `${item.host.trim().toLowerCase()}\0${item.id.trim()}`;
+}
+
+/** Format fresh, identifiable waiting items as one concise spoken notice (never generic, never speaks opaque ids). */
+export function formatWaitingNotice(items: readonly PersonWaitingItem[]): string | null {
+  if (items.length === 0) return null;
+  const first = items[0];
+  const rawRequester = first.requester === 'Dispatcher' ? 'I' : first.requester;
+  const requester = speakable(rawRequester);
+  const host = speakable(first.host);
+  const action = speakable(first.action);
+  if (!requester || !host || !action) return null;
+  if (items.length === 1) {
+    return `${requester} on ${host}: ${action} in Clubhouse.`;
+  }
+  return `${requester} on ${host}: ${action}, plus ${items.length - 1} more in Clubhouse.`;
+}
 
 /**
  * Progress lines, spoken as interim answers while the Dispatcher works on a
@@ -153,6 +175,12 @@ export interface VoiceBridgeOptions {
   log?: typeof appLog;
   /** Offered each delegation first (voice-end-call.ts); true consumes it, and it is never sent on. */
   endCall?: (delegationId: string, request: string) => boolean;
+  /** Optional override for port.waitingItems() snapshot reads (#5270). */
+  waitingItems?: () => PersonWaitingSnapshot;
+  /** UTC epoch milliseconds wall clock for item expiry checks (default Date.now). */
+  wallNow?: () => number;
+  /** Maximum local receipt age in milliseconds for snapshot freshness (default MAX_WAITING_SNAPSHOT_AGE_MS). */
+  maxSnapshotAgeMs?: number;
 }
 
 interface Delegation {
@@ -275,6 +303,11 @@ export class VoiceDispatcherBridge {
   private readonly consent: VoiceBridgeOptions['consent'];
   private readonly consentDelivery: VoiceBridgeOptions['consentDelivery'];
   private readonly onPendingUpdates: VoiceBridgeOptions['onPendingUpdates'];
+  private readonly waitingItems?: () => PersonWaitingSnapshot;
+  private readonly wallNow: () => number;
+  private readonly maxSnapshotAgeMs: number;
+  /** Authoritative `(host, id)` keys already spoken while still pending; pruned whenever an item clears. */
+  private readonly announcedWaitingKeys = new Set<string>();
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
@@ -289,6 +322,9 @@ export class VoiceDispatcherBridge {
     this.consent = options.consent;
     this.consentDelivery = options.consentDelivery;
     this.onPendingUpdates = options.onPendingUpdates;
+    this.waitingItems = options.waitingItems;
+    this.wallNow = options.wallNow ?? (() => Date.now());
+    this.maxSnapshotAgeMs = options.maxSnapshotAgeMs ?? MAX_WAITING_SNAPSHOT_AGE_MS;
     if (this.consent) this.offs.push(this.consent.onLine(() => { this.sayConsentLine(); this.recordPending(); }));
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
@@ -326,6 +362,7 @@ export class VoiceDispatcherBridge {
     this.openTurns.clear();
     this.askedTurns.clear();
     this.coordinatorAsking = false;
+    this.announcedWaitingKeys.clear();
     // In the order spoken: the person's words came before the model's reply when heardComplete.
     if (this.heardComplete) await this.flushHeard();
     await this.flushSaid();
@@ -511,7 +548,8 @@ export class VoiceDispatcherBridge {
         const waiting = this.port.waitingOnPerson();
         if (waiting === 'dispatcher') { this.finish(d, NEEDS_YOU_LINE); return; }
         const answer = (d.answer && speakable(d.answer)) || NO_ANSWER_LINE;
-        this.finish(d, waiting === 'elsewhere' ? `${answer} ${ELSEWHERE_LINE}` : answer);
+        const notice = this.takeFreshWaitingNotice();
+        this.finish(d, notice ? `${answer} ${notice}` : answer);
         return;
       }
       default:
@@ -621,7 +659,46 @@ export class VoiceDispatcherBridge {
     remember(this.askedTurns, turnId, (old) => this.openTurns.has(old) || this.otherTurnReplies.has(old));
   }
 
-  /** A turn no delegation owns ended: its reply is news if nobody on the call started it. */
+  /**
+   * Read the live waiting-items snapshot and return one concise spoken notice
+   * only for fresh, identifiable, unannounced `elsewhere` items (#5270).
+   *
+   * - Fresh `items: []` clears announced keys and speaks nothing.
+   * - `{ status: 'unknown' }` or stale local receipt speaks nothing (no count fallback).
+   * - Dedupe and clearing use `(host, id)` together.
+   */
+  private takeFreshWaitingNotice(): string | null {
+    const snapshot = this.waitingItems?.() ?? this.port.waitingItems?.();
+    if (!snapshot || snapshot.status !== 'fresh') return null;
+    if (!Number.isFinite(snapshot.capturedAt) || this.now() - snapshot.capturedAt > this.maxSnapshotAgeMs) return null;
+    if (snapshot.items.length === 0) {
+      this.announcedWaitingKeys.clear();
+      return null;
+    }
+    const wallNowMs = this.wallNow();
+    const fresh: PersonWaitingItem[] = [];
+    const currentKeys = new Set<string>();
+    for (const item of snapshot.items) {
+      if (item.scope !== 'elsewhere') continue;
+      if (!item.id.trim() || !item.host.trim() || !item.requester.trim() || !item.action.trim()) continue;
+      if (!Number.isFinite(item.createdAt) || item.createdAt <= 0) continue;
+      if (!Number.isFinite(item.snapshotAt) || item.snapshotAt <= 0) continue;
+      if (item.expiresAt !== null && (!Number.isFinite(item.expiresAt) || item.expiresAt <= wallNowMs)) continue;
+      const key = waitingItemKey(item);
+      if (currentKeys.has(key)) continue;
+      currentKeys.add(key);
+      fresh.push(item);
+    }
+    // Prune any previously announced `(host, id)` that has since resolved, cancelled, stopped, or expired.
+    for (const key of [...this.announcedWaitingKeys]) {
+      if (!currentKeys.has(key)) this.announcedWaitingKeys.delete(key);
+    }
+    const unannounced = fresh.filter((item) => !this.announcedWaitingKeys.has(waitingItemKey(item)));
+    if (unannounced.length === 0) return null;
+    for (const item of unannounced) this.announcedWaitingKeys.add(waitingItemKey(item));
+    return formatWaitingNotice(unannounced);
+  }
+
   private otherTurnEnded(turnId: string | undefined, asked: boolean): void {
     if (!turnId) return;
     const reply = this.otherTurnReplies.get(turnId);

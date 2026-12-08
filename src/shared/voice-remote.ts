@@ -113,8 +113,8 @@ export type RemoteVoiceEvent =
   | { type: 'voice.transcript'; sessionId: string; speaker: 'person' | 'voice'; delta: string }
   | { type: 'voice.mode'; sessionId: string; mode: VoiceMode }
   | { type: 'voice.ended'; sessionId: string; reason: RemoteVoiceEndReason }
-  /** Something waits on the person on the host: only a tap answers it, under the host's rules. */
-  | { type: 'voice.attention'; sessionId: string; kind: 'approval'; agentId: string };
+  /** Something waits on the person on the host, or cleared when resolved/cancelled/stopped (#5270). */
+  | { type: 'voice.attention'; sessionId: string; kind: 'approval' | 'cleared'; agentId: string };
 
 export const REMOTE_VOICE_EVENT_TYPES = ['voice.transcript', 'voice.mode', 'voice.ended', 'voice.attention'] as const;
 export type RemoteVoiceEventType = (typeof REMOTE_VOICE_EVENT_TYPES)[number];
@@ -145,7 +145,9 @@ export function parseRemoteVoiceEvent(type: unknown, payload: unknown): RemoteVo
     case 'voice.ended':
       return (REMOTE_VOICE_END_REASONS as readonly unknown[]).includes(p.reason) ? { type, sessionId, reason: p.reason as RemoteVoiceEndReason } : null;
     case 'voice.attention':
-      return p.kind === 'approval' && isSafeRemoteVoiceId(p.agentId) ? { type, sessionId, kind: 'approval', agentId: p.agentId } : null;
+      return (p.kind === 'approval' || p.kind === 'cleared') && isSafeRemoteVoiceId(p.agentId)
+        ? { type, sessionId, kind: p.kind, agentId: p.agentId }
+        : null;
   }
   return null;
 }
