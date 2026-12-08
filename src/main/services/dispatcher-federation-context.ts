@@ -29,6 +29,8 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let open = false;
   let terminal = false;
   let system = false;
+  let systemStarted = 0;
+  const systemActive = new Map<symbol, FederatedRequest>();
   let activity = now();
   let started = 0;
   const pending = new Map<symbol, { request: FederatedRequest; at: number }>();
@@ -44,15 +46,16 @@ export function createFederationTurnContext(now = () => Date.now()) {
   const prune = () => {
     for (const [key, entry] of pending) if ((entry.request.expiresAt ?? entry.at + FEDERATED_REQUEST_LIMITS.ttl) <= now()) pending.delete(key);
     for (const [key, request] of active) if ((request.expiresAt ?? Infinity) <= now()) active.delete(key);
+    for (const [key, request] of systemActive) if ((request.expiresAt ?? Infinity) <= now()) systemActive.delete(key);
     if (terminal && now() - activity >= HOOK_TURN_STALE_MS) open = false;
   };
   return {
     promptDelivery() { prune(); if (!open) pending.clear(); },
     touch(at: number) { activity = Math.max(activity, at); },
     isOpen() { prune(); return system || open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
-    inputs() { prune(); if (system) return []; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
+    inputs() { prune(); if (system) return [...systemActive.values()]; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
     start(prompt = true, via: 'chat' | 'hook' = 'chat') {
-      prune(); system = false; open = true; terminal = via === 'hook'; activity = now(); started++;
+      prune(); system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++;
       // A post-Stop tool hook is a continuation, not evidence of independent work.
       if (prompt || pending.size) {
         active.clear();
@@ -61,27 +64,32 @@ export function createFederationTurnContext(now = () => Date.now()) {
       }
     },
     // Provider-owned work consumes no input. Keep earlier/pending ancestry,
-    // but do not expose either as authority while that system turn is running.
-    startSystem() { system = true; },
-    endSystem() { system = false; },
+    // but expose only steers prepared for this system turn while it is running.
+    startSystem() { system = true; systemStarted++; systemActive.clear(); },
+    endSystem() { system = false; systemActive.clear(); },
     end() { open = false; },
-    clear() { system = false; open = false; active.clear(); pending.clear(); },
+    clear() { system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); },
     prepare(request: FederatedRequest, delivery: MessageDelivery = 'prompt', append = false) {
       prune();
       if (!open && delivery === 'prompt' && !append) pending.clear();
       const atStart = started;
+      const atSystem = system ? systemStarted : undefined;
       const key = Symbol();
       pending.set(key, { request: structuredClone(request), at: now() });
-      capPending();
+      if (system && delivery === 'steer') { systemActive.set(key, structuredClone(request)); pending.delete(key); }
       if (!system && open && delivery === 'steer') { active.set(key, structuredClone(request)); pending.delete(key); }
+      capPending();
       return {
         accepted(delivered: MessageDelivery | 'woke' | undefined) {
-          if (delivered === 'queued' && started === atStart) { active.delete(key); pending.set(key, { request: structuredClone(request), at: now() }); }
+          if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); pending.set(key, { request: structuredClone(request), at: now() }); }
+          else if (delivered === 'steer' && system && atSystem === systemStarted && pending.has(key)) { systemActive.set(key, pending.get(key)!.request); pending.delete(key); }
           else if (delivered === 'steer' && !system && open && pending.has(key)) { active.set(key, pending.get(key)!.request); pending.delete(key); }
           prune();
           capPending();
         },
-        refused() { pending.delete(key); if (started === atStart) active.delete(key); },
+        refused() { systemActive.delete(key); pending.delete(key); if (started === atStart) active.delete(key); },
+        /** Positive non-submission evidence revokes only this contribution, even after a reentrant start. */
+        notSubmitted() { pending.delete(key); active.delete(key); systemActive.delete(key); },
       };
     },
   };

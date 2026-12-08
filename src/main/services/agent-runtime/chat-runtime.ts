@@ -1086,7 +1086,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const retainedCausalInput = federationTurnInputs(this.agentId).length > 0;
     const causalPending = session.sendWithReceipt
       ? this.pendingTurns.size > 0 && retainedCausalInput
-      : this.receiptlessStarts.size > 0 && (retainedCausalInput || federationInputs.length > 0);
+      : !this.turnId && this.receiptlessStarts.size > 0 && (retainedCausalInput || federationInputs.length > 0);
     // While the queue drains, the state still reads idle; a prompt now would race the drained one.
     const running = this.draining
       || this.state === 'running' || this.state === 'waiting_permission' || this.state === 'waiting_input';
@@ -1430,6 +1430,9 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async deliverQueuedMessage(): Promise<void> {
     const session = this.session;
     if (!session || this.queueFreezeCount > 0) return;
+    // Ending provider-owned work is not evidence that an accepted receiptless
+    // prompt has started. Dispatch must not replace that prompt's provenance.
+    if (!session.sendWithReceipt && this.receiptlessStarts.size > 0) return;
     const owner = this.submissionOwner;
     const next = this.queued.shift();
     if (!next) return;
