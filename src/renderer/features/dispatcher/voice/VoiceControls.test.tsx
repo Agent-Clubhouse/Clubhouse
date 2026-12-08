@@ -15,6 +15,8 @@ import { useDispatcherStore } from '../dispatcherStore';
 import { VoiceControls } from './VoiceControls';
 import { VoiceCallHost } from './VoiceCallHost';
 import { VoiceCallButton } from './VoiceCallButton';
+import { VoiceCallPill } from './VoiceCallPill';
+import type { LevelContext, LevelMeterDeps } from './useAudioLevel';
 import { resetVoiceCallStoreForTests, useVoiceCallStore } from './voiceCallStore';
 import { useVoiceUsage, usageMinutes } from './useVoiceUsage';
 import { FAKE_ANSWER, FAKE_OFFER, FakePeer, FakeStream } from './__tests__/voice-fakes';
@@ -71,11 +73,29 @@ const callButton = () => screen.queryByTestId('voice-call-button');
  * `view` is on, the Dispatcher view's call screen slot. Navigating away is
  * turning `view` off: the slot unmounts, the host stays.
  */
-function App({ agentId = CHAT, initialView = true }: { agentId?: string; initialView?: boolean }) {
+/** A level meter whose context the tests can see closing. */
+const contexts: Array<{ close: ReturnType<typeof vi.fn> }> = [];
+const meter: LevelMeterDeps = {
+  createContext: () => {
+    const ctx = {
+      createMediaStreamSource: () => ({ connect: () => undefined, disconnect: () => undefined }),
+      createAnalyser: () => ({ fftSize: 0, getFloatTimeDomainData: () => undefined }),
+      close: vi.fn(async () => undefined),
+    };
+    contexts.push(ctx);
+    return ctx as unknown as LevelContext;
+  },
+  requestFrame: () => 0,
+  cancelFrame: () => undefined,
+};
+
+function App({ agentId = CHAT, initialView = true, pending = 0 }: { agentId?: string; initialView?: boolean; pending?: number }) {
   const [view, setView] = useState(initialView);
   return (
     <>
-      <VoiceCallHost />
+      <VoiceCallHost>
+        <VoiceCallPill pending={pending} onExpand={() => setView(true)} levelDeps={meter} reducedMotion />
+      </VoiceCallHost>
       <button type="button" onClick={() => setView((v) => !v)} data-testid="navigate">navigate</button>
       {view && (
         <div data-testid="dispatcher-view">
@@ -95,6 +115,7 @@ async function talk() {
 
 beforeEach(() => {
   resetVoiceCallStoreForTests();
+  contexts.length = 0;
   streams.length = 0;
   peers.length = 0;
   ended.clear();
@@ -358,5 +379,102 @@ describe('useVoiceUsage (for the voice settings card, #5160)', () => {
 
   it.each([[0, '0 min'], [0.2, '<1 min'], [0.49, '<1 min'], [0.5, '1 min'], [12.4, '12 min']])('usageMinutes(%s) is %s', (minutes, text) => {
     expect(usageMinutes(minutes)).toBe(text);
+  });
+});
+
+describe('the call pill (#5158)', () => {
+  const pill = () => screen.queryByTestId('voice-call-pill');
+
+  async function away() {
+    render(<App pending={1} />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+  }
+
+  it('shows bottom-right once the call screen is gone, with avatar, ring, status, time, mute, hang-up and expand', async () => {
+    render(<App />);
+    await talk();
+    expect(pill()).toBeNull();
+    fireEvent.click(screen.getByTestId('navigate'));
+    const p = screen.getByRole('region', { name: 'Voice call with Dispatcher' });
+    expect(p).toHaveClass('fixed', 'bottom-4', 'right-4');
+    expect(screen.getByTestId('voice-call-pill-ring')).toHaveAttribute('data-motion', 'reduced');
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('On call');
+    expect(screen.getByRole('timer')).toHaveTextContent('00:00');
+    expect(screen.getByRole('button', { name: 'Mute' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: 'Hang up' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open call screen' })).toBeInTheDocument();
+  });
+
+  it('shows on the Dispatcher view too after Show chat, with focus on it', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('voice-call-hide'));
+    expect(pill()).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Open call screen' })).toHaveFocus());
+  });
+
+  it('expand brings back the full call screen and the pill goes', async () => {
+    await away();
+    fireEvent.click(screen.getByRole('button', { name: 'Open call screen' }));
+    expect(screen.getByTestId('dispatcher-view')).toBeInTheDocument();
+    expect(overlay()).toHaveAttribute('data-status', 'active');
+    expect(pill()).toBeNull();
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('mute in the pill mirrors the call: the track goes silent, and unmutes again', async () => {
+    await away();
+    const mute = screen.getByRole('button', { name: 'Mute' });
+    fireEvent.click(mute);
+    expect(mute).toHaveAttribute('aria-pressed', 'true');
+    expect(useVoiceCallStore.getState().call.muted).toBe(true);
+    expect(tracks()[0].enabled).toBe(false);
+    expect(tracks()[0].readyState).toBe('live');
+    expect(screen.getByTestId('voice-call-pill-muted')).toHaveTextContent('Muted');
+    fireEvent.click(mute);
+    expect(mute).toHaveAttribute('aria-pressed', 'false');
+    expect(tracks()[0].enabled).toBe(true);
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('hang-up ends the call gracefully: tracks stopped, peer and audio context closed, main told once, pill gone', async () => {
+    render(<App />);
+    await talk();
+    fireEvent.click(screen.getByTestId('navigate'));
+    // The pill's ring meters the Dispatcher's voice while the call is on.
+    act(() => { peers[0].ontrack?.({ streams: [new FakeStream()] }); });
+    expect(contexts.length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Hang up' }));
+    expect(liveTracks()).toHaveLength(0);
+    expect(peers[0].close).toHaveBeenCalledTimes(1);
+    for (const ctx of contexts) expect(ctx.close).toHaveBeenCalledTimes(1);
+    expect(stopSession.mock.calls).toEqual([['live_1']]);
+    expect(pill()).toBeNull();
+  });
+
+  it('a call ended some other way says so in the pill until closed', async () => {
+    await away();
+    act(() => { for (const l of [...ended]) l({ sessionId: 'live_1', reason: 'connection_lost' }); });
+    expect(screen.getByTestId('voice-call-pill-status')).toHaveTextContent('Call ended');
+    expect(screen.getByTestId('voice-call-pill-ended-message')).toHaveTextContent('Voice lost its connection.');
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(pill()).toBeNull();
+  });
+
+  it('shows pending approvals as a count and offers nothing that answers one', async () => {
+    await away();
+    const p = screen.getByTestId('voice-call-pill');
+    expect(screen.getByTestId('voice-call-pill-pending')).toHaveTextContent('1 approval');
+    const names = Array.from(p.querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
+    expect(names).toEqual(['Mute', 'Hang up', 'Open call screen']);
+    expect(p.textContent).not.toMatch(/Allow|Deny|Approve|Review/);
+  });
+
+  it('is not shown with no call', async () => {
+    render(<App initialView={false} />);
+    await waitFor(() => expect(useVoiceCallStore.getState().flag).toBe(true));
+    expect(pill()).toBeNull();
   });
 });
