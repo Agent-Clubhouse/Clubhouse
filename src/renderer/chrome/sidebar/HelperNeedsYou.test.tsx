@@ -97,6 +97,7 @@ function makeRemoteSnapshot(opts: {
     agents: {
       [opts.projectId]: opts.agents.map((a) => ({
         id: a.id,
+        projectId: opts.projectId,
         name: a.name,
         status: a.status,
         color: 'blue',
@@ -395,6 +396,19 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
 
     const storedIds = Object.keys(usePendingPermissionStore.getState().byRequestId);
     expect(storedIds).toEqual([namespacedAgentId('sat-r', 'req-legacy-skew')]);
+
+    // Positive in-project control: the preserved legacy permission surfaces for helper-r under proj-r
+    // so an empty mismatch result below cannot pass accidentally through project filtering.
+    const positiveItems = selectRemoteNeedsAttention(
+      [sat],
+      useRemoteProjectStore.getState().satelliteProjects,
+      useRemoteProjectStore.getState().remoteAgents,
+      useRemoteProjectStore.getState().remoteAgentDetailedStatus,
+      Object.values(usePendingPermissionStore.getState().byRequestId),
+    );
+    expect(positiveItems.map((i) => [i.agent.id, i.reason, i.requestId])).toEqual([
+      [namespacedAgentId('sat-r', 'helper-r'), 'permission', namespacedAgentId('sat-r', 'req-legacy-skew')],
+    ]);
 
     // Cross-host mismatch between agentId and requestId is refused by selectRemoteNeedsAttention and pendingPermissionStore.resolve.
     const mismatchedPerm: PendingPermissionAttention = {

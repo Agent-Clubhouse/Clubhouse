@@ -1631,12 +1631,12 @@ describe('runtime and chatStore permission/question turn ownership alignment (#5
     const s = fold([
       sessionStarted(ev),
       ev('permission_request', { requestId: 'p-untagged', title: 'Untagged P', options: [] }),
-      ev('question', { requestId: 'q-untagged', questions: [{ id: 'u', prompt: 'Untagged Q?' }] }),
+      ev('question', { requestId: 'q-untagged', questions: [{ id: 'u', prompt: 'Untagged Q?', allowFreeText: true }] }),
       ev('turn_started', { trigger: 'prompt' }, { turnId: 't1' }),
       ev('permission_request', { requestId: 'p-t1', title: 'T1 P', options: [] }, { turnId: 't1' }),
-      ev('question', { requestId: 'q-t1', questions: [{ id: 'a', prompt: 'T1 Q?' }] }, { turnId: 't1' }),
+      ev('question', { requestId: 'q-t1', questions: [{ id: 'a', prompt: 'T1 Q?', allowFreeText: true }] }, { turnId: 't1' }),
       ev('permission_request', { requestId: 'p-t2', title: 'T2 P', options: [] }, { turnId: 't2' }),
-      ev('question', { requestId: 'q-t2', questions: [{ id: 'b', prompt: 'T2 Q?' }] }, { turnId: 't2' }),
+      ev('question', { requestId: 'q-t2', questions: [{ id: 'b', prompt: 'T2 Q?', allowFreeText: true }] }, { turnId: 't2' }),
       ev('turn_ended', { stopReason: 'end_turn' }, { turnId: 't1' }),
     ]);
 

@@ -39,9 +39,9 @@ const mockAnnexClient = {
   canvasMutation: vi.fn(async () => {}),
   forgetSatellite: vi.fn(),
   forgetAllSatellites: vi.fn(),
-  onSatellitesChanged: vi.fn(() => vi.fn()),
-  onDiscoveredChanged: vi.fn(() => vi.fn()),
-  onSatelliteEvent: vi.fn(() => vi.fn()),
+  onSatellitesChanged: vi.fn((_cb: (satellites: SatelliteConnection[]) => void): (() => void) => vi.fn()),
+  onDiscoveredChanged: vi.fn((_cb: (services: DiscoveredService[]) => void): (() => void) => vi.fn()),
+  onSatelliteEvent: vi.fn((_cb: (event: { satelliteId: string; type: string; payload: unknown }) => void): (() => void) => vi.fn()),
 };
 
 Object.defineProperty(globalThis, 'window', {
