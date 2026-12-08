@@ -290,13 +290,10 @@ export interface AgentRuntime {
   /** Write a Clubhouse notice into the conversation (#3240). Chat runtimes only. */
   addNotice?(notice: ChatEventDataMap['notice']): Promise<void>;
   /**
-   * Keep voice call talk the agent never received as a message ('person' for
-   * the person's words, 'voice' for the voice model's), whole and in memory,
-   * as labelled context for the next message from a person. `callPage` is the
-   * memory page the call's log is kept on (calls/…). Sends nothing. Chat
-   * runtimes only.
+   * Queue or update a bounded call-end summary and saved transcript pointer.
+   * Sends nothing; context accompanies the next eligible person's message.
    */
-  addVoiceTranscript?(speaker: 'person' | 'voice', text: string, callPage?: string): void;
+  addVoiceCallContext?(call: { callId: string; summary?: string; page?: string }, updateOnly?: boolean): void;
   /** Submit compaction; optional main-process authority check is never supplied by wire input. ACP chat remains unsupported. */
   compact(assertAuthorized?: () => void): Promise<void>;
 

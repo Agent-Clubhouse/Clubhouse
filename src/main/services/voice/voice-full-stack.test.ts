@@ -117,7 +117,6 @@ import { _resetVoiceKeyForTesting } from './voice-credentials';
 import { ClaudeChatDriver } from '../../chat/claude/driver';
 import { ChatAgentRuntime } from '../agent-runtime/chat-runtime';
 import { removeAllChatEventListeners } from '../agent-runtime/chat-event-bus';
-import { VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
 import { ScriptedClaudeTransport } from '../../chat/claude/__tests__/scripted-claude-transport';
 import { ANSWER_TAKEN_LINE, CHECKING_LINE, NEWS_INTRO, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES } from './dispatcher-bridge';
 import { isVoiceSessionActive, stopVoiceSession } from './voice-session-service';
@@ -368,17 +367,7 @@ describe('a whole voice call: Claude Dispatcher, GPT-Live voice', () => {
     socket.server({ type: 'session.output_transcript.delta', delta: "I'm Juniper. I run your agents." });
     personSays('remember I prefer short answers', 'item_1');
     await until(() => expect(transport.sent).toHaveLength(1));
-    // The header names the call log's page for this call: calls/<local start>-<call id>.md.
-    const [header] = transport.sent[0].text.split('\n');
-    expect(header).toMatch(/ in your memory at calls\/\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9._-]+\.md\.$/i);
-    expect(header.slice(0, header.indexOf(' Once the call ends'))).toBe(VOICE_TRANSCRIPT_LABEL.slice(0, VOICE_TRANSCRIPT_LABEL.indexOf(' Once the call ends')));
-    expect(transport.sent[0].text).toBe([
-      header,
-      'Person: hi, who are you?',
-      "Voice: I'm Juniper. I run your agents.",
-      "End of voice call transcript. The person's message follows:",
-      'remember I prefer short answers',
-    ].join('\n'));
+    expect(transport.sent[0].text).toBe('remember I prefer short answers');
     transport.answer('Noted.');
     await until(() => expect(spoken('item_1').at(-1)).toBe('Noted.'));
     await runtime.sendMessage('typed after', { source: 'user', delivery: 'prompt' });

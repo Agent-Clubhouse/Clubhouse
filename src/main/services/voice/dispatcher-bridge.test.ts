@@ -106,7 +106,7 @@ function fakeRuntime() {
     sendMessage: vi.fn(simSend),
     removeQueued: vi.fn(async (_ids: string[]) => [] as string[]),
     addNotice: vi.fn(async () => undefined),
-    addVoiceTranscript: vi.fn(),
+    addVoiceCallContext: vi.fn(),
     getPendingSnapshot() { return { ...this.pending, queuedMessages: [] }; },
     getTurnInputs: (turnId?: string) => (sim.inputs.get(turnId ?? sim.turn ?? '') ?? []).map((messageId) => ({ messageId, source: sim.sources.get(messageId) ?? 'voice' })),
     respondPermission: vi.fn(),
@@ -347,8 +347,8 @@ describe('the Dispatcher round trip', () => {
     expect(live.linesFor('item_1')).toEqual([CHECKING_LINE, 'Two helpers are running: alpha and beta.']);
     expect(bridge.pending).toEqual([]);
     expect(timers.every((t) => t.cleared)).toBe(true);
-    // What the voice model said is kept for the agent's context; nothing is posted in the chat.
-    expect(chat.addVoiceTranscript).toHaveBeenCalledWith('voice', 'Let me check.', undefined);
+    // Live talk supplies no model context or chat notices.
+    expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
     expect(chat.addNotice).not.toHaveBeenCalled();
   });
 
@@ -442,22 +442,22 @@ describe('the Dispatcher round trip', () => {
     ]);
   });
 
-  it('keeps what went to nobody, in order, for the chat\'s next message from a person, and sends nothing', async () => {
+  it('keeps live talk out of delegated chat requests', async () => {
     const bridge = startBridge();
     live.hear('hi there');
     live.say('Hello.');
     live.hear('what is running');
     live.delegate('item_1');
     await vi.waitFor(() => expect(chat.sendMessage).toHaveBeenCalledTimes(1));
-    // The delegated words are the message; only the earlier talk is kept as context.
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', undefined], ['voice', 'Hello.', undefined]]);
+    // Only the delegated words reach the chat model.
+    expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
     expect(chat.sendMessage.mock.calls[0][0]).toEqual([{ type: 'text', text: 'what is running' }]);
     await bridge.stop();
     expect(chat.sendMessage).toHaveBeenCalledTimes(1);
     expectNothingAnswered();
   });
 
-  it('passes the call log\'s memory page for the call along with the talk', async () => {
+  it('does not queue call context from live talk even when the call page is known', async () => {
     const call = { callId: 'live_9', startedAt: new Date(2026, 11, 7, 18, 10).toISOString() };
     const bridge = startBridge({ call });
     live.hear('hi there');
@@ -465,16 +465,16 @@ describe('the Dispatcher round trip', () => {
     await bridge.stop();
     const page = callLogPage(call);
     expect(page).toMatch(/^calls\/2026-12-07-1810-live.9\.md$/);
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', 'hi there', page], ['voice', 'Hello.', page]]);
+    expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
   });
 
-  it('on stop, keeps what was heard and said, whole and in the order spoken, posts nothing in the chat, and listens no more', async () => {
+  it('on stop, queues no live talk in chat and listens no more', async () => {
     const bridge = startBridge();
     const long = `just thinking aloud ${'about the build '.repeat(400)}`.trim();
     live.hear(long);
     live.say('Sure.');
     await bridge.stop();
-    expect(chat.addVoiceTranscript.mock.calls).toEqual([['person', long, undefined], ['voice', 'Sure.', undefined]]);
+    expect(chat.addVoiceCallContext).not.toHaveBeenCalled();
     expect(chat.addNotice).not.toHaveBeenCalled();
     live.hear('more');
     live.delegate('item_1');
