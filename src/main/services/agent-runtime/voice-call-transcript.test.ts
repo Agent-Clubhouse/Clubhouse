@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_LINE_MAX_CHARS, VOICE_TRANSCRIPT_MAX_CHARS,
+  VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL, VOICE_TRANSCRIPT_LINE_MAX_CHARS, VOICE_TRANSCRIPT_MAX_CHARS,
   VoiceCallTranscript, isSlashMessage, takesVoiceTranscript, voiceTranscriptBlock,
 } from './voice-call-transcript';
 
@@ -12,7 +12,7 @@ describe('VoiceCallTranscript', () => {
     t.add('person', '  what is   running\n now ');
     expect(voiceTranscriptBlock(t.take())).toEqual({
       type: 'text',
-      text: `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi there\nVoice: Hello. How can I help?\nPerson: what is running now`,
+      text: `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi there\nVoice: Hello. How can I help?\nPerson: what is running now\n${VOICE_TRANSCRIPT_END}`,
     });
   });
 
@@ -38,7 +38,7 @@ describe('VoiceCallTranscript', () => {
     const t = new VoiceCallTranscript();
     for (let i = 0; i < 100; i++) t.add(i % 2 ? 'voice' : 'person', `line ${i} ${'x'.repeat(90)}`);
     const lines = t.take();
-    const text = voiceTranscriptBlock(lines).text.slice(VOICE_TRANSCRIPT_LABEL.length + 1);
+    const text = voiceTranscriptBlock(lines).text.slice(VOICE_TRANSCRIPT_LABEL.length + 1, -(VOICE_TRANSCRIPT_END.length + 1));
     expect(text.length).toBeLessThanOrEqual(VOICE_TRANSCRIPT_MAX_CHARS);
     expect(lines.at(-1)?.text).toMatch(/^line 99 /);
     expect(lines[0].text).not.toMatch(/^line 0 /);

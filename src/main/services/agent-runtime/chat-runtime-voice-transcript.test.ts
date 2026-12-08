@@ -19,7 +19,7 @@ vi.mock('../../util/ipc-broadcast', () => ({ onWindowBroadcast: () => () => {}, 
 import { ChatAgentRuntime } from './chat-runtime';
 import { FakeChatDriver } from './fake-chat-driver';
 import { removeAllChatEventListeners } from './chat-event-bus';
-import { VOICE_TRANSCRIPT_LABEL } from './voice-call-transcript';
+import { VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL } from './voice-call-transcript';
 
 async function flush(times = 10): Promise<void> {
   for (let i = 0; i < times; i++) await new Promise((r) => setImmediate(r));
@@ -28,7 +28,7 @@ async function flush(times = 10): Promise<void> {
 const TURN_STARTED: ChatEventDraft = { type: 'turn_started', data: { trigger: 'prompt' } };
 const TURN_ENDED: ChatEventDraft = { type: 'turn_ended', data: { stopReason: 'end_turn' } };
 const STEERLESS: ChatCapabilities = { ...MINIMAL_CHAT_CAPABILITIES, steer: false, queue: 'client', interrupt: true };
-const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?`;
+const BLOCK = `${VOICE_TRANSCRIPT_LABEL}\nPerson: hi, how are you\nVoice: Doing well. What can I do?\n${VOICE_TRANSCRIPT_END}`;
 const transcriptBlock: ContentBlock = { type: 'text', text: BLOCK };
 
 let runtime: ChatAgentRuntime | undefined;
@@ -139,6 +139,29 @@ describe('the voice call transcript reaches the model once, in front of a person
     await flush();
     await rt.sendMessage('typed', { source: 'user', delivery: 'prompt' });
     expect(sentTexts(driver)).toEqual([['first'], [BLOCK, 'typed']]);
+  });
+
+  it('a new conversation (clearContext) drops the pending transcript', async () => {
+    const { driver, runtime: rt } = await open();
+    heardAndSaid(rt);
+    await rt.clearContext();
+    await flush();
+    await rt.sendMessage('fresh start', { source: 'user', delivery: 'prompt' });
+    expect(sentTexts(driver)).toEqual([['fresh start']]);
+  });
+
+  it('a new conversation also drops what a discarded queued message held', async () => {
+    const { driver, runtime: rt } = await open(new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS));
+    await rt.sendMessage('first', { source: 'user', delivery: 'prompt' });
+    driver.last.emit(TURN_STARTED);
+    await flush();
+    heardAndSaid(rt);
+    expect((await rt.sendMessage('queued words', { source: 'user', delivery: 'queued' })).delivery).toBe('queued');
+    await rt.clearContext();
+    await flush();
+    await rt.sendMessage('fresh start', { source: 'user', delivery: 'prompt' });
+    expect(sentTexts(driver)).toEqual([['fresh start']]);
+    expect(JSON.stringify(driver.sessions.map((s) => s.sent))).not.toContain(VOICE_TRANSCRIPT_LABEL);
   });
 
   it('a message the driver refuses gives its transcript back', async () => {

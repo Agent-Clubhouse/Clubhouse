@@ -1591,6 +1591,8 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       this.settleAllPermissions();
       this.discardQueue('clearContext');
+      // A new conversation starts without the old call's talk, including any a dropped queued message gave back.
+      this.voiceTranscript.clear();
       this.pendingTrace = undefined;
       this.pendingTraceAssigned = false;
       this.submissionOwner = Symbol();

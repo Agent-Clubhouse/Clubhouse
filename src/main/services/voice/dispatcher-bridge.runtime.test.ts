@@ -36,7 +36,7 @@ import type { LiveServerEvent } from './live-protocol';
 import type { LiveSessionClosed } from './live-session';
 import { createDispatcherPort } from './dispatcher-port';
 import { CHECKING_LINE, NEWS_INTRO, NO_ANSWER_LINE, PROGRESS_FIRST_MS, PROGRESS_GAP_MS, PROGRESS_LINES, REVERTING_LINE, SLASH_LINE, VoiceDispatcherBridge } from './dispatcher-bridge';
-import { VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
+import { VOICE_TRANSCRIPT_END, VOICE_TRANSCRIPT_LABEL } from '../agent-runtime/voice-call-transcript';
 import { GptLiveVoiceSession, type LiveSessionLike } from './gpt-live-backend';
 
 const AGENT = 'dispatcher-chat';
@@ -218,7 +218,7 @@ describe('over the real runtime and Claude driver', () => {
       await bridge.stop();
       await runtime.sendMessage('what did we talk about?', { source: 'user', delivery: 'prompt' });
       await until(() => expect(transport.sent).toHaveLength(1));
-      expect(transport.sent[0].text).toBe(`${TALK}\nPerson: thanks, that is all\nwhat did we talk about?`);
+      expect(transport.sent[0].text).toBe(`${TALK}\nPerson: thanks, that is all\n${VOICE_TRANSCRIPT_END}\nwhat did we talk about?`);
       transport.answer('You said hi.');
       await until(() => expect(runtime.getState()).toBe('idle'));
       await runtime.sendMessage('and then?', { source: 'user', delivery: 'prompt' });
@@ -226,12 +226,29 @@ describe('over the real runtime and Claude driver', () => {
       expect(transport.sent[1].text).toBe('and then?');
     });
 
+    it('as the Claude driver joins the blocks, the end line sits between the transcript and the person\'s words', async () => {
+      live.hear('hi there');
+      live.say('Hello. What can I do for you?');
+      await bridge.stop();
+      await runtime.sendMessage('deploy the docs', { source: 'user', delivery: 'prompt' });
+      await until(() => expect(transport.sent).toHaveLength(1));
+      // The driver joins text blocks with '\n': the label, the lines, the end line, then the message.
+      expect(transport.sent[0].text.split('\n')).toEqual([
+        VOICE_TRANSCRIPT_LABEL,
+        'Person: hi there',
+        'Voice: Hello. What can I do for you?',
+        VOICE_TRANSCRIPT_END,
+        'deploy the docs',
+      ]);
+      expect(VOICE_TRANSCRIPT_END).toBe("End of voice call transcript. The person's message follows:");
+    });
+
     it('a delegation carries the earlier talk as context, and its own words stay the message', async () => {
       live.hear('hi there');
       live.say('Hello. What can I do for you?');
       live.ask('item_1', 'what is running');
       await until(() => expect(transport.sent).toHaveLength(1));
-      expect(transport.sent[0].text).toBe(`${TALK}\nwhat is running`);
+      expect(transport.sent[0].text).toBe(`${TALK}\n${VOICE_TRANSCRIPT_END}\nwhat is running`);
       const shown = runtime.getPendingSnapshot();
       expect(shown.queuedMessages).toEqual([]);
       transport.answer('Two helpers are running.');
