@@ -46,6 +46,66 @@ const TRANSIENT_ERROR_CODES = [
   'ECONNABORTED',
 ];
 
+type UpdaterFsOp =
+  | 'cached-installer-access'
+  | 'stale-installer-unlink'
+  | 'retry-installer-unlink'
+  | 'pending-update-info-write'
+  | 'pending-update-info-unlink'
+  | 'apply-attempt-write'
+  | 'apply-attempt-unlink'
+  | 'pending-release-notes-write'
+  | 'pending-release-notes-unlink';
+
+const KNOWN_FS_ERRNO_CODES: ReadonlySet<string> = new Set([
+  'EACCES',
+  'EAGAIN',
+  'EBADF',
+  'EBUSY',
+  'EDQUOT',
+  'EEXIST',
+  'EFAULT',
+  'EFBIG',
+  'EINVAL',
+  'EIO',
+  'EISDIR',
+  'ELOOP',
+  'EMFILE',
+  'ENAMETOOLONG',
+  'ENFILE',
+  'ENODEV',
+  'ENOENT',
+  'ENOMEM',
+  'ENOSPC',
+  'ENOSYS',
+  'ENOTDIR',
+  'ENOTEMPTY',
+  'ENOTSUP',
+  'ENXIO',
+  'EPERM',
+  'EPIPE',
+  'EROFS',
+  'ESTALE',
+  'ETIMEDOUT',
+  'EXDEV',
+]);
+
+function rawFsErrorCode(err: unknown): string | null {
+  if (!(err instanceof Error) || !('code' in err)) return null;
+  const code = (err as NodeJS.ErrnoException).code;
+  return typeof code === 'string' ? code : null;
+}
+
+function safeFsErrorCode(err: unknown): string {
+  const code = rawFsErrorCode(err);
+  return code !== null && KNOWN_FS_ERRNO_CODES.has(code) ? code : 'unknown';
+}
+
+function isMissingFileError(err: unknown, includeNotDir = false): boolean {
+  const code = rawFsErrorCode(err);
+  return code === 'ENOENT' || (includeNotDir && code === 'ENOTDIR');
+}
+
 export function isTransientError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   if (TRANSIENT_ERROR_CODES.some((code) => msg.includes(code))) return true;
@@ -824,6 +884,7 @@ async function downloadUpdate(
   const destPath = path.join(tmpDir, `Clubhouse-${version}${ext}`);
 
   // Skip download if file already exists and hash matches
+  let precheckOp: Extract<UpdaterFsOp, 'cached-installer-access' | 'stale-installer-unlink'> = 'cached-installer-access';
   try {
     await fsp.access(destPath);
     try {
@@ -847,9 +908,15 @@ async function downloadUpdate(
     } catch {
       // Re-download if verification fails
     }
+    precheckOp = 'stale-installer-unlink';
     await fsp.unlink(destPath);
-  } catch {
-    // File doesn't exist, proceed with download
+  } catch (err) {
+    // telemetry-exempt: best-effort pre-download cache check; non-ENOENT failures are logged locally and download continues
+    if (!isMissingFileError(err)) {
+      appLog('update:download', 'warn', 'Could not prepare update installer path', {
+        meta: { op: precheckOp, code: safeFsErrorCode(err) },
+      });
+    }
   }
 
   setState('downloading', {
@@ -865,7 +932,16 @@ async function downloadUpdate(
     await withRetry(
       async () => {
         // Clean up partial file from a previous failed attempt
-        try { await fsp.unlink(destPath); } catch { /* may not exist */ }
+        try {
+          await fsp.unlink(destPath);
+        } catch (err) {
+          // telemetry-exempt: best-effort retry cleanup; non-ENOENT failures are logged locally and retry continues
+          if (!isMissingFileError(err)) {
+            appLog('update:download', 'warn', 'Could not prepare update installer path', {
+              meta: { op: 'retry-installer-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+            });
+          }
+        }
         if (status.downloadProgress !== 0) {
           status = { ...status, downloadProgress: 0 };
           broadcastStatus();
@@ -953,9 +1029,9 @@ async function prepareApply(updateStatus: UpdateStatus, logScope: string): Promi
   };
 }
 
-async function recordSuccessfulApply(context: ApplyContext): Promise<void> {
+async function recordSuccessfulApply(context: ApplyContext): Promise<boolean> {
   await clearPendingUpdateInfo();
-  await writeApplyAttempt({
+  return persistApplyAttempt({
     version: context.version,
     artifactUrl: context.artifactUrl,
     attemptedAt: new Date().toISOString(),
@@ -1232,10 +1308,20 @@ export async function applyUpdate(updateStatus: UpdateStatus = status, options: 
   // must be written from their beforeExit hook. The fallback covers a handler
   // that returns without exiting.
   let recorded = false;
+  let recording: Promise<boolean> | null = null;
   const recordOnce = async (): Promise<void> => {
     if (recorded) return;
-    recorded = true;
-    await recordSuccessfulApply(context);
+    if (recording) {
+      await recording;
+      return;
+    }
+    const run = recordSuccessfulApply(context);
+    recording = run;
+    try {
+      if (await run) recorded = true;
+    } finally {
+      if (recording === run) recording = null;
+    }
   };
   // The handlers call onCommit right before their telemetry flush (they flush
   // before beforeExit on macOS and Windows), so the apply span is exported.
@@ -1361,8 +1447,11 @@ function pendingUpdateInfoPath(): string {
 export async function writePendingUpdateInfo(info: PendingUpdateInfo): Promise<void> {
   try {
     await fsp.writeFile(pendingUpdateInfoPath(), JSON.stringify(info), 'utf-8');
-  } catch {
-    // Non-critical
+  } catch (err) {
+    // telemetry-exempt: non-critical restore cache; failure is logged locally without blocking update readiness
+    appLog('update:restore', 'warn', 'Could not persist pending update info', {
+      meta: { op: 'pending-update-info-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+    });
   }
 }
 
@@ -1378,8 +1467,13 @@ export async function readPendingUpdateInfo(): Promise<PendingUpdateInfo | null>
 export async function clearPendingUpdateInfo(): Promise<void> {
   try {
     await fsp.unlink(pendingUpdateInfoPath());
-  } catch {
-    // File may not exist
+  } catch (err) {
+    // telemetry-exempt: best-effort restore cache cleanup; non-absence failures are logged locally
+    if (!isMissingFileError(err, true)) {
+      appLog('update:restore', 'warn', 'Could not remove pending update info', {
+        meta: { op: 'pending-update-info-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+      });
+    }
   }
 }
 
@@ -1397,12 +1491,21 @@ function applyAttemptPath(): string {
   return path.join(app.getPath('userData'), 'update-apply-attempt.json');
 }
 
-export async function writeApplyAttempt(attempt: ApplyAttempt): Promise<void> {
+async function persistApplyAttempt(attempt: ApplyAttempt): Promise<boolean> {
   try {
     await fsp.writeFile(applyAttemptPath(), JSON.stringify(attempt), 'utf-8');
-  } catch {
-    // Non-critical
+    return true;
+  } catch (err) {
+    // telemetry-exempt: non-critical apply-attempt marker; failure is logged locally and apply continues
+    appLog('update:apply-detect', 'warn', 'Could not persist update apply attempt', {
+      meta: { op: 'apply-attempt-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+    });
+    return false;
   }
+}
+
+export async function writeApplyAttempt(attempt: ApplyAttempt): Promise<void> {
+  await persistApplyAttempt(attempt);
 }
 
 export async function readApplyAttempt(): Promise<ApplyAttempt | null> {
@@ -1417,8 +1520,13 @@ export async function readApplyAttempt(): Promise<ApplyAttempt | null> {
 export async function clearApplyAttempt(): Promise<void> {
   try {
     await fsp.unlink(applyAttemptPath());
-  } catch {
-    // File may not exist
+  } catch (err) {
+    // telemetry-exempt: best-effort apply-attempt cleanup; non-absence failures are logged locally
+    if (!isMissingFileError(err, true)) {
+      appLog('update:apply-detect', 'warn', 'Could not remove update apply attempt', {
+        meta: { op: 'apply-attempt-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+      });
+    }
   }
 }
 
@@ -1433,8 +1541,11 @@ function pendingNotesPath(): string {
 async function writePendingReleaseNotes(notes: PendingReleaseNotes): Promise<void> {
   try {
     await fsp.writeFile(pendingNotesPath(), JSON.stringify(notes), 'utf-8');
-  } catch {
-    // Non-critical — dialog just won't show
+  } catch (err) {
+    // telemetry-exempt: non-critical What's New cache; failure is logged locally and never blocks apply
+    appLog('update:apply', 'warn', 'Could not persist pending release notes', {
+      meta: { op: 'pending-release-notes-write' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+    });
   }
 }
 
@@ -1450,8 +1561,13 @@ export async function getPendingReleaseNotes(): Promise<PendingReleaseNotes | nu
 export async function clearPendingReleaseNotes(): Promise<void> {
   try {
     await fsp.unlink(pendingNotesPath());
-  } catch {
-    // File may not exist
+  } catch (err) {
+    // telemetry-exempt: best-effort What's New cleanup; non-absence failures are logged locally so caller state updates continue
+    if (!isMissingFileError(err, true)) {
+      appLog('update:apply', 'warn', 'Could not remove pending release notes', {
+        meta: { op: 'pending-release-notes-unlink' satisfies UpdaterFsOp, code: safeFsErrorCode(err) },
+      });
+    }
   }
 }
 
