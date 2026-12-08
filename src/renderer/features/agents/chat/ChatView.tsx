@@ -36,6 +36,7 @@ import { contextSummary, pendingContextChoice } from '../ContextWindowField';
 import { useDurableConfig } from '../details/useDurableConfig';
 import { openAgentSettingsOn } from '../agentSettingsPages';
 import { useProjectStore } from '../../../stores/projectStore';
+import { usePendingPermissionStore } from '../../../stores/pendingPermissionStore';
 import { isRemoteProjectId } from '../../../stores/remoteProjectStore';
 import { useNarrow, useShortWindow } from '../pane/useNarrow';
 import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatAttachments, useChatDraft, useChatDraftStore, useChatLoading, useChatSessionView, useChatState, useChatTranscript, useEarlierHistory, useStableCallback, type ChatActions, type PendingChatSend } from './useChatSession';
@@ -211,6 +212,14 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
     return a.request.ts - b.request.ts || order(a.request.requestId) - order(b.request.requestId);
   }), [state.pendingPermissions, state.pendingQuestions, state.items]);
   const [selectedRequest, selectRequest] = useState<string | null>(null);
+  const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  useEffect(() => {
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agent.id) return;
+    const targetId = selectedPermissionTarget.chatRequestId ?? selectedPermissionTarget.requestId;
+    if (targetId && state.pendingPermissions.some((p) => p.requestId === targetId)) {
+      selectRequest(targetId);
+    }
+  }, [selectedPermissionTarget, agent.id, state.pendingPermissions]);
   const selectedIndex = Math.max(0, pending.findIndex((p) => p.request.requestId === selectedRequest));
   const selected = pending[selectedIndex];
   const permission = selected?.kind === 'permission' ? selected.request : undefined;
@@ -243,10 +252,11 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
   // last render; the live-store check in useChatActions (stillWaiting) is the real guard, and a test covers it.
   const pendingIds = useRef(new Set<string>());
   pendingIds.current = new Set(pending.map((p) => p.request.requestId));
-  const answer = async (id: string, send: () => Promise<boolean>) => {
+  const answer = async (kind: 'permission' | 'question', id: string, send: () => Promise<boolean>) => {
     const current = currentSession.current;
     if (current.agentId !== agent.id || current.sessionId !== state.sessionId
       || actions.isSessionCurrent?.(state.sessionId) === false
+      || actions.isRequestCurrent?.(state.sessionId, id, kind) === false
       || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
     const token = Symbol();
     answerLocks.current.set(id, token);
@@ -257,8 +267,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
       if (!ok && answerLocks.current.get(id) === token) { answerLocks.current.delete(id); setAnswered(new Set(answerLocks.current.keys())); }
     }
   };
-  const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer(id, () => actions.respondPermission(id, ...response));
-  const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer(id, () => actions.answerQuestion(id, answers));
+  const respondPermission: ChatActions['respondPermission'] = (id, ...response) => answer('permission', id, () => actions.respondPermission(id, ...response));
+  const answerQuestion: ChatActions['answerQuestion'] = (id, answers) => answer('question', id, () => actions.answerQuestion(id, answers));
   const permissionBusy = useAnswering(agent.id, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
   const questionBusy = useAnswering(agent.id, question?.requestId ?? '') || answered.has(question?.requestId ?? '');
   const plan = permission ? planForRequest(state.items, permission) : undefined;
@@ -435,7 +445,8 @@ export function ChatViewBody({ agent, state, actions, loading, onSwitchToTermina
         ...previous, [key]: typeof update === 'function' ? update(previous[key] ?? createQuestionDraft()) : update,
       }))} />;
   }
-  const inlineApproval = (requestId: string, busy: boolean) => {
+  const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
+    if (itemSessionId && itemSessionId !== state.sessionId) return null;
     const p = state.pendingPermissions.find((r) => r.requestId === requestId);
     if (p) return <PermissionCard autoFocus={false} busy={busy || answered.has(requestId)} key={p.requestId} request={p} agentName={agent.name} queueSize={1}
       extras={state.capabilities?.permissionExtras} plan={planForRequest(state.items, p)}

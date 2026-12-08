@@ -27,6 +27,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Agent } from '../../../shared/types';
 import { useAnswering } from '../../stores/chatStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { grantRequestsByAgent, useGrantRequestStore } from '../../stores/grantRequestStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
 import { Button } from '../../components/Button';
@@ -34,13 +35,13 @@ import { AgentAvatar } from '../agents/AgentAvatar';
 import { PermissionCard, QuestionCard, createQuestionDraft, type QuestionDraft } from '../agents/chat/ApprovalDock';
 import { useChatActions, useChatState, type ChatActions } from '../agents/chat/useChatSession';
 import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
-import { isWaitingReason, type NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
+import { isWaitingReason, needsAttentionKey, type NeedsAttentionItem } from '../../chrome/sidebar/treeModel';
 import { useNeedsAttentionHere } from '../../chrome/sidebar/useNeedsAttention';
 import { isDispatcherAgent, useDispatcherStore, visibleRequestAgentId } from './dispatcherStore';
 import { PendingApprovals } from './PendingApprovals';
 
-/** A stable key for a queue entry: one per agent and kind. */
-const keyOf = (item: NeedsAttentionItem) => `${item.agent.id}:${item.reason}`;
+/** A stable key for a queue entry: host + agent + authoritative request id (or reason) (#5261). */
+const keyOf = (item: NeedsAttentionItem) => needsAttentionKey(item);
 
 export function VoiceCallApprovals() {
   const { items, projectNames } = useNeedsAttentionHere();
@@ -58,7 +59,14 @@ export function VoiceCallApprovals() {
   const project = isDispatcherAgent(shown.agent) ? 'Dispatcher' : projectNames[shown.agent.projectId];
 
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-3" data-testid="voice-call-approval" data-reason={shown.reason} data-agent-id={shown.agent.id}>
+    <div
+      className="flex flex-col gap-2 rounded-xl border border-surface-1 bg-ctp-mantle px-3.5 py-3"
+      data-testid="voice-call-approval"
+      data-reason={shown.reason}
+      data-agent-id={shown.agent.id}
+      data-request-id={shown.requestId}
+      data-chat-request-id={shown.chatRequestId}
+    >
       <div className="flex items-center gap-2 min-w-0">
         <AgentAvatar agent={shown.agent} size="xs" />
         <span className="flex flex-col min-w-0">
@@ -94,7 +102,14 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
   );
   switch (reason) {
     case 'permission':
-      return <ChatPermission agent={agent} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
+      return (
+        <ChatPermission
+          agent={agent}
+          requestId={item.requestId}
+          chatRequestId={item.chatRequestId}
+          fallback={note(`Answer it in ${agent.name}'s terminal.`)}
+        />
+      );
     case 'question':
       return <ChatQuestion agent={agent} fallback={note(`Answer it in ${agent.name}'s terminal.`)} />;
     case 'grant_request':
@@ -119,19 +134,32 @@ function Answer({ item }: { item: NeedsAttentionItem }) {
  * while the first is in flight does nothing). useChatActions' live stillWaiting
  * check stays the final guard.
  */
-function useGuardedAnswer(agentId: string, sessionId: string | null | undefined, pending: readonly string[]) {
+function useGuardedAnswer(
+  agentId: string,
+  sessionId: string | null | undefined,
+  pending: readonly string[],
+  kind: 'permission' | 'question',
+  expectedRequestId?: string,
+  expectedQueueRequestId?: string,
+) {
   const actions = useChatActions(agentId);
   const locks = useRef(new Map<string, symbol>());
   const [locked, setLocked] = useState<ReadonlySet<string>>(() => new Set());
-  const drawn = useRef({ agentId, sessionId, pending: new Set(pending) });
-  drawn.current = { agentId, sessionId, pending: new Set(pending) };
+  const drawn = useRef({ agentId, sessionId, pending: new Set(pending), expectedRequestId, expectedQueueRequestId });
+  drawn.current = { agentId, sessionId, pending: new Set(pending), expectedRequestId, expectedQueueRequestId };
   // A new agent or session starts clean.
   useEffect(() => { locks.current.clear(); setLocked(new Set()); }, [agentId, sessionId]);
   const answer = async (id: string, send: () => Promise<boolean>) => {
     const now = drawn.current;
     if (now.agentId !== agentId || now.sessionId !== sessionId
+      || (expectedRequestId !== undefined && id !== expectedRequestId)
       || actions.isSessionCurrent?.(sessionId ?? null) === false
+      || actions.isRequestCurrent?.(sessionId ?? null, id, kind) === false
       || !now.pending.has(id) || locks.current.has(id)) return false;
+    if (expectedQueueRequestId !== undefined) {
+      const queued = usePendingPermissionStore.getState().byRequestId[expectedQueueRequestId];
+      if (!queued || queued.agentId !== agentId || (queued.chatRequestId && queued.chatRequestId !== id)) return false;
+    }
     const token = Symbol();
     locks.current.set(id, token);
     setLocked(new Set(locks.current.keys()));
@@ -147,11 +175,33 @@ function useGuardedAnswer(agentId: string, sessionId: string | null | undefined,
   };
 }
 
-/** A chat agent's oldest permission request, answered as its chat answers it. */
-function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
+/** A chat agent's requested permission, matched by authoritative request identity (#5261). */
+function ChatPermission({
+  agent,
+  requestId,
+  chatRequestId,
+  fallback,
+}: {
+  agent: Agent;
+  requestId?: string;
+  chatRequestId?: string;
+  fallback: ReactNode;
+}) {
   const state = useChatState(agent.id);
-  const permission = state?.pendingPermissions[0];
-  const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingPermissions.map((p) => p.requestId) ?? []);
+  const targetId = chatRequestId ?? requestId;
+  // Select the requested permission directly; never fall back to pendingPermissions[0] when a specific request is gone.
+  const permission = targetId
+    ? state?.pendingPermissions.find((p) => p.requestId === targetId)
+    : state?.pendingPermissions[0];
+  const queueRequestId = requestId && permission && requestId !== permission.requestId ? requestId : undefined;
+  const guarded = useGuardedAnswer(
+    agent.id,
+    state?.sessionId,
+    state?.pendingPermissions.map((p) => p.requestId) ?? [],
+    'permission',
+    permission?.requestId,
+    queueRequestId,
+  );
   const busy = useAnswering(agent.id, permission?.requestId ?? '') || guarded.locked.has(permission?.requestId ?? '');
   if (!permission || !state) return fallback;
   return (
@@ -160,7 +210,7 @@ function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode
       autoFocus={false}
       compact
       request={permission}
-      queueSize={state.pendingPermissions.length}
+      queueSize={targetId ? 1 : state.pendingPermissions.length}
       agentName={agent.name}
       extras={state.capabilities?.permissionExtras}
       plan={planForRequest(state.items, permission)}
@@ -176,7 +226,7 @@ function ChatPermission({ agent, fallback }: { agent: Agent; fallback: ReactNode
 function ChatQuestion({ agent, fallback }: { agent: Agent; fallback: ReactNode }) {
   const state = useChatState(agent.id);
   const question = state?.pendingQuestions[0];
-  const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? []);
+  const guarded = useGuardedAnswer(agent.id, state?.sessionId, state?.pendingQuestions.map((q) => q.requestId) ?? [], 'question', question?.requestId);
   const busy = useAnswering(agent.id, question?.requestId ?? '') || guarded.locked.has(question?.requestId ?? '');
   // One draft per request, as ChatView keeps them: the next question in the queue never opens with this one's choices.
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});

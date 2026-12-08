@@ -21,9 +21,12 @@ import { useUIStore } from '../../stores/uiStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useQuickAgentStore } from '../../stores/quickAgentStore';
-import { useAnnexClientStore, type SatelliteConnection } from '../../stores/annexClientStore';
+import { useAnnexClientStore, initAnnexClientListener, type SatelliteConnection } from '../../stores/annexClientStore';
 import { useRemoteProjectStore, namespacedAgentId, namespacedProjectId } from '../../stores/remoteProjectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { useGrantRequestStore } from '../../stores/grantRequestStore';
+import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
+import { useHelperStartRequestStore } from '../../stores/helperStartRequestStore';
 import { usePluginStore } from '../../plugins/plugin-store';
 import { useChromeStore, SIDEBAR_DEFAULT } from '../chromeStore';
 import { useGroupProjectsNavStore } from '../../features/group-projects/groupProjectsNavStore';
@@ -34,10 +37,15 @@ import { useDispatcherStore } from '../../features/dispatcher/dispatcherStore';
 import { useRemoteDispatcherSelection } from '../../features/dispatcher/remoteDispatcherSelection';
 import { useDispatcherDebugStore } from '../../features/dispatcher/dispatcherDebug';
 import { useDispatcherHelpersStore } from '../../features/dispatcher/dispatcherHelpers';
-import { applyChatEvent, createChatViewState, useChatStore } from '../../stores/chatStore';
+import { DispatcherHelperView } from '../../features/dispatcher/DispatcherWorkView';
+import { DurablePermissionPrompt } from '../../features/agents/DurablePermissionPrompt';
+import { ChatView } from '../../features/agents/chat/ChatView';
+import { reduceChatEvent, createChatViewState, foldChatEvents, useChatStore } from '../../stores/chatStore';
 import { DISPATCHER_OFF, DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import type { Agent, AgentDetailedStatus, SatelliteSnapshot } from '../../../shared/types';
+import type { ChatEvent } from '../../../shared/chat';
 import type { AgentInfo } from '../../../shared/plugin-types';
+import type { GrantRequest } from '../../../shared/grant-requests';
 
 async function renderSidebar(ui: React.ReactElement) {
   let view!: ReturnType<typeof render>;
@@ -123,7 +131,10 @@ beforeEach(() => {
     agentSpawnedAt: {},
   });
   useQuickAgentStore.setState({ completedAgents: {}, selectedCompletedId: null });
-  usePendingPermissionStore.setState({ byRequestId: {} });
+  usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
+  useGrantRequestStore.setState({ requests: {}, reviewing: null });
+  useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
+  useHelperStartRequestStore.setState({ requests: {} } as never);
   usePluginStore.setState({ plugins: {}, appEnabled: [] });
   useGroupProjectsNavStore.setState({ route: null, view: { kind: 'all' }, query: '' });
   useChromeStore.setState({ sidebarWidth: SIDEBAR_DEFAULT, sidebarCollapsed: false, pinnedProjectIds: [], collapsedProjectIds: [], expandedFolds: [] });
@@ -140,8 +151,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
-  usePendingPermissionStore.setState({ byRequestId: {} });
+  usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
+  useGrantRequestStore.setState({ requests: {}, reviewing: null });
+  useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
+  useHelperStartRequestStore.setState({ requests: {} } as never);
   useDispatcherStore.getState().setState(DISPATCHER_OFF);
   useDispatcherDebugStore.setState({ on: false, workOpen: false, debugTarget: null, helpers: [], scribes: [] });
   useDispatcherHelpersStore.setState({ helpers: [], selected: null });
@@ -274,7 +289,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
   it('clears pending permissions on chat session_ended and remote stop without leaving actionable prompts or stale Needs you rows', () => {
     // 1. Local chat helper: permission_request -> session_ended (owner stopped helper with no approval answer).
     let chatState = createChatViewState('helper-l');
-    chatState = applyChatEvent(chatState, {
+    chatState = reduceChatEvent(chatState, {
       id: 'ev-1',
       agentId: 'helper-l',
       sessionId: 'sess-1',
@@ -283,7 +298,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
       type: 'session_started',
       data: { provider: 'claude-code', model: 'sonnet', level: 'default' },
     } as never);
-    chatState = applyChatEvent(chatState, {
+    chatState = reduceChatEvent(chatState, {
       id: 'ev-2',
       agentId: 'helper-l',
       sessionId: 'sess-1',
@@ -299,7 +314,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     } as never);
     expect(chatState.pendingPermissions).toHaveLength(1);
 
-    chatState = applyChatEvent(chatState, {
+    chatState = reduceChatEvent(chatState, {
       id: 'ev-3',
       agentId: 'helper-l',
       sessionId: 'sess-1',
@@ -403,7 +418,7 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
         namespacedAgentId('sat-other', 'req-x'),
         'allow',
       ),
-    ).rejects.toThrow('different machine');
+    ).rejects.toThrow('different computer');
   });
 
   it('prevents resurrecting stale remote permissions across disconnect/reconnect while preserving valid unrelated attention rows during incomplete catalogs', async () => {
@@ -464,5 +479,323 @@ describe('Helper CLI permission requests in local and Annex Needs you (#5261)', 
     ).map((i) => [i.agent.id, i.reason])).toEqual([
       [remoteErrId, 'tool_error'],
     ]);
+  });
+
+  it('traces distinct chatRequestId and queueRequestId end-to-end without double-counting and ignores polled status-only ghosts', async () => {
+    useDispatcherStore.getState().setState({
+      ...DISPATCHER_OFF,
+      enabled: true,
+      flagOn: true,
+      running: true,
+      workRunning: true,
+      agentId: 'disp-ctrl-l',
+      path: '/tmp/machine-l/disp-ctrl',
+      chatAgentId: 'disp-l',
+      chatPath: '/tmp/machine-l/disp-chat',
+      config: null,
+    });
+    useAgentStore.setState((s) => ({
+      agents: {
+        ...s.agents,
+        'disp-l': makeAgent('disp-l', DISPATCHER_PROJECT_ID, { name: 'Dispatcher' }),
+      },
+      agentDetailedStatus: {
+        'helper-l': { state: 'needs_permission', message: 'Synthetic dual-id action', toolName: 'synthetic_tool', timestamp: NOW + 10 },
+      },
+    }));
+
+    // Controller helper summary still reports stale waiting_permission from its 10s poll, with NO live request.
+    const staleCtrlHelper = {
+      agentId: 'helper-ctrl-stale',
+      name: 'Stale Polled Helper',
+      task: 'Already settled task',
+      status: { state: 'waiting_permission' as const, since: NOW + 5, taps: 0, pendingTaps: 0 },
+    };
+    vi.spyOn(window.clubhouse.dispatcher, 'helperSummaries').mockResolvedValue([staleCtrlHelper]);
+    useDispatcherHelpersStore.getState().setHelpers([staleCtrlHelper]);
+
+    // Real synthetic dual-ID feed on helper-l: chatStore holds chatRequestId while pendingPermissionStore holds queueRequestId linked to chatRequestId.
+    const helperChatEvents: ChatEvent[] = [
+      { id: 'e1', agentId: 'helper-l', sessionId: 'sess-dual', seq: 1, ts: NOW, type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } } as unknown as ChatEvent,
+      { id: 'e2', agentId: 'helper-l', sessionId: 'sess-dual', seq: 2, ts: NOW + 10, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-dual-1', toolName: 'synthetic_tool', title: 'Synthetic dual-id action', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+    ];
+    useChatStore.setState((s) => ({
+      ...s,
+      agents: { 'helper-l': foldChatEvents(undefined, 'helper-l', helperChatEvents) },
+      live: { 'helper-l': true },
+      loaded: { 'helper-l': true },
+    }));
+    usePendingPermissionStore.getState().addPending({
+      requestId: 'queue-dual-1',
+      chatRequestId: 'chat-dual-1',
+      agentId: 'helper-l',
+      toolName: 'synthetic_tool',
+      message: 'Synthetic dual-id action',
+      createdAt: NOW + 10,
+      timeoutMs: 60_000,
+    });
+
+    await renderSidebar(<ChromeSidebar />);
+
+    const needsSection = await screen.findByTestId('needs-you');
+    const helperRows = within(needsSection).getAllByTestId('needs-you-row-helper-l');
+    // Exactly ONE row across chatStore + pendingPermissionStore + detailedStatus.
+    expect(helperRows).toHaveLength(1);
+    expect(helperRows[0].getAttribute('data-request-id')).toBe('queue-dual-1');
+    expect(helperRows[0].getAttribute('data-chat-request-id')).toBe('chat-dual-1');
+    // Stale polled controller helper with no live request produces ZERO ghost rows.
+    expect(within(needsSection).queryByTestId('needs-you-row-helper-ctrl-stale')).toBeNull();
+  });
+
+  it('passes request identity and reason through NeedsYou selection and routes only the chosen dialog/card', async () => {
+    usePendingPermissionStore.setState({
+      byRequestId: {
+        'queue-a': { requestId: 'queue-a', chatRequestId: 'chat-a', agentId: 'helper-l', toolName: 'tool_a', message: 'Synthetic A', createdAt: NOW + 10, timeoutMs: 60_000 },
+        'queue-b': { requestId: 'queue-b', chatRequestId: 'chat-b', agentId: 'helper-l', toolName: 'tool_b', message: 'Synthetic B', createdAt: NOW + 20, timeoutMs: 60_000 },
+      },
+      selectedTarget: null,
+    });
+    // Coexisting unrelated grant and dispose requests on the same helper must NOT open when clicking a permission row.
+    useGrantRequestStore.getState().add({
+      requestId: 'grant-1', kind: 'grant', agentId: 'helper-l', agentName: 'Shared Helper', projectPath: '/tmp/machine-l/ws',
+      actions: ['settings.app.write'], where: 'the app', target: { kind: 'app' }, reason: 'Synthetic grant',
+      createdAt: new Date(NOW).toISOString(), expiresAt: new Date(NOW + 60_000).toISOString(),
+    } as GrantRequest);
+    useHelperDisposeRequestStore.getState().add({
+      projectPath: '/tmp/machine-l/ws', orchestratorId: 'lead-l', helperId: 'helper-l', helperName: 'Shared Helper',
+      checks: { dirty: 0, unpushed: 0, unmerged: 0 }, forceRequested: false,
+    }, 'Lead L', NOW + 5);
+
+    await renderSidebar(<ChromeSidebar />);
+    const needsSection = await screen.findByTestId('needs-you');
+    const rows = within(needsSection).getAllByTestId('needs-you-row-helper-l');
+    expect(rows).toHaveLength(2);
+    const rowB = rows.find((el) => el.getAttribute('data-request-id') === 'queue-b')!;
+    expect(rowB).toBeTruthy();
+
+    await act(async () => { fireEvent.click(rowB); });
+
+    // Only the targeted permission is recorded; neither grant nor dispose dialog opens.
+    expect(usePendingPermissionStore.getState().selectedTarget).toMatchObject({
+      agentId: 'helper-l',
+      requestId: 'queue-b',
+      chatRequestId: 'chat-b',
+    });
+    expect(useGrantRequestStore.getState().reviewing).toBeNull();
+    expect(useHelperDisposeRequestStore.getState().reviewing).toBeNull();
+    expect(useAgentDetailsStore.getState().focus).toBeNull();
+  });
+
+  it('invalidates queued throttled remote hook updates on permission:response, pty:exit, and disconnect so ghosts never resurrect', async () => {
+    vi.useFakeTimers();
+    let onSatellitesChanged!: (satellites: SatelliteConnection[]) => void;
+    let onSatelliteEvent!: (event: { satelliteId: string; type: string; payload: unknown }) => void;
+
+    const initialSnapshot = makeRemoteSnapshot({
+      projectId: 'proj-r',
+      projectName: 'Workspace R',
+      agents: [
+        { id: 'lead-r', name: 'Lead R', status: 'running' },
+        { id: 'helper-r', name: 'Shared Helper', status: 'running', parentAgentId: 'lead-r' },
+      ],
+      pendingPermissions: [
+        { requestId: 'queue-r1', chatRequestId: 'chat-r1', agentId: 'helper-r', toolName: 'synthetic_tool', message: 'Synthetic R1', remainingMs: 45_000, timeoutMs: 60_000, createdAt: NOW },
+      ],
+    });
+    const connectedSat = makeSatellite('sat-r', 'Machine R', 'connected', initialSnapshot);
+    Object.assign(window.clubhouse.annexClient, {
+      getSatellites: vi.fn(async () => [connectedSat]),
+      onSatellitesChanged: vi.fn((cb: (s: SatelliteConnection[]) => void) => { onSatellitesChanged = cb; return vi.fn(); }),
+      onDiscoveredChanged: vi.fn(() => vi.fn()),
+      onSatelliteEvent: vi.fn((cb: (e: { satelliteId: string; type: string; payload: unknown }) => void) => { onSatelliteEvent = cb; return vi.fn(); }),
+    });
+
+    const stopListener = initAnnexClientListener();
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      const remoteHelperId = namespacedAgentId('sat-r', 'helper-r');
+
+      // 1. Queue a throttled needs_permission hook update, then settle via permission:response before 50ms elapses.
+      onSatelliteEvent({
+        satelliteId: 'sat-r',
+        type: 'hook:event',
+        payload: {
+          agentId: 'helper-r',
+          event: { kind: 'permission_request', toolName: 'synthetic_tool', timestamp: NOW + 10 },
+          detailedStatus: { state: 'needs_permission', message: 'Synthetic R1', toolName: 'synthetic_tool', timestamp: NOW + 10 },
+        },
+      });
+      onSatelliteEvent({
+        satelliteId: 'sat-r',
+        type: 'permission:response',
+        payload: { requestId: 'queue-r1', agentId: 'helper-r', decision: 'allow' },
+      });
+      vi.advanceTimersByTime(100);
+      expect(usePendingPermissionStore.getState().byRequestId).toEqual({});
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[remoteHelperId]).toBeUndefined();
+
+      // 2. Queue another throttled needs_permission update, then disconnect before 50ms elapses.
+      onSatelliteEvent({
+        satelliteId: 'sat-r',
+        type: 'hook:event',
+        payload: {
+          agentId: 'helper-r',
+          event: { kind: 'permission_request', toolName: 'synthetic_tool', timestamp: NOW + 20 },
+          detailedStatus: { state: 'needs_permission', message: 'Pre-disconnect ghost', toolName: 'synthetic_tool', timestamp: NOW + 20 },
+        },
+      });
+      onSatellitesChanged([makeSatellite('sat-r', 'Machine R', 'disconnected', initialSnapshot)]);
+      vi.advanceTimersByTime(100);
+      expect(useRemoteProjectStore.getState().remoteAgentDetailedStatus[remoteHelperId]).toBeUndefined();
+    } finally {
+      stopListener();
+    }
+  });
+
+  it('retires only turn-owned permissions on turn_ended, renders inline/dock simultaneous and stale requests, and rejects stale clicks with zero replies to live B across session/host changes', async () => {
+    // 1. Authoritative turn_ended cleanup in chatStore: retire ONLY matching turnId, preserve other turn & out-of-turn prompts.
+    const events: ChatEvent[] = [
+      { id: 'c1', agentId: 'h-ctrl', sessionId: 's1', seq: 1, ts: NOW, type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } } as unknown as ChatEvent,
+      { id: 'c2', agentId: 'h-ctrl', sessionId: 's1', seq: 2, ts: NOW + 10, type: 'permission_request', data: { requestId: 'chat-out', toolName: 'tool_out', title: 'Out of turn prompt', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+      { id: 'c3', agentId: 'h-ctrl', sessionId: 's1', seq: 3, ts: NOW + 20, type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } } as unknown as ChatEvent,
+      { id: 'c4', agentId: 'h-ctrl', sessionId: 's1', seq: 4, ts: NOW + 30, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-a', toolName: 'tool_a', title: 'Synthetic A', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'deny', kind: 'reject_once', label: 'Deny' }] } } as unknown as ChatEvent,
+      { id: 'c5', agentId: 'h-ctrl', sessionId: 's1', seq: 5, ts: NOW + 40, type: 'permission_request', turnId: 't2', data: { requestId: 'chat-b', toolName: 'tool_b', title: 'Synthetic B', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }, { optionId: 'deny', kind: 'reject_once', label: 'Deny' }] } } as unknown as ChatEvent,
+    ];
+    let folded = foldChatEvents(undefined, 'h-ctrl', events);
+    // turn_ended without a turnId proves nothing retired -> all 3 remain active.
+    folded = reduceChatEvent(folded, { id: 'c6', agentId: 'h-ctrl', sessionId: 's1', seq: 6, ts: NOW + 50, type: 'turn_ended', data: { stopReason: 'end_turn' } } as unknown as ChatEvent);
+    expect(folded.pendingPermissions.map((p) => p.requestId)).toEqual(['chat-out', 'chat-a', 'chat-b']);
+    expect(folded.state).toBe('waiting_permission');
+
+    // turn_ended with turnId 't1' retires ONLY chat-a; chat-out and chat-b remain active.
+    folded = reduceChatEvent(folded, { id: 'c7', agentId: 'h-ctrl', sessionId: 's1', seq: 7, ts: NOW + 60, type: 'turn_ended', turnId: 't1', data: { stopReason: 'cancelled' } } as unknown as ChatEvent);
+    expect(folded.pendingPermissions.map((p) => p.requestId)).toEqual(['chat-out', 'chat-b']);
+    expect(folded.state).toBe('waiting_permission');
+
+    // 2. Simultaneous + stale inline/dock rendering and stale-click regression in DispatcherHelperView.
+    const respondSpy = vi.fn(async () => {});
+    const liveTwo = foldChatEvents(undefined, 'h-ctrl', [
+      { id: 'd1', agentId: 'h-ctrl', sessionId: 's1', seq: 1, ts: NOW, type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false } } as unknown as ChatEvent,
+      { id: 'd2', agentId: 'h-ctrl', sessionId: 's1', seq: 2, ts: NOW + 10, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-a', toolName: 'tool_a', title: 'Synthetic A', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+      { id: 'd3', agentId: 'h-ctrl', sessionId: 's1', seq: 3, ts: NOW + 20, type: 'permission_request', turnId: 't1', data: { requestId: 'chat-b', toolName: 'tool_b', title: 'Synthetic B', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] } } as unknown as ChatEvent,
+    ]);
+    useChatStore.setState({
+      agents: { 'h-ctrl': liveTwo },
+      live: { 'h-ctrl': true },
+      loaded: { 'h-ctrl': true },
+      loading: {},
+      partial: {},
+      respondPermission: respondSpy as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    useDispatcherHelpersStore.setState({
+      helpers: [{ agentId: 'h-ctrl', name: 'Ctrl Helper', task: 'Synthetic task', status: { state: 'waiting_permission', since: NOW, taps: 0, pendingTaps: 0 } }],
+    });
+    usePendingPermissionStore.getState().selectTarget({ agentId: 'h-ctrl', requestId: 'queue-b', chatRequestId: 'chat-b' });
+
+    render(<DispatcherHelperView agentId="h-ctrl" />);
+    const dock = screen.getByTestId('dispatcher-helper-permission');
+    expect(within(dock).getByTestId('dispatcher-helper-permission-nav')).toHaveTextContent('2 pending; showing 2 of 2');
+    expect(within(dock).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
+
+    // Switch back to request A, capture A's Allow button, then resolve A leaving B live.
+    fireEvent.click(within(dock).getByRole('button', { name: 'Previous request' }));
+    expect(within(dock).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-a');
+    const staleAllowA = within(dock).getByRole('button', { name: /Allow/ });
+
+    // Inline rows show "Waiting for approval" while live, then "allow" / no action after resolution.
+    const inlineRows = screen.getAllByTestId('chat-inline-approval');
+    expect(inlineRows).toHaveLength(2);
+    expect(inlineRows[0]).toHaveTextContent('Waiting for approval');
+
+    act(() => {
+      useChatStore.getState().applyEvent({
+        id: 'd4', agentId: 'h-ctrl', sessionId: 's1', seq: 4, ts: NOW + 30,
+        type: 'permission_resolved', data: { requestId: 'chat-a', optionId: 'allow', decision: 'allow', by: 'user' },
+      } as unknown as ChatEvent);
+    });
+    expect(within(dock).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-b');
+    expect(screen.getAllByTestId('chat-inline-approval')[0]).toHaveTextContent('allow');
+    expect(within(screen.getAllByTestId('chat-inline-approval')[0]).queryByRole('button', { name: 'Answer here' })).toBeNull();
+
+    // Invoke A's previously rendered Allow button -> ZERO replies to B!
+    fireEvent.click(staleAllowA, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondSpy).not.toHaveBeenCalled();
+
+    // 3. Stale-click regression on ChatView across session replacement (s1 -> s2) with B still live.
+    cleanup();
+    const helperAgent = makeAgent('helper-l', 'proj-l', { name: 'Shared Helper', parentAgentId: 'lead-l' });
+    useChatStore.setState({
+      agents: { 'helper-l': { ...liveTwo, agentId: 'helper-l' } },
+      live: { 'helper-l': true },
+      loaded: { 'helper-l': true },
+      loading: {},
+      partial: {},
+      respondPermission: respondSpy as unknown as ReturnType<typeof useChatStore.getState>['respondPermission'],
+    });
+    usePendingPermissionStore.getState().selectTarget({ agentId: 'helper-l', requestId: 'queue-a', chatRequestId: 'chat-a' });
+    await act(async () => { render(<ChatView agent={helperAgent} />); });
+    const pinned = screen.getByTestId('chat-pinned-approval');
+    expect(within(pinned).getByTestId('chat-permission')).toHaveAttribute('data-request-id', 'chat-a');
+    const chatStaleAllowA = within(pinned).getByRole('button', { name: /Allow/ });
+
+    // Replace session s1 -> s2 with B live in s2, then invoke s1's previously rendered A button -> ZERO replies!
+    act(() => {
+      useChatStore.getState().applyEvent({
+        id: 's2-1', agentId: 'helper-l', sessionId: 's2', seq: 1, ts: NOW + 100,
+        type: 'session_started', data: { provider: 'claude-code', driver: 'claude_stream_json', capabilities: {}, resumed: false },
+      } as unknown as ChatEvent);
+      useChatStore.getState().applyEvent({
+        id: 's2-2', agentId: 'helper-l', sessionId: 's2', seq: 2, ts: NOW + 110,
+        type: 'permission_request', data: { requestId: 'chat-b', toolName: 'tool_b', title: 'Session 2 B', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      } as unknown as ChatEvent);
+    });
+    fireEvent.click(chatStaleAllowA, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondSpy).not.toHaveBeenCalled();
+
+    // 4. Stale-click regression on DurablePermissionPrompt across resolve and host replacement.
+    cleanup();
+    const resolveLocalSpy = vi.spyOn(window.clubhouse.agent, 'resolvePendingPermission').mockResolvedValue({ status: 'resolved' });
+    const resolveRemoteSpy = vi.spyOn(window.clubhouse.annexClient, 'respondPermission').mockResolvedValue({ status: 'resolved' });
+    usePendingPermissionStore.setState({
+      byRequestId: {
+        'queue-a': { requestId: 'queue-a', agentId: 'helper-l', toolName: 'tool_a', message: 'Synthetic A', createdAt: NOW + 10, timeoutMs: 60_000 },
+        'queue-b': { requestId: 'queue-b', agentId: 'helper-l', toolName: 'tool_b', message: 'Synthetic B', createdAt: NOW + 20, timeoutMs: 60_000 },
+      },
+      selectedTarget: null,
+    });
+    const { rerender } = render(<DurablePermissionPrompt agentId="helper-l" />);
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-a');
+    const durableStaleApproveA = screen.getByTestId('durable-permission-approve');
+
+    // Remove queue-a leaving queue-b live, then invoke A's previously rendered button -> ZERO replies to B!
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-a');
+    });
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', 'queue-b');
+    fireEvent.click(durableStaleApproveA);
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+
+    // Host replacement (local helper-l -> remote sat-r helper-l with live remote request B): stale local button sends ZERO replies to remote host!
+    const remoteHelperId = namespacedAgentId('sat-r', 'helper-l');
+    const remoteReqB = namespacedAgentId('sat-r', 'queue-b');
+    act(() => {
+      usePendingPermissionStore.getState().addPending({
+        requestId: remoteReqB, agentId: remoteHelperId, toolName: 'tool_b', message: 'Remote B', createdAt: NOW + 30, timeoutMs: 60_000,
+      });
+    });
+    const localApproveB = screen.getByTestId('durable-permission-approve');
+    rerender(<DurablePermissionPrompt agentId={remoteHelperId} />);
+    expect(screen.getByTestId('durable-permission-prompt')).toHaveAttribute('data-request-id', remoteReqB);
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-b');
+      fireEvent.click(localApproveB);
+    });
+    await expect(usePendingPermissionStore.getState().resolve('helper-l', 'queue-b', 'allow')).resolves.toEqual({ status: 'rejected', reason: 'not_found' });
+    await act(async () => { await Promise.resolve(); });
+    expect(resolveLocalSpy).not.toHaveBeenCalled();
+    expect(resolveRemoteSpy).not.toHaveBeenCalled();
   });
 });

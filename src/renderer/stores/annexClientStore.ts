@@ -10,8 +10,9 @@ import { useToastStore } from './toastStore';
  */
 import { create } from 'zustand';
 import { ALL_CACHED_DOMAINS, CachedDomain, onRemoteProjectionMutation, reconcileCachedValue, sameSnapshotValue } from './snapshot-delta';
-import { namespacedAgentId, namespacedProjectId, satellitePrefix, useRemoteProjectStore } from './remoteProjectStore';
+import { namespacedAgentId, namespacedProjectId, parseNamespacedId, satellitePrefix, useRemoteProjectStore } from './remoteProjectStore';
 import type { AgentStatus, HelperDeleteChoice, SatelliteSnapshot } from '../../shared/types';
+import { isQuestionStatus } from '../../shared/chat-agent-status';
 import type { ChatEvent } from '../../shared/chat';
 import type { PendingPermissionInfo } from '../../shared/permission-types';
 import { usePendingPermissionStore } from './pendingPermissionStore';
@@ -94,7 +95,15 @@ function remotePermission(satelliteId: string, value: unknown): PendingPermissio
     console.warn('[annex-client] Invalid remote permission projection');
     return null;
   }
-  return { ...p, requestId: namespacedAgentId(satelliteId, p.requestId), agentId: namespacedAgentId(satelliteId, p.agentId), toolName: p.toolName, createdAt, timeoutMs };
+  return {
+    ...p,
+    requestId: namespacedAgentId(satelliteId, p.requestId),
+    ...(typeof p.chatRequestId === 'string' && p.chatRequestId.length > 0 && { chatRequestId: p.chatRequestId }),
+    agentId: namespacedAgentId(satelliteId, p.agentId),
+    toolName: p.toolName,
+    createdAt,
+    timeoutMs,
+  };
 }
 
 function syncRemotePermissions(satelliteId: string, permissions: unknown[]): void {
@@ -359,6 +368,7 @@ function startupJournal() {
           // Copy only the validated permission projection, never sibling payload fields.
           operations.push({ kind: 'permission', permission: {
             requestId: permission.requestId, agentId: permission.agentId, toolName: permission.toolName,
+            ...(permission.chatRequestId && { chatRequestId: permission.chatRequestId }),
             createdAt: permission.createdAt, timeoutMs: permission.timeoutMs,
             ...(permission.toolInput && { toolInput: permission.toolInput }),
             ...(permission.toolInputTruncated && { toolInputTruncated: permission.toolInputTruncated }),
@@ -409,12 +419,14 @@ function reconcileSatellites(satellites: SatelliteConnection[], journal?: Startu
   const paused = { ...useAnnexClientStore.getState().satellitePaused };
   for (const sat of previous) {
     if (!satellites.some((next) => next.id === sat.id && next.state === 'connected')) {
+      cancelThrottledHookUpdates(sat.id);
       syncRemotePermissions(sat.id, []);
       useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
       delete paused[sat.id];
     }
     // Keep last-known catalog on disconnect, as before; forgetting removes it.
     if (!satellites.some((next) => next.id === sat.id)) {
+      cancelThrottledHookUpdates(sat.id);
       useRemoteProjectStore.getState().removeSatellite(sat.id);
       journal?.clear(sat.id);
     }
@@ -434,11 +446,17 @@ function reconcileSatellites(satellites: SatelliteConnection[], journal?: Startu
     if (incomplete && !nextComparison.deferred && sat.snapshot) nextComparison.deferred |= establishedDomains(sat.snapshot);
     comparedSnapshots.set(connection, nextComparison);
     if (sat.state !== 'connected') {
+      cancelThrottledHookUpdates(sat.id);
       syncRemotePermissions(sat.id, []);
       useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
       delete paused[sat.id];
       journal?.clear(sat.id);
       nextComparison.uncertain |= ALL_CACHED_DOMAINS;
+    } else if (incomplete && old?.state !== 'connected') {
+      // Incomplete reconnect before a fresh live snapshot: keep stale CLI permissions cleared without dropping valid unrelated rows (#5261).
+      cancelThrottledHookUpdates(sat.id);
+      syncRemotePermissions(sat.id, []);
+      useRemoteProjectStore.getState().clearRemotePermissionStatuses(sat.id);
     } else if (!incomplete && sat.snapshot && (!duplicate || missingCatalog)) {
       if (missingCatalog) {
         applySnapshot(connection, projectionInput(sat.snapshot));
@@ -809,6 +827,22 @@ function enqueuePtyData(satelliteId: string, agentId: string, data: string, seq?
 const hookThrottleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingHookPayloads = new Map<string, { satelliteId: string; agentId: string; detailedStatus: import('../../shared/types').AgentDetailedStatus }>();
 
+/**
+ * Invalidate queued throttled hook/status updates so a pending needs_permission
+ * timer cannot resurrect a ghost after resolve, stop, snapshot or disconnect (#5261).
+ */
+function cancelThrottledHookUpdates(satelliteId: string, agentId?: string, permissionOnly = false): void {
+  for (const [key, payload] of [...pendingHookPayloads.entries()]) {
+    if (payload.satelliteId !== satelliteId) continue;
+    if (agentId !== undefined && payload.agentId !== agentId) continue;
+    if (permissionOnly && (payload.detailedStatus.state !== 'needs_permission' || isQuestionStatus(payload.detailedStatus))) continue;
+    const timer = hookThrottleTimers.get(key);
+    if (timer) clearTimeout(timer);
+    hookThrottleTimers.delete(key);
+    pendingHookPayloads.delete(key);
+  }
+}
+
 function throttledHookUpdate(
   satelliteId: string, agentId: string,
   detailedStatus: import('../../shared/types').AgentDetailedStatus,
@@ -820,11 +854,16 @@ function throttledHookUpdate(
       hookThrottleTimers.delete(key);
       const payload = pendingHookPayloads.get(key);
       pendingHookPayloads.delete(key);
-      if (payload) {
-        useRemoteProjectStore.getState().updateRemoteAgentStatus(
-          payload.satelliteId, payload.agentId, payload.detailedStatus,
-        );
+      if (!payload) return;
+      const connected = useAnnexClientStore.getState().satellites.some((s) => s.id === payload.satelliteId && s.state === 'connected');
+      if (!connected) return;
+      if (payload.detailedStatus.state === 'needs_permission' && !isQuestionStatus(payload.detailedStatus)) {
+        const remoteAgent = useRemoteProjectStore.getState().remoteAgents[namespacedAgentId(payload.satelliteId, payload.agentId)];
+        if (remoteAgent && remoteAgent.status !== 'running') return;
       }
+      useRemoteProjectStore.getState().updateRemoteAgentStatus(
+        payload.satelliteId, payload.agentId, payload.detailedStatus,
+      );
     }, 50));
   }
 }
@@ -863,6 +902,7 @@ export function initAnnexClientListener(): () => void {
       const satellite = useAnnexClientStore.getState().satellites.find((s) => s.id === satelliteId);
       // A late frame cannot restore a removed host's catalog or permissions.
       if (satellite?.state !== 'connected') return;
+      cancelThrottledHookUpdates(satelliteId);
       const snap = payload as SatelliteSnapshot;
       const store = useRemoteProjectStore.getState();
       const priorProjectRows = store.satelliteProjects[satelliteId];
@@ -935,8 +975,23 @@ export function initAnnexClientListener(): () => void {
         }
       }
     } else if (type === 'permission:response') {
-      const p = payload as { requestId?: string };
-      if (typeof p?.requestId === 'string') usePendingPermissionStore.getState().removePending(namespacedAgentId(satelliteId, p.requestId));
+      const p = payload as { requestId?: string; agentId?: string };
+      if (typeof p?.requestId === 'string') {
+        const nsReqId = namespacedAgentId(satelliteId, p.requestId);
+        const existing = usePendingPermissionStore.getState().byRequestId[nsReqId];
+        usePendingPermissionStore.getState().removePending(nsReqId);
+        const nsAgentId = existing?.agentId ?? (typeof p.agentId === 'string' && p.agentId ? namespacedAgentId(satelliteId, p.agentId) : undefined);
+        if (nsAgentId) {
+          const hasRemaining = Object.values(usePendingPermissionStore.getState().byRequestId).some((perm) => perm.agentId === nsAgentId);
+          if (!hasRemaining) {
+            const rawAgentId = parseNamespacedId(nsAgentId)?.agentId;
+            if (rawAgentId) {
+              cancelThrottledHookUpdates(satelliteId, rawAgentId, true);
+              useRemoteProjectStore.getState().clearRemotePermissionStatusForAgent(satelliteId, rawAgentId);
+            }
+          }
+        }
+      }
     } else if (type === 'chat:event') {
       // A satellite chat agent's event (#2390): the chat store keys it by the namespaced agent id.
       const p = payload as { agentId?: string; event?: { agentId?: string } };
@@ -967,7 +1022,11 @@ export function initAnnexClientListener(): () => void {
       // Older satellites never send detailedStatus here.
       const p = payload as { id?: string; agentId?: string; status?: string; detailedStatus?: import('../../shared/types').AgentDetailedStatus };
       const agentId = p.agentId || p.id;
-      if (agentId && p.detailedStatus) {
+      const stopped = p.status === 'sleeping' || p.status === 'error';
+      if (agentId && stopped) {
+        cancelThrottledHookUpdates(satelliteId, agentId);
+        usePendingPermissionStore.getState().clearForAgent(namespacedAgentId(satelliteId, agentId));
+      } else if (agentId && p.detailedStatus) {
         throttledHookUpdate(satelliteId, agentId, p.detailedStatus);
       }
       // Its run state too, so a durable chat agent that slept there shows asleep here (a lead's Dispatcher, #3352).
@@ -1024,6 +1083,7 @@ export function initAnnexClientListener(): () => void {
       const p = payload as { agentId?: string; id?: string; exitCode?: number };
       const agentId = p.agentId || p.id;
       if (agentId) {
+        cancelThrottledHookUpdates(satelliteId, agentId);
         usePendingPermissionStore.getState().clearForAgent(namespacedAgentId(satelliteId, agentId));
         useRemoteProjectStore.getState().updateRemoteAgentRunState(satelliteId, agentId, 'sleeping');
         satellitePtyExitBus.emit(satelliteId, agentId, p.exitCode ?? -1);

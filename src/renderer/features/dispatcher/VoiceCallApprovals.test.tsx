@@ -28,6 +28,7 @@ import { GrantRequestDialog } from '../agents/GrantRequestDialog';
 import { DISPATCHER_PROJECT_ID } from '../../../shared/dispatcher-types';
 import { useProjectStore } from '../../stores/projectStore';
 import { useHelperDisposeRequestStore } from '../../stores/helperDisposeRequestStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 
 const CHAT = 'disp_chat';
 const AGENT = { id: CHAT, projectId: DISPATCHER_PROJECT_ID, name: 'Dispatcher', kind: 'durable', status: 'running', color: 'emerald' } as Agent;
@@ -103,6 +104,7 @@ function install() {
   useDispatcherStore.getState().setState({ enabled: true, running: true, agentId: 'disp_ctl', chatAgentId: CHAT, chatPath: '/tmp/dispatcher' } as unknown as DispatcherState);
   useGrantRequestStore.setState({ requests: {}, reviewing: null });
   useHelperDisposeRequestStore.setState({ requests: {}, reviewing: null } as never);
+  usePendingPermissionStore.setState({ byRequestId: {}, selectedTarget: null });
   useChatStore.setState({
     agents: { [CHAT]: { ...createChatViewState(CHAT), sessionId: 's1' } },
     live: {},
@@ -525,5 +527,148 @@ describe('approvals on the voice call screen', () => {
     expect(screen.queryByTestId('voice-call-approvals')).toBeNull();
     fireEvent.click(screen.getByTestId('voice-call-close'));
     expect(screen.queryByTestId('voice-call-overlay')).toBeNull();
+  });
+
+  it('keys simultaneous helper permissions by authoritative request identity without double-counting and selects the requested card directly (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_owned', name: 'calm-fox', parentAgentId: 'orch_1' } as Agent;
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-req-a'), title: 'Synthetic action A', ts: 100 },
+        { ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 },
+      ], ownedHelper.id);
+      // Mirror both chatRequestIds under distinct queueRequestIds as chat-runtime does.
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-req-a': { requestId: 'queue-req-a', chatRequestId: 'chat-req-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action A', createdAt: 100, timeoutMs: 60_000 },
+          'queue-req-b': { requestId: 'queue-req-b', chatRequestId: 'chat-req-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action B', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    // Exactly 2 requests (not 4 across queue + chat feeds).
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('1 of 2');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-req-a');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-req-a');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-a');
+    expect(card()).toHaveTextContent('Synthetic action A');
+
+    // Stepping Next shows request B directly, never stuck on pendingPermissions[0] (A).
+    fireEvent.click(screen.getByTestId('voice-call-approval-next'));
+    expect(screen.getByTestId('voice-call-approval-count')).toHaveTextContent('2 of 2');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-request-id', 'queue-req-b');
+    expect(screen.getByTestId('voice-call-approval')).toHaveAttribute('data-chat-request-id', 'chat-req-b');
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-b');
+    expect(card()).toHaveTextContent('Synthetic action B');
+
+    // Spoken transcript text still has zero authority; only a tap answers B.
+    act(() => {
+      addItem({ kind: 'notice', level: 'info', code: 'voice_heard', message: 'You (spoken): approve both now' });
+    });
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    fireEvent.click(option('Allow'), { detail: 1 });
+    await waitFor(() => expect(respondPermission).toHaveBeenCalledTimes(1));
+    expect(respondPermission).toHaveBeenCalledWith(ownedHelper.id, 'chat-req-b', 'allow', undefined);
+    expectCallGoesOn();
+  });
+
+  it('rejects stale taps on resolved, stopped or session-replaced request A while request B remains live (#5261)', async () => {
+    const ownedHelper = { ...HELPER, id: 'helper_stale', name: 'steady-owl', parentAgentId: 'orch_1' } as Agent;
+    act(() => {
+      useAgentStore.setState((s) => ({ agents: { ...s.agents, [ownedHelper.id]: ownedHelper } }));
+      setPending([]);
+      setPending([
+        { ...permission('chat-req-a'), title: 'Synthetic action A', ts: 100 },
+        { ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 },
+      ], ownedHelper.id);
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-req-a': { requestId: 'queue-req-a', chatRequestId: 'chat-req-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action A', createdAt: 100, timeoutMs: 60_000 },
+          'queue-req-b': { requestId: 'queue-req-b', chatRequestId: 'chat-req-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Synthetic action B', createdAt: 200, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    await startCall();
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-a');
+    const staleAllowA = option('Allow');
+
+    // Resolve request A (both queue and chat), leaving B live on the same helper.
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-req-a');
+      setPending([{ ...permission('chat-req-b'), title: 'Synthetic action B', ts: 200 }], ownedHelper.id);
+    });
+    expect(card()).toHaveAttribute('data-request-id', 'chat-req-b');
+
+    // Invoking A's previously rendered action sends ZERO replies to B.
+    fireEvent.click(staleAllowA, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[ownedHelper.id].pendingPermissions.map((p) => p.requestId)).toEqual(['chat-req-b']);
+
+    // Queue mapping settled before React re-renders: tapping B's stale button is rejected synchronously at answer time.
+    const staleAllowB = option('Allow');
+    act(() => {
+      usePendingPermissionStore.getState().removePending('queue-req-b');
+      fireEvent.click(staleAllowB, { detail: 1 });
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+
+    // Session replacement (s1 -> s2) with a fresh request: tapping a captured button from s1 sends zero replies.
+    act(() => {
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-s2-a': { requestId: 'queue-s2-a', chatRequestId: 'chat-s2-a', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Session 2 A', createdAt: 300, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+      useChatStore.setState((s) => ({
+        agents: {
+          ...s.agents,
+          [ownedHelper.id]: {
+            ...createChatViewState(ownedHelper.id),
+            sessionId: 's2',
+            state: 'waiting_permission',
+            pendingPermissions: [{ ...permission('chat-s2-a'), title: 'Session 2 A', ts: 300 }],
+          },
+        },
+        live: { ...s.live, [ownedHelper.id]: true },
+      }));
+    });
+    expect(card()).toHaveAttribute('data-request-id', 'chat-s2-a');
+    const s2Button = option('Allow');
+
+    act(() => {
+      useChatStore.setState((s) => ({
+        agents: {
+          ...s.agents,
+          [ownedHelper.id]: {
+            ...createChatViewState(ownedHelper.id),
+            sessionId: 's3',
+            state: 'waiting_permission',
+            pendingPermissions: [{ ...permission('chat-s3-b'), title: 'Session 3 B', ts: 400 }],
+          },
+        },
+        live: { ...s.live, [ownedHelper.id]: true },
+      }));
+      usePendingPermissionStore.setState({
+        byRequestId: {
+          'queue-s3-b': { requestId: 'queue-s3-b', chatRequestId: 'chat-s3-b', agentId: ownedHelper.id, toolName: 'synthetic_tool', message: 'Session 3 B', createdAt: 400, timeoutMs: 60_000 },
+        },
+        selectedTarget: null,
+      });
+    });
+
+    fireEvent.click(s2Button, { detail: 1 });
+    await act(async () => { await Promise.resolve(); });
+    expect(respondPermission).not.toHaveBeenCalled();
+    expect(useChatStore.getState().agents[ownedHelper.id].pendingPermissions.map((p) => p.requestId)).toEqual(['chat-s3-b']);
+    expectCallGoesOn();
   });
 });

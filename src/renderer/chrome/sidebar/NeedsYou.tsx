@@ -13,11 +13,12 @@ import { StatusDot } from '../../features/agents/agent-status';
  * Pinned list of agents waiting on the user (docs/chrome-redesign-spec.md §2).
  * Hidden when empty. Each row gets a second line saying what is being asked.
  */
-export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onReview }: {
+export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onSelectItem, onReview }: {
   items: NeedsAttentionItem[];
   projectNames: Record<string, string>;
   activeAgentId: string | null;
-  onSelect: (agent: Agent) => void;
+  onSelect?: (agent: Agent) => void;
+  onSelectItem?: (item: NeedsAttentionItem) => void;
   onReview?: () => void;
 }) {
   const dispatcherOpen = useUIStore((s) => s.dispatcherOpen);
@@ -39,7 +40,7 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
       </div>
       <div className="flex flex-col gap-px px-1.5">
         {items.map((item) => {
-          const { agent, reason, message, hostLabel, requestId } = item;
+          const { agent, reason, message, hostLabel, requestId, chatRequestId } = item;
           const active = agent.id === activeAgentId;
           const waiting = isWaitingReason(reason);
           return (
@@ -48,11 +49,14 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
               type="button"
               data-testid={`needs-you-row-${agent.id}`}
               data-agent-id={agent.id}
+              data-reason={reason}
               data-request-id={requestId}
+              data-chat-request-id={chatRequestId}
               onClick={() => {
                 const card = isDispatcherAgent(agent) && reason === 'grant_request' && message.startsWith('Waiting on ') ? document.querySelector<HTMLElement>('[data-testid="needs-you"] [data-testid="dispatcher-remote-approval"], [data-testid="needs-you"] [data-testid="host-only-approval"]') : null;
                 if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus(); }
-                else onSelect(agent);
+                else if (onSelectItem) onSelectItem(item);
+                else onSelect?.(agent);
               }}
               className={`w-full flex items-start gap-2 px-2 py-1.5 rounded-md text-left cursor-pointer ${active ? 'bg-surface-0' : 'hover:bg-surface-0/60'}`}
             >
@@ -90,9 +94,10 @@ export function NeedsYou({ items, projectNames, activeAgentId, onSelect, onRevie
  * sidebar, so blocked agents stay visible (spec §2). Clicking it opens the
  * first waiting agent.
  */
-export function NeedsYouStrip({ items, onSelect, onReview }: {
+export function NeedsYouStrip({ items, onSelect, onSelectItem, onReview }: {
   items: NeedsAttentionItem[];
-  onSelect: (agent: Agent) => void;
+  onSelect?: (agent: Agent) => void;
+  onSelectItem?: (item: NeedsAttentionItem) => void;
   onReview?: () => void;
 }) {
   if (items.length === 0) return null;
@@ -100,7 +105,7 @@ export function NeedsYouStrip({ items, onSelect, onReview }: {
     <div data-testid="needs-you-strip" className="flex-shrink-0 mx-2 mb-2 h-[30px] flex items-center gap-2 px-2 rounded-md border border-surface-0">
       <button
         type="button"
-        onClick={() => onSelect(items[0].agent)}
+        onClick={() => (onSelectItem ? onSelectItem(items[0]) : onSelect?.(items[0].agent))}
         className="min-w-0 flex-1 h-full flex items-center gap-2 text-left cursor-pointer"
       >
         <StatusDot dot="needs" />

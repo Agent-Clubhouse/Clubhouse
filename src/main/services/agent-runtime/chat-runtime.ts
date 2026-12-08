@@ -200,6 +200,7 @@ type QueueDropReason = 'removed' | 'clearContext' | 'session_close' | 'replace' 
 
 interface PendingPermission {
   chatRequestId: string;
+  turnId?: string;
   options: PermissionOption[];
   queueRequestId?: string;
   settled: boolean;
@@ -633,7 +634,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         await this.offerQuestion(draft.data);
         break;
       case 'permission_request':
-        this.recordPermissionRequest(draft.data);
+        this.recordPermissionRequest(draft.data, draft.turnId ?? this.turnId);
         break;
       case 'session_info':
         if (draft.data.capabilities && this.capabilities) {
@@ -660,12 +661,20 @@ export class ChatAgentRuntime implements AgentRuntime {
           submissions.active = undefined;
           if (!submissions.inFlight) submissions.observed.clear();
         }
+        // Only retire permissions explicitly proven to belong to this ended turn; preserve all other active prompts (#5261).
+        if (draft.turnId !== undefined) {
+          for (const [id, pending] of [...this.permissions.entries()]) {
+            if (!pending.settled && pending.turnId !== undefined && pending.turnId === draft.turnId) {
+              this.settlePermission(id, 'ask', 'turn ended');
+            }
+          }
+        }
         this.turnTrace = undefined;
         this.turnId = undefined;
         this.turnStartedAt = null;
         this.inFlightTools.clear();
         this.armHeldWarning();
-        await this.setState('idle');
+        await this.setState([...this.permissions.values()].some((p) => !p.settled) ? 'waiting_permission' : 'idle');
         await this.drainQueue();
         if (this.state === 'idle') this.armIdleTimer();
         break;
@@ -1679,8 +1688,15 @@ export class ChatAgentRuntime implements AgentRuntime {
       .map((r) => ({ ...r, options: r.options.map((o) => ({ ...o })) }));
   }
 
-  private recordPermissionRequest(data: ChatEventDataMap['permission_request']): void {
-    if (!this.permissions.has(data.requestId)) this.permissions.set(data.requestId, { chatRequestId: data.requestId, options: data.options, settled: false });
+  private recordPermissionRequest(data: ChatEventDataMap['permission_request'], turnId?: string): void {
+    if (!this.permissions.has(data.requestId)) {
+      this.permissions.set(data.requestId, {
+        chatRequestId: data.requestId,
+        ...(turnId !== undefined && { turnId }),
+        options: data.options,
+        settled: false,
+      });
+    }
     this.permissionRequests.set(data.requestId, {
       provider: this.opts.provider,
       cwd: this.opts.cwd,
@@ -2009,12 +2025,13 @@ export class ChatAgentRuntime implements AgentRuntime {
     this.permissions.set(chatRequestId, pending);
     const input = rawInput && typeof rawInput === 'object' ? (rawInput as Record<string, unknown>) : undefined;
     const { requestId, decision } = permissionQueue.createPermission(
-      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason,
+      this.agentId, toolName, input, title, CHAT_PERMISSION_QUEUE_TIMEOUT_MS, reason, chatRequestId,
     );
     pending.queueRequestId = requestId;
     // The desktop prompt is driven by these broadcasts, as for hook-driven requests.
     broadcastToAllWindows(IPC.AGENT.PERMISSION_PENDING, this.agentId, {
       requestId,
+      chatRequestId,
       agentId: this.agentId,
       toolName,
       toolInput: input,

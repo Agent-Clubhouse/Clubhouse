@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { InspectorScribeDetail } from '../../../shared/dispatcher-inspector';
-import { createChatViewState } from '../../stores/chatStore';
+import { createChatViewState, useAnswering } from '../../stores/chatStore';
+import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
 import { useOrchestratorStore } from '../../stores/orchestratorStore';
 import { ChatStream } from '../agents/chat/ChatStream';
 import { formatWhen } from '../agents/chat/MessageBlocks';
-import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory } from '../agents/chat/useChatSession';
+import { CHAT_TRANSCRIPT_TAIL, useChatActions, useChatLoading, useChatState, useChatTranscript, useEarlierHistory, type ChatActions } from '../agents/chat/useChatSession';
 import { PermissionCard } from '../agents/chat/ApprovalDock';
+import { ApprovalAgentContext, InlineApprovalContext } from '../agents/chat/InlineApproval';
+import { commandForRequest, diffsForRequest, planForRequest } from '../agents/chat/view-model';
 import { useDispatcherHelpers } from './dispatcherHelpers';
 import { helperStatusLine } from '../../../shared/helper-ownership';
 import { activeRunSince, startedFreshNotice } from './work-conversation';
@@ -332,7 +335,82 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
   const runList = state.runs;
   const runs = useMemo(() => ({ list: runList, activeSince }), [runList, activeSince]);
   const name = helper?.name ?? agentId;
-  const permission = state.pendingPermissions[0];
+
+  const pending = state.pendingPermissions;
+  const [selectedRequest, selectRequest] = useState<string | null>(null);
+  const selectedPermissionTarget = usePendingPermissionStore((s) => s.selectedTarget);
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
+  const answerLocks = useRef(new Map<string, symbol>());
+  const currentSession = useRef({ agentId, sessionId: state.sessionId });
+  currentSession.current = { agentId, sessionId: state.sessionId };
+  const pendingIds = useRef(new Set<string>());
+  pendingIds.current = new Set(pending.map((p) => p.requestId));
+
+  useEffect(() => {
+    answerLocks.current.clear();
+    setAnswered(new Set());
+    selectRequest(null);
+  }, [agentId, state.sessionId]);
+
+  useEffect(() => {
+    if (!selectedPermissionTarget || selectedPermissionTarget.agentId !== agentId) return;
+    const targetId = selectedPermissionTarget.chatRequestId ?? selectedPermissionTarget.requestId;
+    if (targetId && pending.some((p) => p.requestId === targetId)) {
+      selectRequest(targetId);
+    }
+  }, [selectedPermissionTarget, agentId, pending]);
+
+  useEffect(() => {
+    const ids = new Set(pending.map((p) => p.requestId));
+    for (const id of answerLocks.current.keys()) if (!ids.has(id)) answerLocks.current.delete(id);
+    setAnswered((previous) => (previous.size && [...previous].some((id) => !ids.has(id))
+      ? new Set([...previous].filter((id) => ids.has(id))) : previous));
+  }, [pending]);
+
+  const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequest));
+  const permission = pending[selectedIndex];
+  const permissionBusy = useAnswering(agentId, permission?.requestId ?? '') || answered.has(permission?.requestId ?? '');
+
+  const respondPermission: ChatActions['respondPermission'] = async (id, ...response) => {
+    const current = currentSession.current;
+    if (current.agentId !== agentId || current.sessionId !== state.sessionId
+      || actions.isSessionCurrent?.(state.sessionId) === false
+      || actions.isRequestCurrent?.(state.sessionId, id, 'permission') === false
+      || !pendingIds.current.has(id) || answerLocks.current.has(id)) return false;
+    const token = Symbol();
+    answerLocks.current.set(id, token);
+    setAnswered(new Set(answerLocks.current.keys()));
+    let ok = false;
+    try { ok = await actions.respondPermission(id, ...response); return ok; }
+    finally {
+      if (!ok && answerLocks.current.get(id) === token) {
+        answerLocks.current.delete(id);
+        setAnswered(new Set(answerLocks.current.keys()));
+      }
+    }
+  };
+
+  const inlineApproval = (requestId: string, busy: boolean, itemSessionId?: string) => {
+    if (itemSessionId && itemSessionId !== state.sessionId) return null;
+    const p = pending.find((r) => r.requestId === requestId);
+    if (!p) return null;
+    return (
+      <PermissionCard
+        autoFocus={false}
+        busy={busy || answered.has(requestId)}
+        key={p.requestId}
+        request={p}
+        queueSize={1}
+        agentName={name}
+        extras={state.capabilities?.permissionExtras}
+        plan={planForRequest(state.items, p)}
+        diffs={diffsForRequest(state.items, p)}
+        command={commandForRequest(state.items, p)}
+        onRespond={respondPermission}
+      />
+    );
+  };
+
   return (
     <div className="h-full flex flex-col bg-ctp-base" data-testid="dispatcher-helper-view" data-agent-id={agentId}>
       <div className="flex-shrink-0 px-7 py-2 flex flex-col gap-0.5 text-xs text-ctp-overlay1 border-b border-surface-0">
@@ -342,6 +420,8 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
         {helper?.task && <p className="truncate" title={helper.task} data-testid="dispatcher-helper-view-task">{helper.task}</p>}
       </div>
       <div className="flex-1 min-h-0 flex flex-col">
+        <ApprovalAgentContext.Provider value={agentId}>
+        <InlineApprovalContext.Provider value={inlineApproval}>
         <ChatStream
           state={state}
           agentName={name}
@@ -350,16 +430,29 @@ export function DispatcherHelperView({ agentId }: { agentId: string }) {
           runs={runs}
           onShowEarlier={earlier.partial ? earlier.loadAll : undefined}
         />
+        </InlineApprovalContext.Provider>
+        </ApprovalAgentContext.Provider>
       </div>
       {permission && (
-        <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0" data-testid="dispatcher-helper-permission">
+        <div className="flex-shrink-0 px-7 py-2 border-t border-surface-0 flex flex-col gap-1.5" data-testid="dispatcher-helper-permission">
+          {pending.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ctp-subtext0" data-testid="dispatcher-helper-permission-nav">
+              <span role="status">{pending.length} pending; showing {selectedIndex + 1} of {pending.length}</span>
+              <button type="button" disabled={selectedIndex === 0} onClick={() => selectRequest(pending[selectedIndex - 1].requestId)}>Previous request</button>
+              <button type="button" disabled={selectedIndex === pending.length - 1} onClick={() => selectRequest(pending[selectedIndex + 1].requestId)}>Next request</button>
+            </div>
+          )}
           <PermissionCard
             key={permission.requestId}
             request={permission}
-            queueSize={state.pendingPermissions.length}
+            queueSize={1}
             agentName={name}
             extras={state.capabilities?.permissionExtras}
-            onRespond={actions.respondPermission}
+            plan={planForRequest(state.items, permission)}
+            diffs={diffsForRequest(state.items, permission)}
+            command={commandForRequest(state.items, permission)}
+            busy={permissionBusy}
+            onRespond={respondPermission}
             autoFocus={false}
           />
         </div>

@@ -25,6 +25,8 @@ export interface NeedsAttentionItem {
   at: number;
   /** Authoritative request id when backed by a concrete CLI permission request (#5261). */
   requestId?: string;
+  /** Linked chat permission_request id when mirrored from a chat runtime (#5261). */
+  chatRequestId?: string;
   /** True when the item represents a local Dispatcher controller helper (routes to DispatcherHelperView). */
   controllerHelper?: boolean;
   /** The satellite the agent runs on; absent for the local host. */
@@ -35,6 +37,8 @@ export interface NeedsAttentionItem {
 /** Concrete live CLI permission record used to key Needs you entries by `(host, agentId, requestId)` (#5261). */
 export interface PendingPermissionAttention {
   requestId: string;
+  /** Linked chat permission_request id when mirrored from a chat runtime (#5261). */
+  chatRequestId?: string;
   agentId: string;
   toolName: string;
   message?: string;
@@ -42,13 +46,14 @@ export interface PendingPermissionAttention {
 }
 
 /**
- * Canonical identity key for a Needs you item: `(host, agentId, requestId)`
+ * Canonical identity key for a Needs you item: `(host, agentId, chatRequestId ?? requestId)`
  * when backed by a concrete permission request, else `(host, agentId, reason)`.
  */
-export function needsAttentionKey(item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId'>): string {
+export function needsAttentionKey(item: Pick<NeedsAttentionItem, 'agent' | 'hostId' | 'reason' | 'requestId' | 'chatRequestId'>): string {
   const host = item.hostId ?? 'local';
-  return item.requestId
-    ? `${host}::${item.agent.id}::req::${item.requestId}`
+  const canonicalReq = item.chatRequestId ?? item.requestId;
+  return canonicalReq
+    ? `${host}::${item.agent.id}::req::${canonicalReq}`
     : `${host}::${item.agent.id}::${item.reason}`;
 }
 
@@ -99,6 +104,7 @@ export function selectNeedsAttention(
 ): NeedsAttentionItem[] {
   const permsByAgent = new Map<string, PendingPermissionAttention[]>();
   const seenRequestIds = new Map<string, Set<string>>();
+  const seenChatRequestIds = new Map<string, Set<string>>();
   for (const p of pendingPermissions) {
     if (!p.requestId || !p.agentId) continue;
     // Provider question tools (e.g. AskUserQuestion) are not human-only CLI approvals.
@@ -108,8 +114,14 @@ export function selectNeedsAttention(
       seen = new Set();
       seenRequestIds.set(p.agentId, seen);
     }
-    if (seen.has(p.requestId)) continue;
+    let seenChat = seenChatRequestIds.get(p.agentId);
+    if (!seenChat) {
+      seenChat = new Set();
+      seenChatRequestIds.set(p.agentId, seenChat);
+    }
+    if (seen.has(p.requestId) || (p.chatRequestId && seenChat.has(p.chatRequestId))) continue;
     seen.add(p.requestId);
+    if (p.chatRequestId) seenChat.add(p.chatRequestId);
     let list = permsByAgent.get(p.agentId);
     if (!list) {
       list = [];
@@ -125,20 +137,27 @@ export function selectNeedsAttention(
     const at = d?.timestamp ?? 0;
     // Helper ownership: an agent with a parent routes questions, tool errors,
     // terminal waits and crashes to its owner via shoulder taps (#5183), while
-    // human-only CLI approvals surface in Needs you while the helper runs (#5261).
+    // human-only CLI approvals surface in Needs you only when backed by a live
+    // authoritative request record (never status-only ghosts) (#5261).
     const owned = !!agent.parentAgentId;
     const agentPerms = agent.status === 'running' ? (permsByAgent.get(agent.id) ?? []) : [];
-    const helperCliPermission = d?.state === 'needs_permission' && !isQuestionStatus(d) && agent.status === 'running';
     if (!owned && isQuestionStatus(d)) {
       items.push({ agent, at, reason: 'question', message: 'Has a question for you' });
     } else if (!owned && d?.state === 'waiting_input' && agent.status === 'running') {
       items.push({ agent, at, reason: 'terminal_input', message: `Waiting for input in terminal · ${d.message}` });
     } else if (agentPerms.length > 0) {
       for (const perm of agentPerms) {
-        items.push({ agent, at: perm.createdAt, reason: 'permission', requestId: perm.requestId, message: permissionRequestMessage(perm) });
+        items.push({
+          agent,
+          at: perm.createdAt,
+          reason: 'permission',
+          requestId: perm.requestId,
+          ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
+          message: permissionRequestMessage(perm),
+        });
       }
-    } else if (owned ? helperCliPermission : d?.state === 'needs_permission') {
-      items.push({ agent, at, reason: 'permission', message: permissionMessage(d!) });
+    } else if (!owned && d?.state === 'needs_permission') {
+      items.push({ agent, at, reason: 'permission', message: permissionMessage(d) });
     } else if (!owned && d?.state === 'tool_error') {
       // Named as a failure, never just the tool, so it isn't read as a permission prompt.
       const message = d.toolName ? `Tool call failed (${shortToolName(d.toolName)})` : d.message || 'Tool call failed';

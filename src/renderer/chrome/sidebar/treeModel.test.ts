@@ -25,10 +25,11 @@ describe('agentDot', () => {
 });
 
 describe('selectNeedsAttention', () => {
-  it('keeps helper questions, errors and terminal waits with their owner while surfacing helper CLI permissions (#5183, #5261)', () => {
+  it('keeps helper questions, errors, status-only ghosts and terminal waits out while surfacing concrete helper CLI permissions once (#5183, #5261)', () => {
     const agents = {
       hq: agent('hq', { parentAgentId: 'lead' }),
       hp: agent('hp', { parentAgentId: 'lead' }),
+      hghost: agent('hghost', { parentAgentId: 'lead' }),
       hs: agent('hs', { parentAgentId: 'lead', status: 'sleeping' }),
       ht: agent('ht', { parentAgentId: 'lead' }),
       he: agent('he', { parentAgentId: 'lead', status: 'error', errorMessage: 'crashed' }),
@@ -38,16 +39,27 @@ describe('selectNeedsAttention', () => {
     };
     const detailed: Record<string, AgentDetailedStatus> = {
       hq: detail('needs_permission', 'Has a question', 1),
-      hp: detail('needs_permission', 'Wants to run: npm test', 2),
+      hp: detail('needs_permission', 'Wants to run: synthetic_cmd', 2),
+      hghost: detail('needs_permission', 'Status-only ghost without live request', 2.2),
       hs: detail('needs_permission', 'Stale permission after stop', 2.5),
       ht: detail('tool_error', 'Bash failed', 3),
       hi: detail('waiting_input', 'Continue?', 4),
       lead: detail('needs_permission', 'Wants to run: rm', 5),
       disp: detail('needs_permission', 'Has a question', 6),
     };
-    const items = selectNeedsAttention(agents, detailed, new Set(['p1', DISPATCHER_PROJECT_ID]));
-    // Helper CLI permissions surface while running; questions, tool errors, terminal waits, errors and sleeping helpers do not.
-    expect(items.map((i) => [i.agent.id, i.reason])).toEqual([['hp', 'permission'], ['lead', 'permission'], ['disp', 'question']]);
+    const pending = [
+      { requestId: 'queue-hp-1', chatRequestId: 'chat-hp-1', agentId: 'hp', toolName: 'synthetic_tool', message: 'Wants to run: synthetic_cmd', createdAt: 2 },
+      // Second feed carrying the same chatRequestId must collapse to one entry.
+      { requestId: 'chat-hp-1', chatRequestId: 'chat-hp-1', agentId: 'hp', toolName: 'synthetic_tool', message: 'Wants to run: synthetic_cmd', createdAt: 2 },
+      { requestId: 'queue-hs-1', agentId: 'hs', toolName: 'synthetic_tool', message: 'Stale after stop', createdAt: 2.5 },
+    ];
+    const items = selectNeedsAttention(agents, detailed, new Set(['p1', DISPATCHER_PROJECT_ID]), {}, {}, {}, pending);
+    // Concrete running helper CLI permissions surface once; status-only ghosts, questions, tool errors, terminal waits, errors and sleeping helpers do not.
+    expect(items.map((i) => [i.agent.id, i.reason, i.requestId, i.chatRequestId])).toEqual([
+      ['hp', 'permission', 'queue-hp-1', 'chat-hp-1'],
+      ['lead', 'permission', undefined, undefined],
+      ['disp', 'question', undefined, undefined],
+    ]);
   });
 
   it('still lists the person\'s own gates for a helper: a dispose or grant request', () => {

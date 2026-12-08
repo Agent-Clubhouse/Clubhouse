@@ -53,7 +53,9 @@ interface Props {
 export function DurablePermissionPrompt({ agentId }: Props) {
   const computerName = useRemoteComputerName(agentId);
   const byRequestId = usePendingPermissionStore((s) => s.byRequestId);
+  const selectedTarget = usePendingPermissionStore((s) => s.selectedTarget);
   const resolve = usePendingPermissionStore((s) => s.resolve);
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -64,7 +66,19 @@ export function DurablePermissionPrompt({ agentId }: Props) {
     () => selectPendingForAgent({ byRequestId }, agentId),
     [byRequestId, agentId],
   );
-  const permission = pending[0];
+  useEffect(() => {
+    setSelectedRequestId(null);
+  }, [agentId]);
+  useEffect(() => {
+    if (!selectedTarget || selectedTarget.agentId !== agentId) return;
+    const match = pending.find((p) =>
+      (selectedTarget.requestId && p.requestId === selectedTarget.requestId)
+      || (selectedTarget.chatRequestId && p.chatRequestId === selectedTarget.chatRequestId),
+    );
+    if (match) setSelectedRequestId(match.requestId);
+  }, [selectedTarget, agentId, pending]);
+  const selectedIndex = Math.max(0, pending.findIndex((p) => p.requestId === selectedRequestId));
+  const permission = pending[selectedIndex];
 
   const needsFullReview = isRemoteAgentId(agentId) && !!permission?.toolInputTruncated;
   useEffect(() => {
@@ -98,6 +112,12 @@ export function DurablePermissionPrompt({ agentId }: Props) {
 
   const handleDecision = useCallback(async (decision: 'allow' | 'deny') => {
     if (!permission || busy || decision === 'allow' && needsFullReview && !reviewed) return;
+    // Verify the authoritative queue record still belongs to this agent at answer time (#5261).
+    const live = usePendingPermissionStore.getState().byRequestId[permission.requestId];
+    if (!live || live.agentId !== agentId) {
+      setError(explainRejection(!live ? 'not_found' : 'agent_mismatch'));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -130,6 +150,7 @@ export function DurablePermissionPrompt({ agentId }: Props) {
 
   return (
     <div
+      key={permission.requestId}
       className="absolute bottom-2 left-2 right-2 z-raised rounded-lg border border-ctp-yellow/40 bg-surface-0/95 shadow-lg backdrop-blur-sm overflow-hidden"
       data-testid="durable-permission-prompt"
       data-request-id={permission.requestId}
@@ -163,9 +184,27 @@ export function DurablePermissionPrompt({ agentId }: Props) {
           <p className="text-xs text-ctp-subtext0 mb-1.5" data-testid="permission-prompt-error">{error}</p>
         )}
         {pending.length > 1 && (
-          <p className="text-xs text-ctp-overlay0 mb-1.5" data-testid="permission-queue-count">
-            {pending.length - 1} more request{pending.length - 1 === 1 ? '' : 's'} waiting
-          </p>
+          <div className="flex items-center gap-2 text-xs text-ctp-overlay0 mb-1.5">
+            <p data-testid="permission-queue-count">
+              {pending.length - 1} more request{pending.length - 1 === 1 ? '' : 's'} waiting
+            </p>
+            <button
+              type="button"
+              disabled={selectedIndex === 0}
+              onClick={() => setSelectedRequestId(pending[selectedIndex - 1].requestId)}
+              className="underline disabled:opacity-40"
+            >
+              Previous request
+            </button>
+            <button
+              type="button"
+              disabled={selectedIndex === pending.length - 1}
+              onClick={() => setSelectedRequestId(pending[selectedIndex + 1].requestId)}
+              className="underline disabled:opacity-40"
+            >
+              Next request
+            </button>
+          </div>
         )}
 
         <div className="flex items-center justify-end gap-2">

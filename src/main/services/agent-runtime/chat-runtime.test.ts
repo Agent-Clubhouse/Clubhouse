@@ -3222,3 +3222,64 @@ describe('ChatAgentRuntime.getPendingSnapshot (#4765)', () => {
     }
   });
 });
+
+describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#5261)', () => {
+  it('links queueRequestId to chatRequestId in permissionQueue and PERMISSION_PENDING, and retires only turn-owned prompts on turn_ended', async () => {
+    const driver = new FakeChatDriver();
+    const { runtime } = makeRuntime(driver);
+    await runtime.start();
+    try {
+      // Out-of-turn active prompt (no turnId) must survive a later turn ending.
+      driver.last.emit({
+        type: 'permission_request',
+        data: {
+          requestId: 'chat-req-out',
+          title: 'Synthetic out-of-turn action',
+          toolName: 'synthetic_tool',
+          options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+        },
+      });
+      await flush();
+
+      // Turn-scoped prompt in turn t1.
+      driver.last.emit({ type: 'turn_started', turnId: 't1', data: { trigger: 'prompt' } });
+      driver.last.emit({
+        type: 'permission_request',
+        turnId: 't1',
+        data: {
+          requestId: 'chat-req-t1',
+          title: 'Synthetic turn action',
+          toolName: 'synthetic_tool',
+          options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+        },
+      });
+      await flush();
+
+      const queued = permissionQueue.listPendingForAgent('agent-1');
+      expect(queued).toHaveLength(2);
+      const outEntry = queued.find((p) => p.chatRequestId === 'chat-req-out');
+      const t1Entry = queued.find((p) => p.chatRequestId === 'chat-req-t1');
+      expect(outEntry).toBeDefined();
+      expect(t1Entry).toBeDefined();
+      expect(outEntry!.requestId).not.toBe('chat-req-out');
+      expect(t1Entry!.requestId).not.toBe('chat-req-t1');
+
+      const pendingBroadcasts = broadcasts.calls.filter(([channel]) => channel === 'agent:permission-pending');
+      expect(pendingBroadcasts.some(([, id, payload]) => id === 'agent-1'
+        && (payload as { requestId?: string; chatRequestId?: string }).requestId === t1Entry!.requestId
+        && (payload as { chatRequestId?: string }).chatRequestId === 'chat-req-t1')).toBe(true);
+
+      // Ending turn t1 retires ONLY chat-req-t1; chat-req-out stays live and runtime stays waiting_permission.
+      driver.last.emit({ type: 'turn_ended', turnId: 't1', data: { stopReason: 'cancelled' } });
+      await flush();
+
+      const remaining = permissionQueue.listPendingForAgent('agent-1');
+      expect(remaining.map((p) => p.chatRequestId)).toEqual(['chat-req-out']);
+      expect(runtime.getPendingPermissionOptions('chat-req-t1')).toBeUndefined();
+      expect(runtime.getPendingPermissionOptions('chat-req-out')).toHaveLength(1);
+      expect(runtime.getState()).toBe('waiting_permission');
+    } finally {
+      await runtime.stop();
+    }
+  });
+});

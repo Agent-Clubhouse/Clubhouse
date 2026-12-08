@@ -12,9 +12,19 @@ import { isRemoteAgentId, parseNamespacedId, satellitePrefix } from './remotePro
  * back to 'ask', and re-prompted immediately — the agent looked hung. This
  * store is the renderer half of the desktop-local approve/deny path.
  */
+/** Targeted permission selection when navigating from Needs you (#5261). */
+export interface PermissionSelectionTarget {
+  agentId: string;
+  requestId?: string;
+  chatRequestId?: string;
+  nonce: number;
+}
+
 interface PendingPermissionState {
   /** requestId → request. */
   byRequestId: Record<string, PendingPermissionInfo>;
+  /** Last request explicitly targeted from Needs you so views open that exact prompt (#5261). */
+  selectedTarget: PermissionSelectionTarget | null;
 
   /** Seed from the main process (window reload, agent view mount). */
   hydrate: (permissions: PendingPermissionInfo[]) => void;
@@ -25,6 +35,8 @@ interface PendingPermissionState {
   removePending: (requestId: string) => void;
   /** Drop everything for an agent (e.g. the agent stopped). */
   clearForAgent: (agentId: string) => void;
+  /** Record the exact permission request chosen in Needs you. */
+  selectTarget: (target: Omit<PermissionSelectionTarget, 'nonce'> | null) => void;
   /** Send a decision to the main process; removes the request on success. */
   resolve: (
     agentId: string,
@@ -52,6 +64,13 @@ export function selectPendingForAgent(
 
 export const usePendingPermissionStore = create<PendingPermissionState>((set, get) => ({
   byRequestId: {},
+  selectedTarget: null,
+
+  selectTarget: (target) => {
+    set((s) => ({
+      selectedTarget: target ? { ...target, nonce: (s.selectedTarget?.nonce ?? 0) + 1 } : null,
+    }));
+  },
 
   hydrate: (permissions) => {
     set({
@@ -102,7 +121,11 @@ export const usePendingPermissionStore = create<PendingPermissionState>((set, ge
   resolve: async (agentId, requestId, decision, reviewedDigest) => {
     const remote = parseNamespacedId(agentId);
     const request = parseNamespacedId(requestId);
-    if (remote && request?.satelliteId !== remote.satelliteId) throw new Error('That request belongs to a different computer.');
+    if (remote ? request?.satelliteId !== remote.satelliteId : !!request) throw new Error('That request belongs to a different computer.');
+    // Verify the authoritative pending mapping at answer time so stale clicks after resolve/stop never send a reply (#5261).
+    const pending = get().byRequestId[requestId];
+    if (!pending) return { status: 'rejected', reason: 'not_found' };
+    if (pending.agentId !== agentId) return { status: 'rejected', reason: 'agent_mismatch' };
     const outcome = remote
       ? reviewedDigest
         ? await window.clubhouse.annexClient.respondPermission(remote.satelliteId, remote.agentId, request.agentId, decision, reviewedDigest)

@@ -142,6 +142,9 @@ interface RemoteProjectStoreState {
   /** Drop stale remote CLI permission statuses on disconnect while keeping unrelated attention rows (#5261). */
   clearRemotePermissionStatuses: (satelliteId: string) => void;
 
+  /** Drop a single remote agent's stale CLI permission status when its last permission settles (#5261). */
+  clearRemotePermissionStatusForAgent: (satelliteId: string, agentId: string) => void;
+
   /** Upsert a remote agent (add if new, update run state if exists). */
   upsertRemoteAgent: (satelliteId: string, agent: Partial<Agent> & { id: string }) => void;
 
@@ -639,6 +642,16 @@ export const useRemoteProjectStore = create<RemoteProjectStoreState>((set, get) 
         nextStatuses[id] = detail;
       }
       return changed ? { remoteAgentDetailedStatus: nextStatuses } : state;
+    });
+  },
+
+  clearRemotePermissionStatusForAgent: (satelliteId, agentId) => {
+    const nsId = namespacedAgentId(satelliteId, agentId);
+    set((state) => {
+      const detail = state.remoteAgentDetailedStatus[nsId];
+      if (!detail || detail.state !== 'needs_permission' || isQuestionStatus(detail)) return state;
+      const { [nsId]: _removed, ...rest } = state.remoteAgentDetailedStatus;
+      return { remoteAgentDetailedStatus: rest };
     });
   },
 

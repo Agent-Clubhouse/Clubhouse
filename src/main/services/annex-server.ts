@@ -12595,6 +12595,7 @@ function startServer(strict = false): Promise<void> {
   const offPermissionRequest = permissionQueue.onPermissionRequest((permission) => {
     broadcastAndBuffer('permission:request', {
       requestId: permission.requestId,
+      ...(permission.chatRequestId && { chatRequestId: permission.chatRequestId }),
       agentId: permission.agentId,
       toolName: permission.toolName,
       toolInput: permission.toolInput,

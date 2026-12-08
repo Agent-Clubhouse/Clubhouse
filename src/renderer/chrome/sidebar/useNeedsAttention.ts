@@ -15,6 +15,7 @@ import { isQuestionStatus } from '../../../shared/chat-agent-status';
 import { useAgentStore } from '../../stores/agentStore';
 import { useProjectStore } from '../../stores/projectStore';
 import { usePendingPermissionStore } from '../../stores/pendingPermissionStore';
+import { useLiveChatPendingPermissions } from '../../stores/chatStore';
 import { isRemoteAgentId } from '../../stores/remoteProjectStore';
 import { useHelperDisposeRequestStore, describeHelperDispose } from '../../stores/helperDisposeRequestStore';
 import { useHelperStartRequestStore, startRequestsByOrchestrator, describeHelperStarts } from '../../stores/helperStartRequestStore';
@@ -69,10 +70,40 @@ export function useLocalNeedsAttention(
     return out;
   }, [pendingGrants, dispatcherState, followerApprovals]);
   const pendingPermissionsById = usePendingPermissionStore((s) => s.byRequestId);
-  const localPendingPermissions = useMemo<PendingPermissionAttention[]>(
-    () => Object.values(pendingPermissionsById).filter((p) => !isRemoteAgentId(p.agentId)),
-    [pendingPermissionsById],
-  );
+  const liveChatPending = useLiveChatPendingPermissions();
+  const localPendingPermissions = useMemo<PendingPermissionAttention[]>(() => {
+    const out: PendingPermissionAttention[] = [];
+    const coveredChatIds = new Map<string, Set<string>>();
+    const hasUncorrelatedQueue = new Set<string>();
+    for (const p of Object.values(pendingPermissionsById)) {
+      if (isRemoteAgentId(p.agentId)) continue;
+      out.push(p);
+      if (p.chatRequestId) {
+        let set = coveredChatIds.get(p.agentId);
+        if (!set) { set = new Set(); coveredChatIds.set(p.agentId, set); }
+        set.add(p.chatRequestId);
+      } else {
+        hasUncorrelatedQueue.add(p.agentId);
+      }
+    }
+    // Correlate live chatStore pending permissions without double-counting mirrored queue entries (#5261).
+    for (const [agentId, list] of Object.entries(liveChatPending)) {
+      if (isRemoteAgentId(agentId) || hasUncorrelatedQueue.has(agentId)) continue;
+      const covered = coveredChatIds.get(agentId);
+      for (const perm of list) {
+        if (!perm.requestId || covered?.has(perm.requestId)) continue;
+        out.push({
+          requestId: perm.requestId,
+          chatRequestId: perm.requestId,
+          agentId,
+          toolName: perm.toolName ?? perm.title,
+          message: perm.title,
+          createdAt: perm.ts,
+        });
+      }
+    }
+    return out;
+  }, [pendingPermissionsById, liveChatPending]);
   const dispatcherHelpers = useDispatcherHelpers();
   // The Dispatcher is in no project, so its synthetic id is let in on its own (#2538).
   const needsProjectIds = useMemo(
@@ -107,31 +138,26 @@ export function useLocalNeedsAttention(
         parentAgentId: dispatcherState?.agentId ?? undefined,
       } as Agent;
       const seenReq = new Set<string>();
+      const seenChat = new Set<string>();
       const helperPerms: PendingPermissionAttention[] = [];
       for (const perm of localPendingPermissions) {
-        if (perm.agentId !== helper.agentId || !perm.requestId || seenReq.has(perm.requestId)) continue;
+        if (perm.agentId !== helper.agentId || !perm.requestId) continue;
+        if (seenReq.has(perm.requestId) || (perm.chatRequestId && seenChat.has(perm.chatRequestId))) continue;
         if (isQuestionStatus({ state: 'needs_permission', toolName: perm.toolName, message: perm.message ?? '' })) continue;
         seenReq.add(perm.requestId);
+        if (perm.chatRequestId) seenChat.add(perm.chatRequestId);
         helperPerms.push(perm);
       }
-      if (helperPerms.length > 0) {
-        for (const perm of helperPerms) {
-          helperItems.push({
-            agent: syntheticAgent,
-            at: perm.createdAt,
-            reason: 'permission',
-            requestId: perm.requestId,
-            controllerHelper: true,
-            message: permissionRequestMessage(perm),
-          });
-        }
-      } else if (helper.status.state === 'waiting_permission') {
+      // Controller helpers only surface concrete live permission requests; never emit status-only ghosts from polled summaries (#5261).
+      for (const perm of helperPerms) {
         helperItems.push({
           agent: syntheticAgent,
-          at: helper.status.since ?? 0,
+          at: perm.createdAt,
           reason: 'permission',
+          requestId: perm.requestId,
+          ...(perm.chatRequestId && { chatRequestId: perm.chatRequestId }),
           controllerHelper: true,
-          message: 'Needs permission',
+          message: permissionRequestMessage(perm),
         });
       }
     }
