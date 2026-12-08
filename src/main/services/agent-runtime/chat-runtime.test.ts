@@ -411,8 +411,8 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(driver.last.sent.map((item) => item.content)).toEqual([
         [{ type: 'text', text: 'synthetic tracked remote' }], [{ type: 'text', text: notice }],
       ]);
-      expect(transcript.filter((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queuedId))
-        .map((event) => event.data.transition.status)).toEqual(['queued', 'dispatching', 'delivered']);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queuedId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
       // A dispatch acknowledgement is not a provider turn or execution receipt.
       expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
       driver.last.emit({ type: 'turn_started', turnId: 'synthetic-notice-turn', data: { trigger: 'prompt' } });
@@ -466,8 +466,8 @@ describe('generic coalesced submission ownership (#5187)', () => {
       expect(runtime.getTurnInputs('synthetic-next-remote-turn').map((input) => input.messageId)).toEqual([queued.messageId]);
       driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-next-remote-turn', data: { stopReason: 'end_turn' } });
       await flush();
-      expect(transcript.filter((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queued.messageId))
-        .map((event) => event.data.transition.status)).toEqual(['queued', 'dispatching', 'delivered']);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(queued.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
       texts.push('synthetic local input', 'synthetic next remote');
       turns.push(['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
         ['turn_started', 'synthetic-next-remote-turn'], ['turn_ended', 'synthetic-next-remote-turn']);
@@ -519,6 +519,56 @@ describe('generic coalesced submission ownership (#5187)', () => {
         [{ type: 'text', text: 'synthetic causal input awaiting start' }], [{ type: 'text', text: notice }],
       ]);
       expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+    } finally { await cleanup(); }
+  });
+
+  it('keeps a system steer on its turn and preserves awaiting causal input across the system-end drain', async () => {
+    const { driver, runtime, cleanup } = await setup();
+    try {
+      const prior = await withFederationInput({ ...remote, id: 'synthetic-prior' }, () => runtime.sendMessage('synthetic prior', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-prior-turn', data: { trigger: 'prompt' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-prior-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      const awaiting = await withFederationInput(remote, () => runtime.sendMessage('synthetic awaiting remote', { source: 'mcp' }));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      const steer = await withFederationInput({ ...remote, id: 'synthetic-system-steer' }, () => runtime.sendMessage('synthetic system steer', { source: 'mcp', delivery: 'steer' }));
+      expect(steer.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-system-steer']);
+      expect(runtime.getTurnInputs('synthetic-system-turn').map((input) => input.messageId)).toEqual([steer.messageId]);
+      const local = await runtime.sendMessage('synthetic queued local', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-local-action' } });
+      expect(local.delivery).toBe('queued');
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(3);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([local.messageId]);
+      expect(runtime.getPendingWorkDiagnostic().pendingTurnsCount).toBe(1);
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-prior', 'synthetic-remote']);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-awaiting-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-awaiting-turn').map((input) => input.messageId)).toEqual([awaiting.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-awaiting-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toHaveLength(4);
+      expect(runtime.getQueueState().queuedMessageIds).toEqual([]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(runtime.getTurnInputs('synthetic-prior-turn').map((input) => input.messageId)).toEqual([prior.messageId]);
+      expect(runtime.hasPendingWork()).toBe(false);
+      expect(transcript.flatMap((event) => event.type === 'queue_state' && event.data.transition.messageIds.includes(local.messageId)
+        ? [event.data.transition.status] : [])).toEqual(['queued', 'dispatching', 'delivered']);
+      expectDelivery(driver, ['synthetic prior', 'synthetic awaiting remote', 'synthetic system steer', 'synthetic queued local'], [
+        ['turn_started', 'synthetic-prior-turn'], ['turn_ended', 'synthetic-prior-turn'],
+        ['turn_started', 'synthetic-system-turn'], ['turn_ended', 'synthetic-system-turn'],
+        ['turn_started', 'synthetic-awaiting-turn'], ['turn_ended', 'synthetic-awaiting-turn'],
+        ['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+      ]);
     } finally { await cleanup(); }
   });
 

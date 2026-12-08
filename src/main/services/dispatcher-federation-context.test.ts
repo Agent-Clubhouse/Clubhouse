@@ -64,6 +64,39 @@ describe('runtime-delivered federation ancestry', () => {
     } finally { stopListening(); stopTracking(); }
   });
 
+  it('keeps accepted system steers separate from prior and awaiting input, with submission-scoped rollback', () => {
+    const agentId = 'synthetic-system-steer';
+    const stopTracking = startFederationTurnTracking(agentId);
+    let seq = 0;
+    const publish = (draft: ChatEventDraft, sessionId = 'synthetic-session') => publishChatEvent({
+      v: CHAT_CONTRACT_VERSION, agentId, sessionId, seq: ++seq, ts: seq, ...draft,
+    });
+    try {
+      prepareFederationInput(agentId, input('synthetic-prior'))?.accepted('prompt');
+      publish({ type: 'turn_started', turnId: 'synthetic-prior-turn', data: { trigger: 'prompt' } });
+      publish({ type: 'turn_ended', turnId: 'synthetic-prior-turn', data: { stopReason: 'end_turn' } });
+      const awaiting = prepareFederationInput(agentId, input('synthetic-awaiting'));
+      publish({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
+      awaiting?.accepted('steer'); // Delayed completion is not a new system-scoped steer.
+      expect(federationTurnInputs(agentId)).toEqual([]);
+      prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer')?.accepted('steer');
+      const refused = prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer');
+      refused?.refused();
+      const noTurn = prepareFederationInput(agentId, input('synthetic-system-steer'), 'steer');
+      noTurn?.notSubmitted();
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-system-steer')]);
+      publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } }, 'synthetic-other-session');
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-system-steer')]);
+      publish({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-prior'), input('synthetic-awaiting')]);
+      publish({ type: 'turn_started', turnId: 'synthetic-awaiting-turn', data: { trigger: 'prompt' } });
+      expect(federationTurnInputs(agentId)).toEqual([input('synthetic-awaiting')]);
+      publish({ type: 'turn_ended', turnId: 'synthetic-awaiting-turn', data: { stopReason: 'end_turn' } });
+      publish({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      expect(federationTurnInputs(agentId)).toEqual([]);
+    } finally { stopTracking(); }
+  });
+
   it('clears a system lifecycle on sleep and preserves later non-chat hook tracking', () => {
     const agentId = 'synthetic-system-sleep';
     const stopTracking = startFederationTurnTracking(agentId);
@@ -94,14 +127,15 @@ describe('runtime-delivered federation ancestry', () => {
     expect(context.inputs()).toEqual([]);
   });
 
-  it('does not promote a steer received during system work and still expires pending ancestry', () => {
+  it('expires system steers without exposing retained ancestry', () => {
     let now = 1_000;
     const context = createFederationTurnContext(() => now);
     context.prepare(input('synthetic-prior')).accepted('prompt'); context.start();
     context.startSystem();
     context.prepare({ ...input('synthetic-expiring'), expiresAt: now + 1 }, 'steer').accepted('steer');
-    expect(context.inputs()).toEqual([]);
+    expect(context.inputs()).toEqual([{ ...input('synthetic-expiring'), expiresAt: now + 1 }]);
     now += 2;
+    expect(context.inputs()).toEqual([]);
     context.endSystem();
     expect(context.inputs()).toEqual([input('synthetic-prior')]);
     context.start();
