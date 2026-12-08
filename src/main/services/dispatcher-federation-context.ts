@@ -34,8 +34,10 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let chatSession: string | undefined;
   let inputOwnershipUnknown = false;
   let currentInputOwnershipKnown = true;
-  const uncertainAncestry = new Set<symbol>();
-  let ancestryOverflow = false;
+  // A contribution's causal authority has its own captured lifetime. Expiry
+  // does not settle its execution or identify which provider turn carried it.
+  const uncertainAncestry = new Map<symbol, number>();
+  let ancestryOverflowUntil = -Infinity;
   const systemActive = new Map<symbol, FederatedRequest>();
   let activity = now();
   let started = 0;
@@ -50,24 +52,31 @@ export function createFederationTurnContext(now = () => Date.now()) {
     }
   };
   const prune = () => {
+    for (const [key, expiresAt] of uncertainAncestry) if (expiresAt <= now()) uncertainAncestry.delete(key);
+    if (ancestryOverflowUntil <= now()) ancestryOverflowUntil = -Infinity;
     for (const [key, entry] of pending) if ((entry.request.expiresAt ?? entry.at + FEDERATED_REQUEST_LIMITS.ttl) <= now()) pending.delete(key);
     for (const [key, request] of active) if ((request.expiresAt ?? Infinity) <= now()) active.delete(key);
     for (const [key, request] of systemActive) if ((request.expiresAt ?? Infinity) <= now()) systemActive.delete(key);
     if (terminal && now() - activity >= HOOK_TURN_STALE_MS) open = false;
   };
-  const uncertain = (key: symbol) => {
-    uncertainAncestry.add(key);
+  const uncertain = (key: symbol, request: FederatedRequest) => {
+    // Missing/nonfinite authority metadata cannot be repaired by a timer.
+    // The request is a private dispatch-time clone, never late caller data.
+    const deadline = Number.isFinite(request.expiresAt) ? request.expiresAt : Infinity;
+    if (deadline <= now()) return;
+    uncertainAncestry.set(key, deadline);
     if (uncertainAncestry.size > FEDERATED_REQUEST_LIMITS.queued) {
-      uncertainAncestry.delete(uncertainAncestry.values().next().value!);
-      ancestryOverflow = true;
+      const oldest = uncertainAncestry.entries().next().value!;
+      ancestryOverflowUntil = Math.max(ancestryOverflowUntil, oldest[1]);
+      uncertainAncestry.delete(oldest[0]);
     }
   };
   const ancestryKnown = () => {
     prune();
     return (open || system) && currentInputOwnershipKnown
-      || (!ancestryOverflow && uncertainAncestry.size === 0 && !(inputOwnershipUnknown && pending.size > 0));
+      || (ancestryOverflowUntil === -Infinity && uncertainAncestry.size === 0 && !(inputOwnershipUnknown && pending.size > 0));
   };
-  const clear = () => { inputOwnershipUnknown = false; currentInputOwnershipKnown = true; uncertainAncestry.clear(); ancestryOverflow = false; epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
+  const clear = () => { inputOwnershipUnknown = false; currentInputOwnershipKnown = true; uncertainAncestry.clear(); ancestryOverflowUntil = -Infinity; epoch++; chatSession = undefined; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); };
   return {
     sessionId() { return chatSession; },
     ownershipEpoch() { return epoch; },
@@ -75,7 +84,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
     ancestryKnown,
     unknownInputOwnership() {
       inputOwnershipUnknown = true;
-      for (const [key, value] of pending) if (!value.identified) uncertain(key);
+      for (const [key, value] of pending) if (!value.identified) uncertain(key, value.request);
     },
     ownSession(sessionId: string) {
       if (chatSession !== undefined && chatSession !== sessionId) clear();
@@ -87,7 +96,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
     inputs() { prune(); if (!ancestryKnown()) return []; if (system) return [...systemActive.values()]; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
     start(prompt = true, via: 'chat' | 'hook' = 'chat') {
       prune(); currentInputOwnershipKnown = !inputOwnershipUnknown;
-      if (inputOwnershipUnknown) for (const [key, value] of pending) if (!value.identified) uncertain(key);
+      if (inputOwnershipUnknown) for (const [key, value] of pending) if (!value.identified) uncertain(key, value.request);
       system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++; observedStarts++;
       // A post-Stop tool hook is a continuation, not evidence of independent work.
       if (prompt || pending.size) {
@@ -118,7 +127,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
       return {
         accepted(delivered: MessageDelivery | 'woke' | undefined) {
           if (epoch !== atEpoch) return;
-          if (inputOwnershipUnknown && !contribution.identified && delivered !== 'steer') uncertain(key);
+          if (inputOwnershipUnknown && !contribution.identified && delivered !== 'steer') uncertain(key, contribution.request);
           if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); contribution.at = now(); pending.set(key, contribution); }
           else if (delivered === 'steer') {
             // Delivery is confirmed as steer, so it can never be a future
@@ -126,9 +135,9 @@ export function createFederationTurnContext(now = () => Date.now()) {
             // first start after idle preparation, never to a replacement.
             const matches = observedStarts === atGeneration || (!preparedDuringTurn && observedStarts === atGeneration + 1);
             pending.delete(key);
-            if (matches && system) { contribution.identified = true; uncertainAncestry.delete(key); systemActive.set(key, structuredClone(request)); }
-            else if (matches && open) { contribution.identified = true; uncertainAncestry.delete(key); active.set(key, structuredClone(request)); }
-            else if (inputOwnershipUnknown && !contribution.identified) uncertain(key);
+            if (matches && system) { contribution.identified = true; uncertainAncestry.delete(key); systemActive.set(key, structuredClone(contribution.request)); }
+            else if (matches && open) { contribution.identified = true; uncertainAncestry.delete(key); active.set(key, structuredClone(contribution.request)); }
+            else if (inputOwnershipUnknown && !contribution.identified) uncertain(key, contribution.request);
           }
           prune();
           capPending();

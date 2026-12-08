@@ -1090,7 +1090,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     return new Set(this.getTurnInputs().map((input) => input.source));
   }
 
-  private async submit(session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol, beforeInput?: () => void): Promise<MessageDelivery> {
+  private async submit(session: ChatDriverSession, content: ContentBlock[], delivery: MessageDelivery, owner: symbol, pending?: symbol, beforeInput?: () => void, onDispatch?: () => void): Promise<MessageDelivery> {
     if (this.ended || this.session !== session || owner !== this.submissionOwner) throw new Error('The original chat session changed before input dispatch.');
     if (!session.sendWithReceipt) {
       if (pending) {
@@ -1098,6 +1098,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.receiptlessSubmissions.add(pending);
       }
       if (this.receiptlessOwnershipUnknown) markFederationInputOwnershipUnknown(this.agentId);
+      onDispatch?.();
       return beforeInput ? session.send(content, delivery, beforeInput) : session.send(content, delivery);
     }
     // Supplied tokens were registered by the caller before activation. Never
@@ -1106,6 +1107,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     const submissions = this.submissionsFor(session);
     submissions.inFlight++;
     try {
+      onDispatch?.();
       const receipt = await (beforeInput ? session.sendWithReceipt(content, delivery, beforeInput) : session.sendWithReceipt(content, delivery));
       const turn = receipt.nativeTurn;
       // Strict close temporarily detaches this pointer and may restore the
@@ -1261,6 +1263,7 @@ export class ChatAgentRuntime implements AgentRuntime {
       this.pendingTraceOwner = pending;
     }
     let delivered: MessageDelivery;
+    let dispatchAttempted = false;
     if (pending) this.reservedInputs.set(pending, [{ messageId, source: opts.source }]);
     let rollbackAssignment: () => Promise<void>;
     try {
@@ -1296,16 +1299,17 @@ export class ChatAgentRuntime implements AgentRuntime {
     try {
       opts.beforeInput?.();
       if (this.queueFreezeCount > 0) throw new Error('Agent queue is frozen while stopping for preservation.');
-      delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput);
+      delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput, () => { dispatchAttempted = true; });
       this.confirmQueuedStart(session, owner, pending, delivered);
       // Accepted transport results remain accepted even after replacement.
       // Wait only for this submission's still-owned lifecycle publication.
       while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
     }
     catch (error) {
-      // Not sent: the transcript waits for the next message.
+      // Only a failure before invoking the driver proves non-submission.
+      // A rejected attempted send can still have an unknown provider outcome.
       this.voiceTranscript.restore(voiceContext);
-      for (const context of federation) context?.refused();
+      for (const context of federation) { if (dispatchAttempted) context?.refused(); else context?.notSubmitted(); }
       await rollbackAssignment();
       if (pending) this.pendingTurns.delete(pending);
       this.forgetReserved(pending);
@@ -1560,6 +1564,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     let failed = false;
     let accepted = false;
     let preparationDeferred = false;
+    let dispatchAttempted = false;
     const pending = Symbol();
     let federation: ReturnType<typeof prepareFederationInput>[] = [];
     let rollbackAssignment: (() => Promise<void>) | undefined;
@@ -1615,7 +1620,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.pendingDispatch = undefined;
         this.armQueueExpiry();
         this.logQueueChange('dispatched', next);
-        const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
+        const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending, undefined, () => { dispatchAttempted = true; });
         this.confirmQueuedStart(session, owner, pending, delivered);
         while (this.turnPublication?.session === session && this.turnPublication.owner === owner) await this.turnPublication.done;
         for (const context of federation) context?.accepted(delivered);
@@ -1641,7 +1646,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         appLog('core:chat', 'warn', 'Could not undo deferred queue preparation', { meta: { agentId: this.agentId } });
         return;
       }
-      for (const context of federation) context?.refused();
+      for (const context of federation) { if (dispatchAttempted) context?.refused(); else context?.notSubmitted(); }
       await rollbackAssignment?.();
       this.pendingTurns.delete(pending);
       this.forgetReserved(pending);
