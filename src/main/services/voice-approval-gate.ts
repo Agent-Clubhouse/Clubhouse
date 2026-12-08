@@ -279,8 +279,10 @@ function spokenName(raw: unknown): string | null {
   const words = name.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   if (words.length === 0 || words.some((word) => SELF_LIKE_WORDS.has(word))) return null;
   const dispatcherWords = dispatcherDisplayName().toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-  // Compare identity without punctuation, and keep possessives or added words from borrowing the voice's name.
-  if (words.join('') === dispatcherWords.join('') || words.some((word) => dispatcherWords.includes(word))) return null;
+  const nameKey = words.join('');
+  const dispatcherKey = dispatcherWords.join('');
+  // Conservatively omit any name containing the voice's identity, even with punctuation or added words.
+  if ((dispatcherKey && nameKey.includes(dispatcherKey)) || dispatcherWords.some((word) => word.length >= 3 && nameKey.includes(word))) return null;
   if (redactSecretValues(name) !== name) return null;
   return name;
 }

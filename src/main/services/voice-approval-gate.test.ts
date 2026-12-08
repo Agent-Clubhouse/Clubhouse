@@ -9,11 +9,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { unsafeNames, safeNames, dispatcher } = vi.hoisted(() => ({
   dispatcher: { name: 'Navi' },
-  safeNames: ['Pip2', 'I2', 'my2', '123', 'Navi2', "O'Brien", 'Piper'],
+  safeNames: ['Pip2', 'I2', 'my2', '123', "O'Brien", 'Piper', 'PipPrimeX', 'Robot', 'Vincent'],
   unsafeNames: [
     '\u0406', '\uFF29', '\u043ce', 'N\u0430vi', 'Na\u200bvi', 'I\u2019', 'I\u2010',
     '', '   ', "'", "'''", " ' ' ",
     "'Navi'", "Navi'", "'nAvI", "Na'vi", "Navi'My", "Navi's", 'Navi Bot', 'Bot NAVI',
+    "Na'vi Bot", "Na'vi's", 'N.a.v.i', 'xNavix', 'Navigator', 'Navi2',
     'Hi. My helper Pip', 'My-helper Pip', 'Navi. My helper Pip', 'Ok. I', 'I.', 'I-', 'Myself Pip',
     'Navi', 'nAvI', 'Pip. Should I allow it', 'Pip.Juno', 'Pip-Wren',
     'Pip I', 'Pip me', 'Pip MY', 'Pip mine', 'Pip myself', 'Pip we', 'Pip us', 'Pip our',
@@ -235,8 +236,22 @@ describe('the question', () => {
 
   it.each(["'nAvI'", "Na'vi", 'Na-vi', 'Na Vi', 'Navi Prime', 'Prime Navi'])('compares the configured Dispatcher name %s by identity and tokens', (name) => {
     dispatcher.name = name;
-    expect(voiceApprovalQuestion(`unsafe-${unsafeNames.indexOf('Navi')}`, req('claude-code', 'Bash', { command: 'npm test' })))
+    for (const agentName of ['Navi', "Na'vi Bot", "Na'vi's", 'xNavix', 'Navigator']) {
+      expect(voiceApprovalQuestion(`unsafe-${unsafeNames.indexOf(agentName)}`, req('claude-code', 'Bash', { command: 'npm test' })))
+        .toBe('An agent wants to run npm test. Should I allow it?');
+    }
+  });
+
+  it.each([['Navi Prime', 'PipPrimeX'], ['Navi Bot', 'Robot']])('omits a name containing a token of Dispatcher %s', (dispatcherName, agentName) => {
+    dispatcher.name = dispatcherName;
+    expect(voiceApprovalQuestion(`safe-${safeNames.indexOf(agentName)}`, req('claude-code', 'Bash', { command: 'npm test' })))
       .toBe('An agent wants to run npm test. Should I allow it?');
+  });
+
+  it('keeps names sharing only short Dispatcher tokens', () => {
+    dispatcher.name = 'Na-vi';
+    expect(voiceApprovalQuestion(`safe-${safeNames.indexOf('Vincent')}`, req('claude-code', 'Bash', { command: 'npm test' })))
+      .toBe('Vincent wants to run npm test. Should I allow it?');
   });
 
   it.each(safeNames.map((name, index) => [name, index] as const))('keeps the plain name %s', (name, index) => {
