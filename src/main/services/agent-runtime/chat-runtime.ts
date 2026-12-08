@@ -78,7 +78,7 @@ import { isConcealedTool } from './concealed-tools';
 import { agentRegistry } from '../agent-registry';
 import { fiveLevelOf, launchAccessForChatLevel } from '../../../shared/orchestration-policy';
 import { agentWorkOpen, assertAgentWorkOpen, runAgentWork, whenAgentWorkOpen } from '../launch-gate';
-import { isSlashMessage, takesVoiceTranscript, VoiceCallTranscript, voiceTranscriptBlock, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
+import { isSlashMessage, takesVoiceTranscript, VOICE_TRANSCRIPT_CUT_CODE, VOICE_TRANSCRIPT_CUT_NOTICE, VoiceCallTranscript, voiceTranscriptBlocks, type VoiceTranscriptLine, type VoiceTranscriptSpeaker } from './voice-call-transcript';
 
 export const DEFAULT_CHAT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -1110,7 +1110,7 @@ export class ChatAgentRuntime implements AgentRuntime {
     }
 
     // The transcript reaches only the model; the chat shows and saves the person's own words.
-    const outgoing = this.withSystemPrompt(voiceContext.length ? [voiceTranscriptBlock(voiceContext), ...blocks] : blocks, caps);
+    const outgoing = this.withSystemPrompt(voiceContext.length ? [...voiceTranscriptBlocks(voiceContext), ...blocks] : blocks, caps);
 
     this.clearIdleTimer();
     if (wanted === 'prompt') await this.runBeforePrompt();
@@ -1413,7 +1413,7 @@ export class ChatAgentRuntime implements AgentRuntime {
         this.reservedInputs.set(pending, [{ messageId: next.messageId, source: next.source }]);
         rollbackAssignment = await activateLocalCausalInput(this.agentId, next.federationInputs ?? []);
         federation = prepareFederationInputs(this.agentId, next.federationInputs ?? []);
-        const voiceContext = next.voiceContext?.length ? [voiceTranscriptBlock(next.voiceContext)] : [];
+        const voiceContext = next.voiceContext?.length ? voiceTranscriptBlocks(next.voiceContext) : [];
         const delivered = await this.submit(session, [...next.preamble, ...voiceContext, ...coalesceUpdateContent(next.parts)], 'prompt', owner, pending);
         for (const context of federation) context?.accepted(delivered);
         this.settleQueued(next, 'delivered');
@@ -1545,9 +1545,13 @@ export class ChatAgentRuntime implements AgentRuntime {
    * the next message from a person (voice-call-transcript.ts). Sends nothing
    * and starts no turn. In memory only.
    */
-  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string): void {
+  addVoiceTranscript(speaker: VoiceTranscriptSpeaker, text: string, callPage?: string): void {
     if (this.ended) return;
-    this.voiceTranscript.add(speaker, text);
+    // Never cut silently: past the safety cap the context says so where it happened, and the person is told here.
+    if (this.voiceTranscript.add(speaker, text, callPage)) {
+      // telemetry-exempt: a notice that can't be written leaves the context's own line in place.
+      void this.addNotice({ level: 'warn', code: VOICE_TRANSCRIPT_CUT_CODE, message: VOICE_TRANSCRIPT_CUT_NOTICE }).catch((): void => undefined);
+    }
   }
 
   /**

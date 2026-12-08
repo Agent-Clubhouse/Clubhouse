@@ -52,16 +52,19 @@ export function voiceInstructions(info: VoiceBackendInfo, dispatcherName = ''): 
     'Answer greetings and small talk directly. Delegate everything else: status, any project (this one or another), agents and helpers, work items, routing or starting work, adding a project or an agent, and anything that needs tools, files, memory or Clubhouse. When unsure, delegate.',
     info.delegationInstruction,
     'You do that work yourself, through delegation: your tools, memory and Clubhouse connections are reached only that way. Never claim a result, a status or a fact about their work that a delegation did not give you.',
-    'While it runs, say only "Checking." or "Hold on." Naming a project\'s orchestrator or a helper is fine, for example "Checking with the Clubhouse orchestrator."',
+    'While it runs, say only "Checking." or "Hold on."',
     'Speak every answer as yourself, in the first person ("I\'ll start that.", "I need your approval in Clubhouse."), even when what comes back names you or speaks of you in the third person.',
     'You cannot approve, allow, deny, grant or answer anything Clubhouse asks the person. If they ask you to, say it needs them in Clubhouse.',
     'That includes a question an agent or helper asked: never pass on an answer to one. Say it needs them in Clubhouse.',
     'Never pass on a slash command; those are typed.',
     'Keep replies short and plain. Never read out code, file paths or option lists.',
-    // GPT-Live has no backchannel or turn-detection setting; its live-prompting guide
+    // GPT-Live has no backchannel, VAD or turn-detection setting ("GPT-Live decides
+    // when to speak"); its live-prompting guide
     // (https://developers.openai.com/api/docs/guides/live-prompting, read 2026-12-07)
-    // tunes backchannels and acknowledgments by prompt only. This is its "None" option.
+    // tunes backchannels and acknowledgments by prompt only. This is its "None"
+    // option, then the words people heard it say aloud, named outright.
     'Backchannel policy: Do not produce any backchannel interjections while the user is speaking.',
+    'While the person is talking or pausing, stay silent: never say "mm-hmm", "uh-huh", "okay", "ok", "right", "got it", "yeah" or similar. Speak only once they have finished.',
     'Avoid repeated acknowledgments.',
     'Keep listening while the person pauses to think. Interrupt only when it materially improves the exchange.',
   ].join(' ');
@@ -177,12 +180,14 @@ export async function startVoiceSession(media: unknown): Promise<VoiceStarted> {
       meter.stop();
       throw err;
     }
+    const callLog = followCall(session.id);
     // The bridge learns what the backend can do from its descriptor, never by probing the session.
     const bridge = new VoiceDispatcherBridge(session, port, {
       supportsAnnounce: backend.info.supportsAnnounce,
       supportsCancelSpeech: backend.info.supportsCancelSpeech,
+      call: { callId: session.id, startedAt: callLog.startedAt },
     });
-    const current: Active = { session, bridge, meter, callLog: followCall(session.id), ended: false };
+    const current: Active = { session, bridge, meter, callLog, ended: false };
     active = current;
     session.onEvent(current.callLog.onEvent);
     session.onEvent((event) => {

@@ -41,7 +41,7 @@
 import type { ChatEvent, ToolKind } from '../../../shared/chat';
 import { appLog } from '../log-service';
 import type { VoiceAnswerKind, VoiceBackendSession, VoiceEvent } from './backend';
-import type { DispatcherRole, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
+import type { DispatcherRole, VoiceCallRef, VoiceDispatcherPort, VoiceSendOutcome } from './dispatcher-port';
 
 const NS = 'voice:bridge';
 
@@ -137,6 +137,8 @@ export interface VoiceBridgeOptions {
   supportsAnnounce?: boolean;
   /** The backend's supportsCancelSpeech: a line the person talks over is stopped. */
   supportsCancelSpeech?: boolean;
+  /** The call, as its log names it: the transcript header points at its memory page. */
+  call?: VoiceCallRef;
   log?: typeof appLog;
 }
 
@@ -244,6 +246,7 @@ export class VoiceDispatcherBridge {
   /** The person is speaking: from speech_started until the voice speaks or delegates. */
   private personSpeaking = false;
   private readonly log: typeof appLog;
+  private readonly call: VoiceCallRef | undefined;
 
   constructor(private readonly session: VoiceBridgeSession, private readonly port: VoiceDispatcherPort, options: VoiceBridgeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DELEGATION_TIMEOUT_MS;
@@ -253,6 +256,7 @@ export class VoiceDispatcherBridge {
     this.supportsAnnounce = options.supportsAnnounce === true;
     this.supportsCancelSpeech = options.supportsCancelSpeech === true;
     this.log = options.log ?? appLog;
+    this.call = options.call;
     this.offs.push(session.onEvent((event) => this.onVoiceEvent(event)));
     this.offs.push(session.onClosed(() => { void this.stop(); }));
     this.offs.push(port.onDispatcherEvent((event, role) => this.onDispatcherEvent(event, role)));
@@ -651,7 +655,7 @@ export class VoiceDispatcherBridge {
 
   private async note(kind: 'said' | 'heard', text: string): Promise<void> {
     try {
-      await this.port.addVoiceNote(kind, text);
+      await this.port.addVoiceNote(kind, text, this.call);
     } catch (err) {
       // telemetry-exempt: a lost transcript note is logged by kind; the conversation goes on.
       this.log(NS, 'warn', 'Voice note could not be added to the Dispatcher chat', { meta: { kind: err instanceof Error ? err.name : typeof err } });

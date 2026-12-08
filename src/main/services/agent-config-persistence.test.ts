@@ -726,6 +726,108 @@ describe('remote management native agent commits', () => {
 });
 
 
+describe('a flush that starts while a refused write is still cleaning up (#5143)', () => {
+  /** Block the refused write's staging-file removal; resolves once the removal is in flight. */
+  function gateCleanup(): { inFlight: Promise<void>; release: () => void } {
+    let release!: () => void;
+    let reached!: () => void;
+    const inFlight = new Promise<void>((resolve) => { reached = resolve; });
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(fsp.unlink).mockImplementationOnce(async () => { reached(); await released; });
+    return { inFlight, release };
+  }
+
+  /** A remote rename of A whose authority ends mid-write, held in its cleanup. */
+  async function refuseRemoteRename(beforeRevoke?: () => void) {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A, AGENT_B]));
+    await listDurable(PROJECT_PATH);
+    let live = true;
+    const write = gateNextWrite();
+    const cleanup = gateCleanup();
+    const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => renameDurable(PROJECT_PATH, AGENT_A.id, 'remote-name')).catch(error => error as Error);
+    await write.inFlight;
+    beforeRevoke?.();
+    live = false;
+    write.release();
+    await cleanup.inFlight;
+    return { remote, release: cleanup.release };
+  }
+
+  const savedNames = () => (JSON.parse(files.get(CONFIG_PATH)!) as Array<{ name: string }>).map(row => row.name);
+
+  it.each([
+    ['flushAgentConfig', () => flushAgentConfig(PROJECT_PATH)],
+    ['flushAllAgentConfigs', () => flushAllAgentConfigs()],
+  ])('%s writes a local edit accepted in that window', async (_name, flush) => {
+    const refused = await refuseRemoteRename();
+    await renameDurable(PROJECT_PATH, AGENT_B.id, 'local-name');
+    const later = flush().then(() => 'saved', error => error as Error);
+    refused.release();
+    expect(await refused.remote).toMatchObject({ message: 'remote revoked' });
+    expect(await later).toBe('saved');
+    expect(savedNames()).toEqual(['alpha', 'local-name']);
+  });
+
+  it("saves that edit through its own debounce when the cleanup outlasts it", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const refused = await refuseRemoteRename();
+      await renameDurable(PROJECT_PATH, AGENT_B.id, 'local-name');
+      await vi.advanceTimersByTimeAsync(100);
+      refused.release();
+      expect(await refused.remote).toMatchObject({ message: 'remote revoked' });
+      await vi.waitFor(() => expect(savedNames()).toEqual(['alpha', 'local-name']));
+    } finally {
+      clearAgentConfigCache();
+      vi.useRealTimers();
+    }
+  });
+
+  it('succeeds with nothing to write once the refused change is gone', async () => {
+    const refused = await refuseRemoteRename();
+    vi.mocked(fsp.writeFile).mockClear();
+    const later = flushAllAgentConfigs().then(() => 'saved', error => error as Error);
+    refused.release();
+    expect(await later).toBe('saved');
+    expect(fsp.writeFile).not.toHaveBeenCalled();
+    expect(savedNames()).toEqual(['alpha', 'bravo']);
+  });
+
+  it('still gives the refusal to a caller that joined before it was decided', async () => {
+    let joined!: Promise<unknown>;
+    const refused = await refuseRemoteRename(() => {
+      joined = flushAgentConfig(PROJECT_PATH).then(() => 'saved', error => error as Error);
+    });
+    refused.release();
+    expect(await joined).toMatchObject({ message: 'remote revoked' });
+    expect(await refused.remote).toMatchObject({ message: 'remote revoked' });
+  });
+
+  it('reports the refusal that applies to what is still pending', async () => {
+    files.set(CONFIG_PATH, JSON.stringify([AGENT_A]));
+    await listDurable(PROJECT_PATH);
+    let live = true;
+    const write = gateNextWrite();
+    const cleanup = gateCleanup();
+    const remote = withRemoteManagementAuthority(() => { if (!live) throw new Error('remote revoked'); },
+      () => createDurable(PROJECT_PATH, 'remote-new', 'green', undefined, false)).catch(error => error as Error);
+    await write.inFlight;
+    const created = (await passiveListDurable(PROJECT_PATH)).find(row => row.id !== AGENT_A.id)!;
+    await renameDurable(PROJECT_PATH, created.id, 'local-draft');
+    live = false;
+    write.release();
+    await cleanup.inFlight;
+    const later = flushAllAgentConfigs().then(() => 'saved', error => error as Error);
+    cleanup.release();
+    expect(await remote).toMatchObject({ message: 'remote revoked' });
+    expect(await later).toMatchObject({
+      failures: [{ kind: 'policy', error: { message: expect.stringContaining('local edits remain pending') } }],
+    });
+    expect(diskIds()).toEqual([AGENT_A.id]);
+  });
+});
+
 it('restores a refused remote unregister while retaining an unrelated local edit', async () => {
   files.set(CONFIG_PATH, JSON.stringify([AGENT_A, AGENT_B]));
   await listDurable(PROJECT_PATH);
