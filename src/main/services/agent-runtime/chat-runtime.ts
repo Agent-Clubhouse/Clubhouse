@@ -284,6 +284,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private draining = false;
   private queueWaitingForWork = false;
   private pendingTurns = new Set<symbol>();
+  private observedTurnStarts = 0;
   /**
    * Receiptless idle prompts awaiting an observed start. A generic start
    * releases this admission hold, but cannot prove every accepted prompt
@@ -700,6 +701,7 @@ export class ChatAgentRuntime implements AgentRuntime {
   private async observe(draft: ChatEventDraft): Promise<void> {
     switch (draft.type) {
       case 'turn_started': {
+        this.observedTurnStarts++;
         this.receivedInput = true;
         const started: symbol[] = [];
         if (this.session?.sendWithReceipt) {
@@ -1382,6 +1384,8 @@ export class ChatAgentRuntime implements AgentRuntime {
       if (this.pendingTrace === traceContext) { this.pendingTrace = undefined; this.pendingTraceAssigned = false; }
       throw error;
     }
+    const atGeneration = this.observedTurnStarts;
+    const preparedDuringTurn = this.turnId !== undefined;
     const federation = prepareFederationInputs(this.agentId, federationInputs, wanted);
     try { opts.beforeInput?.(); delivered = await this.submit(session, outgoing, wanted, owner, pending, opts.beforeInput); }
     catch (error) {
@@ -1398,7 +1402,9 @@ export class ChatAgentRuntime implements AgentRuntime {
     for (const context of federation) context?.accepted(delivered);
     if (pending && delivered !== 'prompt' && delivered !== 'queued') { this.pendingTurns.delete(pending); this.forgetReserved(pending); }
     // A steer joins the running turn (and a prompt the driver folded into it).
-    if (delivered === 'steer' && this.turnId) this.recordTurnInputs(this.turnId, [{ messageId, source: opts.source }]);
+    const matchingReceiptlessTurn = this.session === session && owner === this.submissionOwner
+      && (this.observedTurnStarts === atGeneration || (!preparedDuringTurn && this.observedTurnStarts === atGeneration + 1));
+    if (delivered === 'steer' && this.turnId && (session.sendWithReceipt || matchingReceiptlessTurn)) this.recordTurnInputs(this.turnId, [{ messageId, source: opts.source }]);
     if (wanted === 'prompt' && delivered !== 'prompt' && this.pendingTrace === traceContext) {
       this.pendingTrace = undefined;
       this.pendingTraceAssigned = false;

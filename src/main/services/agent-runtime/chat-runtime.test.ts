@@ -572,6 +572,118 @@ describe('generic coalesced submission ownership (#5187)', () => {
     } finally { await cleanup(); }
   });
 
+  it('attributes an idle prompt confirmed as steer only to the matching system turn', async () => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const held = gate();
+    let entered!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const send = driver.last.send.bind(driver.last);
+    const sendSpy = vi.spyOn(driver.last, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic delayed steer')) {
+        entered();
+        await held.wait();
+        return send(content, 'steer');
+      }
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic delayed steer', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic delayed steer', assertLive, cancelled);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-system-turn', data: { trigger: 'system' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      held.release();
+      const steered = await valueOf(sending);
+      expect(steered.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId).map((input) => input.id)).toEqual(['synthetic-remote']);
+      expect(runtime.getTurnInputs('synthetic-system-turn').map((input) => input.messageId)).toEqual([steered.messageId]);
+      const local = await runtime.sendMessage('synthetic next local', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-local' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-system-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.last.sent).toEqual([
+        { content: [{ type: 'text', text: 'synthetic delayed steer' }], delivery: 'steer' },
+        { content: [{ type: 'text', text: 'synthetic next local' }], delivery: 'prompt' },
+      ]);
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-turn', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-turn').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-turn', data: { stopReason: 'end_turn' } });
+      await flush();
+      expectDelivery(driver, ['synthetic delayed steer', 'synthetic next local'], [
+        ['turn_started', 'synthetic-system-turn'], ['turn_ended', 'synthetic-system-turn'],
+        ['turn_started', 'synthetic-local-turn'], ['turn_ended', 'synthetic-local-turn'],
+      ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
+  it.each([false, true])('does not bind a stale steer completion to a replacement system turn (new session: %s)', async (replaceSession) => {
+    const { driver, runtime, gate, cleanup, own, assertLive, cancelled, restoreOnCleanup } = await setup();
+    const dispatch = gate();
+    const receipt = gate();
+    let entered!: () => void;
+    let wrote!: () => void;
+    const entry = own(new Promise<void>((resolve) => { entered = resolve; }));
+    const written = own(new Promise<void>((resolve) => { wrote = resolve; }));
+    const old = driver.last;
+    const send = old.send.bind(old);
+    const sendSpy = vi.spyOn(old, 'send').mockImplementation(async (content, delivery) => {
+      assertLive();
+      if (content.some((block) => block.type === 'text' && block.text === 'synthetic stale steer')) {
+        entered();
+        await dispatch.wait();
+        await send(content, 'steer');
+        wrote();
+        await receipt.wait();
+        return 'steer';
+      }
+      return send(content, delivery);
+    });
+    restoreOnCleanup(() => sendSpy.mockRestore());
+    try {
+      const sending = own(withFederationInput(remote, () => runtime.sendMessage('synthetic stale steer', { source: 'mcp' })));
+      await requireEntry(entry, sending, 'Synthetic stale steer preparation', assertLive, cancelled);
+      old.emit({ type: 'turn_started', turnId: 'synthetic-reused-system', data: { trigger: 'system' } });
+      await flush();
+      dispatch.release();
+      await requireEntry(written, sending, 'Synthetic stale steer write', assertLive, cancelled);
+      old.emit({ type: 'turn_ended', turnId: 'synthetic-reused-system', data: { stopReason: 'end_turn' } });
+      await flush();
+      if (replaceSession) await valueOf(own(runtime.clearContext()));
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-reused-system', data: { trigger: 'system' } });
+      await flush();
+      receipt.release();
+      const stale = await valueOf(sending);
+      expect(stale.delivery).toBe('steer');
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-reused-system')).toEqual([]);
+      const local = await runtime.sendMessage('synthetic after stale steer', { source: 'action', delivery: 'queued', actionQueue: { actionId: 'synthetic-after-stale' } });
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-reused-system', data: { stopReason: 'end_turn' } });
+      await flush();
+      driver.last.emit({ type: 'turn_started', turnId: 'synthetic-local-after-stale', data: { trigger: 'prompt' } });
+      await flush();
+      expect(federationTurnInputs(runtime.agentId)).toEqual([]);
+      expect(runtime.getTurnInputs('synthetic-local-after-stale').map((input) => input.messageId)).toEqual([local.messageId]);
+      driver.last.emit({ type: 'turn_ended', turnId: 'synthetic-local-after-stale', data: { stopReason: 'end_turn' } });
+      await flush();
+      expect(driver.sessions.flatMap((session) => session.sent)).toEqual([
+        { content: [{ type: 'text', text: 'synthetic stale steer' }], delivery: 'steer' },
+        { content: [{ type: 'text', text: 'synthetic after stale steer' }], delivery: 'prompt' },
+      ]);
+      expect(transcript.filter((event) => event.type === 'user_message').map((event) => event.data.messageId)).toEqual([stale.messageId, local.messageId]);
+      expect(transcript.filter((event) => event.type === 'turn_started' || event.type === 'turn_ended')
+        .map((event) => [event.type, event.turnId])).toEqual([
+          ['turn_started', 'synthetic-reused-system'], ['turn_ended', 'synthetic-reused-system'],
+          ['turn_started', 'synthetic-reused-system'], ['turn_ended', 'synthetic-reused-system'],
+          ['turn_started', 'synthetic-local-after-stale'], ['turn_ended', 'synthetic-local-after-stale'],
+        ]);
+      expect(runtime.hasPendingWork()).toBe(false);
+    } finally { await cleanup(); }
+  });
+
   it('retires only a refused causal activation while preserving a separate accepted submission', async () => {
     const { driver, runtime, activation, cleanup } = await setup();
     try {

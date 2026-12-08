@@ -29,7 +29,8 @@ export function createFederationTurnContext(now = () => Date.now()) {
   let open = false;
   let terminal = false;
   let system = false;
-  let systemStarted = 0;
+  let observedStarts = 0;
+  let epoch = 0;
   const systemActive = new Map<symbol, FederatedRequest>();
   let activity = now();
   let started = 0;
@@ -55,7 +56,7 @@ export function createFederationTurnContext(now = () => Date.now()) {
     isOpen() { prune(); return system || open || [...pending.values()].some((entry) => now() - entry.at < HOOK_TURN_STALE_MS); },
     inputs() { prune(); if (system) return [...systemActive.values()]; return [...active.values(), ...(!open ? [...pending.values()].map((p) => p.request) : [])]; },
     start(prompt = true, via: 'chat' | 'hook' = 'chat') {
-      prune(); system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++;
+      prune(); system = false; systemActive.clear(); open = true; terminal = via === 'hook'; activity = now(); started++; observedStarts++;
       // A post-Stop tool hook is a continuation, not evidence of independent work.
       if (prompt || pending.size) {
         active.clear();
@@ -65,15 +66,17 @@ export function createFederationTurnContext(now = () => Date.now()) {
     },
     // Provider-owned work consumes no input. Keep earlier/pending ancestry,
     // but expose only steers prepared for this system turn while it is running.
-    startSystem() { system = true; systemStarted++; systemActive.clear(); },
+    startSystem() { system = true; observedStarts++; systemActive.clear(); },
     endSystem() { system = false; systemActive.clear(); },
     end() { open = false; },
-    clear() { system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); },
+    clear() { epoch++; system = false; systemActive.clear(); open = false; active.clear(); pending.clear(); },
     prepare(request: FederatedRequest, delivery: MessageDelivery = 'prompt', append = false) {
       prune();
       if (!open && delivery === 'prompt' && !append) pending.clear();
       const atStart = started;
-      const atSystem = system ? systemStarted : undefined;
+      const atGeneration = observedStarts;
+      const atEpoch = epoch;
+      const preparedDuringTurn = open || system;
       const key = Symbol();
       pending.set(key, { request: structuredClone(request), at: now() });
       if (system && delivery === 'steer') { systemActive.set(key, structuredClone(request)); pending.delete(key); }
@@ -81,9 +84,17 @@ export function createFederationTurnContext(now = () => Date.now()) {
       capPending();
       return {
         accepted(delivered: MessageDelivery | 'woke' | undefined) {
+          if (epoch !== atEpoch) return;
           if (delivered === 'queued' && started === atStart) { active.delete(key); systemActive.delete(key); pending.set(key, { request: structuredClone(request), at: now() }); }
-          else if (delivered === 'steer' && system && atSystem === systemStarted && pending.has(key)) { systemActive.set(key, pending.get(key)!.request); pending.delete(key); }
-          else if (delivered === 'steer' && !system && open && pending.has(key)) { active.set(key, pending.get(key)!.request); pending.delete(key); }
+          else if (delivered === 'steer') {
+            // Delivery is confirmed as steer, so it can never be a future
+            // prompt. Attribute only to the unchanged observed turn, or the
+            // first start after idle preparation, never to a replacement.
+            const matches = observedStarts === atGeneration || (!preparedDuringTurn && observedStarts === atGeneration + 1);
+            pending.delete(key);
+            if (matches && system) systemActive.set(key, structuredClone(request));
+            else if (matches && open) active.set(key, structuredClone(request));
+          }
           prune();
           capPending();
         },
@@ -110,10 +121,13 @@ export function federationTurnOpen(agentId: string): boolean {
 export function federationTurnInputs(agentId: string): FederatedRequest[] { return agents.get(agentId)?.inputs() ?? []; }
 export function startFederationTurnTracking(agentId: string): () => void {
   const context = createFederationTurnContext(); agents.set(agentId, context);
+  let chatSession: string | undefined;
   let chatTurn: { sessionId: string; turnId?: string; system: boolean } | undefined;
   const stopChat = onChatEvent((event) => {
     if (event.agentId !== agentId) return;
     if (event.type === 'turn_started') {
+      if (chatSession !== undefined && chatSession !== event.sessionId) context.clear();
+      chatSession = event.sessionId;
       chatTurn = { sessionId: event.sessionId, turnId: event.turnId, system: event.data.trigger === 'system' };
       if (chatTurn.system) context.startSystem();
       else context.start();
