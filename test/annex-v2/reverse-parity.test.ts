@@ -397,6 +397,8 @@ describe('full-server audit inventory over one A to B forward', () => {
     ]));
     expect(await call('send_message', args)).toEqual(receipt);
     expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
+    await emitOnTarget(who, { type: 'turn_started', turnId: `synthetic-parity-message-${who}`, data: { trigger: 'prompt' } });
+    await emitOnTarget(who, { type: 'turn_ended', turnId: `synthetic-parity-message-${who}`, data: { stopReason: 'end_turn' } });
   });
 
   it.each(['A', 'B'] as const)('R09/R14 %s: actual send_file preserves UTF-8 bytes and digests around the chunk boundary and duplicate delivery', async (who) => {
@@ -419,9 +421,10 @@ describe('full-server audit inventory over one A to B forward', () => {
       expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
       expect(await call()).toEqual(receipt);
       expect((await driverOnTarget(who)).sent).toHaveLength(before + 1);
-      await emitOnTarget(who, { type: 'turn_started', data: { trigger: 'system' } });
-      await emitOnTarget(who, { type: 'turn_ended', data: { stopReason: 'end_turn' } });
+      await emitOnTarget(who, { type: 'turn_started', turnId: `synthetic-parity-file-${who}-${size}`, data: { trigger: 'prompt' } });
+      await emitOnTarget(who, { type: 'turn_ended', turnId: `synthetic-parity-file-${who}-${size}`, data: { stopReason: 'end_turn' } });
     }
+    await vi.waitFor(async () => { expect(await driverOnTarget(who)).toMatchObject({ state: 'idle', pendingWork: false }); });
   });
 
   it.each(['A', 'B'] as const)('R16 %s: connection switches synchronize and the real receiving gate enforces them', async (who) => {
