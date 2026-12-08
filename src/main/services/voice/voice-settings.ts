@@ -19,13 +19,22 @@ const MAX_PROVIDERS = 16;
 
 function clean(raw: Record<string, unknown>): VoiceChoices {
   const provider = typeof raw.provider === 'string' && TOKEN.test(raw.provider) ? raw.provider : '';
-  const voices: Record<string, string> = {};
+  // Built from entries, never by computed key: voice code reads and writes members by name only.
+  const kept: Array<[string, string]> = [];
   if (raw.voices && typeof raw.voices === 'object' && !Array.isArray(raw.voices)) {
     for (const [id, voice] of Object.entries(raw.voices as Record<string, unknown>).slice(0, MAX_PROVIDERS)) {
-      if (TOKEN.test(id) && typeof voice === 'string' && TOKEN.test(voice)) voices[id] = voice;
+      if (TOKEN.test(id) && typeof voice === 'string' && TOKEN.test(voice)) kept.push([id, voice]);
     }
   }
-  return { provider, voices };
+  return { provider, voices: Object.fromEntries(kept) };
+}
+
+/** The saved voice for one provider, if any. */
+export function savedVoiceFor(choices: VoiceChoices, providerId: string): string | undefined {
+  const found = Object.entries(choices.voices).find(([id]) => id === providerId);
+  if (!found) return undefined;
+  const [, voice] = found;
+  return voice;
 }
 
 // A person's choices, so changes go to the settings audit (ids only; never a key).
@@ -43,7 +52,8 @@ export function readVoiceChoices(): VoiceChoices {
 /** Save a provider choice, and that provider's voice when given. Ids only; checked by the caller against what's offered. */
 export async function saveVoiceChoice(provider: string, voice?: string): Promise<VoiceChoices> {
   const current = readVoiceChoices();
-  const next = clean({ provider, voices: voice === undefined ? current.voices : { ...current.voices, [provider]: voice } });
+  const others = Object.entries(current.voices).filter(([id]) => id !== provider);
+  const next = clean({ provider, voices: voice === undefined ? current.voices : Object.fromEntries([...others, [provider, voice]]) });
   await disk().save(next);
   return next;
 }

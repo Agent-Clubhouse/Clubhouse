@@ -13,7 +13,7 @@
 import { resolveVoice, type VoiceBackendInfo, type VoiceChoiceUpdate, type VoiceSettingsState } from '../../../shared/voice';
 import type { VoiceBackend } from './backend';
 import { gptLiveBackend } from './gpt-live-backend';
-import { readVoiceChoices, saveVoiceChoice } from './voice-settings';
+import { readVoiceChoices, savedVoiceFor, saveVoiceChoice } from './voice-settings';
 import { getVoiceKeyStatus, isVoiceEnabled } from './voice-credentials';
 import { isVoiceDisclosureAccepted } from './disclosure';
 
@@ -32,7 +32,7 @@ export function selectedVoiceBackend(): VoiceBackend {
 
 /** The voice a new session with this backend uses: the saved choice if still offered, otherwise its default. */
 export function selectedVoice(info: Pick<VoiceBackendInfo, 'id' | 'voices' | 'defaultVoice'>): string {
-  return resolveVoice(info, readVoiceChoices().voices[info.id]);
+  return resolveVoice(info, savedVoiceFor(readVoiceChoices(), info.id));
 }
 
 /** Voice in Dispatcher settings: the flag, the disclosure, and each available provider with its key and voices. */

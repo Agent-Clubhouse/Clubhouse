@@ -18,8 +18,6 @@
  * until the session ends.
  */
 import { VOICE_SAMPLE_MAX_MS, type VoiceMediaOffer } from '../../../shared/voice';
-import { DEFAULT_DISPATCHER_NAME } from '../../../shared/dispatcher-name';
-import { cleanDispatcherName, type DispatcherPersonality } from '../../../shared/dispatcher-personality';
 import { appLog } from '../log-service';
 import type { VoiceBackend, VoiceBackendSession } from './backend';
 import { selectedVoice, selectedVoiceBackend } from './voice-backends';
@@ -28,11 +26,15 @@ import { isVoiceDisclosureAccepted } from './disclosure';
 
 const NS = 'voice:bridge';
 
-/** Who the sample speaks as: the Dispatcher's configured name and personality. */
+/** Who the sample speaks as: the Dispatcher's configured name and personality, read through dispatcher-port.ts. */
 export interface VoiceSampleSpeaker {
   name: string;
-  personality: DispatcherPersonality;
+  personality: { preset: string; text: string };
 }
+
+/** Said when the name is blank; the port already gives the Dispatcher's default name, so this is a last resort. */
+const FALLBACK_NAME = 'your Dispatcher';
+const NAME_MAX = 40;
 
 /** The longest personality text the sample passes on: enough for its tone, short enough for a 5 s line. */
 const SAMPLE_TONE_MAX = 600;
@@ -44,7 +46,9 @@ const SAMPLE_TONE_MAX = 600;
  * tone its text describes.
  */
 export function sampleIntro({ name, personality }: VoiceSampleSpeaker): string {
-  const who = cleanDispatcherName(name) || DEFAULT_DISPATCHER_NAME;
+  // One line, no control characters, capped: it goes into the instructions inside quotes.
+  // eslint-disable-next-line no-control-regex -- the name must lose ASCII control characters.
+  const who = name.replace(/[\u0000-\u001f\u007f"]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, NAME_MAX) || FALLBACK_NAME;
   switch (personality.preset) {
     case 'friendly': return `Hey, I'm ${who}! Happy to help with your agents and projects.`;
     case 'concise': return `Hi, I'm ${who}. I track your agents and get work going.`;
@@ -64,10 +68,10 @@ export function sampleInstructions(speaker: VoiceSampleSpeaker): string {
   ].join(' ');
 }
 
-/** The Dispatcher's name and personality, read only. Loaded on first use (it pulls in the agent system). */
+/** The Dispatcher's name and personality, read only through the port. Loaded on first use (it pulls in the agent system). */
 async function readSpeaker(): Promise<VoiceSampleSpeaker> {
-  const [service, setup] = await Promise.all([import('../dispatcher/dispatcher-service'), import('../dispatcher/dispatcher-setup')]);
-  return { name: service.dispatcherDisplayName('chat'), personality: setup.getDispatcherPersonality() };
+  const port = (await import('./dispatcher-port')).createDispatcherPort();
+  return { name: port.displayName(), personality: port.personality() };
 }
 
 export type VoiceSampleRefusal = 'off' | 'disclosure' | 'busy' | 'call_active';
