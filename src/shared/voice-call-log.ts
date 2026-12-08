@@ -9,11 +9,14 @@
  * text already redacted by the broker (and may redact again); it never
  * stores audio, SDP, a key or a provider token.
  *
- * Storage and lifetime (the log's promise, written into the contract doc):
- * the incremental transcript is kept under the host's userData with
- * app-only file permissions, and deleted once the call's memory page is
- * written, or after recovery on the next launch. Crash recovery is
- * best-effort, not guaranteed.
+ * Storage and lifetime (the host's implementation,
+ * dispatcher/voice-broker-call-log.ts): a live call's turns are held in
+ * memory, bound to the caller, and handed to the Dispatcher's call log (the
+ * one writer of the memory page) when the call ends. The in-memory copy is
+ * dropped only after that page write has committed; a call whose page
+ * couldn't be written keeps it, so its transcript stays readable. A host
+ * crash or quit during a call loses that call's turns: there is no
+ * recovery yet.
  */
 import type {
   VoiceBrokerCaller, VoiceBrokerEndReason, VoiceBrokerSummaryStatus, VoiceBrokerTranscriptTurn,
@@ -39,7 +42,8 @@ export interface VoiceCallRecord {
 
 /** What a finished cleanup reports. */
 export interface VoiceCallFinished {
-  status: 'written' | 'unavailable';
+  /** 'pending' when the summary was left for the host's memory upkeep to ask again. */
+  status: VoiceCallSummaryStatus;
   /** The Dispatcher chat message holding the call's summary card; null if the chat couldn't take one. */
   cardMessageId: string | null;
 }
