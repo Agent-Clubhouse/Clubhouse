@@ -194,6 +194,8 @@ export interface StartFreshDeps extends ClearChatDeps {
   holdInPlace?: boolean;
   /** Refuse before side effects if any request awaits a controller turn outcome, rather than cancelling it. */
   preserveRequests?: boolean;
+  /** Optional notification when post-stop wake fails and falls back to `next_start`. */
+  onWakeFailed?: () => void;
 }
 
 /** Loaded here: the delivery module reaches agent-system and the MCP tools. */
@@ -210,6 +212,7 @@ async function startControllerAgain(deps: StartFreshDeps): Promise<'now' | 'next
     return 'now';
   } catch (err) {
     // telemetry-exempt: logged; it stays asleep and its next message starts it on the saved provider
+    deps.onWakeFailed?.();
     appLog('core:dispatcher', 'warn', 'Dispatcher controller stopped for its new provider but did not start again', {
       meta: { error: err instanceof Error ? err.message : String(err) },
     });

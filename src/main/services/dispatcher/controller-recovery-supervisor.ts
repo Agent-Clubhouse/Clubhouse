@@ -20,27 +20,47 @@
  * - No-progress observation is strictly status-only: delegated work (`turn === 'past'`) and
  *   human waits are healthy and never trigger stalled status, quarantine, cancellation, or restart.
  * - Stale visible status reconciliation: when a prior refused or failed attempt leaves visible
- *   status `pending` or `failed`, confirmed forward progress with all blockers cleared and the
- *   retry window expired clears visible status back to `idle` while preserving active recovery,
- *   outstanding blockers, real backoff (`backoffUntil`/`consecutiveFailures`), and internal
- *   rolling rate limits (`attemptTimestamps`). Progress during backoff arms at most one bounded
- *   one-shot display timer for retry expiry (no periodic polling and no operational restart).
+ *   status `pending` or `failed`, ONLY a successful `turn_ended` (`stopReason === 'end_turn'`)
+ *   with no active turn, all blockers cleared, and the retry window expired clears visible status
+ *   back to `idle`. Chunks, messages, and tool updates count as activity (resetting the stall
+ *   clock) but NEVER as healthy completion. Any non-success turn end or error invalidates prior
+ *   confirmation and cancels any pending display timer. Preserves active recovery, outstanding
+ *   blockers, real backoff (`backoffUntil`/`consecutiveFailures`), and internal rolling rate
+ *   limits (`attemptTimestamps`).
+ * - Post-stop wake failure vs legitimate deferred start: if a running controller stops on a stale
+ *   provider and `startControllerAgain` fails to wake it (returning `next_start`), recovery
+ *   surfaces `outcome: 'failed', reason: 'wake_failed', deferredStart: true`, records backoff,
+ *   and does NOT reset failure state. Only a controller that was already sleeping before recovery
+ *   returns `outcome: 'recovered', deferredStart: true`.
  *
- * Residual risks & invariants documented for security review:
- * - Partial failure: on the in-place `holdInPlace` path, `clearContext` runs before `setAside`
- *   so any mutation-boundary refusal inside `clearContext(guard)` leaves disk unquarantined; if
- *   `clearContext` succeeds and subsequent `setAside`/`addNotice` fails (or `openSession` fails
- *   mid-swap), `releaseFreeze()` still runs `freeze.release(false)`, backoff is recorded, and
- *   `recovery_failed` is surfaced without replaying or auto-retrying. On the stale-provider path,
- *   `startControllerAgain` runs outside `holdDeliveries` and logs rather than throwing on wake
- *   failure so the controller stays asleep until normal demand without replaying messages.
+ * Residual risks & invariants bounded to source evidence:
+ * - Partial `clearContext` / `openSession` failure before quarantine: in `holdInPlace` mode
+ *   (`dispatcher-clear-chat.ts`), `clearContext` runs before `setAside(sessionId)`. A guard
+ *   refusal before `old.close()` leaves both runtime and disk untouched. However, inside
+ *   `ChatAgentRuntime.replaceContext()` (`chat-runtime.ts`), `old.close()` runs before
+ *   `openSession(undefined, check)`: if `openSession()` throws after `old.close()`, `setAside`
+ *   has not executed so the old native session is NOT yet quarantined on disk, `this.session`
+ *   is undefined (`this.swapping` resets in `finally`), `releaseFreeze()` runs `release(false)`
+ *   (safe no-op when `!this.session`), backoff is recorded, and `recovery_failed` is surfaced
+ *   without replay or auto-retry. Conversely, if `clearContext` succeeds and subsequent
+ *   `setAside`/`addNotice` throws, the runtime is on a fresh session while quarantine/notice
+ *   failed; `release(false)` preserves live queued work and `recovery_failed` is surfaced.
  * - Freeze / `openSession`: `freezeQueueForStop()` increments `ChatAgentRuntime.queueFreezeCount`
- *   across the whole `replaceContext()` -> `openSession()` swap; releasing with `discard = false`
- *   preserves and resumes live queued work if the runtime is running, and safely no-ops if the
- *   runtime stopped or failed `openSession()`.
- * - Lock order (strictly acyclic): `inFlightAttempt` (sync) -> `runtime.freezeQueueForStop()`
- *   (sync) -> `dispatcher-clear-chat.once(workId)` -> `holdDispatcherDeliveries(workId)` (acquired
- *   once; released before `startControllerAgain`/`wakeWork`) -> `ChatAgentRuntime.runAgentWork`.
+ *   across `replaceContext()` -> `openSession()`; releasing with `discard = false` preserves and
+ *   resumes live queued work when `!this.ended && this.session && !this.stopRequested`, and
+ *   no-ops if the runtime stopped or failed `openSession()`.
+ * - Lock order & `inbox -> settings-queue` edge: `inFlightAttempt` (sync) ->
+ *   `runtime.freezeQueueForStop()` (sync) -> `dispatcher-clear-chat.once(workId)` ->
+ *   `holdDispatcherDeliveries(workId)` (inbox queue, acquired once; released before
+ *   `startControllerAgain`/`wakeWork`) -> inside the hold, in-place recovery awaits
+ *   `prepareDispatcherSessionStart(getDispatcherPath(), workId)` which enters
+ *   `dispatcher-service.enqueue` (settings-queue; `isDispatcherChatPath` is false for the
+ *   controller so line 271 does not call `wakeDispatcherController`) and `ChatAgentRuntime.runAgentWork`.
+ *   In current `dispatcher-service.ts`, all `wakeDispatcherController` calls occur outside
+ *   `enqueue(...)` (before `enqueue` on line 271, after `await enqueue` on line 1210, and in
+ *   `.then` on line 1224); `reconcile` inside `enqueue` calls `stopAgent` -> `killAgent` when
+ *   disabling, not `holdDispatcherDeliveries`. Maintenance invariant: callers inside
+ *   `dispatcher-service.enqueue` must never await `dispatcher-delivery` / `wakeDispatcherController`.
  */
 
 import { randomUUID } from 'crypto';
@@ -145,6 +165,8 @@ export interface ControllerRecoveryResult {
   reason: ControllerRecoveryReason;
   attemptId?: string;
   deduplicated?: boolean;
+  /** True when the controller remains asleep until its next start (either legitimate sleeping recovery or failed post-stop wake). */
+  deferredStart?: boolean;
   retryAfterMs?: number;
   nextRetryAt?: number;
   blockedBy?: ControllerRecoveryBlockedBy;
@@ -804,6 +826,7 @@ async function runRecoveryAttempt(
       ...(stalledSince !== null && { stalled: true, stalledSince }),
     });
 
+    let wakeFailed = false;
     const clearDeps: StartFreshDeps = {
       ...deps.clearDeps,
       workAgentId: () => controllerId,
@@ -814,17 +837,57 @@ async function runRecoveryAttempt(
       preserveRequests: true,
       assertAuthorized: assertIdentity,
       assertBeforeMutate,
+      onWakeFailed: () => {
+        wakeFailed = true;
+        deps.clearDeps?.onWakeFailed?.();
+      },
     };
 
-    await executeRecovery(clearDeps, clearReason);
+    const execResult = await executeRecovery(clearDeps, clearReason);
     releaseFreeze();
+    const workOutcome = (execResult && typeof execResult === 'object' && 'work' in execResult)
+      ? (execResult as { work?: unknown }).work
+      : undefined;
+
+    if (wakeFailed || (capturedRunning && workOutcome === 'next_start')) {
+      const nextRetryAt = recordFailureBackoff(nowFn());
+      const status = setStatus({
+        version: 1,
+        phase: 'failed',
+        trigger: request.trigger,
+        reason: 'wake_failed',
+        attemptId,
+        updatedAt: nowFn(),
+        nextRetryAt,
+        ...(stalledSince !== null && { stalled: true, stalledSince }),
+      });
+      appLog(NS, 'error', 'Controller stopped for recovery but did not wake', {
+        meta: { trigger: request.trigger, attemptId, nextRetryAt },
+      });
+      return {
+        outcome: 'failed',
+        reason: 'wake_failed',
+        deferredStart: true,
+        attemptId,
+        nextRetryAt,
+        status,
+      };
+    }
+
+    const deferredStart = !capturedRunning && workOutcome === 'next_start';
     resetFailureBackoff();
     clearStallState();
     const status = setStatus({ version: 1, phase: 'idle', updatedAt: nowFn() });
     appLog(NS, 'info', 'Controller recovery completed', {
-      meta: { trigger: request.trigger, attemptId },
+      meta: { trigger: request.trigger, attemptId, deferredStart },
     });
-    return { outcome: 'recovered', reason: 'none', attemptId, status };
+    return {
+      outcome: 'recovered',
+      reason: 'none',
+      ...(deferredStart && { deferredStart: true }),
+      attemptId,
+      status,
+    };
   } catch (err) {
     // telemetry-exempt: structured refusal/failure state + backoff returned to caller and logged by bounded code.
     releaseFreeze();
@@ -1020,14 +1083,17 @@ function hasOutstandingRecoveryBlockers(
       return true;
     }
   }
-  if (currentStatus.reason === 'unsafe_active_turn' && runtime?.kind === 'chat') {
+  // Never clear pending/failed recovery status while any turn is active, starting, or draining.
+  if (runtime?.kind === 'chat') {
     const snap = runtime.getPendingSnapshot?.();
     const diag = runtime.getPendingWorkDiagnostic?.();
     const state = runtime.getState();
+    const hasPendingNonHeld = runtime.hasPendingWork?.({ heldQueue: false }) === true;
     if (
       snap?.hasActiveTurn
       || diag?.hasTurnId === true
       || diag?.draining === true
+      || hasPendingNonHeld
       || state === 'running'
       || state === 'starting'
     ) {
@@ -1104,26 +1170,36 @@ function armNoProgressTimer(deps: ControllerRecoveryDeps): void {
 
 /**
  * Fold a controller chat event into observation-only progress tracking.
- * Real forward progress resets the stall clock, and confirmed forward progress
- * reconciles stale refused/failed visible status once blockers and retry windows clear.
+ * Activity resets the stall clock, ONLY a successful `end_turn` confirms healthy
+ * completion to clear stale refused/failed status, and any non-success turn end
+ * or error invalidates prior confirmation and cancels any pending display timer.
  */
 export function observeControllerProgressEvent(event: ChatEvent, deps: ControllerRecoveryDeps = {}): void {
   const controllerId = (deps.controllerAgentId ?? (() => controllerIdLookup?.() ?? null))();
   if (!controllerId || event.agentId !== controllerId) return;
   const now = (deps.now ?? Date.now)();
 
-  const isConfirmedForwardProgress = event.type === 'agent_message'
+  const isSuccessfulTurnEnd = event.type === 'turn_ended' && event.data.stopReason === 'end_turn';
+  const isActivity = event.type === 'agent_message'
     || event.type === 'agent_message_chunk'
     || event.type === 'tool_call'
     || event.type === 'tool_call_update'
-    || (event.type === 'turn_ended' && event.data.stopReason === 'end_turn');
-  const isTurnStartProgress = event.type === 'turn_started' && event.data.trigger !== 'system';
+    || (event.type === 'turn_started' && event.data.trigger !== 'system');
+  const isNonSuccess = (event.type === 'turn_ended' && event.data.stopReason !== 'end_turn')
+    || event.type === 'error'
+    || event.type === 'session_ended'
+    || (event.type === 'session_state' && event.data.state === 'error');
 
-  if (isConfirmedForwardProgress || isTurnStartProgress) {
+  if (isNonSuccess) {
+    confirmedProgressSinceStatus = false;
+    clearRetryDisplayTimer();
+  }
+
+  if (isSuccessfulTurnEnd || isActivity) {
     lastProgressAt = now;
     stalledSince = null;
     clearObservedStallStatus(now);
-    if (isConfirmedForwardProgress && (currentStatus.phase === 'pending' || currentStatus.phase === 'failed')) {
+    if (isSuccessfulTurnEnd && (currentStatus.phase === 'pending' || currentStatus.phase === 'failed')) {
       confirmedProgressSinceStatus = true;
       reconcileVisibleStatus(controllerId, deps);
     }

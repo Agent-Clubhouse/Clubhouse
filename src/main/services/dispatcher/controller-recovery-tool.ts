@@ -98,6 +98,7 @@ export async function handleRecoverOwnController(
     reason: result.reason,
     ...(result.attemptId && { attemptId: result.attemptId }),
     ...(result.deduplicated && { deduplicated: true }),
+    ...(result.deferredStart && { deferredStart: true }),
     ...(result.retryAfterMs !== undefined && { retryAfterMs: result.retryAfterMs }),
     ...(result.nextRetryAt !== undefined && { nextRetryAt: result.nextRetryAt }),
     ...(result.blockedBy && { blockedBy: result.blockedBy }),

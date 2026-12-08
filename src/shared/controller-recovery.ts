@@ -35,6 +35,7 @@ export const CONTROLLER_RECOVERY_REASONS = [
   'backoff_active',
   'controller_disabled',
   'identity_unverified',
+  'wake_failed',
   'recovery_failed',
 ] as const;
 export type ControllerRecoveryReason = (typeof CONTROLLER_RECOVERY_REASONS)[number];
@@ -165,6 +166,7 @@ const REASON_TEXT: Record<ControllerRecoveryReason, string> = {
   backoff_active: 'Waiting for recovery backoff window before retrying.',
   controller_disabled: 'Dispatcher is turned off.',
   identity_unverified: 'Refused: caller identity did not match the trusted controller boundary.',
+  wake_failed: 'Controller stopped for recovery but did not restart; it remains asleep until its next start.',
   recovery_failed: 'Controller recovery did not complete; original state was not replayed.',
 };
 
