@@ -25,7 +25,11 @@ Code: `src/main/services/annex-voice-broker.ts` (host service),
 - The host holds the control (sideband) connection. Delegation reaches the
   host's own Dispatcher, with its name, personality, memory and tools,
   through the same bridge as desktop voice.
-- The caller's authority is exactly its existing grants on the host.
+- Who may call: any paired device in the person's Annex network that the
+  host's Annex authorizer accepts now (direct or reverse, controller or
+  member), gated by the host switch below. There is no per-device voice
+  grant. Beyond that, the caller's authority is exactly its existing
+  grants on the host.
   **Voice never approves anything.** When the Dispatcher asks a person
   something, the caller is told (`voice.attention`), and a person taps the
   normal card through the existing remote-approval path, under the host's
@@ -80,7 +84,7 @@ carries no ids and is never given for another device's session.
 | code | status | when |
 |---|---|---|
 | `not_paired` | 401 | checked **first**, before any lookup |
-| `not_allowed` | 403 | paired, but the device has no voice grant |
+| `not_allowed` | 403 | reserved; this host does not send it (there is no per-device voice grant) |
 | `bad_request` | 400 | body shape or bounds |
 | `voice_off` | 409 | the host's voice flag or "Allow calls from paired devices" is off |
 | `key_missing` | 409 | the host has no key |
@@ -113,7 +117,8 @@ incarnation, on its paired event stream, as flat objects
   - `hangup`: DELETE, or the caller went silent ([§7](#heartbeat)).
   - `lifetime_cap`: the host's hard cap, the backend's own session time,
     or a call left in standby for 5 minutes.
-  - `revoked`: the device was unpaired, re-paired or lost its grant; the
+  - `revoked`: the device was unpaired, re-paired or no longer accepted
+    by the Annex authorizer; the
     flag or the host setting was turned off; the key is missing; the
     Dispatcher is off; or the host went to sleep or quit.
   - `provider_error`: the backend ended the call or its media dropped.
@@ -205,7 +210,7 @@ methods (GET, POST, PATCH and DELETE) don't include PUT either.
   - its session is known and not ended;
   - the session belongs to the sending connection's device AND pairing
     incarnation;
-  - the device still has its grant;
+  - the device is still accepted by the Annex authorizer;
   - its `seq` is greater than the last one counted for that session. Gaps
     are fine; a repeated or older `seq` is ignored.
 
@@ -340,8 +345,8 @@ Then the broker sends `voice.summary_ready {sessionId, messageId?}`.
   - It is **advisory**: `POST /session` enforces everything again.
   - An unpaired caller gets 401 `{code: 'not_paired', message}` for the
     whole route, with no providers and no availability, and learns nothing
-    about the host. A paired device without a voice grant gets 200, with
-    `not_allowed` in `reasons`.
+    about the host. Every paired device the authorizer accepts gets 200;
+    `not_allowed` is reserved and not sent by this host.
   - `disclosure_required` is the caller's to show: it compares its
     accepted version with `disclosureVersion`.
   - **Why this reason set** (accepted 2026-12-07):
@@ -379,7 +384,8 @@ GPT-Live has no turn-detection field: the create body carries `model`,
 <a id="security"></a>
 ## 11. Security controls (each tested)
 
-- Auth and grant are checked on every call, and pairing is checked first.
+- Pairing and the Annex authorizer are checked on every call, pairing
+  first.
   Device and pairing incarnation binding applies to hang-up, renegotiate,
   resume, events and every read.
 - One call per host. Start and resume rate limits, the lifetime cap,

@@ -92,6 +92,24 @@ export function writeVoiceAnswer(res: VoiceAnswerResponse, answer: VoiceHttpAnsw
   return true;
 }
 
+/**
+ * Writes a voice answer (writeVoiceAnswer) and, when a started call's answer didn't go out, hangs that
+ * call up (abandonUnpublishedStart): the client went away or timed out, a reverse connection's
+ * publication witness failed, or the admission ended just before the write. Resolves whether the answer
+ * was written, and whether a call was hung up for it.
+ */
+export async function publishVoiceAnswer(
+  res: VoiceAnswerResponse,
+  answer: VoiceHttpAnswer,
+  assertCurrent: () => void,
+  broker: () => AnnexVoiceBroker,
+  caller: VoiceBrokerCaller,
+  kind: VoiceRouteKind,
+): Promise<{ written: boolean; abandoned: boolean }> {
+  if (writeVoiceAnswer(res, answer, assertCurrent)) return { written: true, abandoned: false };
+  return { written: false, abandoned: await abandonUnpublishedStart(broker, caller, kind, answer) };
+}
+
 /** What every voice route answers a device with no current pairing, before anything else is read or asked. */
 export function notPairedAnswer(): VoiceHttpAnswer {
   return answerOf(voiceBrokerRefusal('not_paired'));
@@ -120,8 +138,35 @@ export async function answerVoiceRoute(
   if (!caller) return notPairedAnswer();
   const answer = await brokerAnswer(broker, caller, kind, url, match, body);
   // The broker's answer can wait on disk (a transcript, a summary). If the caller's admission ended
-  // meanwhile (unpaired, paired again, Annex turned off), nothing it read goes out.
-  return stillAdmitted() ? answer : notPairedAnswer();
+  // meanwhile (unpaired, paired again, Annex turned off), nothing it read goes out, and a call it
+  // started is hung up: the caller never learns its id.
+  if (stillAdmitted()) return answer;
+  await abandonUnpublishedStart(broker, caller, kind, answer);
+  return notPairedAnswer();
+}
+
+/**
+ * A start whose answer was never published: the caller can't learn the session id to hang it up, and
+ * the call would hold the host's one call slot. The server hangs it up instead, as that caller. If the
+ * caller can no longer be authorized, the broker's own recheck ends the call. Resolves whether it was
+ * hung up here; never throws.
+ */
+export async function abandonUnpublishedStart(
+  broker: () => AnnexVoiceBroker,
+  caller: VoiceBrokerCaller,
+  kind: VoiceRouteKind,
+  answer: VoiceHttpAnswer,
+): Promise<boolean> {
+  if (kind !== 'start' || answer.status !== 200) return false;
+  const body = answer.body;
+  const sessionId = body && typeof body === 'object' ? (body as { sessionId?: unknown }).sessionId : undefined;
+  if (typeof sessionId !== 'string') return false;
+  try {
+    return (await broker().hangUp(caller, { sessionId })).status === 200;
+  } catch {
+    // telemetry-exempt: best effort; the broker's recheck ends an unanswered call
+    return false;
+  }
 }
 
 async function brokerAnswer(

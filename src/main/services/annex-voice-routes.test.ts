@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { AnnexVoiceBroker } from './annex-voice-broker';
-import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_ADMISSION_RETIRED, VOICE_ROUTES, abandonUnpublishedStart, answerVoiceRoute, publishVoiceAnswer, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceRouteKind } from './annex-voice-routes';
 
 const caller = { deviceId: 'phone-1', pairingIncarnation: 'abc123' };
 
@@ -135,6 +135,19 @@ describe('answerVoiceRoute', () => {
     expect(JSON.stringify(answer)).not.toContain('private words');
   });
 
+  it('a start that succeeds after the admission ended is hung up and publishes nothing', async () => {
+    const broker = fakeBroker();
+    let admitted = true;
+    mock(broker.start).mockImplementationOnce(async () => {
+      admitted = false;
+      return { status: 200, body: { sessionId: 'vb_7', answerSdp: 'v=0', expiresAt: 1 } };
+    });
+    const url = '/api/v1/mobile/voice/session';
+    const answer = await answerVoiceRoute(() => broker, caller, 'start', url, url.match(VOICE_ROUTES.start.pattern)!, { offerSdp: 'v=0' }, () => admitted);
+    expect(answer).toEqual(notPairedAnswer());
+    expect(broker.hangUp).toHaveBeenCalledWith(caller, { sessionId: 'vb_7' });
+  });
+
   it('an admission that holds publishes the answer', async () => {
     const broker = fakeBroker();
     const url = '/api/v1/mobile/voice/session/vb_9/transcript';
@@ -204,5 +217,72 @@ describe('writeVoiceAnswer', () => {
     const ended = { ...fakeResponse(), writableEnded: true };
     expect(writeVoiceAnswer(ended, words, () => undefined)).toBe(false);
     expect(ended.written).toEqual([]);
+  });
+});
+
+describe('abandonUnpublishedStart', () => {
+  const started = { status: 200, body: { sessionId: 'vb_3', answerSdp: 'v=0', expiresAt: 1 } };
+
+  it('hangs up a started call whose answer did not go out, as the same caller', async () => {
+    const broker = fakeBroker();
+    expect(await abandonUnpublishedStart(() => broker, caller, 'start', started)).toBe(true);
+    expect(broker.hangUp).toHaveBeenCalledWith(caller, { sessionId: 'vb_3' });
+  });
+
+  it.each([
+    ['a refused start', 'start', { status: 429, body: { code: 'rate_limited' } }],
+    ['another route', 'hangUp', started],
+    ['a start answer with no session id', 'start', { status: 200, body: {} }],
+  ] as const)('leaves %s alone', async (_name, kind, answer) => {
+    const broker = fakeBroker();
+    expect(await abandonUnpublishedStart(() => broker, caller, kind as VoiceRouteKind, answer)).toBe(false);
+    expect(broker.hangUp).not.toHaveBeenCalled();
+  });
+
+  it('never throws: a refused or failing hang-up is left to the broker recheck', async () => {
+    const broker = fakeBroker();
+    mock(broker.hangUp).mockResolvedValueOnce({ status: 401, body: { code: 'not_paired' } });
+    expect(await abandonUnpublishedStart(() => broker, caller, 'start', started)).toBe(false);
+    mock(broker.hangUp).mockRejectedValueOnce(new Error('boom'));
+    expect(await abandonUnpublishedStart(() => broker, caller, 'start', started)).toBe(false);
+  });
+});
+
+describe('publishVoiceAnswer: a started call whose answer never reaches the caller is hung up', () => {
+  const started = { status: 200, body: { sessionId: 'vb_5', answerSdp: 'v=0 private sdp', expiresAt: 1 } };
+  const holds = voiceAdmissionAssertion(() => true);
+
+  it('a delivered start is not hung up', async () => {
+    const broker = fakeBroker();
+    const res = fakeResponse();
+    expect(await publishVoiceAnswer(res, started, holds, () => broker, caller, 'start')).toEqual({ written: true, abandoned: false });
+    expect(broker.hangUp).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    // The phone gave up (its own request timeout) or its socket closed before the answer was written.
+    ['the client disconnected or timed out', (res: ReturnType<typeof fakeResponse>) => { res.destroyed = true; }, holds],
+    // Over a reverse connection the publication witness failed at the last check before the body.
+    ['the reverse connection dropped at the last check', () => undefined, (() => { let n = 0; return () => { if (++n > 1) throw new Error('reverse_link_gone'); }; })()],
+    // The caller was unpaired, paired again or Annex went off just before the write (a late answer).
+    ['the admission ended just before the write', () => undefined, voiceAdmissionAssertion(() => false)],
+  ] as const)('%s: the call is hung up once, as the caller, and no second start is made', async (_name, breakRes, assertCurrent) => {
+    const broker = fakeBroker();
+    const res = fakeResponse();
+    breakRes(res);
+    const out = await publishVoiceAnswer(res, started, assertCurrent as () => void, () => broker, caller, 'start');
+    expect(out).toEqual({ written: false, abandoned: true });
+    expect(broker.hangUp).toHaveBeenCalledTimes(1);
+    expect(broker.hangUp).toHaveBeenCalledWith(caller, { sessionId: 'vb_5' });
+    expect(broker.start).not.toHaveBeenCalled();
+    expect(res.written.join('')).not.toContain('private sdp');
+  });
+
+  it('an unpublished answer to anything but a start hangs nothing up', async () => {
+    const broker = fakeBroker();
+    const res = fakeResponse();
+    res.destroyed = true;
+    expect(await publishVoiceAnswer(res, { status: 200, body: { lines: [] } }, holds, () => broker, caller, 'transcript')).toEqual({ written: false, abandoned: false });
+    expect(broker.hangUp).not.toHaveBeenCalled();
   });
 });

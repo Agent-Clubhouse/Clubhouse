@@ -339,7 +339,7 @@ import { AGENT_HELPER_TEMPLATE_LIMITS } from '../../shared/remote-agent-helper-t
 import { recoverPairing, removeOwnPairing, SelfPairingReviews, type SelfPairingWitness } from './annex-pairing-recovery';
 import { parsePairingRecoveryRequest } from '../../shared/annex-pairing-recovery';
 import { freshSavedPairing, savedPairingIncarnation } from './annex-pairing-incarnation';
-import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, writeVoiceAnswer, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
+import { VOICE_BODY_MAX_BYTES, VOICE_ROUTES, answerVoiceRoute, badRequestAnswer, notPairedAnswer, publishVoiceAnswer, voiceAdmissionAssertion, voiceRouteTakesBody, type VoiceHttpAnswer, type VoiceRouteKind } from './annex-voice-routes';
 import { isVoiceBrokerHeartbeat, type VoiceBrokerCaller, type VoiceBrokerEvent } from '../../shared/voice-broker';
 import { VoiceAdmissions, type VoiceBinding } from './annex-voice-admission';
 import { onPairingRetired } from './pairing-bindings';
@@ -597,8 +597,12 @@ function voiceHeartbeat(ws: WebSocket, frame: unknown): void {
   if (caller) broker.heartbeat(caller, frame);
 }
 
+/** Tests only: told each time a device's voice calls are ended. */
+let voiceDeviceEndedProbe: ((fingerprint: string) => void) | undefined;
+
 /** A device's pairing ended: its voice calls end and can't be resumed, and its bindings are dropped. */
 function voiceDeviceEnded(fingerprint: string): void {
+  voiceDeviceEndedProbe?.(fingerprint);
   voiceAdmissions.endDevice(fingerprint);
   if (voiceHost) void voiceHost.voiceDeviceRevoked(fingerprint);
 }
@@ -650,7 +654,10 @@ function voiceRouteHandler(kind: VoiceRouteKind): AnnexHttpRoute['handler'] {
     // and once more before its answer goes out.
     if (!admitted()) { sendVoiceAnswer(ctx.res, notPairedAnswer()); return; }
     const answer = await answerVoiceRoute(() => broker, caller, kind, ctx.url, match, body, admitted);
-    writeVoiceAnswer(ctx.res, answer, current);
+    // A started call whose answer didn't go out (the link dropped, the request timed out, the admission
+    // ended) is hung up here: the caller never got its id.
+    const published = await publishVoiceAnswer(ctx.res, answer, current, () => broker, caller, kind);
+    if (published.abandoned) appLog('core:annex', 'info', 'Voice start not delivered; call ended', { meta: { kind } });
   };
   // Every voice answer (a call's words, an SDP answer) is a private read: over a reverse connection it takes the
   // publication witness, is checked again at the control send, and is never kept for a replay.
@@ -3539,6 +3546,9 @@ async function handleTlsPair(req: http.IncomingMessage, res: http.ServerResponse
     closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
     networkChannel.closeFor(fingerprint);
   }
+  // Pairing again ends the device's voice calls now (voice broker contract §11): a new pin, a session-only
+  // re-pair and a saved one alike, not only at the next admission recheck.
+  if (previous) voiceDeviceEnded(fingerprint);
   humanPairings.renew(fingerprint);
   notePairingRenewed(fingerprint);
   if (sessionOnly) { mobileSessionPeers.set(fingerprint, pairedPeer); devicesChanged(); }
@@ -9007,6 +9017,8 @@ async function handleMobilePairingDeleteRoute(ctx: AnnexRouteContext): Promise<v
       awaitingFirstConnection.delete(fingerprint); loggedRefusals.delete(fingerprint);
       forgetReviewedBy(fingerprint); endShellsOfPeer(fingerprint);
       if (findPairedPeer(fingerprint)) throw new Error('pairing_changed');
+      // Its voice calls end now, with the pairing, not at the next admission recheck.
+      voiceDeviceEnded(fingerprint);
       closePeerSockets(fingerprint, PEER_REVOKED_CLOSE_CODE, 'peer_not_paired', true);
       networkChannel.closeFor(fingerprint);
     },
@@ -13755,6 +13767,7 @@ export function getWsAuthType(ws: WebSocket): WsAuthType {
 
 /** @internal Exposed for testing only. */
 export const _testing = {
+  setVoiceDeviceEndedProbe: (probe?: (fingerprint: string) => void) => { voiceDeviceEndedProbe = probe; },
   handleAgentRuntimeRoute,
   handleSessionResumeRoute,
   handleManagedRemoteRoute,
