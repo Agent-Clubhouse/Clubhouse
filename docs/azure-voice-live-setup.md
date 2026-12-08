@@ -109,10 +109,14 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
   - **With an `event_id`.** When a delta carries `event_id` (optional on every server event in the SDK; not in the reference's tables for these events), a delta repeating an id already seen for that transcript is dropped and logged once, without its words. The same words under a new id are kept: words said twice are not repeats. Text is never compared to drop a delta.
   - **Without an `event_id`.** There is no identity, so a repeated delta can't be told from words said twice. It is passed on. The final-text check below is the only protection the adapter offers, and it acts only after the fact.
 - **The final text must agree with the deltas.** When a transcript's words came as deltas, its final text must equal what the deltas said, ignoring surrounding space.
-  - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`), and a request waiting on them is never delivered.
-    - **Deltas already sent are not recalled.** Every person delta is passed on as it arrives, before the final text, and the adapter can't take one back.
+  - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`).
+    - **What is withheld.** Only a delegation still gated on that observed transcript (matched, waiting for its words) is withheld, because the call ends before it goes out.
+    - **Nothing is recalled.** That includes:
+      - deltas already passed on, which go out as they arrive, before the final text;
+      - transcripts from earlier;
+      - any delegation already emitted, including one that went out before late recognition of its words.
     - **The end is the only signal.** When the final text disagrees, the call ending is the only signal. It may come after a listener has already acted on the deltas.
-    - **What this guarantees.** Text integrity only: no request goes out on words the final text contradicts. It doesn't guarantee that anyone reading the transcript saw words the final text agrees with.
+    - **What this guarantees.** Text integrity, and only for a still-gated delegation: it never goes out once its observed words are contradicted. It doesn't guarantee that anyone reading the transcript saw words the final text agrees with. It doesn't guarantee that a delegation emitted earlier (no observed words pending, or late recognition) carried the right words.
     - **Not authorization.** Agreement between deltas and final text never authorizes an approval or consent (checklist item 6).
   - **The voice's words.** These are only shown, so a difference is logged once and the call goes on.
   - **No words in logs.** The difference is never logged with the words.
@@ -133,9 +137,10 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
 | Transcripts remembered per call | 4096 |
 | Transcripts streaming at once (deltas in, no final text) | 64. A transcript's deltas and event ids are forgotten once its final text is in. |
 | Event ids per streaming transcript | 4096 |
-| Words per streaming transcript | 16 KiB. At most, the streaming tables hold 64 × 4096 event ids of up to 128 characters (about 33 MB), plus 64 × 16 KiB of words. They are emptied as each transcript's final text arrives. |
+| Words per streaming transcript | 16,384 UTF-16 code units (JavaScript string length, not bytes). |
+| What the streaming tables can hold | The tables are emptied as each transcript's final text arrives. Under the caps they can hold at most:<br>• 64 × 4096 = 262,144 event ids of up to 128 code units each, so 33,554,432 code units of id text. Ids are limited to `[A-Za-z0-9_-]`.<br>• 64 × 16,384 = 1,048,576 code units of transcript text.<br>These are code-unit counts under the length limits, not measured or total heap sizes: how strings, sets and maps are stored, and their overhead, depends on the JavaScript engine. |
 | Events held between create and attach | 64 |
-| Finished responses remembered per call, with the calls each listed | 1024. The lists reuse the call records' own id strings, so they hold at most 256 distinct ids (one per call record), however many responses list them. |
+| Finished responses remembered per call, with the calls each listed | 1024. Each response's list holds at most 256 entries, so across all lists there are up to 1024 × 256 = 262,144 memberships under these separate caps. The entries reuse the call records' own id strings, so they refer to at most 256 distinct id strings (one per call record, capped at 256). That bounds the distinct strings, not the number of memberships. |
 | Frame size | 1 MiB (ws `maxPayload` on the control socket; checked again on the data channel). |
 
 ### Failures

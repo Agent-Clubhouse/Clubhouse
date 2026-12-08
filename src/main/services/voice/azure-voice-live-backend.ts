@@ -946,8 +946,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
       // Whole text only when its words never came as deltas.
       if (words) this.deliver({ type: 'transcript', speaker, delta: words });
     } else if (streamed.trim() !== words.trim()) {
-      // The final text isn't what the deltas said: a delta was lost, repeated or revised. The
-      // person's words feed requests, so the call ends; the voice's own words are only shown.
+      // The final text isn't what the deltas said: a delta was lost, repeated or revised. For the
+      // person the call ends, which withholds only a delegation still gated on these words; deltas and
+      // delegations already passed on are not recalled. The voice's own words are only shown.
       if (speaker === 'person') {
         this.log('warn', "Azure Voice Live person's final words differ from their deltas; ending the call");
         this.end('other');
@@ -1023,8 +1024,9 @@ class AzureVoiceLiveSession implements VoiceBackendSession {
     }
     // Never forget a response to make room: the call ends first, so none can be reused.
     if (this.responses.size >= RESPONSES_MAX) { this.overflow('responses'); return; }
-    // Each listed id is the call record's own string, so all responses together hold at most
-    // CALLS_MAX distinct ids, however many list them.
+    // Each listed id is the call record's own string, so all responses' lists refer to at most
+    // CALLS_MAX distinct id strings. Memberships are bounded separately: up to RESPONSES_MAX lists of
+    // at most CALLS_MAX entries each.
     const listed = new Set<string>();
     this.responses.set(responseId, { status, listed });
     for (const call of calls) {
