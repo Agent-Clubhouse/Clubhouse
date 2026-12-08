@@ -3282,4 +3282,215 @@ describe('ChatAgentRuntime dual-ID permission correlation and turn cleanup (#526
       await runtime.stop();
     }
   });
+
+  it.each(['chat', 'mirrored', 'provider_closure'] as const)(
+    'resumes idle and drains a held queued message exactly once after unrelated permission clears via %s with no open turn',
+    async (mode) => {
+      const driver = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime } = makeRuntime(driver);
+      await runtime.start();
+      const states: string[] = [];
+      runtime.onStateChange((s) => states.push(s));
+      try {
+        // Unrelated out-of-turn permission P remains open after turn A ends.
+        driver.last.emit({
+          type: 'permission_request',
+          data: {
+            requestId: 'chat-p-unrelated',
+            title: 'Unrelated synthetic approval',
+            toolName: 'synthetic_tool',
+            options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }],
+          },
+        });
+        await flush();
+
+        driver.last.emit({ type: 'turn_started', turnId: 'turn-a', data: { trigger: 'prompt' } });
+        await flush();
+        expect(await runtime.sendMessage('held after turn A', { source: 'user', delivery: 'queued' })).toMatchObject({ delivery: 'queued' });
+        driver.last.emit({ type: 'turn_ended', turnId: 'turn-a', data: { stopReason: 'end_turn' } });
+        await flush();
+
+        // Before clearance: stays waiting_permission and dispatches nothing.
+        expect(runtime.getState()).toBe('waiting_permission');
+        expect(driver.last.sent).toHaveLength(0);
+
+        states.length = 0;
+        if (mode === 'chat') {
+          await runtime.respondPermission('chat-p-unrelated', 'allow');
+        } else if (mode === 'mirrored') {
+          const [queued] = permissionQueue.listPendingForAgent('agent-1');
+          expect(queued?.chatRequestId).toBe('chat-p-unrelated');
+          expect(permissionQueue.resolvePermission(queued.requestId, 'allow', { expectedAgentId: 'agent-1' })).toBe(true);
+        } else {
+          driver.last.emit({
+            type: 'permission_resolved',
+            data: { requestId: 'chat-p-unrelated', optionId: 'allow', decision: 'allow', by: 'user' },
+          });
+        }
+        await flush();
+
+        // Publishes idle (never running with no open turn) and dispatches the held message exactly once.
+        expect(states).toEqual(['idle']);
+        expect(runtime.getState()).toBe('idle');
+        expect(driver.last.sent).toHaveLength(1);
+        expect(driver.last.sent[0].content).toEqual([{ type: 'text', text: 'held after turn A' }]);
+      } finally {
+        await runtime.stop();
+      }
+    },
+  );
+
+  it('waits until the last unrelated permission clears before draining and arms the idle timer only when eligible after dispatch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Case 1: With a queued message, clearing P1 sends nothing; clearing P2 dispatches once and does not idle-sleep while the dispatched turn awaits start.
+      const driverWithQueue = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtQueue, onEnded: onEndedQueue } = makeRuntime(driverWithQueue, { idleTimeoutMs: 60_000 });
+      await rtQueue.start();
+      try {
+        driverWithQueue.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p1', title: 'P1', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        driverWithQueue.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p2', title: 'P2', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+        driverWithQueue.last.emit({ type: 'turn_started', turnId: 'turn-a', data: { trigger: 'prompt' } });
+        await flush();
+        await rtQueue.sendMessage('queued after both', { source: 'user', delivery: 'queued' });
+        driverWithQueue.last.emit({ type: 'turn_ended', turnId: 'turn-a', data: { stopReason: 'end_turn' } });
+        await flush();
+
+        await rtQueue.respondPermission('p1', 'allow');
+        await flush();
+        expect(rtQueue.getState()).toBe('waiting_permission');
+        expect(driverWithQueue.last.sent).toHaveLength(0);
+
+        await rtQueue.respondPermission('p2', 'allow');
+        await flush();
+        expect(driverWithQueue.last.sent).toHaveLength(1);
+        // Dispatched turn is pending start: idle timer must NOT be armed yet.
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedQueue).not.toHaveBeenCalled();
+        expect(driverWithQueue.last.closed).toBe(false);
+      } finally {
+        await rtQueue.stop();
+      }
+
+      // Case 2: With no queued message and no open turn, clearing the last permission arms the idle timer and sleeps after timeout.
+      const driverIdle = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+      const { runtime: rtIdle, onEnded: onEndedIdle } = makeRuntime(driverIdle, { idleTimeoutMs: 60_000 });
+      await rtIdle.start();
+      try {
+        driverIdle.last.emit({
+          type: 'permission_request',
+          data: { requestId: 'p-idle', title: 'P idle', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+        });
+        await flush();
+        driverIdle.last.emit({ type: 'turn_started', turnId: 'turn-b', data: { trigger: 'prompt' } });
+        driverIdle.last.emit({ type: 'turn_ended', turnId: 'turn-b', data: { stopReason: 'end_turn' } });
+        await flush();
+        expect(rtIdle.getState()).toBe('waiting_permission');
+
+        // While waiting on permission, idle timeout does not fire.
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedIdle).not.toHaveBeenCalled();
+
+        // Provider closure clears the last permission -> publishes idle and arms idle timer.
+        driverIdle.last.emit({
+          type: 'permission_resolved',
+          data: { requestId: 'p-idle', optionId: 'allow', decision: 'allow', by: 'user' },
+        });
+        await flush();
+        expect(rtIdle.getState()).toBe('idle');
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flush();
+        expect(onEndedIdle).toHaveBeenCalledWith('idle_timeout', 0);
+      } finally {
+        await rtIdle.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('restores running when a turn remains open and never revives retired or replaced sessions after in-flight permission resolution', async () => {
+    // 1. Open turn restores running and does not drain queued message prematurely.
+    const driverOpen = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtOpen } = makeRuntime(driverOpen);
+    await rtOpen.start();
+    try {
+      driverOpen.last.emit({ type: 'turn_started', turnId: 'open-t1', data: { trigger: 'prompt' } });
+      driverOpen.last.emit({
+        type: 'permission_request',
+        turnId: 'open-t1',
+        data: { requestId: 'p-open', title: 'Open turn prompt', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      await rtOpen.sendMessage('wait for turn end', { source: 'user', delivery: 'queued' });
+      await rtOpen.respondPermission('p-open', 'allow');
+      await flush();
+      expect(rtOpen.getState()).toBe('running');
+      expect(driverOpen.last.sent).toHaveLength(0);
+    } finally {
+      await rtOpen.stop();
+    }
+
+    // 2. Retired session (stop while chat respondPermission is in flight) is never revived and sends nothing.
+    const driverRetired = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtRetired } = makeRuntime(driverRetired);
+    await rtRetired.start();
+    let releaseRetired!: () => void;
+    driverRetired.last.respondPermission = vi.fn(() => new Promise<void>((resolve) => { releaseRetired = resolve; }));
+    driverRetired.last.emit({
+      type: 'permission_request',
+      data: { requestId: 'p-retire', title: 'Retire mid-answer', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+    });
+    await flush();
+    await rtRetired.sendMessage('never send after stop', { source: 'user', delivery: 'queued' });
+    const inFlightChat = rtRetired.respondPermission('p-retire', 'allow');
+    await rtRetired.stop();
+    releaseRetired();
+    await inFlightChat;
+    await flush();
+    expect(rtRetired.getState()).toBe('sleeping');
+    expect(driverRetired.last.sent).toHaveLength(0);
+
+    // 3. Replaced session (clearContext while mirrored queue decision is in flight) is never polluted or revived.
+    const driverReplaced = new FakeChatDriver('claude_stream_json', 'claude-code', STEERLESS);
+    const { runtime: rtReplaced } = makeRuntime(driverReplaced);
+    await rtReplaced.start();
+    try {
+      const session1 = driverReplaced.last;
+      let releaseMirrored!: () => void;
+      session1.respondPermission = vi.fn(() => new Promise<void>((resolve) => { releaseMirrored = resolve; }));
+      session1.emit({
+        type: 'permission_request',
+        data: { requestId: 'p-swap', title: 'Swap mid-mirror', toolName: 'synthetic_tool', options: [{ optionId: 'allow', kind: 'allow_once', label: 'Allow' }] },
+      });
+      await flush();
+      const [mirrored] = permissionQueue.listPendingForAgent('agent-1');
+      expect(mirrored?.chatRequestId).toBe('p-swap');
+      expect(permissionQueue.resolvePermission(mirrored.requestId, 'allow', { expectedAgentId: 'agent-1' })).toBe(true);
+      await flush();
+
+      await rtReplaced.clearContext();
+      const session2 = driverReplaced.last;
+      expect(session2).not.toBe(session1);
+      const eventsBeforeRelease = transcript.length;
+
+      releaseMirrored();
+      await flush();
+      expect(session1.sent).toHaveLength(0);
+      expect(session2.sent).toHaveLength(0);
+      expect(transcript.slice(eventsBeforeRelease).filter((e) => e.type === 'permission_resolved')).toEqual([]);
+      expect(rtReplaced.getState()).toBe('idle');
+    } finally {
+      await rtReplaced.stop();
+    }
+  });
 });
