@@ -98,7 +98,7 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
 - **Not proof of which words asked.** The words a call waits for are the person transcripts this adapter has seen pending: speech it saw start, and deltas it saw. That is not an authoritative link between an utterance and a tool call.
   - **Late words aren't held for.** If no speech or delta arrived before the match, the call goes out at once, and words that arrive later (late recognition) are passed on after it as an ordinary transcript.
   - **Late words open nothing.** They never open, answer or approve anything here.
-  - **Owner dependency.** The owner's bridge must not let a transcript that follows a delegation count as that request's words for approval or consent, nor treat any transcript as approval. This is an enablement dependency for the voice backends' owner (checklist item 6).
+  - **Owner dependency.** For Azure, no transcript authorizes an approval or consent, whenever it arrives. The owner's bridge must also not let a transcript that follows a delegation count as that request's words. This is an enablement dependency for the voice backends' owner (checklist item 6).
 - **No approval from words.** Nothing in a transcript, the arguments or any frame's text opens, answers or approves anything.
 
 ### Transcripts
@@ -112,7 +112,8 @@ The SDK names fields in camelCase; the wire uses snake_case (`call_id`, `event_i
   - **The person's words.** If they differ (a delta lost, repeated or revised), the call ends (`other`), and a request waiting on them is never delivered.
     - **Deltas already sent are not recalled.** Every person delta is passed on as it arrives, before the final text, and the adapter can't take one back.
     - **The end is the only signal.** When the final text disagrees, the call ending is the only signal. It may come after a listener has already acted on the deltas.
-    - **What this guarantees.** Only that no request goes out on words the final text contradicts. It doesn't guarantee that anyone reading the transcript saw words the final text agrees with (checklist item 6).
+    - **What this guarantees.** Text integrity only: no request goes out on words the final text contradicts. It doesn't guarantee that anyone reading the transcript saw words the final text agrees with.
+    - **Not authorization.** Agreement between deltas and final text never authorizes an approval or consent (checklist item 6).
   - **The voice's words.** These are only shown, so a difference is logged once and the call goes on.
   - **No words in logs.** The difference is never logged with the words.
 - **Bad frames end the call** (`other`, logged by kind):
@@ -171,7 +172,9 @@ Each of these is owned outside this adapter, so none is changed here.
    - **Renderer** (`src/renderer/features/dispatcher/voice/voice-call.ts`): today it makes no data channel. It would call `createDataChannel('voice-live-events')` before `createOffer()`, so that the offer negotiates the channel. It would also relay frames both ways.
    - **IPC and preload:** a per-call channel pair. Main must also check that each frame comes from the window that started the call.
    - **The media contract** (`src/shared/voice.ts`, `VoiceMediaOffer`): it needs a way to say that the offer carries a data channel. Otherwise the factory can't tell, and today it refuses.
-   - **Approval boundary:** the person's transcript, which feeds the consent arbiter's voice approvals, would come through the renderer instead of the backend's own socket. The owner should review that change against the approval boundary.
+   - **Approval boundary:** the person's transcript would come through the renderer instead of the backend's own socket.
+     - For Azure it must not reach any approval or consent path. Voice approvals stay off for this backend (checklist item 6).
+     - The owner should review the new route against the approval boundary.
    - **Ordering:** a delegation arrives on the control socket and the transcript on the data channel, and nothing orders the two. The adapter holds a matched call until the person's pending words are in (see "How a delegation is matched"). The port must deliver frames in the order the renderer received them, or close.
    - **Fail closed:** the adapter ends the call as `connection_lost` if the channel closes, or if it hasn't opened 15 s after attach. A call never carries on without its transcripts.
    - **Credential time limit:** the credential function gets 15 s. After that, the start is refused as `no_key` and the channel is released.
@@ -242,11 +245,14 @@ Every item below belongs to the owner of the voice backends, the renderer and IP
 5. **Price, standby, key source and error mapping:** see items 2 and 3 of "What it needs from its owner".
 6. **The approval boundary.** The owner should review the transcript's new route through the renderer against `test/voice-approval-boundary.test.ts`. Nothing in this adapter approves anything.
    - **Not proof of the asking words.** The adapter's "waits for the words" holds only for words it has already seen pending. It is not authoritative utterance-to-tool correlation.
-   - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, must not authorize approval or consent, or count as that request's words for either.
-   - **Required before enabling.** The bridge and consent arbiter must enforce this before Azure is enabled.
-   - **Final text before any yes.** The consent arbiter must not confirm a spoken yes until that transcript's final text has arrived and agrees with the deltas it heard, and it must drop any pending yes when the session ends.
-     - **Why.** The adapter passes person deltas on as they stream and can't recall them. When the final text disagrees it can only end the call, which may come after the arbiter's confirmation grace.
-     - **The alternative.** Hold person deltas in the adapter until the final text, so only agreed words are ever passed on. That is the owner's choice: it gives up streaming the person's words.
+   - **No spoken approval or consent for Azure.** No transcript authorizes an approval or consent: not a delta, not a final text, and not their agreement.
+     - Approvals and consent are tap-only, on the existing trusted UI, and each is bound to the specific request, provider and context it was shown for.
+     - Voice approvals (the consent arbiter's spoken yes) must be off for this backend.
+     - Transcript consistency (above) supports text integrity only.
+   - **Late words authorize nothing.** A transcript that arrives after a delegation, including late recognition, can't authorize anything, and must not count as that request's words.
+   - **Deltas can't be recalled.** The adapter passes person deltas on as they stream. When the final text disagrees, it can only end the call, and by then a listener may already have shown or used the deltas. Showing them is fine; acting on them for approval or consent is never allowed.
+     - **The alternative, for text integrity.** The adapter could hold person deltas until the final text, so only agreed words are ever shown. That is the owner's choice: it gives up streaming the person's words, and it still authorizes nothing.
+   - **Required before enabling.** The bridge and the consent arbiter must enforce all of this before Azure is enabled.
 7. **Keep it disabled until then.** Azure stays unregistered and `create()` refuses `not_supported` without a port. The existing GPT-Live and phone work stays independent of it.
 
 ## Open checks (need a live resource; nothing here has been run against Azure)
