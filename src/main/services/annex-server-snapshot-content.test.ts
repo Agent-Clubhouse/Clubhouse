@@ -25,7 +25,7 @@ import * as finishedQuickStore from './finished-quick-agents-store';
 import * as annexServer from './annex-server';
 import * as annexSettings from './annex-settings';
 import * as annexTls from './annex-tls';
-import { authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
+import { TEST_CONTROLLER, authHeaders, createAnnexServerTestHarness } from './__fixtures__/annex-server-harness';
 import * as annexEventBus from './annex-event-bus';
 import * as projectStore from './project-store';
 import * as agentConfigModule from './agent-config';
@@ -77,8 +77,9 @@ describe('annex-server', () => {
     });
 
     async function snapshotAgents() {
-      const snapshot = await annexServer._testing.buildSnapshot() as { agents: Record<string, any[]>; quickAgents: Record<string, any[]> };
-      return snapshot;
+      const { agents, quickAgents } = await annexServer._testing.buildSnapshot();
+      // The declared rows are unknown, and quickAgents isn't declared; these cases read row fields.
+      return { agents: agents as Record<string, any[]>, quickAgents: quickAgents as Record<string, any[]> };
     }
 
     it('#3998 retains safe provider status on an already admitted durable agent', async () => {
@@ -225,7 +226,7 @@ describe('annex-server', () => {
     });
 
     it('sends each project\'s state, with idle worked out by the desktop\'s rule, and idleDays', async () => {
-      const snapshot = await annexServer._testing.buildSnapshot() as { projectState: Record<string, unknown>; idleDays: number };
+      const snapshot = await annexServer._testing.buildSnapshot();
       expect(snapshot.idleDays).toBe(7);
       expect(snapshot.projectState).toEqual({
         p_pinned: { lastActivityAt: NOW - 30 * DAY, pinned: true, inactive: false, idle: false },
@@ -246,30 +247,30 @@ describe('annex-server', () => {
 
     it('pins and unpins from a phone', async () => {
       const { runMobileCommand } = annexServer._testing;
-      expect(await runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_old', pinned: true }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_old', pinned: true }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toEqual({ projectId: 'p_old', lastActivityAt: NOW - 8 * DAY, pinned: true, inactive: false, idle: false });
-      expect(await runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_pinned', pinned: false }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_pinned', pinned: false }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toMatchObject({ projectId: 'p_pinned', pinned: false, idle: true });
     });
 
     it('marks inactive and active with the desktop\'s rules', async () => {
       const { runMobileCommand } = annexServer._testing;
-      expect(await runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_new', inactive: true }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_new', inactive: true }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toMatchObject({ inactive: true, idle: true });
       // A pinned project can't be marked inactive.
-      await expect(runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_pinned', inactive: true }, vi.fn()))
+      await expect(runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_pinned', inactive: true }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .rejects.toMatchObject({ code: 'project_pinned', statusCode: 409 });
       // Marking active is activity now, so an old project stops being idle.
-      expect(await runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_old', inactive: false }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'project.setInactive', projectId: 'p_old', inactive: false }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toEqual({ projectId: 'p_old', lastActivityAt: NOW, pinned: false, inactive: false, idle: false });
     });
 
     it('refuses unknown projects, and changes before the state has moved into main', async () => {
       const { runMobileCommand } = annexServer._testing;
-      await expect(runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'missing', pinned: true }, vi.fn()))
+      await expect(runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'missing', pinned: true }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .rejects.toMatchObject({ code: 'project_not_found', statusCode: 404 });
       vi.mocked(projectStateStore.isProjectStateReady).mockReturnValue(false);
-      await expect(runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_old', pinned: true }, vi.fn()))
+      await expect(runMobileCommand({ ...base, type: 'project.setPinned', projectId: 'p_old', pinned: true }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .rejects.toMatchObject({ code: 'project_state_unavailable', statusCode: 409 });
       expect(projectStateStore.applyProjectStateChange).not.toHaveBeenCalled();
     });
@@ -314,7 +315,7 @@ describe('annex-server', () => {
     });
 
     it('sends every project\'s list, newest first, with only the fields the list shows', async () => {
-      const snapshot = await annexServer._testing.buildSnapshot() as { finishedQuickAgents: Record<string, unknown[]> };
+      const snapshot = await annexServer._testing.buildSnapshot();
       expect(snapshot.finishedQuickAgents).toEqual({
         proj_1: [
           { agentId: 'quick_new', name: 'name-quick_new', prompt: 'do quick_new', summary: 'did quick_new', exitCode: 0, finishedAt: 3000, parentAgentId: 'durable_1' },
@@ -334,28 +335,29 @@ describe('annex-server', () => {
 
     it('dismisses one from a phone and returns the project\'s list', async () => {
       const { runMobileCommand } = annexServer._testing;
-      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toEqual({ projectId: 'proj_1', finishedQuickAgents: [expect.objectContaining({ agentId: 'quick_old' })] });
       expect(finishedQuickStore.applyFinishedQuickAgentChange).toHaveBeenCalledWith({ type: 'dismiss', projectId: 'proj_1', agentId: 'quick_new' });
       // Dismissing one that's already gone succeeds.
-      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toEqual({ projectId: 'proj_1', finishedQuickAgents: [expect.objectContaining({ agentId: 'quick_old' })] });
     });
 
     it('clears a project\'s list from a phone', async () => {
       const { runMobileCommand } = annexServer._testing;
-      expect(await runMobileCommand({ ...base, type: 'quick.clear', projectId: 'proj_1' }, vi.fn()))
+      expect(await runMobileCommand({ ...base, type: 'quick.clear', projectId: 'proj_1' }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .toEqual({ projectId: 'proj_1', finishedQuickAgents: [] });
-      const snapshot = await annexServer._testing.buildSnapshot() as { finishedQuickAgents: Record<string, unknown[]> };
+      const { finishedQuickAgents } = await annexServer._testing.buildSnapshot();
+      const snapshot = { finishedQuickAgents: finishedQuickAgents as Record<string, unknown[]> };
       expect(snapshot.finishedQuickAgents.proj_1).toEqual([]);
     });
 
     it('refuses unknown projects, and changes before the lists have moved into main', async () => {
       const { runMobileCommand } = annexServer._testing;
-      await expect(runMobileCommand({ ...base, type: 'quick.clear', projectId: 'missing' }, vi.fn()))
+      await expect(runMobileCommand({ ...base, type: 'quick.clear', projectId: 'missing' }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .rejects.toMatchObject({ code: 'project_not_found', statusCode: 404 });
       vi.mocked(finishedQuickStore.isFinishedQuickAgentsReady).mockReturnValue(false);
-      await expect(runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn()))
+      await expect(runMobileCommand({ ...base, type: 'quick.dismiss', projectId: 'proj_1', agentId: 'quick_new' }, vi.fn(), TEST_CONTROLLER.fingerprint))
         .rejects.toMatchObject({ code: 'finished_quick_agents_unavailable', statusCode: 409 });
       expect(finishedQuickStore.applyFinishedQuickAgentChange).not.toHaveBeenCalled();
     });
